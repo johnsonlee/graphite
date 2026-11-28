@@ -50,7 +50,7 @@ internal class MappedGraphContext(
     internal val callSiteStringIndexFile = indexes.callSiteStringIndexFile
     internal val persistentCallSiteStringIndexEnabled = indexes.persistentCallSiteStringIndexEnabled
     internal val mappedBytes = indexes.mappedBytes
-    internal val closedMappings = indexes.closedMappings
+    internal val closedMappings = indexes.closedMappings.also(ClosedGraphMappings::opened)
     internal val closed = java.util.concurrent.atomic.AtomicBoolean()
 
     internal val resources: ResourceAccessor

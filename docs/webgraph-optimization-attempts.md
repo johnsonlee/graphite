@@ -24176,18 +24176,22 @@ shrinks. Counting the mapped bytes of closed graphs and asking for a collection 
 **Fixture and revisions.** `Fixture64BuildBenchmark.buildAndSaveDistinctRealGraphs`, the
 review's protocol: `-f 1 -wi 0 -i 1 -bm ss -bs 1`, G1, `-Xmx4g`, the four pinned JARs (android
 `6be2218c`, hive `232d67c5`, kotlin-compiler `9fa8cdd1`, tika `87e06f88`). Base `70f908c`
-(JMH jar `0b45a301`), parent `afb6c33` (#229, jar `98d2ddf8`), candidate `afb6c33` plus this
-change (jar `4fcb4837`). JDK 21.0.13, Linux 6.18, 4 vCPU, 15 GiB, one fork at a time, page
-cache dropped before each.
+(JMH jar `0b45a301`), parent `afb6c33` (#229, jar `98d2ddf8`), and three versions of the change
+on `afb6c33`: `first` counts the graph's context object (jar `fff15666`); `958e69a` counts its
+node-data buffer and asks whenever the closed graphs pass the budget (jar `4fcb4837`); `final`
+(this commit, jar `ca1b7aa0`) asks only on account of graphs closed before the one being
+closed, and never while another mapped graph is open. JDK 21.0.13, Linux 6.18, 4 vCPU, 15 GiB,
+one fork at a time, page cache dropped before each.
 
 **Method.** Declared before the runs: the fork's kernel peak (`VmHWM`) and its CPU time, with
 `RssAnon` and `RssFile` of `/proc/<pid>/status` sampled every 0.5 s and the GC log kept; order
-base, parent, parent, base, then candidates with a base between. Chosen after the first parent
-run, when its samples showed where the peak was: the split into the build phase and the last
-58 s (the read-back). Every fork that ran is in the table; `first` is the first implementation,
-which counted the graph's context object rather than its node-data buffer.
+base, parent, parent, base, then candidates with a base or a parent between. Chosen after the
+first parent run, when its samples showed where the peak was: the split into the build phase
+and the last 58 s. The split is by time, so the "last 58 s" columns can include the end of the
+last build; the file-backed column does not depend on it. Every fork that ran is in the table,
+in the order it ran.
 
-| Run | Wall (s) | CPU (s) | Peak RSS (GiB) | Max anon (GiB) | Build-phase peak | Read-back peak | Read-back max file-backed | Concurrent cycles | Full GCs |
+| Run | Wall (s) | CPU (s) | Peak RSS (GiB) | Max anon (GiB) | Peak before the last 58 s | Peak in the last 58 s | Max file-backed in the last 58 s | Concurrent cycles | Full GCs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | base 1 | 497.6 | 698.7 | 2.421 | 2.276 | 2.255 | 2.401 | 0.125 | 232 | 0 |
 | parent 1 | 409.5 | 578.1 | 2.609 | 2.210 | 2.304 | 2.602 | 0.829 | 141 | 0 |
@@ -24195,41 +24199,67 @@ which counted the graph's context object rather than its node-data buffer.
 | base 2 | 501.6 | 703.9 | 3.384 | 3.155 | 3.358 | 1.683 | 0.086 | 231 | 0 |
 | first 1 | 395.9 | 548.3 | 2.968 | 2.755 | 2.964 | 2.778 | 0.632 | 110 | 1 |
 | base 3 | 488.5 | 690.1 | 2.496 | 2.380 | 2.446 | 1.673 | 0.069 | 266 | 0 |
-| candidate 1 | 409.0 | 588.9 | 2.577 | 2.471 | 2.577 | 2.052 | 0.160 | 214 | 1 |
-| candidate 2 | 414.6 | 596.0 | 2.436 | 2.285 | 2.436 | 2.241 | 0.151 | 212 | 2 |
+| `958e69a` 1 | 409.0 | 588.9 | 2.577 | 2.471 | 2.577 | 2.052 | 0.160 | 214 | 1 |
+| `958e69a` 2 | 414.6 | 596.0 | 2.436 | 2.285 | 2.436 | 2.241 | 0.151 | 212 | 2 |
+| final 1 | 442.5 | 630.6 | 2.599 | 2.404 | 2.375 | 2.572 | 0.181 | 192 | 4 |
+| final 2 | 425.0 | 618.9 | 2.728 | 2.605 | 2.494 | 2.728 | 0.123 | 247 | 0 |
+| parent 3 | 427.5 | 614.9 | 2.430 | 2.332 | 2.430 | 1.774 | 0.075 | 232 | 0 |
+| final 3 | 415.5 | 589.7 | 2.464 | 2.296 | 2.367 | 2.424 | 0.182 | 174 | 4 |
+
+One more fork of `final`, between parent 3 and final 3, stopped at 253 s with
+`No space left on device`: the host's temporary directory had filled with the spill directories
+`MmapGraphBuilder` leaves behind (on `main` as well). It measured nothing and is not in the
+table.
 
 A second measurement runs only the read-back (`Fixture64GraphPreparation --verify` over the 64
-graphs candidate 1 built, `-Xmx4g -Xms2g`, parent and candidate alternating, three each):
+graphs `958e69a` 1 built, `-Xmx4g -Xms2g`, parent and candidate alternating):
 
 | Arm | Wall (s) | Peak RSS (GiB) | Max file-backed (GiB) | Full GCs |
 |---|---|---|---|---|
 | parent | 60.6, 65.4, 62.6 | 2.705, 2.722, 2.885 | 0.492, 0.458, 0.500 | 0, 0, 0 |
-| candidate | 63.6, 64.9, 63.4 | 2.352, 2.619, 2.287 | 0.161, 0.160, 0.160 | 4, 5, 4 |
+| `958e69a` | 63.6, 64.9, 63.4 | 2.352, 2.619, 2.287 | 0.161, 0.160, 0.160 | 4, 5, 4 |
+| parent | 83.7, 64.1, 69.2 | 2.997, 3.055, 2.718 | 0.446, 0.356, 0.544 | 0, 0, 0 |
+| final | 66.4, 67.9, 65.9 | 3.340, 2.418, 2.693 | 0.181, 0.181, 0.181 | 4, 3, 4 |
 
-**Result.** Correctness: all 64 graphs built, saved and read back in every fork, under `-Xmx4g`
-with `ExitOnOutOfMemoryError`; the new tests pass and each of nine mutations of the change fails
-one of them.
-Peak RSS: the parent's peak was the read-back in both runs, 0.58 and 0.83 GiB of it the files
-of closed graphs (the base: 0.07–0.13 GiB); the candidate's read-back holds 0.15–0.16 GiB in
-every run, full fork or read-back only, and its peak is back in the build phase, 2.44 and
-2.58 GiB against the parent's 2.61 and 2.90 and the base's 2.42, 2.50 and 3.38. The explicit
-collection the read-back's first closes ask for also returns the heap the build left committed
-(1305M→139M(480M) in candidate 1). The first implementation asked once, about 40 s into the
-read-back: a young collection frees a graph's context and promotes its buffers, so a count that
-follows the context falls while the files stay mapped. CPU: candidate 588.9 and 596.0 s against
-the parent's 578.1 and 567.7 (+3.4% on the means; the collections and the concurrent cycles a
-smaller heap runs), and 15% below the base's 698 s. Wall: +1.1% on the parent, 17% below the
-base. Query latency: not affected by construction; a server closes a graph when it is replaced,
-and pays one collection per 256 MiB it closes without the collector having released it.
+**Result.** Correctness: all 64 graphs built, saved and read back in every fork in the table,
+under `-Xmx4g` with `ExitOnOutOfMemoryError`; the new tests pass and each of thirteen mutations
+of the change fails one of them.
 
-What this does not settle: the build-phase peak is G1's committed heap and differs by 40%
-between two runs of the base alone (2.42 and 3.38 GiB), and from 2.30 to 2.96 GiB across the five
-forks of #229 here, so a single pair in either direction (the review's +27%, and its −19.8% on
-the next pair, 3.30 → 2.65 GiB) measures that draw. The
-change removes the component the parent added, which is what a pair could attribute to #229;
-it does not make one pair's verdict repeatable. Samples and GC logs were kept with the run and
-are not part of the repository's tree.
+File-backed residue of closed graphs: the parent held 0.58 and 0.83 GiB at the end of two of
+its three forks and 0.36–0.54 GiB in all six read-back runs; in its third fork the collector
+kept up by itself (232 concurrent cycles, as many as the base runs, against 141 and 113) and it
+held 0.08 GiB, like the base (0.07–0.13 GiB). With the change it is 0.12–0.18 GiB in every run
+of both kinds. The first implementation asked once, about 40 s into the read-back: a young
+collection frees a graph's context and promotes its buffers, so a count that follows the
+context falls while the files stay mapped.
 
-**Decision: kept.** The file-backed residue of closed graphs is bounded (0.16 GiB against
-0.46–0.83 GiB in every comparison) at +3.4% CPU on the parent, inside the 5% limit and far
-below the base.
+Peak RSS: the parent's 2.61 and 2.90 GiB were the read-back with that residue; with the change
+the forks peak at 2.44–2.73 GiB (`958e69a` 2.58, 2.44; final 2.60, 2.73, 2.46) against the
+base's 2.42, 2.50 and 3.38 and the parent's third run at 2.43. What remains is G1's committed
+heap, which differs by 40% between two runs of the base alone and by up to 11% between runs of
+one version of the change, so a single pair in either direction (the review's +27%, and its −19.8%
+on the next pair, 3.30 → 2.65 GiB) measures that draw. The change removes the component #229
+added; it does not make one pair's verdict repeatable, and the read-back-only peaks, which
+start from a 2 GiB heap, show the same draw (2.29–3.34 GiB with the change, 2.71–3.06 without).
+
+CPU and wall: the host slowed by about 7% during the session (parent 578.1 and 567.7 s early,
+614.9 s late). `958e69a`: 588.9 and 596.0 s, +3.4% on the means against the two early parent
+runs. final: 630.6, 618.9 and 589.7 s; against parent 3, the parent run of the same period,
++2.6%, +0.7% and −4.1% (−0.3% on the mean), and +4.5% against the mean of all three parent
+runs. Runs of one version differ by more than that (8% for the parent, 7% for final), so the
+cost is not resolved below the 5% limit by these runs, only bounded by what the change does:
+0–4 explicit collections a fork at 0.10–0.21 s each, and more concurrent cycles once the heap
+has been shrunk. Every run of #229 (548–631 s) is below the base's 690–704 s.
+
+Query latency: not measured, and not left to measurement. `958e69a` would have asked for a
+collection whenever a server closed a replaced graph past the budget, a pause in every request
+it was serving (review of #229). `final` never asks while another mapped graph is open, so a
+process that serves graphs releases mappings exactly as it did before the change, and a process
+that opens one graph and closes it is never asked either (the graph being closed is not
+counted against the budget); both are tests.
+
+Samples and GC logs were kept with the run and are not part of the repository's tree.
+
+**Decision: kept.** The residue of closed graphs is bounded in every run (0.12–0.18 GiB against
+up to 0.83 GiB), the CPU cost is inside the parent's own run-to-run spread, and a process that
+serves graphs is not asked for anything.

@@ -1105,7 +1105,7 @@ call, and unmapping by hand behind a live reader reads freed memory), so its fil
 until a collection reaches the buffers. The base had been releasing them by accident: every
 load allocated arrays sized by the process-wide largest node id, humongous garbage that started
 a concurrent cycle per graph. #229 numbered each build from 1, the arrays shrank, the cycles
-stopped, and 0.5–0.8 GiB of closed graphs stayed mapped beside a heap no remark shrank.
+stopped, and up to 0.8 GiB of closed graphs stayed mapped beside a heap no remark shrank.
 `ClosedGraphMappings` counts the mapped bytes of closed graphs and asks for a collection past a
 budget, as `java.nio` does for direct buffers. Lessons:
 
@@ -1121,8 +1121,19 @@ budget, as `java.nio` does for direct buffers. Lessons:
   which a young collection frees while it promotes the buffers, and asked for one collection in
   a read-back that needed several; watching the node-data buffer bounded the mappings in every
   run. A mutation that swaps the watched object must fail a test.
+- Watch the host as well as the arms. The session's host slowed by 7% between the first and the
+  last fork, and the fork leaves its spill directories in the temporary directory: fourteen
+  forks filled the disk and one run died of it. Compare a candidate with the parent run nearest
+  to it in time, and clean what the workload leaves behind between runs.
 - A request to the collector needs a rate limit of its own: a caller that keeps its closed
   graphs reachable is asked once per budget it closes, never once per close.
+- A request to the collector is a pause in everything the process is doing, and query latency
+  outranks a batch job's RSS. The first pushed version asked whenever closed graphs passed the
+  budget, so a server replacing a graph would have paused every request it was serving to
+  release a file (review of #229). It asks only while no other mapped graph is open, and only
+  on account of graphs closed before the one being closed: a serving process behaves as it did
+  before the change, and a process that opens one graph and closes it is never asked. Decide
+  who pays for a release before deciding how to trigger it.
 
 ### Why `buildGraph()` Is Not Parallelized
 

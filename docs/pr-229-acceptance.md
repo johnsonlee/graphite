@@ -456,7 +456,7 @@ the base built from the four pinned JARs, against base `70f908c`:
 | Loading CPU and peak RSS, query-lifetime CPU and peak RSS | candidate within 3.3% of base in every pair (load CPU −2.5% and −3.5%; load peak RSS +0.3% and +0.1%; query-lifetime CPU +3.3% and −1.5%; peak RSS −0.4% and +0.1%) |
 | `shape-group-count` at concurrency 1, requests interleaved across live servers, three runs of fresh processes (700 paired rounds) | head minus base: −1.4 ± 1.5, −3.7 ± 1.7 and −4.8 ± 1.2 ms on about 145 ms; head is not slower |
 | Construction fork, two runs per revision | peak RSS base 2.63 and 3.06 GiB, head 2.18 and 2.48 GiB; the peak is the G1 heap (anonymous memory), and two runs of one revision differ by 14–16% |
-| Construction fork again, sampled by phase (Attempt327): base ×3, #229 before the change ×2, after it ×2 | peak RSS base 2.42, 3.38 and 2.50 GiB; before 2.61 and 2.90 GiB, with 0.83 and 0.58 GiB of files of closed graphs still mapped in the final read-back (base 0.07–0.13 GiB); after 2.58 and 2.44 GiB, with 0.16 and 0.15 GiB |
+| Construction fork again, sampled by phase (Attempt327): base ×3, #229 before the change ×3, after it ×5 | peak RSS base 2.42, 3.38 and 2.50 GiB; before 2.61, 2.90 and 2.43 GiB, with 0.83, 0.58 and 0.08 GiB of files of closed graphs still mapped at the end (base 0.07–0.13 GiB); after 2.44–2.73 GiB, with 0.12–0.18 GiB in every run |
 
 What this does and does not show:
 - The tail increase did not reproduce on this host. Two starts of the same binary differ by up
@@ -468,7 +468,8 @@ What this does and does not show:
   reproduced" was wrong all the same. Sampling the fork by phase found a component #229 did
   add: its read-back kept the files of graphs it had already closed mapped (0.58–0.83 GiB),
   because nothing collected the old generation any more once the id-sized arrays were gone.
-  Attempt327 bounds it (0.16 GiB in every run) and the peak is back in the build phase.
+  Attempt327 bounds it (0.12–0.18 GiB in every run) without asking a process that still has a
+  graph open for a collection; what remains of the peak is G1's committed heap.
 - The host is saturated at concurrency 4 (4 workers on 4 vCPU) and is not the reference
   machine. The two findings stay open against the review's measurements until they are
   repeated there with several server instances per arm, or on the hosted gates.

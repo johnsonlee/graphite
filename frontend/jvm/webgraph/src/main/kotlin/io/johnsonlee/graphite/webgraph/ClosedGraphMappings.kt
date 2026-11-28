@@ -13,31 +13,52 @@ import java.nio.file.Path
  * while allocating little runs young collections only, and every graph it has closed stays mapped: the 64-graph fixture build held
  * 0.83 GiB of them in its read-back phase, on top of the heap (Attempt327).
  *
- * So a closed graph is counted here until the collector releases it, and once more than [budgetBytes] of closed graphs are still
- * counted the collector is asked to run, as `java.nio` asks it when direct buffers exceed their limit. A process whose own collections
- * keep up never asks; one that keeps closed graphs reachable asks once per [budgetBytes] it closes, never once per close. Under
- * `-XX:+DisableExplicitGC` the request does nothing and mappings are released as they were before.
+ * So a closed graph is counted here until the collector releases it, and the collector is asked to run, as `java.nio` asks it when
+ * direct buffers exceed their limit, when three things hold at a close:
+ * - more than [budgetBytes] of graphs closed before this one are still counted (the graph being closed is held by its caller, so no
+ *   collection now could release it: a process that opens one graph and closes it is never asked);
+ * - more than [budgetBytes] have been closed since the last request, so a caller that keeps its closed graphs reachable is asked once
+ *   per budget it closes, never once per close;
+ * - no other mapped graph is open. A process with an open graph may be serving it, and a collection it did not need is a pause in
+ *   every request: such a process is never asked, and releases mappings as it did before this class existed. The count is kept, and
+ *   the request is made when its last graph closes.
+ *
+ * Under `-XX:+DisableExplicitGC` the request does nothing and mappings are released as they were before.
  */
 internal class ClosedGraphMappings(private val budgetBytes: Long, private val collect: () -> Unit) {
     private val cleaner: Cleaner by lazy { Cleaner.create() }
+    private var open = 0
     private var unreleased = 0L
     private var closedSinceRequest = 0L
 
-    /** Counts [bytes] of mappings of a closed graph until [owner], a buffer that maps one of its files, is collected. */
+    /** Counts a mapped graph as open, until [closed]. */
+    @Synchronized
+    fun opened() {
+        open++
+    }
+
+    /**
+     * Counts [bytes] of mappings of a graph that was [opened] and is now closed, until [owner], a buffer that maps one of its files,
+     * is collected.
+     */
     fun closed(owner: Any, bytes: Long) {
-        if (bytes <= 0L) return
-        cleaner.register(owner, Released(this, bytes))
-        if (overBudget(bytes)) collect()
+        if (bytes > 0L) cleaner.register(owner, Released(this, bytes))
+        if (overBudget(maxOf(bytes, 0L))) collect()
     }
 
     /** The mapped bytes of closed graphs the collector has not released. */
     @Synchronized fun unreleasedBytes(): Long = unreleased
 
+    /** The mapped graphs opened and not yet closed. */
+    @Synchronized fun openGraphs(): Int = open
+
     @Synchronized
     private fun overBudget(bytes: Long): Boolean {
+        open--
+        val closedBefore = unreleased
         unreleased += bytes
         closedSinceRequest += bytes
-        if (unreleased <= budgetBytes || closedSinceRequest <= budgetBytes) return false
+        if (open > 0 || closedBefore <= budgetBytes || closedSinceRequest <= budgetBytes) return false
         closedSinceRequest = 0L
         return true
     }

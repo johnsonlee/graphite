@@ -22,8 +22,9 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
- * The contract of [ClosedGraphMappings]: closed graphs are counted until the collector releases them, the collector is asked once the
- * count passes the budget and at most once per budget closed, and asking is what unmaps the files of graphs nothing holds any more.
+ * The contract of [ClosedGraphMappings]: closed graphs are counted until the collector releases them; the collector is asked when
+ * graphs closed earlier exceed the budget, at most once per budget closed, and never while another mapped graph is open; and asking is
+ * what unmaps the files of graphs nothing holds any more.
  */
 class ClosedGraphMappingsTest {
 
@@ -35,27 +36,63 @@ class ClosedGraphMappingsTest {
         }
     }
 
+    /** One graph's life: opened, then closed with [bytes] mapped. */
+    private fun ClosedGraphMappings.openAndClose(owner: Any, bytes: Long) {
+        opened()
+        closed(owner, bytes)
+    }
+
     @Test
-    fun `closed graphs within the budget ask for no collection`() {
+    fun `graphs closed earlier within the budget ask for no collection`() {
         val requests = Requests()
         val mappings = ClosedGraphMappings(budgetBytes = 100, collect = requests)
-        val owners = List(4) { Any() }
-        owners.forEach { mappings.closed(it, 25) }
-        assertEquals(100, mappings.unreleasedBytes())
-        assertEquals(0, requests.count, "exactly the budget is within it")
+        val owners = List(5) { Any() }
+        owners.forEach { mappings.openAndClose(it, 25) }
+        assertEquals(125, mappings.unreleasedBytes())
+        assertEquals(0, requests.count, "the four closed before the fifth hold exactly the budget, which is within it")
         Reference.reachabilityFence(owners)
     }
 
     @Test
-    fun `the collector is asked once the unreleased bytes pass the budget`() {
+    fun `the collector is asked once the graphs closed earlier pass the budget`() {
         val requests = Requests()
         val mappings = ClosedGraphMappings(budgetBytes = 100, collect = requests)
-        val owners = List(5) { Any() }
-        owners.take(4).forEach { mappings.closed(it, 25) }
+        val owners = List(6) { Any() }
+        owners.take(4).forEach { mappings.openAndClose(it, 25) }
+        mappings.openAndClose(owners[4], 1)
         assertEquals(0, requests.count)
-        mappings.closed(owners[4], 1)
-        assertEquals(1, requests.count)
-        assertEquals(101, mappings.unreleasedBytes(), "asking uncounts nothing: only a release does")
+        mappings.openAndClose(owners[5], 1)
+        assertEquals(1, requests.count, "101 bytes were closed before this graph")
+        assertEquals(102, mappings.unreleasedBytes(), "asking uncounts nothing: only a release does")
+        Reference.reachabilityFence(owners)
+    }
+
+    @Test
+    fun `the graph being closed is no reason to ask, however large`() {
+        val requests = Requests()
+        val mappings = ClosedGraphMappings(budgetBytes = 100, collect = requests)
+        val owner = Any()
+        // Its caller still holds it, so no collection now could release it: a process that opens one graph and closes it is not asked.
+        mappings.openAndClose(owner, 1_000_000)
+        assertEquals(1_000_000, mappings.unreleasedBytes())
+        assertEquals(0, requests.count)
+        Reference.reachabilityFence(owner)
+    }
+
+    @Test
+    fun `a process with another graph open is never asked, and is asked when its last graph closes`() {
+        val requests = Requests()
+        val mappings = ClosedGraphMappings(budgetBytes = 100, collect = requests)
+        val owners = List(8) { Any() }
+        // A graph that stays open, as one a server is answering requests from.
+        mappings.opened()
+        owners.take(6).forEach { mappings.openAndClose(it, 150) }
+        assertEquals(1, mappings.openGraphs())
+        assertEquals(900, mappings.unreleasedBytes(), "the closed graphs are counted all the same")
+        assertEquals(0, requests.count, "a collection here would be a pause in every request the open graph is serving")
+        mappings.closed(owners[6], 150)
+        assertEquals(0, mappings.openGraphs())
+        assertEquals(1, requests.count, "nothing is open any more: the request is made, not lost")
         Reference.reachabilityFence(owners)
     }
 
@@ -68,12 +105,12 @@ class ClosedGraphMappingsTest {
         val askingCloses = mutableListOf<Int>()
         owners.forEachIndexed { index, owner ->
             val before = requests.count
-            mappings.closed(owner, 10)
+            mappings.openAndClose(owner, 10)
             if (requests.count > before) askingCloses += index + 1
         }
         assertEquals(400, mappings.unreleasedBytes())
-        // Closes 1..10 reach the budget, the 11th passes it; after that every 11th close has closed more than a budget again.
-        assertEquals(listOf(11, 22, 33), askingCloses)
+        // The 12th close finds 110 bytes closed before it; after that every 11th close has closed more than a budget again.
+        assertEquals(listOf(12, 23, 34), askingCloses)
         Reference.reachabilityFence(owners)
     }
 
@@ -81,24 +118,26 @@ class ClosedGraphMappingsTest {
     fun `a released graph leaves the count and its bytes are free to be closed again`() {
         val requests = Requests()
         val mappings = ClosedGraphMappings(budgetBytes = 100, collect = requests)
-        val owners = List(3) { Any() }
-        mappings.closed(owners[0], 60)
-        ClosedGraphMappings.Released(mappings, 60).run()
+        val owners = List(4) { Any() }
+        mappings.openAndClose(owners[0], 90)
+        ClosedGraphMappings.Released(mappings, 90).run()
         assertEquals(0, mappings.unreleasedBytes())
-        mappings.closed(owners[1], 60)
-        mappings.closed(owners[2], 40)
-        assertEquals(100, mappings.unreleasedBytes())
-        assertEquals(0, requests.count, "160 bytes were closed, but never more than the budget at once")
+        mappings.openAndClose(owners[1], 90)
+        mappings.openAndClose(owners[2], 10)
+        mappings.openAndClose(owners[3], 10)
+        assertEquals(110, mappings.unreleasedBytes())
+        assertEquals(0, requests.count, "200 bytes were closed, but never more than the budget stood closed before a close")
         Reference.reachabilityFence(owners)
     }
 
     @Test
-    fun `a graph that maps nothing is not counted`() {
+    fun `a graph that maps nothing is closed without being counted`() {
         val requests = Requests()
         val mappings = ClosedGraphMappings(budgetBytes = 0, collect = requests)
-        mappings.closed(Any(), 0)
-        mappings.closed(Any(), -1)
+        mappings.openAndClose(Any(), 0)
+        mappings.openAndClose(Any(), -1)
         assertEquals(0, mappings.unreleasedBytes())
+        assertEquals(0, mappings.openGraphs())
         assertEquals(0, requests.count)
     }
 
@@ -106,8 +145,8 @@ class ClosedGraphMappingsTest {
     fun `the collector releasing a closed owner uncounts it`() {
         val mappings = ClosedGraphMappings(budgetBytes = Long.MAX_VALUE, collect = {})
         val kept = Any()
-        mappings.closed(kept, 7)
-        mappings.closed(Any(), 1_000)
+        mappings.openAndClose(kept, 7)
+        mappings.openAndClose(Any(), 1_000)
         awaitCollected("the unreachable owner's bytes to leave the count") { mappings.unreleasedBytes() == 7L }
         assertEquals(7, mappings.unreleasedBytes(), "the owner still held stays counted")
         Reference.reachabilityFence(kept)
@@ -129,6 +168,7 @@ class ClosedGraphMappingsTest {
         try {
             assertSame(ClosedGraphMappings.process, graph.context.closedMappings)
             assertEquals(ClosedGraphMappings.mappableBytes(dir), graph.context.mappedBytes)
+            assertTrue(ClosedGraphMappings.process.openGraphs() >= 1)
         } finally {
             graph.close()
         }
@@ -141,16 +181,19 @@ class ClosedGraphMappingsTest {
         val mappings = ClosedGraphMappings(budgetBytes = Long.MAX_VALUE, collect = requests)
         val graph = loadMappedGraph(dir, false, persistentCallSiteStringIndex = false, closedMappings = mappings)
         assertEquals(4, graph.nodes(Node::class.java).count())
-        assertEquals(0, mappings.unreleasedBytes(), "an open graph is not counted")
+        assertEquals(0, mappings.unreleasedBytes(), "an open graph is not counted as closed")
+        assertEquals(1, mappings.openGraphs())
         (graph as Closeable).close()
         val bytes = ClosedGraphMappings.mappableBytes(dir)
         assertTrue(bytes > 0)
         assertEquals(bytes, mappings.unreleasedBytes())
+        assertEquals(0, mappings.openGraphs())
         graph.close()
         assertEquals(bytes, mappings.unreleasedBytes(), "the second close counts nothing")
+        assertEquals(0, mappings.openGraphs(), "and closes nothing a second time")
         assertEquals(0, requests.count)
         // What is counted is the graph itself: while it is held, collections release a closed owner beside it and not its bytes.
-        mappings.closed(Any(), 1)
+        mappings.openAndClose(Any(), 1)
         awaitCollected("the unreachable owner to be released") { mappings.unreleasedBytes() <= bytes }
         System.gc()
         Thread.sleep(SETTLE_MILLIS)
@@ -165,7 +208,7 @@ class ClosedGraphMappingsTest {
         // Only the buffer outlives the call, as when a collection promotes it and frees the graph around it.
         val nodeData = nodeDataOfClosedGraph(dir, mappings)
         val bytes = ClosedGraphMappings.mappableBytes(dir)
-        mappings.closed(Any(), 1)
+        mappings.openAndClose(Any(), 1)
         awaitCollected("the unreachable owner to be released") { mappings.unreleasedBytes() <= bytes }
         System.gc()
         Thread.sleep(SETTLE_MILLIS)
@@ -178,7 +221,7 @@ class ClosedGraphMappingsTest {
         assumeTrue("needs /proc/self/maps", Files.isReadable(MAPS))
         val dirs = (0 until GRAPHS).map { index -> saved(root.resolve("g$index"), 200 + index) }
         val requests = Requests()
-        // A budget below any graph: every close asks, and what it asks for is a real collection.
+        // A budget below any graph: every close after the first asks, and what it asks for is a real collection.
         val mappings =
             ClosedGraphMappings(budgetBytes = 1) {
                 requests()
@@ -190,7 +233,7 @@ class ClosedGraphMappingsTest {
             assertTrue(mappedFilesOf(dir).isNotEmpty(), "an open graph maps its files")
             (graph as Closeable).close()
         }
-        assertEquals(GRAPHS, requests.count)
+        assertEquals(GRAPHS - 1, requests.count)
         // Each graph but the last was unreachable when a later close asked. This test asks for no collection of its own: the
         // requests made by the closes are what unmaps the files, once the collector's cleaner thread has run.
         awaitWithoutCollecting("the closed graphs' files to be unmapped") { dirs.dropLast(1).all { mappedFilesOf(it).isEmpty() } }
