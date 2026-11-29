@@ -24442,3 +24442,67 @@ acceptance document.
 
 **Decision: kept.** Fewer instructions for every case, and below the base for 62 of them: the
 base paid this conversion too. The cost no longer grows with the number of routes.
+
+### Attempt331 — keep the node offset lookup in the scan's loop (2026-11-29)
+
+**Operation and workload:** as Attempt329: the raw CallSite sweeps, every request over the 64
+graphs.
+
+**Hypothesis.** After Attempt329 the lookup itself is one instruction cheaper than the
+base's, and the sweep still runs four more a record: the closure of `sweep_call_sites` is
+7,212,071 instructions against the base's 6,687,783 for 131,072 records, exactly 524,288
+more. The source of the scan is byte-identical to the base's, so the difference is the
+compiler's: in the base it inlined `node_offset` into the closure and called the record read;
+since #229 gave `node_offset` its bound it calls `node_offset` instead (with the record read
+inlined behind it), a call and a return per record where there was a compare. `#[inline]` is
+a hint the bound tipped; `#[inline(always)]` is not one.
+
+**Parent:** Attempt330 (`53296081…7c9a6f`). **Base:** `70f908c`. **Candidate:**
+`8d452661…e37566`. **Method:** Attempt329's.
+
+| `dense/global-wide-class-pair`, 131,072 records | sweep closure | out of line | per record | request |
+| --- | ---: | ---: | ---: | ---: |
+| base | 6,687,783 | 2,695,217 | 71.6 | 15.084 M |
+| #229 before Attempt329 | 7,212,071 | 2,695,217 | 75.6 | 15.698 M |
+| parent | 7,212,071 | 2,563,743 | 74.6 | 15.443 M |
+| candidate | 9,178,151 | none | 70.0 | 14.797 M |
+
+| Group (cases), median over its cases against the base | parent | candidate |
+| --- | ---: | ---: |
+| `dense/*` (10) | +1.96% | −1.89% |
+| `broad-all-64` (1) | +1.39% | −2.66% |
+| `zero/*` (10) | −19.13% | −18.59% |
+| `targeted/*` (10) | −4.59% | −4.62% |
+| other `shape-*`/`schema-*` under 100 M instructions (35) | −3.03% | −3.15% |
+| the four over 300 M | −0.45% | −0.45% |
+| all 73: median; cases above +1%; sum of the medians (base 5,541.9 M) | −3.19%; 10; 5,500.6 M | −3.57%; 0; 5,494.0 M |
+
+One case is above the base, by 0.24% (`shape-skip`, whose five requests spread by 4%); 72
+are below it, 66 by more than 1%. Against #229 as it stood (`78762ca`: 54 cases above +1%,
+median +1.54%), every case executes fewer instructions.
+
+Loading is not changed by it: one graph loaded and `RETURN 1` answered is 632,055,324
+instructions in the base, 633,903,585 in `78762ca` and 634,068,411 here (+0.32% and +0.29%
+against the base; the 164,826 between the last two are in `memcpy` and rayon's work stealing,
+which vary by that much between two runs of one binary). The binary grows by 1,312 bytes.
+
+**Correctness and stability.** No behaviour changes; Attempt329's test and the 1,102 workspace
+tests pass, and the 73 responses are byte-identical to the base's.
+
+**Query p50/p95, end-to-end time, CPU, RSS.** The repeated pressure protocol with its A/A
+control (`docs/pr-229-acceptance.md`, section 6; declared before it ran: four rounds, each the
+base against a byte-identical copy of itself and against this candidate, in both orders, 73
+cases over the 64 graphs at concurrency 4) on this binary. No case is slower in all eight
+cells at p50 or at p95, in the pressure stage or the isolated one, and none is in the control;
+one case is faster in all eight at pressure p50 and one at isolated p95. Per round, the cases
+slower in both orders number 6, 6, 14 and 24 at pressure p50 against the control's 19, 7, 21
+and 17, and 7, 17, 23 and 25 at p95 against 20, 16, 21 and 17. The median over cases of the
+per-case median difference is −0.092 ms at pressure p50 (control −0.020 ms) and −0.106 ms at
+p95 (control +0.121 ms). Load CPU differs between the two arms of a run by −7.4% to +8.7%
+(control: −9.9% to +12.1%), following the order the arms ran in; peak RSS by at most 0.6%
+in every run.
+
+**Decision: kept.** The sweep is back under the base's instruction count with the bound in
+place. What the three attempts show together: a per-record or per-request cost of a few
+instructions is invisible to a latency comparison on a host that cannot hold still and plain
+in a count, per case, of what the engine executed.

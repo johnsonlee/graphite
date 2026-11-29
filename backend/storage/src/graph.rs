@@ -1046,7 +1046,7 @@ impl Graph {
     }
 
     /// Byte offset of a node record in nodedata, if the node exists.
-    #[inline]
+    #[inline(always)]
     pub fn node_offset(&self, id: NodeId) -> Option<usize> {
         let i = id as usize;
         if i >= self.node_capacity {
