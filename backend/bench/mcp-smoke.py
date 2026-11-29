@@ -6,7 +6,7 @@
 Starts `graphite mcp` (stdio) with the given graphs, walks the JSON-RPC lifecycle
 (initialize, initialized, tools/list, tools/call) and checks each tool's text against
 the same request made to the REST API of the running server at <http-base-url>, which
-must serve the same graphs. Then sends the same tools/list and one tools/call to
+must serve the same graphs. Then sends the same tools/list and selected tools/call requests to
 `POST <http-base-url>/mcp` and checks the answers match the stdio ones. Exits non-zero on
 the first mismatch. No production data: the graphs come from the CI fixtures.
 """
@@ -105,7 +105,7 @@ def main():
     listed = stdio.request("tools/list")["result"]["tools"]
     names = [t["name"] for t in listed]
     expected = ["graphs", "openapi", "cypher", "node", "outgoing", "incoming", "annotations",
-                "endpoints", "resources", "resource", "subgraph", "overview", "c4", "schema"]
+                "endpoints", "resources", "resource", "subgraph", "overview", "c4", "schema", "facts"]
     if names != expected:
         fail(f"tools/list: {names}")
 
@@ -158,6 +158,43 @@ def main():
     check("schema", {"graph_id": first, "limit": 5}, "GET", f"/api/graphs/{first}/schema?limit=5")
     check("schema", {}, "GET", "/api/schema?limit=50")
 
+    # The facts tool publishes the REST request schema and forwards the bounded response text.
+    status, spec = http(base, "GET", "/openapi.json")
+    if status != 200:
+        fail(f"GET /openapi.json -> {status}")
+    request_schema = json.loads(spec)["paths"]["/api/facts"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    if json.dumps(listed[-1]["inputSchema"], sort_keys=True) != json.dumps(request_schema, sort_keys=True):
+        fail("facts tools/list inputSchema differs from the REST operation")
+    for graph, expected_status in [(first, 200), ("no-such-graph", 404)]:
+        arguments = {"graphs": [graph], "legacy": True, "operation": {"kind": "inventory"}}
+        params = {"name": "facts", "arguments": arguments}
+        status, raw = http(base, "POST", "/api/facts", arguments)
+        if status != expected_status:
+            fail(f"facts inventory for {graph}: REST returned {status}: {raw[:200]}")
+        data = json.loads(raw)
+        if status == 200:
+            entry, = data["inventories"]
+            families = [item["definition"]["id"] for item in entry["inventory"]["families"]]
+            if (data["execution_complete"] is not True or data["payloads_validated"] is not False
+                    or entry["graph"] != graph or type(entry["generation"]) is not int or entry["generation"] < 1
+                    or {"namespace": "graphite.legacy.node", "name": "CallSiteNode", "version": "1"} not in families):
+                fail(f"facts inventory for {graph} lacks the expected typed legacy inventory")
+            want = {"content": [{"type": "text", "text": raw}]}
+        else:
+            if (data.get("code") != "facts_graph_not_loaded" or data.get("graph") != graph
+                    or data.get("execution_complete") is not False):
+                fail(f"missing facts graph returned an unexpected REST error: {raw}")
+            want = {"content": [{"type": "text", "text": "404 Not Found: " + raw}], "isError": True}
+        result = tool_text(stdio.request("tools/call", params))
+        status, raw_rpc = http(base, "POST", "/mcp", {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": params})
+        rpc = json.loads(raw_rpc)
+        if status != 200 or rpc.get("id") != 8 or rpc.get("jsonrpc") != "2.0":
+            fail(f"facts inventory for {graph}: unexpected HTTP MCP envelope: {raw_rpc[:200]}")
+        for transport, actual in [("stdio", result), ("HTTP MCP", tool_text(rpc))]:
+            if json.dumps(actual, sort_keys=True) != json.dumps(want, sort_keys=True):
+                fail(f"facts inventory for {graph}: {transport} differs from the REST result: {str(actual)[:200]}")
+            checks += 1
+
     # Node IDs are graph-local and the API has no all-graph node route (the Kotlin server
     # has none either), so these three tools require graph_id instead of answering 404.
     for tool in ("node", "outgoing", "incoming"):
@@ -177,7 +214,7 @@ def main():
 
     # The HTTP transport answers the same.
     status, body = http(base, "POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-    if status != 200 or [t["name"] for t in json.loads(body)["result"]["tools"]] != expected:
+    if status != 200 or json.dumps(json.loads(body)["result"]["tools"], sort_keys=True) != json.dumps(listed, sort_keys=True):
         fail(f"POST /mcp tools/list -> {status}: {body[:200]}")
     stdio_graphs = tool_text(stdio.request("tools/call", {"name": "graphs", "arguments": {}}))
     status, body = http(base, "POST", "/mcp",
