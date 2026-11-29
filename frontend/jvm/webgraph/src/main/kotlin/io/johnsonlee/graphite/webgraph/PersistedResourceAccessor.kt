@@ -56,7 +56,9 @@ internal object PersistedResourceStore {
     private val PERSISTED_SUFFIXES = setOf(".properties", ".yml", ".yaml", ".json", ".xml", ".txt")
 
     fun save(graph: Graph, dir: Path) {
-        val resources = collect(graph)
+        val accessor = graph.resources
+        if (accessor is UnavailableResourceAccessor) return
+        val resources = collect(accessor)
 
         DataOutputStream(BufferedOutputStream(Files.newOutputStream(dir.resolve(FILE_NAME)))).use { dos ->
             writeHeader(dos)
@@ -93,14 +95,14 @@ internal object PersistedResourceStore {
         }
     }
 
-    private fun collect(graph: Graph): List<PersistedResource> {
+    private fun collect(accessor: ResourceAccessor): List<PersistedResource> {
         val resources = linkedMapOf<String, PersistedResource>()
 
-        graph.resources.list("**")
+        accessor.list("**")
             .filter { shouldPersist(it.path) }
             .forEach { entry ->
                 runCatching {
-                    graph.resources.open(entry.path).use { input ->
+                    accessor.open(entry.path).use { input ->
                         PersistedResource(
                             path = entry.path,
                             source = entry.source,

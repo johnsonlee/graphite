@@ -19,6 +19,7 @@ import io.johnsonlee.graphite.graph.MethodPattern
 import io.johnsonlee.graphite.input.unavailableReason
 import java.io.Closeable
 import java.nio.file.Files
+import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -216,6 +217,35 @@ class GraphStructureRoundTripTest : GraphStoreTestFixture() {
             }
         } finally {
             dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `resaving a legacy graph keeps its resource inventory unavailable`() {
+        val root = Files.createTempDirectory("webgraph-legacy-resources")
+        try {
+            for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
+                assertMissingResourcesSurviveSave(root, mode)
+            }
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    private fun assertMissingResourcesSurviveSave(root: Path, mode: GraphStore.LoadMode) {
+        val source = root.resolve(mode.name)
+        val copy = root.resolve("${mode.name}-copy")
+        GraphStore.save(DefaultGraph.Builder().build(), source)
+        Files.delete(source.resolve("graph.resources"))
+        GraphStore.openDataset(source, mode).use { snapshot ->
+            GraphStore.save(snapshot.graph, copy)
+            GraphStore.save(snapshot.graph, source)
+        }
+        for (saved in listOf(source, copy)) {
+            assertTrue(Files.notExists(saved.resolve("graph.resources")), saved.toString())
+            GraphStore.openDataset(saved, mode).use { snapshot ->
+                assertTrue(snapshot.graph.resources.unavailableReason.orEmpty().contains("graph.resources"))
+            }
         }
     }
 
