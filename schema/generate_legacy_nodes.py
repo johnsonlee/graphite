@@ -10,6 +10,7 @@ sys.dont_write_bytecode = True
 from legacy_json_bindings import json_node_source
 from legacy_spill_bindings import spill_codec
 from legacy_edge_bindings import edge_outputs
+from legacy_projection_capabilities import legacy_projection_capabilities
 from legacy_public_bindings import public_outputs
 from legacy_value_bindings import value_outputs
 from legacy_ir_bindings import ir_outputs
@@ -180,6 +181,7 @@ def main():
     outputs[ROOT / "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/LegacyFrameFields.kt"] = kotlin_frame_validator(nodes, symbol, HEADER)
     outputs.update(edge_outputs(ROOT))
     outputs.update(public_outputs(ROOT, nodes, symbol))
+    outputs.update(legacy_projection_capabilities(ROOT, nodes))
     outputs.update(value_outputs(ROOT))
     outputs.update(metadata_outputs(ROOT))
     outputs.update(ir_outputs(ROOT, nodes))

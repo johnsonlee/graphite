@@ -1,0 +1,257 @@
+{
+  "source": {
+    "id": {
+      "namespace": "acme.http",
+      "name": "Request",
+      "version": "1"
+    },
+    "meaning": "HTTP request observed in a client.",
+    "roles": {
+      "verb": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "path": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "attempt": {
+        "value_type": {
+          "kind": "u64"
+        },
+        "required": false
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  },
+  "projection": {
+    "id": {
+      "namespace": "common.http",
+      "name": "RequestView",
+      "revision": "1"
+    },
+    "meaning": "POST request path with its observed attempt number, when supplied.",
+    "fields": {
+      "route": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "attempt": {
+        "value_type": {
+          "kind": "u64"
+        },
+        "required": false
+      }
+    },
+    "dependencies": [],
+    "bindings": [
+      {
+        "id": "acme-request",
+        "source": {
+          "namespace": "acme.http",
+          "name": "Request",
+          "version": "1"
+        },
+        "required": [],
+        "plan": {
+          "operation": {
+            "namespace": "graphite.structural",
+            "name": "select-map",
+            "version": "1"
+          },
+          "parameters": {
+            "kind": "record",
+            "value": {
+              "roles": {
+                "kind": "record",
+                "value": {
+                  "route": {
+                    "kind": "string",
+                    "value": "path"
+                  },
+                  "attempt": {
+                    "kind": "string",
+                    "value": "attempt"
+                  }
+                }
+              },
+              "predicates": {
+                "kind": "list",
+                "value": [
+                  {
+                    "kind": "record",
+                    "value": {
+                      "op": {
+                        "kind": "string",
+                        "value": "equals"
+                      },
+                      "role": {
+                        "kind": "string",
+                        "value": "verb"
+                      },
+                      "value": {
+                        "kind": "string",
+                        "value": "POST"
+                      }
+                    }
+                  },
+                  {
+                    "kind": "record",
+                    "value": {
+                      "op": {
+                        "kind": "string",
+                        "value": "present"
+                      },
+                      "role": {
+                        "kind": "string",
+                        "value": "path"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "future": {
+    "id": {
+      "namespace": "common.http",
+      "name": "RequestView",
+      "revision": "future-2"
+    },
+    "meaning": "POST request path with its observed attempt number, when supplied.",
+    "fields": {
+      "route": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "attempt": {
+        "value_type": {
+          "kind": "u64"
+        },
+        "required": false
+      }
+    },
+    "dependencies": [],
+    "bindings": [
+      {
+        "id": "acme-request",
+        "source": {
+          "namespace": "acme.http",
+          "name": "Request",
+          "version": "1"
+        },
+        "required": [],
+        "plan": {
+          "operation": {
+            "namespace": "acme.future",
+            "name": "normalize",
+            "version": "9"
+          },
+          "parameters": {
+            "kind": "list",
+            "value": [
+              {
+                "kind": "u64",
+                "value": "18446744073709551615"
+              },
+              {
+                "kind": "null"
+              },
+              {
+                "kind": "u64",
+                "value": "18446744073709551615"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "records": [
+    {
+      "reference": {
+        "scope": "snapshot:A",
+        "definition": {
+          "namespace": "acme.http",
+          "name": "Request",
+          "version": "1"
+        },
+        "id": "C7"
+      },
+      "roles": {
+        "verb": {
+          "kind": "string",
+          "value": "POST"
+        },
+        "path": {
+          "kind": "string",
+          "value": "/refund"
+        }
+      }
+    },
+    {
+      "reference": {
+        "scope": "snapshot:A",
+        "definition": {
+          "namespace": "acme.http",
+          "name": "Request",
+          "version": "1"
+        },
+        "id": "C8"
+      },
+      "roles": {
+        "verb": {
+          "kind": "string",
+          "value": "GET"
+        },
+        "path": {
+          "kind": "string",
+          "value": "/refund"
+        },
+        "attempt": {
+          "kind": "u64",
+          "value": "18446744073709551615"
+        }
+      }
+    }
+  ],
+  "expected": [
+    {
+      "projection": {
+        "namespace": "common.http",
+        "name": "RequestView",
+        "revision": "1"
+      },
+      "binding": "acme-request",
+      "source": {
+        "scope": "snapshot:A",
+        "definition": {
+          "namespace": "acme.http",
+          "name": "Request",
+          "version": "1"
+        },
+        "id": "C7"
+      },
+      "roles": {
+        "route": {
+          "kind": "string",
+          "value": "/refund"
+        }
+      }
+    },
+    null
+  ]
+}

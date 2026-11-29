@@ -29,6 +29,14 @@ dependencies {
 
 tasks.processTestResources {
     from(rootProject.file("backend/schema/tests/fixtures")) {
-        include("*_producer.jsonl")
+        include("*_producer.jsonl", "qualification_*.jsonl", "projection_*.json")
+    }
+}
+
+
+// Publish the same generated historical contracts as the native reader.
+tasks.processResources {
+    from(rootProject.file("backend/schema/src/projection/legacy_capabilities.json")) {
+        into("io/johnsonlee/graphite/schema/projection")
     }
 }

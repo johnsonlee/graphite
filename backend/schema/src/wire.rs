@@ -55,10 +55,26 @@ fn check_wire_limits(bytes: &[u8]) -> Result<(), SchemaError> {
 
 pub fn encode_record(record: &FactRecord) -> Result<Vec<u8>, SchemaError> {
     // Check typed values before recursive serialization of caller-built records.
-    let mut remaining = super::registry::MAX_ELEMENTS
-        .checked_sub(record.roles.len())
-        .ok_or(SchemaError::Limit("fields and values per item"))?;
-    let mut pending: Vec<_> = record.roles.values().map(|v| (v, 1)).collect();
+    check_value_shape(&record.roles)?;
+    encode_bounded(record)
+}
+
+pub(crate) fn check_value_shape(roles: &BTreeMap<String, crate::Value>) -> Result<(), SchemaError> {
+    let mut remaining = super::registry::MAX_ELEMENTS;
+    check_values(roles.values(), &mut remaining)
+}
+
+pub(crate) fn check_values<'a>(
+    values: impl Iterator<Item = &'a crate::Value>,
+    remaining: &mut usize,
+) -> Result<(), SchemaError> {
+    let mut pending = Vec::new();
+    for v in values {
+        *remaining = remaining
+            .checked_sub(1)
+            .ok_or(SchemaError::Limit("fields and values per item"))?;
+        pending.push((v, 1));
+    }
     while let Some((value, level)) = pending.pop() {
         if level > super::registry::MAX_VALUE_DEPTH {
             return Err(SchemaError::Limit("value nesting depth"));
@@ -69,13 +85,13 @@ pub fn encode_record(record: &FactRecord) -> Result<Vec<u8>, SchemaError> {
             crate::Value::Record(fields) => fields.len(),
             _ => 0,
         };
-        remaining = remaining
+        *remaining = remaining
             .checked_sub(children)
             .ok_or(SchemaError::Limit("fields and values per item"))?;
         match value {
             crate::Value::ListTree(tokens) => {
                 crate::visit_tree_leaves(tokens, |_, value| {
-                    remaining = remaining
+                    *remaining = remaining
                         .checked_sub(1)
                         .ok_or(SchemaError::Limit("fields and values per item"))?;
                     pending.push((value, level + 1));
@@ -87,6 +103,10 @@ pub fn encode_record(record: &FactRecord) -> Result<Vec<u8>, SchemaError> {
             _ => {}
         }
     }
+    Ok(())
+}
+
+pub(crate) fn encode_bounded<T: Serialize>(item: &T) -> Result<Vec<u8>, SchemaError> {
     struct Bounded(Vec<u8>);
     impl Write for Bounded {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -101,7 +121,7 @@ pub fn encode_record(record: &FactRecord) -> Result<Vec<u8>, SchemaError> {
         }
     }
     let mut out = Bounded(Vec::new());
-    serde_json::to_writer(&mut out, record)?;
+    serde_json::to_writer(&mut out, item)?;
     check_wire_limits(&out.0)?;
     Ok(out.0)
 }

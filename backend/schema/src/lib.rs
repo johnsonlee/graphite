@@ -6,6 +6,8 @@
 //! identities, allowing forward references without silently accepting missing ones.
 
 mod model;
+pub mod projection;
+pub mod qualification;
 mod registry;
 mod selection;
 pub mod system;

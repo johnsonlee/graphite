@@ -1,5 +1,10 @@
 package io.johnsonlee.graphite.schema
 
+import io.johnsonlee.graphite.schema.projection.ProjectionApplicability
+import io.johnsonlee.graphite.schema.projection.PublishedProjection
+import io.johnsonlee.graphite.schema.qualification.Item
+import io.johnsonlee.graphite.schema.qualification.QualificationInventory
+
 /** Names a semantic definition, independently of the producer and physical format versions. */
 data class DefinitionId(val namespace: String, val name: String, val version: String)
 
@@ -91,6 +96,10 @@ data class FamilyInventory(val definition: FactDefinition, val count: ULong)
  * Each call to [records] must return a fresh traversal of the same producer snapshot.
  */
 interface FactDataset {
+    val projectionApplicability: List<ProjectionApplicability> get() = emptyList()
+    val projections: List<PublishedProjection> get() = emptyList()
+    val qualification: QualificationInventory? get() = null
+    fun qualificationItems(): Sequence<Item> = emptySequence()
     val dependencies: List<SnapshotDependency> get() = emptyList()
     val scope: String
     val baseBinding: String

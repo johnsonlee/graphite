@@ -1,0 +1,36 @@
+[
+  {
+    "projection": {
+      "namespace": "common.http",
+      "name": "RequestView",
+      "revision": "1"
+    },
+    "scope": "snapshot:JVM",
+    "bindings": {
+      "acme-request": {
+        "status": "applicable"
+      },
+      "native-request": {
+        "status": "inapplicable",
+        "reason": "snapshot:JVM contains only its selected input format"
+      }
+    }
+  },
+  {
+    "projection": {
+      "namespace": "common.http",
+      "name": "RequestView",
+      "revision": "1"
+    },
+    "scope": "snapshot:native",
+    "bindings": {
+      "acme-request": {
+        "status": "inapplicable",
+        "reason": "snapshot:native contains only its selected input format"
+      },
+      "native-request": {
+        "status": "applicable"
+      }
+    }
+  }
+]

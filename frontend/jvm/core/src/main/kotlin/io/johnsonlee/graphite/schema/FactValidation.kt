@@ -19,11 +19,17 @@ class FactRegistry(definitions: Iterable<FactDefinition>) {
         byId.values.forEach { definition -> definition.dependencies.forEach { get(it) } }
     }
 
+    fun definitionOrNull(id: DefinitionId): FactDefinition? = byId[id]
+
     operator fun get(id: DefinitionId): FactDefinition = requireNotNull(byId[id]) { "Missing definition: $id" }
 
     /** Validates presence, shape and references. Null resolver performs structural checks only. */
     fun validate(record: FactRecord, resolver: FactReferenceResolver? = null) {
         get(record.reference.definition).validateShape(record, resolver)
+    }
+
+    internal fun validateRoles(id: DefinitionId, roles: Map<String, FactValue>, resolver: FactReferenceResolver) {
+        ValidationBudget().checkFields(get(id).roles, roles, resolver)
     }
 
     internal fun identity(record: FactRecord): List<java.nio.ByteBuffer>? {
@@ -47,7 +53,7 @@ fun FactDefinition.validateDeclaration() {
     val budget = ValidationBudget()
     for ((key, role) in roles) {
         checkName(key)
-        budget.checkType(role.valueType, this, 1)
+        budget.checkType(role.valueType, { it == id || it in dependencies }, 1)
     }
 }
 
@@ -58,12 +64,12 @@ fun FactDefinition.validateShape(record: FactRecord, resolver: FactReferenceReso
     ValidationBudget().checkFields(roles, record.roles, resolver)
 }
 
-private fun checkName(name: String) {
+internal fun checkName(name: String) {
     require(name.isNotBlank() && name.none(Char::isISOControl)) { "Invalid schema identifier" }
     checkText(name, MAX_NAME_BYTES)
 }
 
-private fun checkText(text: String, maxBytes: Int = MAX_TEXT_BYTES) {
+internal fun checkText(text: String, maxBytes: Int = MAX_TEXT_BYTES) {
     require(text.length <= maxBytes) { "Schema text exceeds byte limit" }
     // Kotlin can hold isolated UTF-16 surrogates. The Rust string contract requires Unicode scalars.
     var i = 0
@@ -80,13 +86,13 @@ private fun checkText(text: String, maxBytes: Int = MAX_TEXT_BYTES) {
     require(!needsByteCount || text.toByteArray(Charsets.UTF_8).size <= maxBytes) { "Schema text exceeds byte limit" }
 }
 
-private fun checkId(id: DefinitionId) {
+internal fun checkId(id: DefinitionId) {
     checkName(id.namespace)
     checkName(id.name)
     checkName(id.version)
 }
 
-private fun checkReference(reference: RecordRef) {
+internal fun checkReference(reference: RecordRef) {
     checkName(reference.scope)
     checkId(reference.definition)
     checkName(reference.id)
@@ -124,34 +130,35 @@ internal fun validateSelectionValues(values: Iterable<Pair<FactValue, FactType>>
     values.forEach { (value, type) -> budget.checkValue(value, type, null) }
 }
 
-private class ValidationBudget {
-    private var remaining = MAX_ELEMENTS
+internal class ValidationBudget(initialBudget: Int = MAX_ELEMENTS) {
+    internal var remaining = initialBudget
+        private set
 
-    private fun consume(count: Int = 1) {
+    internal fun consume(count: Int = 1) {
         require(remaining >= count) { "Too many fields or values" }
         remaining -= count
     }
 
-    fun checkType(type: FactType, definition: FactDefinition, depth: Int) {
+    fun checkType(type: FactType, hasDependency: (DefinitionId) -> Boolean, depth: Int) {
         consume()
         require(depth <= MAX_TYPE_DEPTH) { "Schema type nesting exceeds $MAX_TYPE_DEPTH" }
         when (type) {
-            is FactType.Nullable -> checkType(type.inner, definition, depth + 1)
-            is FactType.ListOf -> checkType(type.element, definition, depth + 1)
+            is FactType.Nullable -> checkType(type.inner, hasDependency, depth + 1)
+            is FactType.ListOf -> checkType(type.element, hasDependency, depth + 1)
             is FactType.Opaque -> checkName(type.grammar)
-            is FactType.RecordRef -> require(type.definition == definition.id || type.definition in definition.dependencies) {
+            is FactType.RecordRef -> require(hasDependency(type.definition)) {
                 "Reference type missing from dependencies: ${type.definition}"
             }
             is FactType.ListTree -> {
                 require(type.variants.isNotEmpty()) { "List tree requires a leaf variant" }
                 type.variants.forEach { (name, leafType) ->
                     checkName(name)
-                    checkType(leafType, definition, depth + 1)
+                    checkType(leafType, hasDependency, depth + 1)
                 }
             }
             is FactType.Record -> type.fields.forEach { (key, role) ->
                 checkName(key)
-                checkType(role.valueType, definition, depth + 1)
+                checkType(role.valueType, hasDependency, depth + 1)
             }
             is FactType.Scalar -> Unit
         }
@@ -262,13 +269,20 @@ fun FactDataset.validateInventory() {
 /** Validates the supplied, content-bound family views in one disk-backed occurrence and identity index.
  * The caller verifies the immutable dependency snapshots and composes the selected definition closure.
  */
-fun validateFactRecords(datasets: List<FactDataset>, nodeExists: (String, UInt) -> Boolean) {
+fun validateFactRecords(datasets: List<FactDataset>, nodeExists: (String, UInt) -> Boolean) =
+    withValidatedFactRecords(datasets, nodeExists) { }
+
+/** Exact membership of the validated rows is available for the duration of [checked]. */
+fun withValidatedFactRecords(
+    datasets: List<FactDataset>, nodeExists: (String, UInt) -> Boolean,
+    checked: ((RecordRef) -> Boolean) -> Unit
+) {
     val ordinals = mutableMapOf<Pair<String, DefinitionId>, Int>()
     datasets.forEach { dataset ->
         dataset.validateInventory()
         dataset.inventory.forEach { ordinals[dataset.scope to it.definition.id] = ordinals.size }
     }
-    if (ordinals.isEmpty()) return
+    if (ordinals.isEmpty()) return checked { false }
     FactKeys().use { keys ->
         for (dataset in datasets) {
             val scopes = dataset.dependencies.mapTo(mutableSetOf(dataset.scope)) { it.scope }
@@ -288,6 +302,9 @@ fun validateFactRecords(datasets: List<FactDataset>, nodeExists: (String, UInt) 
             }
         }
         keys.verifyTargets()
+        checked { reference ->
+            ordinals[reference.scope to reference.definition]?.let { keys.contains(recordKey(it, reference.id)) } == true
+        }
     }
 }
 

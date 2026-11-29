@@ -138,6 +138,8 @@ internal class FactKeys(private val hash: (ByteArray) -> Long = keyHash()) : Aut
         return true
     }
 
+    fun contains(key: ByteArray): Boolean = find(hash(key), key) < 0
+
     fun requireTarget(key: ByteArray) { append(pending, key) }
 
     fun verifyTargets() {

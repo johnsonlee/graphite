@@ -143,11 +143,20 @@ impl Registry {
         resolver: Option<&dyn ReferenceResolver>,
     ) -> Result<(), SchemaError> {
         record.reference.validate()?;
+        self.check_roles(&record.reference.definition, &record.roles, resolver)
+    }
+
+    pub(crate) fn check_roles(
+        &self,
+        id: &DefinitionId,
+        roles: &BTreeMap<String, crate::Value>,
+        resolver: Option<&dyn ReferenceResolver>,
+    ) -> Result<(), SchemaError> {
         let def = self
-            .definition(&record.reference.definition)
-            .ok_or_else(|| SchemaError::MissingDefinition(record.reference.definition.clone()))?;
+            .definition(id)
+            .ok_or_else(|| SchemaError::MissingDefinition(id.clone()))?;
         let mut budget = MAX_ELEMENTS;
-        check_fields(&def.roles, &record.roles, resolver, &mut budget)
+        check_fields(&def.roles, roles, resolver, &mut budget)
     }
 }
 
@@ -190,14 +199,19 @@ fn check_definition(def: &Definition) -> Result<(), SchemaError> {
     let mut budget = MAX_ELEMENTS;
     for (key, role) in &def.roles {
         name(key)?;
-        check_type(&role.value_type, def, 1, &mut budget)?;
+        check_type(
+            &role.value_type,
+            &|id| id == &def.id || def.dependencies.contains(id),
+            1,
+            &mut budget,
+        )?;
     }
     Ok(())
 }
 
-fn check_type(
+pub(crate) fn check_type(
     ty: &ValueType,
-    def: &Definition,
+    allowed_ref: &impl Fn(&DefinitionId) -> bool,
     depth: usize,
     budget: &mut usize,
 ) -> Result<(), SchemaError> {
@@ -206,11 +220,11 @@ fn check_type(
         return Err(SchemaError::Limit("value type nesting depth"));
     }
     match ty {
-        ValueType::Nullable { inner } => check_type(inner, def, depth + 1, budget)?,
-        ValueType::List { element, .. } => check_type(element, def, depth + 1, budget)?,
+        ValueType::Nullable { inner } => check_type(inner, allowed_ref, depth + 1, budget)?,
+        ValueType::List { element, .. } => check_type(element, allowed_ref, depth + 1, budget)?,
         ValueType::Opaque { grammar } => name(grammar)?,
         ValueType::RecordRef { definition } => {
-            if &def.id != definition && !def.dependencies.contains(definition) {
+            if !allowed_ref(definition) {
                 return Err(invalid(format!(
                     "reference type {definition:?} missing from declared dependencies"
                 )));
@@ -222,13 +236,13 @@ fn check_type(
             }
             for (variant, ty) in variants {
                 name(variant)?;
-                check_type(ty, def, depth + 1, budget)?;
+                check_type(ty, allowed_ref, depth + 1, budget)?;
             }
         }
         ValueType::Record { fields } => {
             for (key, field) in fields {
                 name(key)?;
-                check_type(&field.value_type, def, depth + 1, budget)?;
+                check_type(&field.value_type, allowed_ref, depth + 1, budget)?;
             }
         }
         _ => {}

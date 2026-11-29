@@ -1,5 +1,9 @@
 package io.johnsonlee.graphite.schema
 
+import io.johnsonlee.graphite.schema.projection.ProjectionWire
+import io.johnsonlee.graphite.schema.projection.validateApplicability
+import io.johnsonlee.graphite.schema.qualification.QualificationInventory
+
 /** JSON-compatible objects for the shared graphite-schema contract. Serialization belongs to the transport. */
 object FactWire {
     private const val MAX_WIRE_DEPTH = 96
@@ -9,6 +13,7 @@ object FactWire {
     private const val HEX_RADIX = 16
     private const val F32_HEX_DIGITS = 8
     private const val F64_HEX_DIGITS = 16
+    private const val VERSION = "version"
     private const val SCOPE = "scope"
     private const val DEFINITION = "definition"
 
@@ -19,9 +24,29 @@ object FactWire {
             mapOf(DEFINITION to definition(family.definition), "count" to family.count.toString().toBigInteger())
         },
         "runs" to dataset.runs.map(::provenance), "coverage" to dataset.coverage.map(::coverage)
-    ) + if (dataset.dependencies.isEmpty()) emptyMap() else mapOf("dependencies" to dataset.dependencies.map {
+    ) + extraInventory(dataset) + if (dataset.dependencies.isEmpty()) emptyMap() else mapOf("dependencies" to dataset.dependencies.map {
         mapOf(SCOPE to it.scope, "base_binding" to it.baseBinding, "catalog_sha256" to it.catalogSha256)
     })
+
+    private fun extraInventory(dataset: FactDataset): Map<String, Any> = buildMap {
+        dataset.qualification?.let { put("qualification", qualification(it)) }
+        if (dataset.projectionApplicability.isNotEmpty()) {
+            validateApplicability(dataset.scope, dataset.projections, dataset.projectionApplicability)
+            put("projection_applicability", dataset.projectionApplicability.map(ProjectionWire::applicability))
+        }
+        if (dataset.projections.isNotEmpty()) {
+            put("projections", ProjectionWire.declarations(dataset.projections))
+        }
+    }
+
+    fun qualification(inventory: QualificationInventory): Map<String, Any> {
+        inventory.validate()
+        val c = inventory.counts
+        return mapOf(VERSION to inventory.version.toLong(), "counts" to mapOf(
+            "runs" to c.runs, "bases" to c.bases, "batches" to c.batches, "batch_members" to c.batchMembers,
+            "assignments" to c.assignments, "domains" to c.domains, "claims" to c.claims
+        ).mapValues { it.value.toString().toBigInteger() })
+    }
 
     fun definition(definition: FactDefinition): Map<String, Any> = mapOf(
         "id" to id(definition.id),
@@ -55,16 +80,16 @@ object FactWire {
     )
 
     fun provenance(run: RunProvenance): Map<String, Any?> = mapOf(
-        "run_id" to run.runId, "producer" to run.producer, "version" to run.version,
+        "run_id" to run.runId, "producer" to run.producer, VERSION to run.version,
         "inputs" to run.inputs, "options" to run.options
     )
 
-    private fun id(id: DefinitionId) = mapOf("namespace" to id.namespace, "name" to id.name, "version" to id.version)
+    internal fun id(id: DefinitionId) = mapOf("namespace" to id.namespace, "name" to id.name, VERSION to id.version)
 
-    private fun reference(reference: RecordRef) =
+    internal fun reference(reference: RecordRef) =
         mapOf(SCOPE to reference.scope, DEFINITION to id(reference.definition), "id" to reference.id)
 
-    private fun roles(roles: Map<String, FactRole>): Map<String, Any> =
+    internal fun roles(roles: Map<String, FactRole>): Map<String, Any> =
         roles.mapValues { (_, role) -> mapOf("value_type" to type(role.valueType), "required" to role.required) }
 
     private fun type(type: FactType): Map<String, Any> = when (type) {
@@ -82,8 +107,9 @@ object FactWire {
 
     private fun tagged(kind: String, payload: Any) = mapOf("kind" to kind, "value" to payload)
 
-    private class ValueEncoder {
-        private var remaining = MAX_ELEMENTS
+    internal class ValueEncoder(initialBudget: Int = MAX_ELEMENTS) {
+        var remaining = initialBudget
+            private set
 
         private fun consume(count: Int) {
             require(count <= remaining) { "Too many fields or values" }
