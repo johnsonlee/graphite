@@ -1228,6 +1228,12 @@ released the instant its holder is dropped; wait for it with a deadline, and ass
 property that holds under interference (never two winners) separately from the one that needs
 the resource free (one winner).
 
+The executable case has a fix that needs no waiting: a test that writes a stub and runs it
+writes it from a child process (`cli/src/test_stub.rs`, a shell that redirects into the file
+and exits). The test process then never holds the stub open for writing, so no fork of it
+can, and the run cannot be busy. A third occurrence (`build.rs`, once in CI) is what it took
+to stop retrying per test and remove the descriptor from the process that forks.
+
 ### The Build JDK Must Not Shape a Baseline's Bytecode
 
 `GraphParityRegressionTest` failed on JDK 21 with 41 facts missing, all of

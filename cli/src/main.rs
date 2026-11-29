@@ -24,6 +24,8 @@ mod fold;
 mod frontend;
 mod install;
 mod pack;
+#[cfg(all(test, unix))]
+mod test_stub;
 
 use clap::{Parser, Subcommand};
 use graphite_cypher::context::GraphContext;
