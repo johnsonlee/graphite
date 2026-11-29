@@ -59,7 +59,7 @@ chain is a use-case acceptance test. What is not solved is stated as not solved.
 | 3 | Data safety and corruption | Addressed, with an explicit contract: same-size damage is detected only by verification | `truncation.txt`, `bitflip-fuzz.txt`, `jvm-storage-safety.txt` |
 | 4 | JVM/Rust error and JSON drift | Addressed for every case the differential covers (60 of 228 diverged at baseline, 0 now). Full engine equivalence is not proven | `cli-differential.txt` |
 | 5 | Query service: paging, wide hierarchy, capabilities | Addressed, with stated limits | `query-service.txt` |
-| 6 | Memory/scale: process-wide ids, max-id-sized indexes | Repeated-build drift fixed. Every writer bounds the id space by the node count (the loader numbers from 1, the importer refuses a gap, the JVM writer refuses a span past 4× the nodes or 2^20 more), so every per-id index is proportional to the node count. On the final head every one of the 73 query cases over the 64 graphs executes fewer instructions than the base (median −4.05%; `78762ca` executed more for 67, from four causes removed by Attempts 329 to 333), with identical answers. The repeated pressure protocol, run with the base against a copy of itself as control, finds no case slower in all eight cells at p50 or p95 and the candidate's "slower in both orders" counts within the control's range in every round on the final binary (the control gives 6 to 21); peak RSS is within 0.6% in every run and loading costs +0.3% instructions (author-run, Linux; CPU time is not decidable on that host: one binary differs from its copy by −12% to +12%) | section 6 |
+| 6 | Memory/scale: process-wide ids, max-id-sized indexes | Repeated-build drift fixed. Every writer bounds the id space by the node count (the loader numbers from 1, the importer refuses a gap, the JVM writer refuses a span past 4× the nodes or 2^20 more), so every per-id index is proportional to the node count. On the final head every one of the 73 query cases over the 64 graphs executes fewer instructions than the base (median −4.05%; `78762ca` executed more for 67, from four causes removed by Attempts 329 to 333), with identical answers. The repeated pressure protocol, run with the base against a copy of itself as control, finds no case slower in all eight cells at p50 or p95 (the control has one), and "slower in both orders of a round" counts of 6 to 19 (p50) and 12 to 20 (p95) for the final binary where a binary against itself gives 6 to 21 and 10 to 21; peak RSS is within 0.6% in every run and loading costs +0.3% instructions (author-run, Linux; CPU time is not decidable on that host: one binary differs from its copy by −12% to +12%) | section 6 |
 | 7 | Engineering: scheduling-sensitive tests, slow verification | Eleven scheduling-, order-, collector- or host-sensitive tests made deterministic, and the product race one of them exposed fixed. The complete path is measured per job and task; its two serial stages run in parallel (locally 9.4→7.2 min and 2.1→1.1 min; hosted medians 17.5→16.4 min for the unit-test job and 18.4→16.1 for the Rust job, over 10 to 18 runs a side). The longest job, the benchmark, is unchanged | section 7 |
 | 8 | Framework-semantic extension layer | The documented extension write API now exists (it did not), and a framework layer exists at read time: container rules as data, with two views over what a graph persists, endpoints and dependency-injection wiring (REST, MCP, capabilities). No frontend knows a framework | section 8 |
 
@@ -687,10 +687,13 @@ final one. All 32 runs completed without an error or an incomplete response.
 | isolated p95, 68 cases | slower 11, 13, 13, 16; faster 19, 22, 18, 26 | slower 6, 8, 8, 20; faster 30, 33, 27, 8 |
 
 So "slower in both orders of one pair" is true of 6 to 21 of the 73 cases at p50, and of 10 to
-21 at p95, when both arms are the same binary: the 18 (p50) and 16 (p95) the review counted
-for `78762ca` are inside what the protocol reports for no difference at all. The candidate's
-counts are inside the control's range in every round of the second execution and in the first
-two of the first. They are above it in the third round of the first execution at pressure p95
+21 at p95, when both arms are the same binary (the eight control rounds of the two
+executions; 6 to 11 and 10 to 19 in the second alone): the 18 (p50) and 16 (p95) the review
+counted for `78762ca` are inside what the protocol reports for no difference at all. Against
+those eight control rounds, the candidate's counts are inside the range in every round of the
+second execution and in the first two of the first; within the second execution alone its
+fourth round is above its own control at pressure p50 (19 against 11) and its third at p95
+(20 against 19). They are above it in the third round of the first execution at pressure p95
 (23 against the control's highest 21) and in its fourth at pressure p50 (24 against 21), at
 pressure p95 (25 against 21) and at isolated p50 (26 against the control's highest 23); the
 statistic over eight cells below is what says whether any case does so repeatedly.
