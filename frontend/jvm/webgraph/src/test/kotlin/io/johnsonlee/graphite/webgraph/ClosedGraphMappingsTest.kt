@@ -265,16 +265,24 @@ class ClosedGraphMappingsTest {
                 requests()
                 System.gc()
             }
+        var closedBefore: Graph? = null
         for (dir in dirs) {
             val graph = loadMappedGraph(dir, false, persistentCallSiteStringIndex = false, closedMappings = mappings)
             assertTrue(graph.nodes(Node::class.java).count() > 200)
             assertTrue(mappedFilesOf(dir).isNotEmpty(), "an open graph maps its files")
             (graph as Closeable).close()
+            // The graph closed before this one is held until here, so this close found it counted and asked. Left to the
+            // collector, a collection of its own between two closes releases it first and the close has nothing to ask for:
+            // the count below was 4 of 5 once, on a busy host.
+            Reference.reachabilityFence(closedBefore)
+            closedBefore = graph
         }
         assertEquals(GRAPHS - 1, requests.count)
-        // Each graph but the last was unreachable when a later close asked. This test asks for no collection of its own: the
-        // requests made by the closes are what unmaps the files, once the collector's cleaner thread has run.
-        awaitWithoutCollecting("the closed graphs' files to be unmapped") { dirs.dropLast(1).all { mappedFilesOf(it).isEmpty() } }
+        // A graph was let go one close after its own, so every graph but the last two was unreachable when a later close
+        // asked. This test asks for no collection of its own: the requests made by the closes are what unmaps the files,
+        // once the collector's cleaner thread has run.
+        awaitWithoutCollecting("the closed graphs' files to be unmapped") { dirs.dropLast(2).all { mappedFilesOf(it).isEmpty() } }
+        Reference.reachabilityFence(closedBefore)
     }
 
     /** A function of its own: once it returns, no frame holds the graph it closed. */
