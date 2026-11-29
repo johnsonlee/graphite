@@ -114,3 +114,5 @@
 ## 854ac069 的托管验证
 
 累计 [JVM 工作流](https://github.com/johnsonlee/graphite/actions/runs/46267792296)、[Apple 工作流](https://github.com/johnsonlee/graphite/actions/runs/46267792393)、[Web 工作流](https://github.com/johnsonlee/graphite/actions/runs/46267792416) 与 [Cypher TCK](https://github.com/johnsonlee/graphite/actions/runs/46267792422) 已通过。这补齐了编译单元增量的 Apple Linux 与 Xcode 交接托管证据，也验证了 Web 生产器版本检查修复。在本记录时点，[Rust Linux 互通工作流](https://github.com/johnsonlee/graphite/actions/runs/46267792423) 与[配对 benchmark](https://github.com/johnsonlee/graphite/actions/runs/46267792275) 仍在运行。这些运行不包含后续 APK 平台修复，也不构成正式性能验收。
+
+Rust 工作流随后通过 fixture 互通和索引等价检查，但 1,039 项服务对照中有两项失败：OpenAPI 与 Swagger 文档包含新增的原生服务专属 `/api/facts` 路由。修复 `8886f839` 按已发布契约核验这条路径的完整定义，确认 JVM 文档没有广告该接口，并保留每条公共路径的严格对照。同一服务的两个文档别名必须一致。实际 HTTP 检查覆盖原生 inventory 和图未加载错误，覆盖检查也计入动态添加的路由。JSON 布尔值不能与数字判为相等。10 项定向测试和全部 1,042 项真实双服务对照通过；独立修改未知路径、布尔字段和公共描述的变体均被拒绝。源码相同的提交 `95795052` 的证据位于 `/private/tmp/graphite-openapi-parity.D2mQ7cHI/`。既有内部 `single` 来源占位例外仍明确报告，不属于本次修复。修复后的托管验证仍待完成。
