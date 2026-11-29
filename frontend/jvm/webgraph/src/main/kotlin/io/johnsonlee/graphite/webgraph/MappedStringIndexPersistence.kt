@@ -140,7 +140,7 @@ internal fun MappedGraphContext.persistPreparedCallSiteStringIndex(): Boolean =
             checkCallSiteIndexPersistenceInterrupted()
             replaceAtomically(temporary, callSiteStringIndexFile)
             temporary = null
-            true
+            GraphReaderCaches.publish(callSiteStringIndexFile.parent, callSiteStringIndexFile.fileName.toString())
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

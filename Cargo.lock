@@ -564,6 +564,8 @@ dependencies = [
  "clap",
  "graphite-cypher",
  "graphite-explore",
+ "graphite-native",
+ "graphite-schema",
  "graphite-storage",
  "rustix",
  "same-file",
@@ -599,6 +601,7 @@ dependencies = [
  "chrono",
  "clap",
  "graphite-cypher",
+ "graphite-schema",
  "graphite-storage",
  "indexmap",
  "parking_lot",
@@ -606,6 +609,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
  "tower",
@@ -615,19 +619,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphite-native"
+version = "2.5.0"
+dependencies = [
+ "anyhow",
+ "graphite-schema",
+ "graphite-storage",
+ "object",
+ "sha2",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
+name = "graphite-schema"
+version = "2.5.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "graphite-storage"
 version = "2.5.0"
 dependencies = [
  "crc32fast",
+ "flate2",
+ "graphite-schema",
  "hashbrown",
  "indexmap",
  "memchr",
  "memmap2",
  "parking_lot",
  "rayon",
+ "rustix",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror",
 ]
 
@@ -1054,6 +1085,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "object"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11dbdb66876026054e4ffc8d757d862bdf5df5aebd5c0b95a41f17832a94f7d2"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

@@ -8,6 +8,7 @@ import io.johnsonlee.graphite.core.ConstantNode
 import io.johnsonlee.graphite.core.DataFlowEdge
 import io.johnsonlee.graphite.core.DataFlowKind
 import io.johnsonlee.graphite.core.IntConstant
+import io.johnsonlee.graphite.core.LegacyNodeTags
 import io.johnsonlee.graphite.core.LocalDefinition
 import io.johnsonlee.graphite.core.LocalVariable
 import io.johnsonlee.graphite.core.MethodDescriptor
@@ -234,9 +235,9 @@ class ClassConstantPersistenceTest {
 
     @Test
     fun `the record carries tag 16 and the descriptor as a string`() {
-        assertEquals(16, NodeSerializer.TAG_CLASS_CONSTANT)
-        assertEquals(NodeSerializer.TAG_CLASS_CONSTANT, graphNodeTagOf(ClassConstant(NodeId(1), "[I")))
-        assertEquals(ClassConstant::class.java, nodeClassForTag(NodeSerializer.TAG_CLASS_CONSTANT))
+        assertEquals(16, LegacyNodeTags.TAG_CLASS_CONSTANT)
+        assertEquals(LegacyNodeTags.TAG_CLASS_CONSTANT, graphNodeTagOf(ClassConstant(NodeId(1), "[I")))
+        assertEquals(ClassConstant::class.java, nodeClassForTag(LegacyNodeTags.TAG_CLASS_CONSTANT))
         val strings = mutableSetOf<String>()
         collectNodeStrings(ClassConstant(NodeId(1), "Lsample/Payload;"), strings)
         assertEquals(setOf("Lsample/Payload;"), strings)

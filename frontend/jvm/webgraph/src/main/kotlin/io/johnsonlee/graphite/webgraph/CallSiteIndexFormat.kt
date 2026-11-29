@@ -4,14 +4,6 @@ import io.johnsonlee.graphite.core.checkThreadInterrupted
 import java.util.concurrent.CancellationException
 import java.util.zip.CRC32
 
-internal fun callSiteStringPropertyIndex(property: String): Int = when (property) {
-    CALLER_CLASS_PROPERTY -> CALLER_CLASS_PROPERTY_INDEX
-    CALLER_NAME_PROPERTY -> CALLER_NAME_PROPERTY_INDEX
-    CALLEE_CLASS_PROPERTY -> CALLEE_CLASS_PROPERTY_INDEX
-    CALLEE_NAME_PROPERTY -> CALLEE_NAME_PROPERTY_INDEX
-    else -> -1
-}
-
 internal fun checkCallSiteIndexInterrupted() {
     checkThreadInterrupted { CancellationException("Mapped CallSite string index work interrupted") }
 }
@@ -47,24 +39,6 @@ internal fun CRC32.updateLong(value: Long) {
         update(((value ushr (byteIndex * Byte.SIZE_BITS)) and CALL_SITE_INDEX_BYTE_MASK.toLong()).toInt())
     }
 }
-
-internal const val CALLER_CLASS_PROPERTY = "caller_class"
-
-internal const val CALLER_NAME_PROPERTY = "caller_name"
-
-internal const val CALLEE_CLASS_PROPERTY = "callee_class"
-
-internal const val CALLEE_NAME_PROPERTY = "callee_name"
-
-internal const val CALL_SITE_STRING_PROPERTY_COUNT = 4
-
-internal const val CALLER_CLASS_PROPERTY_INDEX = 0
-
-internal const val CALLER_NAME_PROPERTY_INDEX = 1
-
-internal const val CALLEE_CLASS_PROPERTY_INDEX = 2
-
-internal const val CALLEE_NAME_PROPERTY_INDEX = 3
 
 internal const val MAPPED_CALL_SITE_STRING_INDEX_RETAINED_ARRAYS = 3L * CALL_SITE_STRING_PROPERTY_COUNT + 1L
 

@@ -52,7 +52,7 @@ mod signature;
 pub type Emit<'a> = dyn FnMut(Value, Option<&Value>, bool) -> CypherResult<bool> + 'a;
 
 /// Properties readable straight out of a `CallSiteNode` record without decoding it.
-const CALL_SITE_PROPS: [&str; 4] = ["caller_class", "caller_name", "callee_class", "callee_name"];
+use graphite_storage::node::CALL_SITE_PROPERTY_NAMES as CALL_SITE_PROPS;
 
 /// Every property name the scan can read raw off some record: CallSite's four through
 /// the CallSite index, the rest through a per-type string column.

@@ -81,7 +81,8 @@ class DeclaredTypeSavePlanTest {
     }
 
     @Test
-    fun `GraphStore reuses its format plan and upgrades both loaders when resaving the same directory`() = directory { dir ->
+    fun `GraphStore reuses its format plan and upgrades both loaders when resaving the same directory`() = directory { root ->
+        val dir = Files.createDirectory(root.resolve("graph"))
         val reads = IntArray(table.types.size)
         val observed = table.copy(types = object : AbstractList<DeclaredType>() {
             override val size = table.types.size

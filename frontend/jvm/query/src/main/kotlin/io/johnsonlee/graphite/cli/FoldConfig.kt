@@ -7,6 +7,7 @@ import io.johnsonlee.graphite.input.ConstantFold
 import io.johnsonlee.graphite.input.FoldOutcome
 import io.johnsonlee.graphite.input.FoldProvenance
 import io.johnsonlee.graphite.input.FoldReport
+import io.johnsonlee.graphite.input.document
 import io.johnsonlee.graphite.input.FoldRule
 import io.johnsonlee.graphite.input.FoldSites
 import io.johnsonlee.graphite.input.LoaderConfig
@@ -196,26 +197,7 @@ object FoldConfig {
     }
 
     /** A rule in the file's own shape, [FoldSites.selected] included once the query has run. */
-    private fun document(fold: FoldRule): Map<String, Any?> = when (fold) {
-        is ConstantFold -> linkedMapOf(
-            ConstantFold.MATCH_KEY to mapOf("CallSite" to fold.callSite),
-            ConstantFold.ARGS_KEY to fold.arguments.entries.sortedBy { it.key }
-                .associate { (index, pattern) -> index.toString() to pattern.toDocument() },
-            ConstantFold.VALUE_KEY to fold.value.toDocument(),
-            FRONTEND_KEY to FRONTEND
-        )
-        is FoldSites -> linkedMapOf(
-            FoldSites.SELECT_KEY to fold.select,
-            FoldSites.ARGS_KEY to fold.arguments.entries.sortedBy { it.key }
-                .associate { (index, pattern) -> index.toString() to pattern.toDocument() },
-            FoldSites.RECEIVER_ARGS_KEY to fold.receiverArguments.entries.sortedBy { it.key }
-                .associate { (index, pattern) -> index.toString() to pattern.toDocument() },
-            FoldSites.SELECTED_KEY to fold.selectedDocument(),
-            FoldSites.PROVENANCE_KEY to fold.provenance?.toDocument(),
-            ConstantFold.VALUE_KEY to fold.value.toDocument(),
-            FRONTEND_KEY to FRONTEND
-        )
-    }
+    private fun document(fold: FoldRule): Map<String, Any?> = fold.document() + (FRONTEND_KEY to FRONTEND)
 
     /**
      * The message for a `select` rule this frontend was handed before its query ran, or `null`

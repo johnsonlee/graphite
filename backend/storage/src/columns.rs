@@ -14,11 +14,7 @@
 //! narrows to a handful of candidates before any string is decoded.
 
 use crate::io::read_i32_at;
-use crate::node::{
-    NODE_HEADER_BYTES, TAG_ANNOTATION_NODE, TAG_CLASS_CONSTANT, TAG_ENUM_CONSTANT, TAG_FIELD_NODE,
-    TAG_LOCAL_VARIABLE, TAG_PARAMETER_NODE, TAG_RESOURCE_FILE_NODE, TAG_RESOURCE_VALUE_NODE,
-    TAG_STRING_CONSTANT,
-};
+use crate::node::NODE_HEADER_BYTES;
 use crate::strings::StringTable;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -32,101 +28,8 @@ pub struct RawStringField {
     pub offset: usize,
 }
 
-/// Every raw string field other than CallSite's four, which the CallSite index owns.
-/// Offsets follow the record layouts `Node::read` decodes.
-pub const RAW_STRING_FIELDS: &[RawStringField] = &[
-    RawStringField {
-        tag: TAG_STRING_CONSTANT,
-        property: "value",
-        offset: 0,
-    },
-    RawStringField {
-        tag: TAG_ENUM_CONSTANT,
-        property: "enum_type",
-        offset: 0,
-    },
-    RawStringField {
-        tag: TAG_ENUM_CONSTANT,
-        property: "name",
-        offset: 4,
-    },
-    RawStringField {
-        tag: TAG_LOCAL_VARIABLE,
-        property: "name",
-        offset: 0,
-    },
-    RawStringField {
-        tag: TAG_LOCAL_VARIABLE,
-        property: "type",
-        offset: 4,
-    },
-    RawStringField {
-        tag: TAG_FIELD_NODE,
-        property: "class",
-        offset: 0,
-    },
-    RawStringField {
-        tag: TAG_FIELD_NODE,
-        property: "name",
-        offset: 4,
-    },
-    RawStringField {
-        tag: TAG_FIELD_NODE,
-        property: "type",
-        offset: 8,
-    },
-    RawStringField {
-        tag: TAG_PARAMETER_NODE,
-        property: "type",
-        offset: 4,
-    },
-    RawStringField {
-        tag: TAG_RESOURCE_FILE_NODE,
-        property: "path",
-        offset: 0,
-    },
-    RawStringField {
-        tag: TAG_RESOURCE_FILE_NODE,
-        property: "source",
-        offset: 4,
-    },
-    RawStringField {
-        tag: TAG_RESOURCE_FILE_NODE,
-        property: "format",
-        offset: 8,
-    },
-    RawStringField {
-        tag: TAG_RESOURCE_VALUE_NODE,
-        property: "path",
-        offset: 0,
-    },
-    RawStringField {
-        tag: TAG_RESOURCE_VALUE_NODE,
-        property: "key",
-        offset: 4,
-    },
-    RawStringField {
-        tag: TAG_ANNOTATION_NODE,
-        property: "name",
-        offset: 0,
-    },
-    RawStringField {
-        tag: TAG_ANNOTATION_NODE,
-        property: "class",
-        offset: 4,
-    },
-    RawStringField {
-        tag: TAG_ANNOTATION_NODE,
-        property: "member",
-        offset: 8,
-    },
-    // Appended, so every earlier slot keeps its number.
-    RawStringField {
-        tag: TAG_CLASS_CONSTANT,
-        property: "value",
-        offset: 0,
-    },
-];
+mod generated;
+pub use generated::RAW_STRING_FIELDS;
 
 /// The slot of `(tag, property)` in [`RAW_STRING_FIELDS`], if it is a raw string field.
 pub fn raw_string_field(tag: u8, property: &str) -> Option<usize> {
@@ -300,6 +203,7 @@ impl StringColumn {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::node::{TAG_CLASS_CONSTANT, TAG_FIELD_NODE, TAG_STRING_CONSTANT};
 
     /// Records laid out like the writer's: 5-byte header, then the string id.
     fn records(string_ids: &[u32]) -> (Vec<u8>, Vec<u32>, Vec<usize>) {
@@ -330,6 +234,23 @@ mod tests {
             raw_string_field(TAG_CLASS_CONSTANT, "value"),
             Some(RAW_STRING_FIELDS.len() - 1)
         );
+    }
+
+    #[test]
+    fn indexed_strings_use_the_historical_slots_and_bytes() {
+        // A literal big-endian field record: id=5, tag=9, owner=11, name=23, type=47.
+        let bytes = [0, 0, 0, 5, 9, 0, 0, 0, 11, 0, 0, 0, 23, 0, 0, 0, 47];
+        for (key, slot, expected) in [("class", 5, 11), ("name", 6, 23), ("type", 7, 47)] {
+            assert_eq!(raw_string_field(9, key), Some(slot));
+            let field = RAW_STRING_FIELDS[slot];
+            let column = StringColumn::build(&bytes, &[5], &|_| Some(0), field.offset);
+            assert_eq!(column.string_ids(), &[expected]);
+        }
+        assert_eq!(RAW_STRING_FIELDS.len(), 18);
+        assert_eq!(raw_string_field(13, "member"), Some(16));
+        assert_eq!(raw_string_field(14, "key"), Some(13));
+        assert_eq!(raw_string_field(14, "format"), None);
+        assert_eq!(raw_string_field(12, "caller_name"), None);
     }
 
     #[test]

@@ -3,6 +3,8 @@ package io.johnsonlee.graphite.sootup
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.input.ResourceAccessor
 import io.johnsonlee.graphite.input.EmptyResourceAccessor
+import io.johnsonlee.graphite.schema.FactEmitter
+import io.johnsonlee.graphite.schema.RecordRef
 import sootup.core.model.SootMethod
 import java.text.MessageFormat
 
@@ -14,6 +16,14 @@ class GraphiteContext(
     private val logger: (String) -> Unit,
     val resources: ResourceAccessor = EmptyResourceAccessor
 ) {
+    /** Present when the caller requested a fact-producing build. */
+    var facts: FactEmitter? = null
+        internal set
+
+    /** Concrete JVM resolution view for framework facts emitted by this visitor. */
+    var resolutionContext: RecordRef? = null
+        internal set
+
     /**
      * Convert a SootUp method to a Graphite [MethodDescriptor].
      */

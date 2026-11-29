@@ -362,9 +362,9 @@ sibling `libexec/`, `graphite-frontend-jvm` on `PATH`, then `~/.graphite/fronten
 It finds `java` through `GRAPHITE_JAVA`, `JAVA_HOME`, then `PATH`. The release also ships
 `graphite.jar` on its own; `java -jar graphite.jar build|query|serve` still works.
 
-### Inputs by language
+### Inputs and frontends
 
-`graphite build` detects Swift packages and Xcode projects/workspaces; other inputs
+`graphite build` detects Swift packages, Xcode projects/workspaces, ELF, Mach-O and IPA packages; other inputs
 use the JVM frontend by default. `--lang jvm|apple|js` overrides detection; `swift`,
 `ios` and `macos` are aliases for `apple`, while `ts` and `es` are aliases for `js`.
 Use `--lang apple` when supplying an existing `--index-store` without a project,
@@ -378,6 +378,13 @@ executable directly.
 | JavaScript artifacts | `.js`, `.mjs`, `.cjs`, or an artifact directory | js | explicitly select `--lang js`; compile TypeScript/JSX inputs first |
 | Swift package | `Package.swift`, or a directory holding one | apple | runs `swift build`, graphs every built target the manifest lists (custom `path:` included) from its index store; `--skip-build` when it is already built |
 | Swift app (Xcode) | `.xcodeproj`, `.xcworkspace` | apple | runs `xcodebuild` on the project's only scheme (`--scheme` otherwise), with `--destination`, `--configuration`, `--derived-data`; or `--index-store` + `--sources` for a store Xcode already wrote |
+
+Native binaries use a built-in reader. `graphite build --input-format elf libpay.so -o pay`
+records section locations, relocations, symbols and load requests as typed facts. For a
+Mach-O image or IPA, `--debug-image <dSYM object>` records UUID and architecture
+correspondence. An APK uses the Android frontend by default. Select
+`--input-format apk-native` to inventory its packaged ELF images.
+[Native input coverage and queries](frontend/native/README.md)
 
 For APK inputs, Graphite uses Android platform jars to resolve the APK's target
 API level. Pass `--android-sdk` with the Android SDK root. If omitted,

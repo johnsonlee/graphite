@@ -7,7 +7,11 @@ use memmap2::Mmap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
+mod directory;
+pub(crate) use directory::Backing;
+pub use directory::DirectorySnapshot;
 pub enum GraphSource {
+    CapturedDirectory(DirectorySnapshot),
     Dir(PathBuf),
     Container(Container),
 }
@@ -35,9 +39,41 @@ impl GraphSource {
         }
     }
 
+    /// Capture the immutable publication's file objects before loading or leasing it.
+    pub fn capture(path: &Path) -> Result<Self, SourceError> {
+        Self::open(path)?.into_captured()
+    }
+    pub(crate) fn into_captured(self) -> Result<Self, SourceError> {
+        match self {
+            Self::Dir(path) => {
+                let take = || DirectorySnapshot::capture(&path);
+                let snapshot = match take() {
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => take(),
+                    result => result,
+                }
+                .map_err(|e| SourceError::Io(path.display().to_string(), e))?;
+                Ok(Self::CapturedDirectory(snapshot))
+            }
+            Self::Container(mut c) => {
+                c.pin_fact_seal()?;
+                Ok(Self::Container(c))
+            }
+            captured => Ok(captured),
+        }
+    }
+    pub fn fingerprint(&self) -> Result<String, ContainerError> {
+        match self {
+            Self::CapturedDirectory(d) => d
+                .fingerprint()
+                .map_err(|e| ContainerError::Io(d.path.display().to_string(), e)),
+            Self::Container(c) => Ok(c.fingerprint().unwrap_or_else(|| c.file_sha256())),
+            Self::Dir(p) => crate::container::fingerprint_of(p),
+        }
+    }
     pub fn location(&self) -> &Path {
         match self {
             GraphSource::Dir(d) => d,
+            GraphSource::CapturedDirectory(d) => &d.path,
             GraphSource::Container(c) => c.path(),
         }
     }
@@ -50,6 +86,7 @@ impl GraphSource {
     pub fn describe(&self, name: &str) -> String {
         match self {
             GraphSource::Dir(d) => d.join(name).display().to_string(),
+            GraphSource::CapturedDirectory(d) => d.path.join(name).display().to_string(),
             GraphSource::Container(c) => format!("{}!/{name}", c.path().display()),
         }
     }
@@ -59,6 +96,9 @@ impl GraphSource {
     pub fn bytes(&self, name: &str) -> Result<Option<Bytes>, IoAt> {
         match self {
             GraphSource::Container(c) => Ok(c.bytes(name)),
+            GraphSource::CapturedDirectory(d) => {
+                d.bytes(name).map_err(|e| (self.describe(name), e))
+            }
             GraphSource::Dir(d) => {
                 let path = d.join(name);
                 let file = match File::open(&path) {
@@ -66,18 +106,9 @@ impl GraphSource {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
                     Err(e) => return Err((path.display().to_string(), e)),
                 };
-                let len = file
-                    .metadata()
-                    .map_err(|e| (path.display().to_string(), e))?
-                    .len();
-                if len == 0 {
-                    // An empty file cannot be mapped on every platform.
-                    return Ok(Some(Bytes::owned(Vec::new())));
-                }
-                // SAFETY: read-only mapping of a file we do not modify.
-                let map =
-                    unsafe { Mmap::map(&file) }.map_err(|e| (path.display().to_string(), e))?;
-                Ok(Some(Bytes::whole(map)))
+                map_file(&file)
+                    .map(Some)
+                    .map_err(|e| (path.display().to_string(), e))
             }
         }
     }
@@ -90,6 +121,24 @@ impl GraphSource {
                 std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"),
             )
         })
+    }
+}
+
+fn map_file(file: &File) -> std::io::Result<Bytes> {
+    if file.metadata()?.len() == 0 {
+        return Ok(Bytes::owned(Vec::new()));
+    }
+    // SAFETY: saved graph generations use replace-only publication. The map keeps its file object alive.
+    Ok(Bytes::whole(unsafe { Mmap::map(file)? }))
+}
+pub(crate) fn file_read_at(file: &File, buf: &mut [u8], pos: u64) -> std::io::Result<usize> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::FileExt::read_at(file, buf, pos)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::FileExt::seek_read(file, buf, pos)
     }
 }
 

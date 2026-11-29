@@ -24,6 +24,7 @@ dependencies {
     implementation(libs.picocli)
     implementation(libs.gson)
     implementation(libs.snakeyaml)
+    testImplementation(libs.sootup.core)
     add(resourceFixture.name, libs.spring.jcl)
 }
 
@@ -45,6 +46,7 @@ tasks.shadowJar {
 
     minimize {
         exclude(dependency("org.antlr:antlr4-runtime:.*"))
+        exclude(dependency("net.java.dev.jna:jna:.*"))
         exclude(dependency("org.jetbrains.kotlin:kotlin-stdlib:.*"))
         exclude(dependency("org.jetbrains.kotlin:kotlin-reflect:.*"))
         exclude(dependency("org.soot-oss:.*:.*"))

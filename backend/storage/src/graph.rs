@@ -53,46 +53,8 @@ impl From<SourceError> for GraphError {
     }
 }
 
-/// Edge families and sub-kinds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EdgeFamily {
-    DataFlow,
-    Call,
-    Type,
-    ControlFlow,
-    Resource,
-}
-
-pub const DATAFLOW_KINDS: [&str; 9] = [
-    "ASSIGN",
-    "PARAMETER_PASS",
-    "RETURN_VALUE",
-    "FIELD_STORE",
-    "FIELD_LOAD",
-    "ARRAY_STORE",
-    "ARRAY_LOAD",
-    "CAST",
-    "PHI",
-];
-pub const TYPE_KINDS: [&str; 2] = ["EXTENDS", "IMPLEMENTS"];
-pub const CONTROL_FLOW_KINDS: [&str; 7] = [
-    "SEQUENTIAL",
-    "BRANCH_TRUE",
-    "BRANCH_FALSE",
-    "SWITCH_CASE",
-    "SWITCH_DEFAULT",
-    "EXCEPTION",
-    "RETURN",
-];
-pub const RESOURCE_KINDS: [&str; 5] =
-    ["OPENS", "LOADS", "BUNDLE_CANDIDATE", "LOOKUP", "ENUMERATES"];
-pub const RESOURCE_REL_TYPES: [&str; 5] = [
-    "RESOURCE_OPEN",
-    "RESOURCE_LOAD",
-    "RESOURCE_BUNDLE_CANDIDATE",
-    "RESOURCE_LOOKUP",
-    "RESOURCE_KEYS",
-];
+mod legacy_edges;
+pub use legacy_edges::*;
 
 /// A decoded edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -103,86 +65,6 @@ pub struct Edge {
     pub label: u8,
     /// Nodedata format version governing the label layout.
     pub v2: bool,
-}
-
-impl Edge {
-    #[inline]
-    pub fn family(&self) -> EdgeFamily {
-        let f = if self.v2 {
-            self.label & 0x3
-        } else {
-            self.label & 0x7
-        };
-        match f {
-            0 => EdgeFamily::DataFlow,
-            1 => EdgeFamily::Call,
-            2 => EdgeFamily::Type,
-            3 => EdgeFamily::ControlFlow,
-            _ => EdgeFamily::Resource,
-        }
-    }
-
-    /// Sub-kind ordinal (for non-Call families).
-    #[inline]
-    pub fn kind_ordinal(&self) -> usize {
-        let shift = if self.v2 { 2 } else { 3 };
-        ((self.label >> shift) & 0xF) as usize
-    }
-
-    #[inline]
-    pub fn is_virtual(&self) -> bool {
-        if self.v2 {
-            (self.label >> 6) & 1 == 1
-        } else {
-            (self.label >> 3) & 1 == 1
-        }
-    }
-
-    #[inline]
-    pub fn is_dynamic(&self) -> bool {
-        if self.v2 {
-            (self.label >> 7) & 1 == 1
-        } else {
-            (self.label >> 4) & 1 == 1
-        }
-    }
-
-    /// `kind.name` for DataFlow/Type/ControlFlow/Resource edges.
-    pub fn kind_name(&self) -> Option<&'static str> {
-        let o = self.kind_ordinal();
-        match self.family() {
-            EdgeFamily::DataFlow => DATAFLOW_KINDS.get(o).copied(),
-            EdgeFamily::Type => TYPE_KINDS.get(o).copied(),
-            EdgeFamily::ControlFlow => CONTROL_FLOW_KINDS.get(o).copied(),
-            EdgeFamily::Resource => RESOURCE_KINDS.get(o).copied(),
-            EdgeFamily::Call => None,
-        }
-    }
-
-    /// Explorer REST `type` (`DataFlow`, `Call`, ...).
-    pub fn rest_type(&self) -> &'static str {
-        match self.family() {
-            EdgeFamily::DataFlow => "DataFlow",
-            EdgeFamily::Call => "Call",
-            EdgeFamily::Type => "Type",
-            EdgeFamily::ControlFlow => "ControlFlow",
-            EdgeFamily::Resource => "Resource",
-        }
-    }
-
-    /// Cypher relationship type (`DATAFLOW`, `CALL`, ...).
-    pub fn rel_type(&self) -> &'static str {
-        match self.family() {
-            EdgeFamily::DataFlow => "DATAFLOW",
-            EdgeFamily::Call => "CALL",
-            EdgeFamily::Type => "TYPE",
-            EdgeFamily::ControlFlow => "CONTROL_FLOW",
-            EdgeFamily::Resource => RESOURCE_REL_TYPES
-                .get(self.kind_ordinal())
-                .copied()
-                .unwrap_or("RESOURCE"),
-        }
-    }
 }
 
 /// Compressed sparse row adjacency with parallel label bytes.
@@ -222,6 +104,7 @@ pub struct DeclaredKeyPartition {
 
 pub struct Graph {
     pub dir: PathBuf,
+    source: GraphSource,
     node_version: u8,
     strings: StringTable,
     nodedata: Bytes,
@@ -272,8 +155,12 @@ pub struct Graph {
 impl Graph {
     /// Load a graph from its directory or from a `.graphite` container file.
     pub fn load(path: &Path) -> Result<Graph, GraphError> {
-        let dir = path.to_path_buf();
-        let src = GraphSource::open(path)?;
+        Self::load_source(GraphSource::capture(path)?)
+    }
+    /// Load and retain a single publication, including files needed by lazy reads.
+    pub fn load_source(source: GraphSource) -> Result<Graph, GraphError> {
+        let src = source.into_captured()?;
+        let dir = src.location().to_owned();
         let io = |(path, e)| GraphError::Io(path, e);
         // Parallel-ish: strings and bvgraph are the heavy ones.
         let (strings, bv) = rayon::join(
@@ -294,10 +181,43 @@ impl Graph {
         }
         let node_count = read_i32_at(&nodedata, 4).max(0) as usize;
 
-        let node_offsets = src.require("graph.nodeoffsets").map_err(io)?;
-        check_header(read_i32_at(&node_offsets, 0), MAGIC_NODEOFFSETS)
-            .ok_or(GraphError::BadHeader("graph.nodeoffsets"))?;
-        let node_capacity = read_i32_at(&node_offsets, 4).max(0) as usize;
+        let node_offsets = match src.bytes("graph.nodeoffsets").map_err(io)? {
+            Some(bytes) => bytes,
+            None => {
+                if let GraphSource::Container(container) = &src {
+                    if container
+                        .manifest()?
+                        .is_some_and(|m| m.entries.contains_key("graph.nodeoffsets"))
+                    {
+                        return Err(crate::container::ContainerError::Format(
+                            src.describe("graph.nodeoffsets"),
+                            "manifest declares an offset entry missing from the archive".into(),
+                        )
+                        .into());
+                    }
+                }
+                crate::node::offsets::recover(
+                    &nodedata,
+                    node_version,
+                    bv.num_nodes(),
+                    &(),
+                    |_, _| Ok(()),
+                )
+                .map_err(|error| {
+                    GraphError::Io(src.describe("graph.nodedata"), std::io::Error::other(error))
+                })?
+            }
+        };
+        if node_offsets.len() < 8
+            || check_header(read_i32_at(&node_offsets, 0), MAGIC_NODEOFFSETS).is_none()
+        {
+            return Err(GraphError::BadHeader("graph.nodeoffsets"));
+        }
+        let node_capacity = usize::try_from(read_i32_at(&node_offsets, 4))
+            .map_err(|_| GraphError::BadHeader("graph.nodeoffsets"))?;
+        if node_capacity.checked_mul(8).and_then(|n| n.checked_add(8)) != Some(node_offsets.len()) {
+            return Err(GraphError::BadHeader("graph.nodeoffsets"));
+        }
 
         let (type_index, type_index_sorted) =
             load_type_index(&src.require("graph.typeindex").map_err(io)?)?;
@@ -369,6 +289,7 @@ impl Graph {
         };
         let mut graph = Graph {
             dir,
+            source: src,
             node_version,
             strings,
             nodedata,
@@ -837,6 +758,9 @@ impl Graph {
 
     /// maxNodeId + 1
     #[inline]
+    pub fn source(&self) -> &GraphSource {
+        &self.source
+    }
     pub fn node_capacity(&self) -> usize {
         self.node_capacity
     }
@@ -1215,9 +1139,7 @@ struct DeclaredState {
 
 impl DeclaredState {
     fn read(graph: &Graph) -> Result<Self, crate::types::TypeError> {
-        let src = GraphSource::open(&graph.dir)
-            .map_err(|error| crate::types::TypeError(error.to_string()))?;
-        let table = crate::types::DeclaredTypes::load_bound(&src, &graph.strings)?;
+        let table = crate::types::DeclaredTypes::load_bound(graph.source(), &graph.strings)?;
         // The writer's summary is the same function of the table and the nodes; a table that
         // reads at all and has the member counts the summary names keeps it rather than walking
         // every declaration-bearing node again. Other counts mean another table: recompute.

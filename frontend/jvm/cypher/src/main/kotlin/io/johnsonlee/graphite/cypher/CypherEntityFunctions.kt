@@ -1,12 +1,8 @@
 package io.johnsonlee.graphite.cypher
 
-import io.johnsonlee.graphite.core.CallEdge
-import io.johnsonlee.graphite.core.ControlFlowEdge
-import io.johnsonlee.graphite.core.DataFlowEdge
+import io.johnsonlee.graphite.core.Edge
+import io.johnsonlee.graphite.core.LegacyEdgeVocabulary
 import io.johnsonlee.graphite.core.Node
-import io.johnsonlee.graphite.core.ResourceEdge
-import io.johnsonlee.graphite.core.ResourceRelation
-import io.johnsonlee.graphite.core.TypeEdge
 
 internal fun entityId(value: Any?): Any? =
     when (value) {
@@ -58,17 +54,6 @@ internal fun entityLabels(value: Any?): List<String> =
 internal fun relationshipType(value: Any?): String? =
     when (value) {
         is QualifiedEdge -> relationshipType(value.edge)
-        is DataFlowEdge -> "DATAFLOW"
-        is CallEdge -> "CALL"
-        is TypeEdge -> "TYPE"
-        is ControlFlowEdge -> "CONTROL_FLOW"
-        is ResourceEdge ->
-            when (value.kind) {
-                ResourceRelation.OPENS -> "RESOURCE_OPEN"
-                ResourceRelation.LOADS -> "RESOURCE_LOAD"
-                ResourceRelation.BUNDLE_CANDIDATE -> "RESOURCE_BUNDLE_CANDIDATE"
-                ResourceRelation.LOOKUP -> "RESOURCE_LOOKUP"
-                ResourceRelation.ENUMERATES -> "RESOURCE_KEYS"
-            }
+        is Edge -> LegacyEdgeVocabulary.relationshipType(value)
         else -> null
     }

@@ -12,7 +12,7 @@ graph-dir/
 ├── graph.labelprefix  int[] cumulative outdegree values for label lookup
 ├── graph.nodedata     Sequential node records
 ├── graph.nodeindex    Legacy/compat Node ID -> offset index
-├── graph.nodeoffsets  Mmap Node ID -> offset lookup
+├── graph.nodeoffsets  Optional mmap Node ID -> offset lookup
 ├── graph.typeindex    Mmap node type -> Node ID ranges lookup
 ├── graph.metadata     Methods, type hierarchy, enums, annotations, branch scopes
 ├── graph.types        Optional deduplicated declared types + member bindings (references graph.strings)
@@ -27,6 +27,12 @@ graph-dir/
 ├── graph.completeness Optional build completeness evidence (artifact roles, class and method statuses), bound through forward.properties
 └── graph.comparisons  BranchComparison data for ControlFlowEdges
 ```
+
+When `graph.nodeoffsets` is absent, the native reader checks each record in `graph.nodedata`
+and rebuilds the lookup in a private temporary file using the saved node IDs and the capacity
+in `forward.properties`. This applies to directories and `.graphite` containers. The source
+retains its original file inventory. Older native readers and verifiers require the physical
+offset file, so include it when publishing a graph for those versions.
 
 The following query-index and backward-adjacency behavior describes the JVM reader.
 The Rust reader builds forward/backward CSR in memory, does not use `backward.*` or

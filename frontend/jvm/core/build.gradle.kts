@@ -21,6 +21,14 @@ dependencies {
     // This is the only external dependency - justified for performance
     api(libs.fastutil)
 
+    testImplementation(libs.gson)
+
     jmh(libs.jmh.core)
     jmhAnnotationProcessor(libs.jmh.generator)
+}
+
+tasks.processTestResources {
+    from(rootProject.file("backend/schema/tests/fixtures")) {
+        include("*_producer.jsonl")
+    }
 }

@@ -1,38 +1,22 @@
 package io.johnsonlee.graphite.graph
 
-import io.johnsonlee.graphite.core.AnnotationNode
-import io.johnsonlee.graphite.core.BooleanConstant
-import io.johnsonlee.graphite.core.ClassConstant
+import io.johnsonlee.graphite.core.LegacyValueTags
 import io.johnsonlee.graphite.core.BranchComparison
 import io.johnsonlee.graphite.core.CallEdge
-import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.ComparisonOp
-import io.johnsonlee.graphite.core.ConstantNode
 import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.ControlFlowKind
 import io.johnsonlee.graphite.core.DataFlowEdge
 import io.johnsonlee.graphite.core.DataFlowKind
-import io.johnsonlee.graphite.core.DoubleConstant
 import io.johnsonlee.graphite.core.Edge
-import io.johnsonlee.graphite.core.EnumConstant
 import io.johnsonlee.graphite.core.EnumValueReference
-import io.johnsonlee.graphite.core.FieldDescriptor
-import io.johnsonlee.graphite.core.FieldNode
-import io.johnsonlee.graphite.core.FloatConstant
-import io.johnsonlee.graphite.core.IntConstant
-import io.johnsonlee.graphite.core.LocalVariable
-import io.johnsonlee.graphite.core.LongConstant
+import io.johnsonlee.graphite.core.LegacyEdgeVocabulary
+import io.johnsonlee.graphite.core.LegacyNodeTags
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
-import io.johnsonlee.graphite.core.NullConstant
-import io.johnsonlee.graphite.core.ParameterNode
 import io.johnsonlee.graphite.core.ResourceEdge
-import io.johnsonlee.graphite.core.ResourceFileNode
 import io.johnsonlee.graphite.core.ResourceRelation
-import io.johnsonlee.graphite.core.ResourceValueNode
-import io.johnsonlee.graphite.core.ReturnNode
-import io.johnsonlee.graphite.core.StringConstant
 import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.core.TypeEdge
 import io.johnsonlee.graphite.core.TypeRelation
@@ -330,150 +314,30 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
         private const val NODE_SERIALIZATION_BUFFER_BYTES = 128
         private const val MAX_REUSABLE_NODE_BUFFER_BYTES = 1_048_576
 
-        // Node type tags
-        internal const val TAG_INT_CONSTANT = 0
-        internal const val TAG_STRING_CONSTANT = 1
-        internal const val TAG_LONG_CONSTANT = 2
-        internal const val TAG_FLOAT_CONSTANT = 3
-        internal const val TAG_DOUBLE_CONSTANT = 4
-        internal const val TAG_BOOLEAN_CONSTANT = 5
-        internal const val TAG_NULL_CONSTANT = 6
-        internal const val TAG_ENUM_CONSTANT = 7
-        internal const val TAG_LOCAL_VARIABLE = 8
-        internal const val TAG_FIELD_NODE = 9
-        internal const val TAG_PARAMETER_NODE = 10
-        internal const val TAG_RETURN_NODE = 11
-        internal const val TAG_CALL_SITE_NODE = 12
-        internal const val TAG_ANNOTATION_NODE = 13
-        internal const val TAG_RESOURCE_VALUE_NODE = 14
-        internal const val TAG_RESOURCE_FILE_NODE = 15
-        internal const val TAG_CLASS_CONSTANT = 16
-
-        private val NODE_CLASSES_BY_TAG: Array<Class<out Node>> =
-            arrayOf(
-                IntConstant::class.java,
-                StringConstant::class.java,
-                LongConstant::class.java,
-                FloatConstant::class.java,
-                DoubleConstant::class.java,
-                BooleanConstant::class.java,
-                NullConstant::class.java,
-                EnumConstant::class.java,
-                LocalVariable::class.java,
-                FieldNode::class.java,
-                ParameterNode::class.java,
-                ReturnNode::class.java,
-                CallSiteNode::class.java,
-                AnnotationNode::class.java,
-                ResourceValueNode::class.java,
-                ResourceFileNode::class.java,
-                ClassConstant::class.java)
-
         // Edge type tags
-        internal const val TAG_EDGE_DATAFLOW = 0
-        internal const val TAG_EDGE_CALL = 1
-        internal const val TAG_EDGE_TYPE = 2
-        internal const val TAG_EDGE_CONTROL_FLOW = 3
-        internal const val TAG_EDGE_RESOURCE = 4
+        internal const val TAG_EDGE_DATAFLOW = LegacyEdgeVocabulary.TAG_EDGE_DATAFLOW
+        internal const val TAG_EDGE_CALL = LegacyEdgeVocabulary.TAG_EDGE_CALL
+        internal const val TAG_EDGE_TYPE = LegacyEdgeVocabulary.TAG_EDGE_TYPE
+        internal const val TAG_EDGE_CONTROL_FLOW = LegacyEdgeVocabulary.TAG_EDGE_CONTROL_FLOW
+        internal const val TAG_EDGE_RESOURCE = LegacyEdgeVocabulary.TAG_EDGE_RESOURCE
 
         // Value type tags (for Any? serialization)
-        internal const val VAL_INT = 0
-        internal const val VAL_LONG = 1
-        internal const val VAL_STRING = 2
-        internal const val VAL_FLOAT = 3
-        internal const val VAL_DOUBLE = 4
-        internal const val VAL_BOOLEAN = 5
-        internal const val VAL_NULL = 6
-        internal const val VAL_ENUM_REF = 7
-        internal const val VAL_LIST = 8
+        internal const val VAL_INT = LegacyValueTags.VAL_INT
+        internal const val VAL_LONG = LegacyValueTags.VAL_LONG
+        internal const val VAL_STRING = LegacyValueTags.VAL_STRING
+        internal const val VAL_FLOAT = LegacyValueTags.VAL_FLOAT
+        internal const val VAL_DOUBLE = LegacyValueTags.VAL_DOUBLE
+        internal const val VAL_BOOLEAN = LegacyValueTags.VAL_BOOLEAN
+        internal const val VAL_NULL = LegacyValueTags.VAL_NULL
+        internal const val VAL_ENUM_REF = LegacyValueTags.VAL_ENUM_REF
+        internal const val VAL_LIST = LegacyValueTags.VAL_LIST
 
         /** Deserialize a node from its length-prefixed bytes (excluding the 4-byte length prefix). */
         internal fun deserializeNode(bytes: ByteArray, nodeMethods: List<MethodDescriptor>): Node =
             deserializeNode(DataInputStream(ByteArrayInputStream(bytes)), nodeMethods, emptyList())
 
-        internal fun deserializeNode(s: DataInput, nodeMethods: List<MethodDescriptor>, nodeTypes: List<TypeDescriptor>): Node {
-            val id = NodeId(s.readInt())
-            val tag = s.readByte().toInt()
-            return readConstantNode(tag, id, s, nodeTypes)
-                ?: when (tag) {
-                    TAG_LOCAL_VARIABLE ->
-                        LocalVariable(id, readString(s), readTypeDescriptor(s, nodeTypes), readMethodDescriptor(s, nodeMethods))
-                    TAG_FIELD_NODE ->
-                        FieldNode(
-                            id,
-                            FieldDescriptor(readTypeDescriptor(s, nodeTypes), readString(s), readTypeDescriptor(s, nodeTypes)),
-                            s.readBoolean())
-                    TAG_PARAMETER_NODE ->
-                        ParameterNode(id, s.readInt(), readTypeDescriptor(s, nodeTypes), readMethodDescriptor(s, nodeMethods))
-                    TAG_RETURN_NODE -> {
-                        val method = readMethodDescriptor(s, nodeMethods)
-                        val hasActual = s.readBoolean()
-                        ReturnNode(id, method, if (hasActual) readTypeDescriptor(s, nodeTypes) else null)
-                    }
-                    TAG_RESOURCE_FILE_NODE -> {
-                        val path = readString(s)
-                        val source = readString(s)
-                        val format = readString(s)
-                        val profile = if (s.readBoolean()) readString(s) else null
-                        ResourceFileNode(id, path, source, format, profile)
-                    }
-                    TAG_RESOURCE_VALUE_NODE -> {
-                        val path = readString(s)
-                        val key = readString(s)
-                        val value = readAnyValue(s, nodeTypes)
-                        val format = readString(s)
-                        val profile = if (s.readBoolean()) readString(s) else null
-                        ResourceValueNode(id, path, key, value, format, profile)
-                    }
-                    TAG_CALL_SITE_NODE -> readCallSite(id, s, nodeMethods)
-                    TAG_ANNOTATION_NODE -> {
-                        val name = readString(s)
-                        val className = readString(s)
-                        val memberName = readString(s)
-                        val kvCount = s.readInt()
-                        val values = mutableMapOf<String, Any?>()
-                        repeat(kvCount) {
-                            val k = readString(s)
-                            val v = readAnyValue(s, nodeTypes)
-                            values[k] = v
-                        }
-                        AnnotationNode(id, name, className, memberName, values)
-                    }
-                    else -> error("Unknown node type tag: $tag")
-                }
-        }
-
-        private fun readCallSite(id: NodeId, s: DataInput, nodeMethods: List<MethodDescriptor>): CallSiteNode {
-            val caller = readMethodDescriptor(s, nodeMethods)
-            val callee = readMethodDescriptor(s, nodeMethods)
-            val line = s.readInt().let { if (it == -1) null else it }
-            val receiver = s.readInt().let { if (it == -1) null else NodeId(it) }
-            val argCount = s.readInt()
-            val args = (0 until argCount).map { NodeId(s.readInt()) }
-            val ordinal = s.readInt().let { if (it == Int.MIN_VALUE) null else it }
-            val origin = s.readInt().let { if (it == -1) null else NodeId(it) }
-            return CallSiteNode(id, caller, callee, line, receiver, args, ordinal, origin)
-        }
-
-        private fun readConstantNode(tag: Int, id: NodeId, s: DataInput, nodeTypes: List<TypeDescriptor>): ConstantNode? =
-            when (tag) {
-                TAG_INT_CONSTANT -> IntConstant(id, s.readInt())
-                TAG_STRING_CONSTANT -> StringConstant(id, readString(s))
-                TAG_LONG_CONSTANT -> LongConstant(id, s.readLong())
-                TAG_FLOAT_CONSTANT -> FloatConstant(id, s.readFloat())
-                TAG_DOUBLE_CONSTANT -> DoubleConstant(id, s.readDouble())
-                TAG_BOOLEAN_CONSTANT -> BooleanConstant(id, s.readBoolean())
-                TAG_NULL_CONSTANT -> NullConstant(id)
-                TAG_CLASS_CONSTANT -> ClassConstant(id, readString(s))
-                TAG_ENUM_CONSTANT -> {
-                    val enumType = readTypeDescriptor(s, nodeTypes)
-                    val enumName = readString(s)
-                    val argCount = s.readInt()
-                    val args = (0 until argCount).map { readAnyValue(s, nodeTypes) }
-                    EnumConstant(id, enumType, enumName, args)
-                }
-                else -> null
-            }
+        internal fun deserializeNode(s: DataInput, nodeMethods: List<MethodDescriptor>, nodeTypes: List<TypeDescriptor>): Node =
+            readSpillNode(s, nodeMethods, nodeTypes)
 
         /**
          * Deserialize an edge from a [RandomAccessFile] at its current position. The file pointer is advanced past the entire edge record.
@@ -504,10 +368,8 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
             }
         }
 
-        private fun nodeClassForTag(tag: Int): Class<out Node> {
-            require(tag in NODE_CLASSES_BY_TAG.indices) { "Unknown node type tag during index build: $tag" }
-            return NODE_CLASSES_BY_TAG[tag]
-        }
+        private fun nodeClassForTag(tag: Int): Class<out Node> =
+            requireNotNull(LegacyNodeTags.classForTag(tag)) { "Unknown node type tag during index build: $tag" }
 
         /**
          * Skip past the payload of an edge record (after from/to have been read).
@@ -623,65 +485,7 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
         val dos = nodeBufferDos
         baos.reset()
 
-        dos.writeInt(node.id.value)
-        when (node) {
-            is ConstantNode -> writeConstantNode(dos, node)
-            is LocalVariable -> {
-                dos.writeByte(TAG_LOCAL_VARIABLE)
-                writeString(dos, node.name)
-                writeTypeDescriptor(dos, node.type)
-                writeMethodDescriptor(dos, node.method)
-            }
-            is FieldNode -> {
-                dos.writeByte(TAG_FIELD_NODE)
-                writeTypeDescriptor(dos, node.descriptor.declaringClass)
-                writeString(dos, node.descriptor.name)
-                writeTypeDescriptor(dos, node.descriptor.type)
-                dos.writeBoolean(node.isStatic)
-            }
-            is ParameterNode -> {
-                dos.writeByte(TAG_PARAMETER_NODE)
-                dos.writeInt(node.index)
-                writeTypeDescriptor(dos, node.type)
-                writeMethodDescriptor(dos, node.method)
-            }
-            is ReturnNode -> {
-                dos.writeByte(TAG_RETURN_NODE)
-                writeMethodDescriptor(dos, node.method)
-                dos.writeBoolean(node.actualType != null)
-                if (node.actualType != null) writeTypeDescriptor(dos, node.actualType)
-            }
-            is ResourceFileNode -> {
-                dos.writeByte(TAG_RESOURCE_FILE_NODE)
-                writeString(dos, node.path)
-                writeString(dos, node.source)
-                writeString(dos, node.format)
-                dos.writeBoolean(node.profile != null)
-                if (node.profile != null) writeString(dos, node.profile)
-            }
-            is CallSiteNode -> {
-                dos.writeByte(TAG_CALL_SITE_NODE)
-                writeMethodDescriptor(dos, node.caller)
-                writeMethodDescriptor(dos, node.callee)
-                dos.writeInt(node.lineNumber ?: -1)
-                dos.writeInt(node.receiver?.value ?: -1)
-                dos.writeInt(node.arguments.size)
-                node.arguments.forEach { dos.writeInt(it.value) }
-                dos.writeInt(node.ordinal ?: Int.MIN_VALUE)
-                dos.writeInt(node.origin?.value ?: -1)
-            }
-            is AnnotationNode -> {
-                dos.writeByte(TAG_ANNOTATION_NODE)
-                writeString(dos, node.name)
-                writeString(dos, node.className)
-                writeString(dos, node.memberName)
-                dos.writeInt(node.values.size)
-                for ((k, v) in node.values) {
-                    writeString(dos, k)
-                    writeAnyValue(dos, v)
-                }
-            }
-        }
+        writeSpillNode(dos, node)
         dos.flush()
         out.writeInt(baos.size())
         baos.writeTo(out)
@@ -693,58 +497,6 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
         if (capacity > MAX_REUSABLE_NODE_BUFFER_BYTES) {
             nodeBuffer = ReusableByteArrayOutputStream(NODE_SERIALIZATION_BUFFER_BYTES)
             nodeBufferDos = DataOutputStream(nodeBuffer)
-        }
-    }
-
-    private fun writeConstantNode(dos: DataOutputStream, node: ConstantNode) {
-        when (node) {
-            is IntConstant -> {
-                dos.writeByte(TAG_INT_CONSTANT)
-                dos.writeInt(node.value)
-            }
-            is StringConstant -> {
-                dos.writeByte(TAG_STRING_CONSTANT)
-                writeString(dos, node.value)
-            }
-            is LongConstant -> {
-                dos.writeByte(TAG_LONG_CONSTANT)
-                dos.writeLong(node.value)
-            }
-            is FloatConstant -> {
-                dos.writeByte(TAG_FLOAT_CONSTANT)
-                dos.writeFloat(node.value)
-            }
-            is DoubleConstant -> {
-                dos.writeByte(TAG_DOUBLE_CONSTANT)
-                dos.writeDouble(node.value)
-            }
-            is BooleanConstant -> {
-                dos.writeByte(TAG_BOOLEAN_CONSTANT)
-                dos.writeBoolean(node.value)
-            }
-            is NullConstant -> {
-                dos.writeByte(TAG_NULL_CONSTANT)
-            }
-            is ClassConstant -> {
-                dos.writeByte(TAG_CLASS_CONSTANT)
-                writeString(dos, node.value)
-            }
-            is EnumConstant -> {
-                dos.writeByte(TAG_ENUM_CONSTANT)
-                writeTypeDescriptor(dos, node.enumType)
-                writeString(dos, node.enumName)
-                dos.writeInt(node.constructorArgs.size)
-                node.constructorArgs.forEach { writeAnyValue(dos, it) }
-            }
-            is ResourceValueNode -> {
-                dos.writeByte(TAG_RESOURCE_VALUE_NODE)
-                writeString(dos, node.path)
-                writeString(dos, node.key)
-                writeAnyValue(dos, node.value)
-                writeString(dos, node.format)
-                dos.writeBoolean(node.profile != null)
-                if (node.profile != null) writeString(dos, node.profile)
-            }
         }
     }
 
@@ -782,11 +534,11 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
         }
     }
 
-    private fun writeMethodDescriptor(dos: DataOutput, md: MethodDescriptor) {
+    internal fun writeMethodDescriptor(dos: DataOutput, md: MethodDescriptor) {
         dos.writeInt(ensureNodeMethodId(md))
     }
 
-    private fun writeTypeDescriptor(dos: DataOutput, type: TypeDescriptor) {
+    internal fun writeTypeDescriptor(dos: DataOutput, type: TypeDescriptor) {
         dos.writeInt(ensureNodeTypeId(type))
     }
 
@@ -807,7 +559,7 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
         }
     }
 
-    private fun writeAnyValue(dos: DataOutput, value: Any?) {
+    internal fun writeAnyValue(dos: DataOutput, value: Any?) {
         when (value) {
             is Int -> {
                 dos.writeByte(VAL_INT)

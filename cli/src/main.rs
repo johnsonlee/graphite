@@ -18,8 +18,10 @@
 
 mod build;
 mod build_args;
+mod build_native;
 mod build_output;
 mod build_ts;
+mod facts;
 mod fold;
 mod frontend;
 mod install;
@@ -63,8 +65,8 @@ struct Cli {
 enum Command {
     /// Build a .graphite archive with a JVM, JavaScript, or Apple frontend
     #[command(
-        override_usage = "graphite build [--lang <LANG>] [FRONTEND_ARGS]... -o <OUTPUT>",
-        after_help = "Build writes a .graphite archive and its .sha256 sidecar, appending .graphite to -o when needed. -o app and -o app.graphite both write app.graphite. Existing verified archives are rebuilt in place. A trailing directory separator is rejected; use graphite unpack for directory output. When appending the suffix, build reports the archive path and warns if the old directory still exists.\n\nUse --lang js (aliases: javascript, ts, typescript, es) for compiled JavaScript artifacts. A Swift package, .xcodeproj, or .xcworkspace selects apple (aliases: swift, ios, macos). Other inputs default to jvm (aliases: java, kotlin, android). Use --frontend <PATH> to select a JVM JAR/launcher or Apple executable explicitly; pair it with --lang jvm for JVM. Place --lang and --profile before the -- separator. Arguments after -- are frontend inputs.\n\n  graphite build app.jar -o app\n  graphite build --lang js dist -o app.graphite\n  graphite build --profile -o app.graphite -- app.jar\n\nThis is shell help. For options reported by the installed frontend, run graphite build --help (JVM) or graphite build --lang js --help. Direct frontend commands keep their own output format; use graphite unpack app.graphite app/ to obtain a graph directory."
+        override_usage = "graphite build [--lang <LANG> | --input-format <FORMAT>] [FRONTEND_ARGS]... -o <OUTPUT>",
+        after_help = "Build writes a .graphite archive and its .sha256 sidecar, appending .graphite to -o when needed. -o app and -o app.graphite both write app.graphite. Existing verified archives are rebuilt in place. A trailing directory separator is rejected; use graphite unpack for directory output. When appending the suffix, build reports the archive path and warns if the old directory still exists.\n\nUse --lang js (aliases: javascript, ts, typescript, es) for compiled JavaScript artifacts. A Swift package, .xcodeproj, or .xcworkspace selects apple (aliases: swift, ios, macos). ELF, Mach-O and IPA inputs are recognized from their contents. Use --input-format elf|macho|ipa for an explicit format or apk-native for the native members of an APK. See graphite frontend describe native for supported questions. Other inputs default to jvm (aliases: java, kotlin, android). Use --frontend <PATH> to select a JVM JAR/launcher or Apple executable explicitly; pair it with --lang jvm for JVM. Place --lang and --profile before the -- separator. Arguments after -- are frontend inputs.\n\n  graphite build app.jar -o app\n  graphite build --lang js dist -o app.graphite\n  graphite build --profile -o app.graphite -- app.jar\n\nThis is shell help. For options reported by the installed frontend, run graphite build --help (JVM) or graphite build --lang js --help. Direct frontend commands keep their own output format; use graphite unpack app.graphite app/ to obtain a graph directory."
     )]
     Build(BuildArgs),
     /// Import a Graph IR written by a language frontend (.graphite-ir) and save the graph
@@ -105,6 +107,11 @@ enum Command {
     Verify(pack::VerifyArgs),
     /// Describe a .graphite file as JSON: entries, sizes, fingerprint, file digest
     Info(pack::InfoArgs),
+    /// Import, inspect and select typed facts attached to a saved graph
+    Facts {
+        #[command(subcommand)]
+        command: facts::Command,
+    },
 }
 
 /// `graphite mcp`: the graph selection of `serve`, no port.
@@ -127,7 +134,7 @@ enum FrontendCommand {
     List,
     /// Describe a frontend as JSON: kind, path, version, accepted inputs
     Describe {
-        /// Language: jvm (java/kotlin/android), js (javascript/ts/typescript/es), apple (swift/ios/macos)
+        /// Frontend name: jvm, js, apple or the built-in native binary reader
         lang: String,
     },
     /// Download a frontend from a GitHub release into ~/.graphite/frontends
@@ -195,6 +202,7 @@ fn main() -> std::process::ExitCode {
         Command::Unpack(args) => pack::unpack(args),
         Command::Verify(args) => pack::verify(args),
         Command::Info(args) => pack::info(args),
+        Command::Facts { command } => facts::run(command),
     };
     match outcome {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -212,6 +220,9 @@ fn exit_code(code: i32) -> std::process::ExitCode {
 fn frontend_command(env: &frontend::Env, command: FrontendCommand) -> Result<(), String> {
     match command {
         FrontendCommand::List => {
+            println!(
+                "native\t{VERSION}\t-\t(built in; --input-format elf, macho, ipa, apk-native)"
+            );
             for lang in frontend::LANGS {
                 let name = lang.name();
                 let aliases = if lang == frontend::Lang::Js {
@@ -233,15 +244,23 @@ fn frontend_command(env: &frontend::Env, command: FrontendCommand) -> Result<(),
             }
             Ok(())
         }
+        FrontendCommand::Describe { lang } if lang == "native" => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&build_native::describe())
+                    .map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
         FrontendCommand::Describe { lang } => {
             let lang = frontend::Lang::parse(&lang)?;
             let fe = frontend::locate(env, lang)
                 .ok_or_else(|| build::missing_frontend_message_for(lang.name()))?;
             let version = frontend_version(env, &fe);
-            let own = if lang == frontend::Lang::Apple {
-                Some(frontend::own_description(&fe)?)
-            } else {
-                None
+            let own = match lang {
+                frontend::Lang::Apple => Some(frontend::own_description(&fe)?),
+                frontend::Lang::Js => frontend::web_description(&fe, env)?,
+                frontend::Lang::Jvm => None,
             };
             let text =
                 serde_json::to_string_pretty(&frontend::describe(&fe, version, own.as_ref()))

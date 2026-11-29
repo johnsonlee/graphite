@@ -149,7 +149,8 @@ public struct Frontend {
         progress(Progress(phase: "demangle", done: model.symbols.count, total: model.symbols.count))
 
         var header = GraphiteIRHeader()
-        header.schemaVersion = irSchemaVersion
+        header.schemaVersion = irDatasetVersion
+        header.requiredCapabilities = [irDatasetCapability]
         header.language = "swift"
         header.frontend.name = frontendName
         header.frontend.version = frontendVersion
@@ -166,7 +167,7 @@ public struct Frontend {
             ), as: UTF8.self)
         }
         let writer = try IRWriter(url: output, header: header)
-        let emitter = Emitter(writer: writer, model: model, facts: facts, demangled: demangled)
+        let emitter = Emitter(writer: writer, model: model, facts: facts, demangled: demangled, selectedFiles: files)
         progress(Progress(phase: "emit", done: 0, total: 1))
         let summary = try emitter.emit(resourceBundles: options.resourceBundles.map { URL(fileURLWithPath: $0) })
         progress(Progress(phase: "emit", done: 1, total: 1))

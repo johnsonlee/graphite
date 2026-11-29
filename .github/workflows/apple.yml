@@ -95,7 +95,7 @@ jobs:
       run: |
         set -euo pipefail
         FRONTEND=frontend/apple/.build/release/graphite-frontend-apple
-        "${FRONTEND}" describe | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["name"]=="graphite-frontend-apple" and d["ir_schema"]==[1], d'
+        "${FRONTEND}" describe | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["name"]=="graphite-frontend-apple" and d["ir_schema"]==[2] and d["required_capabilities"]==["graphite.dataset/1"], d'
         "${FRONTEND}" version
         "${FRONTEND}" build --package frontend/apple/Fixtures/AcmeShop --out "${RUNNER_TEMP}/acme.graphite-ir"
         test -s "${RUNNER_TEMP}/acme.graphite-ir"
@@ -108,6 +108,7 @@ jobs:
         diff -r -I '^#' "${RUNNER_TEMP}/acme-graph" "${RUNNER_TEMP}/acme-unpacked" --exclude=META-INF
         Q=./target/release/graphite
         G="${RUNNER_TEMP}/acme.graphite"
+        python3 .github/scripts/check-apple-dataset.py "${Q}" "${G}"
         # Literal arguments flow into their call sites in position.
         "${Q}" query "${G}" "MATCH (s:Constant)-[:DATAFLOW]->(c:CallSite) WHERE c.callee_name = 'isEnabled(_:default:)' RETURN s.value ORDER BY s.value" -f csv | tee "${RUNNER_TEMP}/flags.csv"
         grep -Fx '"payments.charge"' "${RUNNER_TEMP}/flags.csv"
@@ -144,7 +145,7 @@ jobs:
         ./target/release/graphite frontend install apple --version 9.9.9
         ./target/release/graphite frontend list | tee "${RUNNER_TEMP}/list.txt"
         grep -E '^apple\s+0\.1\.0\s+.*/frontends/apple/9\.9\.9/graphite-frontend-apple' "${RUNNER_TEMP}/list.txt"
-        ./target/release/graphite frontend describe apple | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["writes"]=="ir" and d["ir_schema"]==[1] and d["found_via"]=="~/.graphite/frontends", d'
+        ./target/release/graphite frontend describe apple | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["writes"]=="ir" and d["ir_schema"]==[2] and d["required_capabilities"]==["graphite.dataset/1"] and d["found_via"]=="~/.graphite/frontends", d'
         # No --lang: a directory holding Package.swift is the Apple frontend's input.
         ./target/release/graphite build frontend/apple/Fixtures/AcmeShop -o "${RUNNER_TEMP}/via-cli.graphite" --skip-build
         ./target/release/graphite verify "${RUNNER_TEMP}/via-cli.graphite"

@@ -78,6 +78,8 @@ dependencies {
     add("jmhImplementation", kotlin("test"))
     api(project(":core"))
     implementation(libs.webgraph)
+    implementation(libs.gson)
+    implementation(libs.jna)
     testImplementation(project(":cypher"))
     testImplementation(project(":sootup"))
     testImplementation(testFixtures(project(":sootup")))

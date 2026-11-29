@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import { distribution } from './distribution.js';
 import { analyze, UsageError } from './analyzer.js';
+import { DATASET_CAPABILITY } from './dataset.js';
 import { writeInterchange } from './interchange.js';
 
 const help = `Graphite JavaScript artifact frontend\n\nUsage: graphite build --lang js <artifact-directory|output.js|output.mjs|output.cjs> -o <graph.graphite>\nFrontend protocol: graphite-frontend-js build <input> --output <interchange.json>\n\nThe graphite build command writes a .graphite archive, appending the extension when needed.\nCompile your JS/TS project first, then pass its .next, dist or build output.\nUses TypeScript's parser/checker; never executes project code or build scripts.\nThe ts and es language selectors are aliases for compiled-JavaScript analysis.\n${distribution ? 'Standalone executable (includes runtime and compiler). Use --licenses for third-party notices.' : 'Node.js 20 or newer is required for the source frontend.'}\n`;
@@ -16,6 +17,10 @@ function printInfo(arg: string | undefined): boolean {
 function main(args: string[]): void {
   if (printInfo(args[0])) return;
   const command = args.shift();
+  if (command === 'describe' && args.length === 0) {
+    console.log(JSON.stringify({ir_schema:['graphite-graph-v2'],required_capabilities:[DATASET_CAPABILITY]}));
+    return;
+  }
   if (command !== 'build') throw new UsageError(command ? `Unsupported frontend command: ${command}` : 'Expected the build command.');
   let input: string | undefined;
   let output: string | undefined;

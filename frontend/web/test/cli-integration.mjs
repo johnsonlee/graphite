@@ -16,7 +16,12 @@ const run = args => {
 };
 const list = run(['frontend', 'list']).stdout.trim().split(/\r?\n/).find(line => line.startsWith('js\t'));
 assert.equal(list?.split('\t')[1], version);
-for (const selector of ['js', 'ts']) assert.equal(JSON.parse(run(['frontend', 'describe', selector]).stdout).version, version);
+for (const selector of ['js', 'ts']) {
+  const description = JSON.parse(run(['frontend','describe',selector]).stdout);
+  assert.equal(description.version,version);
+  assert.deepEqual(description.ir_schema,['graphite-graph-v2']);
+  assert.deepEqual(description.required_capabilities,['graphite.dataset/1']);
+}
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'graphite-js-cli-'));
 try {
@@ -26,6 +31,23 @@ try {
   assert.match(build.stderr, /kept ARRAY_LOAD, dropped ASSIGN/);
   const result = JSON.parse(run(['query', graph, "MATCH (p:Parameter)-[r]->(v:LocalVariable) WHERE v.name = 'cur' RETURN r.kind AS kind", '--format', 'json']).stdout);
   assert.deepEqual(result.rows, [{ kind: 'ARRAY_LOAD' }]);
+
+  // The normal published archive has an independently inventoried source dataset.
+  const facts = JSON.parse(run(['facts','inventory',graph]).stdout).inventory;
+  assert.deepEqual(facts.families.map(f=>[f.definition.id.name,f.count]),[
+    ['InputFile',1],['FunctionDeclaration',1],['CallSyntax',1],['CallEvaluation',1],
+  ]);
+  assert.equal(facts.runs[0].producer,'graphite-frontend-js');
+  assert.equal(facts.runs[0].version,version);
+  const select = name => run(['facts','select',graph,'--namespace','graphite.web.emitted-js',
+    '--name',name,'--version','1']).stdout.trim().split('\n').map(line=>JSON.parse(line));
+  const [evaluation, complete] = select('CallEvaluation');
+  assert.equal(complete.execution_complete,true);
+  assert.equal(complete.records_scanned,1);
+  assert.equal(evaluation.record.reference.scope,facts.scope);
+  assert.equal(evaluation.record.roles.call_node.value.scope,facts.base_binding);
+  assert.deepEqual(evaluation.record.roles.parameter_implementation.value,select('FunctionDeclaration')[0].record.reference);
+  assert.deepEqual(evaluation.record.roles.site.value,select('CallSyntax')[0].record.reference);
 
   // A bare output selects an archive and leaves an existing sibling directory alone.
   // Compare actual values and both published files after failed rebuilds.

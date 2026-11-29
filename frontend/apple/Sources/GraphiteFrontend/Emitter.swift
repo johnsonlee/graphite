@@ -28,6 +28,8 @@ public struct EmitSummary: Equatable {
 /// types are printed as Swift prints them (`[Swift.String]`, `AcmeShop.Order?`).
 public final class Emitter {
     private let writer: IRWriter
+    private let dataset: AppleDataset?
+    private let selectedFiles: [String]
     private let model: IndexModel
     private let facts: [String: SyntaxFacts]
     private let demangled: [String: String]
@@ -61,8 +63,10 @@ public final class Emitter {
     public private(set) var summary = EmitSummary()
     public private(set) var resourceOmissions: [AppleResources.Omission] = []
 
-    public init(writer: IRWriter, model: IndexModel, facts: [String: SyntaxFacts], demangled: [String: String]) {
+    public init(writer: IRWriter, model: IndexModel, facts: [String: SyntaxFacts], demangled: [String: String], selectedFiles: [String] = []) {
         self.writer = writer
+        self.dataset = writer.carriesDataset ? AppleDataset(writer) : nil
+        self.selectedFiles = selectedFiles
         self.model = model
         self.facts = facts
         self.demangled = demangled
@@ -82,6 +86,7 @@ public final class Emitter {
     }
 
     public func emit(resourceBundles: [URL] = []) throws -> EmitSummary {
+        try dataset?.declarations(model, selected: selectedFiles, syntax: facts)
         try emitTypes()
         try emitMembers()
         try emitTypeRelations()
@@ -448,7 +453,7 @@ public final class Emitter {
     }
 
     private func emitCalls() throws {
-        for call in model.calls {
+        for (index, call) in model.calls.enumerated() {
             let callee = descriptor(for: call.callee, module: call.module)
             let caller: GraphiteIRMethodRef
             if let symbol = call.caller {
@@ -459,7 +464,8 @@ public final class Emitter {
             let callerUSR = call.caller?.usr
             let flow = callerUSR.flatMap { functionFlows[$0]?.calls[call.position] }
             var arguments: [UInt32] = []
-            if let syntax = facts[call.position.path]?.calls[call.position] {
+            let matched = facts[call.position.path]?.calls[call.position]
+            if let syntax = matched {
                 let literals = Dictionary(uniqueKeysWithValues: syntax.literals.map { ($0.index, $0.value) })
                 for (index, text) in syntax.arguments.enumerated() {
                     if let literal = literals[index] {
@@ -485,6 +491,7 @@ public final class Emitter {
             site.line = Int32(call.position.line)
             site.arguments = arguments
             let id = try writer.addNode(.callSite(site))
+            try dataset?.call(call, index, site: id, explicitArguments: matched.map { _ in arguments })
             for argument in arguments {
                 try writer.addDataFlow(from: argument, to: id, .parameterPass)
             }

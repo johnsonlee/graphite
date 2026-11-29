@@ -1,15 +1,9 @@
 package io.johnsonlee.graphite.webgraph
 
 import io.johnsonlee.graphite.core.CallSiteNode
-import io.johnsonlee.graphite.core.ClassConstant
-import io.johnsonlee.graphite.core.EnumConstant
-import io.johnsonlee.graphite.core.FieldNode
-import io.johnsonlee.graphite.core.LocalVariable
+import io.johnsonlee.graphite.core.LegacyNodeTags
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
-import io.johnsonlee.graphite.core.ParameterNode
-import io.johnsonlee.graphite.core.ResourceFileNode
-import io.johnsonlee.graphite.core.StringConstant
 import io.johnsonlee.graphite.core.checkThreadInterrupted
 import io.johnsonlee.graphite.graph.GraphWorkConsumer
 import io.johnsonlee.graphite.graph.propertyTextFragment
@@ -108,35 +102,10 @@ internal fun MappedGraphContext.rawStringPropertyIndex(nodeId: Int, type: Class<
     }
 }
 
-private fun rawFixedStringOffset(type: Class<out Node>, property: String): Int? =
-    when (type) {
-        StringConstant::class.java, ClassConstant::class.java -> 0
-        EnumConstant::class.java -> namedStringOffset(property, "enum_type", "name")
-        LocalVariable::class.java -> namedStringOffset(property, "name", "type")
-        FieldNode::class.java -> namedStringOffset(property, "class", "name", "type")
-        ParameterNode::class.java -> if (property == "type") 1 else null
-        ResourceFileNode::class.java -> namedStringOffset(property, "path", "source", "format")
-        else -> null
-    }
-
-private fun namedStringOffset(property: String, first: String, second: String, third: String? = null): Int? =
-    when (property) {
-        first -> 0
-        second -> 1
-        third -> 2
-        else -> null
-    }
-
 internal fun MappedGraphContext.rawCallSiteStringProperty(fields: Int, property: String): Int? {
     val callerParameters = mappedNodeData.getInt(fields + 2 * Int.SIZE_BYTES)
     val calleeFields = fields + (METHOD_DESCRIPTOR_FIXED_INTS + callerParameters) * Int.SIZE_BYTES
-    return when (property) {
-        "caller_class" -> mappedNodeData.getInt(fields)
-        "caller_name" -> mappedNodeData.getInt(fields + Int.SIZE_BYTES)
-        "callee_class" -> mappedNodeData.getInt(calleeFields)
-        "callee_name" -> mappedNodeData.getInt(calleeFields + Int.SIZE_BYTES)
-        else -> null
-    }
+    return rawCallSiteStringId(mappedNodeData, fields, calleeFields, property)
 }
 
 internal fun MappedGraphContext.requiredCallSiteStringPropertyIndex(property: String): Int =
@@ -165,7 +134,7 @@ internal fun MappedGraphContext.readNodeAt(offset: Long): Node {
     val isCallSite =
         position >= 0 &&
             position <= mappedNodeData.limit() - NODE_HEADER_BYTES &&
-            mappedNodeData.get(position + Int.SIZE_BYTES).toInt() == NodeSerializer.TAG_CALL_SITE_NODE
+            mappedNodeData.get(position + Int.SIZE_BYTES).toInt() == LegacyNodeTags.TAG_CALL_SITE_NODE
     val ordinals = if (isCallSite) callSiteOrdinals.value else CallSiteOrdinals.EMPTY
     val input = ByteBufferDataInput(mappedNodeData, position)
     return readGraphNode(input, stringTable, nodeDataVersion, ordinals)

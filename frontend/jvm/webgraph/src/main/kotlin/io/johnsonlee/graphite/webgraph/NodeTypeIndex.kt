@@ -1,23 +1,7 @@
 package io.johnsonlee.graphite.webgraph
 
-import io.johnsonlee.graphite.core.AnnotationNode
-import io.johnsonlee.graphite.core.BooleanConstant
-import io.johnsonlee.graphite.core.ClassConstant
-import io.johnsonlee.graphite.core.CallSiteNode
-import io.johnsonlee.graphite.core.DoubleConstant
-import io.johnsonlee.graphite.core.EnumConstant
-import io.johnsonlee.graphite.core.FieldNode
-import io.johnsonlee.graphite.core.FloatConstant
-import io.johnsonlee.graphite.core.IntConstant
-import io.johnsonlee.graphite.core.LocalVariable
-import io.johnsonlee.graphite.core.LongConstant
+import io.johnsonlee.graphite.core.LegacyNodeTags
 import io.johnsonlee.graphite.core.Node
-import io.johnsonlee.graphite.core.NullConstant
-import io.johnsonlee.graphite.core.ParameterNode
-import io.johnsonlee.graphite.core.ResourceFileNode
-import io.johnsonlee.graphite.core.ResourceValueNode
-import io.johnsonlee.graphite.core.ReturnNode
-import io.johnsonlee.graphite.core.StringConstant
 import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.nio.MappedByteBuffer
@@ -155,28 +139,8 @@ private class MappedNodeIdIterator(
     }
 }
 
-internal fun nodeClassForTag(tag: Int): Class<out Node>? = NODE_CLASSES_BY_TAG.getOrNull(tag)
+internal fun nodeClassForTag(tag: Int): Class<out Node>? = LegacyNodeTags.classForTag(tag)
 
 internal fun nodeTagEntries(): IntArray = NODE_TAGS.copyOf()
 
-private val NODE_CLASSES_BY_TAG: Array<Class<out Node>?> = arrayOf(
-    IntConstant::class.java,
-    StringConstant::class.java,
-    LongConstant::class.java,
-    FloatConstant::class.java,
-    DoubleConstant::class.java,
-    BooleanConstant::class.java,
-    NullConstant::class.java,
-    EnumConstant::class.java,
-    LocalVariable::class.java,
-    FieldNode::class.java,
-    ParameterNode::class.java,
-    ReturnNode::class.java,
-    CallSiteNode::class.java,
-    AnnotationNode::class.java,
-    ResourceValueNode::class.java,
-    ResourceFileNode::class.java,
-    ClassConstant::class.java
-)
-
-private val NODE_TAGS: IntArray = IntArray(NODE_CLASSES_BY_TAG.size) { it }
+private val NODE_TAGS: IntArray = IntArray(LegacyNodeTags.COUNT) { it }

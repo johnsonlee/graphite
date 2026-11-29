@@ -1,5 +1,6 @@
 //! Offline replacement of an existing directory. Never expose a partially saved graph.
 use super::Stage;
+use graphite_storage::facts::{FactInventory, FactStore, CATALOG_NAME, SEAL_NAME};
 use same_file::Handle;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -65,6 +66,10 @@ impl DirectoryPublication {
                 let graph = graphite_storage::Graph::load(path).map_err(|e| e.to_string())?;
                 if let Some(error) = graph.declared_types_error() {
                     return Err(error.to_string());
+                }
+                let source = graphite_storage::GraphSource::Dir(path.to_owned());
+                if let Some(facts) = FactStore::open(&source).map_err(|e| e.to_string())? {
+                    facts.validate_all().map_err(|e| e.to_string())?;
                 }
                 Ok::<_, String>(())
             })
@@ -221,9 +226,18 @@ fn unrelated(path: &Path) -> io::Error {
 
 fn known_graph_file(name: &str) -> bool {
     graphite_storage::container::REQUIRED_ENTRIES.contains(&name)
+        || matches!(name, CATALOG_NAME | SEAL_NAME)
+        || name.strip_prefix("graph.facts.").is_some_and(|ordinal| {
+            ordinal.len() == 8
+                && ordinal
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
         || matches!(
             name,
-            "graph.nodeindex"
+            "graph.completeness"
+                | "graph.nodeindex"
+                | "graph.nodeoffsets"
                 | "graph.comparisons"
                 | "graph.classoverview"
                 | "graph.resources"
@@ -421,7 +435,7 @@ mod tests {
         let before = Snapshot::read(&out).unwrap();
         assert!(DirectoryPublication::inspect(&out)
             .unwrap_err()
-            .contains("could not be decoded"));
+            .contains("bad header in graph.nodeoffsets"));
         before.require_unchanged(&out).unwrap();
         assert_eq!(fs::read(file).unwrap(), b"x");
     }
@@ -492,6 +506,59 @@ mod tests {
                 assert!(retained.join("saved/unrelated").is_file());
             }
         }
+    }
+
+    #[test]
+    fn strict_fact_inventory_authorizes_only_the_intact_graph_for_replacement() {
+        use graphite_schema::{Definition, DefinitionId};
+        use graphite_storage::facts::{DatasetSpec, FactWriter, FamilySpec};
+
+        let root = tempfile::tempdir().unwrap();
+        let out = root.path().join("graph");
+        create(&out, "old");
+        let source = graphite_storage::GraphSource::Dir(out.clone());
+        let spec = DatasetSpec {
+            dependencies: vec![],
+            scope: "original".into(),
+            base_binding: FactStore::base_binding(&source).unwrap(),
+            families: vec![FamilySpec {
+                definition: Definition {
+                    id: DefinitionId {
+                        namespace: "external".into(),
+                        name: "unfamiliar".into(),
+                        version: "1".into(),
+                    },
+                    meaning: "Unfamiliar family".into(),
+                    roles: Default::default(),
+                    identity: vec![],
+                    dependencies: Default::default(),
+                },
+                count: 0,
+            }],
+            runs: vec![],
+            coverage: vec![],
+        };
+        FactWriter::write(&out, spec, []).unwrap();
+        let publication = DirectoryPublication::inspect(&out).unwrap();
+        let orphan = out.join("graph.facts.00000001");
+        fs::write(&orphan, b"unlisted").unwrap();
+        assert!(DirectoryPublication::inspect(&out).is_err());
+        assert!(publication
+            .publish(&mut stage_value(&out, "ignored"), &out)
+            .is_err());
+        assert_eq!(fs::read(&orphan).unwrap(), b"unlisted");
+        assert_eq!(value(&out), "old");
+        fs::remove_file(orphan).unwrap();
+        let payload = out.join("graph.facts.00000000");
+        fs::remove_file(&payload).unwrap();
+        assert!(DirectoryPublication::inspect(&out).is_err());
+        assert!(out.join(CATALOG_NAME).exists());
+        fs::write(payload, []).unwrap();
+        DirectoryPublication::inspect(&out)
+            .unwrap()
+            .publish(&mut stage_value(&out, "new"), &out)
+            .unwrap();
+        assert_eq!(value(&out), "new");
     }
 
     #[test]

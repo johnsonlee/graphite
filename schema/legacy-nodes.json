@@ -1,0 +1,243 @@
+[
+  {
+    "tag": 0,
+    "name": "IntConstant",
+    "jsonV1": {"kind": "IntConstant", "order": 0},
+    "meaning": "Signed 32-bit integer constant as stored in a Graphite node.",
+    "constant": true,
+    "rustTuple": true,
+    "fields": [
+      {"name": "value", "wire": "i32", "role": {"name": "value", "as": "i32"}}
+    ]
+  },
+  {
+    "tag": 1,
+    "name": "StringConstant",
+    "jsonV1": {"kind": "StringConstant", "order": 1},
+    "meaning": "String constant, including an empty string. Its spelling does not identify a class literal.",
+    "constant": true,
+    "rustTuple": true,
+    "fields": [
+      {"name": "value", "wire": "string", "role": {"name": "value", "as": "text"}}
+    ],
+    "indexedStrings": [
+      {"property": "value", "field": "value", "rustSlot": 0}
+    ]
+  },
+  {
+    "tag": 2,
+    "name": "LongConstant",
+    "meaning": "Signed 64-bit integer constant as stored in a Graphite node.",
+    "constant": true,
+    "rustTuple": true,
+    "fields": [
+      {"name": "value", "wire": "i64", "role": {"name": "value", "as": "i64"}}
+    ]
+  },
+  {
+    "tag": 3,
+    "name": "FloatConstant",
+    "meaning": "Single-precision constant represented by its stored IEEE 754 bits.",
+    "constant": true,
+    "rustTuple": true,
+    "fields": [
+      {"name": "value", "wire": "f32", "role": {"name": "value", "as": "f32"}}
+    ]
+  },
+  {
+    "tag": 4,
+    "name": "DoubleConstant",
+    "jsonV1": {"kind": "DoubleConstant", "order": 2},
+    "meaning": "Double-precision constant represented by its stored IEEE 754 bits.",
+    "constant": true,
+    "rustTuple": true,
+    "fields": [
+      {"name": "value", "wire": "f64", "role": {"name": "value", "as": "f64"}}
+    ]
+  },
+  {
+    "tag": 5,
+    "name": "BooleanConstant",
+    "jsonV1": {"kind": "BooleanConstant", "order": 3},
+    "meaning": "Boolean constant as stored in a Graphite node.",
+    "constant": true,
+    "rustTuple": true,
+    "fields": [
+      {"name": "value", "wire": "bool", "role": {"name": "value", "as": "bool"}}
+    ]
+  },
+  {
+    "tag": 6,
+    "name": "NullConstant",
+    "jsonV1": {"kind": "NullConstant", "order": 4},
+    "meaning": "Explicit null constant as stored in a Graphite node.",
+    "constant": true,
+    "fields": [],
+    "additionalRoles": [
+      {"name": "value", "as": "null", "source": "null"}
+    ]
+  },
+  {
+    "tag": 7,
+    "name": "EnumConstant",
+    "meaning": "Enum constant occurrence with its stored type, case name and ordered constructor values.",
+    "constant": true,
+    "fields": [
+      {"name": "enumType", "wire": "type", "role": {"name": "enum_type", "as": "text"}},
+      {"name": "enumName", "wire": "string", "role": {"name": "enum_name", "as": "text"}},
+      {"name": "constructorArgs", "wire": "values", "rustName": "args", "role": {"name": "constructor_arguments", "as": "literal-list"}}
+    ],
+    "indexedStrings": [
+      {"property": "enum_type", "field": "enumType", "rustSlot": 1},
+      {"property": "name", "field": "enumName", "rustSlot": 2}
+    ]
+  },
+  {
+    "tag": 8,
+    "name": "LocalVariable",
+    "jsonV1": {"kind": "LocalVariable", "order": 6, "rename": {"type": "varType"}},
+    "meaning": "Local variable occurrence in its stored method, with its name and type spelling.",
+    "constant": false,
+    "fields": [
+      {"name": "name", "wire": "string", "role": {"name": "name", "as": "text"}},
+      {"name": "type", "wire": "type", "rustName": "var_type", "role": {"name": "type", "as": "text"}},
+      {"name": "method", "wire": "method", "role": {"name": "method", "as": "method"}}
+    ],
+    "indexedStrings": [
+      {"property": "name", "field": "name", "rustSlot": 3},
+      {"property": "type", "field": "type", "rustSlot": 4}
+    ]
+  },
+  {
+    "tag": 9,
+    "name": "FieldNode",
+    "jsonV1": {"kind": "Field", "order": 7, "flatten": ["descriptor"]},
+    "meaning": "Field occurrence with its stored declaration descriptor and static flag.",
+    "constant": false,
+    "fields": [
+      {"name": "descriptor", "wire": "field", "role": {"name": "descriptor", "as": "field"}},
+      {"name": "isStatic", "wire": "bool", "role": {"name": "is_static", "as": "bool"}}
+    ],
+    "indexedStrings": [
+      {"property": "class", "field": "descriptor.declaringClass", "rustSlot": 5},
+      {"property": "name", "field": "descriptor.name", "rustSlot": 6},
+      {"property": "type", "field": "descriptor.type", "rustSlot": 7}
+    ]
+  },
+  {
+    "tag": 10,
+    "name": "ParameterNode",
+    "jsonV1": {"kind": "Parameter", "order": 8, "rename": {"type": "paramType"}},
+    "meaning": "Parameter occurrence with its stored index, type spelling and method descriptor.",
+    "constant": false,
+    "fields": [
+      {"name": "index", "wire": "i32", "role": {"name": "index", "as": "i32"}},
+      {"name": "type", "wire": "type", "rustName": "param_type", "role": {"name": "type", "as": "text"}},
+      {"name": "method", "wire": "method", "role": {"name": "method", "as": "method"}}
+    ],
+    "indexedStrings": [
+      {"property": "type", "field": "type", "rustSlot": 8}
+    ]
+  },
+  {
+    "tag": 11,
+    "name": "ReturnNode",
+    "jsonV1": {"kind": "Return", "order": 9},
+    "meaning": "Return occurrence in its stored method, with actual type spelling when recorded.",
+    "constant": false,
+    "fields": [
+      {"name": "method", "wire": "method", "role": {"name": "method", "as": "method"}},
+      {"name": "actualType", "wire": "optional-type", "role": {"name": "actual_type", "as": "optional-text"}}
+    ]
+  },
+  {
+    "tag": 12,
+    "name": "CallSiteNode",
+    "jsonV1": {"kind": "CallSite", "order": 10, "rename": {"lineNumber": "line"}},
+    "meaning": "Call occurrence between the stored method descriptors. Arguments are ordered legacy graph references; their count describes the stored projection only.",
+    "constant": false,
+    "fields": [
+      {"name": "caller", "wire": "method", "role": {"name": "caller", "as": "method"}},
+      {"name": "callee", "wire": "method", "role": {"name": "callee", "as": "method"}},
+      {"name": "lineNumber", "wire": "sentinel-i32", "rustName": "line", "role": {"name": "line_number", "as": "optional-i32"}},
+      {"name": "receiver", "wire": "sentinel-id", "role": {"name": "receiver", "as": "optional-node"}},
+      {"name": "arguments", "wire": "ids", "role": {"name": "arguments", "as": "node-list"}}
+    ],
+    "additionalRoles": [
+      {"name": "ordinal", "as": "optional-i32", "source": "call-site-ordinal"},
+      {"name": "origin", "as": "optional-node", "source": "call-site-origin"}
+    ],
+    "indexedStrings": [
+      {"property": "caller_class", "field": "caller.declaringClass"},
+      {"property": "caller_name", "field": "caller.name"},
+      {"property": "callee_class", "field": "callee.declaringClass"},
+      {"property": "callee_name", "field": "callee.name"}
+    ]
+  },
+  {
+    "tag": 13,
+    "name": "AnnotationNode",
+    "meaning": "Annotation occurrence with its stored owner, member and attribute entries in record order. Version 1 encodes attributes as text, using the empty string for null.",
+    "constant": false,
+    "fields": [
+      {"name": "name", "wire": "string", "role": {"name": "name", "as": "text"}},
+      {"name": "className", "wire": "string", "role": {"name": "class_name", "as": "text"}},
+      {"name": "memberName", "wire": "string", "role": {"name": "member_name", "as": "text"}},
+      {"name": "values", "wire": "annotation-values", "role": {"name": "attributes", "as": "attributes"}}
+    ],
+    "indexedStrings": [
+      {"property": "name", "field": "name", "rustSlot": 14, "jvm": false},
+      {"property": "class", "field": "className", "rustSlot": 15, "jvm": false},
+      {"property": "member", "field": "memberName", "rustSlot": 16, "jvm": false}
+    ]
+  },
+  {
+    "tag": 14,
+    "name": "ResourceValueNode",
+    "meaning": "Resource value at the stored path and key, including a present null value and an optional profile.",
+    "constant": false,
+    "stringOrder": ["path", "key", "format", "profile", "value"],
+    "fields": [
+      {"name": "path", "wire": "string", "role": {"name": "path", "as": "text"}},
+      {"name": "key", "wire": "string", "role": {"name": "key", "as": "text"}},
+      {"name": "value", "wire": "value", "role": {"name": "value", "as": "literal"}},
+      {"name": "format", "wire": "string", "role": {"name": "format", "as": "text"}},
+      {"name": "profile", "wire": "optional-string", "role": {"name": "profile", "as": "optional-text"}}
+    ],
+    "indexedStrings": [
+      {"property": "path", "field": "path", "rustSlot": 12, "jvm": false},
+      {"property": "key", "field": "key", "rustSlot": 13, "jvm": false}
+    ]
+  },
+  {
+    "tag": 15,
+    "name": "ResourceFileNode",
+    "meaning": "Resource file occurrence with its recorded path, source, format and optional profile.",
+    "constant": false,
+    "fields": [
+      {"name": "path", "wire": "string", "role": {"name": "path", "as": "text"}},
+      {"name": "source", "wire": "string", "role": {"name": "source", "as": "text"}},
+      {"name": "format", "wire": "string", "role": {"name": "format", "as": "text"}},
+      {"name": "profile", "wire": "optional-string", "role": {"name": "profile", "as": "optional-text"}}
+    ],
+    "indexedStrings": [
+      {"property": "path", "field": "path", "rustSlot": 9},
+      {"property": "source", "field": "source", "rustSlot": 10},
+      {"property": "format", "field": "format", "rustSlot": 11}
+    ]
+  },
+  {
+    "tag": 16,
+    "name": "ClassConstant",
+    "jsonV1": {"kind": "ClassConstant", "order": 5},
+    "meaning": "Class literal with its exact stored JVM type descriptor spelling. Array shape and primitive descriptors remain distinct.",
+    "constant": true,
+    "rustTuple": true,
+    "fields": [
+      {"name": "value", "wire": "string", "role": {"name": "descriptor", "as": "text"}}
+    ],
+    "indexedStrings": [
+      {"property": "value", "field": "value", "rustSlot": 17}
+    ]
+  }
+]

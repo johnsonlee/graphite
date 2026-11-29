@@ -1,15 +1,8 @@
 // Write the single interchange JSON document one record at a time.
 import fs from 'node:fs';
-import type { GraphNode, SourceGraph } from './analyzer.js';
-
-function encodeNode(node: GraphNode): string {
-  // JSON.stringify(-0) would change the value the Rust importer receives.
-  if (node.kind === 'DoubleConstant') {
-    if (!Number.isFinite(node.value)) throw new Error('Non-finite DoubleConstant in interchange');
-    if (Object.is(node.value, -0)) return `${JSON.stringify({ ...node, value: undefined }).slice(0, -1)},"value":-0}`;
-  }
-  return JSON.stringify(node);
-}
+import { DATASET_CAPABILITY, datasetRecords } from './dataset.js';
+import type { SourceGraph } from './analyzer.js';
+import { encodeInterchangeNode } from './graph-node.js';
 
 function writeRecords(fd: number, graph: SourceGraph): void {
   const buffer = Buffer.allocUnsafe(64 * 1024);
@@ -52,9 +45,27 @@ function writeRecords(fd: number, graph: SourceGraph): void {
   }
   emit(`{"version":${graph.version}`);
   array('methods', graph.methods, JSON.stringify);
-  array('nodes', graph.nodes, encodeNode);
+  array('nodes', graph.nodes, encodeInterchangeNode);
   array('edges', graph.edges, JSON.stringify);
   array('classOrigins', graph.classOrigins, JSON.stringify);
+  if (graph.version === 2) {
+    if (!graph.facts || graph.requiredCapabilities?.length !== 1 || graph.requiredCapabilities[0] !== DATASET_CAPABILITY)
+      throw new Error('Interchange v2 requires the graphite.dataset/1 capability and a facts dataset');
+    emit(',"requiredCapabilities":');
+    emit(JSON.stringify(graph.requiredCapabilities));
+    emit(',"facts":{"producerNodeScope":');
+    emit(JSON.stringify(graph.facts.producerNodeScope));
+    emit(',"spec":');
+    emit(JSON.stringify(graph.facts.spec));
+    emit(',"records":[');
+    let first = true;
+    for (const row of datasetRecords(graph.facts)) {
+      if (!first) emit(',');
+      emit(JSON.stringify(row));
+      first = false;
+    }
+    emit(']}');
+  } else if (graph.facts || graph.requiredCapabilities) throw new Error('Facts require interchange v2');
   emit('}');
   flush();
 }

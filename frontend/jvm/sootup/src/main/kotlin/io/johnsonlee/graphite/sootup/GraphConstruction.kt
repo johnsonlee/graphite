@@ -61,9 +61,11 @@ internal class GraphConstruction(private val context: SootUpAdapter) {
         val dexDeclarations = DexClassDeclarations.read(resourceAccessor, classNames, declarationWarning)
         val declarations = classes.mapNotNull { sootClass ->
             val name = sootClass.type.fullyQualifiedName
-            sootClass.classSource.parsedDeclarationNode()?.let(ClassDeclarations::from)
-                ?: dexDeclarations[name]
-                ?: descriptors.loadClassNodeFromResource(name)?.let(ClassDeclarations::from)
+            val parsed = sootClass.classSource.parsedDeclarationNode()?.let(ClassDeclarations::from)
+            val dex = if (parsed == null) dexDeclarations[name] else null
+            val header = parsed ?: dex ?: descriptors.loadClassNodeFromResource(name)?.let(ClassDeclarations::from)
+            context.producerFacts?.header(sootClass, header, if (dex != null) "dex" else "jvm-classfile", parsed != null || dex != null)
+            header
         }.associateBy { it.name }
         val table = DeclaredTypesReader(declarations).build()
         val interfaces = classes.filter { it.isInterface }.mapTo(HashSet()) { it.type.fullyQualifiedName }
@@ -77,6 +79,10 @@ internal class GraphConstruction(private val context: SootUpAdapter) {
         val classes = view.classes.toList()
         context.classesByNameCache = classes.associateBy { it.type.fullyQualifiedName }
         indexInputs(classes)
+        context.producerFacts?.let { facts ->
+            facts.begin(extensions)
+            extensions.filterIsInstance<GraphiteFactExtension>().forEach { it.begin(facts.emitter) }
+        }
         // DEX bodies read ahead of the graph pass are held for it only while this build runs,
         // and only for the classes it will read.
         val dexBodies = view.openDexBodies { type ->
@@ -89,7 +95,12 @@ internal class GraphConstruction(private val context: SootUpAdapter) {
         } finally {
             view.closeDexBodies(dexBodies)
         }
-        return finishGraph(classes)
+        return finishGraph(classes).also {
+            context.producerFacts?.let { facts ->
+                facts.finishHeaders()
+                extensions.filterIsInstance<GraphiteFactExtension>().forEach { it.finish(facts.emitter) }
+            }
+        }
     }
 
     private fun indexInputs(classes: List<SootClass>) {
@@ -140,7 +151,10 @@ internal class GraphConstruction(private val context: SootUpAdapter) {
             methodDescriptorFactory = descriptors::toMethodDescriptor,
             logger = declarations::log,
             resources = resourceAccessor
-        )
+        ).also {
+            it.facts = context.producerFacts?.emitter
+            it.resolutionContext = context.producerFacts?.context
+        }
         classes.forEach { sootClass ->
             val className = sootClass.type.fullyQualifiedName
             val application = metadata.shouldIncludeClass(sootClass)

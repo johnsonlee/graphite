@@ -25,7 +25,9 @@ import io.johnsonlee.graphite.graph.MethodPattern
 // The implementation exposes Graph's stable capability contract; private responsibilities remain small.
 @Suppress("TooManyFunctions")
 internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStorage, sidecars: EagerGraphSidecars) :
-    Graph, EnumValueIndexSource {
+    Graph, EnumValueIndexSource, java.io.Closeable {
+    override fun close() = GraphFactSnapshots.release(this)
+
     private val forward = edges.forward
     private val backward = edges.backward
     private val nodesById = nodes.nodesById

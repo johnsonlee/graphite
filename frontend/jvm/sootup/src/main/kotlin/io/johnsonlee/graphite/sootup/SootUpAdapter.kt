@@ -195,6 +195,8 @@ class SootUpAdapter(
     /** A body's invoke numbering from before the fold pass changed it, when a rule folded there. */
     internal val preFoldOrdinals: (MethodSignature) -> Map<Stmt, Int>? = { null }
 ) {
+    internal var producerFacts: JvmProducerFacts? = null
+
     /** Configured only by an observed load; ordinary loads allocate no snapshots or receipts. */
     internal var bodyDelivery: FoldedBodyDelivery? = null
     internal var methodFoldObservation: (MethodSignature) -> MethodFoldObservation? = { null }

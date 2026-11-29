@@ -1,0 +1,421 @@
+[
+  {
+    "id": {
+      "namespace": "graphite.system.static-route",
+      "name": "SystemView",
+      "version": "1"
+    },
+    "meaning": "An explicitly selected static system view in one environment.",
+    "roles": {
+      "environment": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.system.static-route",
+      "name": "ServiceRevision",
+      "version": "1"
+    },
+    "meaning": "A service occurrence, with a recorded service key and an optional known revision. Independent occurrences may share content.",
+    "roles": {
+      "service_key": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "revision": {
+        "required": false,
+        "value_type": {
+          "kind": "string"
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.system.static-route",
+      "name": "Membership",
+      "version": "1"
+    },
+    "meaning": "A service revision included in the named view; the view snapshot owns this enumeration.",
+    "roles": {
+      "view": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "SystemView",
+            "version": "1"
+          }
+        }
+      },
+      "service": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "ServiceRevision",
+            "version": "1"
+          }
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": [
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "ServiceRevision",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "SystemView",
+        "version": "1"
+      }
+    ]
+  },
+  {
+    "id": {
+      "namespace": "graphite.system.static-route",
+      "name": "Contribution",
+      "version": "1"
+    },
+    "meaning": "One graph contribution to a service revision. Its source scope identifies the owning snapshot or one of its directly bound immutable dependencies.",
+    "roles": {
+      "service": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "ServiceRevision",
+            "version": "1"
+          }
+        }
+      },
+      "source_scope": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": [
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "ServiceRevision",
+        "version": "1"
+      }
+    ]
+  },
+  {
+    "id": {
+      "namespace": "graphite.system.static-route",
+      "name": "Request",
+      "version": "1"
+    },
+    "meaning": "An observed request occurrence in a service contribution. Missing destination evidence leaves its alias absent.",
+    "roles": {
+      "service": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "ServiceRevision",
+            "version": "1"
+          }
+        }
+      },
+      "contribution": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "Contribution",
+            "version": "1"
+          }
+        }
+      },
+      "protocol": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "operation": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "path": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "destination_alias": {
+        "required": false,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "source_node": {
+        "required": false,
+        "value_type": {
+          "kind": "node_ref"
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": [
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "Contribution",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "ServiceRevision",
+        "version": "1"
+      }
+    ]
+  },
+  {
+    "id": {
+      "namespace": "graphite.system.static-route",
+      "name": "Route",
+      "version": "1"
+    },
+    "meaning": "An observed route in the explicit view, with recorded caller, destination, alias and numeric priority.",
+    "roles": {
+      "view": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "SystemView",
+            "version": "1"
+          }
+        }
+      },
+      "caller": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "ServiceRevision",
+            "version": "1"
+          }
+        }
+      },
+      "destination": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "ServiceRevision",
+            "version": "1"
+          }
+        }
+      },
+      "alias": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "priority": {
+        "required": true,
+        "value_type": {
+          "kind": "i32"
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": [
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "ServiceRevision",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "SystemView",
+        "version": "1"
+      }
+    ]
+  },
+  {
+    "id": {
+      "namespace": "graphite.system.static-route",
+      "name": "RouteDomain",
+      "version": "1"
+    },
+    "meaning": "A domain of potentially applicable routes for one view, caller and alias. Coverage is read from the bound snapshot catalogue.",
+    "roles": {
+      "view": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "SystemView",
+            "version": "1"
+          }
+        }
+      },
+      "caller": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "ServiceRevision",
+            "version": "1"
+          }
+        }
+      },
+      "alias": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": [
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "ServiceRevision",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "SystemView",
+        "version": "1"
+      }
+    ]
+  },
+  {
+    "id": {
+      "namespace": "graphite.system.static-route",
+      "name": "Handler",
+      "version": "1"
+    },
+    "meaning": "One named handler observation in its source snapshot; identical content can contribute to several services.",
+    "roles": {
+      "symbol": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "source_node": {
+        "required": false,
+        "value_type": {
+          "kind": "node_ref"
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.system.static-route",
+      "name": "Provider",
+      "version": "1"
+    },
+    "meaning": "A service contribution exposing an operation and path through the referenced handler.",
+    "roles": {
+      "service": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "ServiceRevision",
+            "version": "1"
+          }
+        }
+      },
+      "contribution": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "Contribution",
+            "version": "1"
+          }
+        }
+      },
+      "protocol": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "operation": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "path": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "handler": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "Handler",
+            "version": "1"
+          }
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": [
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "Contribution",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "Handler",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "ServiceRevision",
+        "version": "1"
+      }
+    ]
+  }
+]

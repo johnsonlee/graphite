@@ -1,6 +1,7 @@
 package io.johnsonlee.graphite.webgraph
 
 import io.johnsonlee.graphite.core.BranchScope
+import io.johnsonlee.graphite.core.LegacyNodeTags
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import java.io.DataInput
@@ -198,12 +199,12 @@ private fun decodePayloadFields(
 private class DefinitionValidator(private val nodeTags: BranchDefinitionNodeTags) {
     private val constants = IntOpenHashSet()
 
-    fun isLocal(nodeId: Int): Boolean = nodeTags.tagOf(nodeId) == NodeSerializer.TAG_LOCAL_VARIABLE
+    fun isLocal(nodeId: Int): Boolean = nodeTags.tagOf(nodeId) == LegacyNodeTags.TAG_LOCAL_VARIABLE
 
     private fun isConstant(nodeId: Int): Boolean {
         if (nodeId == BranchScope.NO_CONSTANT || constants.contains(nodeId)) return true
         val tag = nodeTags.tagOf(nodeId)
-        val constant = tag in NodeSerializer.TAG_INT_CONSTANT..NodeSerializer.TAG_ENUM_CONSTANT || tag == NodeSerializer.TAG_CLASS_CONSTANT
+        val constant = LegacyNodeTags.isConstant(tag)
         return constant && constants.add(nodeId)
     }
 

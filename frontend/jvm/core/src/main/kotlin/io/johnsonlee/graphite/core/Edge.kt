@@ -24,18 +24,6 @@ data class DataFlowEdge(
     val kind: DataFlowKind
 ) : Edge
 
-enum class DataFlowKind {
-    ASSIGN,           // Direct assignment
-    PARAMETER_PASS,   // Argument passed to parameter
-    RETURN_VALUE,     // Value returned from method
-    FIELD_STORE,      // Value stored to field
-    FIELD_LOAD,       // Value loaded from field
-    ARRAY_STORE,      // Value stored to array
-    ARRAY_LOAD,       // Value loaded from array
-    CAST,             // Type cast
-    PHI               // SSA phi node merge
-}
-
 /**
  * Resource graph relationship.
  *
@@ -48,14 +36,6 @@ data class ResourceEdge(
     override val to: NodeId,
     val kind: ResourceRelation
 ) : Edge
-
-enum class ResourceRelation {
-    OPENS,              // ResourceFileNode -> CallSiteNode
-    LOADS,              // ResourceFileNode -> CallSiteNode for parsers/loaders/bundles
-    BUNDLE_CANDIDATE,   // ResourceFileNode -> CallSiteNode for ResourceBundle candidate resolution
-    LOOKUP,             // ResourceFileNode -> CallSiteNode/FieldNode
-    ENUMERATES          // ResourceFileNode -> CallSiteNode for getKeys()/enumeration-style APIs
-}
 
 /**
  * Method call relationship.
@@ -77,11 +57,6 @@ data class TypeEdge(
     val kind: TypeRelation
 ) : Edge
 
-enum class TypeRelation {
-    EXTENDS,
-    IMPLEMENTS
-}
-
 /**
  * Control flow within a method.
  *
@@ -100,16 +75,6 @@ data class ControlFlowEdge(
     val comparison: BranchComparison? = null
 ) : Edge
 
-enum class ControlFlowKind {
-    SEQUENTIAL,
-    BRANCH_TRUE,
-    BRANCH_FALSE,
-    SWITCH_CASE,
-    SWITCH_DEFAULT,
-    EXCEPTION,
-    RETURN
-}
-
 /**
  * Describes the JVM-level comparison at a branch point.
  *
@@ -123,10 +88,6 @@ data class BranchComparison(
     val operator: ComparisonOp,
     val comparandNodeId: NodeId
 )
-
-enum class ComparisonOp {
-    EQ, NE, LT, GE, GT, LE
-}
 
 /**
  * A statement that writes a local: `local = <constant>` when [constantNodeId] is

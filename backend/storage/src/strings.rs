@@ -1,6 +1,7 @@
 //! `graph.strings`: a `FrontCodedStringList` persisted through Java serialization.
 //! Decoded eagerly into a compact arena for zero-copy lookups.
 
+use crate::facts::{FactControl, FactError};
 use crate::javaser::{read_object, JavaSerError, Value};
 use crate::source::GraphSource;
 use sha2::{Digest, Sha256};
@@ -10,6 +11,8 @@ const SEARCH_CHUNK_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StringTableError {
+    #[error(transparent)]
+    Control(#[from] FactError),
     #[error("io error on {0}: {1}")]
     Io(String, std::io::Error),
     #[error("java serialization: {0}")]
@@ -74,7 +77,33 @@ impl StringTable {
     }
 
     fn decode_serialized(data: &[u8], verified: bool) -> Result<Self, StringTableError> {
-        let root = read_object(data)?;
+        Self::decode_with(data, verified, None, None)
+    }
+
+    /// The caller already verified the serialized digest of this private input.
+    pub(crate) fn from_verified_for_facts(
+        data: &[u8],
+        digest: [u8; 32],
+        control: &dyn FactControl,
+    ) -> Result<Self, FactError> {
+        Self::decode_with(data, true, Some(digest), Some(control)).map_err(|e| match e {
+            StringTableError::Control(e) => e,
+            StringTableError::Ser(JavaSerError::Control(e)) => *e,
+            e => FactError::Integrity(format!("invalid graph.strings: {e}")),
+        })
+    }
+
+    fn decode_with(
+        data: &[u8],
+        verified: bool,
+        digest: Option<[u8; 32]>,
+        control: Option<&dyn FactControl>,
+    ) -> Result<Self, StringTableError> {
+        let root = if control.is_some() {
+            crate::javaser::read_object_with(data, control)?
+        } else {
+            read_object(data)?
+        };
         let utf8 = matches!(root.field("utf8"), Some(Value::Bool(true)));
         let inner = if utf8 {
             root.field("byteFrontCodedList")
@@ -107,6 +136,9 @@ impl StringTable {
             match inner.field("array") {
                 Some(Value::ObjArray(items)) => {
                     for it in items {
+                        if let Some(c) = control {
+                            c.checkpoint(1, 0)?;
+                        }
                         match it.resolved() {
                             Value::ByteArray(b) => segs.push(b),
                             _ => return Err(StringTableError::Layout("bad byte segment".into())),
@@ -116,22 +148,57 @@ impl StringTable {
                 Some(Value::ByteArray(b)) => segs.push(b),
                 _ => return Err(StringTableError::Layout("missing array".into())),
             }
-            let flat = flatten_segments(&segs)?;
+            let flat = flatten_segments(&segs, control)?;
             reserve_offsets(&mut offsets, n, flat.len())?;
             let mut invalid_utf8 = false;
-            decode_front_coded(&flat, n, ratio, read_byte_length, &mut |bytes: &[u8]| {
-                match std::str::from_utf8(bytes) {
-                    Ok(text) => append_text(&mut arena, &mut offsets, text)?,
-                    Err(_) => {
-                        // A verified table refuses invalid UTF-8 outright; an ordinary load
-                        // keeps a lossy rendering and marks the ID, never unchecked bytes.
-                        invalid_utf8 = true;
-                        invalid_text.push(offsets.len() - 1);
-                        append_text(&mut arena, &mut offsets, &String::from_utf8_lossy(bytes))?;
+            decode_front_coded(
+                &flat,
+                n,
+                ratio,
+                read_byte_length,
+                control,
+                &mut |bytes: &[u8]| {
+                    if let Some(c) = control {
+                        let end = arena
+                            .len()
+                            .checked_add(bytes.len())
+                            .and_then(|n| u32::try_from(n).ok())
+                            .ok_or_else(|| layout("decoded string arena exceeds 32-bit offsets"))?;
+                        // Split only at whole UTF-8 scalars. An incomplete (at most three-byte)
+                        // suffix is carried into the next window, including on the final window.
+                        let mut left = bytes;
+                        while !left.is_empty() {
+                            let chunk = &left[..left.len().min(65536)];
+                            c.checkpoint(1, chunk.len() as u64)?;
+                            let used = match std::str::from_utf8(chunk) {
+                                Ok(_) => chunk.len(),
+                                Err(e) if e.error_len().is_none() && chunk.len() < left.len() => {
+                                    e.valid_up_to()
+                                }
+                                _ => return Err(layout("invalid UTF-8 in shared string table")),
+                            };
+                            arena
+                                .try_reserve(used)
+                                .map_err(|_| layout("cannot allocate string arena"))?;
+                            arena.extend_from_slice(&left[..used]);
+                            left = &left[used..];
+                        }
+                        offsets.push(end);
+                        return Ok(());
                     }
-                }
-                Ok(())
-            })?;
+                    match std::str::from_utf8(bytes) {
+                        Ok(text) => append_text(&mut arena, &mut offsets, text)?,
+                        Err(_) => {
+                            // A verified table refuses invalid UTF-8 outright; an ordinary load
+                            // keeps a lossy rendering and marks the ID, never unchecked bytes.
+                            invalid_utf8 = true;
+                            invalid_text.push(offsets.len() - 1);
+                            append_text(&mut arena, &mut offsets, &String::from_utf8_lossy(bytes))?;
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
             if verified && invalid_utf8 {
                 return Err(StringTableError::Layout(
                     "invalid UTF-8 in shared string table".into(),
@@ -142,6 +209,9 @@ impl StringTable {
             match inner.field("array") {
                 Some(Value::ObjArray(items)) => {
                     for it in items {
+                        if let Some(c) = control {
+                            c.checkpoint(1, 0)?;
+                        }
                         match it.resolved() {
                             Value::CharArray(c) => segs.push(c),
                             _ => return Err(StringTableError::Layout("bad char segment".into())),
@@ -151,16 +221,51 @@ impl StringTable {
                 Some(Value::CharArray(c)) => segs.push(c),
                 _ => return Err(StringTableError::Layout("missing array".into())),
             }
-            let flat = flatten_segments(&segs)?;
+            let flat = flatten_segments(&segs, control)?;
             reserve_offsets(&mut offsets, n, flat.len())?;
-            decode_front_coded(&flat, n, ratio, read_char_length, &mut |units: &[u16]| {
-                if char::decode_utf16(units.iter().copied()).any(|unit| unit.is_err()) {
-                    invalid_text.push(offsets.len() - 1);
-                }
-                append_text(&mut arena, &mut offsets, &String::from_utf16_lossy(units))
-            })?;
+            decode_front_coded(
+                &flat,
+                n,
+                ratio,
+                read_char_length,
+                control,
+                &mut |units: &[u16]| {
+                    if let Some(c) = control {
+                        let mut invalid = false;
+                        for (i, scalar) in char::decode_utf16(units.iter().copied()).enumerate() {
+                            if i % 8192 == 0 {
+                                c.checkpoint(1, 0)?;
+                            }
+                            let ch = scalar.unwrap_or_else(|_| {
+                                invalid = true;
+                                char::REPLACEMENT_CHARACTER
+                            });
+                            let mut utf8 = [0; 4];
+                            let text = ch.encode_utf8(&mut utf8);
+                            if arena.len() > u32::MAX as usize - text.len() {
+                                return Err(layout("decoded string arena exceeds 32-bit offsets"));
+                            }
+                            arena
+                                .try_reserve(text.len())
+                                .map_err(|_| layout("cannot allocate string arena"))?;
+                            arena.extend_from_slice(text.as_bytes());
+                        }
+                        if invalid {
+                            invalid_text.push(offsets.len() - 1);
+                        }
+                        offsets.push(arena.len() as u32);
+                        return Ok(());
+                    }
+                    if char::decode_utf16(units.iter().copied()).any(|unit| unit.is_err()) {
+                        invalid_text.push(offsets.len() - 1);
+                    }
+                    append_text(&mut arena, &mut offsets, &String::from_utf16_lossy(units))
+                },
+            )?;
         }
-        arena.shrink_to_fit();
+        if control.is_none() {
+            arena.shrink_to_fit();
+        }
         Ok(StringTable {
             backing: Arc::new(StringBacking {
                 arena,
@@ -170,11 +275,11 @@ impl StringTable {
             }),
             identity: None,
             serialized_digest: {
-                let digest = std::sync::OnceLock::new();
+                let bound = std::sync::OnceLock::new();
                 if verified {
-                    let _ = digest.set(Sha256::digest(data).into());
+                    let _ = bound.set(digest.unwrap_or_else(|| Sha256::digest(data).into()));
                 }
-                digest
+                bound
             },
         })
     }
@@ -337,18 +442,42 @@ fn layout(message: &str) -> StringTableError {
     StringTableError::Layout(message.into())
 }
 
-fn flatten_segments<T: Copy>(segments: &[&[T]]) -> Result<Vec<T>, StringTableError> {
-    let length = segments
-        .iter()
-        .try_fold(0usize, |n, segment| n.checked_add(segment.len()))
-        .ok_or_else(|| layout("front-coded array is too large"))?;
+fn flatten_segments<T: Copy>(
+    segments: &[&[T]],
+    control: Option<&dyn FactControl>,
+) -> Result<Vec<T>, StringTableError> {
+    let mut length = 0usize;
+    for segment in segments {
+        if let Some(c) = control {
+            c.checkpoint(1, std::mem::size_of_val(*segment) as u64)?;
+        }
+        length = length
+            .checked_add(segment.len())
+            .ok_or_else(|| layout("front-coded array is too large"))?;
+    }
     let mut flat = Vec::new();
     flat.try_reserve_exact(length)
         .map_err(|_| layout("cannot allocate front-coded array"))?;
     for segment in segments {
-        flat.extend_from_slice(segment);
+        append_units(&mut flat, segment, control)?;
     }
     Ok(flat)
+}
+
+fn append_units<T: Copy>(
+    buf: &mut Vec<T>,
+    units: &[T],
+    control: Option<&dyn FactControl>,
+) -> Result<(), StringTableError> {
+    if let Some(c) = control {
+        for chunk in units.chunks(65536 / std::mem::size_of::<T>()) {
+            c.checkpoint(1, std::mem::size_of_val(chunk) as u64)?;
+            buf.extend_from_slice(chunk);
+        }
+    } else {
+        buf.extend_from_slice(units);
+    }
+    Ok(())
 }
 
 fn reserve_offsets(
@@ -424,6 +553,7 @@ fn decode_front_coded<T: Copy>(
     n: usize,
     ratio: usize,
     read_length: impl Fn(&[T], &mut usize) -> Result<usize, StringTableError>,
+    control: Option<&dyn FactControl>,
     emit: &mut dyn FnMut(&[T]) -> Result<(), StringTableError>,
 ) -> Result<(), StringTableError> {
     if ratio == 0 {
@@ -451,12 +581,15 @@ fn decode_front_coded<T: Copy>(
         let length = common
             .checked_add(suffix_length)
             .ok_or_else(|| layout("front-coded string overflows"))?;
+        if let Some(c) = control {
+            c.checkpoint(1, (length * std::mem::size_of::<T>()) as u64)?;
+        }
         buffer.clear();
         buffer
             .try_reserve(length)
             .map_err(|_| layout("cannot allocate front-coded string"))?;
-        buffer.extend_from_slice(prefix);
-        buffer.extend_from_slice(suffix);
+        append_units(&mut buffer, prefix, control)?;
+        append_units(&mut buffer, suffix, control)?;
         position = end;
         emit(&buffer)?;
         std::mem::swap(&mut previous, &mut buffer);

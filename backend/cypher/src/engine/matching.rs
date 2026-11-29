@@ -8,7 +8,7 @@ use crate::eval::Evaluator;
 use crate::semantics::cypher_equals;
 use crate::value::{EdgeRef, MethodRef, NodeRef, PathValue, SourceIdx, Value};
 use crate::CypherResult;
-use graphite_storage::graph::EdgeFamily;
+use graphite_storage::graph::KNOWN_RELATIONSHIP_TYPES;
 use graphite_storage::node::TAG_COUNT;
 use graphite_storage::Edge;
 use std::sync::Arc;
@@ -69,23 +69,7 @@ pub fn rel_type_matches(types: &[String], e: &Edge) -> bool {
     if types.is_empty() {
         return true;
     }
-    let fam = e.family();
-    types.iter().any(|t| {
-        let t = t.as_str();
-        match fam {
-            EdgeFamily::DataFlow => {
-                t.eq_ignore_ascii_case("DATAFLOW") || t.eq_ignore_ascii_case("DATA_FLOW")
-            }
-            EdgeFamily::Call => t.eq_ignore_ascii_case("CALL"),
-            EdgeFamily::Type => t.eq_ignore_ascii_case("TYPE"),
-            EdgeFamily::ControlFlow => {
-                t.eq_ignore_ascii_case("CONTROL_FLOW") || t.eq_ignore_ascii_case("CONTROLFLOW")
-            }
-            EdgeFamily::Resource => {
-                t.eq_ignore_ascii_case("RESOURCE") || t.eq_ignore_ascii_case(e.rel_type())
-            }
-        }
-    })
+    types.iter().any(|t| e.matches_type(t))
 }
 
 /// True when the type list can match at least one edge family (`resolveEdgeType`).
@@ -93,23 +77,11 @@ pub fn rel_types_resolvable(types: &[String]) -> bool {
     if types.is_empty() {
         return true;
     }
-    const KNOWN: [&str; 12] = [
-        "DATAFLOW",
-        "DATA_FLOW",
-        "CALL",
-        "TYPE",
-        "CONTROL_FLOW",
-        "CONTROLFLOW",
-        "RESOURCE",
-        "RESOURCE_OPEN",
-        "RESOURCE_LOAD",
-        "RESOURCE_BUNDLE_CANDIDATE",
-        "RESOURCE_LOOKUP",
-        "RESOURCE_KEYS",
-    ];
-    types
-        .iter()
-        .any(|t| KNOWN.iter().any(|k| k.eq_ignore_ascii_case(t)))
+    types.iter().any(|t| {
+        KNOWN_RELATIONSHIP_TYPES
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(t))
+    })
 }
 
 pub struct Matcher<'a> {

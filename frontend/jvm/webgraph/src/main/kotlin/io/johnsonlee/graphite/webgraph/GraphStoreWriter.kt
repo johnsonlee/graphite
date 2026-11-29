@@ -27,6 +27,8 @@ internal fun saveGraphFiles(
     // rewriting: materialise it before any file of that directory is removed.
     val completeness = graph.analysisCompleteness()
     Files.createDirectories(dir)
+    // A concurrent exclusive fact publication either lost to mkdir or already owns this directory.
+    require(!hasFactMarker(dir)) { "An existing fact generation cannot be overwritten: $dir" }
     Files.deleteIfExists(dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE))
     Files.deleteIfExists(dir.resolve(GraphStore.BRANCH_DEFINITIONS_FILE))
     Files.deleteIfExists(dir.resolve(GraphStore.CALL_SITE_ORDINALS_FILE))

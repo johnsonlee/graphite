@@ -1,23 +1,6 @@
 package io.johnsonlee.graphite.cypher
 
-import io.johnsonlee.graphite.core.AnnotationNode
-import io.johnsonlee.graphite.core.BooleanConstant
-import io.johnsonlee.graphite.core.CallSiteNode
-import io.johnsonlee.graphite.core.ClassConstant
-import io.johnsonlee.graphite.core.DoubleConstant
-import io.johnsonlee.graphite.core.EnumConstant
-import io.johnsonlee.graphite.core.FieldNode
-import io.johnsonlee.graphite.core.FloatConstant
-import io.johnsonlee.graphite.core.IntConstant
-import io.johnsonlee.graphite.core.LocalVariable
-import io.johnsonlee.graphite.core.LongConstant
 import io.johnsonlee.graphite.core.Node
-import io.johnsonlee.graphite.core.NullConstant
-import io.johnsonlee.graphite.core.ParameterNode
-import io.johnsonlee.graphite.core.ResourceFileNode
-import io.johnsonlee.graphite.core.ResourceValueNode
-import io.johnsonlee.graphite.core.ReturnNode
-import io.johnsonlee.graphite.core.StringConstant
 
 internal const val FUNCTION_COUNT = "count"
 internal const val FUNCTION_SUM = "sum"
@@ -30,29 +13,8 @@ internal const val FUNCTION_PERCENTILE_DISC = "percentiledisc"
 internal const val FUNCTION_STDEV = "stdev"
 internal const val FUNCTION_STDEVP = "stdevp"
 internal const val DEFAULT_PERCENTILE = 0.5
-internal const val CONSTANT_LABEL = "Constant"
 
 internal data class NodeLabelDescriptor(val type: Class<out Node>, val labels: List<String>)
-
-internal val nodeLabelDescriptors =
-    listOf(
-        NodeLabelDescriptor(CallSiteNode::class.java, listOf("CallSiteNode")),
-        NodeLabelDescriptor(IntConstant::class.java, listOf("IntConstant", CONSTANT_LABEL)),
-        NodeLabelDescriptor(StringConstant::class.java, listOf("StringConstant", CONSTANT_LABEL)),
-        NodeLabelDescriptor(LongConstant::class.java, listOf("LongConstant", CONSTANT_LABEL)),
-        NodeLabelDescriptor(FloatConstant::class.java, listOf("FloatConstant", CONSTANT_LABEL)),
-        NodeLabelDescriptor(DoubleConstant::class.java, listOf("DoubleConstant", CONSTANT_LABEL)),
-        NodeLabelDescriptor(BooleanConstant::class.java, listOf("BooleanConstant", CONSTANT_LABEL)),
-        NodeLabelDescriptor(NullConstant::class.java, listOf("NullConstant", CONSTANT_LABEL)),
-        NodeLabelDescriptor(EnumConstant::class.java, listOf("EnumConstant", CONSTANT_LABEL)),
-        NodeLabelDescriptor(ClassConstant::class.java, listOf("ClassConstant", CONSTANT_LABEL)),
-        NodeLabelDescriptor(LocalVariable::class.java, listOf("LocalVariable")),
-        NodeLabelDescriptor(FieldNode::class.java, listOf("FieldNode")),
-        NodeLabelDescriptor(ParameterNode::class.java, listOf("ParameterNode")),
-        NodeLabelDescriptor(ReturnNode::class.java, listOf("ReturnNode")),
-        NodeLabelDescriptor(ResourceFileNode::class.java, listOf("ResourceFileNode", "ResourceFile")),
-        NodeLabelDescriptor(ResourceValueNode::class.java, listOf("ResourceValueNode", "ResourceValue", "Resource")),
-        NodeLabelDescriptor(AnnotationNode::class.java, listOf("AnnotationNode", "Annotation")))
 
 /**
  * Complete openCypher function library.

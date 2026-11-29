@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 // Value-taking options in the JVM BuildCommand, plus the language selector owned by the shell.
 const VALUE_OPTIONS: &[&str] = &[
     "--lang",
+    "--input-format",
+    "--debug-image",
     "--frontend",
     "--package",
     "--project",
@@ -205,6 +207,24 @@ pub(crate) fn packed_output_args(args: &[OsString]) -> Result<Vec<OsString>, Str
     let (slot, replacement) = output.replacement(Path::new(&packed));
     forwarded[slot] = replacement;
     Ok(forwarded)
+}
+
+pub(crate) fn debug_image_option(args: &[OsString]) -> Result<Option<Arg<'_>>, String> {
+    unique(
+        args,
+        &["--debug-image"],
+        "specify --debug-image only once",
+        "--debug-image requires a dSYM object file",
+    )
+}
+
+pub(crate) fn input_format_option(args: &[OsString]) -> Result<Option<Arg<'_>>, String> {
+    unique(
+        args,
+        &["--input-format"],
+        "specify --input-format only once",
+        "--input-format requires auto, elf, macho, ipa or apk-native",
+    )
 }
 
 pub(crate) fn language_option(args: &[OsString]) -> Result<Option<Arg<'_>>, String> {

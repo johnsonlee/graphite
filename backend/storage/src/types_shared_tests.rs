@@ -631,3 +631,9 @@ fn shared_legacy_type_summary_preserves_scope_and_rendered_substrings() {
     }
     assert!(!table.generic_text_may_contain("ZZZAbsent"));
 }
+
+#[test]
+fn independent_wire_projects_and_reopens_portable_graph_facts() {
+    let wire = shared_wire(&full_table());
+    crate::facts::tests::verify_type_fixture(&wire.bytes, Some(&wire.strings));
+}

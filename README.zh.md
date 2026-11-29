@@ -246,7 +246,9 @@ graphite frontend install apple  # 安装本机的 Swift 前端并校验 checksu
 
 ### Apple 前端：Swift 与 Objective-C
 
-`graphite build` 会自动识别 Swift 包和 Xcode 项目／工作区；其余输入默认交给 JVM 前端。`--lang jvm|apple|js` 可显式选择；`swift`、`ios`、`macos` 是 `apple` 的别名，`ts`、`es` 是 `js` 的别名。只提供已有 `--index-store`、不提供项目时，请加上 `--lang apple`；JavaScript 产物需要 `--lang js`。
+`graphite build` 会自动识别 Swift 包、Xcode 项目／工作区、ELF、Mach-O 和 IPA 包。其余输入默认交给 JVM 前端。`--lang jvm|apple|js` 可显式选择；`swift`、`ios`、`macos` 是 `apple` 的别名，`ts`、`es` 是 `js` 的别名。只提供已有 `--index-store`、不提供项目时，请加上 `--lang apple`；JavaScript 产物需要 `--lang js`。
+
+内置二进制读取器可用 `graphite build --input-format elf libpay.so -o pay` 记录节位置、重定位、符号和装载请求。分析 Mach-O 或 IPA 时，`--debug-image <dSYM 对象文件>` 会记录 UUID 与架构都能对应的切片。APK 默认交给 Android 前端，显式指定 `--input-format apk-native` 可单独分析包内 ELF 映像。[二进制输入的覆盖范围与查询示例](frontend/native/README.md)
 
 Apple 前端需要能构建目标项目的 Swift 工具链，持久化图还需要 JVM 前端和 Java。使用 Homebrew 时，macOS 和 Linux x86_64 已安装 Apple 前端；其他安装方式可运行 `graphite frontend install apple`。从源码编译前端需要 Swift 6.1+。Xcode 项目需要先准备应用自身的依赖。
 

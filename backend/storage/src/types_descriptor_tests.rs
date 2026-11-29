@@ -506,3 +506,9 @@ fn descriptorless_text_summary_includes_generated_scope_joins_and_enum_words() {
         "mutable backings cannot borrow a negative summary"
     );
 }
+
+#[test]
+fn independent_wire_projects_and_reopens_portable_graph_facts() {
+    let wire = fixture("泛型🚀.Object");
+    crate::facts::tests::verify_type_fixture(&wire.bytes, Some(&wire.strings));
+}

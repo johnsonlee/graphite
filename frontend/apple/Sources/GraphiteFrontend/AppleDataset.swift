@@ -1,0 +1,132 @@
+import Foundation
+import GraphiteIR
+
+/// Supplementary compiler observations. The IR reader binds these local scopes to the saved snapshot.
+struct AppleDataset {
+    typealias Object = [String: Any]
+    private let writer: IRWriter
+    private static let records = "producer:apple:index"
+    private static let nodes = "producer:apple:ir-nodes"
+    private static let string = ["kind": "string"], number = ["kind": "u32"], bool = ["kind": "bool"]
+    private static let node = ["kind": "node_ref"]
+
+    init(_ writer: IRWriter) { self.writer = writer }
+
+    private static func id(_ name: String) -> Object {
+        ["namespace": "graphite.apple.index", "name": name, "version": "1"]
+    }
+
+    private static func role(_ type: Object, required: Bool = true) -> Object {
+        ["value_type": type, "required": required]
+    }
+
+    private static func definition(_ name: String, _ meaning: String, _ roles: Object) -> Object {
+        ["id": id(name), "meaning": meaning, "roles": roles, "identity": [], "dependencies": []]
+    }
+
+    private static func value(_ kind: String, _ v: Any) -> Object { ["kind": kind, "value": v] }
+    private static func text(_ s: String) -> Object { value("string", s) }
+    private static func nodeRef(_ id: UInt32) -> Object { value("node_ref", ["scope": nodes, "id": id] as Object) }
+    private static func data(_ obj: Object) throws -> Data { try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]) }
+
+    private func row(_ family: String, _ ordinal: Int, _ roles: Object) throws {
+        let ref: Object = ["scope": Self.records, "definition": Self.id(family), "id": String(ordinal)]
+        try writer.addFact(Self.data(["reference": ref, "roles": roles]))
+    }
+
+    func declarations(_ model: IndexModel, selected: [String], syntax: [String: SyntaxFacts]) throws {
+        let selected = Set(selected.map(SourcePosition.canonical))
+        let sources = selected.union(syntax.keys).union(model.filesWithOccurrences).sorted()
+        let position = ["module": Self.role(Self.string), "file": Self.role(Self.string),
+                        "line": Self.role(Self.number), "utf8_column": Self.role(Self.number)]
+        let symbol = position.merging(["usr": Self.role(Self.string), "name": Self.role(Self.string),
+            "declaration_kind": Self.role(Self.string), "container_usr": Self.role(Self.string, required: false)]) { _, new in new }
+        let observed = symbol.merging([
+            "is_definition": Self.role(Self.bool), "is_declaration": Self.role(Self.bool),
+            "override_usrs": Self.role(["kind": "list", "ordered": false, "allow_duplicates": true, "element": Self.string] as Object)
+        ]) { _, new in new }
+        let relation = position.merging(Dictionary(uniqueKeysWithValues:
+            ["base_usr", "base_kind", "derived_usr", "derived_kind"].map { ($0, Self.role(Self.string)) })) { _, new in new }
+        let args: Object = ["kind": "list", "ordered": true, "allow_duplicates": true, "element": Self.node]
+        let calls = position.merging(["callee_usr": Self.role(Self.string), "caller_usr": Self.role(Self.string, required: false),
+            "site": Self.role(Self.node), "dynamic": Self.role(Self.bool), "explicit_arguments": Self.role(args, required: false)]) { _, new in new }
+        let families: [(String, String, Object, Int)] = [
+            ("InputSource", "Selected source or supplemental syntax file and the observations available for that path.",
+             ["file": Self.role(Self.string), "selected": Self.role(Self.bool), "index_occurrences": Self.role(Self.bool),
+              "syntax": Self.role(Self.bool)], sources.count),
+            ("TypeDeclaration", "A type declaration observed by the index adapter, carrying the compiler USR and compilation module.", symbol, model.types.count),
+            ("MemberDeclaration", "A member declaration observed by the index adapter, including declarations with no references.", symbol, model.members.count),
+            ("DeclarationOccurrence", "Distinct explicit type or member index observations before canonical graph declarations are coalesced. The declaration kind is the native index symbol kind.", observed, model.declarationOccurrences.count),
+            ("BaseRelationOccurrence", "Compiler index baseOf relation at a source position. Both endpoint kinds and USRs are native index observations.",
+             relation, model.baseRelations.count),
+            ("CallOccurrence", "An indexed call occurrence. Explicit arguments exist only when source syntax matched its position.",
+             calls, model.calls.count),
+        ]
+        let inventory: [Object] = families.map { ["definition": Self.definition($0.0, $0.1, $0.2), "count": $0.3] }
+        func claim(_ family: String, domain: String, gap: String? = nil) -> Object {
+            let coverage: Object = gap.map { ["kind": "partial", "gaps": [$0]] } ?? ["kind": "complete"]
+            return ["scope": Self.records, "definition": Self.id(family), "domain": domain,
+                    "conditions": ["positions": "one-based line and UTF-8 column"], "coverage": coverage]
+        }
+        let claims = families.map { claim($0.0, domain: "enumerated \($0.0) inventory of this index adapter run") }
+        let missingSyntax = model.calls.contains { syntax[$0.position.path]?.calls[$0.position] == nil }
+        let spec: Object = ["scope": Self.records, "base_binding": Self.nodes, "families": inventory,
+                            "runs": [], "coverage": claims + [claim("CallOccurrence", domain: "explicit arguments at indexed call positions",
+                                gap: missingSyntax ? "Some indexed calls had no matching source syntax." : nil)]]
+        try writer.declareDataset(recordScope: Self.records, nodeScope: Self.nodes, spec: Self.data(spec))
+        for (i, file) in sources.enumerated() {
+            try row("InputSource", i, ["file": Self.text(file), "selected": Self.value("bool", selected.contains(file)),
+                "index_occurrences": Self.value("bool", model.filesWithOccurrences.contains(file)), "syntax": Self.value("bool", syntax[file] != nil)])
+        }
+        for (i, base) in model.baseRelations.enumerated() {
+            var roles = self.position(base.module, base.position)
+            roles["base_usr"] = Self.text(base.base.usr)
+            roles["derived_usr"] = Self.text(base.derived.usr)
+            roles["base_kind"] = Self.text(String(describing: base.base.kind))
+            roles["derived_kind"] = Self.text(String(describing: base.derived.kind))
+            try row("BaseRelationOccurrence", i, roles)
+        }
+        for (i, decl) in model.declarationOccurrences.enumerated() {
+            var roles = self.position(decl.module, decl.position)
+            roles["usr"] = Self.text(decl.symbol.usr)
+            roles["name"] = Self.text(decl.symbol.name)
+            roles["declaration_kind"] = Self.text(String(describing: decl.symbol.kind))
+            roles["is_definition"] = Self.value("bool", decl.definition)
+            roles["is_declaration"] = Self.value("bool", decl.declaration)
+            roles["override_usrs"] = Self.value("list", decl.overrides.map(Self.text))
+            if let container = decl.container { roles["container_usr"] = Self.text(container) }
+            try row("DeclarationOccurrence", i, roles)
+        }
+        for (i, decl) in model.types.enumerated() {
+            try declaration("TypeDeclaration", i, decl.module, decl.position, decl.symbol, decl.kind.rawValue, decl.container)
+        }
+        for (i, decl) in model.members.enumerated() {
+            try declaration("MemberDeclaration", i, decl.module, decl.position, decl.symbol, decl.kind.rawValue, decl.container)
+        }
+    }
+
+    private func position(_ module: String, _ location: SourcePosition) -> Object {
+        ["module": Self.text(module), "file": Self.text(location.path), "line": Self.value("u32", location.line),
+         "utf8_column": Self.value("u32", location.column)]
+    }
+
+    private func declaration(_ family: String, _ i: Int, _ module: String, _ at: SourcePosition,
+                             _ symbol: SymbolInfo, _ kind: String, _ container: String?) throws {
+        var roles = position(module, at)
+        roles["usr"] = Self.text(symbol.usr)
+        roles["name"] = Self.text(symbol.name)
+        roles["declaration_kind"] = Self.text(kind)
+        if let container { roles["container_usr"] = Self.text(container) }
+        try row(family, i, roles)
+    }
+
+    func call(_ occurrence: CallOccurrence, _ index: Int, site: UInt32, explicitArguments: [UInt32]?) throws {
+        var roles = position(occurrence.module, occurrence.position)
+        roles["callee_usr"] = Self.text(occurrence.callee.usr)
+        if let caller = occurrence.caller { roles["caller_usr"] = Self.text(caller.usr) }
+        roles["site"] = Self.nodeRef(site)
+        roles["dynamic"] = Self.value("bool", occurrence.isDynamic)
+        if let arguments = explicitArguments { roles["explicit_arguments"] = Self.value("list", arguments.map(Self.nodeRef)) }
+        try row("CallOccurrence", index, roles)
+    }
+}

@@ -28,7 +28,9 @@ use repr::{CompactTable, Storage, StoredType, Texts};
 #[error("graph.types: {0}")]
 pub struct TypeError(pub String);
 
+type Progress<'a> = Option<&'a dyn Fn(u64, u64) -> Result<(), TypeError>>;
 struct Reader<'a> {
+    progress: Progress<'a>,
     bytes: &'a [u8],
     pos: usize,
     strings: IndexSet<Arc<str>>,
@@ -41,6 +43,7 @@ impl<'a> Reader<'a> {
     fn at(bytes: &'a [u8], pos: usize) -> Self {
         Self {
             bytes,
+            progress: None,
             pos,
             strings: IndexSet::new(),
             dictionary: Vec::new(),
@@ -51,6 +54,9 @@ impl<'a> Reader<'a> {
     }
 
     fn take(&mut self, len: usize) -> Result<&'a [u8], TypeError> {
+        if let Some(check) = self.progress {
+            check(1, len as u64)?;
+        }
         let end = self
             .pos
             .checked_add(len)
@@ -89,6 +95,9 @@ impl<'a> Reader<'a> {
         let len = self.int()?;
         if len < 0 {
             return Err(TypeError("negative string length".into()));
+        }
+        if self.progress.is_some() && len as usize > graphite_schema::MAX_WIRE_BYTES {
+            return Err(TypeError("type text exceeds portable field limit".into()));
         }
         std::str::from_utf8(self.take(len as usize)?).map_err(|_| TypeError("invalid UTF-8".into()))
     }
@@ -496,12 +505,40 @@ impl DeclaredTypes {
         metadata: &[u8],
         strings: Option<&'a StringTable>,
     ) -> Result<Self, TypeError> {
+        Self::parse_verified(bytes, Sha256::digest(metadata).into(), strings, None)
+    }
+    pub(crate) fn for_fact_projection(
+        bytes: &[u8],
+        metadata_digest: [u8; 32],
+        strings: &StringTable,
+        control: &dyn crate::facts::FactControl,
+    ) -> Result<Self, crate::facts::FactError> {
+        let error = std::cell::Cell::new(None);
+        let check = |work, n| {
+            control.checkpoint(work, n).map_err(|e| {
+                error.set(Some(e));
+                TypeError("projection interrupted".into())
+            })
+        };
+        Self::parse_verified(bytes, metadata_digest, Some(strings), Some(&check)).map_err(|e| {
+            error
+                .take()
+                .unwrap_or_else(|| crate::facts::FactError::Integrity(e.to_string()))
+        })
+    }
+    fn parse_verified<'a>(
+        bytes: &'a [u8],
+        metadata_digest: [u8; 32],
+        strings: Option<&'a StringTable>,
+        progress: Progress<'a>,
+    ) -> Result<Self, TypeError> {
         let mut r = Reader::at(bytes, 0);
+        r.progress = progress;
         let version = r.int()?;
         if !matches!(version, 0x47545901..=0x47545905) {
             return Err(TypeError("unsupported header/version".into()));
         }
-        if r.take(32)? != Sha256::digest(metadata).as_slice() {
+        if r.take(32)? != metadata_digest {
             return Err(TypeError("metadata digest mismatch".into()));
         }
         if version == 0x47545902 {
@@ -524,7 +561,8 @@ impl DeclaredTypes {
         table.structural = r.structural;
         table.descriptorless = version == 0x47545905;
         // A canonical dictionary lets members key by ID; any other shape keeps text keys.
-        table.shared_ids = r.shared.is_some_and(StringTable::canonical_dictionary);
+        table.shared_ids =
+            progress.is_none() && r.shared.is_some_and(StringTable::canonical_dictionary);
         table
             .types
             .try_reserve_exact(count)
@@ -616,28 +654,43 @@ impl DeclaredTypes {
         if r.pos != bytes.len() {
             return Err(TypeError("trailing bytes".into()));
         }
-        table.validate_scopes()?;
-        table.finish_method_buffers();
+        table.validate_scopes(progress)?;
+        if progress.is_none() {
+            table.finish_method_buffers();
+        }
         table.texts = match r.shared {
             Some(strings) => repr::TextStore::Shared(strings.clone()),
             None => repr::TextStore::Owned(r.strings.into_iter().collect()),
         };
-        table.finish_id_index();
+        if progress.is_none() {
+            table.finish_id_index();
+        }
         let mut table = Self {
             storage: Storage::Compact(Box::new(table)),
         };
-        table.validate()?;
-        if let Storage::Compact(compact) = &mut table.storage {
-            compact.finish_text_summary();
+        if progress.is_some() {
+            table.validate_with(progress)?;
+        } else {
+            table.validate()?;
+        }
+        if progress.is_none() {
+            if let Storage::Compact(compact) = &mut table.storage {
+                compact.finish_text_summary();
+            }
         }
         Ok(table)
     }
     fn validate(&self) -> Result<(), TypeError> {
+        self.validate_with(None)
+    }
+    fn validate_with(&self, progress: Progress<'_>) -> Result<(), TypeError> {
         let mut state = vec![0u8; self.type_count()];
         let mut heights = vec![0usize; self.type_count()];
         let mut expanded_nodes = vec![0usize; self.type_count()];
         let mut expanded_bytes = vec![0usize; self.type_count()];
+        #[allow(clippy::too_many_arguments)]
         fn visit(
+            progress: Progress<'_>,
             table: &DeclaredTypes,
             id: usize,
             depth: usize,
@@ -646,6 +699,9 @@ impl DeclaredTypes {
             expanded_nodes: &mut [usize],
             expanded_bytes: &mut [usize],
         ) -> Result<usize, TypeError> {
+            if let Some(check) = progress {
+                check(1, 0)?;
+            }
             if state[id] == 1 {
                 return Err(TypeError("cyclic type expression".into()));
             }
@@ -721,6 +777,7 @@ impl DeclaredTypes {
             {
                 height = height.max(
                     1 + visit(
+                        progress,
                         table,
                         *next,
                         depth + 1,
@@ -749,6 +806,7 @@ impl DeclaredTypes {
         }
         for id in 0..self.type_count() {
             visit(
+                progress,
                 self,
                 id,
                 1,

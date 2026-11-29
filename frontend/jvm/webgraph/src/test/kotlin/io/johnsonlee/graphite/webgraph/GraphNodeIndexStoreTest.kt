@@ -2,6 +2,7 @@ package io.johnsonlee.graphite.webgraph
 
 import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.IntConstant
+import io.johnsonlee.graphite.core.LegacyNodeTags
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
@@ -300,7 +301,7 @@ class GraphNodeIndexStoreTest : GraphStoreTestFixture() {
             DataOutputStream(typeIndex.toFile().outputStream()).use { dos ->
                 NodeSerializer.writeHeader(dos, NodeSerializer.MAGIC_TYPEINDEX)
                 dos.writeInt(1)
-                dos.writeByte(NodeSerializer.TAG_INT_CONSTANT)
+                dos.writeByte(LegacyNodeTags.TAG_INT_CONSTANT)
                 dos.writeInt(-1)
                 dos.writeLong(0L)
             }
@@ -309,7 +310,7 @@ class GraphNodeIndexStoreTest : GraphStoreTestFixture() {
             DataOutputStream(typeIndex.toFile().outputStream()).use { dos ->
                 NodeSerializer.writeHeader(dos, NodeSerializer.MAGIC_TYPEINDEX)
                 dos.writeInt(1)
-                dos.writeByte(NodeSerializer.TAG_INT_CONSTANT)
+                dos.writeByte(LegacyNodeTags.TAG_INT_CONSTANT)
                 dos.writeInt(0)
                 dos.writeLong(Int.MAX_VALUE.toLong() + 1L)
             }
@@ -324,8 +325,8 @@ class GraphNodeIndexStoreTest : GraphStoreTestFixture() {
         val tags = nodeTagEntries()
         tags[0] = 99
 
-        assertEquals(NodeSerializer.TAG_INT_CONSTANT, nodeTagEntries()[0])
-        assertEquals(IntConstant::class.java, nodeClassForTag(NodeSerializer.TAG_INT_CONSTANT))
+        assertEquals(LegacyNodeTags.TAG_INT_CONSTANT, nodeTagEntries()[0])
+        assertEquals(IntConstant::class.java, nodeClassForTag(LegacyNodeTags.TAG_INT_CONSTANT))
         assertNull(nodeClassForTag(255))
     }
 }

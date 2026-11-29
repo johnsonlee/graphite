@@ -18,6 +18,7 @@ internal fun ensureGraphNodeIndex(dir: Path) {
     if (Files.exists(indexFile)) return
     val stringTable = StringTable.load(dir)
     buildGraphNodeIndex(dir.resolve(GraphStore.NODE_DATA_FILE), indexFile, stringTable)
+    GraphReaderCaches.publish(dir, NODE_INDEX_FILE)
 }
 
 internal fun buildGraphNodeIndex(nodeDataPath: Path, nodeIndexPath: Path, stringTable: StringTable) {

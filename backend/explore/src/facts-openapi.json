@@ -1,0 +1,415 @@
+{
+  "post": {
+    "summary": "Inspect typed facts and evaluate explicit system views across graph snapshots",
+    "description": "Native generic-fact API. Uses the shared query concurrency guard and timeout. Inventory null means unknown, not empty. Select checks the selected definition closure across graphs, preserves scoped identity and validates all selected payloads even at limit 0. Responses are atomic and bounded to 16 MiB; request work is bounded to 100 million checkpoints and 8 GiB read bytes. Default row limit is 1000, capped at 5000. Equality is typed, including scalar widths, float bits, opaque grammars and reference scopes; collection order follows its definition. No source completeness is inferred from zero matches. Selection returns next when more matching rows remain. Pass it unchanged as operation.after; page size may change. Cursors bind ordered source/dependency graph generations, server session and selection including projection/predicates. A changed graph, query or server session returns 409; restart selection. Each page rescans and validates payloads, so this is bounded stateless continuation, not an indexed pagination performance claim. Limit 0 returns a cursor at the same position. Optional follow names projected roles containing typed RecordRefs (including nested lists/records/trees). One-hop target records are deduplicated by full scoped identity in related_records; the parent retains occurrence order, duplicates and missing/null fields. Only emitted page rows are followed. All target scans are validated and bounded by the same work/read/output limits plus 65536 distinct references / 16 MiB reference-key text. No name-based join or recursive traversal is inferred. External references use explicit dependencies with exact scope/base/catalogue bindings. Dependencies share the same atomic registry lease acquisition and cancellation budget, and participate in cursor identity. They supply reference targets rather than source rows. system_resolve and system_impact decode the graphite.system.static-route/1 profile from sealed snapshots, then apply graphite.system.exact-route/highest-priority/1. The view must belong to graphs; dependencies supply explicitly bound evidence. Legacy projection is unsupported for these operations. No client-supplied coverage assertions are accepted. Results include exact input snapshots, membership, contribution, attribution and coverage evidence. An unknown coverage domain cannot establish an exact impact count. Execution completion is distinct from source completeness. These are conditional static results, not observed runtime calls.",
+    "requestBody": {
+      "required": true,
+      "content": {
+        "application/json": {
+          "schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "graphs",
+              "operation"
+            ],
+            "properties": {
+              "graphs": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1024,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string"
+                }
+              },
+              "legacy": {
+                "type": "boolean",
+                "default": false
+              },
+              "timeout_ms": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Capped by the server query timeout"
+              },
+              "operation": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "kind"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "inventory"
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "kind",
+                      "selection"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "select"
+                        ]
+                      },
+                      "limit": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "selection": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "definition"
+                        ],
+                        "properties": {
+                          "definition": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "namespace",
+                              "name",
+                              "version"
+                            ],
+                            "properties": {
+                              "namespace": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "roles": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "Empty selects all roles"
+                          },
+                          "predicates": {
+                            "type": "array",
+                            "items": {
+                              "type": "object"
+                            },
+                            "description": "Conjunction of typed {op: equals, role, value} or {op: present|absent, role}; values use the generic tagged wire format"
+                          }
+                        }
+                      },
+                      "after": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "version",
+                          "query",
+                          "snapshots",
+                          "matched_offset"
+                        ],
+                        "description": "Return the prior response next descriptor unchanged. It is a continuation descriptor, not authorization.",
+                        "properties": {
+                          "version": {
+                            "type": "integer",
+                            "enum": [
+                              1
+                            ]
+                          },
+                          "query": {
+                            "type": "string"
+                          },
+                          "matched_offset": {
+                            "type": "string",
+                            "pattern": "^(0|[1-9][0-9]*)$"
+                          },
+                          "snapshots": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "graph",
+                                "generation",
+                                "scope",
+                                "base_binding"
+                              ],
+                              "properties": {
+                                "graph": {
+                                  "type": "string"
+                                },
+                                "generation": {
+                                  "type": "string"
+                                },
+                                "scope": {
+                                  "type": "string"
+                                },
+                                "base_binding": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "follow": {
+                        "type": "array",
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Projected role names containing typed record references; one hop only, included in cursor identity."
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "kind",
+                      "view"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "system_resolve"
+                        ]
+                      },
+                      "view": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "scope",
+                          "definition",
+                          "id"
+                        ],
+                        "properties": {
+                          "scope": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "definition": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "namespace",
+                              "name",
+                              "version"
+                            ],
+                            "properties": {
+                              "namespace": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "kind",
+                      "view",
+                      "service",
+                      "handler"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "system_impact"
+                        ]
+                      },
+                      "view": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "scope",
+                          "definition",
+                          "id"
+                        ],
+                        "properties": {
+                          "scope": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "definition": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "namespace",
+                              "name",
+                              "version"
+                            ],
+                            "properties": {
+                              "namespace": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "service": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "scope",
+                          "definition",
+                          "id"
+                        ],
+                        "properties": {
+                          "scope": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "definition": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "namespace",
+                              "name",
+                              "version"
+                            ],
+                            "properties": {
+                              "namespace": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "handler": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "scope",
+                          "definition",
+                          "id"
+                        ],
+                        "properties": {
+                          "scope": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "definition": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "namespace",
+                              "name",
+                              "version"
+                            ],
+                            "properties": {
+                              "namespace": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              "dependencies": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "type": "string"
+                },
+                "description": "Explicit loaded graph IDs providing immutable reference snapshots. Disjoint from graphs; combined maximum 1024. They do not add source result rows and are not accepted with legacy=true."
+              }
+            }
+          },
+          "example": {
+            "graphs": [
+              "orders",
+              "payments"
+            ],
+            "operation": {
+              "kind": "inventory"
+            }
+          }
+        }
+      }
+    },
+    "responses": {
+      "200": {
+        "description": "Inventory with payloads_validated false, or selected records, scoped coverage and scanned/matched/emitted summary; execution_complete true describes execution only; select next is null when no further matching rows remain, otherwise reusable as operation.after. Counts describe the full selection; matched_offset is the starting matching-row offset.; related_records contains one-hop targets for emitted rows, and related_coverage contains their stored coverage claims without inferring completeness.; inventory entries include an immutable snapshot descriptor when available."
+      },
+      "400": {
+        "description": "Invalid request, incompatible definitions, predicate type or repeated snapshot"
+      },
+      "404": {
+        "description": "A requested graph is not loaded"
+      },
+      "413": {
+        "description": "Request exceeds the server body limit"
+      },
+      "422": {
+        "description": "Unknown inventory, unsupported format or response size limit"
+      },
+      "429": {
+        "description": "Shared concurrency or request work/read-byte limit"
+      },
+      "500": {
+        "description": "Data integrity or execution failure; no partial records"
+      },
+      "503": {
+        "description": "Cancelled"
+      },
+      "504": {
+        "description": "Timeout"
+      },
+      "409": {
+        "description": "Continuation does not match this query, server session or graph generations; no partial rows"
+      }
+    }
+  }
+}

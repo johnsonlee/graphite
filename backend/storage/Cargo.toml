@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+same-file = "1.0"
+graphite-schema = { path = "../schema" }
+tempfile = { version = "3.27", default-features = false }
 memmap2.workspace = true
 memchr = "2"
 thiserror.workspace = true
@@ -12,7 +15,11 @@ sha2.workspace = true
 indexmap.workspace = true
 hashbrown = { version = "0.17.1", default-features = false }
 crc32fast = "1"
+flate2 = "1"
 rayon.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
-serde_json = { workspace = true, features = ["float_roundtrip"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }

@@ -76,6 +76,7 @@ dependencies {
     implementation(libs.gson)
 
     // Test dependencies - real libraries for integration testing
+    testImplementation(project(":webgraph"))
     testImplementation(libs.ff4j.core)
     testImplementation(libs.spring.web)
     testImplementation(libs.jackson.annotations)

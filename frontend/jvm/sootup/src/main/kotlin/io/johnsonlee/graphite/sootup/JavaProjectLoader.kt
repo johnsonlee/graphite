@@ -67,24 +67,27 @@ private fun springBootClasspathOrder(zip: ZipFile): List<String> {
     }
 }
 
-private data class InputLocations(
+internal data class InputLocations(
     val locations: List<AnalysisInputLocation>,
     val sources: Map<AnalysisInputLocation, String>,
     val dexApi: Int? = null,
     /** The source name of the Android platform jar, whose role is [ArtifactRole.PLATFORM]. */
     val platformSource: String? = null,
     /** The nested jars in the order the runtime loads them, when the archive declares it (`BOOT-INF/classpath.idx`). */
-    val artifactOrder: List<String> = emptyList()
+    val artifactOrder: List<String> = emptyList(),
+    val externalPaths: Map<AnalysisInputLocation, Path> = emptyMap()
 ) {
     /** The role of every source, by its location's source type, see [ArtifactRole]. */
     val roles: Map<String, ArtifactRole>
         get() = sources.entries.associate { (location, name) ->
-            name to when {
-                name == platformSource -> ArtifactRole.PLATFORM
-                location.sourceType == SourceType.Library -> ArtifactRole.LIBRARY
-                else -> ArtifactRole.APPLICATION
-            }
+            name to roleOf(location)
         }
+
+    fun roleOf(location: AnalysisInputLocation): ArtifactRole = when {
+        sources.getValue(location) == platformSource -> ArtifactRole.PLATFORM
+        location.sourceType == SourceType.Library -> ArtifactRole.LIBRARY
+        else -> ArtifactRole.APPLICATION
+    }
 }
 
 /**
@@ -133,6 +136,7 @@ private fun createApkInputLocations(
     val locations = mutableListOf<AnalysisInputLocation>(apkLocation)
     val sources = mutableMapOf<AnalysisInputLocation, String>(apkLocation to path.fileName.toString())
     var platformSource: String? = null
+    val externalPaths = mutableMapOf<AnalysisInputLocation, Path>(apkLocation to path)
 
     if (config.includeLibraries) {
         val androidJar = resolveAndroidJar(androidVersion.api_version, platforms)
@@ -147,11 +151,12 @@ private fun createApkInputLocations(
         )
         locations.add(androidJarLocation)
         sources[androidJarLocation] = sourceName
+        externalPaths[androidJarLocation] = androidJar
         platformSource = sourceName
         log("  + Loading Android platform: $sourceName")
     }
 
-    return InputLocations(locations, sources, androidVersion.api_version, platformSource)
+    return InputLocations(locations, sources, androidVersion.api_version, platformSource, externalPaths = externalPaths)
 }
 
 /**
@@ -366,6 +371,23 @@ class JavaProjectLoader(
 
     override fun load(path: Path): Graph = withLoad { loadGraph(path, null) { graph, _ -> graph } }
 
+    /** Submit independent native header and extension inventories during this exact load. */
+    fun loadFacts(
+        path: Path,
+        emitter: io.johnsonlee.graphite.schema.FactEmitter,
+        frontendVersion: String? = javaClass.`package`.implementationVersion,
+        foldConfigSha256: String? = null
+    ): Graph = withLoad {
+        var completed = false
+        try {
+            loadGraph(path, null, { locations ->
+                JvmProducerFacts(emitter, path, locations, config, frontendVersion, foldConfigSha256)
+            }) { graph, _ -> graph }.also { completed = true }
+        } finally {
+            if (!completed) emitter.abort()
+        }
+    }
+
     /**
      * Stream immutable snapshots of the exact bodies this invocation analyses, including
      * admitted dependency bodies, then return the same graph with final evidence. This never
@@ -394,7 +416,8 @@ class JavaProjectLoader(
 
     @Suppress("TooGenericExceptionCaught") // Callback/VM failures must preserve their cause while releasing a failed build.
     private fun <T> loadGraph(
-        path: Path, delivery: FoldedBodyDelivery?, complete: (Graph, FoldReport?) -> T
+        path: Path, delivery: FoldedBodyDelivery?, capture: ((InputLocations) -> JvmProducerFacts)? = null,
+        complete: (Graph, FoldReport?) -> T
     ): T {
         bodyInterceptionFallbackCount = 0
         val folding = config.folding?.let { ConstantFolding(it.rules) }
@@ -425,6 +448,7 @@ class JavaProjectLoader(
                 graphBuilder = builder,
                 preFoldOrdinals = folding?.let { it::ordinalsBeforeFolding } ?: { null }
             )
+            adapter.producerFacts = capture?.invoke(inputLocations)
             if (delivery != null) {
                 adapter.bodyDelivery = delivery
                 adapter.methodFoldObservation = { signature -> folding?.observation(signature) }

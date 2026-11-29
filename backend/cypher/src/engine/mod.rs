@@ -543,8 +543,10 @@ impl GraphContext for Executor {
         }
         if self.cross {
             match key {
-                "graphId" => return Value::str(self.graph_id(node.source)),
-                "elementId" | "qualifiedId" => return Value::str(self.element_id(node)),
+                props::GRAPH_ID_PROPERTY => return Value::str(self.graph_id(node.source)),
+                props::ELEMENT_ID_PROPERTY | props::QUALIFIED_ID_PROPERTY => {
+                    return Value::str(self.element_id(node))
+                }
                 _ => {}
             }
         }
@@ -599,10 +601,13 @@ impl GraphContext for Executor {
             None => IndexMap::new(),
         };
         if self.cross {
-            m.insert("graphId".into(), Value::str(self.graph_id(node.source)));
+            m.insert(
+                props::GRAPH_ID_PROPERTY.into(),
+                Value::str(self.graph_id(node.source)),
+            );
             let eid = self.element_id(node);
-            m.insert("elementId".into(), Value::str(eid.clone()));
-            m.insert("qualifiedId".into(), Value::str(eid));
+            m.insert(props::ELEMENT_ID_PROPERTY.into(), Value::str(eid.clone()));
+            m.insert(props::QUALIFIED_ID_PROPERTY.into(), Value::str(eid));
         }
         m
     }
@@ -638,7 +643,14 @@ impl GraphContext for Executor {
             keys
         });
         if self.cross {
-            keys.extend(["graphId", "elementId", "qualifiedId"].map(str::to_owned));
+            keys.extend(
+                [
+                    props::GRAPH_ID_PROPERTY,
+                    props::ELEMENT_ID_PROPERTY,
+                    props::QUALIFIED_ID_PROPERTY,
+                ]
+                .map(str::to_owned),
+            );
         }
         keys
     }
@@ -672,10 +684,13 @@ impl GraphContext for Executor {
             None => IndexMap::new(),
         };
         if self.cross {
-            m.insert("graphId".into(), Value::str(self.graph_id(node.source)));
+            m.insert(
+                props::GRAPH_ID_PROPERTY.into(),
+                Value::str(self.graph_id(node.source)),
+            );
             let eid = self.element_id(node);
-            m.insert("elementId".into(), Value::str(eid.clone()));
-            m.insert("qualifiedId".into(), Value::str(eid));
+            m.insert(props::ELEMENT_ID_PROPERTY.into(), Value::str(eid.clone()));
+            m.insert(props::QUALIFIED_ID_PROPERTY.into(), Value::str(eid));
         }
         m
     }

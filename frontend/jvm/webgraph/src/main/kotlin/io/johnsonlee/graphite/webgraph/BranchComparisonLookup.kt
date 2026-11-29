@@ -7,12 +7,17 @@ import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.nio.MappedByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 
 internal fun interface BranchComparisonLookup {
     fun find(key: Long): BranchComparison?
 }
+
+/** An omitted optional comparison family has no stored comparisons. A present file must decode. */
+internal fun loadBranchComparisonLookup(path: Path, read: (Path) -> BranchComparisonLookup): BranchComparisonLookup =
+    if (Files.notExists(path)) EmptyBranchComparisonLookup else read(path)
 
 internal object EmptyBranchComparisonLookup : BranchComparisonLookup {
     override fun find(key: Long): BranchComparison? = null

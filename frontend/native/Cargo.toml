@@ -1,0 +1,14 @@
+[package]
+name = "graphite-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+graphite-schema = { path = "../../backend/schema" }
+graphite-storage = { path = "../../backend/storage" }
+object = { version = "0.41", default-features = false, features = ["read_core", "elf", "macho", "std", "unaligned"] }
+sha2.workspace = true
+tempfile = { version = "3.27", default-features = false }
+zip = { version = "2", default-features = false, features = ["deflate"] }

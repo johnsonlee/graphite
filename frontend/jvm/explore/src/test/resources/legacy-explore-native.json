@@ -1,0 +1,193 @@
+{
+  "nodes": [
+    {
+      "type": "IntConstant",
+      "id": 0,
+      "value": -2,
+      "label": "-2"
+    },
+    {
+      "type": "StringConstant",
+      "id": 1,
+      "value": "c",
+      "label": "\"c\""
+    },
+    {
+      "type": "LongConstant",
+      "id": 2,
+      "value": -2,
+      "label": "-2L"
+    },
+    {
+      "type": "FloatConstant",
+      "id": 3,
+      "value": 1.5,
+      "label": "1.5f"
+    },
+    {
+      "type": "DoubleConstant",
+      "id": 4,
+      "value": 1.5,
+      "label": "1.5d"
+    },
+    {
+      "type": "BooleanConstant",
+      "id": 5,
+      "value": true,
+      "label": "true"
+    },
+    {
+      "type": "NullConstant",
+      "id": 6,
+      "label": "null"
+    },
+    {
+      "type": "EnumConstant",
+      "id": 7,
+      "enumType": "a",
+      "enumName": "b",
+      "label": "a.b"
+    },
+    {
+      "type": "LocalVariable",
+      "id": 8,
+      "name": "b",
+      "varType": "c",
+      "method": "a.b(c)",
+      "label": "b"
+    },
+    {
+      "type": "FieldNode",
+      "id": 9,
+      "class": "a",
+      "name": "b",
+      "fieldType": "c",
+      "label": "a.b"
+    },
+    {
+      "type": "ParameterNode",
+      "id": 10,
+      "index": 3,
+      "paramType": "c",
+      "method": "a.b(c)",
+      "label": "param#3"
+    },
+    {
+      "type": "ReturnNode",
+      "id": 11,
+      "method": "a.b(c)",
+      "label": "return"
+    },
+    {
+      "type": "CallSiteNode",
+      "id": 12,
+      "caller": "a.b(c)",
+      "callee": "a.b()",
+      "label": "a.b"
+    },
+    {
+      "type": "AnnotationNode",
+      "id": 13,
+      "name": "a",
+      "class": "b",
+      "member": "c",
+      "label": "@a",
+      "c": "a.b"
+    },
+    {
+      "type": "ResourceValueNode",
+      "id": 14,
+      "path": "a",
+      "key": "b",
+      "format": "c",
+      "label": "b=null"
+    },
+    {
+      "type": "ResourceFileNode",
+      "id": 15,
+      "path": "a",
+      "source": "b",
+      "format": "c",
+      "profile": "b",
+      "label": "a"
+    },
+    {
+      "type": "ClassConstant",
+      "id": 16,
+      "value": "c",
+      "label": "c.class"
+    },
+    {
+      "type": "FloatConstant",
+      "id": 17,
+      "value": 0.10000000149011612,
+      "label": "0.1f"
+    },
+    {
+      "type": "AnnotationNode",
+      "id": 18,
+      "name": "a",
+      "class": "b",
+      "member": "c",
+      "label": "a.b",
+      "c": [
+        null,
+        "a.b"
+      ]
+    },
+    {
+      "type": "LongConstant",
+      "id": 19,
+      "value": 9223372036854775807,
+      "label": "9223372036854775807L"
+    },
+    {
+      "type": "DoubleConstant",
+      "id": 20,
+      "value": null,
+      "label": "NaNd"
+    },
+    {
+      "type": "ResourceValueNode",
+      "id": 21,
+      "path": "a",
+      "key": "b",
+      "value": "a.b",
+      "format": "c",
+      "label": "b=EnumValueReference(enumClass=a, enumName=b)"
+    }
+  ],
+  "edges": [
+    {
+      "from": 0,
+      "to": 1,
+      "type": "DataFlow",
+      "kind": "ASSIGN"
+    },
+    {
+      "from": 0,
+      "to": 2,
+      "type": "Call",
+      "virtual": true,
+      "dynamic": true
+    },
+    {
+      "from": 0,
+      "to": 3,
+      "type": "Type",
+      "kind": "IMPLEMENTS"
+    },
+    {
+      "from": 0,
+      "to": 4,
+      "type": "ControlFlow",
+      "kind": "BRANCH_TRUE"
+    },
+    {
+      "from": 0,
+      "to": 5,
+      "type": "Resource",
+      "kind": "ENUMERATES"
+    }
+  ]
+}

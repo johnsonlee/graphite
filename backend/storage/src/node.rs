@@ -10,45 +10,14 @@ use std::sync::Arc;
 pub type StrId = u32;
 pub type NodeId = u32;
 
-pub const TAG_INT_CONSTANT: u8 = 0;
-pub const TAG_STRING_CONSTANT: u8 = 1;
-pub const TAG_LONG_CONSTANT: u8 = 2;
-pub const TAG_FLOAT_CONSTANT: u8 = 3;
-pub const TAG_DOUBLE_CONSTANT: u8 = 4;
-pub const TAG_BOOLEAN_CONSTANT: u8 = 5;
-pub const TAG_NULL_CONSTANT: u8 = 6;
-pub const TAG_ENUM_CONSTANT: u8 = 7;
-pub const TAG_LOCAL_VARIABLE: u8 = 8;
-pub const TAG_FIELD_NODE: u8 = 9;
-pub const TAG_PARAMETER_NODE: u8 = 10;
-pub const TAG_RETURN_NODE: u8 = 11;
-pub const TAG_CALL_SITE_NODE: u8 = 12;
-pub const TAG_ANNOTATION_NODE: u8 = 13;
-pub const TAG_RESOURCE_VALUE_NODE: u8 = 14;
-pub const TAG_RESOURCE_FILE_NODE: u8 = 15;
-/// A class literal (`Payload.class`): its value is the JVM type descriptor. Added after the
-/// other constants, so a reader built before it rejects a graph that holds one.
-pub const TAG_CLASS_CONSTANT: u8 = 16;
-
-pub const TAG_COUNT: usize = 17;
-
-/// Every constant tag, in tag order: the literal constants and the class literal.
-pub const CONSTANT_TAGS: [u8; 9] = [
-    TAG_INT_CONSTANT,
-    TAG_STRING_CONSTANT,
-    TAG_LONG_CONSTANT,
-    TAG_FLOAT_CONSTANT,
-    TAG_DOUBLE_CONSTANT,
-    TAG_BOOLEAN_CONSTANT,
-    TAG_NULL_CONSTANT,
-    TAG_ENUM_CONSTANT,
-    TAG_CLASS_CONSTANT,
-];
-
-/// Whether a node of `tag` carries the `Constant` label.
-pub fn is_constant_tag(tag: u8) -> bool {
-    tag <= TAG_ENUM_CONSTANT || tag == TAG_CLASS_CONSTANT
-}
+mod frame;
+pub(crate) mod offsets;
+use frame::NodeFrame;
+mod legacy_record;
+mod legacy_tags;
+mod legacy_values;
+pub mod projection;
+pub use legacy_tags::*;
 
 /// Node record header: int32 id + tag byte.
 pub const NODE_HEADER_BYTES: usize = 5;
@@ -65,11 +34,7 @@ impl MethodDesc {
     pub fn read(c: &mut Cursor) -> Result<Self, Truncated> {
         let declaring_class = c.u32()?;
         let name = c.u32()?;
-        let n = c.i32()?.max(0) as usize;
-        let mut parameter_types = Vec::with_capacity(n);
-        for _ in 0..n {
-            parameter_types.push(c.u32()?);
-        }
+        let parameter_types = read_list(c, 4, |c| c.u32())?;
         let return_type = c.u32()?;
         Ok(MethodDesc {
             declaring_class,
@@ -194,32 +159,8 @@ pub enum AnyValue {
 }
 
 impl AnyValue {
-    /// `version` is threaded through for the nested values; it only matters to the
-    /// annotation reader.
-    #[allow(clippy::only_used_in_recursion)]
     pub fn read(c: &mut Cursor, version: u8) -> Result<Self, Truncated> {
-        Ok(match c.u8()? {
-            0 => AnyValue::Int(c.i32()?),
-            1 => AnyValue::Long(c.i64()?),
-            2 => AnyValue::Str(c.u32()?),
-            3 => AnyValue::Float(c.f32()?),
-            4 => AnyValue::Double(c.f64()?),
-            5 => AnyValue::Bool(c.bool()?),
-            6 => AnyValue::Null,
-            7 => AnyValue::EnumRef {
-                enum_class: c.u32()?,
-                enum_name: c.u32()?,
-            },
-            8 => {
-                let n = c.i32()?.max(0) as usize;
-                let mut items = Vec::with_capacity(n);
-                for _ in 0..n {
-                    items.push(AnyValue::read(c, version)?);
-                }
-                AnyValue::List(items)
-            }
-            _ => AnyValue::Str(c.u32()?),
-        })
+        legacy_values::read(c, version, 0)
     }
 
     /// Annotation attribute values: bare string index in format version 1.
@@ -310,25 +251,7 @@ pub struct Node {
 
 impl Node {
     pub fn tag(&self) -> u8 {
-        match &self.kind {
-            NodeKind::IntConstant(_) => TAG_INT_CONSTANT,
-            NodeKind::StringConstant(_) => TAG_STRING_CONSTANT,
-            NodeKind::LongConstant(_) => TAG_LONG_CONSTANT,
-            NodeKind::FloatConstant(_) => TAG_FLOAT_CONSTANT,
-            NodeKind::DoubleConstant(_) => TAG_DOUBLE_CONSTANT,
-            NodeKind::BooleanConstant(_) => TAG_BOOLEAN_CONSTANT,
-            NodeKind::NullConstant => TAG_NULL_CONSTANT,
-            NodeKind::ClassConstant(_) => TAG_CLASS_CONSTANT,
-            NodeKind::EnumConstant { .. } => TAG_ENUM_CONSTANT,
-            NodeKind::LocalVariable { .. } => TAG_LOCAL_VARIABLE,
-            NodeKind::Field { .. } => TAG_FIELD_NODE,
-            NodeKind::Parameter { .. } => TAG_PARAMETER_NODE,
-            NodeKind::Return { .. } => TAG_RETURN_NODE,
-            NodeKind::CallSite { .. } => TAG_CALL_SITE_NODE,
-            NodeKind::Annotation { .. } => TAG_ANNOTATION_NODE,
-            NodeKind::ResourceValue { .. } => TAG_RESOURCE_VALUE_NODE,
-            NodeKind::ResourceFile { .. } => TAG_RESOURCE_FILE_NODE,
-        }
+        legacy_record::record_tag(&self.kind)
     }
 
     /// Kotlin class simple name of the node (`nodeTypeName`).
@@ -345,170 +268,61 @@ impl Node {
         let mut c = Cursor::at(data, pos);
         let id = c.u32()?;
         let tag = c.u8()?;
-        let kind = match tag {
-            TAG_INT_CONSTANT => NodeKind::IntConstant(c.i32()?),
-            TAG_STRING_CONSTANT => NodeKind::StringConstant(c.u32()?),
-            TAG_LONG_CONSTANT => NodeKind::LongConstant(c.i64()?),
-            TAG_FLOAT_CONSTANT => NodeKind::FloatConstant(c.f32()?),
-            TAG_DOUBLE_CONSTANT => NodeKind::DoubleConstant(c.f64()?),
-            TAG_BOOLEAN_CONSTANT => NodeKind::BooleanConstant(c.bool()?),
-            TAG_NULL_CONSTANT => NodeKind::NullConstant,
-            TAG_CLASS_CONSTANT => NodeKind::ClassConstant(c.u32()?),
-            TAG_ENUM_CONSTANT => {
-                let enum_type = c.u32()?;
-                let enum_name = c.u32()?;
-                let n = c.i32()?.max(0) as usize;
-                let mut args = Vec::with_capacity(n);
-                for _ in 0..n {
-                    args.push(AnyValue::read(&mut c, version)?);
-                }
-                NodeKind::EnumConstant {
-                    enum_type,
-                    enum_name,
-                    args,
-                }
-            }
-            TAG_LOCAL_VARIABLE => {
-                let name = c.u32()?;
-                let var_type = c.u32()?;
-                let method = MethodDesc::read(&mut c)?;
-                NodeKind::LocalVariable {
-                    name,
-                    var_type,
-                    method,
-                }
-            }
-            TAG_FIELD_NODE => NodeKind::Field {
-                declaring_class: c.u32()?,
-                name: c.u32()?,
-                field_type: c.u32()?,
-                is_static: c.bool()?,
-            },
-            TAG_PARAMETER_NODE => {
-                let index = c.i32()?;
-                let param_type = c.u32()?;
-                let method = MethodDesc::read(&mut c)?;
-                NodeKind::Parameter {
-                    index,
-                    param_type,
-                    method,
-                }
-            }
-            TAG_RETURN_NODE => {
-                let method = MethodDesc::read(&mut c)?;
-                let actual_type = if c.bool()? { Some(c.u32()?) } else { None };
-                NodeKind::Return {
-                    method,
-                    actual_type,
-                }
-            }
-            TAG_RESOURCE_FILE_NODE => {
-                let path = c.u32()?;
-                let source = c.u32()?;
-                let format = c.u32()?;
-                let profile = if c.bool()? { Some(c.u32()?) } else { None };
-                NodeKind::ResourceFile {
-                    path,
-                    source,
-                    format,
-                    profile,
-                }
-            }
-            TAG_RESOURCE_VALUE_NODE => {
-                let path = c.u32()?;
-                let key = c.u32()?;
-                let value = AnyValue::read(&mut c, version)?;
-                let format = c.u32()?;
-                let profile = if c.bool()? { Some(c.u32()?) } else { None };
-                NodeKind::ResourceValue {
-                    path,
-                    key,
-                    value,
-                    format,
-                    profile,
-                }
-            }
-            TAG_CALL_SITE_NODE => {
-                let caller = MethodDesc::read(&mut c)?;
-                let callee = MethodDesc::read(&mut c)?;
-                let line = c.i32()?;
-                let receiver = c.i32()?;
-                let n = c.i32()?.max(0) as usize;
-                let mut arguments = Vec::with_capacity(n);
-                for _ in 0..n {
-                    arguments.push(c.u32()?);
-                }
-                NodeKind::CallSite {
-                    caller,
-                    callee,
-                    line: if line == -1 { None } else { Some(line) },
-                    receiver: if receiver == -1 {
-                        None
-                    } else {
-                        Some(receiver as u32)
-                    },
-                    arguments,
-                    ordinal: None,
-                }
-            }
-            TAG_ANNOTATION_NODE => {
-                let name = c.u32()?;
-                let class_name = c.u32()?;
-                let member_name = c.u32()?;
-                let n = c.i32()?.max(0) as usize;
-                let mut values = Vec::with_capacity(n);
-                for _ in 0..n {
-                    let k = c.u32()?;
-                    let v = AnyValue::read_annotation(&mut c, version)?;
-                    values.push((k, v));
-                }
-                NodeKind::Annotation {
-                    name,
-                    class_name,
-                    member_name,
-                    values,
-                }
-            }
-            other => return Err(NodeDecodeError::UnknownTag(other)),
-        };
+        let kind = legacy_record::read_kind(tag, &mut c, version)?;
         Ok(Node { id, kind })
     }
 }
 
+fn read_optional_string(c: &mut Cursor<'_>) -> Result<Option<StrId>, Truncated> {
+    if c.bool()? {
+        Ok(Some(c.u32()?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn read_sentinel_i32(c: &mut Cursor<'_>) -> Result<Option<i32>, Truncated> {
+    let value = c.i32()?;
+    Ok((value != -1).then_some(value))
+}
+
+// Bounds the stack used to construct, traverse and drop recursive legacy value lists.
+const MAX_VALUE_LIST_DEPTH: usize = 128;
+
+fn read_list<T>(
+    c: &mut Cursor<'_>,
+    min_item_bytes: usize,
+    mut read: impl FnMut(&mut Cursor<'_>) -> Result<T, Truncated>,
+) -> Result<Vec<T>, Truncated> {
+    let pos = c.position();
+    // The ordinary legacy reader historically treats negative counts as empty.
+    // Strict frame and projection readers reject them before decoding.
+    let count = c.i32()?.max(0) as usize;
+    if count > c.remaining() / min_item_bytes {
+        return Err(Truncated(pos));
+    }
+    // A count that fits the remaining bytes need not fit the frame of a nested item.
+    // Grow with successfully decoded items, without reserving an attacker-provided count.
+    let mut values = Vec::new();
+    for _ in 0..count {
+        values.push(read(c)?);
+    }
+    Ok(values)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum NodeDecodeError {
+    #[error("node frame validation interrupted")]
+    Interrupted,
+    #[error("legacy node exceeds the portable record element limit")]
+    ProjectionLimit,
+    #[error("invalid node record at byte {offset}: {reason}")]
+    InvalidFrame { offset: usize, reason: &'static str },
     #[error("Unknown node tag: {0}")]
     UnknownTag(u8),
     #[error(transparent)]
     Truncated(#[from] Truncated),
 }
-
-pub fn tag_type_name(tag: u8) -> &'static str {
-    match tag {
-        TAG_INT_CONSTANT => "IntConstant",
-        TAG_STRING_CONSTANT => "StringConstant",
-        TAG_LONG_CONSTANT => "LongConstant",
-        TAG_FLOAT_CONSTANT => "FloatConstant",
-        TAG_DOUBLE_CONSTANT => "DoubleConstant",
-        TAG_BOOLEAN_CONSTANT => "BooleanConstant",
-        TAG_NULL_CONSTANT => "NullConstant",
-        TAG_ENUM_CONSTANT => "EnumConstant",
-        TAG_LOCAL_VARIABLE => "LocalVariable",
-        TAG_FIELD_NODE => "FieldNode",
-        TAG_PARAMETER_NODE => "ParameterNode",
-        TAG_RETURN_NODE => "ReturnNode",
-        TAG_CALL_SITE_NODE => "CallSiteNode",
-        TAG_ANNOTATION_NODE => "AnnotationNode",
-        TAG_RESOURCE_VALUE_NODE => "ResourceValueNode",
-        TAG_RESOURCE_FILE_NODE => "ResourceFileNode",
-        TAG_CLASS_CONSTANT => "ClassConstant",
-        _ => "Node",
-    }
-}
-
-/// The CallSite properties the string accelerator indexes, in property order.
-pub const CALL_SITE_PROPERTY_NAMES: [&str; 4] =
-    ["caller_class", "caller_name", "callee_class", "callee_name"];
 
 /// Raw CallSite string ids read straight from a record without decoding the rest.
 /// Layout after the 5-byte header: caller{class,name,paramCount,params..,ret}, callee{...}.
@@ -750,6 +564,64 @@ impl CallSiteOrdinals {
     }
 
     fn validated_layout(data: &[u8], binding: Option<&[u8; 32]>) -> Option<OrdinalLayout> {
+        Self::validated_layout_with(
+            data,
+            binding,
+            |bytes| Some(Sha256::digest(bytes).into()),
+            || Some(()),
+        )
+    }
+
+    pub(crate) fn parse_for_facts(
+        data: Bytes,
+        binding: &[u8; 32],
+        control: &dyn crate::facts::FactControl,
+    ) -> Result<Self, crate::facts::FactError> {
+        let failure = std::cell::RefCell::new(None);
+        let charge = |work, bytes| {
+            control
+                .checkpoint(work, bytes)
+                .map_err(|e| {
+                    *failure.borrow_mut() = Some(e);
+                })
+                .ok()
+        };
+        let layout = Self::validated_layout_with(
+            &data,
+            Some(binding),
+            |bytes| {
+                let mut hash = Sha256::new();
+                for chunk in bytes.chunks(65536) {
+                    charge(1, chunk.len() as u64)?;
+                    hash.update(chunk);
+                }
+                Some(hash.finalize().into())
+            },
+            || charge(1, 4),
+        );
+        if let Some(error) = failure.into_inner() {
+            return Err(error);
+        }
+        let layout = layout.ok_or_else(|| {
+            crate::facts::FactError::Integrity(
+                "invalid call-site ordinal sidecar or metadata binding".into(),
+            )
+        })?;
+        // This one-pass scanner also checks the physical IDs. Sorted lookups work
+        // directly on the verified bytes, without preparing a query accelerator.
+        Ok(Self {
+            data: Some(data),
+            layout,
+            ordinal_index: None,
+        })
+    }
+
+    fn validated_layout_with(
+        data: &[u8],
+        binding: Option<&[u8; 32]>,
+        mut digest: impl FnMut(&[u8]) -> Option<[u8; 32]>,
+        mut poll: impl FnMut() -> Option<()>,
+    ) -> Option<OrdinalLayout> {
         let binding = binding?;
         let mut c = Cursor::new(data);
         let header = c.i32().ok()?;
@@ -778,19 +650,20 @@ impl CallSiteOrdinals {
         // The index is what the binding covers: the digest copied into the header says
         // nothing about the bytes behind it. The index then vouches for every block of
         // entries, each hashed before any ordinal is exposed.
-        if Sha256::digest(&data[CALL_SITE_ORDINALS_PREAMBLE_BYTES..entries_at])[..] != binding[..] {
+        if digest(&data[CALL_SITE_ORDINALS_PREAMBLE_BYTES..entries_at])?[..] != binding[..] {
             return None;
         }
         let entries = &data[entries_at..];
-        for (block, digest) in data[digests_at..entries_at].chunks(32).enumerate() {
+        for (block, expected) in data[digests_at..entries_at].chunks(32).enumerate() {
             let from = block * CALL_SITE_ORDINAL_BLOCK_BYTES;
             let to = (from + CALL_SITE_ORDINAL_BLOCK_BYTES).min(entries.len());
-            if Sha256::digest(&entries[from..to])[..] != digest[..] {
+            if digest(&entries[from..to])?[..] != expected[..] {
                 return None;
             }
         }
         let mut h = Cursor::new(&data[CALL_SITE_ORDINALS_PREAMBLE_BYTES + 8..digests_at]);
         for block in 0..heads {
+            poll()?;
             let mut first = Cursor::at(entries, block * CALL_SITE_ORDINAL_BLOCK_BYTES);
             if h.u32().ok()? != first.u32().ok()? {
                 return None;
@@ -818,6 +691,24 @@ impl CallSiteOrdinals {
 
     fn origin_entries(&self) -> &[[u8; CALL_SITE_ORDINAL_ENTRY_BYTES]] {
         &self.entries()[self.layout.count..self.layout.count + self.layout.origin_count]
+    }
+
+    pub(crate) fn ordinal_pairs(&self) -> impl Iterator<Item = (NodeId, i32)> + '_ {
+        self.ordinal_entries().iter().map(|entry| {
+            (
+                ordinal_entry_id(entry),
+                i32::from_be_bytes(entry[4..8].try_into().unwrap()),
+            )
+        })
+    }
+
+    pub(crate) fn origin_pairs(&self) -> impl Iterator<Item = (NodeId, NodeId)> + '_ {
+        self.origin_entries().iter().map(|entry| {
+            (
+                ordinal_entry_id(entry),
+                NodeId::from_be_bytes(entry[4..8].try_into().unwrap()),
+            )
+        })
     }
 
     pub fn len(&self) -> usize {

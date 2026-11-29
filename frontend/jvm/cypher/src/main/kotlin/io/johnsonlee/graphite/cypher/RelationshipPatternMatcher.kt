@@ -1,12 +1,12 @@
 package io.johnsonlee.graphite.cypher
 
+import io.johnsonlee.graphite.core.LegacyEdgeVocabulary
 import io.johnsonlee.graphite.core.CallEdge
 import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.DataFlowEdge
 import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.ResourceEdge
-import io.johnsonlee.graphite.core.ResourceRelation
 import io.johnsonlee.graphite.core.TypeEdge
 
 /** Relationship expansion, variable-length trails and relationship predicates. */
@@ -253,23 +253,5 @@ internal class RelationshipPatternMatcher(
      * such as `D_A_T_A_F_L_O_W` indistinguishable from `DATAFLOW` and allocated
      * normalized strings for every candidate edge.
      */
-    private fun matchesRelationshipType(edge: Edge, requested: String): Boolean = when (edge) {
-        is DataFlowEdge ->
-            requested.equals("DATAFLOW", ignoreCase = true) ||
-                requested.equals("DATA_FLOW", ignoreCase = true)
-        is CallEdge -> requested.equals("CALL", ignoreCase = true)
-        is TypeEdge -> requested.equals("TYPE", ignoreCase = true)
-        is ControlFlowEdge ->
-            requested.equals("CONTROL_FLOW", ignoreCase = true) ||
-                requested.equals("CONTROLFLOW", ignoreCase = true)
-        is ResourceEdge ->
-            requested.equals("RESOURCE", ignoreCase = true) || when (edge.kind) {
-                ResourceRelation.OPENS -> requested.equals("RESOURCE_OPEN", ignoreCase = true)
-                ResourceRelation.LOADS -> requested.equals("RESOURCE_LOAD", ignoreCase = true)
-                ResourceRelation.BUNDLE_CANDIDATE ->
-                    requested.equals("RESOURCE_BUNDLE_CANDIDATE", ignoreCase = true)
-                ResourceRelation.LOOKUP -> requested.equals("RESOURCE_LOOKUP", ignoreCase = true)
-                ResourceRelation.ENUMERATES -> requested.equals("RESOURCE_KEYS", ignoreCase = true)
-            }
-    }
+    private fun matchesRelationshipType(edge: Edge, requested: String): Boolean = LegacyEdgeVocabulary.matches(edge, requested)
 }

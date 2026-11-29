@@ -1,0 +1,87 @@
+//! The 11 original JSON kind spellings. SHA-256 values were captured from the
+//! production importer built from a65c8cb6704fd476c4dc9965e5d48116b48d0228,
+//! using the raw fixture unchanged. They are independent of the catalogue.
+use graphite_storage::interchange::import_json;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+#[test]
+fn original_json_node_families_keep_every_saved_file_byte_for_byte() {
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = tmp.path().join("graph");
+    import_json(
+        &include_bytes!("fixtures/interchange-v1-nodes.json")[..],
+        &graph,
+    )
+    .unwrap();
+    let expected: BTreeMap<_, _> = include_str!("fixtures/interchange-v1-nodes.sha256")
+        .lines()
+        .map(|s| {
+            let (digest, name) = s.split_once("  ").unwrap();
+            (name.to_owned(), digest.to_owned())
+        })
+        .collect();
+    let actual = std::fs::read_dir(graph)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let digest = Sha256::digest(std::fs::read(entry.path()).unwrap())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            (entry.file_name().into_string().unwrap(), digest)
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn json_acceptance_and_diagnostics_match_the_original_reader() {
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = tmp.path().join("graph");
+    let method = json!({"declaringClass":"C","name":"f","parameterTypes":[],"returnType":"V"});
+    let variants="expected one of `IntConstant`, `StringConstant`, `DoubleConstant`, `BooleanConstant`, `NullConstant`, `ClassConstant`, `LocalVariable`, `Field`, `Parameter`, `Return`, `CallSite`";
+    for (node, message) in [
+        (json!({"kind":"LongConstant","value":1}), variants),
+        (json!({"kind":"LocalVariableNode"}), variants),
+        (
+            json!({"kind":"CallSite","caller":method,"callee":method,"arguments":[],"ordinal":0}),
+            "unknown field `ordinal`",
+        ),
+        (
+            json!({"kind":"CallSite","caller":method,"callee":method,"arguments":[],"origin":0}),
+            "unknown field `origin`",
+        ),
+        (
+            json!({"kind":"CallSite","caller":method,"callee":method}),
+            "missing field `arguments`",
+        ),
+        (
+            json!({"kind":"Parameter","index":1,"paramType":"V","method":method}),
+            "parameter index outside method signature",
+        ),
+        (
+            json!({"kind":"Return","method":method,"actual_type":"V"}),
+            "unknown field `actual_type`, expected `method` or `actualType`",
+        ),
+        (
+            json!({"kind":"Field","declaringClass":"C","name":"x","fieldType":"V"}),
+            "missing field `isStatic`",
+        ),
+        (
+            json!({"kind":"ClassConstant","value":33}),
+            "invalid type: integer `33`, expected a string",
+        ),
+    ] {
+        let mut node = node;
+        node["id"] = json!(0);
+        let raw = json!({"version":1,"methods":[],"nodes":[node],"edges":[]}).to_string();
+        let error = import_json(raw.as_bytes(), &graph).unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+        assert!(!graph.exists());
+    }
+    // The original serde internally tagged unit variant accepts extra members.
+    let raw=br#"{"version":1,"methods":[],"edges":[],"nodes":[{"id":0,"kind":"NullConstant","other":0}]}"#;
+    import_json(&raw[..], &graph).unwrap();
+}

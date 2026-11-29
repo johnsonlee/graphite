@@ -2,7 +2,7 @@
 //!
 //! The document is a literal transcription of the Kotlin `OpenApiSpecBuilder` output,
 //! captured as JSON so summaries, descriptions, parameter flags and path ordering match
-//! exactly. `info.version` is the only substituted value.
+//! exactly. `info.version` is substituted and native typed-fact operations are appended.
 
 use serde_json::Value as J;
 
@@ -17,6 +17,8 @@ pub fn build_openapi(version: &str) -> J {
     if let Some(v) = doc.get_mut("info").and_then(|i| i.get_mut("version")) {
         *v = J::String(version.to_string());
     }
+    doc["paths"]["/api/facts"] = serde_json::from_str(include_str!("facts-openapi.json"))
+        .expect("embedded facts OpenAPI operation is valid");
     doc
 }
 

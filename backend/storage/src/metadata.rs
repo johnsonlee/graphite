@@ -17,38 +17,11 @@ pub enum MetadataError {
     BadVersion(u8, &'static str),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ComparisonOp {
-    Eq,
-    Ne,
-    Lt,
-    Ge,
-    Gt,
-    Le,
-}
-
-impl ComparisonOp {
-    pub fn from_ordinal(o: i32) -> ComparisonOp {
-        match o {
-            0 => ComparisonOp::Eq,
-            1 => ComparisonOp::Ne,
-            2 => ComparisonOp::Lt,
-            3 => ComparisonOp::Ge,
-            4 => ComparisonOp::Gt,
-            _ => ComparisonOp::Le,
-        }
-    }
-    pub fn name(self) -> &'static str {
-        match self {
-            ComparisonOp::Eq => "EQ",
-            ComparisonOp::Ne => "NE",
-            ComparisonOp::Lt => "LT",
-            ComparisonOp::Ge => "GE",
-            ComparisonOp::Gt => "GT",
-            ComparisonOp::Le => "LE",
-        }
-    }
-}
+mod comparison_ops;
+mod layout;
+#[cfg(test)]
+mod layout_tests;
+pub use comparison_ops::ComparisonOp;
 
 /// One annotation on a member: its type and its value pairs.
 pub type MemberAnnotation = (StrId, Vec<(StrId, AnyValue)>);
@@ -105,96 +78,8 @@ impl Metadata {
             version,
             ..Default::default()
         };
-        let n = c.i32()?.max(0) as usize;
-        m.methods.reserve(n);
-        for _ in 0..n {
-            m.methods.push(MethodDesc::read(&mut c)?);
-        }
-        let read_type_map = |c: &mut Cursor| -> Result<Vec<(StrId, Vec<StrId>)>, Truncated> {
-            let n = c.i32()?.max(0) as usize;
-            let mut out = Vec::with_capacity(n);
-            for _ in 0..n {
-                let t = c.u32()?;
-                let k = c.i32()?.max(0) as usize;
-                let mut v = Vec::with_capacity(k);
-                for _ in 0..k {
-                    v.push(c.u32()?);
-                }
-                out.push((t, v));
-            }
-            Ok(out)
-        };
-        m.supertypes = read_type_map(&mut c)?;
-        m.subtypes = read_type_map(&mut c)?;
-        let n = c.i32()?.max(0) as usize;
-        for _ in 0..n {
-            let key = c.u32()?;
-            let k = c.i32()?.max(0) as usize;
-            let mut v = Vec::with_capacity(k);
-            for _ in 0..k {
-                v.push(AnyValue::read(&mut c, version)?);
-            }
-            m.enum_values.push((key, v));
-        }
-        if version >= 3 {
-            let n = c.i32()?.max(0) as usize;
-            for _ in 0..n {
-                m.class_origins.push((c.u32()?, c.u32()?));
-            }
-            let n = c.i32()?.max(0) as usize;
-            for _ in 0..n {
-                let from = c.u32()?;
-                let k = c.i32()?.max(0) as usize;
-                let mut deps = Vec::with_capacity(k);
-                for _ in 0..k {
-                    deps.push((c.u32()?, c.i32()?));
-                }
-                m.artifact_dependencies.push((from, deps));
-            }
-        }
-        let n = c.i32()?.max(0) as usize;
-        for _ in 0..n {
-            let key = c.u32()?;
-            let fqn_count = c.i32()?.max(0) as usize;
-            let mut anns = Vec::with_capacity(fqn_count);
-            for _ in 0..fqn_count {
-                let fqn = c.u32()?;
-                let kv_count = c.i32()?.max(0) as usize;
-                let mut kv = Vec::with_capacity(kv_count);
-                for _ in 0..kv_count {
-                    let k = c.u32()?;
-                    let v = AnyValue::read_annotation(&mut c, version)?;
-                    kv.push((k, v));
-                }
-                anns.push((fqn, kv));
-            }
-            m.member_annotations.push((key, anns));
-        }
-        let n = c.i32()?.max(0) as usize;
-        for _ in 0..n {
-            let condition_node = c.u32()?;
-            let method = MethodDesc::read(&mut c)?;
-            let op = ComparisonOp::from_ordinal(c.i32()?);
-            let comparand = c.u32()?;
-            let tc = c.i32()?.max(0) as usize;
-            let mut true_branch = Vec::with_capacity(tc);
-            for _ in 0..tc {
-                true_branch.push(c.u32()?);
-            }
-            let fc = c.i32()?.max(0) as usize;
-            let mut false_branch = Vec::with_capacity(fc);
-            for _ in 0..fc {
-                false_branch.push(c.u32()?);
-            }
-            m.branch_scopes.push(BranchScope {
-                condition_node,
-                method,
-                comparison: BranchComparison { op, comparand },
-                true_branch,
-                false_branch,
-            });
-        }
-        m.call_site_ordinal_digest = read_optional_sections(&mut c);
+        layout::fixed(&mut c, &mut m)?;
+        layout::optional(&mut c, &mut m);
         for (i, (k, _)) in m.supertypes.iter().enumerate() {
             m.supertypes_index.insert(*k, i);
         }
@@ -214,37 +99,22 @@ impl Metadata {
     }
 }
 
-/// The optional sections after the fixed metadata, in the order the writer appends them: the
-/// trailer that binds the branch-definition sidecar (`GRX`, a 32-byte digest), the synthetic
-/// identities (`GRS`, a count of 20-byte entries) and, last, the binding of the call-site
-/// ordinal sidecar (`GRB`, a 32-byte digest). Reading stops at the end of the file, at a
-/// section cut short or at a header that is none of these, and returns the ordinal binding.
-fn read_optional_sections(c: &mut Cursor) -> Option<[u8; 32]> {
-    let mut binding = None;
-    while let Ok(header) = c.i32() {
-        let (magic, version) = (header & !0xFF, (header & 0xFF) as u8);
-        let read = match (magic, version) {
-            (MAGIC_METADATA_TRAILER, 1) => c.skip(32),
-            (MAGIC_SYNTHETIC_IDENTITIES, 1) => c.i32().and_then(|count| {
-                c.skip(
-                    usize::try_from(count)
-                        .unwrap_or(usize::MAX)
-                        .saturating_mul(20),
-                )
-            }),
-            (MAGIC_CALL_SITE_ORDINALS_BINDING, 2) => c.bytes(32).map(|bytes| {
-                binding = <[u8; 32]>::try_from(bytes).ok();
-            }),
-            _ => break,
-        };
-        if read.is_err() {
-            break;
-        }
+/// Preserve the ordinary reader's historical negative-count and truncation behavior.
+/// Bound the capacity hint by remaining input before trusting a file-supplied count.
+fn read_items<'a, T>(
+    c: &mut Cursor<'a>,
+    min_size: usize,
+    mut read: impl FnMut(&mut Cursor<'a>) -> Result<T, Truncated>,
+) -> Result<Vec<T>, Truncated> {
+    let count = c.i32()?.max(0) as usize;
+    let mut output = Vec::with_capacity(count.min(c.remaining() / min_size));
+    for _ in 0..count {
+        output.push(read(c)?);
     }
-    binding
+    Ok(output)
 }
 
-/// Appended to `graph.metadata` by the Kotlin writer, see `read_optional_sections`.
+/// Optional section signatures used by producers of historical metadata.
 pub const MAGIC_METADATA_TRAILER: i32 = 0x47525800;
 pub const MAGIC_SYNTHETIC_IDENTITIES: i32 = 0x47525300;
 pub const MAGIC_CALL_SITE_ORDINALS_BINDING: i32 = 0x47524200;

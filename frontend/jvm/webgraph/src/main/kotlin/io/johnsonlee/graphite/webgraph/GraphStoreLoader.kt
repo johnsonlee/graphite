@@ -41,11 +41,11 @@ internal fun loadEagerGraph(dir: Path): Graph {
     val cumulativeOutdeg = loadCumulativeOutdeg(dir, forward)
     val backward = lazy { loadBackwardGraph(dir, forward) }
 
-    val comparisonMap =
-        DataInputStream(BufferedInputStream(dir.resolve(GraphStore.COMPARISONS_FILE).toFile().inputStream())).use { dis ->
-            NodeSerializer.readComparisons(dis)
+    val comparisonLookup = loadBranchComparisonLookup(dir.resolve(GraphStore.COMPARISONS_FILE)) { path ->
+        DataInputStream(BufferedInputStream(Files.newInputStream(path))).use { input ->
+            MapBranchComparisonLookup(NodeSerializer.readComparisons(input))
         }
-    val comparisonLookup = MapBranchComparisonLookup(comparisonMap)
+    }
 
     val callSiteOrdinals = loadPersistedCallSiteOrdinals(dir)
     val nodesById = mutableMapOf<Int, Node>()
@@ -87,7 +87,9 @@ internal fun loadMappedGraph(dir: Path, prepareCallSiteStringIndex: Boolean, per
     val nodeIndexFuture = CompletableFuture.supplyAsync { readMappedNodeIndex(dir) }
     val labelsFuture = CompletableFuture.supplyAsync { BinIO.loadBytes(dir.resolve(GraphStore.LABELS_FILE).toString()) }
     val methodCountFuture = CompletableFuture.supplyAsync { readPersistedMetadataMethodCount(metadataFile) }
-    val comparisonFuture = CompletableFuture.supplyAsync { MappedBranchComparisonLookup.load(dir.resolve(GraphStore.COMPARISONS_FILE)) }
+    val comparisonFuture = CompletableFuture.supplyAsync {
+        loadBranchComparisonLookup(dir.resolve(GraphStore.COMPARISONS_FILE), MappedBranchComparisonLookup::load)
+    }
 
     val nodeDataPath = dir.resolve(GraphStore.NODE_DATA_FILE)
     val channel = FileChannel.open(nodeDataPath, StandardOpenOption.READ)

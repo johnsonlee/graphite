@@ -243,6 +243,12 @@ pub fn tools() -> Vec<ToolDef> {
                 &[],
             ),
         },
+        ToolDef {
+            name: "facts",
+            description: "Inspect declared typed fact families or select records across explicit graph snapshots. Supports third-party definitions, typed predicates and field projection; reports coverage separately from execution completion. Uses shared query capacity and timeout limits.",
+            input_schema: serde_json::from_str::<Value>(include_str!("facts-openapi.json"))
+                .expect("embedded facts OpenAPI operation is valid")["post"]["requestBody"]["content"]["application/json"]["schema"].clone(),
+        },
     ]
 }
 
@@ -500,6 +506,18 @@ pub fn plan(tool: &str, args: &Map<String, Value>) -> Result<ApiCall, String> {
         })),
         "openapi" => Ok(ApiCall::get("/openapi.json".to_string())),
         "cypher" => plan_cypher(&a),
+        "facts" => {
+            let body = Value::Object(args.clone());
+            graphite_schema::decode_item::<crate::facts::Request>(
+                &serde_json::to_vec(&body).map_err(|error| error.to_string())?,
+            )
+            .map_err(|error| error.to_string())?;
+            let mut call = ApiCall::post("/api/facts".into(), body);
+            // Keep the bounded fact response intact: pretty-printing deeply nested
+            // typed values can expand it far beyond the endpoint's output budget.
+            call.text = true;
+            Ok(call)
+        }
         "node" | "outgoing" | "incoming" => {
             let id = number_text(&a.required_number("id")?);
             // Node IDs are local to a graph and the API has no all-graph node route (the
@@ -1252,7 +1270,7 @@ mod tests {
     }
 
     #[test]
-    fn the_thirteen_npm_tools_come_first_in_order_then_schema() {
+    fn the_thirteen_npm_tools_come_first_then_schema_and_facts() {
         let names: Vec<&str> = tools().iter().map(|t| t.name).collect();
         assert_eq!(
             names,
@@ -1270,7 +1288,8 @@ mod tests {
                 "subgraph",
                 "overview",
                 "c4",
-                "schema"
+                "schema",
+                "facts"
             ]
         );
         for tool in tools() {
@@ -1648,7 +1667,7 @@ mod tests {
             .handle(&json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"}))
             .await
             .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 14);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 15);
         assert_eq!(list["result"]["tools"][0]["name"], "graphs");
         assert!(list["result"]["tools"][2]["inputSchema"]["properties"]["query"].is_object());
 
@@ -1981,7 +2000,7 @@ mod tests {
         let body: Value =
             serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
                 .unwrap();
-        assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 14);
+        assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 15);
 
         let accepted = app
             .clone()

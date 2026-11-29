@@ -26,6 +26,9 @@ jobs:
     - name: Checkout
       uses: actions/checkout@v7
 
+    - name: Check shared legacy schema bindings
+      run: python3 schema/generate_legacy_nodes.py --check
+
     # Resolve native build dependencies before spending time compiling and testing.
     - name: Install musl build tools
       run: |
@@ -370,7 +373,7 @@ jobs:
         set -e
         test "${STATUS}" -eq 2
 
-    - name: Declared types JVM-to-native interoperability
+    - name: Declared types and portable facts interoperability
       env:
         GRAPHITE_INDEX_FIXTURE: ${{ runner.temp }}/fixture-graph
         GRAPHITE_TYPES_FIXTURE: ${{ runner.temp }}/declared-types-graph
@@ -383,13 +386,29 @@ jobs:
         GRAPHITE_REQUIRE_INHERITED_TYPES_FIXTURE: "1"
         GRAPHITE_CLASS_CONSTANT_FIXTURE: ${{ runner.temp }}/class-constant-graphs
         GRAPHITE_REQUIRE_CLASS_CONSTANT_FIXTURE: "1"
+        GRAPHITE_RUST_FACT_FIXTURE: ${{ runner.temp }}/native-fact-graph
+        GRAPHITE_JVM_FACT_FIXTURE_OUT: ${{ runner.temp }}/jvm-fact-graph
+        GRAPHITE_SOOTUP_FACT_FIXTURE_OUT: ${{ runner.temp }}/jvm-sootup-fact-graph
         JAVA_TOOL_OPTIONS: -Xmx4g
       run: |
         # The JVM writer saves structural v5; the test also creates v1 through v4 equivalents.
         # Rerun this task so Gradle's cached success cannot omit the temp fixture.
         test ! -e "${GRAPHITE_INHERITED_TYPES_FIXTURE}"
+        test ! -e "${GRAPHITE_SOOTUP_FACT_FIXTURE_OUT}"
+        GRAPHITE_RUST_FACT_FIXTURE_OUT="${GRAPHITE_RUST_FACT_FIXTURE}" \
+          cargo test --release --locked -p graphite-storage --test jvm_fact_graph
+        test -f "${GRAPHITE_RUST_FACT_FIXTURE}/graph.facts.catalog.json"
+        test -s "${GRAPHITE_RUST_FACT_FIXTURE}.derived/graph.facts.catalog.json"
         ./gradlew :webgraph:test --tests '*DeclaredTypePersistenceTest' \
-          --tests '*InheritedFieldPersistenceTest' --tests '*ClassConstantPersistenceTest' --rerun --no-daemon -q
+          --tests '*InheritedFieldPersistenceTest' --tests '*ClassConstantPersistenceTest' \
+          --tests '*FactGraphStoreTest' --rerun :query:test --tests '*ProducerSchemaBuildTest' --rerun --no-daemon -q
+        test -s "${GRAPHITE_SOOTUP_FACT_FIXTURE_OUT}/graph.facts.catalog.json"
+        GRAPHITE_SOOTUP_FACT_FIXTURE="${GRAPHITE_SOOTUP_FACT_FIXTURE_OUT}" \
+          cargo test --release --locked -p graphite-cli --test jvm_producer
+        test -f "${GRAPHITE_JVM_FACT_FIXTURE_OUT}/graph.facts.catalog.json"
+        test -s "${GRAPHITE_JVM_FACT_FIXTURE_OUT}.derived/graph.facts.catalog.json"
+        GRAPHITE_JVM_FACT_FIXTURE="${GRAPHITE_JVM_FACT_FIXTURE_OUT}" \
+          cargo test --release --locked -p graphite-storage --test jvm_fact_graph
         test -f "${GRAPHITE_CLASS_CONSTANT_FIXTURE}/default/graph.nodedata"
         test -f "${GRAPHITE_CLASS_CONSTANT_FIXTURE}/mmap/graph.nodedata"
         for FIXTURE in "${GRAPHITE_TYPES_V1_FIXTURE}" "${GRAPHITE_TYPES_V2_FIXTURE}" "${GRAPHITE_TYPES_V3_FIXTURE}" "${GRAPHITE_TYPES_V4_FIXTURE}" "${GRAPHITE_TYPES_FIXTURE}"; do

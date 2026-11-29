@@ -1,14 +1,6 @@
 package io.johnsonlee.graphite.webgraph
 
-import io.johnsonlee.graphite.core.CallSiteNode
-import io.johnsonlee.graphite.core.ClassConstant
-import io.johnsonlee.graphite.core.EnumConstant
-import io.johnsonlee.graphite.core.FieldNode
-import io.johnsonlee.graphite.core.LocalVariable
 import io.johnsonlee.graphite.core.Node
-import io.johnsonlee.graphite.core.ParameterNode
-import io.johnsonlee.graphite.core.ResourceFileNode
-import io.johnsonlee.graphite.core.StringConstant
 import io.johnsonlee.graphite.graph.GraphWorkBatchConsumer
 import io.johnsonlee.graphite.graph.GraphWorkConsumer
 import io.johnsonlee.graphite.graph.ParallelGraphWorkBatchConsumer
@@ -611,20 +603,6 @@ internal fun transformString(value: String, transform: StringValueTransform?): S
 
 internal fun trigramHash(value: String, position: Int): Int =
     (value[position].code * RAW_STRING_HASH_FACTOR + value[position + 1].code) * RAW_STRING_HASH_FACTOR + value[position + 2].code
-
-internal fun supportsRawStringProperty(type: Class<out Node>, property: String): Boolean =
-    RAW_STRING_PROPERTY_LAYOUT[type]?.contains(property) == true
-
-private val RAW_STRING_PROPERTY_LAYOUT =
-    mapOf<Class<out Node>, Set<String>>(
-        StringConstant::class.java to setOf("value"),
-        ClassConstant::class.java to setOf("value"),
-        EnumConstant::class.java to setOf("enum_type", "name"),
-        LocalVariable::class.java to setOf("name", "type"),
-        FieldNode::class.java to setOf("class", "name", "type"),
-        ParameterNode::class.java to setOf("type"),
-        ResourceFileNode::class.java to setOf("path", "source", "format"),
-        CallSiteNode::class.java to setOf("caller_class", "caller_name", "callee_class", "callee_name"))
 
 /** Adapts a [ByteBuffer] as [DataInput] for node deserialization. No system calls -- reads directly from mapped memory. */
 internal class ByteBufferDataInput(private val buf: ByteBuffer, private var position: Int) : DataInput {

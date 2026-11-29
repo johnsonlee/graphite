@@ -29,22 +29,38 @@ class ImportCommand : Callable<Int> {
         }
         return try {
             System.err.println("Reading IR from: $input")
-            val (graph, summary) = IrReader().read(input)
-            val frontend = summary.header.frontend
-            System.err.println(
-                "IR from ${frontend.name} ${frontend.version} (${summary.header.language}): " +
-                    "${summary.nodeCount} nodes, ${summary.edgeCount} edges, ${summary.stringCount} strings")
-            System.err.println("Saving to: $output")
-            GraphStore.save(graph, output, prepareCallSiteStringIndex = true)
+            GraphStore.newFactSession().use { session ->
+                val transport = IrFactImport(session)
+                val (graph, summary) = IrReader().read(input, transport)
+                transport.checkCounts()
+                val frontend = summary.header.frontend
+                System.err.println(
+                    "IR from ${frontend.name} ${frontend.version} (${summary.header.language}): " +
+                        "${summary.nodeCount} nodes, ${summary.edgeCount} edges, ${summary.stringCount} strings")
+                System.err.println("Saving to: $output")
+                val provenance = IrProvenanceDataset(summary.header, session.scope, session.nodeScope)
+                for (family in provenance.inventory) {
+                    session.declare(family.definition)
+                    session.expect(family.definition.id, family.count)
+                    provenance.records(family.definition.id).forEach(session::emit)
+                }
+                provenance.runs.forEach(session::addRun)
+                GraphStore.save(graph, session, output, prepareCallSiteStringIndex = true)
+            }
             System.err.println("Done.")
             0
         } catch (e: IrFormatException) {
-            System.err.println("Error: ${e.message}")
-            1
+            reportError(e, false)
         } catch (e: java.io.IOException) {
-            System.err.println("Error: ${e.message}")
-            if (verbose) System.err.print(e.stackTraceToString())
-            1
+            reportError(e)
+        } catch (e: IllegalArgumentException) {
+            reportError(e)
         }
+    }
+
+    private fun reportError(error: Exception, includeStack: Boolean = verbose): Int {
+        System.err.println("Error: ${error.message}")
+        if (includeStack) System.err.print(error.stackTraceToString())
+        return 1
     }
 }

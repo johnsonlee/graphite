@@ -43,6 +43,8 @@ final class IRWriterTests: XCTestCase {
             case .classOrigins: return "classOrigins"
             case .enumValues: return "enumValues"
             case .artifactDependencies: return "artifactDependencies"
+            case .dataset: return "dataset"
+            case .factRecord: return "factRecord"
             case .trailer: return "trailer"
             }
         }

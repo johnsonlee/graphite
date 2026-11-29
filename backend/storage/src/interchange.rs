@@ -6,8 +6,13 @@
 //! and conflicting labels/flags on one endpoint pair are rejected before writing;
 //! this importer never chooses one relation and discards another. Declaration
 //! generic types are not emitted for dynamically typed JavaScript artifacts.
-use crate::graph::{CONTROL_FLOW_KINDS, DATAFLOW_KINDS, TYPE_KINDS};
+mod dataset;
+mod generated_nodes;
+mod node_fields;
+use crate::graph::{Edge, EdgeFamily};
 use crate::io::*;
+use generated_nodes::InputNode;
+use node_fields::{FieldWriter, JsonNodeFields};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -19,6 +24,8 @@ pub enum ImportError {
     Json(#[from] serde_json::Error),
     #[error("invalid frontend interchange: {0}")]
     Invalid(String),
+    #[error(transparent)]
+    Facts(#[from] crate::facts::FactError),
     #[error("persisting frontend graph: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -37,59 +44,6 @@ struct Record {
     id: u32,
     #[serde(flatten)]
     node: InputNode,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "kind", deny_unknown_fields)]
-enum InputNode {
-    IntConstant {
-        value: i32,
-    },
-    StringConstant {
-        value: String,
-    },
-    DoubleConstant {
-        value: f64,
-    },
-    BooleanConstant {
-        value: bool,
-    },
-    NullConstant,
-    /// A class literal; `value` is the JVM type descriptor (`Lsample/Payload;`, `[I`).
-    ClassConstant {
-        value: String,
-    },
-    #[serde(rename_all = "camelCase")]
-    LocalVariable {
-        name: String,
-        var_type: String,
-        method: Method,
-    },
-    #[serde(rename_all = "camelCase")]
-    Field {
-        declaring_class: String,
-        name: String,
-        field_type: String,
-        is_static: bool,
-    },
-    #[serde(rename_all = "camelCase")]
-    Parameter {
-        index: i32,
-        param_type: String,
-        method: Method,
-    },
-    #[serde(rename_all = "camelCase")]
-    Return {
-        method: Method,
-        actual_type: Option<String>,
-    },
-    CallSite {
-        caller: Method,
-        callee: Method,
-        line: Option<i32>,
-        receiver: Option<u32>,
-        arguments: Vec<u32>,
-    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -115,11 +69,22 @@ struct ClassOrigin {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct InputGraph {
     version: u32,
+    #[serde(default, deserialize_with = "present")]
+    required_capabilities: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "present")]
+    facts: Option<dataset::Dataset>,
     methods: Vec<Method>,
     nodes: Vec<Record>,
     edges: Vec<InputEdge>,
     #[serde(default)]
     class_origins: Vec<ClassOrigin>,
+}
+
+// Missing optional extension keys are valid in v1; explicitly null extensions are malformed.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 /// Validate a frontend JSON document, then create a new graph directory.
@@ -130,21 +95,39 @@ pub fn import_json(reader: impl Read, output: &Path) -> Result<(), ImportError> 
     validate(&graph)?;
     let files = encode(&graph)?;
     std::fs::create_dir(output)?;
-    let result = files
-        .into_iter()
-        .try_for_each(|(name, bytes)| std::fs::write(output.join(name), bytes));
+    let result = (|| {
+        for (name, bytes) in files {
+            std::fs::write(output.join(name), bytes)?;
+        }
+        if let Some(facts) = graph.facts {
+            facts.write(output)?;
+        }
+        Ok(())
+    })();
     if result.is_err() {
         let _ = std::fs::remove_dir_all(output);
     }
-    result.map_err(ImportError::Io)
+    result
 }
 
 fn invalid(message: impl Into<String>) -> ImportError {
     ImportError::Invalid(message.into())
 }
 fn validate(g: &InputGraph) -> Result<(), ImportError> {
-    if g.version != 1 {
-        return Err(invalid(format!("unsupported version {}", g.version)));
+    match (g.version, g.required_capabilities.as_deref(), &g.facts) {
+        (1, None, None) => {}
+        (2, Some([cap]), Some(_)) if cap == dataset::CAPABILITY => {}
+        (2, _, _) => {
+            return Err(invalid(
+                "version 2 requires the graphite.dataset/1 capability and its facts dataset",
+            ))
+        }
+        _ => {
+            return Err(invalid(format!(
+                "unsupported version {} or its required extensions",
+                g.version
+            )))
+        }
     }
     if g.nodes.len() > (i32::MAX as usize - 8) / 8
         || g.edges.len() > i32::MAX as usize
@@ -221,18 +204,19 @@ fn edge_description(e: &InputEdge) -> String {
 
 fn edge_label(e: &InputEdge) -> Result<u8, ImportError> {
     if e.kind == "CALL" {
-        return Ok(1 | (u8::from(e.is_virtual) << 3) | (u8::from(e.is_dynamic) << 4));
+        return Ok(Edge::v3_call_label(e.is_virtual, e.is_dynamic));
     }
     if e.is_virtual || e.is_dynamic {
         return Err(invalid("call flags on non-CALL edge"));
     }
-    for (family, kinds) in [
-        (0, DATAFLOW_KINDS.as_slice()),
-        (2, TYPE_KINDS.as_slice()),
-        (3, CONTROL_FLOW_KINDS.as_slice()),
+    // JSON v1's input vocabulary covers only these kind-bearing families.
+    for family in [
+        EdgeFamily::DataFlow,
+        EdgeFamily::Type,
+        EdgeFamily::ControlFlow,
     ] {
-        if let Some(kind) = kinds.iter().position(|&k| k == e.kind) {
-            return Ok(family | ((kind as u8) << 3));
+        if let Some(label) = Edge::v3_kind_label(family, &e.kind) {
+            return Ok(label);
         }
     }
     Err(invalid(format!("unknown edge kind {}", e.kind)))
@@ -249,74 +233,18 @@ fn header(magic: i32, count: usize) -> Vec<u8> {
     int(&mut out, count);
     out
 }
-fn collect_method_strings<'a>(m: &'a Method, strings: &mut HashSet<&'a str>) {
-    strings.extend([m.declaring_class.as_str(), &m.name, &m.return_type]);
-    strings.extend(m.parameter_types.iter().map(String::as_str));
-}
-
 fn graph_strings(g: &InputGraph) -> HashSet<&str> {
     let mut strings = HashSet::new();
     for record in &g.nodes {
-        match &record.node {
-            InputNode::IntConstant { .. }
-            | InputNode::DoubleConstant { .. }
-            | InputNode::BooleanConstant { .. }
-            | InputNode::NullConstant => {}
-            InputNode::StringConstant { value } | InputNode::ClassConstant { value } => {
-                strings.insert(value.as_str());
-            }
-            InputNode::LocalVariable {
-                name,
-                var_type,
-                method,
-            } => {
-                strings.extend([name.as_str(), var_type]);
-                collect_method_strings(method, &mut strings);
-            }
-            InputNode::Field {
-                declaring_class,
-                name,
-                field_type,
-                ..
-            } => {
-                strings.extend([declaring_class.as_str(), name, field_type]);
-            }
-            InputNode::Parameter {
-                param_type, method, ..
-            } => {
-                strings.insert(param_type.as_str());
-                collect_method_strings(method, &mut strings);
-            }
-            InputNode::Return {
-                method,
-                actual_type,
-            } => {
-                collect_method_strings(method, &mut strings);
-                strings.extend(actual_type.as_deref());
-            }
-            InputNode::CallSite { caller, callee, .. } => {
-                collect_method_strings(caller, &mut strings);
-                collect_method_strings(callee, &mut strings);
-            }
-        }
+        record.node.visit(&mut strings);
     }
     for m in &g.methods {
-        collect_method_strings(m, &mut strings);
+        strings.method(m);
     }
     for origin in &g.class_origins {
         strings.extend([origin.class_name.as_str(), &origin.origin]);
     }
     strings
-}
-
-fn method(out: &mut Vec<u8>, m: &Method, dictionary: &HashMap<&str, usize>) {
-    int(out, dictionary[m.declaring_class.as_str()]);
-    int(out, dictionary[m.name.as_str()]);
-    int(out, m.parameter_types.len());
-    for p in &m.parameter_types {
-        int(out, dictionary[p.as_str()]);
-    }
-    int(out, dictionary[m.return_type.as_str()]);
 }
 
 type EncodedFiles = Vec<(&'static str, Vec<u8>)>;
@@ -369,89 +297,17 @@ fn encode(g: &InputGraph) -> Result<EncodedFiles, ImportError> {
     for record in &g.nodes {
         let start = data.len() as i64;
         offsets.extend((start + 1).to_be_bytes());
-        let tag = match record.node {
-            InputNode::IntConstant { .. } => 0,
-            InputNode::StringConstant { .. } => 1,
-            InputNode::DoubleConstant { .. } => 4,
-            InputNode::BooleanConstant { .. } => 5,
-            InputNode::NullConstant => 6,
-            InputNode::ClassConstant { .. } => crate::node::TAG_CLASS_CONSTANT,
-            InputNode::LocalVariable { .. } => 8,
-            InputNode::Field { .. } => 9,
-            InputNode::Parameter { .. } => 10,
-            InputNode::Return { .. } => 11,
-            InputNode::CallSite { .. } => 12,
-        };
+        let tag = record.node.tag();
         tags[tag as usize].push(record.id);
         index.extend(record.id.to_be_bytes());
         index.push(tag);
         index.extend(start.to_be_bytes());
         data.extend(record.id.to_be_bytes());
         data.push(tag);
-        match &record.node {
-            InputNode::IntConstant { value } => signed(&mut data, *value),
-            InputNode::StringConstant { value } | InputNode::ClassConstant { value } => {
-                sid(&mut data, value)
-            }
-            InputNode::DoubleConstant { value } => data.extend(value.to_be_bytes()),
-            InputNode::BooleanConstant { value } => data.push(u8::from(*value)),
-            InputNode::NullConstant => {}
-            InputNode::LocalVariable {
-                name,
-                var_type,
-                method: m,
-            } => {
-                sid(&mut data, name);
-                sid(&mut data, var_type);
-                method(&mut data, m, &dictionary);
-            }
-            InputNode::Field {
-                declaring_class,
-                name,
-                field_type,
-                is_static,
-            } => {
-                sid(&mut data, declaring_class);
-                sid(&mut data, name);
-                sid(&mut data, field_type);
-                data.push(u8::from(*is_static));
-            }
-            InputNode::Parameter {
-                index,
-                param_type,
-                method: m,
-            } => {
-                signed(&mut data, *index);
-                sid(&mut data, param_type);
-                method(&mut data, m, &dictionary);
-            }
-            InputNode::Return {
-                method: m,
-                actual_type,
-            } => {
-                method(&mut data, m, &dictionary);
-                data.push(u8::from(actual_type.is_some()));
-                if let Some(t) = actual_type {
-                    sid(&mut data, t);
-                }
-            }
-            InputNode::CallSite {
-                caller,
-                callee,
-                line,
-                receiver,
-                arguments,
-            } => {
-                method(&mut data, caller, &dictionary);
-                method(&mut data, callee, &dictionary);
-                signed(&mut data, line.unwrap_or(-1));
-                signed(&mut data, receiver.map_or(-1, |n| n as i32));
-                int(&mut data, arguments.len());
-                for id in arguments {
-                    data.extend(id.to_be_bytes());
-                }
-            }
-        }
+        record.node.visit(&mut FieldWriter {
+            out: &mut data,
+            dictionary: &dictionary,
+        });
     }
     let mut type_index = header(MAGIC_TYPEINDEX, tags.len());
     let mut at = 8 + tags.len() * 13;
@@ -468,7 +324,11 @@ fn encode(g: &InputGraph) -> Result<EncodedFiles, ImportError> {
     }
     let mut metadata = header(MAGIC_METADATA, g.methods.len());
     for m in &g.methods {
-        method(&mut metadata, m, &dictionary);
+        FieldWriter {
+            out: &mut metadata,
+            dictionary: &dictionary,
+        }
+        .method(m);
     }
     for _ in 0..3 {
         int(&mut metadata, 0);
@@ -1003,7 +863,7 @@ mod tests {
 
     #[test]
     fn every_edge_kind_round_trips_through_the_existing_decoder() {
-        use crate::{Edge, EdgeFamily};
+        use crate::graph::{CONTROL_FLOW_KINDS, DATAFLOW_KINDS, TYPE_KINDS};
         for (family, kinds) in [
             (EdgeFamily::DataFlow, DATAFLOW_KINDS.as_slice()),
             (EdgeFamily::Type, TYPE_KINDS.as_slice()),

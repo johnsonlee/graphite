@@ -243,7 +243,7 @@ class IrReaderTest {
     fun `a stream must start with a header of the known version and name a language`() {
         assertEquals("IR stream is empty", failure(ByteArray(0)))
         assertTrue(failure(IrStream().header().bytes(withHeaderFirst = false)).contains("does not start with a header"))
-        assertTrue(failure(IrStream().header(version = 2).bytes()).contains("schema version 2 is not 1"))
+        assertTrue(failure(IrStream().header(version = 3).bytes()).contains("Unsupported IR schema version 3"))
         assertTrue(failure(IrStream().header().header().bytes()).contains("two headers"))
         assertTrue(failure(IrStream().header(language = "").bytes()).contains("names no language"))
     }

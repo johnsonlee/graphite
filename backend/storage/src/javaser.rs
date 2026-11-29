@@ -1,11 +1,14 @@
 //! Minimal parser for the Java Object Serialization Stream Protocol, sufficient
 //! to read `it.unimi.dsi.util.FrontCodedStringList` written via `BinIO.storeObject`.
 
+use crate::facts::{FactControl, FactError};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
 pub enum JavaSerError {
+    #[error(transparent)]
+    Control(Box<FactError>),
     #[error("truncated java serialization stream")]
     Truncated,
     #[error("bad magic/version in java serialization stream")]
@@ -16,6 +19,12 @@ pub enum JavaSerError {
     BadHandle(u32),
     #[error("{0}")]
     Other(String),
+}
+
+impl From<FactError> for JavaSerError {
+    fn from(error: FactError) -> Self {
+        Self::Control(Box::new(error))
+    }
 }
 
 type R<T> = Result<T, JavaSerError>;
@@ -126,6 +135,8 @@ enum Handle {
 
 struct Parser<'a> {
     data: &'a [u8],
+    control: Option<&'a dyn FactControl>,
+    next_poll: usize,
     pos: usize,
     handles: Vec<Handle>,
     depth: usize,
@@ -171,6 +182,12 @@ impl<'a> Parser<'a> {
     }
 
     fn u8(&mut self) -> R<u8> {
+        if self.pos >= self.next_poll {
+            if let Some(control) = self.control {
+                control.checkpoint(1, (self.data.len() - self.pos).min(4096) as u64)?;
+            }
+            self.next_poll = self.pos.saturating_add(4096);
+        }
         let b = *self.data.get(self.pos).ok_or(JavaSerError::Truncated)?;
         self.pos += 1;
         Ok(b)
@@ -196,13 +213,13 @@ impl<'a> Parser<'a> {
     fn utf(&mut self) -> R<String> {
         let n = self.u16()? as usize;
         let b = self.bytes(n)?;
-        Ok(decode_modified_utf8(b))
+        decode_modified_utf8(b, self.control)
     }
     fn long_utf(&mut self) -> R<String> {
         let n = usize::try_from(self.i64()?)
             .map_err(|_| JavaSerError::Other("negative string length".into()))?;
         let b = self.bytes(n)?;
-        Ok(decode_modified_utf8(b))
+        decode_modified_utf8(b, self.control)
     }
     fn new_handle(&mut self, h: Handle) -> u32 {
         self.handles.push(h);
@@ -212,6 +229,59 @@ impl<'a> Parser<'a> {
         self.handles
             .get(h.wrapping_sub(BASE_HANDLE) as usize)
             .ok_or(JavaSerError::BadHandle(h))
+    }
+
+    fn array<T, const N: usize>(
+        &mut self,
+        count: usize,
+        decode: impl Fn([u8; N]) -> T,
+    ) -> R<Vec<T>> {
+        let input = self.bytes(count.checked_mul(N).ok_or(JavaSerError::Truncated)?)?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(count)
+            .map_err(|_| JavaSerError::Other("cannot allocate Java array".into()))?;
+        for chunk in input.as_chunks::<N>().0.chunks(65536 / N) {
+            if let Some(control) = self.control {
+                control.checkpoint(1, (chunk.len() * N) as u64)?;
+            }
+            out.extend(chunk.iter().copied().map(&decode));
+        }
+        Ok(out)
+    }
+    fn store_aggregate(&mut self, idx: u32, v: Value) -> R<Value> {
+        if let Some(control) = self.control {
+            // Children are shared handles, so their depth is available in constant time.
+            let mut depth = 1;
+            let mut measure = |child: &Value| -> R<()> {
+                control.checkpoint(1, 0)?;
+                depth = depth.max(1 + child.graph_depth());
+                Ok(())
+            };
+            match &v {
+                Value::Object { fields, .. } => {
+                    for child in fields.values() {
+                        measure(child)?;
+                    }
+                }
+                Value::ObjArray(items) => {
+                    for child in items {
+                        measure(child)?;
+                    }
+                }
+                _ => {}
+            }
+            if depth > MAX_NESTING {
+                return Err(JavaSerError::Other(
+                    "Java object graph nesting exceeds 128".into(),
+                ));
+            }
+            let value = Arc::new(SharedValue { value: v, depth });
+            self.set_handle(idx, Handle::Value(value.clone()))?;
+            Ok(Value::Reference(value))
+        } else {
+            self.set_handle(idx, Handle::Value(SharedValue::new(v.clone())?))?;
+            Ok(v)
+        }
     }
 
     fn class_desc(&mut self) -> R<Option<Arc<ClassDesc>>> {
@@ -398,39 +468,15 @@ impl<'a> Parser<'a> {
                     return Err(JavaSerError::Truncated);
                 }
                 let v = match elem {
-                    b'C' => {
-                        let b = self.bytes(n * 2)?;
-                        Value::CharArray(
-                            b.as_chunks::<2>()
-                                .0
-                                .iter()
-                                .map(|c| u16::from_be_bytes(*c))
-                                .collect(),
-                        )
-                    }
-                    b'B' => Value::ByteArray(self.bytes(n)?.to_vec()),
-                    b'I' => {
-                        let b = self.bytes(n * 4)?;
-                        Value::IntArray(
-                            b.as_chunks::<4>()
-                                .0
-                                .iter()
-                                .map(|c| i32::from_be_bytes(*c))
-                                .collect(),
-                        )
-                    }
-                    b'J' => {
-                        let b = self.bytes(n * 8)?;
-                        Value::LongArray(
-                            b.as_chunks::<8>()
-                                .0
-                                .iter()
-                                .map(|c| i64::from_be_bytes(*c))
-                                .collect(),
-                        )
-                    }
+                    b'C' => Value::CharArray(self.array(n, u16::from_be_bytes)?),
+                    b'B' => Value::ByteArray(self.array(n, |[b]| b)?),
+                    b'I' => Value::IntArray(self.array(n, i32::from_be_bytes)?),
+                    b'J' => Value::LongArray(self.array(n, i64::from_be_bytes)?),
                     b'Z' | b'S' | b'F' | b'D' => {
                         let mut items = Vec::new();
+                        if let Some(c) = self.control {
+                            c.checkpoint(1, (n as u64) * std::mem::size_of::<Value>() as u64)?;
+                        }
                         items.try_reserve_exact(n).map_err(|_| {
                             JavaSerError::Other("cannot allocate Java array".into())
                         })?;
@@ -441,6 +487,9 @@ impl<'a> Parser<'a> {
                     }
                     _ => {
                         let mut items = Vec::new();
+                        if let Some(c) = self.control {
+                            c.checkpoint(1, (n as u64) * std::mem::size_of::<Value>() as u64)?;
+                        }
                         items.try_reserve_exact(n).map_err(|_| {
                             JavaSerError::Other("cannot allocate Java array".into())
                         })?;
@@ -450,8 +499,7 @@ impl<'a> Parser<'a> {
                         Value::ObjArray(items)
                     }
                 };
-                self.set_handle(idx, Handle::Value(SharedValue::new(v.clone())?))?;
-                Ok(v)
+                self.store_aggregate(idx, v)
             }
             TC_OBJECT => {
                 let desc = self
@@ -486,8 +534,7 @@ impl<'a> Parser<'a> {
                     class: desc.name.clone(),
                     fields,
                 };
-                self.set_handle(idx, Handle::Value(SharedValue::new(v.clone())?))?;
-                Ok(v)
+                self.store_aggregate(idx, v)
             }
             TC_RESET => {
                 self.handles.clear();
@@ -498,12 +545,19 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn decode_modified_utf8(b: &[u8]) -> String {
+fn decode_modified_utf8(b: &[u8], control: Option<&dyn FactControl>) -> R<String> {
     // Modified UTF-8: like UTF-8 but NUL is encoded as C0 80 and supplementary
     // characters as surrogate pairs. Decode into UTF-16 units then to String.
     let mut units: Vec<u16> = Vec::with_capacity(b.len());
     let mut i = 0;
+    let mut next_poll = 0;
     while i < b.len() {
+        if i >= next_poll {
+            if let Some(c) = control {
+                c.checkpoint(1, (b.len() - i).min(65536) as u64)?;
+            }
+            next_poll = i + 65536;
+        }
         let c = b[i];
         if c & 0x80 == 0 {
             units.push(c as u16);
@@ -523,13 +577,29 @@ fn decode_modified_utf8(b: &[u8]) -> String {
             i += 1;
         }
     }
-    String::from_utf16_lossy(&units)
+    if let Some(c) = control {
+        let mut text = String::new();
+        for (i, ch) in char::decode_utf16(units).enumerate() {
+            if i % 8192 == 0 {
+                c.checkpoint(1, 0)?;
+            }
+            text.push(ch.unwrap_or(char::REPLACEMENT_CHARACTER));
+        }
+        Ok(text)
+    } else {
+        Ok(String::from_utf16_lossy(&units))
+    }
 }
 
 /// Parse the first object of a Java serialization stream.
 pub fn read_object(data: &[u8]) -> R<Value> {
+    read_object_with(data, None)
+}
+pub(crate) fn read_object_with(data: &[u8], control: Option<&dyn FactControl>) -> R<Value> {
     let mut p = Parser {
         data,
+        control,
+        next_poll: 0,
         pos: 0,
         handles: Vec::new(),
         depth: 0,

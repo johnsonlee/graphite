@@ -16,7 +16,8 @@ struct Describe: ParsableCommand {
 
     func run() throws {
         let json = """
-        {"name": "\(frontendName)", "version": "\(frontendVersion)", "ir_schema": [\(irSchemaVersion)], \
+        {"name": "\(frontendName)", "version": "\(frontendVersion)", "ir_schema": [\(irDatasetVersion)], \
+        "required_capabilities": ["\(irDatasetCapability)"], \
         "inputs": ["Package.swift", "xcodeproj", "xcworkspace", "index-store"], "aliases": {"swift": "apple", "ios": "apple", "macos": "apple"}, \
         "indexable": ["swift"]}
         """

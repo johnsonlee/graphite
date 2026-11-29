@@ -140,8 +140,8 @@ internal fun <T> executeSplitCallSiteTasks(
     require(tasks.size <= backgroundParallelism + 1)
     if (tasks.size == 1) return listOf(tasks.single().call())
     val executor = splitCallSiteExecutor(backgroundParallelism)
-    val backgroundTasks = tasks.drop(1).map { task -> SplitCallSiteTask(task) }
-    backgroundTasks.forEach { task -> task.future = executor.submit(trackedSplitCallSiteTask(task.callable)) }
+    val backgroundTasks = tasks.drop(1).map { task -> SplitCallSiteTask(trackedSplitCallSiteTask(task)) }
+    backgroundTasks.forEach { task -> task.future = executor.submit(task.callable) }
     val results = arrayOfNulls<Any?>(tasks.size)
     try {
         results[0] = tasks.first().call()

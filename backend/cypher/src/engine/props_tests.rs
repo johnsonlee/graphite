@@ -707,6 +707,7 @@ fn display_and_result_filter_oracle_covers_every_node_kind() {
         call.kind.clone(),
         NodeKind::IntConstant(-17),
         NodeKind::StringConstant(name),
+        NodeKind::ClassConstant(ty),
         NodeKind::LongConstant(i64::MAX),
         NodeKind::FloatConstant(1.25),
         NodeKind::DoubleConstant(-2.5),
@@ -780,7 +781,7 @@ fn display_and_result_filter_oracle_covers_every_node_kind() {
             );
         }
     }
-    assert_eq!(tags, (0..16).collect());
+    assert_eq!(tags, (0..17).collect());
 }
 
 #[test]

@@ -1,0 +1,418 @@
+[
+  {
+    "name": "MethodDeclaration",
+    "meaning": "A method descriptor in the independent stored method inventory, including methods without node uses.",
+    "since": 1,
+    "fields": {
+      "method": "method"
+    },
+    "jvm": {
+      "items": "metadata.methods.values",
+      "fields": {
+        "method": "$"
+      }
+    },
+    "rust": {
+      "target": "methods",
+      "tupleFields": [
+        "method"
+      ]
+    },
+    "jvmRead": {
+      "target": "methods",
+      "map": {
+        "key": "method.identity",
+        "value": "method"
+      }
+    }
+  },
+  {
+    "name": "SupertypeInventory",
+    "meaning": "The stored ordered supertype inventory for one type, including an empty inventory.",
+    "since": 1,
+    "fields": {
+      "type": "text",
+      "types": {
+        "list": "text"
+      }
+    },
+    "jvm": {
+      "items": "metadata.supertypes.entries",
+      "fields": {
+        "type": "$.key",
+        "types": {
+          "items": "$.value",
+          "element": "$.className"
+        }
+      }
+    },
+    "rust": {
+      "target": "supertypes",
+      "tupleFields": [
+        "type",
+        "types"
+      ]
+    },
+    "jvmRead": {
+      "target": "supertypes",
+      "map": {
+        "key": "type",
+        "value": "types"
+      },
+      "fields": {
+        "types": {
+          "set": "TypeDescriptor"
+        }
+      }
+    }
+  },
+  {
+    "name": "SubtypeInventory",
+    "meaning": "The stored ordered subtype inventory for one type, including an empty inventory.",
+    "since": 1,
+    "fields": {
+      "type": "text",
+      "types": {
+        "list": "text"
+      }
+    },
+    "jvm": {
+      "items": "metadata.subtypes.entries",
+      "fields": {
+        "type": "$.key",
+        "types": {
+          "items": "$.value",
+          "element": "$.className"
+        }
+      }
+    },
+    "rust": {
+      "target": "subtypes",
+      "tupleFields": [
+        "type",
+        "types"
+      ]
+    },
+    "jvmRead": {
+      "target": "subtypes",
+      "map": {
+        "key": "type",
+        "value": "types"
+      },
+      "fields": {
+        "types": {
+          "set": "TypeDescriptor"
+        }
+      }
+    }
+  },
+  {
+    "name": "EnumValueInventory",
+    "meaning": "The stored enum-value inventory under its original key, independent of constant-node occurrences.",
+    "since": 1,
+    "fields": {
+      "key": "text",
+      "values": {
+        "list": "literal"
+      }
+    },
+    "jvm": {
+      "items": "metadata.enumValues.entries",
+      "fields": {
+        "key": "$.key",
+        "values": {
+          "items": "$.value",
+          "element": "$"
+        }
+      }
+    },
+    "rust": {
+      "target": "enum_values",
+      "tupleFields": [
+        "key",
+        "values"
+      ]
+    },
+    "jvmRead": {
+      "target": "enumValues",
+      "map": {
+        "key": "key",
+        "value": "values"
+      }
+    }
+  },
+  {
+    "name": "ClassOrigin",
+    "meaning": "The stored class spelling and its originating artifact spelling.",
+    "since": 3,
+    "fields": {
+      "class_name": "text",
+      "origin": "text"
+    },
+    "jvm": {
+      "items": "metadata.classOrigins.entries",
+      "fields": {
+        "class_name": "$.key",
+        "origin": "$.value"
+      }
+    },
+    "rust": {
+      "target": "class_origins",
+      "tupleFields": [
+        "class_name",
+        "origin"
+      ]
+    },
+    "jvmRead": {
+      "target": "classOrigins",
+      "map": {
+        "key": "class_name",
+        "value": "origin"
+      }
+    }
+  },
+  {
+    "name": "ArtifactDependencyInventory",
+    "meaning": "The stored dependencies and weights for one artifact spelling, including an empty dependency inventory.",
+    "since": 3,
+    "fields": {
+      "artifact": "text",
+      "dependencies": {
+        "list": {
+          "record": {
+            "artifact": "text",
+            "weight": "i32"
+          }
+        }
+      }
+    },
+    "jvm": {
+      "items": "metadata.artifactDependencies.entries",
+      "fields": {
+        "artifact": "$.key",
+        "dependencies": {
+          "items": "$.value.entries",
+          "element": {
+            "artifact": "$.key",
+            "weight": "$.value"
+          }
+        }
+      }
+    },
+    "rust": {
+      "target": "artifact_dependencies",
+      "tupleFields": [
+        "artifact",
+        {
+          "dependencies": [
+            "artifact",
+            "weight"
+          ]
+        }
+      ]
+    },
+    "jvmRead": {
+      "target": "artifactDependencies",
+      "map": {
+        "key": "artifact",
+        "value": "dependencies"
+      },
+      "fields": {
+        "dependencies": {
+          "map": {
+            "key": "artifact",
+            "value": "weight"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "MemberAnnotationInventory",
+    "meaning": "Annotations under the original stored member key; annotation and attribute order and repetitions are retained.",
+    "since": 1,
+    "fields": {
+      "member_key": "text",
+      "annotations": {
+        "list": {
+          "record": {
+            "annotation_type": "text",
+            "attributes": {
+              "list": {
+                "record": {
+                  "key": "text",
+                  "value": "annotation_literal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "jvm": {
+      "items": "metadata.memberAnnotations.entries",
+      "fields": {
+        "member_key": "$.key",
+        "annotations": {
+          "items": "$.value.entries",
+          "element": {
+            "annotation_type": "$.key",
+            "attributes": {
+              "items": "$.value.entries",
+              "element": {
+                "key": "$.key",
+                "value": "$.value"
+              }
+            }
+          }
+        }
+      }
+    },
+    "rust": {
+      "target": "member_annotations",
+      "tupleFields": [
+        "member_key",
+        {
+          "annotations": [
+            "annotation_type",
+            {
+              "attributes": [
+                "key",
+                "value"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "jvmRead": {
+      "target": "memberAnnotations",
+      "map": {
+        "key": "member_key",
+        "value": "annotations"
+      },
+      "fields": {
+        "annotations": {
+          "map": {
+            "key": "annotation_type",
+            "value": "attributes"
+          },
+          "fields": {
+            "attributes": {
+              "map": {
+                "key": "key",
+                "value": "value"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "BranchScope",
+    "meaning": "A stored branch observation, its comparison and ordered true/false node inventories.",
+    "since": 1,
+    "fields": {
+      "condition": "node",
+      "method": "method",
+      "operator": "comparison_operator",
+      "comparand": "node",
+      "true_branch": {
+        "list": "node"
+      },
+      "false_branch": {
+        "list": "node"
+      }
+    },
+    "jvm": {
+      "items": "metadata.branchScopes",
+      "fields": {
+        "condition": "$.conditionNodeId",
+        "method": "$.method",
+        "operator": "$.comparison.operator.ordinal",
+        "comparand": "$.comparison.comparandNodeId.value",
+        "true_branch": {
+          "items": "$.trueBranchNodeIds",
+          "element": "$"
+        },
+        "false_branch": {
+          "items": "$.falseBranchNodeIds",
+          "element": "$"
+        }
+      }
+    },
+    "rust": {
+      "target": "branch_scopes",
+      "construct": "BranchScope { condition_node: condition, method, comparison: BranchComparison { op: operator, comparand }, true_branch, false_branch }"
+    },
+    "jvmRead": {
+      "target": "branchScopes",
+      "construct": "BranchScopeData($condition, $method, BranchComparison($operator, NodeId($comparand)), $true_branch, $false_branch)",
+      "fields": {
+        "true_branch": {
+          "intArray": true
+        },
+        "false_branch": {
+          "intArray": true
+        }
+      }
+    }
+  },
+  {
+    "name": "BranchDefinitionsBinding",
+    "meaning": "The stored SHA-256 binding of the independent branch-definition sidecar.",
+    "header": 1196578817,
+    "counted": false,
+    "fields": {
+      "digest": "sha256"
+    },
+    "rust": {
+      "discard": true
+    },
+    "jvmRead": {
+      "target": "branchDefinitionDigest",
+      "optional": "digest"
+    }
+  },
+  {
+    "name": "SyntheticIdentity",
+    "meaning": "The stored member spelling and its exact 16-byte synthetic fingerprint.",
+    "header": 1196577537,
+    "counted": true,
+    "fields": {
+      "member": "text",
+      "fingerprint": "fingerprint"
+    },
+    "jvm": {
+      "items": "metadata.syntheticIdentities.entries",
+      "fields": {
+        "member": "$.key",
+        "fingerprint": "$.value"
+      }
+    },
+    "rust": {
+      "discard": true
+    },
+    "jvmRead": {
+      "target": "syntheticIdentities",
+      "optional": "lazyIdentities"
+    }
+  },
+  {
+    "name": "CallSiteOrdinalsBinding",
+    "meaning": "The stored SHA-256 binding of the independent call-site ordinal sidecar.",
+    "header": 1196573186,
+    "counted": false,
+    "fields": {
+      "digest": "sha256"
+    },
+    "rust": {
+      "target": "call_site_ordinal_digest"
+    },
+    "jvmRead": {
+      "target": "callSiteOrdinalDigest",
+      "optional": "digest"
+    }
+  }
+]

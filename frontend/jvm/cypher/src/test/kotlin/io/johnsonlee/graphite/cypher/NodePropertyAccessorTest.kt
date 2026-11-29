@@ -4,6 +4,7 @@ import io.johnsonlee.graphite.core.AnnotationNode
 import io.johnsonlee.graphite.core.BooleanConstant
 import io.johnsonlee.graphite.core.CallEdge
 import io.johnsonlee.graphite.core.CallSiteNode
+import io.johnsonlee.graphite.core.ClassConstant
 import io.johnsonlee.graphite.core.ConstantNode
 import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.DataFlowEdge
@@ -43,6 +44,42 @@ class NodePropertyAccessorTest {
     @Before
     fun setup() {
         NodeId.reset()
+    }
+
+    @Test
+    fun `property and display maps preserve typed constants and null presence`() {
+        val id = NodeId(42)
+        val constants = listOf(
+            FloatConstant(id, 1.25f) to 1.25f,
+            DoubleConstant(id, 1.25) to 1.25,
+            LongConstant(id, 17L) to 17L,
+            ClassConstant(id, "[[I") to "[[I",
+            StringConstant(id, "[[I") to "[[I",
+            NullConstant(id) to null
+        )
+        for ((node, value) in constants) {
+            val properties = NodePropertyAccessor.getAllProperties(node)
+            assertEquals(listOf("id", "value"), properties.keys.toList())
+            assertEquals(42, properties["id"])
+            assertEquals(value, properties["value"])
+            assertEquals(mapOf("id" to 42, "type" to node.javaClass.simpleName, "value" to value), displayNodeProperties(node))
+            assertEquals(listOf(node.javaClass.simpleName, "Constant"), CypherFunctions.labels(node))
+        }
+    }
+
+    @Test
+    fun `annotation map and direct lookups retain reserved key and null semantics`() {
+        val attrs = mapOf("id" to "attribute", "name" to "shadow", "type" to null, "caller_signature" to "visible")
+        val node = AnnotationNode(NodeId(9), "sample.Marker", "sample.Owner", "run", attrs)
+        assertEquals(9, NodePropertyAccessor.getProperty(node, "id"))
+        assertEquals("sample.Marker", NodePropertyAccessor.getProperty(node, "name"))
+        assertEquals("AnnotationNode", NodePropertyAccessor.getProperty(node, "type"))
+        assertEquals(attrs.toString(), NodePropertyAccessor.getProperty(node, "values"))
+        val properties = NodePropertyAccessor.getAllProperties(node)
+        assertEquals("attribute", properties["id"])
+        assertEquals("shadow", properties["name"])
+        assertTrue("type" in properties && properties["type"] == null)
+        assertEquals("visible", displayNodeProperties(node)["caller_signature"])
     }
 
     @Test

@@ -1,0 +1,208 @@
+[
+  {
+    "id": {
+      "namespace": "graphite.legacy.edge",
+      "name": "DataFlowEdge",
+      "version": "1"
+    },
+    "meaning": "Stored directed value-flow arc. Supported kinds: ASSIGN, PARAMETER_PASS, RETURN_VALUE, FIELD_STORE, FIELD_LOAD, ARRAY_STORE, ARRAY_LOAD, CAST, PHI.",
+    "roles": {
+      "source": {
+        "required": true,
+        "value_type": {
+          "kind": "node_ref"
+        }
+      },
+      "target": {
+        "required": true,
+        "value_type": {
+          "kind": "node_ref"
+        }
+      },
+      "relationship_type": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "kind": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.edge",
+      "name": "CallEdge",
+      "version": "1"
+    },
+    "meaning": "Stored directed call arc with its independent virtual and dynamic flags.",
+    "roles": {
+      "source": {
+        "required": true,
+        "value_type": {
+          "kind": "node_ref"
+        }
+      },
+      "target": {
+        "required": true,
+        "value_type": {
+          "kind": "node_ref"
+        }
+      },
+      "relationship_type": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "virtual": {
+        "required": true,
+        "value_type": {
+          "kind": "bool"
+        }
+      },
+      "dynamic": {
+        "required": true,
+        "value_type": {
+          "kind": "bool"
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.edge",
+      "name": "TypeEdge",
+      "version": "1"
+    },
+    "meaning": "Stored directed type relationship. Supported kinds: EXTENDS, IMPLEMENTS.",
+    "roles": {
+      "source": {
+        "required": true,
+        "value_type": {
+          "kind": "node_ref"
+        }
+      },
+      "target": {
+        "required": true,
+        "value_type": {
+          "kind": "node_ref"
+        }
+      },
+      "relationship_type": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "kind": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.edge",
+      "name": "ControlFlowEdge",
+      "version": "1"
+    },
+    "meaning": "Stored directed control-flow arc, including its branch comparison when supplied. Supported kinds: SEQUENTIAL, BRANCH_TRUE, BRANCH_FALSE, SWITCH_CASE, SWITCH_DEFAULT, EXCEPTION, RETURN. Supported comparisons: EQ, NE, LT, GE, GT, LE.",
+    "roles": {
+      "source": {
+        "required": true,
+        "value_type": {
+          "kind": "node_ref"
+        }
+      },
+      "target": {
+        "required": true,
+        "value_type": {
+          "kind": "node_ref"
+        }
+      },
+      "relationship_type": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "kind": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "comparison": {
+        "required": false,
+        "value_type": {
+          "kind": "record",
+          "fields": {
+            "operator": {
+              "required": true,
+              "value_type": {
+                "kind": "string"
+              }
+            },
+            "comparand": {
+              "required": true,
+              "value_type": {
+                "kind": "node_ref"
+              }
+            }
+          }
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.edge",
+      "name": "ResourceEdge",
+      "version": "1"
+    },
+    "meaning": "Stored directed relationship between a resource and a graph node. Supported kinds: OPENS, LOADS, BUNDLE_CANDIDATE, LOOKUP, ENUMERATES.",
+    "roles": {
+      "source": {
+        "required": true,
+        "value_type": {
+          "kind": "node_ref"
+        }
+      },
+      "target": {
+        "required": true,
+        "value_type": {
+          "kind": "node_ref"
+        }
+      },
+      "relationship_type": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "kind": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  }
+]

@@ -1,3 +1,4 @@
+// Generated from schema/legacy-ir-bindings.json and the legacy node/edge catalogues.
 package io.johnsonlee.graphite.ir
 
 import io.johnsonlee.graphite.core.ComparisonOp
@@ -6,7 +7,6 @@ import io.johnsonlee.graphite.core.DataFlowKind
 import io.johnsonlee.graphite.core.ResourceRelation
 import io.johnsonlee.graphite.core.TypeRelation
 
-/** Maps explicit wire enums to core kinds, rejecting unspecified or unknown protocol values. */
 internal fun dataFlowKind(k: io.johnsonlee.graphite.ir.v1.DataFlowKind): DataFlowKind =
     when (k) {
         io.johnsonlee.graphite.ir.v1.DataFlowKind.ASSIGN -> DataFlowKind.ASSIGN

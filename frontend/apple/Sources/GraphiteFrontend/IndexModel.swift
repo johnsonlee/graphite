@@ -87,6 +87,33 @@ public struct CallOccurrence: Equatable {
     public var isDynamic: Bool
 }
 
+/// Native `baseOf` relation with its endpoints and its compiler location.
+struct IndexedBaseRelation: Hashable {
+    let base: SymbolInfo
+    let derived: SymbolInfo
+    let module: String
+    let position: SourcePosition
+
+    fileprivate var sortKey: [String] {
+        [module, base.usr, derived.usr, base.name, derived.name, String(describing: base.kind), String(describing: derived.kind)]
+    }
+}
+
+/// One explicit index observation before the legacy graph coalesces declarations by USR.
+struct IndexedDeclaration: Hashable {
+    let symbol: SymbolInfo
+    let module: String
+    let position: SourcePosition
+    let definition: Bool
+    let declaration: Bool
+    let container: String?
+    let overrides: [String]
+
+    fileprivate var sortKey: [String] {
+        [module, symbol.usr, symbol.name, String(describing: symbol.kind), container ?? "", definition ? "1" : "0", declaration ? "1" : "0"]
+    }
+}
+
 /// What the frontend takes from the index store for one build.
 public struct IndexModel {
     /// Requested source files for which the compiler index returned at least one
@@ -94,6 +121,8 @@ public struct IndexModel {
     public fileprivate(set) var filesWithOccurrences = Set<String>()
     public var types: [TypeDecl] = []
     public var members: [MemberDecl] = []
+    var baseRelations: [IndexedBaseRelation] = []
+    var declarationOccurrences: [IndexedDeclaration] = []
     public var supertypes: [SupertypeRelation] = []
     public var calls: [CallOccurrence] = []
     /// Objective-C instance variables `@synthesize` created, by USR, to the USR of the
@@ -202,6 +231,8 @@ public final class IndexReader {
         let raw = try swift.isEmpty ? nil : RawIndexReader(store: storePath, library: libraryPath)
         let catalog = try raw?.records(files: swift) ?? [:]
         var model = IndexModel()
+        var observed = Set<IndexedDeclaration>()
+        var bases = Set<IndexedBaseRelation>()
         var seen = Set<String>()
         var canonical: [String: String] = [:]
         // Objective-C members declared in a header (`@property`, a protocol's methods, a
@@ -242,10 +273,25 @@ public final class IndexReader {
                 }
                 let position = SourcePosition(path: path, line: occurrence.location.line, column: occurrence.location.utf8Column)
                 let roles = occurrence.roles
+                for link in occurrence.relations where link.roles.contains(.baseOf) {
+                    let derived = SymbolInfo(usr: link.symbol.usr, name: link.symbol.name, kind: link.symbol.kind)
+                    bases.insert(IndexedBaseRelation(base: symbol, derived: derived, module: occurrence.location.moduleName, position: position))
+                }
                 if IndexReader.isProperty(symbol.kind) {
                     for relation in occurrence.relations where relation.roles.contains(.accessorOf) && (relation.symbol.kind == .field || relation.symbol.kind == .variable) {
                         model.synthesized[relation.symbol.usr] = symbol.usr
                     }
+                }
+                let explicitDeclaration = !roles.contains(.implicit) && (roles.contains(.definition) || roles.contains(.declaration))
+                    ? IndexReader.decodeDeclaration(symbol, occurrence: occurrence, position: position) : nil
+                if explicitDeclaration != nil {
+                    let observedDeclaration = IndexedDeclaration(
+                        symbol: symbol, module: occurrence.location.moduleName, position: position,
+                        definition: roles.contains(.definition), declaration: roles.contains(.declaration),
+                        container: occurrence.relations.first { $0.roles.contains(.childOf) }?.symbol.usr,
+                        overrides: occurrence.relations.filter { $0.roles.contains(.overrideOf) }.map(\.symbol.usr).sorted()
+                    )
+                    observed.insert(observedDeclaration)
                 }
                 if roles.contains(.definition) && !roles.contains(.implicit) {
                     let key = "def \(symbol.usr) \(position.path):\(position.line):\(position.column)"
@@ -254,7 +300,7 @@ public final class IndexReader {
                     // and its `@implementation`: one declaration in the graph.
                     if IndexReader.isTypeLike(symbol.kind), !seen.insert("type \(symbol.usr)").inserted { continue }
                     if !IndexReader.isTypeLike(symbol.kind) { definedMembers.insert(symbol.usr) }
-                    IndexReader.recordDefinition(symbol, occurrence: occurrence, position: position, into: &model)
+                    IndexReader.recordDefinition(explicitDeclaration, into: &model)
                 } else if roles.contains(.declaration) && !roles.contains(.implicit) && symbol.usr.hasPrefix("c:") {
                     if IndexReader.isTypeLike(symbol.kind) {
                         if declaredTypes[symbol.usr] == nil { declaredTypes[symbol.usr] = (symbol, occurrence, position) }
@@ -285,15 +331,23 @@ public final class IndexReader {
         }
         for usr in declaredTypes.keys.sorted() where seen.insert("type \(usr)").inserted {
             let declared = declaredTypes[usr]!
-            IndexReader.recordDefinition(declared.symbol, occurrence: declared.occurrence, position: declared.position, into: &model)
+            IndexReader.recordDefinition(IndexReader.decodeDeclaration(declared.symbol, occurrence: declared.occurrence, position: declared.position), into: &model)
         }
         for usr in declaredMembers.keys.sorted() where !definedMembers.contains(usr) {
             let declared = declaredMembers[usr]!
-            IndexReader.recordDefinition(declared.symbol, occurrence: declared.occurrence, position: declared.position, into: &model)
+            IndexReader.recordDefinition(IndexReader.decodeDeclaration(declared.symbol, occurrence: declared.occurrence, position: declared.position), into: &model)
         }
         for index in model.members.indices {
             guard let declared = declaredMembers[model.members[index].symbol.usr], declared.position != model.members[index].position else { continue }
             model.members[index].declaration = declared.position
+        }
+        model.baseRelations = bases.sorted {
+            $0.position == $1.position ? $0.sortKey.lexicographicallyPrecedes($1.sortKey) : $0.position < $1.position
+        }
+        model.declarationOccurrences = observed.sorted {
+            if $0.position != $1.position { return $0.position < $1.position }
+            let a = $0.sortKey, b = $1.sortKey
+            return a == b ? $0.overrides.lexicographicallyPrecedes($1.overrides) : a.lexicographicallyPrecedes(b)
         }
         model.types.sort { $0.position < $1.position }
         model.members.sort { $0.position < $1.position }
@@ -301,7 +355,20 @@ public final class IndexReader {
         return model
     }
 
-    private static func recordDefinition(_ symbol: SymbolInfo, occurrence: SymbolOccurrence, position: SourcePosition, into model: inout IndexModel) {
+    private static func recordDefinition(_ declaration: Declaration?, into model: inout IndexModel) {
+        switch declaration {
+        case .type(let type): model.types.append(type)
+        case .member(let member): model.members.append(member)
+        case nil: break
+        }
+    }
+
+    private enum Declaration {
+        case type(TypeDecl)
+        case member(MemberDecl)
+    }
+
+    private static func decodeDeclaration(_ symbol: SymbolInfo, occurrence: SymbolOccurrence, position: SourcePosition) -> Declaration? {
         let container = occurrence.relations.first { $0.roles.contains(.childOf) }?.symbol
         let overrides = occurrence.relations.filter { $0.roles.contains(.overrideOf) }.map(\.symbol.usr)
         let module = occurrence.location.moduleName
@@ -315,12 +382,11 @@ public final class IndexReader {
         default: typeKind = nil
         }
         if let typeKind {
-            model.types.append(TypeDecl(symbol: symbol, kind: typeKind, module: module, position: position, container: container?.usr))
-            return
+            return .type(TypeDecl(symbol: symbol, kind: typeKind, module: module, position: position, container: container?.usr))
         }
         // An explicit accessor (`var total: Double { ... }`) is a definition of its own;
         // the property it belongs to is the member the graph keeps.
-        if let container, IndexReader.isProperty(container.kind), symbol.kind != .parameter { return }
+        if let container, IndexReader.isProperty(container.kind), symbol.kind != .parameter { return nil }
         let memberKind: MemberKind
         var isStatic = false
         switch symbol.kind {
@@ -332,7 +398,7 @@ public final class IndexReader {
         case .destructor: memberKind = .deinitializer
         case .function:
             // Nested functions are locals of their enclosing function.
-            guard container.map({ IndexReader.isTypeLike($0.kind) || $0.kind == .module }) ?? true else { return }
+            guard container.map({ IndexReader.isTypeLike($0.kind) || $0.kind == .module }) ?? true else { return nil }
             memberKind = .function
             isStatic = true
         case .instanceProperty: memberKind = .property
@@ -343,16 +409,16 @@ public final class IndexReader {
             // Locals live under a function: only globals (no container) and the instance
             // variables of an Objective-C class or the fields of a C struct are fields.
             if let container {
-                guard IndexReader.isTypeLike(container.kind) else { return }
+                guard IndexReader.isTypeLike(container.kind) else { return nil }
                 memberKind = .property
             } else {
                 memberKind = .property
                 isStatic = true
             }
         case .enumConstant: memberKind = .enumCase
-        default: return
+        default: return nil
         }
-        model.members.append(MemberDecl(
+        return .member(MemberDecl(
             symbol: symbol,
             kind: memberKind,
             isStatic: isStatic,

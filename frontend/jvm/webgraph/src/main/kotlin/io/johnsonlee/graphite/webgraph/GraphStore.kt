@@ -4,6 +4,8 @@ import io.johnsonlee.graphite.core.BranchComparison
 import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.schema.FactDataset
+import io.johnsonlee.graphite.schema.FactSink
 import it.unimi.dsi.fastutil.io.BinIO
 import it.unimi.dsi.webgraph.BVGraph
 import it.unimi.dsi.webgraph.ImmutableGraph
@@ -28,6 +30,9 @@ internal const val NODE_INDEX_FILE = "graph.nodeindex"
 internal const val TYPE_INDEX_FILE = "graph.typeindex"
 internal const val LABEL_PREFIX_FILE = "graph.labelprefix"
 internal const val BACKWARD_GRAPH = "backward"
+internal const val BACKWARD_DATA = "$BACKWARD_GRAPH.graph"
+internal const val BACKWARD_PROPERTIES = "$BACKWARD_GRAPH.properties"
+internal const val BACKWARD_OFFSETS = "$BACKWARD_GRAPH.offsets"
 internal const val NODE_OFFSET_DATA_START = Int.SIZE_BYTES + Int.SIZE_BYTES
 internal const val TYPE_INDEX_TABLE_ENTRY_BYTES = Byte.SIZE_BYTES + Int.SIZE_BYTES + Long.SIZE_BYTES
 internal const val BACKWARD_COMPRESSION_THREADS = 2
@@ -169,6 +174,7 @@ internal fun buildMappedNodeIndexesFromNodeIndex(nodeIndexPath: Path, nodeOffset
         }
         Files.move(typeIndexTemp, dir.resolve(TYPE_INDEX_FILE), StandardCopyOption.REPLACE_EXISTING)
         Files.move(offsetsTemp, nodeOffsetsPath, StandardCopyOption.REPLACE_EXISTING)
+        GraphReaderCaches.publish(dir, TYPE_INDEX_FILE, NODE_OFFSETS_FILE)
     } finally {
         Files.deleteIfExists(offsetsTemp)
         Files.deleteIfExists(typeIndexTemp)
@@ -224,6 +230,7 @@ internal fun persistAndLoadBackwardGraph(dir: Path, backward: ImmutableGraph): I
         val loaded = storeAndLoadBackwardGraph(tempDir, backward)
         try {
             moveGraphFiles(tempDir, dir)
+            GraphReaderCaches.publish(dir, BACKWARD_DATA, BACKWARD_OFFSETS, BACKWARD_PROPERTIES)
         } catch (_: Exception) {
             // The current process can still use the compressed in-memory graph.
         }
@@ -257,7 +264,7 @@ internal fun storeAndLoadBackwardGraph(dir: Path, backward: ImmutableGraph): Imm
         BVGraph.DEFAULT_ZETA_K,
         0,
         BACKWARD_COMPRESSION_THREADS)
-    stripPropertiesComments(dir.resolve("$BACKWARD_GRAPH.properties"))
+    stripPropertiesComments(dir.resolve(BACKWARD_PROPERTIES))
     return BVGraph.load(dir.resolve(BACKWARD_GRAPH).toString())
 }
 
@@ -275,7 +282,7 @@ internal fun stripPropertiesComments(properties: Path) {
 }
 
 internal fun hasPersistedBackwardGraph(dir: Path): Boolean =
-    Files.isRegularFile(dir.resolve("$BACKWARD_GRAPH.graph")) && Files.isRegularFile(dir.resolve("$BACKWARD_GRAPH.properties"))
+    Files.isRegularFile(dir.resolve(BACKWARD_DATA)) && Files.isRegularFile(dir.resolve(BACKWARD_PROPERTIES))
 
 internal fun moveGraphFiles(sourceDir: Path, targetDir: Path) {
     Files.list(sourceDir).use { paths ->
@@ -514,9 +521,90 @@ object GraphStore {
         save(graph, dir, compressionThreads, prepareCallSiteStringIndex = false)
     }
 
-    fun save(graph: Graph, dir: Path, compressionThreads: Int = 2, prepareCallSiteStringIndex: Boolean) =
-        saveGraphFiles(
-            graph, dir, compressionThreads, prepareCallSiteStringIndex, declaredTypeVersion = CURRENT_DECLARED_TYPE_VERSION)
+    fun save(graph: Graph, dir: Path, compressionThreads: Int = 2, prepareCallSiteStringIndex: Boolean) {
+        if (GraphFactSnapshots.preserve(graph, dir)) return
+        publishBuildGraph(dir, ExclusiveGraphRename.current()::exchange, allowExistingFacts = false) { stage ->
+            saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION)
+        }
+    }
+
+    /**
+     * Publish the graph and its independent producer inventory together. To translate producer-local
+     * node references, explicitly identify this graph's [producerNodeScope]. An existing physical
+     * base binding must already match the graph. Occurrence references retain their original scope.
+     */
+    fun save(
+        graph: Graph,
+        facts: FactDataset,
+        dir: Path,
+        compressionThreads: Int = 2,
+        producerNodeScope: String? = null,
+        prepareCallSiteStringIndex: Boolean = false,
+        dependencies: Collection<GraphDatasetSnapshot> = emptyList()
+    ) {
+        require(GraphFactSnapshots.facts(graph) == null) { "Use preservation save for a loaded fact-bearing graph" }
+        publishFactGraph(dir) { stage ->
+            saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION)
+            writeFactDataset(stage, facts, producerNodeScope, supplied = dependencyStores(dependencies))
+        }
+    }
+
+    fun newFactSession(): FactBuildSession = SpoolingFactBuildSession()
+
+    /** Finalize an explicitly local producer session against the legacy bytes actually saved. */
+    fun save(
+        graph: Graph,
+        session: FactBuildSession,
+        dir: Path,
+        compressionThreads: Int = 2,
+        prepareCallSiteStringIndex: Boolean = false
+    ) {
+        buildWithSession(graph, session, compressionThreads, prepareCallSiteStringIndex, null) { publishFactGraph(dir, it) }
+    }
+
+    /** Publish a CLI rebuild and its fold report as one directory generation. */
+    fun saveBuild(graph: Graph, session: FactBuildSession, dir: Path, foldReport: String?) {
+        buildWithSession(graph, session, 2, true, foldReport) { publishBuildGraph(dir, it) }
+    }
+
+    private fun buildWithSession(
+        graph: Graph, session: FactBuildSession, compressionThreads: Int,
+        prepareCallSiteStringIndex: Boolean, foldReport: String?, publish: ((Path) -> Unit) -> Unit
+    ) {
+        require(GraphFactSnapshots.facts(graph) == null) { "Use preservation save for a loaded fact-bearing graph" }
+        publish { stage ->
+            saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION)
+            val binding = factBaseBinding(stage)
+            writeFactDataset(stage, session.finish(binding), null, binding)
+            if (foldReport != null) Files.writeString(stage.resolve("graph.folds.json"), foldReport)
+        }
+    }
+
+    /** Publish the graph after its frontend supplies the complete independent dataset. */
+    fun factSink(
+        graph: Graph,
+        dir: Path,
+        producerNodeScope: String,
+        compressionThreads: Int = 2,
+        prepareCallSiteStringIndex: Boolean = false,
+        dependencies: Collection<GraphDatasetSnapshot> = emptyList()
+    ): FactSink = FactSink { facts ->
+        save(graph, facts, dir, compressionThreads, producerNodeScope, prepareCallSiteStringIndex, dependencies)
+    }
+
+    /** Opt in to the independent inventory. Existing graph query implementations retain their native capabilities. */
+    @JvmOverloads
+    fun openDataset(
+        dir: Path, mode: LoadMode = LoadMode.AUTO, dependencies: Collection<GraphDatasetSnapshot> = emptyList()
+    ): GraphDatasetSnapshot {
+        val graph = load(dir, mode)
+        var opened = false
+        try {
+            return GraphDatasetSnapshot(graph, GraphFactSnapshots.bind(graph, dependencies)).also { opened = true }
+        } finally {
+            if (!opened) GraphDatasetSnapshot(graph, null).close()
+        }
+    }
 
     /** Explicit compatibility fixture path; ordinary saves always choose the current representation. */
     internal fun saveLegacyDeclaredTypesV3(graph: Graph, dir: Path, compressionThreads: Int = 2) =
@@ -536,13 +624,15 @@ object GraphStore {
      *
      * @param mode loading strategy; defaults to [LoadMode.AUTO] which selects based on graph size (< 1M nodes → eager, >= 1M → mapped).
      */
-    fun load(dir: Path, mode: LoadMode = LoadMode.AUTO): Graph {
+    fun load(dir: Path, mode: LoadMode = LoadMode.AUTO): Graph = GraphFactSnapshots.load(dir) { loadGeneration(it, mode) }
+
+    internal fun loadGeneration(dir: Path, mode: LoadMode): Graph {
         require(Files.isDirectory(dir)) { graphNotDirectoryMessage(dir) }
         return when (mode) {
             LoadMode.EAGER -> loadEagerGraph(dir)
             LoadMode.MAPPED -> {
                 ensureGraphNodeIndex(dir)
-                loadMapped(dir)
+                loadMappedGeneration(dir)
             }
             LoadMode.AUTO -> {
                 val (_, nodeCount) = readGraphNodeDataHeader(dir)
@@ -550,7 +640,7 @@ object GraphStore {
                     loadEagerGraph(dir)
                 } else {
                     ensureGraphNodeIndex(dir)
-                    loadMapped(dir)
+                    loadMappedGeneration(dir)
                 }
             }
         }
@@ -577,7 +667,9 @@ object GraphStore {
      * not retain their memory. Set `graphite.webgraph.prepareCallSiteStringIndexOnLoad=true` to prepare before this method returns, or
      * `false` to disable persisted restore while retaining the in-memory lazy-build fallback.
      */
-    fun loadMapped(dir: Path): Graph =
+    fun loadMapped(dir: Path): Graph = GraphFactSnapshots.load(dir, ::loadMappedGeneration)
+
+    private fun loadMappedGeneration(dir: Path): Graph =
         loadMappedGraph(
             dir,
             prepareCallSiteStringIndex = mappedCallSiteStringIndexPreparationEnabled(),

@@ -65,7 +65,9 @@ internal class MappedWebGraphBackedGraph private constructor(internal val contex
 
     override fun memberAnnotationIndex(): Map<String, Map<String, Map<String, Any?>>> = context.memberAnnotationIndex()
 
-    override fun close() = context.close()
+    override fun close() {
+        try { context.close() } finally { GraphFactSnapshots.release(this) }
+    }
 }
 
 internal fun MappedWebGraphBackedGraph.clearStringPropertyIndexes() = context.clearStringPropertyIndexes()

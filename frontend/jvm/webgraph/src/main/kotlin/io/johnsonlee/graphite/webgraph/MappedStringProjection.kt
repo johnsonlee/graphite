@@ -1,6 +1,7 @@
 package io.johnsonlee.graphite.webgraph
 
 import io.johnsonlee.graphite.core.CallSiteNode
+import io.johnsonlee.graphite.core.LegacyNodeTags
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.checkThreadInterrupted
 import io.johnsonlee.graphite.graph.GraphWorkConsumer
@@ -261,7 +262,7 @@ private fun MappedGraphContext.isCurrentCallSiteRecord(nodeId: Int): Boolean {
     val offset = nodeOffsets.offset(nodeId)
     return offset >= 0L &&
         offset <= mappedNodeData.limit() - NODE_HEADER_BYTES &&
-        mappedNodeData.get(offset.toInt() + Int.SIZE_BYTES).toInt() == NodeSerializer.TAG_CALL_SITE_NODE
+        mappedNodeData.get(offset.toInt() + Int.SIZE_BYTES).toInt() == LegacyNodeTags.TAG_CALL_SITE_NODE
 }
 
 internal fun MappedGraphContext.projectStringPropertyDisjunction(

@@ -32,6 +32,8 @@ fn field_signatures_and_class_descriptors_keep_reference_identity() {
     data.extend([TC_ENDBLOCKDATA, TC_NULL]);
     reference(&mut data, BASE_HANDLE);
     let mut parser = Parser {
+        control: None,
+        next_poll: 0,
         data: &data,
         pos: 0,
         handles: Vec::new(),

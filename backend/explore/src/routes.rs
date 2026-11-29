@@ -35,6 +35,8 @@ const C4_WARM_POLL: std::time::Duration = std::time::Duration::from_millis(200);
 pub(crate) type CypherExecutionHook = Arc<dyn Fn(&mut Arc<CancelToken>, u64) + Send + Sync>;
 
 pub struct AppState {
+    /// Cursors expire when this server state is recreated, even if generation counters repeat.
+    pub(crate) fact_cursor_epoch: String,
     // Test-only execution boundary: no hook or tuning surface exists in production.
     #[cfg(test)]
     pub(crate) cypher_before_execute: Option<CypherExecutionHook>,
@@ -93,6 +95,7 @@ impl AppState {
         metrics_enabled: bool,
     ) -> AppState {
         AppState {
+            fact_cursor_epoch: uuid::Uuid::new_v4().to_string(),
             #[cfg(test)]
             cypher_before_execute: None,
             registry,
@@ -414,6 +417,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/architecture/c4", get(all_c4))
         .route("/api/overview", get(all_overview))
         .route("/api/schema", get(all_schema))
+        .route("/api/facts", axum::routing::post(crate::facts::query))
         .route("/api/cypher", get(cypher_all).post(cypher_all))
         .route("/api/cypher/graphs", get(cypher_graphs).post(cypher_graphs))
         // graph-scoped routes
@@ -913,10 +917,25 @@ fn schema_payload(
             .get(&row[0].to_string())
             .cloned()
             .unwrap_or_else(|| json!([]));
-        let declared = row[0].as_array().is_some_and(|labels| labels.iter().any(|label| matches!(label.as_str(), Some("FieldNode" | "ParameterNode" | "ReturnNode"))));
+        let declared = row[0].as_array().is_some_and(|labels| {
+            labels.iter().any(|label| {
+                label
+                    .as_str()
+                    .is_some_and(graphite_cypher::engine::props::is_declaration_label)
+            })
+        });
         let mut node = json!({ "labels": row[0], "count": row[1], "keys": keys });
         if declared {
-            node["properties"] = json!({ "generic_type": { "type": "String", "nullable": true }, "type_info": { "type": "Map", "nullable": true } });
+            node["properties"] = graphite_cypher::engine::props::DECLARATION_PROPERTIES
+                .iter()
+                .map(|&(name, ty, nullable)| {
+                    (
+                        name.to_string(),
+                        json!({ "type": ty, "nullable": nullable }),
+                    )
+                })
+                .collect::<serde_json::Map<_, _>>()
+                .into();
         }
         node
     })
