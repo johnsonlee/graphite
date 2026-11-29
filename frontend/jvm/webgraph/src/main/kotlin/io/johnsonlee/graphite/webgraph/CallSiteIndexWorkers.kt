@@ -124,8 +124,8 @@ internal fun <T> trackedSplitCallSiteTask(task: Callable<T>): Callable<T> = Call
     try {
         task.call()
     } finally {
-        // Keep teardown inside the Future's callable. Future.get() must not return while this
-        // worker is still counted active; ThreadPoolExecutor.afterExecute runs too late for that.
+        // Keep teardown inside the Future's callable, and inside the task a failed execution joins. Neither Future.get()
+        // nor that join may return while this worker is still counted active; ThreadPoolExecutor.afterExecute runs too late.
         splitCallSiteActiveWorkers.decrementAndGet()
     }
 }
@@ -133,15 +133,18 @@ internal fun <T> trackedSplitCallSiteTask(task: Callable<T>): Callable<T> = Call
 @Suppress("ThrowsCount", "TooGenericExceptionCaught")
 internal fun <T> executeSplitCallSiteTasks(
     tasks: List<Callable<T>>,
-    backgroundParallelism: Int
+    backgroundParallelism: Int,
+    counted: (Callable<T>) -> Callable<T> = ::trackedSplitCallSiteTask
 ): List<T> {
     require(tasks.isNotEmpty())
     require(backgroundParallelism >= 0)
     require(tasks.size <= backgroundParallelism + 1)
     if (tasks.size == 1) return listOf(tasks.single().call())
     val executor = splitCallSiteExecutor(backgroundParallelism)
-    val backgroundTasks = tasks.drop(1).map { task -> SplitCallSiteTask(task) }
-    backgroundTasks.forEach { task -> task.future = executor.submit(trackedSplitCallSiteTask(task.callable)) }
+    // Counted inside the task the join waits for. Counted around it, a failed execution returned while its worker had yet
+    // to leave the count: the join saw the body over, and the decrement came after.
+    val backgroundTasks = tasks.drop(1).map { task -> SplitCallSiteTask(counted(task)) }
+    backgroundTasks.forEach { task -> task.future = executor.submit(task.callable) }
     val results = arrayOfNulls<Any?>(tasks.size)
     try {
         results[0] = tasks.first().call()
