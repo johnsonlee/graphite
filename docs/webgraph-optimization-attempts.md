@@ -24392,3 +24392,53 @@ it fails on −1. The 1,102 workspace tests pass; clippy and fmt are clean.
 record in the lookup); nothing else moves beyond the spread of five requests. It does not
 bring the sweeps back to the base: the closure still runs 524,288 instructions more, four a
 record, which is not this function's arithmetic (Attempt331).
+
+### Attempt330 — a connection clones the router; it does not convert every route (2026-11-29)
+
+**Operation and workload:** HTTP serving of every request. The pressure harness, like any
+client that sends `Connection: close`, opens a connection per request, so a per-connection
+cost is a per-request cost for all 73 cases over the 64 graphs.
+
+**Hypothesis.** The parent executes about 33,000 instructions more than the base for a
+zero-hit request (the ten `zero/*` cases: +7.3%, on 0.42 to 0.46 M), and the same excess on
+every small case; in the request examined by function, 9,000 of it is on the thread that
+runs the query and the rest in the HTTP layer and the allocator behind it. Handed a `Router`,
+`axum::serve` calls `Router::with_state(())` for every connection, which converts every route
+again (`MethodRouter::with_state` per route, the `HashMap<RouteId, Endpoint>` rebuilt, an
+allocation per endpoint): work proportional to the number of routes, and #229 added routes
+(the capabilities document, the two wiring views). Handed `into_make_service()`, a connection
+gets `Router::clone`, one reference count, and every request is served by the routes built
+once at startup, which `routes::router` already converts with its `with_state`.
+
+**Parent:** Attempt329 (`6699d22e…068646`). **Base:** `70f908c`. **Candidate:**
+`53296081…7c9a6f`. **Method:** Attempt329's.
+
+| Group (cases), median over its cases against the base | parent | candidate |
+| --- | ---: | ---: |
+| `zero/*` (10) | +8.30% | −19.13% |
+| `targeted/*` (10) | +2.12% | −4.59% |
+| `dense/*` (10) | +2.57% | +1.96% |
+| other `shape-*`/`schema-*` under 100 M instructions (35) | +1.27% | −3.03% |
+| the four over 300 M | −0.43% | −0.45% |
+| all 73: median; cases above +1%; sum of the medians (base 5,541.9 M) | +1.69%; 51; 5,509.4 M | −3.19%; 10; 5,500.6 M |
+
+Every one of the 73 cases executes fewer instructions than under the parent; the median
+difference is 117,829 instructions a request, which is also what the base spends on the
+conversion: `zero/global-wide-class-pair` is 0.420 M in the base, 0.459 M in the parent and
+0.345 M here. The ten cases still above +1% are sweeps: nine `dense/*` and `broad-all-64` (Attempt331).
+
+**Change.** `axum::serve(listener, app.into_make_service())` in `serve`.
+
+**Correctness and stability.** The routes, layers and handlers are the same objects; all 73
+responses are byte-identical to the base's in every repeat. A request on a kept
+connection is unchanged, so nothing was moved from the connection to the request: a
+zero-hit request over 8 graphs on one HTTP/1.1 connection is 254,368 instructions under the
+parent and 254,514 here (medians of seven). The 1,102 workspace tests pass, and the suites
+that drive a live server (`parity.py`, 1,057 of 1,057 against the Kotlin server;
+`mcp-smoke.py`, 41 checks; `wiring-e2e.py`) pass on the cumulative candidate.
+
+**Query p50/p95, end-to-end time, CPU, RSS:** on the cumulative candidate, section 6 of the
+acceptance document.
+
+**Decision: kept.** Fewer instructions for every case, and below the base for 62 of them: the
+base paid this conversion too. The cost no longer grows with the number of routes.

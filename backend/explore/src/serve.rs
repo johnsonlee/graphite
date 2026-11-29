@@ -468,7 +468,13 @@ pub fn serve(cli: ServeArgs) -> Result<(), String> {
             crate::mcp::with_mcp_route(api, policy, mcp_metrics, Some(opened.state.clone())),
             opened.state.clone(),
         );
-        axum::serve(listener, app).await.map_err(|e| e.to_string())
+        // A connection gets a clone of the router (one reference count). Handed the router
+        // itself, axum converts every route again for every connection, which a client that
+        // closes its connection per request pays per request, and more with every route
+        // added (Attempt330).
+        axum::serve(listener, app.into_make_service())
+            .await
+            .map_err(|e| e.to_string())
     })
 }
 
