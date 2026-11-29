@@ -59,18 +59,12 @@ internal class GraphConstruction(private val context: SootUpAdapter) {
     fun buildDeclaredTypes(classes: List<SootClass>): DeclaredTypeTable {
         val classNames = classes.mapTo(HashSet(classes.size)) { it.type.fullyQualifiedName }
         val dexDeclarations = DexClassDeclarations.read(resourceAccessor, classNames, declarationWarning)
-        val repeated = classes.size != classNames.size
         val declarations = classes.mapNotNull { sootClass ->
             val name = sootClass.type.fullyQualifiedName
             val parsed = sootClass.classSource.parsedDeclarationNode()?.let(ClassDeclarations::from)
             val dex = if (parsed == null) dexDeclarations[name] else null
             val header = parsed ?: dex ?: descriptors.loadClassNodeFromResource(name)?.let(ClassDeclarations::from)
-            context.producerFacts?.let { facts ->
-                // JavaView can enumerate its cached winner once per physical occurrence.
-                if (!repeated || (view.getClass(sootClass.type).orElse(null) === sootClass && classNames.remove(name))) {
-                    facts.header(sootClass, header, if (dex != null) "dex" else "jvm-classfile", parsed != null || dex != null)
-                }
-            }
+            context.producerFacts?.header(sootClass, header, if (dex != null) "dex" else "jvm-classfile", parsed != null || dex != null)
             header
         }.associateBy { it.name }
         val table = DeclaredTypesReader(declarations).build()
@@ -82,9 +76,16 @@ internal class GraphConstruction(private val context: SootUpAdapter) {
      * Build the complete graph from the SootUp view
      */
     fun buildGraph(): Graph {
-        val classes = view.classes.toList()
-        context.classesByNameCache = classes.associateBy { it.type.fullyQualifiedName }
-        indexInputs(classes)
+        val occurrences = view.classes.toList()
+        val byName = occurrences.associateByTo(LinkedHashMap()) { it.type.fullyQualifiedName }
+        // JavaView may enumerate the same resolved class for several physical inputs.
+        // Keep its selected definition and visit its body (and analyzer extensions) exactly once.
+        val classes = if (byName.size == occurrences.size) occurrences else {
+            byName.replaceAll { _, item -> view.getClass(item.type).orElseThrow() }
+            byName.values.toList()
+        }
+        context.classesByNameCache = byName
+        indexInputs(occurrences)
         context.producerFacts?.let { facts ->
             facts.begin(extensions)
             extensions.filterIsInstance<GraphiteFactExtension>().forEach { it.begin(facts.emitter) }

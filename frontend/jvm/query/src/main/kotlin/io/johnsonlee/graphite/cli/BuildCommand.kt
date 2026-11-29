@@ -145,9 +145,11 @@ class BuildCommand : Callable<Int> {
         return GraphStore.newFactSession().use { session ->
             val version = GraphiteVersionProvider().version.single().removePrefix("graphite ")
             val graph = JavaProjectLoader(config).loadFacts(input, session, version, foldFile?.let(InputDigest::sha256))
-            val nodeCount = graph.nodes(Node::class.java).count()
-            System.err.println("Graph built: $nodeCount nodes")
-            completeBuild(graph, session, report())
+            (graph as java.io.Closeable).use {
+                val nodeCount = graph.nodes(Node::class.java).count()
+                System.err.println("Graph built: $nodeCount nodes")
+                completeBuild(graph, session, report())
+            }
         }
     }
 

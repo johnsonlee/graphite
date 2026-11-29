@@ -436,17 +436,19 @@ class JavaProjectLoader(
             )
         }
         val inputLocations = createInputLocations(path, folding, tracking)
-        val view = createJavaView(inputLocations.locations)
-
-        val resourceAccessor = ArchiveResourceAccessor.create(path, inputLocations.dexApi,
-            inputLocations.members.mapNotNull { (location, member) ->
-                if (member.kind == "zip-entry") {
-                    inputLocations.sources.getValue(location) to (location as ParsedClassLocation).path
-                } else null
-            },
-            inputLocations.extractionDirectory)
-        val builder = graphBuilderFactory()
+        var resourceAccessor: ArchiveResourceAccessor? = null
+        var builder: FullGraphBuilder? = null
         try {
+            val view = createJavaView(inputLocations.locations)
+
+            resourceAccessor = ArchiveResourceAccessor.create(path, inputLocations.dexApi,
+                inputLocations.members.mapNotNull { (location, member) ->
+                    if (member.kind == "zip-entry") {
+                        inputLocations.sources.getValue(location) to (location as ParsedClassLocation).path
+                    } else null
+                },
+                inputLocations.extractionDirectory)
+            builder = graphBuilderFactory()
             val adapter = SootUpAdapter(
                 view, config,
                 resourceAccessor = resourceAccessor,
@@ -473,11 +475,14 @@ class JavaProjectLoader(
             if (report != null) config.folding?.onReport?.invoke(report)
             // All observations are materialized. Resources retain their own archive handles.
             if (inputLocations.extractionDirectory != null) inputLocations.locations.forEach { it.close() }
+            resourceAccessor.transferTo(graph)
             return complete(graph, report)
         } catch (failure: Throwable) {
             suppressCleanupFailure(failure) { (builder as? MmapGraphBuilder)?.abort() }
-            suppressCleanupFailure(failure) { resourceAccessor.close() }
             inputLocations.locations.forEach { location -> suppressCleanupFailure(failure) { location.close() } }
+            suppressCleanupFailure(failure) {
+                resourceAccessor?.close() ?: inputLocations.extractionDirectory?.toFile()?.deleteRecursively()
+            }
             throw failure
         }
     }
@@ -620,9 +625,8 @@ class JavaProjectLoader(
         val tempDir = Files.createTempDirectory("graphite-springboot")
         var artifactOrder: List<String> = emptyList()
         val members = mutableMapOf<AnalysisInputLocation, InputMember>()
-        var completed = false
 
-        try {
+        assemblingArchive(locations, tempDir) {
             ZipFile(path.toFile()).use { zip ->
                 artifactOrder = springBootClasspathOrder(zip)
                 // Extract Spring Boot application classes.
@@ -642,9 +646,6 @@ class JavaProjectLoader(
                     locations.addMember(member, SourceType.Library, sources, members)
                 }
             }
-            completed = true
-        } finally {
-            if (!completed) tempDir.toFile().deleteRecursively()
         }
 
         return InputLocations(locations, sources, artifactOrder = artifactOrder.map { it.substringAfterLast('/') },
@@ -663,9 +664,8 @@ class JavaProjectLoader(
         val sources = mutableMapOf<AnalysisInputLocation, String>()
         val tempDir = Files.createTempDirectory("graphite-war")
         val members = mutableMapOf<AnalysisInputLocation, InputMember>()
-        var completed = false
 
-        try {
+        assemblingArchive(locations, tempDir) {
             ZipFile(path.toFile()).use { zip ->
                 // Extract WAR application classes.
                 val classesDir = tempDir.resolve("classes")
@@ -685,9 +685,6 @@ class JavaProjectLoader(
                     locations.addMember(member, SourceType.Library, sources, members)
                 }
             }
-            completed = true
-        } finally {
-            if (!completed) tempDir.toFile().deleteRecursively()
         }
 
         return InputLocations(locations, sources, members = members, extractionDirectory = tempDir)
@@ -698,16 +695,23 @@ class JavaProjectLoader(
         val sources = mutableMapOf<AnalysisInputLocation, String>()
         val members = mutableMapOf<AnalysisInputLocation, InputMember>()
         val temp = Files.createTempDirectory("graphite-aar")
-        var completed = false
-        try {
+        assemblingArchive(locations, temp) {
             ZipFile(path.toFile()).use { zip ->
                 val archiveInputs = aarMembers(zip, temp)
                 archiveInputs.forEach { (member, type) -> locations.addMember(member, type, sources, members) }
             }
-            completed = true
-            return InputLocations(locations, sources, members = members, extractionDirectory = temp)
-        } finally {
-            if (!completed) temp.toFile().deleteRecursively()
+        }
+        return InputLocations(locations, sources, members = members, extractionDirectory = temp)
+    }
+
+    @Suppress("TooGenericExceptionCaught") // Release only resources acquired before the failing input and retain its cause.
+    private inline fun assemblingArchive(locations: List<AnalysisInputLocation>, directory: Path, assemble: () -> Unit) {
+        try {
+            assemble()
+        } catch (failure: Throwable) {
+            locations.forEach { location -> suppressCleanupFailure(failure) { location.close() } }
+            suppressCleanupFailure(failure) { directory.toFile().deleteRecursively() }
+            throw failure
         }
     }
 

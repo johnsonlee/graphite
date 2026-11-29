@@ -15,6 +15,7 @@ import io.johnsonlee.graphite.input.ResourceAccessor
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import it.unimi.dsi.fastutil.objects.ObjectArrayList
+import java.io.Closeable
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
@@ -34,7 +35,11 @@ private constructor(
     /** Packed `[stmtOrdinal, localNodeId, constantNodeId]*` per tracked local, see [localDefinitions]. */
     private val rawLocalDefinitions: Int2ObjectOpenHashMap<IntArray>,
     override val resources: ResourceAccessor
-) : IndexedGraphMetadata(metadata), PackedBranchMetadataSource {
+) : IndexedGraphMetadata(metadata), PackedBranchMetadataSource, Closeable {
+    override fun close() {
+        (resources as? GraphOwnedResources)?.closeFor(this)
+    }
+
     private val nodesById = nodes.byId
     private val nodesByType = nodes.byType
     private val outgoingEdges = edges.outgoing

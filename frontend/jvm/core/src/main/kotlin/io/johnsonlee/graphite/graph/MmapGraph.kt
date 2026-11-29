@@ -155,7 +155,8 @@ internal constructor(
     }
 
     override fun close() {
-        // MappedByteBuffer is unmapped by GC; no explicit unmap in standard API
+        // MappedByteBuffer is unmapped by GC. The graph owns the archive resource handles.
+        (resources as? GraphOwnedResources)?.closeFor(this)
     }
 
     private fun readNodeAt(offset: Long): Node {

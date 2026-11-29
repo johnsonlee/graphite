@@ -323,6 +323,11 @@ interface StringPropertyLookupOrder {
     fun stringPropertyNodeOrder(node: Node): Long
 }
 
+/** Resources explicitly transferred to a particular graph may be shared as borrowed access by other graphs. */
+interface GraphOwnedResources {
+    fun closeFor(graph: Graph)
+}
+
 /**
  * The unified program graph that combines all analysis graphs. This is the central abstraction of Graphite.
  *

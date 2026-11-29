@@ -29,6 +29,7 @@ internal class NestedArchiveLibraries(
             !entry.isDirectory && entry.name.startsWith(prefix) && entry.name.endsWith(JavaArchiveLayout.JAR_EXTENSION)
         }.toList()
         val filtered = jars.filter { (_, entry) -> matchesLibraryFilter(entry.name.substringAfterLast('/')) }
+        requireUniqueMemberNames(filtered.asSequence().map { it.value.name })
         val selected = filtered.mapNotNull { (ordinal, entry) ->
             val member = extract(zip, tempDir, ordinal, entry)
             if (jarInScope(member.extracted, member.name)) {
@@ -54,4 +55,10 @@ internal class NestedArchiveLibraries(
             return ArchiveMember(entry.name, ordinal, target)
         }
     }
+}
+
+/** ZipFile opens a cached entry by name, so duplicate names cannot establish which bytes an ordinal identifies. */
+internal fun requireUniqueMemberNames(names: Sequence<String>) {
+    val seen = HashSet<String>()
+    names.forEach { name -> require(seen.add(name)) { "Ambiguous duplicate ZIP member: $name" } }
 }

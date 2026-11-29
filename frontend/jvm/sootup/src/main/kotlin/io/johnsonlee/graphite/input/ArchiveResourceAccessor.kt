@@ -1,5 +1,7 @@
 package io.johnsonlee.graphite.input
 
+import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.GraphOwnedResources
 import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
@@ -24,9 +26,22 @@ class ArchiveResourceAccessor private constructor(
     private val tempDirs: List<Path> = emptyList(),
     internal val sourcePath: Path? = null,
     internal val dexApi: Int? = null
-) : ResourceAccessor, Closeable {
+) : ResourceAccessor, Closeable, GraphOwnedResources {
+    private var owner: Graph? = null
+    private var closed = false
 
+    internal fun transferTo(graph: Graph) { owner = graph }
+
+    override fun closeFor(graph: Graph) {
+        if (owner === graph) close()
+    }
+
+
+    @Synchronized
     override fun close() {
+        if (closed) return
+        closed = true
+        owner = null
         closers.asReversed().forEach {
             try {
                 it.close()
@@ -98,7 +113,7 @@ class ArchiveResourceAccessor private constructor(
                                 zip,
                                 closers
                             )
-                            collectNestedJars(zip, JavaArchiveLayout.BOOT_INF_LIB).appendTo(sources, closers, tempDirs)
+                            addNestedJars(zip, JavaArchiveLayout.BOOT_INF_LIB, sources, closers, tempDirs)
                         } else {
                             sources.addManaged(ZipSource(zip, path.fileName.toString()), zip, closers)
                         }
@@ -107,7 +122,7 @@ class ArchiveResourceAccessor private constructor(
                         val zip = ZipFile(path.toFile())
                         sources.addManaged(ZipSource(zip, path.fileName.toString()), zip, closers)
                         if (aarMembers == null) {
-                            collectNestedJars(zip, "") { it == "classes.jar" }.appendTo(sources, closers, tempDirs)
+                            addNestedJars(zip, "", sources, closers, tempDirs) { it == "classes.jar" }
                         } else addExtractedMembers(aarMembers, sources, closers)
                     }
                     path.extension.lowercase() == "war" -> {
@@ -117,7 +132,7 @@ class ArchiveResourceAccessor private constructor(
                             zip,
                             closers
                         )
-                        collectNestedJars(zip, JavaArchiveLayout.WEB_INF_LIB).appendTo(sources, closers, tempDirs)
+                        addNestedJars(zip, JavaArchiveLayout.WEB_INF_LIB, sources, closers, tempDirs)
                     }
                     // The loader reads a .zip as a plain class archive (never a Spring Boot layout),
                     // so its entries are listed the same way: an archive the build reads but never
@@ -136,18 +151,15 @@ class ArchiveResourceAccessor private constructor(
 
         private data class ArchiveSourceBundle(
             val sources: List<ResourceSource> = emptyList(),
-            val closers: List<Closeable> = emptyList(),
-            val tempDir: Path? = null
+            val closers: List<Closeable> = emptyList()
         )
 
         private fun ArchiveSourceBundle.appendTo(
             sources: MutableList<ResourceSource>,
-            closers: MutableList<Closeable>,
-            tempDirs: MutableList<Path>? = null
+            closers: MutableList<Closeable>
         ) {
             sources.addAll(this.sources)
             closers.addAll(this.closers)
-            tempDir?.let { tempDirs?.add(it) }
         }
 
         private fun MutableList<ResourceSource>.addManaged(
@@ -196,15 +208,18 @@ class ArchiveResourceAccessor private constructor(
             return ArchiveSourceBundle(sources = sources, closers = closers)
         }
 
-        private fun collectNestedJars(zip: ZipFile, libPrefix: String, selected: (String) -> Boolean = { true }): ArchiveSourceBundle {
+        private fun addNestedJars(
+            zip: ZipFile, libPrefix: String, sources: MutableList<ResourceSource>, closers: MutableList<Closeable>,
+            tempDirs: MutableList<Path>, selected: (String) -> Boolean = { true }
+        ) {
             val entries = zip.entries().asSequence()
                 .filter { it.name.startsWith(libPrefix) && it.name.endsWith(".jar") && !it.isDirectory && selected(it.name) }
                 .toList()
-            if (entries.isEmpty()) return ArchiveSourceBundle()
+            if (entries.isEmpty()) return
+            requireUniqueMemberNames(entries.asSequence().map { it.name })
 
-            val sources = mutableListOf<ResourceSource>()
-            val closers = mutableListOf<Closeable>()
             val tempDir = Files.createTempDirectory("graphite-resources")
+            tempDirs.add(tempDir)
 
             entries.forEachIndexed { index, entry ->
                 val jarName = entry.name.substringAfterLast("/")
@@ -220,7 +235,6 @@ class ArchiveResourceAccessor private constructor(
                 }
             }
 
-            return ArchiveSourceBundle(sources = sources, closers = closers, tempDir = tempDir)
         }
     }
 }

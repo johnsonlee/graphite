@@ -117,7 +117,7 @@ class JvmArtifactEntryTest {
                     val input = data.rows("ResolutionInput").single { it.reference == ref(origin.roles["input"]) }
                     assertEquals(text("shared.jar"), input.roles["source"])
                     val result = CypherExecutor(snapshot.graph).execute("MATCH (n:CallSiteNode {caller_name: 'run'}) " +
-                        "RETURN DISTINCT n.callee_name AS callee")
+                        "RETURN n.callee_name AS callee")
                     assertEquals(listOf(mapOf("callee" to if (first == left) "valueOf" else "toString")), result.rows)
                 }
             }
