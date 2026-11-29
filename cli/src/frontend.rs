@@ -157,7 +157,7 @@ impl Frontend {
 pub const LANGS: [Lang; 3] = [Lang::Jvm, Lang::Js, Lang::Apple];
 
 /// The IR schema versions this CLI's `import` reads (`ir/graphite_ir.proto`).
-pub const IR_SCHEMAS: [u64; 2] = [1, 2];
+pub const IR_SCHEMAS: [u64; 3] = [1, 2, 3];
 
 pub fn locate(env: &Env, lang: Lang) -> Option<Frontend> {
     match lang {
@@ -602,9 +602,6 @@ pub fn describe(frontend: &Frontend, version: Option<String>, own: Option<&Value
                 .cloned()
                 .unwrap_or_else(|| json!(["graphite-graph-v1"])),
         );
-        if let Some(required) = own.and_then(|value| value.get("required_capabilities")) {
-            m.insert("required_capabilities".into(), required.clone());
-        }
         m.insert("writes".into(), json!("graph-json"));
     } else {
         for key in ["inputs", "ir_schema", "aliases", "indexable"] {
@@ -614,10 +611,12 @@ pub fn describe(frontend: &Frontend, version: Option<String>, own: Option<&Value
                 .unwrap_or_else(|| json!([]));
             m.insert(key.into(), value);
         }
-        if let Some(required) = own.and_then(|value| value.get("required_capabilities")) {
-            m.insert("required_capabilities".into(), required.clone());
-        }
         m.insert("writes".into(), json!("ir"));
+    }
+    for field in ["required_capabilities", "capabilities_by_version"] {
+        if let Some(value) = own.and_then(|description| description.get(field)) {
+            m.insert(field.into(), value.clone());
+        }
     }
     Value::Object(m)
 }
@@ -1187,8 +1186,9 @@ mod tests {
 
         assert!(ir_schema_supported(&own).is_ok());
         assert!(ir_schema_supported(&json!({"ir_schema": [2]})).is_ok());
-        let err = ir_schema_supported(&json!({"ir_schema": [3]})).unwrap_err();
-        assert!(err.contains("writes IR schema [3]"), "{err}");
+        assert!(ir_schema_supported(&json!({"ir_schema": [3]})).is_ok());
+        let err = ir_schema_supported(&json!({"ir_schema": [4]})).unwrap_err();
+        assert!(err.contains("writes IR schema [4]"), "{err}");
         assert!(ir_schema_supported(&json!({})).is_err());
     }
 

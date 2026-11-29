@@ -16,6 +16,7 @@ final class AppleDatasetTests: XCTestCase {
         var syntax = SyntaxFacts()
         syntax.calls[first] = SyntaxCall(position: first, arguments: [], literals: [])
         var header = GraphiteIRHeader()
+        header.language = "swift"
         header.schemaVersion = irDatasetVersion
         header.requiredCapabilities = [irDatasetCapability]
         let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -52,7 +53,30 @@ final class AppleDatasetTests: XCTestCase {
             let id = try XCTUnwrap(definition["id"] as? Object)
             return (try XCTUnwrap(id["name"] as? String), try XCTUnwrap(family["count"] as? Int))
         })
-        XCTAssertEqual(counts, ["InputSource": 1, "TypeDeclaration": 0, "MemberDeclaration": 0, "CallOccurrence": 2, "DeclarationOccurrence": 0, "BaseRelationOccurrence": 0])
+        XCTAssertEqual(counts, ["InputSource": 1, "TypeDeclaration": 0, "MemberDeclaration": 0, "CallOccurrence": 2, "DeclarationOccurrence": 0, "BaseRelationOccurrence": 0, "CoverageDomain": 0])
         XCTAssertEqual(chunks.last?.trailer.factCount, 3)
+        let qualifiers: [Object] = try chunks.compactMap {
+            guard case .qualificationItem(let data) = $0.chunk else { return nil }
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? Object)
+        }
+        XCTAssertEqual(chunks.last?.trailer.qualificationCount, 18)
+        XCTAssertEqual(qualifiers.count, 18)
+        let claim = try XCTUnwrap(qualifiers.first { $0["id"] as? String == "claim-6" })
+        XCTAssertEqual(claim["legacy_index"] as? Int, 6)
+        XCTAssertEqual(claim["legacy_domain"] as? String, "explicit arguments at indexed call positions")
+        let state = try XCTUnwrap(claim["coverage"] as? Object)
+        XCTAssertEqual(state["kind"] as? String, "partial")
+        XCTAssertEqual((claim["conditions"] as? [String: String])?["aspect"], "explicit-arguments")
+        let observationClaim = try XCTUnwrap(qualifiers.first { $0["id"] as? String == "claim-5" })
+        XCTAssertEqual((observationClaim["conditions"] as? [String: String])?["aspect"], "observations")
+        XCTAssertEqual((observationClaim["coverage"] as? Object)?["kind"] as? String, "complete")
+        let bases = try XCTUnwrap(claim["bases"] as? [Object])
+        XCTAssertEqual(bases.first?["id"] as? String, "extraction")
+        let run = try XCTUnwrap((spec["runs"] as? [Object])?.first)
+        XCTAssertEqual(run["producer"] as? String, frontendName)
+        XCTAssertEqual(run["inputs"] as? [String], [SourcePosition.canonical(file)])
+        if let export = ProcessInfo.processInfo.environment["GRAPHITE_APPLE_IR_FIXTURE"] {
+            try Data(contentsOf: output).write(to: URL(fileURLWithPath: export))
+        }
     }
 }

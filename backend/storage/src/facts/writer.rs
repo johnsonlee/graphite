@@ -41,6 +41,31 @@ impl FactWriter {
         dependencies: &[&FactStore],
         control: &dyn FactControl,
     ) -> Result<(), FactError> {
+        if spec.qualification.is_some() {
+            return Err(FactError::Unsupported(
+                "declared qualifications require an explicit item stream".into(),
+            ));
+        }
+        Self::write_qualified_controlled(
+            stage,
+            spec,
+            rows,
+            std::iter::empty(),
+            dependencies,
+            control,
+        )
+    }
+
+    /// Preserve the submitted, separately inventoried qualification stream. The entry is
+    /// physically sealed and all semantic lookups must complete before successful publication.
+    pub fn write_qualified_controlled(
+        stage: &Path,
+        spec: DatasetSpec,
+        rows: impl IntoIterator<Item = Result<FactRecord, FactError>>,
+        items: impl IntoIterator<Item = Result<graphite_schema::qualification::Item, FactError>>,
+        dependencies: &[&FactStore],
+        control: &dyn FactControl,
+    ) -> Result<(), FactError> {
         control.checkpoint(0, 0)?;
         let src = GraphSource::Dir(stage.to_path_buf());
         if !fact_names(&src, control)?.is_empty() {
@@ -61,12 +86,7 @@ impl FactWriter {
             control.checkpoint(1, 0)?;
             families.insert(f.definition.id.clone(), i);
             let file = outputs.create(stage.join(payload_name(i)))?;
-            writers.push(FamilyWriter {
-                file: BufWriter::new(file),
-                count: 0,
-                bytes: 0,
-                hasher: Sha256::new(),
-            });
+            writers.push(FrameWriter::new(file));
         }
         for result in rows {
             control.checkpoint(1, 0)?;
@@ -80,10 +100,10 @@ impl FactWriter {
                 ));
             }
             registry.validate_structure(&row)?;
-            writers[i].append(&row, control)?;
+            writers[i].append(&encode_record(&row)?, control)?;
         }
         let mut payloads = Vec::new();
-        for (mut w, f) in writers.into_iter().zip(&spec.families) {
+        for (w, f) in writers.into_iter().zip(&spec.families) {
             control.checkpoint(1, 0)?;
             if w.count != f.count {
                 return Err(FactError::Invalid(format!(
@@ -91,13 +111,36 @@ impl FactWriter {
                     f.definition.id
                 )));
             }
-            w.file.flush()?;
-            w.file.get_ref().sync_all()?;
-            payloads.push(Seal {
-                bytes: w.bytes,
-                sha256: super::hex(&w.hasher.finalize()),
-            });
+            payloads.push(w.finish()?);
         }
+        let mut items = items.into_iter();
+        let qualification_payload = if let Some(q) = &spec.qualification {
+            let mut remaining = q.counts.clone();
+            let mut writer =
+                FrameWriter::new(outputs.create(stage.join(super::QUALIFICATION_NAME))?);
+            for item in items {
+                control.checkpoint(1, 0)?;
+                let item = item?;
+                remaining.consume(&item)?;
+                writer.append(
+                    &graphite_schema::qualification::encode_item(&item)?,
+                    control,
+                )?;
+            }
+            if remaining.total()? != 0 {
+                return Err(FactError::Invalid(
+                    "missing declared qualification items".into(),
+                ));
+            }
+            Some(writer.finish()?)
+        } else {
+            if items.next().transpose()?.is_some() {
+                return Err(FactError::Invalid(
+                    "qualification items without a declaration".into(),
+                ));
+            }
+            None
+        };
         // Serialize directly into the privately created entry. Avoid collecting
         // a potentially oversized spec assembled by an in-process producer.
         let catalog_file = outputs.create(stage.join(CATALOG_NAME))?;
@@ -109,7 +152,8 @@ impl FactWriter {
         serde_json::to_writer(
             &mut bounded,
             &Catalog {
-                version: if spec.dependencies.is_empty() { 1 } else { 2 },
+                version: spec.catalog_version(),
+                qualification_payload,
                 spec,
                 payloads,
             },
@@ -121,12 +165,12 @@ impl FactWriter {
         outputs.write(stage.join(SEAL_NAME), format!("{seal}\n").as_bytes())?;
         let store = FactStore::open_controlled(&src, control)?
             .ok_or_else(|| FactError::Integrity("staged catalogue missing".into()))?;
+        let stores: Vec<_> = std::iter::once(&store)
+            .chain(dependencies.iter().copied())
+            .collect();
         if store.spec().dependencies.is_empty() {
             store.validate_all_controlled(control)?;
         } else {
-            let stores: Vec<_> = std::iter::once(&store)
-                .chain(dependencies.iter().copied())
-                .collect();
             super::federate(&stores, control)?.validate_all(control)?;
         }
         control.checkpoint(0, 0)?;
@@ -153,21 +197,36 @@ impl<W: Write> Write for CatalogOutput<W> {
         self.writer.flush()
     }
 }
-struct FamilyWriter {
+struct FrameWriter {
     file: BufWriter<File>,
     count: u64,
     bytes: u64,
     hasher: Sha256,
 }
-impl FamilyWriter {
-    fn append(&mut self, row: &FactRecord, control: &dyn FactControl) -> Result<(), FactError> {
-        let bytes = encode_record(row)?;
+impl FrameWriter {
+    fn new(file: File) -> Self {
+        Self {
+            file: BufWriter::new(file),
+            count: 0,
+            bytes: 0,
+            hasher: Sha256::new(),
+        }
+    }
+    fn finish(mut self) -> Result<Seal, FactError> {
+        self.file.flush()?;
+        self.file.get_ref().sync_all()?;
+        Ok(Seal {
+            bytes: self.bytes,
+            sha256: super::hex(&self.hasher.finalize()),
+        })
+    }
+    fn append(&mut self, bytes: &[u8], control: &dyn FactControl) -> Result<(), FactError> {
         control.checkpoint(0, 4 + bytes.len() as u64)?;
         let prefix = (bytes.len() as u32).to_be_bytes();
         self.file.write_all(&prefix)?;
-        self.file.write_all(&bytes)?;
+        self.file.write_all(bytes)?;
         self.hasher.update(prefix);
-        self.hasher.update(&bytes);
+        self.hasher.update(bytes);
         self.count += 1;
         self.bytes = self
             .bytes

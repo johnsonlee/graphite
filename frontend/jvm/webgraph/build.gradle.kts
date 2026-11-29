@@ -60,6 +60,12 @@ kover {
 kotlin.sourceSets.named("test") { kotlin.srcDir(rootProject.file("benchmark/jvm/src/main/kotlin")) }
 kotlin.sourceSets.named("jmh") { kotlin.srcDir(rootProject.file("benchmark/jvm/src/main/kotlin")) }
 
+tasks.processTestResources {
+    from(rootProject.file("backend/schema/tests/fixtures")) {
+        include("qualification_*.jsonl", "projection_v1.json")
+    }
+}
+
 val androidIntegrationFixture: Configuration by configurations.creating
 androidIntegrationFixture.isTransitive = false
 val androidDeclaredTypesFixture: Configuration by configurations.creating

@@ -32,6 +32,13 @@ pub(super) struct ScopedInventory<'a> {
     pub federation: Option<&'a dyn FactFederation>,
 }
 impl FactInventory for ScopedInventory<'_> {
+    fn scan_qualification_controlled(
+        &self,
+        control: &dyn FactControl,
+        visit: &mut dyn FnMut(&graphite_schema::qualification::Item) -> Result<(), FactError>,
+    ) -> Result<Option<u64>, FactError> {
+        self.inventory.scan_qualification_controlled(control, visit)
+    }
     fn snapshot(&self) -> Option<SnapshotDependency> {
         self.inventory.snapshot()
     }

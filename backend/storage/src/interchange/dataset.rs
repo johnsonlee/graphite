@@ -1,6 +1,8 @@
 //! Interchange v2 carries the producer's generic dataset alongside the legacy projection.
 use super::{invalid, ImportError};
-use crate::facts::{DatasetSpec, FactError, FactStore, FactWriter};
+use crate::facts::{
+    federate, DatasetSpec, FactError, FactFederation, FactInventory, FactStore, FactWriter,
+};
 use crate::GraphSource;
 use graphite_schema::{decode_item, decode_record, FactRecord, TreeToken, Value, MAX_WIRE_BYTES};
 use serde::de::{Error, SeqAccess, Visitor};
@@ -10,6 +12,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, Write};
 use std::path::Path;
 
+pub(super) const QUALIFIED_CAPABILITY: &str = "graphite.dataset/2";
 pub(super) const CAPABILITY: &str = "graphite.dataset/1";
 
 #[derive(Debug, Deserialize)]
@@ -18,6 +21,8 @@ pub(super) struct Dataset {
     producer_node_scope: String,
     spec: Box<RawValue>,
     records: Records,
+    #[serde(default, deserialize_with = "super::present")]
+    qualification_items: Option<Records>,
 }
 
 /// Stage wire rows as they arrive. The graph binding is only known after encoding the legacy base;
@@ -64,7 +69,10 @@ impl<'de> Deserialize<'de> for Records {
 }
 
 impl Records {
-    fn rows(self) -> impl Iterator<Item = Result<FactRecord, FactError>> {
+    fn rows<T>(
+        self,
+        decode: fn(&[u8]) -> Result<T, graphite_schema::SchemaError>,
+    ) -> impl Iterator<Item = Result<T, FactError>> {
         let mut reader = BufReader::new(self.file);
         let mut bytes = Vec::new();
         (0..self.count).map(move |_| {
@@ -72,13 +80,18 @@ impl Records {
             reader.read_exact(&mut size)?;
             bytes.resize(u32::from_be_bytes(size) as usize, 0);
             reader.read_exact(&mut bytes)?;
-            Ok(decode_record(&bytes)?)
+            Ok(decode(&bytes)?)
         })
     }
 }
 
 impl Dataset {
-    pub(super) fn write(self, stage: &Path) -> Result<(), ImportError> {
+    pub(super) fn write(
+        self,
+        stage: &Path,
+        version: u32,
+        dependencies: &[&FactStore],
+    ) -> Result<(), ImportError> {
         let local = self.producer_node_scope.as_str();
         if !local.starts_with("producer:")
             || local.len() <= "producer:".len()
@@ -89,9 +102,19 @@ impl Dataset {
         }
         let mut spec: DatasetSpec =
             decode_item(self.spec.get().as_bytes()).map_err(FactError::from)?;
-        if !spec.dependencies.is_empty() {
+        if version == 2
+            && (spec.qualification.is_some()
+                || !spec.projections.is_empty()
+                || !spec.projection_applicability.is_empty()
+                || self.qualification_items.is_some())
+        {
             return Err(invalid(
-                "interchange import has no supplied dependency snapshots",
+                "qualifications and projections require interchange v3",
+            ));
+        }
+        if self.qualification_items.is_some() != spec.qualification.is_some() {
+            return Err(invalid(
+                "qualificationItems must match the declared qualification inventory",
             ));
         }
         let binding = FactStore::base_binding(&GraphSource::Dir(stage.to_owned()))?;
@@ -100,48 +123,185 @@ impl Dataset {
                 "dataset base binding differs from the staged graph and producerNodeScope",
             ));
         }
-        spec.base_binding.clone_from(&binding);
-        let records = self.records.rows().map(|result| {
-            let mut row = result?;
+        let declared_bases = spec
+            .dependencies
+            .iter()
+            .map(|d| d.base_binding.clone())
+            .collect();
+        let bind = Binder {
+            local,
+            base: &binding,
+            external: declared_bases,
+            producer: spec.base_binding == local,
+        };
+        for projection in &mut spec.projections {
+            for b in &mut projection.bindings {
+                bind.value(&mut b.plan.parameters, true)?;
+            }
+        }
+        let records = self.records.rows(decode_record).map(|result| {
+            let mut row: FactRecord = result?;
             for value in row.roles.values_mut() {
-                bind_nodes(value, local, &binding)?;
+                bind.value(value, false)?;
             }
             Ok(row)
         });
-        FactWriter::write(stage, spec, records)?;
+        let items = self
+            .qualification_items
+            .into_iter()
+            .flat_map(|items| items.rows(decode_item))
+            .map(|item| {
+                let mut item = item?;
+                bind.qualification(&mut item)?;
+                Ok(item)
+            });
+        // The declaration is first published after this producer-local binding. A previously
+        // bound projection retains its complete immutable parameters on every subsequent exchange.
+        spec.base_binding.clone_from(&binding);
+        FactWriter::write_qualified_controlled(stage, spec, records, items, dependencies, &())?;
         Ok(())
     }
 }
 
-fn bind_nodes(value: &mut Value, local: &str, base: &str) -> Result<(), FactError> {
-    match value {
-        Value::NodeRef(node) if node.scope == local => base.clone_into(&mut node.scope),
-        Value::NodeRef(node) if node.scope != base => {
+struct Binder<'a> {
+    local: &'a str,
+    base: &'a str,
+    external: std::collections::BTreeSet<String>,
+    producer: bool,
+}
+impl Binder<'_> {
+    fn node(&self, node: &mut graphite_schema::NodeRef, immutable: bool) -> Result<(), FactError> {
+        if node.scope == self.local && (!immutable || self.producer) {
+            self.base.clone_into(&mut node.scope);
+        } else if node.scope != self.base && !self.external.contains(&node.scope) {
             return Err(FactError::Invalid(
-                "node reference outside producer and staged base scopes".into(),
+                "node reference outside the staged base and its declared dependencies".into(),
             ));
         }
-        Value::List(values) => {
-            for v in values {
-                bind_nodes(v, local, base)?;
+        Ok(())
+    }
+    fn qualification(
+        &self,
+        item: &mut graphite_schema::qualification::Item,
+    ) -> Result<(), FactError> {
+        use graphite_schema::qualification::{Basis, DomainKey, Item, Subject};
+        let typed = match item {
+            Item::Basis {
+                source:
+                    Basis::Direct {
+                        locator: Some(locator),
+                        ..
+                    },
+                ..
+            } => {
+                if let Subject::Node { reference } = &mut locator.subject {
+                    self.node(reference, false)?;
+                }
+                Some(&mut locator.details)
+            }
+            Item::Basis {
+                source: Basis::Derived { context, .. },
+                ..
+            } => Some(context),
+            Item::Domain { key, .. } => match key {
+                DomainKey::Node { reference } => {
+                    self.node(reference, false)?;
+                    None
+                }
+                DomainKey::Named { key } => Some(key),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(t) = typed {
+            for v in t.roles.values_mut() {
+                self.value(v, false)?;
             }
         }
-        Value::Record(fields) => {
-            for v in fields.values_mut() {
-                bind_nodes(v, local, base)?;
-            }
-        }
-        Value::ListTree(tokens) => {
-            for token in tokens {
-                if let TreeToken::Leaf { value: leaf, .. } = token {
-                    bind_nodes(leaf, local, base)?;
+        Ok(())
+    }
+    fn value(&self, value: &mut Value, immutable: bool) -> Result<(), FactError> {
+        match value {
+            Value::NodeRef(node) => self.node(node, immutable)?,
+            Value::List(values) => {
+                for v in values {
+                    self.value(v, immutable)?;
                 }
             }
+            Value::Record(fields) => {
+                for v in fields.values_mut() {
+                    self.value(v, immutable)?;
+                }
+            }
+            Value::ListTree(tokens) => {
+                for token in tokens {
+                    if let TreeToken::Leaf { value: leaf, .. } = token {
+                        self.value(leaf, immutable)?;
+                    }
+                }
+            }
+            // RecordRefs have their own dataset scope. User strings and opaque values are never remapped.
+            _ => {}
         }
-        // RecordRefs have their own dataset scope. User strings and opaque values are never remapped.
-        _ => {}
+        Ok(())
     }
-    Ok(())
+}
+
+/// Stream the complete `facts` member of a frontend interchange document. The caller supplies
+/// its matching physical base and publishes the output only after this function succeeds.
+/// Returns the required outer document version. Existing immutable bindings are retained.
+pub fn export_dataset_json(
+    mut output: impl Write,
+    store: &FactStore,
+    dependencies: &[&FactStore],
+) -> Result<u32, FactError> {
+    let spec = store.spec();
+    let stores: Vec<_> = std::iter::once(store)
+        .chain(dependencies.iter().copied())
+        .collect();
+    let federation = federate(&stores, &())?;
+    if spec.qualification.is_some() {
+        crate::facts::qualification::qualified_view(&stores, &spec.scope, &())?;
+    }
+    output.write_all(br#"{"producerNodeScope":"producer:bound","spec":"#)?;
+    serde_json::to_writer(&mut output, spec)?;
+    output.write_all(br#","records":["#)?;
+    let mut first = true;
+    for f in &spec.families {
+        federation.scan(&spec.scope, &f.definition.id, &(), &mut |row| {
+            if !first {
+                output.write_all(b",")?;
+            }
+            first = false;
+            output.write_all(&graphite_schema::encode_record(row)?)?;
+            Ok(())
+        })?;
+    }
+    output.write_all(b"]")?;
+    if spec.qualification.is_some() {
+        output.write_all(br#","qualificationItems":["#)?;
+        let mut first = true;
+        store.scan_qualification_controlled(&(), &mut |item| {
+            if !first {
+                output.write_all(b",")?;
+            }
+            first = false;
+            output.write_all(&graphite_schema::qualification::encode_item(item)?)?;
+            Ok(())
+        })?;
+        output.write_all(b"]")?;
+    }
+    output.write_all(b"}")?;
+    Ok(
+        if spec.qualification.is_some()
+            || !spec.projections.is_empty()
+            || !spec.projection_applicability.is_empty()
+        {
+            3
+        } else {
+            2
+        },
+    )
 }
 
 #[cfg(test)]
@@ -248,5 +408,137 @@ mod tests {
             assert!(import_json(doc.as_bytes(), &output).is_err());
             assert!(!output.exists());
         }
+    }
+    #[test]
+    fn v3_remaps_only_typed_producer_references_before_first_publication() {
+        use graphite_schema::projection::{resolve_projection, ProjectionError};
+        let tmp = tempfile::tempdir().unwrap();
+        let mut doc = document();
+        doc["version"] = json!(3);
+        doc["requiredCapabilities"] = json!([QUALIFIED_CAPABILITY]);
+        let mut projection = serde_json::from_str::<serde_json::Value>(include_str!(
+            "../../../schema/tests/fixtures/projection_v1.json"
+        ))
+        .unwrap()["future"]
+            .clone();
+        let local = json!({"scope":"producer:saved","id":0});
+        projection["bindings"][0]["plan"]["parameters"] = json!({"kind":"record","value":{
+            "target":{"kind":"node_ref","value":local},"literal":{"kind":"string","value":"producer:saved"}
+        }});
+        doc["facts"]["spec"]["projections"] = json!([projection]);
+        doc["facts"]["spec"]["qualification"] = json!({"version":1,"counts":{"runs":0,"bases":0,"batches":0,"batch_members":0,"assignments":0,"domains":2,"claims":0}});
+        doc["facts"]["qualificationItems"] = json!([
+            {"kind":"domain","id":"all","key":{"kind":"scope"},"parent":null,"split":null},
+            {"kind":"domain","id":"specific node","key":{"kind":"node","reference":local},"parent":"all","split":null}
+        ]);
+        let load = |directory: &str, doc: &serde_json::Value| {
+            let path = tmp.path().join(directory);
+            import_json(doc.to_string().as_bytes(), &path).unwrap();
+            FactStore::open(&GraphSource::capture(&path).unwrap())
+                .unwrap()
+                .unwrap()
+        };
+        let a = load("a", &doc);
+        let published = &a.spec().projections;
+        let params = serde_json::to_value(&published[0].bindings[0].plan.parameters).unwrap();
+        assert_eq!(
+            params["value"]["target"]["value"]["scope"],
+            a.spec().base_binding
+        );
+        assert_eq!(params["value"]["literal"]["value"], "producer:saved");
+        let mut items = Vec::new();
+        a.scan_qualification_controlled(&(), &mut |i| {
+            items.push(serde_json::to_value(i)?);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(items[1]["key"]["reference"]["scope"], a.spec().base_binding);
+        let mut prebound = doc.clone();
+        prebound["facts"]["spec"]["base_binding"] = json!(a.spec().base_binding);
+        // An already published projection cannot acquire a new meaning by rebinding an alias.
+        assert!(import_json(prebound.to_string().as_bytes(), &tmp.path().join("invalid")).is_err());
+        prebound["facts"]["spec"]["projections"] = serde_json::to_value(published).unwrap();
+        assert_eq!(load("replayed", &prebound).spec().projections, *published);
+        let mut encoded = Vec::new();
+        assert_eq!(export_dataset_json(&mut encoded, &a, &[]).unwrap(), 3);
+        prebound["facts"] = serde_json::from_slice(&encoded).unwrap();
+        let restored = load("exported", &prebound);
+        assert_eq!(restored.snapshot(), a.snapshot());
+        let mut independent = doc.clone();
+        independent["nodes"][0]["value"] = json!("different base");
+        let b = load("b", &independent);
+        assert!(matches!(
+            resolve_projection(
+                &published[0].id,
+                [published.first(), b.spec().projections.first()]
+            ),
+            Err(ProjectionError::Conflict(_))
+        ));
+        for (name, changed) in [
+            ("wrong-version", {
+                let mut d = doc.clone();
+                d["version"] = json!(2);
+                d["requiredCapabilities"] = json!([CAPABILITY]);
+                d
+            }),
+            ("no-items", {
+                let mut d = doc.clone();
+                d["facts"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("qualificationItems");
+                d
+            }),
+            ("foreign", {
+                let mut d = doc.clone();
+                d["facts"]["qualificationItems"][1]["key"]["reference"]["scope"] =
+                    json!("undeclared");
+                d
+            }),
+        ] {
+            let out = tmp.path().join(name);
+            assert!(import_json(changed.to_string().as_bytes(), &out).is_err());
+            assert!(!out.exists());
+        }
+    }
+    #[test]
+    fn interchange_preserves_authorized_external_nodes_and_requires_exact_snapshot_dependencies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("foreign");
+        let mut producer = document();
+        producer["facts"]["spec"]["scope"] = json!("B");
+        producer["facts"]["records"][0]["reference"]["scope"] = json!("B");
+        import_json(producer.to_string().as_bytes(), &base).unwrap();
+        let foreign = FactStore::open(&GraphSource::capture(&base).unwrap())
+            .unwrap()
+            .unwrap();
+        let mut d = document();
+        d["version"] = json!(3);
+        d["requiredCapabilities"] = json!([QUALIFIED_CAPABILITY]);
+        d["nodes"][0]["value"] = json!("different local node zero");
+        d["facts"]["spec"]["dependencies"] = json!([foreign.snapshot()]);
+        let path = "/facts/records/0/roles/items/value/0/value/1/value/value/node/value/scope";
+        *d.pointer_mut(path).unwrap() = json!(foreign.spec().base_binding);
+        let out = tmp.path().join("external");
+        assert!(import_json(d.to_string().as_bytes(), &out).is_err());
+        super::super::import_json_with_dependencies(d.to_string().as_bytes(), &out, &[&foreign])
+            .unwrap();
+        let stored = FactStore::open(&GraphSource::capture(&out).unwrap())
+            .unwrap()
+            .unwrap();
+        let mut export = vec![];
+        assert_eq!(
+            export_dataset_json(&mut export, &stored, &[&foreign]).unwrap(),
+            2
+        );
+        let out: serde_json::Value = serde_json::from_slice(&export).unwrap();
+        assert_eq!(out["records"], d["facts"]["records"]);
+        d["facts"]["spec"]["dependencies"][0]["catalog_sha256"] = json!("f".repeat(64));
+        assert!(super::super::import_json_with_dependencies(
+            d.to_string().as_bytes(),
+            &tmp.path().join("wrong"),
+            &[&foreign]
+        )
+        .is_err());
     }
 }

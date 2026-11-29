@@ -2,7 +2,7 @@ import ts from 'typescript';
 import path from 'node:path';
 import fs from 'node:fs';
 import { distribution } from './distribution.js';
-import { WebDataset, DATASET_CAPABILITY, type WebDatasetResult, type ExplicitOperand, type DefaultEvaluation, type SelectedInput } from './dataset.js';
+import { WebDataset, DATASET_CAPABILITY, QUALIFIED_DATASET_CAPABILITY, type WebDatasetResult, type ExplicitOperand, type DefaultEvaluation, type SelectedInput } from './dataset.js';
 import { encodeArtifactString } from './strings.js';
 
 import type { ConstantArguments, GraphNode, Method, NodeArguments } from './graph-node.js';
@@ -25,7 +25,7 @@ function edgeDescription(edge: GraphEdge): string {
   return edge.kind + (edge.isDynamic ? ' dynamic' : '') + (edge.isVirtual ? ' virtual' : '');
 }
 export interface SourceGraph {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   requiredCapabilities?: readonly string[];
   facts?: WebDatasetResult;
   methods: Method[];
@@ -183,9 +183,9 @@ function visitTree(root: ts.Node, context: Context, visit: (n: ts.Node, scope: C
 }
 
 /** A flow-insensitive value graph of emitted JS. No artifacts or build scripts are executed. */
-export function analyze(input: string, warn: (message: string) => void = console.warn): SourceGraph {
+export function analyze(input: string, warn: (message: string) => void = console.warn, version: 2 | 3 = 3): SourceGraph {
   const { program, root, sources, inputs } = project(input, warn);
-  return new Analyzer(program, root, sources, inputs, warn).run();
+  return new Analyzer(program, root, sources, inputs, warn, version).run();
 }
 
 class Analyzer {
@@ -221,9 +221,9 @@ class Analyzer {
   private origins = new Set<string>();
   private methodKeys = new Set<string>();
   private sources: ts.SourceFile[];
-  constructor(private program: ts.Program, private root: string, sources: ts.SourceFile[], inputs: SelectedInput[], private warn: (message: string) => void) {
+  constructor(private program: ts.Program, private root: string, sources: ts.SourceFile[], inputs: SelectedInput[], private warn: (message: string) => void, version: 2 | 3) {
     this.facts = new WebDataset(root, inputs);
-    this.graph = { version: 2, requiredCapabilities: [DATASET_CAPABILITY], methods: [], nodes: [], edges: [], classOrigins: [] };
+    this.graph = { version, requiredCapabilities: [version === 3 ? QUALIFIED_DATASET_CAPABILITY : DATASET_CAPABILITY], methods: [], nodes: [], edges: [], classOrigins: [] };
     this.checker = program.getTypeChecker();
     this.sources = sources.sort((a, b) => a.fileName.localeCompare(b.fileName, 'en'));
   }

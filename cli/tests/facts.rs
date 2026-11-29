@@ -532,3 +532,76 @@ fn explicit_snapshot_dependencies_survive_cli_import_select_and_export() {
         path(&republished),
     ]);
 }
+
+#[test]
+fn qualified_export_requires_and_restores_a_separate_even_empty_stream() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("base");
+    graphite_storage::interchange::import_json(
+        br#"{"version":1,"nodes":[],"edges":[],"methods":[]}"#.as_slice(),
+        &base,
+    )
+    .unwrap();
+    let binding = String::from_utf8(success(&["facts", "binding", path(&base)])).unwrap();
+    let spec = tmp.path().join("spec.json");
+    let rows = tmp.path().join("records.ndjson");
+    let items = tmp.path().join("items");
+    std::fs::write(&rows, "").unwrap();
+    let future: Value = serde_json::from_str(include_str!(
+        "../../backend/schema/tests/fixtures/projection_v1.json"
+    ))
+    .unwrap();
+    let run = include_str!("../../backend/schema/tests/fixtures/qualification_v1.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    for count in [0, 1] {
+        let value = json!({"scope":"S","base_binding":binding.trim(),"families":[],"runs":[],"coverage":[],"projections":[future["future"]],"qualification":{"version":1,"counts":{"runs":count,"bases":0,"batches":0,"batch_members":0,"assignments":0,"domains":0,"claims":0}}});
+        std::fs::write(&spec, serde_json::to_vec(&value).unwrap()).unwrap();
+        std::fs::write(&items, if count == 0 { "" } else { run }).unwrap();
+        let out = tmp.path().join(format!("out-{count}.graphite"));
+        let mut args = vec![
+            "facts",
+            "import",
+            path(&base),
+            "--spec",
+            path(&spec),
+            "--records",
+            path(&rows),
+            "-o",
+            path(&out),
+        ];
+        assert!(!cli(&args).status.success());
+        assert!(!out.exists());
+        args.extend(["--qualification", path(&items)]);
+        success(&args);
+        let exported = tmp.path().join(format!("export-{count}"));
+        success(&["facts", "export", path(&out), "-o", path(&exported)]);
+        let qs = std::fs::read_to_string(exported.join("qualification.ndjson")).unwrap();
+        assert_eq!(qs.lines().count(), count);
+        if count == 1 {
+            assert_eq!(
+                serde_json::from_str::<Value>(&qs).unwrap(),
+                serde_json::from_str::<Value>(run).unwrap()
+            );
+        }
+        let restored = tmp.path().join(format!("restored-{count}"));
+        success(&[
+            "facts",
+            "import",
+            path(&base),
+            "--spec",
+            path(&exported.join("spec.json")),
+            "--records",
+            path(&exported.join("records.ndjson")),
+            "--qualification",
+            path(&exported.join("qualification.ndjson")),
+            "-o",
+            path(&restored),
+        ]);
+        assert_eq!(
+            success(&["facts", "inventory", path(&out)]),
+            success(&["facts", "inventory", path(&restored)])
+        );
+    }
+}

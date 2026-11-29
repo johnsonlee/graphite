@@ -65,6 +65,142 @@ impl Fixture {
 fn query(names: &[&str], limit: u32) -> Value {
     json!({"graphs":names,"operation":{"kind":"select","selection":{"definition":definition(),"roles":["sites"]},"follow":["sites"],"limit":limit}})
 }
+
+#[tokio::test]
+async fn qualification_queries_preserve_independent_support_and_narrow_coverage_exceptions() {
+    let work = Fixture::new();
+    let dir = work.0.join("qualified");
+    graphite_storage::interchange::import_json(
+        br#"{"version":1,"methods":[],"edges":[],"nodes":[]}"#.as_slice(),
+        &dir,
+    )
+    .unwrap();
+    let binding = FactStore::base_binding(&GraphSource::open(&dir).unwrap()).unwrap();
+    let definition = json!({"namespace":"test","name":"occurrence","version":"1"});
+    let spec: DatasetSpec = serde_json::from_value(json!({
+        "scope":"S","base_binding":binding,"runs":[],"coverage":[],
+        "families":[{"count":5,"definition":{"id":definition,"meaning":"an occurrence",
+            "identity":[],"dependencies":[],"roles":{"text":{"required":true,"value_type":{"kind":"string"}}}}}],
+        "qualification":{"version":1,"counts":{"runs":2,"bases":4,"batches":1,"batch_members":1,"assignments":7,"domains":3,"claims":2}}
+    })).unwrap();
+    let rows = ["direct", "empty", "batched", "derived", "cycle"].map(|id| {
+        Ok(serde_json::from_value(
+            json!({"reference":{"scope":"S","definition":definition,"id":id},
+            "roles":{"text":{"kind":"string","value":id}}}),
+        )
+        .unwrap())
+    });
+    let items = include_str!("../../schema/tests/fixtures/qualification_v1.jsonl")
+        .lines()
+        .map(|line| Ok(serde_json::from_str(line).unwrap()));
+    FactWriter::write_qualified_controlled(&dir, spec, rows, items, &[], &()).unwrap();
+    work.save("other", 17);
+    let app = work.app(&["qualified", "other"]);
+    let qualification_items: Vec<Value> =
+        include_str!("../../schema/tests/fixtures/qualification_v1.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+    for (kind, id) in [
+        ("basis", "A"),
+        ("basis", "AND"),
+        ("run", "run-a"),
+        ("claim", "method-partial"),
+        ("domain", "left"),
+    ] {
+        let explanation = both(
+            &app,
+            &json!({"graphs":["qualified"],"operation":{
+                "kind":"qualification","scope":"S","item_kind":kind,"id":id
+            }}),
+        )
+        .await;
+        let expected = qualification_items
+            .iter()
+            .find(|item| item["kind"] == kind && item["id"] == id)
+            .unwrap();
+        assert_eq!(&explanation["result"], expected);
+        if kind == "run" {
+            assert_eq!(
+                explanation["run_provenance"],
+                expected["source"]["provenance"]
+            );
+        }
+    }
+    let (status, missing) = request(
+        &app,
+        &json!({"graphs":["qualified"],"operation":{
+            "kind":"qualification","scope":"S","item_kind":"run","id":"A"
+        }}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(missing["execution_complete"], false);
+    assert!(missing.get("result").is_none());
+    for (id, support, bases) in [
+        (
+            "direct",
+            "grounded",
+            json!([{"scope":"S","id":"A"},{"scope":"S","id":"B"}]),
+        ),
+        ("empty", "unknown", json!([])),
+        ("derived", "unknown", json!([{"scope":"S","id":"AND"}])),
+        ("cycle", "cyclic", json!([{"scope":"S","id":"LOOP"}])),
+    ] {
+        let body = both(
+            &app,
+            &json!({"graphs":["qualified","other"],"operation":{
+                "kind":"evidence","record":{"scope":"S","definition":definition,"id":id}
+            }}),
+        )
+        .await;
+        assert_eq!(body["qualification_available"], true);
+        assert_eq!(body["result"]["support"], support);
+        assert_eq!(body["result"]["bases"], bases);
+    }
+    let query = json!({"graphs":["qualified","other"],"operation":{
+        "kind":"coverage","scope":"S","definition":definition,"domain":{"kind":"scope"},"conditions":{"env":"prod"}
+    }});
+    let body = both(&app, &query).await;
+    assert_eq!(body["result"]["state"]["kind"], "partial");
+    assert_eq!(
+        body["result"]["exceptions"],
+        json!([{"scope":"S","id":"method-partial"}])
+    );
+    let mut missing_domain = query.clone();
+    missing_domain["operation"]["domain"] = json!({"kind":"named","key":{
+        "definition":definition,"roles":{"text":{"kind":"string","value":"unmapped"}}
+    }});
+    let unknown = both(&app, &missing_domain).await;
+    assert!(unknown["result"].is_null());
+    assert_eq!(unknown["qualification_available"], true);
+    let absent = both(&app, &json!({"graphs":["other"],"operation":{
+        "kind":"evidence","record":{"scope":"other","definition":super::facts_node_tests::definition(),"id":"C7"}
+    }})).await;
+    assert_eq!(absent["qualification_available"], false);
+    assert_eq!(absent["result"]["support"], "unknown");
+    let (status, body) = request(
+        &app,
+        &json!({"graphs":["qualified"],"operation":{
+            "kind":"evidence","record":{"scope":"S","definition":definition,"id":"missing"}
+        }}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["execution_complete"], false);
+    assert!(body.get("result").is_none());
+
+    let qualification_path = dir.join(graphite_storage::facts::QUALIFICATION_NAME);
+    let mut damaged = fs::read(&qualification_path).unwrap();
+    damaged.push(0);
+    fs::write(qualification_path, damaged).unwrap();
+    let corrupted = work.app(&["qualified", "other"]);
+    let (status, body) = request(&corrupted, &query).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body["code"], "facts_integrity_failed");
+    assert_eq!(body["execution_complete"], false);
+    assert!(body.get("result").is_none());
+}
 async fn both(app: &Arc<AppState>, q: &Value) -> Value {
     let (status, body) = request(app, q).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -74,6 +210,269 @@ async fn both(app: &Arc<AppState>, q: &Value) -> Value {
         serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(body, parsed);
     body
+}
+
+#[tokio::test]
+async fn published_projection_discovery_reports_executable_and_unknown_operations() {
+    let work = Fixture::new();
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../schema/tests/fixtures/projection_v1.json"
+    ))
+    .unwrap();
+    for name in ["one", "two"] {
+        let dir = work.0.join(name);
+        let base = json!({"version":1,"methods":[],"edges":[],"nodes":[]});
+        graphite_storage::interchange::import_json(&serde_json::to_vec(&base).unwrap()[..], &dir)
+            .unwrap();
+        let binding = FactStore::base_binding(&GraphSource::open(&dir).unwrap()).unwrap();
+        let spec: DatasetSpec = serde_json::from_value(json!({
+            "scope":name,"base_binding":binding,
+            "families":[{"count":2,"definition":fixture["source"]}],
+            "runs":[],"coverage":[],"projections":[fixture["projection"],fixture["future"]]
+        }))
+        .unwrap();
+        let records = fixture["records"].as_array().unwrap().iter().map(|row| {
+            let mut row = row.clone();
+            row["reference"]["scope"] = json!(name);
+            Ok(serde_json::from_value(row).unwrap())
+        });
+        FactWriter::write(&dir, spec, records).unwrap();
+    }
+    let app = work.app(&["one", "two"]);
+    let body = both(
+        &app,
+        &json!({"graphs":["one","two"],"operation":{"kind":"projections"}}),
+    )
+    .await;
+    assert_eq!(body["payloads_validated"], false);
+    assert_eq!(body["sources"].as_array().unwrap().len(), 2);
+    for (index, name) in ["one", "two"].iter().enumerate() {
+        let source = &body["sources"][index];
+        assert_eq!(source["graph"], *name);
+        assert_eq!(source["snapshot"]["scope"], *name);
+        let entries = &source["projections"];
+        assert_eq!(entries[0]["declaration"], fixture["projection"]);
+        assert_eq!(entries[0]["capability"]["supported"], true);
+        assert_eq!(entries[1]["declaration"], fixture["future"]);
+        assert_eq!(entries[1]["capability"]["supported"], false);
+        assert_eq!(
+            entries[1]["capability"]["bindings"][0]["unsupported_operations"],
+            json!([{"namespace":"acme.future","name":"normalize","version":"9"}])
+        );
+    }
+    let mut query = json!({"graphs":["one","two"],"operation":{
+        "kind":"project","projection":fixture["projection"]["id"],"limit":1
+    }});
+    for name in ["one", "two"] {
+        let body = both(&app, &query).await;
+        assert_eq!(
+            body["summary"],
+            json!({"records_matched":2,"records_returned":1})
+        );
+        assert_eq!(body["records"][0]["graph"], name);
+        let mut expected = fixture["expected"][0].clone();
+        expected["source"]["scope"] = json!(name);
+        assert_eq!(body["records"][0]["record"], expected);
+        if name == "one" {
+            assert!(body["next"].is_object());
+            query["operation"]["after"] = body["next"].clone();
+            let mut changed = query.clone();
+            changed["graphs"] = json!(["two", "one"]);
+            let (status, mismatch) = request(&app, &changed).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(mismatch["code"], "facts_cursor_mismatch");
+        } else {
+            assert!(body["next"].is_null());
+        }
+    }
+    query["operation"]["projection"] = fixture["future"]["id"].clone();
+    query["operation"].as_object_mut().unwrap().remove("after");
+    let (status, body) = request(&app, &query).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["code"], "facts_unsupported");
+    assert_eq!(body["execution_complete"], false);
+    assert!(body.get("records").is_none());
+
+    let catalog_path = work.0.join("two").join(CATALOG_NAME);
+    let original = fs::read(&catalog_path).unwrap();
+    let mut catalog: Value = serde_json::from_slice(&original).unwrap();
+    catalog["spec"]["projections"][0]["meaning"] =
+        json!("A conflicting meaning for the same revision.");
+    let changed = serde_json::to_vec(&catalog).unwrap();
+    fs::write(&catalog_path, &changed).unwrap();
+    let seal_path = work.0.join("two").join(SEAL_NAME);
+    fs::write(&seal_path, format!("{}\n", digest(&changed))).unwrap();
+    query["operation"]["projection"] = fixture["projection"]["id"].clone();
+    let conflicting = work.app(&["one", "two"]);
+    let (status, body) = request(&conflicting, &query).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"]
+        .as_str()
+        .unwrap()
+        .contains("conflicting immutable projection"));
+    assert!(body.get("records").is_none());
+
+    fs::write(&catalog_path, &original).unwrap();
+    fs::write(&seal_path, format!("{}\n", digest(&original))).unwrap();
+    let payload = work.0.join("two").join("graph.facts.00000000");
+    let mut bytes = fs::read(&payload).unwrap();
+    bytes.push(0);
+    fs::write(&payload, bytes).unwrap();
+    let corrupted = work.app(&["one", "two"]);
+    let (status, body) = request(&corrupted, &query).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body["code"], "facts_integrity_failed");
+    assert_eq!(body["execution_complete"], false);
+    assert!(body.get("records").is_none());
+    assert!(body.get("next").is_none());
+}
+
+#[tokio::test]
+async fn projection_discovery_does_not_infer_declarations_from_families() {
+    let work = Fixture::new();
+    work.save("one", 17);
+    let app = work.app(&["one"]);
+    let body = both(
+        &app,
+        &json!({"graphs":["one"],"operation":{"kind":"projections"}}),
+    )
+    .await;
+    assert_eq!(body["sources"][0]["projections"], json!([]));
+    assert_eq!(body["sources"][0]["snapshot"]["scope"], "one");
+    assert_eq!(body["payloads_validated"], false);
+}
+
+#[tokio::test]
+async fn persisted_projection_cannot_treat_dangling_node_constant_as_a_successful_empty_page() {
+    let work = Fixture::new();
+    let base = work.save("one", 17);
+    let dir = work.0.join("one");
+    let mut catalog: Value =
+        serde_json::from_slice(&fs::read(dir.join(CATALOG_NAME)).unwrap()).unwrap();
+    let projection_id = json!({"namespace":"acme","name":"bad-constant","revision":"1"});
+    catalog["version"] = json!(3);
+    catalog["spec"]["projections"] = json!([{
+        "id":projection_id,"meaning":"A persisted predicate with a dangling typed reference.",
+        "fields":{},"dependencies":[],"bindings":[{"id":"request","source":definition(),"required":[],
+            "plan":{"operation":{"namespace":"graphite.structural","name":"select-map","version":"1"},
+                "parameters":{"kind":"record","value":{
+                    "roles":{"kind":"record","value":{}},
+                    "predicates":{"kind":"list","value":[{"kind":"record","value":{
+                        "op":{"kind":"string","value":"equals"},
+                        "role":{"kind":"string","value":"sites"},
+                        "value":{"kind":"node_ref","value":{"scope":base,"id":777}}
+                    }}]}
+                }}
+            }
+        }]
+    }]);
+    let bytes = serde_json::to_vec(&catalog).unwrap();
+    fs::write(dir.join(CATALOG_NAME), &bytes).unwrap();
+    fs::write(dir.join(SEAL_NAME), format!("{}\n", digest(&bytes))).unwrap();
+    let app = work.app(&["one"]);
+    let query = json!({"graphs":["one"],"operation":{"kind":"project","projection":projection_id,"limit":0}});
+    let (status, body) = request(&app, &query).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "facts_invalid");
+    assert_eq!(body["execution_complete"], false);
+    assert!(body.get("records").is_none());
+    assert!(body.get("next").is_none());
+    let reply = mcp(&crate::mcp::McpServer::new(router(app)), &query).await;
+    assert_eq!(reply["result"]["isError"], true);
+}
+
+#[tokio::test]
+async fn common_projection_uses_explicit_snapshot_applicability_across_input_profiles() {
+    let work = Fixture::new();
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../schema/tests/fixtures/projection_v1.json"
+    ))
+    .unwrap();
+    let mut native = fixture["source"].clone();
+    native["id"]["namespace"] = json!("native.http");
+    let mut projection = fixture["projection"].clone();
+    let mut second = projection["bindings"][0].clone();
+    second["id"] = json!("native-request");
+    second["source"] = native["id"].clone();
+    projection["bindings"].as_array_mut().unwrap().push(second);
+    for (name, source, active, inactive) in [
+        ("jvm", &fixture["source"], "acme-request", "native-request"),
+        ("native", &native, "native-request", "acme-request"),
+        (
+            "unknown",
+            &fixture["source"],
+            "acme-request",
+            "native-request",
+        ),
+        (
+            "undeclared",
+            &fixture["source"],
+            "acme-request",
+            "native-request",
+        ),
+    ] {
+        let dir = work.0.join(name);
+        graphite_storage::interchange::import_json(
+            br#"{"version":1,"methods":[],"nodes":[],"edges":[]}"#.as_slice(),
+            &dir,
+        )
+        .unwrap();
+        let binding = FactStore::base_binding(&GraphSource::open(&dir).unwrap()).unwrap();
+        let mut states = serde_json::Map::new();
+        states.insert(active.into(), json!({"status":"applicable"}));
+        states.insert(inactive.into(), if name == "unknown" {
+            json!({"status":"unknown","reason":"input profile not classified"})
+        } else { json!({"status":"inapplicable","reason":"this snapshot was extracted from the other input profile"}) });
+        let mut spec = json!({"scope":name,"base_binding":binding,"families":[{"count":2,"definition":source}],
+        "runs":[],"coverage":[],"projections":[projection],"projection_applicability":[{
+            "projection":projection["id"],"scope":name,"bindings":states
+        }]});
+        if name == "undeclared" {
+            spec.as_object_mut()
+                .unwrap()
+                .remove("projection_applicability");
+        }
+        let rows = fixture["records"].as_array().unwrap().iter().map(|row| {
+            let mut row = row.clone();
+            row["reference"]["scope"] = json!(name);
+            row["reference"]["definition"] = source["id"].clone();
+            Ok(serde_json::from_value(row).unwrap())
+        });
+        FactWriter::write(&dir, serde_json::from_value(spec).unwrap(), rows).unwrap();
+    }
+    let app = work.app(&["jvm", "native", "unknown", "undeclared"]);
+    let query = json!({"graphs":["jvm","native"],"operation":{"kind":"project","projection":projection["id"]}});
+    let body = both(&app, &query).await;
+    assert_eq!(body["summary"]["records_matched"], 2);
+    for (index, (graph, binding, definition)) in [
+        ("jvm", "acme-request", &fixture["source"]["id"]),
+        ("native", "native-request", &native["id"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(body["records"][index]["graph"], graph);
+        let row = &body["records"][index]["record"];
+        assert_eq!(row["binding"], binding);
+        assert_eq!(row["source"]["definition"], *definition);
+        assert_eq!(row["roles"], fixture["expected"][0]["roles"]);
+    }
+    let discovery = both(
+        &app,
+        &json!({"graphs":["jvm","native"],"operation":{"kind":"projections"}}),
+    )
+    .await;
+    for source in discovery["sources"].as_array().unwrap() {
+        assert_eq!(source["projections"][0]["capability"]["supported"], true);
+    }
+    for name in ["unknown", "undeclared"] {
+        let mut query = query.clone();
+        query["graphs"] = json!(["jvm", name]);
+        let (status, body) = request(&app, &query).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["execution_complete"], false);
+        assert!(body.get("records").is_none());
+    }
 }
 
 #[tokio::test]

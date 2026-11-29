@@ -29,11 +29,11 @@ internal object FactWireReader {
     private const val SCOPE = "scope"
     private const val GRAMMAR = "grammar"
 
-    private fun id(json: JsonElement): DefinitionId = with(json.fields(NAMESPACE, "name", VERSION)) {
+    fun id(json: JsonElement): DefinitionId = with(json.fields(NAMESPACE, "name", VERSION)) {
         DefinitionId(field(NAMESPACE).text(), field("name").text(), field(VERSION).text())
     }
 
-    private fun ref(json: JsonElement): RecordRef = with(json.fields(SCOPE, DEFINITION, "id")) {
+    fun ref(json: JsonElement): RecordRef = with(json.fields(SCOPE, DEFINITION, "id")) {
         RecordRef(field(SCOPE).text(), id(field(DEFINITION)), field("id").text())
     }
 
@@ -42,7 +42,7 @@ internal object FactWireReader {
             field(DEPENDENCIES).asJsonArray.map(::id).toSet())
     }
 
-    private fun roles(json: JsonElement): Map<String, FactRole> = json.entries {
+    fun roles(json: JsonElement): Map<String, FactRole> = json.entries {
         with(it.fields("value_type", "required")) { FactRole(type(field("value_type")), field("required").flag()) }
     }
 
@@ -77,7 +77,7 @@ internal object FactWireReader {
         raw.toULong(HEX_RADIX)
     }
 
-    private fun value(json: JsonElement): FactValue = with(json.asJsonObject) {
+    fun value(json: JsonElement): FactValue = with(json.asJsonObject) {
         val kind = field(KIND).text()
         if (kind == "null") {
             fields(KIND, VALUE)
@@ -116,16 +116,16 @@ internal object FactWireReader {
     }
 
     fun coverage(json: JsonElement): CoverageClaim = with(json.fields(SCOPE, DEFINITION, "domain", "conditions", "coverage")) {
-        val coverage = get("coverage")?.let {
-            when (it.asJsonObject.field(KIND).text()) {
-                "unknown" -> FactCoverage.Unknown.also { _ -> it.fields(KIND) }
-                "complete" -> FactCoverage.Complete.also { _ -> it.fields(KIND) }
-                "partial" -> FactCoverage.Partial(it.fields(KIND, "gaps").field("gaps").asJsonArray.map { gap -> gap.text() })
-                else -> throw IllegalArgumentException("Unknown coverage")
-            }
-        } ?: FactCoverage.Unknown
+        val coverage = get("coverage")?.let(::coverageState) ?: FactCoverage.Unknown
         CoverageClaim(field(SCOPE).text(), id(field(DEFINITION)), field("domain").text(),
             field("conditions").entries { it.text() }, coverage)
+    }
+
+    fun coverageState(json: JsonElement): FactCoverage = when (json.asJsonObject.field(KIND).text()) {
+        "unknown" -> FactCoverage.Unknown.also { json.fields(KIND) }
+        "complete" -> FactCoverage.Complete.also { json.fields(KIND) }
+        "partial" -> FactCoverage.Partial(json.fields(KIND, "gaps").field("gaps").asJsonArray.map { it.text() })
+        else -> throw IllegalArgumentException("Unknown coverage")
     }
 
     fun run(json: JsonElement): RunProvenance = with(json.fields("run_id", "producer", VERSION, "inputs", "options")) {

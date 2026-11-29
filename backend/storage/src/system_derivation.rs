@@ -1,4 +1,5 @@
 //! Persist a sealed rule evaluation into a caller-owned staging graph.
+mod evidence;
 use crate::{
     facts::{
         DatasetSpec, FactControl, FactError, FactInventory, FactStore, FactWriter, FamilySpec,
@@ -6,6 +7,8 @@ use crate::{
     system_profile::VerifiedSystemView,
     GraphSource,
 };
+use evidence::{keys, Proofs};
+use graphite_schema::qualification::Support;
 use graphite_schema::{
     system::{derivation, exact_route_resolver, profile, BindingStatus, SystemResolver},
     Coverage, CoverageClaim, FactRecord, RecordRef, RunProvenance, SchemaError, Value,
@@ -57,6 +60,7 @@ pub fn write_system_derivation(
     let seed = serde_json::to_vec(&(
         derivation::NAMESPACE,
         "1",
+        "graphite.qualification/1",
         profile::RULE,
         &view.identity,
         &view.environment,
@@ -77,6 +81,7 @@ pub fn write_system_derivation(
             ("rule", text(profile::RULE)),
         ],
     )?;
+    let mut proofs = Proofs::new(&scope, view, control)?;
     let mut anchors = BTreeMap::new();
     for (i, r) in verified.premises().iter().enumerate() {
         let role = match r.definition.name.as_str() {
@@ -100,6 +105,27 @@ pub fn write_system_derivation(
             &i.to_string(),
             [("evaluation", reference(&evaluation)), (role, reference(r))],
         )?;
+        let qualified = verified
+            .premise_evidence()
+            .get(r)
+            .map(|e| {
+                let support = match e.support {
+                    Support::Grounded => "grounded",
+                    Support::Unknown => "unknown",
+                    Support::Cyclic => "cyclic",
+                };
+                rows.add(
+                    "SourceEvidence",
+                    &i.to_string(),
+                    [
+                        ("input_premise", reference(&anchor)),
+                        ("support", text(support)),
+                        ("alternatives", keys(&e.bases)),
+                    ],
+                )
+            })
+            .transpose()?;
+        proofs.input(r, &anchor, qualified.as_ref())?;
         anchors.insert(r, anchor);
     }
     let conditions = profile::coverage_conditions(&view.environment);
@@ -107,11 +133,7 @@ pub fn write_system_derivation(
         let anchor = anchors.get(&basis.anchor).ok_or_else(|| {
             FactError::Invalid("coverage anchor missing from verified premises".into())
         })?;
-        let state = basis
-            .claim
-            .as_ref()
-            .map(|c| &c.coverage)
-            .unwrap_or(&Coverage::Unknown);
+        let state = &basis.effective;
         let (name, gaps) = match state {
             Coverage::Complete => ("complete", &[][..]),
             Coverage::Unknown => ("unknown", &[][..]),
@@ -126,7 +148,7 @@ pub fn write_system_derivation(
                 ]))
             })
             .collect();
-        rows.add(
+        let lookup = rows.add(
             "CoverageBasis",
             &i.to_string(),
             [
@@ -140,11 +162,47 @@ pub fn write_system_derivation(
                 ("family_version", text(&basis.family.version)),
                 ("domain", text(&basis.anchor.id)),
                 ("conditions", Value::List(pairs)),
-                ("claim_present", Value::Bool(basis.claim.is_some())),
+                (
+                    "claim_present",
+                    Value::Bool(match &basis.qualified {
+                        None => basis.claim.is_some(),
+                        Some(q) => q.evaluation.as_ref().is_some_and(|e| {
+                            !e.applicable.is_empty()
+                                || !e.exceptions.is_empty()
+                                || !e.overlaps.is_empty()
+                        }),
+                    }),
+                ),
                 ("coverage", text(name)),
                 ("gaps", strings(gaps)),
             ],
         )?;
+        let detail = basis
+            .qualified
+            .as_ref()
+            .map(|q| {
+                let e = q.evaluation.as_ref();
+                rows.add(
+                    "CoverageDecision",
+                    &i.to_string(),
+                    [
+                        ("lookup", reference(&lookup)),
+                        ("anchor_mapped", Value::Bool(e.is_some())),
+                        (
+                            "applicable",
+                            keys(e.into_iter().flat_map(|e| &e.applicable)),
+                        ),
+                        ("conflicts", keys(e.into_iter().flat_map(|e| &e.conflicts))),
+                        (
+                            "exceptions",
+                            keys(e.into_iter().flat_map(|e| &e.exceptions)),
+                        ),
+                        ("overlaps", keys(e.into_iter().flat_map(|e| &e.overlaps))),
+                    ],
+                )
+            })
+            .transpose()?;
+        proofs.coverage(basis, &lookup, detail.as_ref())?;
     }
     let interrupted = RefCell::new(None);
     let polled = || {
@@ -161,6 +219,15 @@ pub fn write_system_derivation(
         ("InputPremise", verified.premises().len()),
         ("CoverageBasis", verified.coverage_bases().len()),
         ("Resolution", view.requests.len()),
+        ("SourceEvidence", verified.premise_evidence().len()),
+        (
+            "CoverageDecision",
+            verified
+                .coverage_bases()
+                .iter()
+                .filter(|b| b.qualified.is_some())
+                .count(),
+        ),
         ("Candidate", result.iter().map(|r| r.candidates.len()).sum()),
     ]);
     for (i, result) in result.into_iter().enumerate() {
@@ -229,7 +296,11 @@ pub fn write_system_derivation(
             coverage: Coverage::Complete,
         })
         .collect();
+    let (inventory, items) = proofs.finish(verified, &counts)?;
     let spec = DatasetSpec {
+        qualification: Some(inventory),
+        projections: Vec::new(),
+        projection_applicability: Vec::new(),
         scope: scope.clone(),
         base_binding: base,
         dependencies: snapshots.to_vec(),
@@ -243,10 +314,11 @@ pub fn write_system_derivation(
             options: Some(conditions),
         }],
     };
-    FactWriter::write_with_dependencies_controlled(
+    FactWriter::write_qualified_controlled(
         stage,
         spec,
         rows.records.into_iter().map(Ok),
+        items.into_iter().map(Ok),
         &closure.into_values().collect::<Vec<_>>(),
         control,
     )?;

@@ -1,5 +1,8 @@
 package io.johnsonlee.graphite.cli
 
+import io.johnsonlee.graphite.ir.IR_EXTENDED_DATASET_VERSION
+import io.johnsonlee.graphite.ir.v1.Header
+import io.johnsonlee.graphite.schema.RunProvenance
 import io.johnsonlee.graphite.ir.IrFormatException
 import io.johnsonlee.graphite.ir.IrReader
 import io.johnsonlee.graphite.webgraph.GraphStore
@@ -39,12 +42,19 @@ class ImportCommand : Callable<Int> {
                         "${summary.nodeCount} nodes, ${summary.edgeCount} edges, ${summary.stringCount} strings")
                 System.err.println("Saving to: $output")
                 val provenance = IrProvenanceDataset(summary.header, session.scope, session.nodeScope)
-                for (family in provenance.inventory) {
+                // In v3 the producer inventory is complete. Adding a header row would inherit the producer's scope evidence.
+                val completeInventory = summary.header.schemaVersion == IR_EXTENDED_DATASET_VERSION
+                val headerFamilies = if (completeInventory) {
+                    emptyList()
+                } else provenance.inventory
+                for (family in headerFamilies) {
                     session.declare(family.definition)
                     session.expect(family.definition.id, family.count)
                     provenance.records(family.definition.id).forEach(session::emit)
                 }
-                provenance.runs.forEach(session::addRun)
+                for (run in provenance.runs) {
+                    session.addRun(if (completeInventory) run.withEnvelope(summary.header) else run)
+                }
                 GraphStore.save(graph, session, output, prepareCallSiteStringIndex = true)
             }
             System.err.println("Done.")
@@ -64,3 +74,13 @@ class ImportCommand : Callable<Int> {
         return 1
     }
 }
+
+/** In v3 the envelope has no synthetic row. Keep its observed fields in the appended run without claiming producer facts. */
+private fun RunProvenance.withEnvelope(header: Header): RunProvenance = copy(options = buildMap {
+    put("header.schema_version", header.schemaVersion.toString())
+    put("header.language", header.language)
+    for ((name, value) in header.optionsMap) put("option.$name", value)
+    if (header.source.kind.isNotEmpty()) put("source.kind", header.source.kind)
+    if (header.source.path.isNotEmpty()) put("source.path", header.source.path)
+    if (header.source.digest.isNotEmpty()) put("source.digest", header.source.digest)
+})

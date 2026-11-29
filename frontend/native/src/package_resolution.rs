@@ -106,10 +106,20 @@ pub(crate) fn candidates(inv: &mut Inventory, images: &[(Vec<u8>, LoaderImage)])
                         if let Some(search) = search {
                             fields.insert("run_path".into(), Value::RecordRef(search.clone()));
                         }
-                        inv.row(
+                        let mut premises = vec![
+                            request.clone(),
+                            image.reference.clone(),
+                            (*provider).clone(),
+                        ];
+                        if let Some(search) = search {
+                            premises.push(search.clone());
+                        }
+                        inv.derived_row(
                             "PackagedCandidate",
                             format!("{}/candidate{ordinal}", request.id),
                             fields,
+                            "PackageLoaderPath",
+                            premises,
                         )?;
                         ordinal += 1;
                     }

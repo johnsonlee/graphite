@@ -182,6 +182,7 @@ class FactGraphStoreTest {
         val dir = Files.createTempDirectory("fact-generation")
         try {
             val source = System.getenv("GRAPHITE_JVM_FACT_FIXTURE_OUT")?.let(Path::of) ?: dir.resolve("source")
+            V3Fixture.write(source.resolveSibling("${source.fileName}.v3"))
             GraphStore.factSink(graph, source, producer).submit(sample())
             assertInventory(source)
             GraphStore.openDataset(source).use {
@@ -219,6 +220,7 @@ class FactGraphStoreTest {
     fun readsNativeProducerWhenFixtureIsSupplied() {
         val source = System.getenv("GRAPHITE_RUST_FACT_FIXTURE") ?: return
         val base = Path.of(source)
+        V3Fixture.check(base.resolveSibling("${base.fileName}.v3"))
         GraphStore.openDataset(base).use { assertDerived(it, base.resolveSibling("${base.fileName}.derived")) }
         for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
             assertInventory(base, mode)
@@ -277,8 +279,8 @@ class FactGraphStoreTest {
                 assertFails { GraphStore.save(pinned, dir.resolve("wrong-generation")) }
                 assertFalse(Files.exists(dir.resolve("failed")))
                 val future = FactJson.read(catalogue).asJsonObject.also {
-                    it.addProperty("version", 3)
-                    it.addProperty("new_wire_feature", "v3")
+                    it.addProperty("version", 4)
+                    it.addProperty("new_wire_feature", "v4")
                 }
                 val bytes = future.toString().toByteArray()
                 Files.write(base.resolve(FACT_CATALOG), bytes)

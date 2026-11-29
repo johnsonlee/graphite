@@ -10,7 +10,17 @@ use std::{
     sync::Arc,
 };
 
+#[path = "projection_refs.rs"]
+mod projection_refs;
+
 pub trait FactFederation {
+    /// Verify concrete references in immutable, stored projection parameters.
+    fn validate_projection(
+        &self,
+        scope: &str,
+        id: &graphite_schema::projection::ProjectionId,
+        control: &dyn FactControl,
+    ) -> Result<(), FactError>;
     fn scan(
         &self,
         scope: &str,
@@ -26,7 +36,8 @@ pub fn federate<'a>(
 ) -> Result<impl FactFederation + 'a, FactError> {
     BoundFederation::new(stores, control)
 }
-struct BoundFederation<'a> {
+pub(super) struct BoundFederation<'a> {
+    dependency_order: Vec<usize>,
     stores: Vec<&'a FactStore>,
     scopes: BTreeMap<String, usize>,
     allowed: Vec<BTreeSet<usize>>,
@@ -81,10 +92,10 @@ impl<'a> BoundFederation<'a> {
             .enumerate()
             .filter_map(|(i, n)| (*n == 0).then_some(i))
             .collect();
-        let mut visited = 0;
+        let mut dependency_order = Vec::with_capacity(stores.len());
         while let Some(index) = ready.pop() {
             control.checkpoint(1, 0)?;
-            visited += 1;
+            dependency_order.push(index);
             for &child in &dependents[index] {
                 control.checkpoint(1, 0)?;
                 remaining[child] -= 1;
@@ -93,16 +104,22 @@ impl<'a> BoundFederation<'a> {
                 }
             }
         }
-        if visited != stores.len() {
+        if dependency_order.len() != stores.len() {
             return Err(invalid("cyclic snapshot dependencies"));
         }
         control.checkpoint(0, 0)?;
         Ok(Self {
+            dependency_order,
             stores: stores.to_vec(),
             scopes,
             allowed,
             node_domains,
         })
+    }
+    pub(super) fn ordered_stores(&self) -> impl Iterator<Item = &'a FactStore> + '_ {
+        self.dependency_order
+            .iter()
+            .map(|index| self.stores[*index])
     }
     fn validate(
         &self,
@@ -212,6 +229,25 @@ impl<'a> BoundFederation<'a> {
     }
 }
 impl FactFederation for BoundFederation<'_> {
+    fn validate_projection(
+        &self,
+        scope: &str,
+        id: &graphite_schema::projection::ProjectionId,
+        control: &dyn FactControl,
+    ) -> Result<(), FactError> {
+        let owner = *self
+            .scopes
+            .get(scope)
+            .ok_or_else(|| invalid("unknown projection owner"))?;
+        let declaration = self.stores[owner]
+            .spec()
+            .projections
+            .iter()
+            .find(|p| &p.id == id)
+            .ok_or_else(|| invalid("unknown published projection"))?;
+        self.check_parameters(owner, std::slice::from_ref(declaration), control)
+    }
+
     fn scan(
         &self,
         scope: &str,
@@ -244,7 +280,9 @@ impl FactFederation for BoundFederation<'_> {
                 .map(|family| family.definition.id.clone())
                 .collect();
             self.validate(owner, &families, None, control, &mut |_| Ok(()))?;
+            self.check_parameters(owner, &self.stores[owner].spec().projections, control)?;
         }
+        super::qualification::validate_qualifications(&self.stores, control)?;
         control.checkpoint(0, 0)?;
         Ok(())
     }

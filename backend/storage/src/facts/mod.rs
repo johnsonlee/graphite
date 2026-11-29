@@ -7,6 +7,9 @@ mod keys;
 mod legacy;
 pub use legacy::{node_projection, LegacyFactStore, NodeProjection};
 mod pinned;
+pub mod qualification;
+mod qualification_frames;
+pub use qualification_frames::{QualificationCounts, QualificationInventory, QUALIFICATION_NAME};
 mod scan;
 mod sidecars;
 mod writer;
@@ -57,6 +60,12 @@ pub struct FamilySpec {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DatasetSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qualification: Option<QualificationInventory>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projections: Vec<graphite_schema::projection::PublishedProjection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projection_applicability: Vec<graphite_schema::projection::ProjectionApplicability>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<SnapshotDependency>,
     pub scope: String,
@@ -76,7 +85,28 @@ pub struct SnapshotDependency {
 }
 
 impl DatasetSpec {
+    fn catalog_version(&self) -> u32 {
+        if self.qualification.is_some()
+            || !self.projections.is_empty()
+            || !self.projection_applicability.is_empty()
+        {
+            3
+        } else if !self.dependencies.is_empty() {
+            2
+        } else {
+            1
+        }
+    }
     fn validate(&self) -> Result<Registry, FactError> {
+        if let Some(q) = &self.qualification {
+            q.validate()?;
+        }
+        graphite_schema::projection::validate_declarations(&self.projections)?;
+        graphite_schema::projection::validate_applicability(
+            &self.scope,
+            &self.projections,
+            &self.projection_applicability,
+        )?;
         if self.scope.trim().is_empty()
             || self.scope.len() > 4096
             || self.scope.chars().any(char::is_control)
@@ -135,6 +165,8 @@ struct Catalog {
     version: u32,
     spec: DatasetSpec,
     payloads: Vec<Seal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    qualification_payload: Option<Seal>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -170,6 +202,21 @@ fn lock_controlled<'a, T>(
 }
 
 pub trait FactInventory {
+    /// None denotes an absent capability. Only Ok(Some(n)) after the final seal check
+    /// confirms that all declared qualification kinds were consumed.
+    fn scan_qualification_controlled(
+        &self,
+        control: &dyn FactControl,
+        _visit: &mut dyn FnMut(&graphite_schema::qualification::Item) -> Result<(), FactError>,
+    ) -> Result<Option<u64>, FactError> {
+        control.checkpoint(0, 0)?;
+        if self.spec().qualification.is_some() {
+            return Err(FactError::Unsupported(
+                "inventory cannot read its declared qualifications".into(),
+            ));
+        }
+        Ok(None)
+    }
     fn snapshot(&self) -> Option<SnapshotDependency> {
         None
     }
@@ -202,6 +249,7 @@ pub struct FactStore {
     registry: Registry,
     base: BoundBase,
     files: Vec<Pinned>,
+    qualification_file: Option<Pinned>,
     families: BTreeMap<DefinitionId, usize>,
 }
 
@@ -285,9 +333,7 @@ impl FactStore {
             return Err(FactError::Integrity("catalogue digest mismatch".into()));
         }
         let catalog: Catalog = decode_item(&bytes)?;
-        if !matches!(catalog.version, 1 | 2)
-            || (catalog.version == 1 && !catalog.spec.dependencies.is_empty())
-        {
+        if !(1..=3).contains(&catalog.version) || catalog.version < catalog.spec.catalog_version() {
             return Err(FactError::Unsupported(format!(
                 "catalogue version {}",
                 catalog.version
@@ -305,6 +351,35 @@ impl FactStore {
                 "catalogue belongs to a different base".into(),
             ));
         }
+        let sealed_file = |name: &str, count: u64, seal: &Seal| -> Result<Pinned, FactError> {
+            check_physical(name, seal.bytes, &seal.sha256)?;
+            let file = require(name)?;
+            if seal.sha256.len() != 64
+                || !seal
+                    .sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || file.len()? != seal.bytes
+                || count > seal.bytes / 5
+            {
+                return Err(FactError::Integrity(format!(
+                    "invalid entry length, count or digest for {name}"
+                )));
+            }
+            Ok(file)
+        };
+        let qualification_file = match (&catalog.spec.qualification, &catalog.qualification_payload)
+        {
+            (None, None) => None,
+            (Some(q), Some(seal)) => {
+                Some(sealed_file(QUALIFICATION_NAME, q.counts.total()?, seal)?)
+            }
+            _ => {
+                return Err(FactError::Integrity(
+                    "qualification declaration and payload seal disagree".into(),
+                ))
+            }
+        };
         let mut files = Vec::new();
         let mut families = BTreeMap::new();
         for (i, (family, seal)) in catalog
@@ -316,24 +391,11 @@ impl FactStore {
         {
             control.checkpoint(1, 0)?;
             let name = payload_name(i);
-            check_physical(&name, seal.bytes, &seal.sha256)?;
-            let file = require(&name)?;
-            if seal.sha256.len() != 64
-                || !seal
-                    .sha256
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                || file.len()? != seal.bytes
-                || family.count > seal.bytes / 5
-            {
-                return Err(FactError::Integrity(format!(
-                    "invalid entry length, count or digest for {name}"
-                )));
-            }
+            let file = sealed_file(&name, family.count, seal)?;
             families.insert(family.definition.id.clone(), i);
             files.push(file);
         }
-        if names.len() != files.len() + 2 {
+        if names.len() != files.len() + 2 + usize::from(qualification_file.is_some()) {
             return Err(FactError::Integrity(
                 "undeclared entries in fact inventory".into(),
             ));
@@ -345,6 +407,7 @@ impl FactStore {
             registry,
             base,
             files,
+            qualification_file,
             families,
         }))
     }

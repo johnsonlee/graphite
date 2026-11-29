@@ -15,6 +15,21 @@ pub(crate) fn supplement(
 ) -> Result<()> {
     let slices = crate::image::slices(data)?;
     inv.expect("DebugImage", slices.len());
+    inv.expect("DebugSliceObservation", slices.len());
+    inv.expect("DebugComparisonInput", 1);
+    let input = inv.row(
+        "DebugComparisonInput",
+        "supplied-main-images",
+        Fields::from([(
+            "images".into(),
+            Value::List(
+                images
+                    .iter()
+                    .map(|image| Value::RecordRef(image.reference.clone()))
+                    .collect(),
+            ),
+        )]),
+    )?;
     for (i, slice) in slices.into_iter().enumerate() {
         let file = File::parse(slice.bytes)?;
         let (cpu, kind) = match &file {
@@ -51,6 +66,7 @@ pub(crate) fn supplement(
         if let Some(uuid) = uuid {
             fields.insert("uuid".into(), text(hex(&uuid)));
         }
+        let observation = inv.row("DebugSliceObservation", i.to_string(), fields.clone())?;
         let matches = images.iter().filter(|image| {
             image.file_type != object::macho::MH_DSYM
                 && uuid.is_some()
@@ -66,15 +82,23 @@ pub(crate) fn supplement(
         };
         fields.insert("match_status".into(), text(status));
         inv.expect("DebugCorrespondence", matches.clone().count());
-        let debug = inv.row("DebugImage", i.to_string(), fields)?;
+        let debug = inv.derived_row(
+            "DebugImage",
+            i.to_string(),
+            fields,
+            "DebugMatchStatus",
+            vec![observation, input.clone()],
+        )?;
         for image in matches {
-            inv.row(
+            inv.derived_row(
                 "DebugCorrespondence",
                 format!("{i}/{}", image.reference.id),
                 Fields::from([
                     ("debug_image".into(), Value::RecordRef(debug.clone())),
                     ("image".into(), Value::RecordRef(image.reference.clone())),
                 ]),
+                "DebugUuidArchitecture",
+                vec![debug.clone(), image.reference.clone()],
             )?;
         }
     }

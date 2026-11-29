@@ -38,6 +38,9 @@ pub(crate) enum Command {
         spec: PathBuf,
         #[arg(long)]
         records: PathBuf,
+        /// Qualification items, required exactly when the specification declares their inventory
+        #[arg(long)]
+        qualification: Option<PathBuf>,
         #[arg(long = "dependency")]
         dependencies: Vec<PathBuf>,
         #[arg(short, long)]
@@ -153,6 +156,7 @@ fn execute(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             graph,
             spec,
             records,
+            qualification,
             dependencies,
             output,
         } => {
@@ -173,11 +177,25 @@ fn execute(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 return Err("source changed while copying the graph".into());
             }
             let dependencies = load_dependencies(&dependencies)?;
-            FactWriter::write_with_dependencies(
+            if qualification.is_some() != specification.qualification.is_some() {
+                return Err(
+                    "--qualification must be supplied exactly when the specification declares it"
+                        .into(),
+                );
+            }
+            let items = qualification.map(File::open).transpose()?.map(|f| {
+                Records::with_decoder(
+                    BufReader::new(f),
+                    decode_item::<graphite_schema::qualification::Item>,
+                )
+            });
+            FactWriter::write_qualified_controlled(
                 &stage.graph(),
                 specification,
                 Records::new(BufReader::new(File::open(records)?)),
+                items.into_iter().flatten(),
                 &dependencies.iter().collect::<Vec<_>>(),
+                &(),
             )?;
             drop(staged);
             if output
@@ -370,6 +388,24 @@ fn execute(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             }
             records.flush()?;
             records.get_ref().sync_all()?;
+            if store.spec().qualification.is_some() {
+                // Check scoped premises and counts before publishing any part of this export.
+                graphite_storage::facts::qualification::qualified_view(
+                    &sources,
+                    &store.spec().scope,
+                    &(),
+                )?;
+                let mut output = std::io::BufWriter::new(File::create(
+                    stage.graph().join("qualification.ndjson"),
+                )?);
+                store.scan_qualification_controlled(&(), &mut |item| {
+                    output.write_all(&graphite_schema::qualification::encode_item(item)?)?;
+                    output.write_all(b"\n")?;
+                    Ok(())
+                })?;
+                output.flush()?;
+                output.get_ref().sync_all()?;
+            }
             stage.publish_directory(&output)?;
         }
     }
@@ -384,8 +420,8 @@ fn write_json(out: &mut impl Write, value: &serde_json::Value) -> Result<(), Fac
 }
 
 enum Inventory {
-    Stored(FactStore),
-    Legacy(LegacyFactStore),
+    Stored(Box<FactStore>),
+    Legacy(Box<LegacyFactStore>),
 }
 impl Inventory {
     fn stored(&self) -> Option<&FactStore> {
@@ -399,16 +435,20 @@ impl std::ops::Deref for Inventory {
     type Target = dyn FactInventory;
     fn deref(&self) -> &Self::Target {
         match self {
-            Self::Stored(store) => store,
-            Self::Legacy(store) => store,
+            Self::Stored(store) => store.as_ref(),
+            Self::Legacy(store) => store.as_ref(),
         }
     }
 }
 fn open_inventory(source: &GraphSource, legacy: bool) -> Result<Option<Inventory>, FactError> {
     if legacy {
-        Ok(Some(Inventory::Legacy(LegacyFactStore::open(source)?)))
+        Ok(Some(Inventory::Legacy(Box::new(LegacyFactStore::open(
+            source,
+        )?))))
     } else {
-        Ok(FactStore::open(source)?.map(Inventory::Stored))
+        Ok(FactStore::open(source)?
+            .map(Box::new)
+            .map(Inventory::Stored))
     }
 }
 fn load_dependencies(paths: &[PathBuf]) -> Result<Vec<FactStore>, FactError> {
@@ -441,20 +481,28 @@ fn read_bounded(path: &Path) -> Result<Vec<u8>, std::io::Error> {
 
 /// A malformed or oversized line terminates import. `lines()` would allocate an
 /// unbounded record before schema validation had an opportunity to reject it.
-struct Records<R> {
+type Decoder<T> = fn(&[u8]) -> Result<T, graphite_schema::SchemaError>;
+struct Records<R, T = FactRecord> {
+    decode: Decoder<T>,
     reader: R,
     done: bool,
 }
 impl<R: BufRead> Records<R> {
     fn new(reader: R) -> Self {
+        Self::with_decoder(reader, decode_record)
+    }
+}
+impl<R: BufRead, T> Records<R, T> {
+    fn with_decoder(reader: R, decode: Decoder<T>) -> Self {
         Self {
             reader,
+            decode,
             done: false,
         }
     }
 }
-impl<R: BufRead> Iterator for Records<R> {
-    type Item = Result<FactRecord, FactError>;
+impl<R: BufRead, T> Iterator for Records<R, T> {
+    type Item = Result<T, FactError>;
     fn next(&mut self) -> Option<Self::Item> {
         if self.done {
             return None;
@@ -493,7 +541,7 @@ impl<R: BufRead> Iterator for Records<R> {
         if line.last() == Some(&b'\n') {
             line.pop();
         }
-        let parsed = decode_record(&line).map_err(FactError::from);
+        let parsed = (self.decode)(&line).map_err(FactError::from);
         if parsed.is_err() {
             self.done = true;
         }

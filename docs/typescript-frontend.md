@@ -191,8 +191,9 @@ with the same parameter value. Source operand counts are available separately
 in Web facts. The runtime behavior of the special `arguments` object and the
 length of a spread from an unknown iterable remain outside this analysis.
 
-The Web frontend writes interchange v2 with the required capability
-`graphite.dataset/1`. Its four families use the namespace
+The Web frontend writes interchange v3 with the required capability
+`graphite.dataset/2`. Use `--interchange-version 2` to produce the previous
+`graphite.dataset/1` format for an older consumer. Its four families use the namespace
 `graphite.web.emitted-js` and version `1`.
 
 | Family | What a record represents |
@@ -213,7 +214,12 @@ evaluated at multiple modeled call sites.
 graphite facts select app.graphite --namespace graphite.web.emitted-js --name CallSyntax --version 1
 ```
 
-The importer also reads legacy interchange v1. For v2, `facts` carries a
+V3 records a direct basis for the extraction run. That basis describes the
+static analyzer’s output, including modeled evaluations. Its four coverage
+claims retain the exact historical family, domain, conditions and gaps.
+The qualification stream has its own counts. See the [v3 catalogue format](universal-schema-catalog-v3.md).
+
+The importer also reads legacy interchange v1. For v2 and v3, `facts` carries a
 typed `spec`, `records`, and a `producerNodeScope` starting with `producer:`.
 Set `spec.base_binding` to that local scope when the producer supplies ordered
 interchange node IDs. The importer binds those IDs to the saved graph, including

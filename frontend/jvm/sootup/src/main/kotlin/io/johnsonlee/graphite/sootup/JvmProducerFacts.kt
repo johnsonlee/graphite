@@ -16,6 +16,7 @@ import io.johnsonlee.graphite.schema.FactRole
 import io.johnsonlee.graphite.schema.FactType
 import io.johnsonlee.graphite.schema.FactValue
 import io.johnsonlee.graphite.schema.InputContentDigest
+import io.johnsonlee.graphite.schema.QualificationEmitter
 import io.johnsonlee.graphite.schema.RecordRef
 import io.johnsonlee.graphite.schema.RunProvenance
 import sootup.core.inputlocation.AnalysisInputLocation
@@ -56,6 +57,7 @@ internal class JvmProducerFacts(
     private val options = buildOptions(config).toMutableMap()
     private val origins = mutableMapOf<AnalysisInputLocation, RecordRef>()
     val context = RecordRef(emitter.scope, JvmDeclarations.context.id, "resolution")
+    private val qualification = (emitter as? QualificationEmitter)?.let { JvmQualifications(it, context) }
     private var classes = 0L
     private var methods = 0L
     private var missingHeaders = 0
@@ -80,16 +82,18 @@ internal class JvmProducerFacts(
         emitter.expect(JvmDeclarations.context.id, 1u)
         val orderedInputs = locations.locations.map { FactValue.Ref(origins.getValue(it)) }
         emitter.emit(FactRecord(context, mapOf("inputs" to FactValue.ListValue(orderedInputs))))
+        qualification?.orderedInputs(orderedInputs)
         options["primary_input_sha256"] = identity(input)
         locations.dexApi?.let { options["dex_api"] = it.toString() }
         foldConfigSha256?.let { options["fold_config_sha256"] = it }
-        emitter.claim(CoverageClaim(emitter.scope, JvmDeclarations.input.id, "analysis input locations", emptyMap(), FactCoverage.Complete))
+        claim(CoverageClaim(emitter.scope, JvmDeclarations.input.id, "analysis input locations", emptyMap(), FactCoverage.Complete))
     }
 
     fun begin(extensions: List<GraphiteExtension>) {
         options["extensions"] = Gson().toJson(extensions.map { it.javaClass.name })
-        emitter.addRun(RunProvenance(producer = "graphite-sootup", version = version?.takeIf { it.isNotBlank() && it != "unknown" },
-            inputs = orderedDigests, options = options))
+        val run = RunProvenance(producer = "graphite-sootup", version = version?.takeIf { it.isNotBlank() && it != "unknown" },
+            inputs = orderedDigests, options = options)
+        if (qualification == null) emitter.addRun(run) else qualification.bindRun(run)
     }
 
     fun header(sootClass: SootClass, header: ClassDeclarations?, format: String, observedOrigin: Boolean) {
@@ -118,8 +122,12 @@ internal class JvmProducerFacts(
         val status = if (missingHeaders == 0) FactCoverage.Complete
             else FactCoverage.Partial(listOf("$missingHeaders unavailable class headers"))
         for (definition in listOf(JvmDeclarations.clazz, JvmDeclarations.method)) {
-            emitter.claim(CoverageClaim(emitter.scope, definition.id, sourceDomain, emptyMap(), status))
+            claim(CoverageClaim(emitter.scope, definition.id, sourceDomain, emptyMap(), status))
         }
+    }
+
+    private fun claim(claim: CoverageClaim) {
+        if (qualification == null) emitter.claim(claim) else qualification.claim(claim)
     }
 
     private fun buildOptions(config: LoaderConfig): Map<String, String> {

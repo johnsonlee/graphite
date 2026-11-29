@@ -62,18 +62,49 @@ struct AppleDataset {
             ("CallOccurrence", "An indexed call occurrence. Explicit arguments exist only when source syntax matched its position.",
              calls, model.calls.count),
         ]
-        let inventory: [Object] = families.map { ["definition": Self.definition($0.0, $0.1, $0.2), "count": $0.3] }
-        func claim(_ family: String, domain: String, gap: String? = nil) -> Object {
+        var inventory: [Object] = families.map { ["definition": Self.definition($0.0, $0.1, $0.2), "count": $0.3] }
+        func claim(_ family: String, domain: String, aspect: String = "observations", gap: String? = nil) -> Object {
             let coverage: Object = gap.map { ["kind": "partial", "gaps": [$0]] } ?? ["kind": "complete"]
             return ["scope": Self.records, "definition": Self.id(family), "domain": domain,
-                    "conditions": ["positions": "one-based line and UTF-8 column"], "coverage": coverage]
+                    "conditions": ["positions": "one-based line and UTF-8 column", "aspect": aspect], "coverage": coverage]
         }
         let claims = families.map { claim($0.0, domain: "enumerated \($0.0) inventory of this index adapter run") }
         let missingSyntax = model.calls.contains { syntax[$0.position.path]?.calls[$0.position] == nil }
-        let spec: Object = ["scope": Self.records, "base_binding": Self.nodes, "families": inventory,
-                            "runs": [], "coverage": claims + [claim("CallOccurrence", domain: "explicit arguments at indexed call positions",
-                                gap: missingSyntax ? "Some indexed calls had no matching source syntax." : nil)]]
+        let coverage = claims + [claim("CallOccurrence", domain: "explicit arguments at indexed call positions",
+            aspect: "explicit-arguments",
+            gap: missingSyntax ? "Some indexed calls had no matching source syntax." : nil)]
+        var spec: Object = ["scope": Self.records, "base_binding": Self.nodes, "families": inventory,
+                            "runs": [], "coverage": coverage]
+        var qualification: [Object] = []
+        if writer.carriesQualifications {
+            inventory.append(["definition": Self.definition("CoverageDomain",
+                "Exact index adapter enumeration domain label; unequal labels do not imply disjointness.",
+                ["label": Self.role(Self.string)]), "count": 0])
+            spec["families"] = inventory
+            spec["runs"] = [["producer": frontendName, "version": frontendVersion,
+                "inputs": sources, "options": ["scope": "enumerated index observations and matched syntax"]] as Object]
+            let basis: Object = ["scope": Self.records, "id": "extraction"]
+            qualification = [
+                ["kind": "run", "id": "extract", "source": ["kind": "legacy_index", "index": 0]],
+                ["kind": "basis", "id": "extraction", "source": ["kind": "direct",
+                    "run": ["scope": Self.records, "id": "extract"], "locator": NSNull()]],
+                ["kind": "assignment", "target": ["kind": "scope"], "mode": "append", "bases": [basis]],
+                ["kind": "domain", "id": "snapshot", "key": ["kind": "scope"], "parent": NSNull(), "split": NSNull()],
+            ]
+            for (index, claim) in coverage.enumerated() {
+                let domain = "domain-\(index)"
+                qualification.append(["kind": "domain", "id": domain, "parent": "snapshot", "split": NSNull(),
+                    "key": ["kind": "named", "key": ["definition": Self.id("CoverageDomain"),
+                        "roles": ["label": Self.text(claim["domain"] as! String)]]]])
+                qualification.append(["kind": "claim", "id": "claim-\(index)", "definition": claim["definition"]!,
+                    "domain": domain, "conditions": claim["conditions"]!, "coverage": claim["coverage"]!,
+                    "bases": [basis], "legacy_index": index, "legacy_domain": claim["domain"]!])
+            }
+            spec["qualification"] = ["version": 1, "counts": ["runs": 1, "bases": 1, "batches": 0,
+                "batch_members": 0, "assignments": 1, "domains": coverage.count + 1, "claims": coverage.count]]
+        }
         try writer.declareDataset(recordScope: Self.records, nodeScope: Self.nodes, spec: Self.data(spec))
+        for item in qualification { try writer.addQualification(Self.data(item)) }
         for (i, file) in sources.enumerated() {
             try row("InputSource", i, ["file": Self.text(file), "selected": Self.value("bool", selected.contains(file)),
                 "index_occurrences": Self.value("bool", model.filesWithOccurrences.contains(file)), "syntax": Self.value("bool", syntax[file] != nil)])

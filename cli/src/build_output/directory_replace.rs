@@ -1,6 +1,8 @@
 //! Offline replacement of an existing directory. Never expose a partially saved graph.
 use super::Stage;
-use graphite_storage::facts::{FactInventory, FactStore, CATALOG_NAME, SEAL_NAME};
+use graphite_storage::facts::{
+    FactInventory, FactStore, CATALOG_NAME, QUALIFICATION_NAME, SEAL_NAME,
+};
 use same_file::Handle;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -226,7 +228,7 @@ fn unrelated(path: &Path) -> io::Error {
 
 fn known_graph_file(name: &str) -> bool {
     graphite_storage::container::REQUIRED_ENTRIES.contains(&name)
-        || matches!(name, CATALOG_NAME | SEAL_NAME)
+        || matches!(name, CATALOG_NAME | SEAL_NAME | QUALIFICATION_NAME)
         || name.strip_prefix("graph.facts.").is_some_and(|ordinal| {
             ordinal.len() == 8
                 && ordinal
@@ -518,6 +520,9 @@ mod tests {
         create(&out, "old");
         let source = graphite_storage::GraphSource::Dir(out.clone());
         let spec = DatasetSpec {
+            qualification: None,
+            projections: Vec::new(),
+            projection_applicability: Vec::new(),
             dependencies: vec![],
             scope: "original".into(),
             base_binding: FactStore::base_binding(&source).unwrap(),

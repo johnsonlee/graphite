@@ -61,6 +61,59 @@ fn build(input: &Path, output: &Path) {
 fn role<'a>(row: &'a Value, key: &str) -> &'a Value {
     &row["roles"][key]["value"]
 }
+fn derived_evidence(graph: &Path, row: &Value, rule: &str) -> Vec<graphite_schema::RecordRef> {
+    use graphite_schema::qualification::{Basis, Item, Premise, Support};
+    use graphite_storage::facts::{
+        qualification::{qualified_view, QualifiedView},
+        FactInventory, FactStore,
+    };
+    let store = FactStore::open(&graphite_storage::GraphSource::open(graph).unwrap())
+        .unwrap()
+        .unwrap();
+    let reference: graphite_schema::RecordRef =
+        serde_json::from_value(row["reference"].clone()).unwrap();
+    let view = qualified_view(&[&store], &reference.scope, &()).unwrap();
+    let evidence = view.qualify_record(&reference).unwrap();
+    assert_eq!(evidence.support, Support::Grounded);
+    assert_eq!(evidence.bases.len(), 1);
+    let basis = evidence.bases.first().unwrap();
+    assert_ne!(basis.id, "extraction");
+    let mut result = None;
+    store
+        .scan_qualification_controlled(&(), &mut |item| {
+            if let Item::Basis {
+                id,
+                source:
+                    Basis::Derived {
+                        rule: declared,
+                        premises,
+                        run,
+                        ..
+                    },
+            } = item
+            {
+                if id == &basis.id {
+                    assert_eq!(declared.namespace, "graphite.native.evidence");
+                    assert_eq!(declared.name, rule);
+                    assert_eq!(run.as_ref().unwrap().id, "extract");
+                    result = Some(
+                        premises
+                            .iter()
+                            .map(|premise| match premise {
+                                Premise::Record { reference } => reference.clone(),
+                                _ => panic!(
+                                    "native candidate premises must reference observed records"
+                                ),
+                            })
+                            .collect(),
+                    );
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    result.expect("saved derived basis")
+}
 fn package(path: &Path, files: &[(&str, &[u8])]) {
     let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
     for (name, bytes) in files {
@@ -213,6 +266,12 @@ fn ipa_retains_architectures_and_load_requests_when_packaged_candidates_change()
         let candidates = select(&graph, "PackagedCandidate").0;
         assert_eq!(candidates.len(), expected);
         if let Some(candidate) = candidates.first() {
+            let premises = derived_evidence(&graph, candidate, "PackageLoaderPath");
+            for role_name in ["request", "image", "run_path"] {
+                let expected = serde_json::from_value(role(candidate, role_name).clone()).unwrap();
+                assert!(premises.contains(&expected));
+            }
+            assert_eq!(premises.len(), 4);
             assert!(requests
                 .iter()
                 .any(|r| r["reference"] == *role(candidate, "request")));
@@ -299,9 +358,32 @@ fn supplied_dsym_requires_the_same_architecture_and_present_uuid() {
             graph.to_str().unwrap(),
         ]);
         let debug = select(&graph, "DebugImage").0.remove(0);
+        let status_premises = derived_evidence(&graph, &debug, "DebugMatchStatus");
+        let observation = select(&graph, "DebugSliceObservation").0.remove(0);
+        let compared = select(&graph, "DebugComparisonInput").0.remove(0);
+        assert_eq!(status_premises.len(), 2);
+        for input in [&observation, &compared] {
+            assert!(status_premises
+                .contains(&serde_json::from_value(input["reference"].clone()).unwrap()));
+        }
+        assert!(observation["roles"].get("match_status").is_none());
+        assert_eq!(role(&observation, "uuid"), role(&debug, "uuid"));
+        let images = select(&graph, "Image").0;
+        let members = role(&compared, "images").as_array().unwrap();
+        assert_eq!(members.len(), images.len());
+        for (member, image) in members.iter().zip(&images) {
+            assert_eq!(member["value"], image["reference"]);
+        }
         let pairs = select(&graph, "DebugCorrespondence").0;
         if case == "matching" {
             assert_eq!(pairs.len(), 1);
+            let premises = derived_evidence(&graph, &pairs[0], "DebugUuidArchitecture");
+            assert_eq!(premises.len(), 2);
+            for role_name in ["debug_image", "image"] {
+                assert!(premises.contains(
+                    &serde_json::from_value(role(&pairs[0], role_name).clone()).unwrap()
+                ));
+            }
             assert_eq!(role(&pairs[0], "debug_image"), &debug["reference"]);
             assert_eq!(role(&debug, "match_status"), "matched");
             let image = select(&graph, "Image").0.remove(0);

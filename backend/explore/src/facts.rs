@@ -28,6 +28,11 @@ const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_WORK: u64 = 100_000_000;
 const MAX_READ_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
+#[path = "facts_projection.rs"]
+mod projection;
+#[path = "facts_qualification.rs"]
+mod qualification;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Request {
@@ -44,6 +49,27 @@ pub(crate) struct Request {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
     Inventory,
+    Projections,
+    Evidence {
+        record: graphite_schema::RecordRef,
+    },
+    Qualification {
+        scope: String,
+        item_kind: qualification::ItemKind,
+        id: String,
+    },
+    Coverage {
+        scope: String,
+        definition: graphite_schema::DefinitionId,
+        domain: graphite_schema::qualification::DomainKey,
+        #[serde(default)]
+        conditions: std::collections::BTreeMap<String, String>,
+    },
+    Project {
+        projection: graphite_schema::projection::ProjectionId,
+        limit: Option<u64>,
+        after: Option<Box<Cursor>>,
+    },
     SystemResolve {
         view: graphite_schema::RecordRef,
     },
@@ -339,6 +365,76 @@ fn execute(
     }
     let mut output = Output(Vec::new());
     match &request.operation {
+        Operation::Evidence { .. }
+        | Operation::Coverage { .. }
+        | Operation::Qualification { .. } => {
+            return qualification::execute(request, leases, &stores, control);
+        }
+        Operation::Project {
+            projection,
+            limit,
+            after,
+        } => {
+            return projection::execute(
+                request,
+                leases,
+                &stores,
+                projection,
+                *limit,
+                after.as_deref(),
+                control,
+                epoch,
+            );
+        }
+        Operation::Projections => {
+            output.raw(b"{\"sources\":[")?;
+            for (index, (lease, store)) in leases.iter().zip(&stores).take(root_count).enumerate() {
+                control.checkpoint(1, 0)?;
+                let store = store
+                    .as_ref()
+                    .ok_or_else(|| Error::UnknownInventory(lease.id.clone()))?;
+                let registry =
+                    Registry::new(store.spec().families.iter().map(|f| f.definition.clone()))?;
+                if index > 0 {
+                    output.raw(b",")?;
+                }
+                output.raw(b"{\"graph\":")?;
+                output.json(&lease.id)?;
+                output.raw(b",\"generation\":")?;
+                output.json(&lease.generation.to_string())?;
+                output.raw(b",\"snapshot\":")?;
+                output.json(&store.snapshot())?;
+                output.raw(b",\"projections\":[")?;
+                for (position, declaration) in store.spec().projections.iter().enumerate() {
+                    control.checkpoint(1, 0)?;
+                    let statement = store
+                        .spec()
+                        .projection_applicability
+                        .iter()
+                        .find(|s| s.projection == declaration.id);
+                    let capability = graphite_schema::projection::discover_scoped(
+                        declaration,
+                        &registry,
+                        &store.spec().scope,
+                        statement,
+                    )?;
+                    if position > 0 {
+                        output.raw(b",")?;
+                    }
+                    #[derive(Serialize)]
+                    struct Entry<'a> {
+                        declaration: &'a graphite_schema::projection::PublishedProjection,
+                        capability: graphite_schema::projection::ProjectionCapability,
+                    }
+                    output.json(&Entry {
+                        declaration,
+                        capability,
+                    })?;
+                }
+                output.raw(b"]}")?;
+            }
+            output.raw(b"],\"payloads_validated\":false,\"execution_complete\":true}")?;
+        }
         Operation::SystemResolve { view } | Operation::SystemImpact { view, .. } => {
             use graphite_schema::system::{exact_route_resolver, SystemResolver};
             use graphite_storage::system_profile::{decode_system_view, VerifiedSystemView};

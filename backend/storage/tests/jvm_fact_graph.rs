@@ -1,3 +1,6 @@
+#[path = "support/v3_interop.rs"]
+mod v3_interop;
+
 use graphite_schema::{DefinitionId, FactRecord, TreeToken, Value};
 use graphite_storage::facts::{
     federate, DatasetSpec, FactFederation, FactInventory, FactStore, FactWriter,
@@ -136,7 +139,9 @@ fn native_and_jvm_fact_writers_share_the_same_saved_graph() {
         verify(path);
     }
     derived(&destination, true);
+    v3_interop::check(&destination.with_extension("v3"), true);
     if let Some(source) = std::env::var_os("GRAPHITE_JVM_FACT_FIXTURE") {
+        v3_interop::check(&Path::new(&source).with_extension("v3"), false);
         verify(Path::new(&source));
         derived(Path::new(&source), false);
         verify(&Path::new(&source).with_extension("unindexed"));

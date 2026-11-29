@@ -8,6 +8,7 @@ import { encodeInterchangeNode } from './graph-node.js';
 import { distribution } from './distribution.js';
 import { encodeArtifactString } from './strings.js';
 
+export const QUALIFIED_DATASET_CAPABILITY = 'graphite.dataset/2';
 export const DATASET_CAPABILITY = 'graphite.dataset/1';
 const namespace = 'graphite.web.emitted-js';
 const family = (name: string) => ({ namespace, name, version: '1' });
@@ -308,6 +309,7 @@ export class WebDataset {
     // Library declarations, module-resolution settings or adapter changes can alter results for byte-identical JS.
     // Hash actual output in addition to inputs. Each line is one JSON value, so record boundaries are unambiguous.
     const hash = createHash('sha256').update(this.scope);
+    if (graph.version === 3) hash.update('graphite.web.emitted-js/qualification/1\n');
     function hashRows<T>(name: string, rows: readonly T[], encode: (row: T) => string = JSON.stringify): void {
       hash.update(JSON.stringify([name, rows.length]) + '\n');
       for (const row of rows) hash.update(encode(row) + '\n');
@@ -324,9 +326,11 @@ export class WebDataset {
     const spec = this.spec,
       producerNodeScope = this.producerNodeScope;
     const stream = () => streamRows(producerNodeScope, spec.scope, sourceRows, evaluations);
+    const qualified = graph.version === 3 ? qualifyExtraction(spec) : undefined;
     const result = {
       producerNodeScope,
-      spec,
+      spec: qualified ? { ...spec, qualification: qualified.inventory } : spec,
+      ...(qualified && { qualificationItems: qualified.items }),
       get records() {
         return [...stream()];
       },
@@ -345,10 +349,31 @@ interface Evaluation {
   implementation?: Ref;
 }
 
+type ItemKind = 'run' | 'basis' | 'batch' | 'batch_member' | 'assignment' | 'domain' | 'claim';
+type QualificationItem = { kind: ItemKind } & Record<string, unknown>;
+export type Counts = Record<'runs' | 'bases' | 'batches' | 'batch_members' | 'assignments' | 'domains' | 'claims', number>;
+function qualifyExtraction(spec: WebDataset['spec']) {
+  const run = { scope: spec.scope, id: 'extract' };
+  const basis = { scope: spec.scope, id: 'extracted' };
+  const items: QualificationItem[] = [
+    { kind: 'run', id: run.id, source: { kind: 'legacy_index', index: 0 } },
+    { kind: 'basis', id: basis.id, source: { kind: 'direct', run, locator: null } },
+    { kind: 'assignment', target: { kind: 'scope' }, mode: 'append', bases: [basis] },
+    { kind: 'domain', id: 'selected-inputs', key: { kind: 'scope' }, parent: null, split: null },
+    ...spec.coverage.map((c, index): QualificationItem => ({
+      kind: 'claim', id: c.definition.name, domain: 'selected-inputs', definition: c.definition,
+      conditions: c.conditions, coverage: c.coverage, bases: [basis], legacy_index: index, legacy_domain: c.domain,
+    })),
+  ];
+  const counts: Counts = { runs: 1, bases: 1, batches: 0, batch_members: 0, assignments: 1, domains: 1, claims: spec.coverage.length };
+  return { items, inventory: { version: 1, counts } };
+}
+
 // Keep compact evaluation IDs until encoding, and release TypeScript's AST/program after analysis.
 export interface WebDatasetResult {
   producerNodeScope: string;
-  spec: WebDataset['spec'];
+  spec: WebDataset['spec'] & { qualification?: { version: number; counts: Counts }; projections?: readonly object[]; projection_applicability?: readonly object[] };
+  qualificationItems?: Iterable<QualificationItem>;
   records: Row[];
 }
 const streams = new WeakMap<WebDatasetResult, () => Iterable<Row>>();

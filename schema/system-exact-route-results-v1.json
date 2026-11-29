@@ -534,5 +534,200 @@
         "version": "1"
       }
     ]
+  },
+  {
+    "id": {
+      "namespace": "graphite.system.exact-route.result",
+      "name": "SourceEvidence",
+      "version": "1"
+    },
+    "meaning": "Effective alternative evidence bases of the referenced input occurrence at the pinned source snapshot. Qualification keys in alternatives are resolved in the reference authority of that occurrence.",
+    "roles": {
+      "input_premise": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.exact-route.result",
+            "name": "InputPremise",
+            "version": "1"
+          }
+        }
+      },
+      "support": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "alternatives": {
+        "required": true,
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "record",
+            "fields": {
+              "scope": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              },
+              "id": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              }
+            }
+          },
+          "ordered": true,
+          "allow_duplicates": false
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": [
+      {
+        "namespace": "graphite.system.exact-route.result",
+        "name": "InputPremise",
+        "version": "1"
+      }
+    ]
+  },
+  {
+    "id": {
+      "namespace": "graphite.system.exact-route.result",
+      "name": "CoverageDecision",
+      "version": "1"
+    },
+    "meaning": "Qualified claims considered when evaluating one typed static-route coverage anchor. Keys identify claims in the owner snapshot. An unmapped anchor cannot establish closure.",
+    "roles": {
+      "lookup": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.exact-route.result",
+            "name": "CoverageBasis",
+            "version": "1"
+          }
+        }
+      },
+      "anchor_mapped": {
+        "required": true,
+        "value_type": {
+          "kind": "bool"
+        }
+      },
+      "applicable": {
+        "required": true,
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "record",
+            "fields": {
+              "scope": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              },
+              "id": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              }
+            }
+          },
+          "ordered": true,
+          "allow_duplicates": false
+        }
+      },
+      "conflicts": {
+        "required": true,
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "record",
+            "fields": {
+              "scope": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              },
+              "id": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              }
+            }
+          },
+          "ordered": true,
+          "allow_duplicates": false
+        }
+      },
+      "exceptions": {
+        "required": true,
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "record",
+            "fields": {
+              "scope": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              },
+              "id": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              }
+            }
+          },
+          "ordered": true,
+          "allow_duplicates": false
+        }
+      },
+      "overlaps": {
+        "required": true,
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "record",
+            "fields": {
+              "scope": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              },
+              "id": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              }
+            }
+          },
+          "ordered": true,
+          "allow_duplicates": false
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": [
+      {
+        "namespace": "graphite.system.exact-route.result",
+        "name": "CoverageBasis",
+        "version": "1"
+      }
+    ]
   }
 ]

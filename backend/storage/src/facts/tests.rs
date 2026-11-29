@@ -45,6 +45,9 @@ fn family(
 }
 fn spec(dir: &Path, families: Vec<FamilySpec>) -> DatasetSpec {
     DatasetSpec {
+        qualification: None,
+        projections: Vec::new(),
+        projection_applicability: Vec::new(),
         dependencies: Vec::new(),
         scope: "test-output".into(),
         base_binding: FactStore::base_binding(&src(dir)).unwrap(),

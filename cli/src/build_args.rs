@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 const VALUE_OPTIONS: &[&str] = &[
     "--lang",
     "--input-format",
+    "--interchange-version",
     "--debug-image",
     "--frontend",
     "--package",

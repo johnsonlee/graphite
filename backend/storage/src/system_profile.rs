@@ -2,9 +2,12 @@
 //! The view owns membership and routing. A service's own snapshot owns observation
 //! coverage and can contribute to multiple views without changing request identities.
 use crate::facts::{
-    federate, FactControl, FactError, FactFederation, FactInventory, FactStore, SnapshotDependency,
+    federate,
+    qualification::{qualified_view, QualifiedView},
+    FactControl, FactError, FactFederation, FactInventory, FactStore, SnapshotDependency,
 };
 use graphite_schema::{
+    qualification::{DomainKey, EffectiveCoverage, EffectiveEvidence},
     system::{self, profile},
     Coverage, CoverageClaim, DefinitionId, FactRecord, NodeRef, RecordRef, ReferenceResolver,
     Value,
@@ -17,6 +20,15 @@ pub struct CoverageBasis {
     pub family: DefinitionId,
     pub snapshot: SnapshotDependency,
     pub claim: Option<CoverageClaim>,
+    pub effective: Coverage,
+    /// Present only if this family and exact conditions have qualified claims.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qualified: Option<QualifiedCoverage>,
+}
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct QualifiedCoverage {
+    /// An absent evaluation means that the producer did not map the exact anchor.
+    pub evaluation: Option<EffectiveCoverage>,
 }
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Contribution {
@@ -47,6 +59,7 @@ pub trait VerifiedSystemView: sealed::Sealed {
     fn view(&self) -> &system::SystemView;
     fn references(&self) -> &dyn ReferenceResolver;
     fn coverage_bases(&self) -> &[CoverageBasis];
+    fn premise_evidence(&self) -> &BTreeMap<RecordRef, EffectiveEvidence>;
     fn contributions(&self) -> &[Contribution];
     fn memberships(&self) -> &[Membership];
     fn route_domains(&self) -> &[RecordRef];
@@ -56,6 +69,7 @@ struct Verified {
     view: system::SystemView,
     references: ReadReferences,
     coverage: Vec<CoverageBasis>,
+    evidence: BTreeMap<RecordRef, EffectiveEvidence>,
     contributions: Vec<Contribution>,
     memberships: Vec<Membership>,
     domains: Vec<RecordRef>,
@@ -77,6 +91,9 @@ impl VerifiedSystemView for Verified {
     }
     fn references(&self) -> &dyn ReferenceResolver {
         &self.references
+    }
+    fn premise_evidence(&self) -> &BTreeMap<RecordRef, EffectiveEvidence> {
+        &self.evidence
     }
     fn coverage_bases(&self) -> &[CoverageBasis] {
         &self.coverage
@@ -138,15 +155,61 @@ fn optional(r: &FactRecord, key: &str) -> Result<Option<String>, FactError> {
     r.roles.get(key).map(label).transpose()
 }
 
+const MAX_VIEW_BYTES: usize = 32 * 1024 * 1024;
+
 struct Inventory<'a> {
     stores: BTreeMap<&'a str, &'a FactStore>,
+    qualified: Option<(String, Box<dyn QualifiedView + 'a>)>,
     federation: &'a dyn FactFederation,
     control: &'a dyn FactControl,
     refs: ReadReferences,
     bytes: usize,
     rows: usize,
 }
-impl Inventory<'_> {
+impl<'a> Inventory<'a> {
+    fn qualification(&mut self, scope: &str) -> Result<Option<&dyn QualifiedView>, FactError> {
+        if self.store(scope)?.spec().qualification.is_none() {
+            return Ok(None);
+        }
+        // Scans are grouped by owner. Keep one validated dependency closure at a time.
+        if self
+            .qualified
+            .as_ref()
+            .is_none_or(|(current, _)| current != scope)
+        {
+            self.qualified = None;
+            let stores: Vec<_> = self.stores.values().copied().collect();
+            self.qualified = Some((
+                scope.to_owned(),
+                Box::new(qualified_view(&stores, scope, self.control)?),
+            ));
+        }
+        Ok(self
+            .qualified
+            .as_ref()
+            .map(|(_, view)| view.as_ref() as &dyn QualifiedView))
+    }
+    fn charge_proof(&mut self, proof: &impl serde::Serialize) -> Result<(), FactError> {
+        // Account for repeated keys and escaped strings without allocating a second proof.
+        struct Size(usize);
+        impl std::io::Write for Size {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0 = self.0.checked_sub(buf.len()).ok_or_else(|| {
+                    std::io::Error::other("system profile evidence budget exceeded")
+                })?;
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let remaining = MAX_VIEW_BYTES - self.bytes;
+        let mut size = Size(remaining);
+        serde_json::to_writer(&mut size, proof)?;
+        let used = remaining - size.0;
+        self.bytes += used;
+        self.control.checkpoint(1, used as u64)
+    }
     fn store(&self, scope: &str) -> Result<&FactStore, FactError> {
         self.stores
             .get(scope)
@@ -181,7 +244,7 @@ impl Inventory<'_> {
                         .bytes
                         .checked_add(bytes)
                         .ok_or_else(|| invalid("system profile input size overflow"))?;
-                    if self.rows > graphite_schema::MAX_ELEMENTS || self.bytes > 32 * 1024 * 1024 {
+                    if self.rows > graphite_schema::MAX_ELEMENTS || self.bytes > MAX_VIEW_BYTES {
                         return Err(invalid("system profile exceeds its bounded view budget"));
                     }
                     self.control.checkpoint(1, bytes as u64)?;
@@ -218,28 +281,37 @@ impl Inventory<'_> {
             }
         }
         let snapshot = store.snapshot();
-        if let Some(claim) = &found {
-            let bytes = serde_json::to_vec(claim)?.len();
-            self.bytes = self
-                .bytes
-                .checked_add(bytes)
-                .ok_or_else(|| invalid("system profile coverage size overflow"))?;
-            if self.bytes > 32 * 1024 * 1024 {
-                return Err(invalid(
-                    "system profile coverage exceeds its bounded view budget",
-                ));
-            }
-            self.control.checkpoint(1, bytes as u64)?;
-        }
-        let state = found
-            .as_ref()
-            .map_or(Coverage::Unknown, |c| c.coverage.clone());
-        bases.push(CoverageBasis {
+        let qualified = match self.qualification(&anchor.scope)? {
+            Some(q) if q.has_coverage_claims(&family, &conditions)? => Some(QualifiedCoverage {
+                evaluation: q.effective_coverage(
+                    &family,
+                    &DomainKey::Record {
+                        reference: anchor.clone(),
+                    },
+                    &conditions,
+                )?,
+            }),
+            _ => None,
+        };
+        let state = match &qualified {
+            Some(q) => q
+                .evaluation
+                .as_ref()
+                .map_or_else(|| Coverage::Unknown, |e| e.state.clone()),
+            None => found
+                .as_ref()
+                .map_or_else(|| Coverage::Unknown, |c| c.coverage.clone()),
+        };
+        let basis = CoverageBasis {
             anchor: anchor.clone(),
             snapshot,
             family,
             claim: found,
-        });
+            effective: state.clone(),
+            qualified,
+        };
+        self.charge_proof(&basis)?;
+        bases.push(basis);
         Ok(state)
     }
 }
@@ -259,6 +331,7 @@ pub fn decode_system_view(
             .iter()
             .map(|s| (s.spec().scope.as_str(), *s))
             .collect(),
+        qualified: None,
         federation: &federation,
         control,
         refs: Default::default(),
@@ -470,6 +543,16 @@ pub fn decode_system_view(
         });
     }
     control.checkpoint(0, 0)?;
+    let mut evidence = BTreeMap::new();
+    let records = std::mem::take(&mut input.refs.records);
+    for r in &records {
+        if let Some(q) = input.qualification(&r.scope)? {
+            let e = q.qualify_record(r)?;
+            input.charge_proof(&e)?;
+            evidence.insert(r.clone(), e);
+        }
+    }
+    input.refs.records = records;
     let selected: BTreeSet<_> = input
         .refs
         .records
@@ -485,6 +568,7 @@ pub fn decode_system_view(
         snapshots,
         view,
         references: input.refs,
+        evidence,
         coverage,
         contributions: contributions.into_values().collect(),
         memberships,

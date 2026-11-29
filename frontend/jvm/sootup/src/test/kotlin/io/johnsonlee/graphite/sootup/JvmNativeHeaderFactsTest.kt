@@ -5,6 +5,7 @@ import io.johnsonlee.graphite.input.LoaderConfig
 import io.johnsonlee.graphite.schema.FactCoverage
 import io.johnsonlee.graphite.schema.FactValue
 import io.johnsonlee.graphite.schema.InputContentDigest
+import io.johnsonlee.graphite.schema.qualification.Item
 import io.johnsonlee.graphite.sootup.testfixture.minimalAndroidSdk
 import io.johnsonlee.graphite.webgraph.GraphStore
 import java.nio.file.Files
@@ -36,6 +37,10 @@ internal class JvmNativeHeaderFactsTest : AdapterTestFixtures() {
                 for (id in listOf(JvmDeclarations.clazz.id, JvmDeclarations.method.id)) {
                     val claim = dataset.coverage.single { it.definition == id }
                     assertEquals(FactCoverage.Partial(listOf("1 unavailable class headers")), claim.coverage)
+                    val qualified = dataset.qualificationItems().filterIsInstance<Item.Claim>().single { it.definition == id }
+                    assertEquals(claim.coverage, qualified.coverage)
+                    assertEquals(claim.domain, qualified.legacyDomain)
+                    assertEquals(claim, dataset.coverage.elementAt(requireNotNull(qualified.legacyIndex).toInt()))
                     assertTrue(dataset.records(id).none())
                 }
             }

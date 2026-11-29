@@ -79,8 +79,11 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
         }
         when (chunk.chunkCase) {
             Chunk.ChunkCase.HEADER -> readHeader(chunk.header, dataset)
-            Chunk.ChunkCase.DATASET -> dataset.begin(chunk.dataset)
+            Chunk.ChunkCase.DATASET -> dataset.begin(chunk.dataset) { id -> reference(id.toInt()).value.toUInt() }
             Chunk.ChunkCase.FACT_RECORD -> dataset.record(chunk.factRecord) { id -> reference(id.toInt()).value.toUInt() }
+            Chunk.ChunkCase.QUALIFICATION_ITEM -> dataset.qualification(chunk.qualificationItem) { id ->
+                reference(id.toInt()).value.toUInt()
+            }
             Chunk.ChunkCase.STRINGS -> strings.addAll(chunk.strings.valuesList)
             Chunk.ChunkCase.NODES -> chunk.nodes.nodesList.forEach { readNode(it) }
             Chunk.ChunkCase.EDGES -> chunk.edges.edgesList.forEach { readEdge(it) }
@@ -150,7 +153,7 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
     }
 
     internal fun requireIrVersion(version: Int) {
-        if (header?.schemaVersion != version) throw IrFormatException("Extended node fields require IR v$version")
+        if ((header?.schemaVersion ?: 0) < version) throw IrFormatException("Extended node fields require IR v$version")
     }
 
     internal fun derivedOrigin(ordinal: Int?, target: Int): NodeId {

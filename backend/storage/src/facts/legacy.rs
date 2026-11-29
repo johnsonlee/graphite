@@ -136,6 +136,9 @@ impl LegacyFactStore {
             .map(|(definition, &count)| FamilySpec { definition, count })
             .collect();
         let spec = DatasetSpec {
+            qualification: None,
+            projections: Vec::new(),
+            projection_applicability: Vec::new(),
             dependencies: Vec::new(),
             scope: base.binding.clone(),
             base_binding: base.binding,

@@ -34,7 +34,7 @@ struct DecodedIR {
                 if definition["name"] as? String == "DeclarationOccurrence" {
                     observedDeclarations.append(try XCTUnwrap(row["roles"] as? [String: [String: Any]]))
                 }
-            case .artifactDependencies, .dataset: break
+            case .artifactDependencies, .dataset, .qualificationItem: break
             case .trailer(let t): trailer = t
             }
         }

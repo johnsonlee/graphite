@@ -1087,8 +1087,14 @@ test('source inventory preserves unused native identities, explicit operands and
   const root = fixture(t, {'a/same.js': source, 'b/same.js':'function unused(){}', 'c/bad.js':'function broken( {'});
   const graph = analyze(root,()=>{});
   const { spec, records, producerNodeScope } = graph.facts;
-  assert.equal(graph.version,2);
-  assert.deepEqual(graph.requiredCapabilities,['graphite.dataset/1']);
+  assert.equal(graph.version,3);
+  assert.deepEqual(graph.requiredCapabilities,['graphite.dataset/2']);
+  const claims = graph.facts.qualificationItems.filter(item => item.kind === 'claim');
+  assert.equal(spec.qualification.counts.claims,claims.length);
+  assert.deepEqual(claims.map(c => c.coverage.kind), ['complete','partial','partial','partial']);
+  assert.deepEqual(claims.map(c => c.legacy_domain), spec.coverage.map(c => c.domain));
+  assert.deepEqual(graph.facts.qualificationItems.find(i => i.kind === 'basis').source.run,
+    {scope:spec.scope,id:'extract'});
   const family = name => records.filter(row=>row.reference.definition.name===name);
   const inputs = family('InputFile'), decls = family('FunctionDeclaration'), sites = family('CallSyntax');
   assert.deepEqual(inputs.map(row=>[row.roles.path.value,row.roles.status.value]),[

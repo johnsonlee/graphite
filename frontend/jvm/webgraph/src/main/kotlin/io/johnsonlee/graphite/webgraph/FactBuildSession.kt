@@ -4,7 +4,7 @@ import io.johnsonlee.graphite.schema.CoverageClaim
 import io.johnsonlee.graphite.schema.DefinitionId
 import io.johnsonlee.graphite.schema.FactDataset
 import io.johnsonlee.graphite.schema.FactDefinition
-import io.johnsonlee.graphite.schema.FactEmitter
+import io.johnsonlee.graphite.schema.QualificationEmitter
 import io.johnsonlee.graphite.schema.FactRecord
 import io.johnsonlee.graphite.schema.FactValue
 import io.johnsonlee.graphite.schema.FactWire
@@ -15,6 +15,13 @@ import io.johnsonlee.graphite.schema.TreeToken
 import io.johnsonlee.graphite.schema.FactRegistry
 import io.johnsonlee.graphite.schema.validateDeclaration
 import io.johnsonlee.graphite.schema.validateShape
+import io.johnsonlee.graphite.schema.qualification.Item
+import io.johnsonlee.graphite.schema.qualification.QualificationInventory
+import io.johnsonlee.graphite.schema.projection.ProjectionApplicability
+import io.johnsonlee.graphite.schema.projection.validateApplicability
+import io.johnsonlee.graphite.schema.projection.PublishedProjection
+import io.johnsonlee.graphite.schema.projection.ProjectionWire
+import io.johnsonlee.graphite.schema.projection.validateDeclarations
 import java.io.DataOutputStream
 import java.nio.ByteBuffer
 import java.nio.file.Files
@@ -28,7 +35,10 @@ import java.util.UUID
  * independently of its rows. Saving binds the session's provisional references to a reproducible
  * output identity. Close the session even when analysis, finalization or publication fails.
  */
-interface FactBuildSession : FactEmitter, AutoCloseable {
+interface FactBuildSession : QualificationEmitter, AutoCloseable {
+    fun declareApplicability(statement: ProjectionApplicability)
+    fun publishProjection(projection: PublishedProjection)
+
     /** Seal the submission for this exact immutable base. */
     fun finish(binding: String): FactDataset
 }
@@ -45,7 +55,41 @@ internal class SpoolingFactBuildSession(
     private val active = LinkedHashMap<Submission, Unit>(MAX_OPEN_SPOOLS, DEFAULT_MAP_LOAD_FACTOR, true)
     private val claims = ArrayList<CoverageClaim>()
     private val history = ArrayList<RunProvenance>()
+    private var indexedClaims = false
+    private var qualifications: QualificationSubmission? = null
+    private val applicability = mutableListOf<ProjectionApplicability>()
+    private val projections = mutableListOf<PublishedProjection>()
     private var open = true
+
+    override fun declareQualification(inventory: QualificationInventory) {
+        checkOpen()
+        inventory.validate()
+        val current = qualifications
+        if (current == null) qualifications = QualificationSubmission(inventory, directory.resolve("qualification"))
+        else current.extend(inventory)
+    }
+
+    override fun qualify(item: Item) {
+        checkOpen()
+        val submission = requireNotNull(qualifications) { "Undeclared qualification items" }
+        try { submission.append(normalize.qualification.item(item)) } catch (failure: java.io.IOException) {
+            abort()
+            throw failure
+        }
+    }
+
+    override fun declareApplicability(statement: ProjectionApplicability) {
+        checkOpen()
+        require(statement.scope == scope) { "Projection applicability outside producer session" }
+        applicability += statement.copy(scope = LOCAL_RECORDS, bindings = statement.bindings.toMap())
+    }
+
+    override fun publishProjection(projection: PublishedProjection) {
+        checkOpen()
+        val frozen = decodeProjection(FactJson.read(FactJson.bytes(ProjectionWire.declaration(projection))))
+        projections += normalize.qualification.projection(frozen)
+    }
+
 
     override fun declare(definition: FactDefinition) {
         checkOpen()
@@ -79,15 +123,27 @@ internal class SpoolingFactBuildSession(
         }
     }
 
-    override fun claim(coverage: CoverageClaim) {
+    override fun claim(coverage: CoverageClaim) { storeClaim(coverage) }
+
+    override fun claimIndexed(coverage: CoverageClaim): UInt {
+        val index = storeClaim(coverage)
+        indexedClaims = true
+        return index
+    }
+
+    private fun storeClaim(coverage: CoverageClaim): UInt {
         checkOpen()
         require(coverage.scope == scope) { "Claim outside producer session" }
         claims += FactWireReader.coverage(FactJson.read(FactJson.bytes(FactWire.coverage(coverage.copy(scope = LOCAL_RECORDS)))))
+        return claims.lastIndex.toUInt()
     }
 
-    override fun addRun(run: RunProvenance) {
+    override fun addRun(run: RunProvenance) { addRunIndexed(run) }
+
+    override fun addRunIndexed(run: RunProvenance): UInt {
         checkOpen()
         history += FactWireReader.run(FactJson.read(FactJson.bytes(FactWire.provenance(run))))
+        return history.lastIndex.toUInt()
     }
 
     override fun finish(binding: String): FactDataset {
@@ -95,10 +151,22 @@ internal class SpoolingFactBuildSession(
         require(Regex("sha256:[0-9a-f]{64}").matches(binding)) { "Invalid immutable base binding" }
         open = false
         FactRegistry(families.values.map { it.definition })
+        validateDeclarations(projections)
+        validateApplicability(LOCAL_RECORDS, projections, applicability)
+        val q = qualifications
+        val qSeal = q?.seal()
+        val published = projections.toList()
         val sealed = families.mapValues { (_, submission) -> submission.seal() }
         val declared = families.mapValues { (_, family) -> FamilyInventory(family.definition, family.expected) }
-        val coverage = claims.sortedBy { canonicalBytes(FactWire.coverage(it)).toString(Charsets.UTF_8) }
+        val coverage = if (q != null || indexedClaims) claims.toList() else claims.sortedBy {
+            canonicalBytes(FactWire.coverage(it)).toString(Charsets.UTF_8)
+        }
         val metadata = object : FactDataset {
+            override val projectionApplicability = applicability.toList()
+            override val projections = published
+            override val qualification = q?.inventory
+            override fun qualificationItems() = if (q == null) emptySequence() else
+                framedItems(q.path, q.inventory.counts.total(), requireNotNull(qSeal), FactTransportCodec::qualificationItem)
             override val scope = LOCAL_RECORDS
             override val baseBinding = binding
             override val inventory = declared.values.toList()
@@ -112,10 +180,14 @@ internal class SpoolingFactBuildSession(
         digest.component(canonicalBytes(FactWire.spec(metadata)))
         // Hash one digest per framed family in definition-ID order, including empty families.
         sealed.values.forEach { digest.component(java.util.HexFormat.of().parseHex(it.sha256)) }
+        qSeal?.let { digest.component(java.util.HexFormat.of().parseHex(it.sha256)) }
         val scope = "graphite-output-v1:${digest.digest().factHex()}"
         val bind = LocalDomains(LOCAL_RECORDS, LOCAL_NODES, scope, binding)
         return object : FactDataset by metadata {
             override val scope = scope
+            override val projectionApplicability = metadata.projectionApplicability.map { it.copy(scope = scope) }
+            override val projections = metadata.projections.map(bind.qualification::projection)
+            override fun qualificationItems() = metadata.qualificationItems().map(bind.qualification::item)
             override val coverage = metadata.coverage.map { it.copy(scope = scope) }
             override fun records(family: DefinitionId) = metadata.records(family).map(bind::record)
         }
@@ -130,7 +202,7 @@ internal class SpoolingFactBuildSession(
     override fun close() {
         open = false
         try {
-            families.values.forEach { it.close() }
+            try { qualifications?.close() } finally { families.values.forEach { it.close() } }
         } finally {
             directory.toFile().deleteRecursively()
         }
@@ -172,7 +244,7 @@ private const val MAX_OPEN_SPOOLS = 16
 private const val LOCAL_RECORDS = "graphite.session.local-records"
 private const val LOCAL_NODES = "graphite.session.local-nodes"
 
-private fun canonicalBytes(value: Map<String, Any>) = FactJson.bytes(canonical(value)!!)
+internal fun canonicalBytes(value: Map<String, Any?>) = FactJson.bytes(canonical(value)!!)
 
 private fun canonical(value: Any?): Any? = when (value) {
     is Map<*, *> -> value.entries.associate { (k, v) -> k as String to canonical(v) }.toSortedMap()
@@ -186,6 +258,13 @@ private fun MessageDigest.component(bytes: ByteArray) {
 }
 
 private class LocalDomains(val from: String, val fromNodes: String, val to: String, val toNodes: String) {
+    val qualification = QualificationReferences({ require(it.scope == from); it.copy(scope = to) }, ::ref, ::node)
+
+    private fun node(n: FactValue.NodeRef): FactValue.NodeRef {
+        require(n.scope == fromNodes) { "Node reference outside producer's node domain" }
+        return n.copy(scope = toNodes)
+    }
+
     private fun ref(ref: RecordRef): RecordRef {
         require(ref.scope == from) { "Reference outside the producer's declared scope: ${ref.scope}" }
         return ref.copy(scope = to)

@@ -399,6 +399,7 @@ jobs:
           cargo test --release --locked -p graphite-storage --test jvm_fact_graph
         test -f "${GRAPHITE_RUST_FACT_FIXTURE}/graph.facts.catalog.json"
         test -s "${GRAPHITE_RUST_FACT_FIXTURE}.derived/graph.facts.catalog.json"
+        test -s "${GRAPHITE_RUST_FACT_FIXTURE}.v3/graph.facts.qualification"
         ./gradlew :webgraph:test --tests '*DeclaredTypePersistenceTest' \
           --tests '*InheritedFieldPersistenceTest' --tests '*ClassConstantPersistenceTest' \
           --tests '*FactGraphStoreTest' --rerun :query:test --tests '*ProducerSchemaBuildTest' --rerun --no-daemon -q
@@ -407,6 +408,7 @@ jobs:
           cargo test --release --locked -p graphite-cli --test jvm_producer
         test -f "${GRAPHITE_JVM_FACT_FIXTURE_OUT}/graph.facts.catalog.json"
         test -s "${GRAPHITE_JVM_FACT_FIXTURE_OUT}.derived/graph.facts.catalog.json"
+        test -s "${GRAPHITE_JVM_FACT_FIXTURE_OUT}.v3/graph.facts.qualification"
         GRAPHITE_JVM_FACT_FIXTURE="${GRAPHITE_JVM_FACT_FIXTURE_OUT}" \
           cargo test --release --locked -p graphite-storage --test jvm_fact_graph
         test -f "${GRAPHITE_CLASS_CONSTANT_FIXTURE}/default/graph.nodedata"

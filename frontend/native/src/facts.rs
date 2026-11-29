@@ -10,6 +10,9 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, Write};
 use std::path::Path;
 
+#[path = "qualification.rs"]
+mod qualification;
+
 pub(crate) type Fields = BTreeMap<String, Value>;
 pub(crate) fn text(value: impl Into<String>) -> Value {
     Value::String(value.into())
@@ -66,7 +69,13 @@ fn definitions() -> Vec<Definition> {
         }
     };
     let image = || reference("Image");
+    let mut debug_inputs = schema("DebugComparisonInput", "The exact ordered main-image observations supplied to this dSYM comparison, not all images in the program or runtime.",
+        &[("images",List {element:Box::new(image()),ordered:true,allow_duplicates:true})]);
+    debug_inputs.dependencies.insert(id("Image"));
     vec![
+        debug_inputs,
+        schema("DebugSliceObservation", "Mach-O metadata observed in a supplied MH_DSYM slice, independent of any candidate main image.",
+            &[("artifact",reference("Artifact")),("slice_offset",U64),("slice_size",U64),("cpu_type",U32),("cpu_subtype",U32),("uuid?",String)]),
         schema("DebugImage", "A supplied MH_DSYM slice; toolchain identity is the exact CPU type, subtype and available LC_UUID.",
             &[("artifact",reference("Artifact")),("slice_offset",U64),("slice_size",U64),("cpu_type",U32),("cpu_subtype",U32),("uuid?",String),("match_status",String)]),
         schema("DebugCorrespondence", "A supplied dSYM and image have the same present LC_UUID and exact CPU type and subtype.",
@@ -228,6 +237,7 @@ pub(crate) struct Inventory {
     records: u64,
     claims: Vec<CoverageClaim>,
     artifacts: BTreeSet<String>,
+    qualifications: Vec<graphite_schema::qualification::Item>,
 }
 impl Inventory {
     pub fn new(scope: String) -> Result<Self> {
@@ -238,6 +248,7 @@ impl Inventory {
             records: 0,
             claims: vec![],
             artifacts: BTreeSet::new(),
+            qualifications: vec![],
         })
     }
     /// Counts come from the producer's input tables or derived candidate inventory.
@@ -283,6 +294,20 @@ impl Inventory {
             Ok(self.reference("Artifact", digest))
         }
     }
+    pub fn derived_row(
+        &mut self,
+        family: &str,
+        key: impl Into<String>,
+        roles: Fields,
+        rule: &str,
+        mut premises: Vec<RecordRef>,
+    ) -> Result<RecordRef> {
+        premises.sort();
+        premises.dedup();
+        let reference = self.row(family, key, roles)?;
+        qualification::derived(&mut self.qualifications, &reference, rule, premises)?;
+        Ok(reference)
+    }
     pub fn claim(&mut self, family: &str, domain: &str, coverage: Coverage) {
         self.claims.push(CoverageClaim {
             scope: self.scope.clone(),
@@ -311,12 +336,22 @@ impl Inventory {
         let binding = FactStore::base_binding(&GraphSource::Dir(stage.into()))?;
         let families = definitions()
             .into_iter()
+            .chain(qualification::definitions())
             .map(|definition| FamilySpec {
-                count: self.counts[&definition.id.name],
+                count: if definition.id.namespace == "graphite.native" {
+                    self.counts[&definition.id.name]
+                } else {
+                    0
+                },
                 definition,
             })
             .collect();
+        let (qualification, items) =
+            qualification::finish(&self.scope, &self.claims, self.qualifications)?;
         let spec = DatasetSpec {
+            qualification: Some(qualification),
+            projections: Vec::new(),
+            projection_applicability: Vec::new(),
             dependencies: vec![],
             scope: self.scope,
             base_binding: binding,
@@ -324,7 +359,14 @@ impl Inventory {
             runs: vec![run],
             coverage: self.claims,
         };
-        FactWriter::write(stage, spec, rows)?;
+        FactWriter::write_qualified_controlled(
+            stage,
+            spec,
+            rows,
+            items.into_iter().map(Ok),
+            &[],
+            &(),
+        )?;
         Ok(())
     }
 }

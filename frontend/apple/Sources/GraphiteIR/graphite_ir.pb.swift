@@ -8,7 +8,7 @@
 // For information on using the generated types, please see the documentation:
 //   https://github.com/apple/swift-protobuf/
 
-/// Graphite Graph IR, schema versions 1 and 2.
+/// Graphite Graph IR, schema versions 1 through 3.
 ///
 /// What a language frontend hands to the backend: the program graph as the JVM frontend's
 /// core model expresses it today (nodes, edges, methods, type relations, annotations,
@@ -410,6 +410,15 @@ public nonisolated struct GraphiteIRChunk: Sendable {
     set {chunk = .factRecord(newValue)}
   }
 
+  /// IR v3 requires graphite.dataset/2. A v3 inventory may declare a separately counted qualification stream.
+  public var qualificationItem: Data {
+    get {
+      if case .qualificationItem(let v)? = chunk {return v}
+      return Data()
+    }
+    set {chunk = .qualificationItem(newValue)}
+  }
+
   public var trailer: GraphiteIRTrailer {
     get {
       if case .trailer(let v)? = chunk {return v}
@@ -433,6 +442,8 @@ public nonisolated struct GraphiteIRChunk: Sendable {
     /// IR v2, required capability graphite.dataset/1. One spec precedes all fact records.
     case dataset(GraphiteIRDatasetSpec)
     case factRecord(Data)
+    /// IR v3 requires graphite.dataset/2. A v3 inventory may declare a separately counted qualification stream.
+    case qualificationItem(Data)
     case trailer(GraphiteIRTrailer)
 
   }
@@ -445,7 +456,7 @@ public nonisolated struct GraphiteIRHeader: Sendable {
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  /// 1 for legacy graphs, 2 for a graph carrying a required portable dataset.
+  /// 1 for legacy graphs, 2 for graphite.dataset/1, 3 for graphite.dataset/2 including projections and qualifications.
   public var schemaVersion: UInt32 = 0
 
   /// The source language: "jvm", "swift", "objc", "typescript", ...
@@ -545,7 +556,7 @@ public nonisolated struct GraphiteIRTrailer: Sendable {
 
   public var stringCount: UInt64 = 0
 
-  /// Required for v2, including zero.
+  /// Required for v2 and v3, including zero.
   public var factCount: UInt64 {
     get {_factCount ?? 0}
     set {_factCount = newValue}
@@ -555,11 +566,22 @@ public nonisolated struct GraphiteIRTrailer: Sendable {
   /// Clears the value of `factCount`. Subsequent reads from it will return its default value.
   public mutating func clearFactCount() {self._factCount = nil}
 
+  /// Required only for v3, including zero.
+  public var qualificationCount: UInt64 {
+    get {_qualificationCount ?? 0}
+    set {_qualificationCount = newValue}
+  }
+  /// Returns true if `qualificationCount` has been explicitly set.
+  public var hasQualificationCount: Bool {self._qualificationCount != nil}
+  /// Clears the value of `qualificationCount`. Subsequent reads from it will return its default value.
+  public mutating func clearQualificationCount() {self._qualificationCount = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _factCount: UInt64? = nil
+  fileprivate var _qualificationCount: UInt64? = nil
 }
 
 public nonisolated struct GraphiteIRStringBatch: Sendable {
@@ -824,6 +846,8 @@ public nonisolated struct GraphiteIRNodeBatch: Sendable {
   public init() {}
 }
 
+/// BEGIN GENERATED LEGACY GRAPH IR
+/// Generated from schema/legacy-ir-bindings.json and the legacy node/edge catalogues.
 public nonisolated struct GraphiteIRNode: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -961,7 +985,6 @@ public nonisolated struct GraphiteIRNode: Sendable {
     set {kind = .annotation(newValue)}
   }
 
-  /// IR v2. Distinct from equal descriptor text in a StringConstant.
   public var classConstant: GraphiteIRClassConstant {
     get {
       if case .classConstant(let v)? = kind {return v}
@@ -989,7 +1012,6 @@ public nonisolated struct GraphiteIRNode: Sendable {
     case resourceValue(GraphiteIRResourceValue)
     case callSite(GraphiteIRCallSite)
     case annotation(GraphiteIRAnnotation)
-    /// IR v2. Distinct from equal descriptor text in a StringConstant.
     case classConstant(GraphiteIRClassConstant)
 
   }
@@ -1738,7 +1760,7 @@ nonisolated extension GraphiteIRComparisonOp: SwiftProtobuf._ProtoNameProviding 
 
 nonisolated extension GraphiteIRChunk: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Chunk"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}header\0\u{1}strings\0\u{1}nodes\0\u{1}edges\0\u{1}methods\0\u{3}type_relations\0\u{3}class_origins\0\u{3}enum_values\0\u{3}artifact_dependencies\0\u{1}dataset\0\u{3}fact_record\0\u{2}\u{4}trailer\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}header\0\u{1}strings\0\u{1}nodes\0\u{1}edges\0\u{1}methods\0\u{3}type_relations\0\u{3}class_origins\0\u{3}enum_values\0\u{3}artifact_dependencies\0\u{1}dataset\0\u{3}fact_record\0\u{3}qualification_item\0\u{2}\u{3}trailer\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1884,6 +1906,14 @@ nonisolated extension GraphiteIRChunk: SwiftProtobuf.Message, SwiftProtobuf._Mes
           self.chunk = .factRecord(v)
         }
       }()
+      case 12: try {
+        var v: Data?
+        try decoder.decodeSingularBytesField(value: &v)
+        if let v = v {
+          if self.chunk != nil {try decoder.handleConflictingOneOf()}
+          self.chunk = .qualificationItem(v)
+        }
+      }()
       case 15: try {
         var v: GraphiteIRTrailer?
         var hadOneofValue = false
@@ -1951,6 +1981,10 @@ nonisolated extension GraphiteIRChunk: SwiftProtobuf.Message, SwiftProtobuf._Mes
     case .factRecord?: try {
       guard case .factRecord(let v)? = self.chunk else { preconditionFailure() }
       try visitor.visitSingularBytesField(value: v, fieldNumber: 11)
+    }()
+    case .qualificationItem?: try {
+      guard case .qualificationItem(let v)? = self.chunk else { preconditionFailure() }
+      try visitor.visitSingularBytesField(value: v, fieldNumber: 12)
     }()
     case .trailer?: try {
       guard case .trailer(let v)? = self.chunk else { preconditionFailure() }
@@ -2144,7 +2178,7 @@ nonisolated extension GraphiteIRSource: SwiftProtobuf.Message, SwiftProtobuf._Me
 
 nonisolated extension GraphiteIRTrailer: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Trailer"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}node_count\0\u{3}edge_count\0\u{3}string_count\0\u{3}fact_count\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}node_count\0\u{3}edge_count\0\u{3}string_count\0\u{3}fact_count\0\u{3}qualification_count\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2156,6 +2190,7 @@ nonisolated extension GraphiteIRTrailer: SwiftProtobuf.Message, SwiftProtobuf._M
       case 2: try { try decoder.decodeSingularUInt64Field(value: &self.edgeCount) }()
       case 3: try { try decoder.decodeSingularUInt64Field(value: &self.stringCount) }()
       case 4: try { try decoder.decodeSingularUInt64Field(value: &self._factCount) }()
+      case 5: try { try decoder.decodeSingularUInt64Field(value: &self._qualificationCount) }()
       default: break
       }
     }
@@ -2178,6 +2213,9 @@ nonisolated extension GraphiteIRTrailer: SwiftProtobuf.Message, SwiftProtobuf._M
     try { if let v = self._factCount {
       try visitor.visitSingularUInt64Field(value: v, fieldNumber: 4)
     } }()
+    try { if let v = self._qualificationCount {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 5)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2186,6 +2224,7 @@ nonisolated extension GraphiteIRTrailer: SwiftProtobuf.Message, SwiftProtobuf._M
     if lhs.edgeCount != rhs.edgeCount {return false}
     if lhs.stringCount != rhs.stringCount {return false}
     if lhs._factCount != rhs._factCount {return false}
+    if lhs._qualificationCount != rhs._qualificationCount {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

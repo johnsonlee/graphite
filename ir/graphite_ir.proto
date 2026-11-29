@@ -1,4 +1,4 @@
-// Graphite Graph IR, schema versions 1 and 2.
+// Graphite Graph IR, schema versions 1 through 3.
 //
 // What a language frontend hands to the backend: the program graph as the JVM frontend's
 // core model expresses it today (nodes, edges, methods, type relations, annotations,
@@ -43,12 +43,14 @@ message Chunk {
     // IR v2, required capability graphite.dataset/1. One spec precedes all fact records.
     DatasetSpec dataset = 10;
     bytes fact_record = 11;
+    // IR v3 requires graphite.dataset/2. A v3 inventory may declare a separately counted qualification stream.
+    bytes qualification_item = 12;
     Trailer trailer = 15;
   }
 }
 
 message Header {
-  // 1 for legacy graphs, 2 for a graph carrying a required portable dataset.
+  // 1 for legacy graphs, 2 for graphite.dataset/1, 3 for graphite.dataset/2 including projections and qualifications.
   uint32 schema_version = 1;
   // The source language: "jvm", "swift", "objc", "typescript", ...
   string language = 2;
@@ -85,7 +87,8 @@ message Trailer {
   uint64 node_count = 1;
   uint64 edge_count = 2;
   uint64 string_count = 3;
-  optional uint64 fact_count = 4; // Required for v2, including zero.
+  optional uint64 fact_count = 4; // Required for v2 and v3, including zero.
+  optional uint64 qualification_count = 5; // Required only for v3, including zero.
 }
 
 message StringBatch {

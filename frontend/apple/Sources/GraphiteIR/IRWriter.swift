@@ -3,8 +3,8 @@ import SwiftProtobuf
 
 /// The schema version this writer produces (`ir/graphite_ir.proto`).
 public let irSchemaVersion: UInt32 = 1
-public let irDatasetVersion: UInt32 = 2
-public let irDatasetCapability = "graphite.dataset/1"
+public let irDatasetVersion: UInt32 = 3
+public let irDatasetCapability = "graphite.dataset/2"
 
 public enum IRError: Error, CustomStringConvertible, Equatable {
     case cannotOpen(String)
@@ -42,8 +42,10 @@ public final class IRWriter {
     private var artifacts: [GraphiteIRArtifactDependency] = []
     private var finished = false
     public let carriesDataset: Bool
+    public let carriesQualifications: Bool
     private var declaredDataset = false
     private var factCount: UInt64 = 0
+    private var qualificationCount: UInt64 = 0
     private static let maxFactBytes = 4 * 1024 * 1024
 
     public private(set) var nodeCount: UInt64 = 0
@@ -53,8 +55,10 @@ public final class IRWriter {
     public init(url: URL, header: GraphiteIRHeader) throws {
         var header = header
         if header.schemaVersion == 0 { header.schemaVersion = irSchemaVersion }
-        carriesDataset = header.schemaVersion == irDatasetVersion
-        guard (carriesDataset && header.requiredCapabilities == [irDatasetCapability]) ||
+        carriesQualifications = header.schemaVersion == irDatasetVersion
+        carriesDataset = carriesQualifications || header.schemaVersion == 2
+        guard (carriesQualifications && header.requiredCapabilities == [irDatasetCapability]) ||
+            (header.schemaVersion == 2 && header.requiredCapabilities == ["graphite.dataset/1"]) ||
             (header.schemaVersion == irSchemaVersion && header.requiredCapabilities.isEmpty) else {
             throw IRError.dataset("unsupported IR version or required capability")
         }
@@ -200,6 +204,15 @@ public final class IRWriter {
         factCount += 1
     }
 
+    public func addQualification(_ json: Data) throws {
+        guard carriesQualifications, declaredDataset, !finished, !json.isEmpty,
+              json.count <= Self.maxFactBytes else {
+            throw IRError.dataset("unexpected or oversized IR qualification item")
+        }
+        try write(chunk: .qualificationItem(json))
+        qualificationCount += 1
+    }
+
     /// Flushes every pending batch, writes the trailer and closes the file.
     public func finish() throws {
         guard !finished else { return }
@@ -217,6 +230,7 @@ public final class IRWriter {
         trailer.edgeCount = edgeCount
         trailer.stringCount = stringCount
         if carriesDataset { trailer.factCount = factCount }
+        if carriesQualifications { trailer.qualificationCount = qualificationCount }
         try write(chunk: .trailer(trailer))
         try handle.close()
         finished = true

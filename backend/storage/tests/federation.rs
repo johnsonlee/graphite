@@ -39,6 +39,9 @@ fn base(path: &Path, text: &str) {
 }
 fn spec(path: &Path, scope: &str, families: Vec<FamilySpec>) -> DatasetSpec {
     DatasetSpec {
+        qualification: None,
+        projections: Vec::new(),
+        projection_applicability: Vec::new(),
         scope: scope.into(),
         base_binding: FactStore::base_binding(&GraphSource::open(path).unwrap()).unwrap(),
         families,
@@ -642,5 +645,80 @@ fn controlled_write_cancels_during_final_validation_and_rolls_back_for_retry() {
         )
         .unwrap();
         assert_eq!(open(&interrupted).snapshot(), open(&measured).snapshot());
+    }
+}
+
+#[test]
+fn published_plan_parameters_require_real_nodes_and_records_in_direct_snapshots() {
+    use graphite_schema::{projection::PublishedProjection, NodeRef, TreeToken};
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source");
+    base(&source, "source");
+    let occurrence = definition("Occurrence", "label", ValueType::String, vec![]);
+    let source_row = row("source", "Occurrence", "label", Value::String("one".into()));
+    FactWriter::write(
+        &source,
+        spec(
+            &source,
+            "source",
+            vec![FamilySpec {
+                definition: occurrence,
+                count: 1,
+            }],
+        ),
+        [Ok(source_row.clone())],
+    )
+    .unwrap();
+    let upstream = open(&source);
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../schema/tests/fixtures/projection_v1.json"
+    ))
+    .unwrap();
+    for (name, node, record, declare, valid) in [
+        ("ok", 0, "same-local-id", true, true),
+        ("missing-node", 777, "same-local-id", true, false),
+        ("missing-record", 0, "missing", true, false),
+        ("not-authorized", 0, "same-local-id", false, false),
+    ] {
+        let dir = tmp.path().join(name);
+        base(&dir, name);
+        let mut output = spec(&dir, name, vec![]);
+        let mut projection: PublishedProjection =
+            serde_json::from_value(fixture["future"].clone()).unwrap();
+        let node = Value::NodeRef(NodeRef {
+            scope: upstream.spec().base_binding.clone(),
+            id: node,
+        });
+        let record = Value::RecordRef(RecordRef {
+            id: record.into(),
+            ..source_row.reference.clone()
+        });
+        let params = Value::ListTree(vec![TreeToken::Leaf {
+            variant: "nested".into(),
+            value: Value::List(vec![node, record]),
+        }]);
+        projection.bindings[0].plan.parameters = params;
+        output.projections.push(projection.clone());
+        if declare {
+            output.dependencies.push(upstream.snapshot());
+        }
+        let result = FactWriter::write_with_dependencies(&dir, output, [], &[&upstream]);
+        if valid {
+            result.unwrap();
+            let stored = open(&dir);
+            let federation = federate(&[&upstream, &stored], &()).unwrap();
+            federation
+                .validate_projection(name, &projection.id, &())
+                .unwrap();
+            assert_eq!(stored.spec().projections, [projection]);
+            federation.validate_all(&()).unwrap();
+        } else {
+            assert!(result.is_err(), "{name}");
+            assert!(!std::fs::read_dir(&dir).unwrap().any(|item| item
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("graph.facts.")));
+        }
     }
 }

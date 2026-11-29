@@ -57,6 +57,9 @@ pub(super) fn save(
     .unwrap();
     let source = GraphSource::open(dir).unwrap();
     let spec = DatasetSpec {
+        qualification: None,
+        projections: Vec::new(),
+        projection_applicability: Vec::new(),
         scope: scope.into(),
         base_binding: FactStore::base_binding(&source).unwrap(),
         families: defs

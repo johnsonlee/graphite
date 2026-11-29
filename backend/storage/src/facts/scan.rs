@@ -9,6 +9,13 @@ use std::collections::BTreeSet;
 use std::io::Read;
 
 impl FactInventory for FactStore {
+    fn scan_qualification_controlled(
+        &self,
+        control: &dyn FactControl,
+        visit: &mut dyn FnMut(&graphite_schema::qualification::Item) -> Result<(), FactError>,
+    ) -> Result<Option<u64>, FactError> {
+        self.walk_qualification(control, visit)
+    }
     fn snapshot(&self) -> Option<super::SnapshotDependency> {
         Some(FactStore::snapshot(self))
     }
@@ -48,8 +55,15 @@ impl FactInventory for FactStore {
         }
         self.validate_selected((0..self.files.len()).collect(), None, control, &mut |_| {
             Ok(())
-        })
-        .map(|_| ())
+        })?;
+        if !self.catalog.spec.projections.is_empty() {
+            super::federation::BoundFederation::new(&[self], control)?.check_parameters(
+                0,
+                &self.catalog.spec.projections,
+                control,
+            )?;
+        }
+        super::qualification::validate_qualifications(&[self], control)
     }
 }
 
@@ -122,30 +136,8 @@ impl FactStore {
     ) -> Result<(), FactError> {
         let family = &self.catalog.spec.families[i];
         let seal = &self.catalog.payloads[i];
-        let mut input = self.files[i].reader();
-        let mut hash = Sha256::new();
-        let mut remaining = seal.bytes;
-        let mut bytes = Vec::new();
-        for _ in 0..family.count {
-            if remaining < 4 {
-                return Err(FactError::Integrity("missing frame length".into()));
-            }
-            let mut prefix = [0; 4];
-            control.checkpoint(1, 4)?;
-            input.read_exact(&mut prefix)?;
-            let length = u32::from_be_bytes(prefix) as usize;
-            if length == 0 || length > MAX_WIRE_BYTES || length as u64 > remaining - 4 {
-                return Err(FactError::Integrity("invalid frame length".into()));
-            }
-            bytes.resize(length, 0);
-            for chunk in bytes.chunks_mut(65536) {
-                control.checkpoint(1, chunk.len() as u64)?;
-                input.read_exact(chunk)?;
-            }
-            hash.update(prefix);
-            hash.update(&bytes);
-            remaining -= 4 + length as u64;
-            let row = decode_record(&bytes)?;
+        frames(&self.files[i], seal, family.count, control, |bytes| {
+            let row = decode_record(bytes)?;
             if row.reference.scope != self.catalog.spec.scope
                 || row.reference.definition != family.definition.id
             {
@@ -153,19 +145,53 @@ impl FactStore {
                     "record outside declared scope or family".into(),
                 ));
             }
-            visit(&row)?;
-        }
-        if remaining != 0
-            || input.read(&mut [0; 1])? != 0
-            || super::hex(&hash.finalize()) != seal.sha256
-        {
-            return Err(FactError::Integrity(format!(
-                "wrong frame count, length or digest for {:?}",
-                family.definition.id
-            )));
-        }
-        Ok(())
+            visit(&row)
+        })
     }
+}
+
+pub(super) fn frames(
+    file: &super::Pinned,
+    seal: &super::Seal,
+    count: u64,
+    control: &dyn FactControl,
+    mut visit: impl FnMut(&[u8]) -> Result<(), FactError>,
+) -> Result<(), FactError> {
+    let mut input = file.reader();
+    let mut hash = Sha256::new();
+    let mut remaining = seal.bytes;
+    let mut bytes = Vec::new();
+    for _ in 0..count {
+        if remaining < 4 {
+            return Err(FactError::Integrity("missing frame length".into()));
+        }
+        let mut prefix = [0; 4];
+        control.checkpoint(1, 4)?;
+        input.read_exact(&mut prefix)?;
+        let length = u32::from_be_bytes(prefix) as usize;
+        if length == 0 || length > MAX_WIRE_BYTES || length as u64 > remaining - 4 {
+            return Err(FactError::Integrity("invalid frame length".into()));
+        }
+        bytes.resize(length, 0);
+        for chunk in bytes.chunks_mut(65536) {
+            control.checkpoint(1, chunk.len() as u64)?;
+            input.read_exact(chunk)?;
+        }
+        hash.update(prefix);
+        hash.update(&bytes);
+        remaining -= 4 + length as u64;
+        visit(&bytes)?;
+    }
+    if remaining != 0
+        || input.read(&mut [0; 1])? != 0
+        || super::hex(&hash.finalize()) != seal.sha256
+    {
+        return Err(FactError::Integrity(
+            "wrong frame count, length or digest".into(),
+        ));
+    }
+    control.checkpoint(0, 0)?;
+    Ok(())
 }
 
 fn has_node_ref(value: &Value) -> bool {

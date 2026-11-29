@@ -19,8 +19,9 @@ assert.equal(list?.split('\t')[1], version);
 for (const selector of ['js', 'ts']) {
   const description = JSON.parse(run(['frontend','describe',selector]).stdout);
   assert.equal(description.version,version);
-  assert.deepEqual(description.ir_schema,['graphite-graph-v2']);
-  assert.deepEqual(description.required_capabilities,['graphite.dataset/1']);
+  assert.deepEqual(description.ir_schema,['graphite-graph-v2','graphite-graph-v3']);
+  assert.deepEqual(description.required_capabilities,['graphite.dataset/2']);
+  assert.deepEqual(description.capabilities_by_version,{2:['graphite.dataset/1'],3:['graphite.dataset/2']});
 }
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'graphite-js-cli-'));
@@ -34,6 +35,17 @@ try {
 
   // The normal published archive has an independently inventoried source dataset.
   const facts = JSON.parse(run(['facts','inventory',graph]).stdout).inventory;
+  assert.equal(facts.qualification.counts.claims,4);
+  const compat=path.join(dir,'v2.graphite');
+  run(['build','--lang','js',input,'--interchange-version=2','-o',compat]);
+  const legacyDataset=JSON.parse(run(['facts','inventory',compat]).stdout).inventory;
+  assert.equal(legacyDataset.qualification,undefined);
+  assert.notEqual(legacyDataset.scope,facts.scope);
+  assert.equal(legacyDataset.base_binding,facts.base_binding);
+  const exported=path.join(dir,'qualified-export');
+  run(['facts','export',graph,'-o',exported]);
+  const items=fs.readFileSync(path.join(exported,'qualification.ndjson'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+  assert.deepEqual(items.filter(i=>i.kind==='claim').map(c=>c.coverage.kind),Array(4).fill('complete'));
   assert.deepEqual(facts.families.map(f=>[f.definition.id.name,f.count]),[
     ['InputFile',1],['FunctionDeclaration',1],['CallSyntax',1],['CallEvaluation',1],
   ]);

@@ -94,7 +94,7 @@ internal val graphFiles = setOf(
     "graph.strings", "graph.strings.identity", "graph.nodedata", "graph.metadata", "graph.labels", "graph.nodeindex",
     "graph.nodeoffsets", "graph.typeindex", "graph.comparisons", "graph.classoverview", "graph.resources", "graph.branchdefs",
     "graph.labelprefix", "graph.types", "graph.declared-keys", "graph.declared-presence", "graph.callsite-ordinals",
-    "graph.callsite-string-index", "graph.callsite-string-content.identity", "graph.completeness", FOLD_REPORT_FILE,
+    "graph.callsite-string-index", "graph.callsite-string-content.identity", "graph.completeness", FOLD_REPORT_FILE, QUALIFICATION_FILE,
     "graph.folds.plan.json", FACT_CATALOG, FACT_CATALOG_SEAL
 )
 

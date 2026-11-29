@@ -7,6 +7,7 @@
 //! this importer never chooses one relation and discards another. Declaration
 //! generic types are not emitted for dynamically typed JavaScript artifacts.
 mod dataset;
+pub use dataset::export_dataset_json;
 mod generated_nodes;
 mod node_fields;
 use crate::graph::{Edge, EdgeFamily};
@@ -91,6 +92,16 @@ fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
 /// Existing destinations are never overwritten. Invalid input creates no files;
 /// an I/O error removes the incomplete directory created by this invocation.
 pub fn import_json(reader: impl Read, output: &Path) -> Result<(), ImportError> {
+    import_json_with_dependencies(reader, output, &[])
+}
+
+/// Bind producer-local references to the staged base. External scopes must come from
+/// explicitly supplied, content-bound snapshots; the document cannot select file paths.
+pub fn import_json_with_dependencies(
+    reader: impl Read,
+    output: &Path,
+    dependencies: &[&crate::facts::FactStore],
+) -> Result<(), ImportError> {
     let graph: InputGraph = serde_json::from_reader(reader)?;
     validate(&graph)?;
     let files = encode(&graph)?;
@@ -100,7 +111,7 @@ pub fn import_json(reader: impl Read, output: &Path) -> Result<(), ImportError> 
             std::fs::write(output.join(name), bytes)?;
         }
         if let Some(facts) = graph.facts {
-            facts.write(output)?;
+            facts.write(output, graph.version, dependencies)?;
         }
         Ok(())
     })();
@@ -117,6 +128,7 @@ fn validate(g: &InputGraph) -> Result<(), ImportError> {
     match (g.version, g.required_capabilities.as_deref(), &g.facts) {
         (1, None, None) => {}
         (2, Some([cap]), Some(_)) if cap == dataset::CAPABILITY => {}
+        (3, Some([cap]), Some(_)) if cap == dataset::QUALIFIED_CAPABILITY => {}
         (2, _, _) => {
             return Err(invalid(
                 "version 2 requires the graphite.dataset/1 capability and its facts dataset",

@@ -1,6 +1,6 @@
 // Write the single interchange JSON document one record at a time.
 import fs from 'node:fs';
-import { DATASET_CAPABILITY, datasetRecords } from './dataset.js';
+import { DATASET_CAPABILITY, QUALIFIED_DATASET_CAPABILITY, datasetRecords, type Counts } from './dataset.js';
 import type { SourceGraph } from './analyzer.js';
 import { encodeInterchangeNode } from './graph-node.js';
 
@@ -48,9 +48,15 @@ function writeRecords(fd: number, graph: SourceGraph): void {
   array('nodes', graph.nodes, encodeInterchangeNode);
   array('edges', graph.edges, JSON.stringify);
   array('classOrigins', graph.classOrigins, JSON.stringify);
-  if (graph.version === 2) {
-    if (!graph.facts || graph.requiredCapabilities?.length !== 1 || graph.requiredCapabilities[0] !== DATASET_CAPABILITY)
-      throw new Error('Interchange v2 requires the graphite.dataset/1 capability and a facts dataset');
+  if (graph.version === 2 || graph.version === 3) {
+    const capability = graph.version === 3 ? QUALIFIED_DATASET_CAPABILITY : DATASET_CAPABILITY;
+    if (!graph.facts || graph.requiredCapabilities?.length !== 1 || graph.requiredCapabilities[0] !== capability)
+      throw new Error(`Interchange v${graph.version} requires ${capability} and a facts dataset`);
+    const inventory = graph.facts.spec.qualification;
+    if (graph.version === 2 && (inventory || graph.facts.spec.projections?.length || graph.facts.spec.projection_applicability?.length || graph.facts.qualificationItems))
+      throw new Error('Qualifications and projections require interchange v3');
+    if ((inventory !== undefined) !== (graph.facts.qualificationItems !== undefined))
+      throw new Error('Qualification inventory and item stream must appear together');
     emit(',"requiredCapabilities":');
     emit(JSON.stringify(graph.requiredCapabilities));
     emit(',"facts":{"producerNodeScope":');
@@ -64,7 +70,26 @@ function writeRecords(fd: number, graph: SourceGraph): void {
       emit(JSON.stringify(row));
       first = false;
     }
-    emit(']}');
+    emit(']');
+    if (inventory && graph.facts.qualificationItems) {
+      const kinds = { run: 'runs', basis: 'bases', batch: 'batches', batch_member: 'batch_members',
+        assignment: 'assignments', domain: 'domains', claim: 'claims' } as const;
+      const remaining: Counts = { ...inventory.counts };
+      if (inventory.version !== 1 || Object.values(kinds).some(k => !Number.isSafeInteger(remaining[k]) || remaining[k] < 0))
+        throw new Error('Unsupported qualification inventory');
+      emit(',"qualificationItems":[');
+      first = true;
+      for (const item of graph.facts.qualificationItems) {
+        const key = kinds[item.kind];
+        if (!Object.hasOwn(kinds, item.kind) || --remaining[key] < 0) throw new Error('Qualification exceeds its inventory');
+        if (!first) emit(',');
+        emit(JSON.stringify(item));
+        first = false;
+      }
+      if (Object.values(remaining).some(n => n !== 0)) throw new Error('Incomplete qualification inventory');
+      emit(']');
+    }
+    emit('}');
   } else if (graph.facts || graph.requiredCapabilities) throw new Error('Facts require interchange v2');
   emit('}');
   flush();

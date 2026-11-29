@@ -2,6 +2,7 @@ package io.johnsonlee.graphite.webgraph
 
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.schema.DefinitionId
+import io.johnsonlee.graphite.schema.projection.ProjectionId
 import io.johnsonlee.graphite.schema.FactDataset
 import java.lang.ref.Cleaner
 import java.nio.file.Files
@@ -14,6 +15,9 @@ import java.util.WeakHashMap
 class GraphDatasetSnapshot internal constructor(val graph: Graph, val facts: FactDataset?) : AutoCloseable {
     /** Identity of the exact catalogue bytes retained by this handle. Keep supplied handles open through use. */
     val snapshot get() = GraphFactSnapshots.facts(graph)?.snapshot
+
+    /** Execute the declaration and concrete references retained by this snapshot. */
+    fun project(id: ProjectionId) = GraphFactSnapshots.project(graph, id)
 
     override fun close() {
         try {
@@ -168,6 +172,11 @@ internal object GraphFactSnapshots {
 
     fun facts(graph: Graph): FactDatasetFiles? = synchronized(snapshots) { snapshots[graph] }?.takeIf { it.factBearing }?.dataset
 
+    fun project(graph: Graph, id: ProjectionId) = synchronized(snapshots) {
+        val lease = requireNotNull(snapshots[graph]?.takeIf { it.factBearing }) { "Missing retained fact snapshot" }
+        FactFederation(lease.dataset, lease.supplied).project(id)
+    }
+
     fun bind(graph: Graph, inputs: Collection<GraphDatasetSnapshot>): FactDataset? {
         val lease = synchronized(snapshots) { snapshots[graph] }?.takeIf { it.factBearing } ?: return null
         val owner = lease.dataset
@@ -176,6 +185,7 @@ internal object GraphFactSnapshots {
             lease.inputs = inputs.toList()
             object : FactDataset by owner {
                 override fun records(family: DefinitionId) = owner.records(family, lease.supplied)
+                override fun qualificationItems() = owner.qualificationItems(lease.supplied)
             }
         }
     }
