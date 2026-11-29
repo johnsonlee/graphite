@@ -1438,7 +1438,6 @@ impl DeclaredState {
 /// Optional-summary decoder, deliberately bounded independently of file counts.
 /// Declining an unsupported record keeps the normal query path authoritative.
 fn decode_declared_summary_node(data: &[u8], id: NodeId, tag: u8) -> Option<Node> {
-    use crate::node::{NodeKind, TAG_FIELD_NODE, TAG_PARAMETER_NODE, TAG_RETURN_NODE};
     fn method(c: &mut Cursor<'_>) -> Option<MethodDesc> {
         let declaring_class = c.u32().ok()?;
         let name = c.u32().ok()?;
@@ -1463,32 +1462,8 @@ fn decode_declared_summary_node(data: &[u8], id: NodeId, tag: u8) -> Option<Node
     if c.u32().ok()? != id || c.u8().ok()? != tag {
         return None;
     }
-    let kind = match tag {
-        TAG_FIELD_NODE => NodeKind::Field {
-            declaring_class: c.u32().ok()?,
-            name: c.u32().ok()?,
-            field_type: c.u32().ok()?,
-            is_static: c.bool().ok()?,
-        },
-        TAG_PARAMETER_NODE => NodeKind::Parameter {
-            index: c.i32().ok()?,
-            param_type: c.u32().ok()?,
-            method: method(&mut c)?,
-        },
-        TAG_RETURN_NODE => {
-            let method = method(&mut c)?;
-            let actual_type = if c.bool().ok()? {
-                Some(c.u32().ok()?)
-            } else {
-                None
-            };
-            NodeKind::Return {
-                method,
-                actual_type,
-            }
-        }
-        _ => return None,
-    };
+    // The fields of each kind, in the record's order: generated from the schema.
+    let kind = crate::schema_generated::read_kind_bounded(&mut c, tag, method)?;
     Some(Node { id, kind })
 }
 

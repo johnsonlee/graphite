@@ -420,49 +420,9 @@ fn collect_method_strings<'a>(m: &'a Method, strings: &mut HashSet<&'a str>) {
 
 fn graph_strings(g: &InputGraph) -> HashSet<&str> {
     let mut strings = HashSet::new();
+    // Generated from the schema beside the writer of the same fields (`interchange_generated.rs`).
     for record in &g.nodes {
-        match &record.node {
-            InputNode::IntConstant { .. }
-            | InputNode::DoubleConstant { .. }
-            | InputNode::BooleanConstant { .. }
-            | InputNode::NullConstant => {}
-            InputNode::StringConstant { value } | InputNode::ClassConstant { value } => {
-                strings.insert(value.as_str());
-            }
-            InputNode::LocalVariable {
-                name,
-                var_type,
-                method,
-            } => {
-                strings.extend([name.as_str(), var_type]);
-                collect_method_strings(method, &mut strings);
-            }
-            InputNode::Field {
-                declaring_class,
-                name,
-                field_type,
-                ..
-            } => {
-                strings.extend([declaring_class.as_str(), name, field_type]);
-            }
-            InputNode::Parameter {
-                param_type, method, ..
-            } => {
-                strings.insert(param_type.as_str());
-                collect_method_strings(method, &mut strings);
-            }
-            InputNode::Return {
-                method,
-                actual_type,
-            } => {
-                collect_method_strings(method, &mut strings);
-                strings.extend(actual_type.as_deref());
-            }
-            InputNode::CallSite { caller, callee, .. } => {
-                collect_method_strings(caller, &mut strings);
-                collect_method_strings(callee, &mut strings);
-            }
-        }
+        collect_input_strings(&record.node, &mut strings);
     }
     for m in &g.methods {
         collect_method_strings(m, &mut strings);

@@ -163,6 +163,34 @@ pub const RAW_STRING_FIELDS: &[RawStringField] = &[
     },
 ];
 
+/// The same fields for the kinds a reader takes before a graph is trusted (the optional
+/// declared-key summary): nothing is allocated from a count the record gives, `method` reads a
+/// method within the caller's bounds, and a record that does not fit is declined, not an error.
+pub(crate) fn read_kind_bounded(
+    c: &mut Cursor,
+    tag: u8,
+    method: impl Fn(&mut Cursor) -> Option<MethodDesc>,
+) -> Option<NodeKind> {
+    Some(match tag {
+        TAG_FIELD_NODE => NodeKind::Field {
+            declaring_class: c.u32().ok()?,
+            name: c.u32().ok()?,
+            field_type: c.u32().ok()?,
+            is_static: c.bool().ok()?,
+        },
+        TAG_PARAMETER_NODE => NodeKind::Parameter {
+            index: c.i32().ok()?,
+            param_type: c.u32().ok()?,
+            method: method(c)?,
+        },
+        TAG_RETURN_NODE => NodeKind::Return {
+            method: method(c)?,
+            actual_type: if c.bool().ok()? { Some(c.u32().ok()?) } else { None },
+        },
+        _ => return None,
+    })
+}
+
 /// The fields of the record of `tag`, read from `c` in the record's order. A field the record
 /// leaves to a sidecar is `None` here; `Graph::node` fills it.
 #[inline(always)]

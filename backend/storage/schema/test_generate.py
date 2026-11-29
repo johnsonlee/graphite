@@ -98,11 +98,42 @@ class OneFieldOneLine(unittest.TestCase):
             arm, "let method = MethodDesc::read(c)?;", "let name = if c.bool()? { Some(c.u32()?) } else { None };",
             "NodeKind::Parameter {", "method,", "name,"), arm)
 
-    def test_the_importers_writer_takes_it(self):
-        arm = function(self.changed(generate.RUST_INTERCHANGE), "        InputNode::Parameter { index")
+    def test_the_importers_string_collection_and_writer_take_it(self):
+        text = self.changed(generate.RUST_INTERCHANGE)
+        # Review of #229: the writer looked the new string up and the collection, written by hand, never added it,
+        # so an import with a name no other record held panicked on the missing dictionary entry.
+        collector = function(text, "        InputNode::Parameter { index: _")
         self.assertTrue(in_order(
-            arm, "name: v_name }", "method(data, v_method, dictionary);", "data.push(u8::from(v_name.is_some()));",
-            "if let Some(text) = v_name {", "sid(data, text);"), arm)
+            collector, "name: v_name }", "collect_method_strings(v_method, strings);",
+            "strings.extend(v_name.as_deref());"), collector)
+        writer = function(text, "        InputNode::Parameter { index: v_index")
+        self.assertTrue(in_order(
+            writer, "name: v_name }", "method(data, v_method, dictionary);", "data.push(u8::from(v_name.is_some()));",
+            "if let Some(text) = v_name {", "sid(data, text);"), writer)
+
+    def test_every_string_the_importers_writer_looks_up_is_collected(self):
+        # For the schema as it is and as evolved: a field the writer encodes through the dictionary (`sid(...)`,
+        # `method(...)`) is a field the collection adds, kind by kind.
+        for text in (self.before[generate.RUST_INTERCHANGE], self.after[generate.RUST_INTERCHANGE]):
+            collectors, writers = text.split("fn encode_input_fields")
+            for kind in ("StringConstant", "LocalVariable", "Field", "Parameter", "Return", "CallSite", "ClassConstant"):
+                written = function(writers, f"        InputNode::{kind} {{")
+                collected = function(collectors.split("fn collect_input_strings")[1], f"        InputNode::{kind} {{")
+                looked_up = []
+                for line in (line.strip() for line in written.split("\n")):
+                    if line.startswith(("sid(data, v_", "method(data, v_")):
+                        looked_up.append(line.split("(data, ")[1].split(")")[0].split(",")[0])
+                    elif line.startswith("if let Some(text) = "):  # an optional string: `sid(data, text)` inside
+                        looked_up.append(line.split(" = ")[1].split(" ")[0])
+                self.assertTrue(looked_up, kind)
+                for name in looked_up:
+                    uses = [line for line in collected.split("\n") if "=>" not in line and name + ("." if "as_" in line else ",") in line]
+                    self.assertTrue(uses, f"{kind}: {name} is written and not collected")
+
+    def test_the_bounded_reader_takes_it(self):
+        arm = function(self.changed(generate.RUST), "        TAG_PARAMETER_NODE => NodeKind::Parameter {")
+        self.assertTrue(in_order(
+            arm, "method: method(c)?,", "name: if c.bool().ok()? { Some(c.u32().ok()?) } else { None },"), arm)
 
     def test_no_other_kind_changes(self):
         for path in self.after:

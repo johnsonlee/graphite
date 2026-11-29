@@ -8,6 +8,7 @@
 #   rename <Kind>.<field> <name>     the variant's field has another name
 #   carried <Kind>.<field>           NodeKind keeps this carried field (None when decoded)
 #   interchange <Kind> ...           the kinds the JSON interchange carries
+#   bounded <Kind> ...               the kinds the bounded reader takes (graph.rs, the declared-key summary)
 
 rename EnumConstant.name enum_name
 rename LocalVariable.type var_type
@@ -20,3 +21,5 @@ rename Annotation.member member_name
 carried CallSite.ordinal
 
 interchange IntConstant StringConstant DoubleConstant BooleanConstant NullConstant ClassConstant LocalVariable Field Parameter Return CallSite
+
+bounded Field Parameter Return

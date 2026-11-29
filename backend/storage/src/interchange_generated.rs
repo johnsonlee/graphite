@@ -18,6 +18,45 @@ fn input_tag(node: &InputNode) -> u8 {
     }
 }
 
+/// Adds every string `node`'s record names to `strings`, the table the record's ids index:
+/// a string the writer below looks up and this did not collect has no id.
+fn collect_input_strings<'a>(node: &'a InputNode, strings: &mut HashSet<&'a str>) {
+    match node {
+        InputNode::IntConstant { value: _ } => {}
+        InputNode::StringConstant { value: v_value } => {
+            strings.insert(v_value.as_str());
+        }
+        InputNode::DoubleConstant { value: _ } => {}
+        InputNode::BooleanConstant { value: _ } => {}
+        InputNode::NullConstant => {}
+        InputNode::LocalVariable { name: v_name, var_type: v_var_type, method: v_method } => {
+            strings.insert(v_name.as_str());
+            strings.insert(v_var_type.as_str());
+            collect_method_strings(v_method, strings);
+        }
+        InputNode::Field { declaring_class: v_declaring_class, name: v_name, field_type: v_field_type, is_static: _ } => {
+            strings.insert(v_declaring_class.as_str());
+            strings.insert(v_name.as_str());
+            strings.insert(v_field_type.as_str());
+        }
+        InputNode::Parameter { index: _, param_type: v_param_type, method: v_method } => {
+            strings.insert(v_param_type.as_str());
+            collect_method_strings(v_method, strings);
+        }
+        InputNode::Return { method: v_method, actual_type: v_actual_type } => {
+            collect_method_strings(v_method, strings);
+            strings.extend(v_actual_type.as_deref());
+        }
+        InputNode::CallSite { caller: v_caller, callee: v_callee, line: _, receiver: _, arguments: _ } => {
+            collect_method_strings(v_caller, strings);
+            collect_method_strings(v_callee, strings);
+        }
+        InputNode::ClassConstant { value: v_value } => {
+            strings.insert(v_value.as_str());
+        }
+    }
+}
+
 /// Appends the fields of `node`'s record, in the record's order.
 fn encode_input_fields(data: &mut Vec<u8>, node: &InputNode, dictionary: &HashMap<&str, usize>) {
     let sid = |out: &mut Vec<u8>, s: &str| int(out, dictionary[s]);
