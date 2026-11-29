@@ -246,7 +246,7 @@ cargo build --release --locked --manifest-path "$TRUSTED/Cargo.toml" -p graphite
 
 当 `legacy:true` 时，`inventory` 通过 `coverage_rules` 公布可用规则。`graphite.jvm.gcp.method_body/1` 接受 `coverage` 请求。调用方传入具体 base 的 scope、指向已存 `graphite.legacy.metadata/MethodDeclaration/1` 的记录域，以及精确条件 `{"analysis":"recorded_method_body"}`。目标定义限于 `graphite.legacy.node/CallSiteNode/1` 和 `graphite.legacy.metadata/BranchScope/1`。结论只描述该次构建按实际范围和变换处理的本地方法体。源码语法全集、派生分派目标、其他服务的调用方及运行时行为需要各自的证据。
 
-结果引用方法声明、完整性组件、已绑定的 `AnalysisScope`、命中的方法例外和状态码。清单附带 base、定义和已核验的记录数，调用方可在同一 base 上用 legacy `select` 读取全部 `AnalysisScopeOption` 和 `MethodEvidence`。当声明存在且完整核验过的 GCP1 例外清单中没有该方法时，状态为 `ANALYZED`。缺少绑定证据时覆盖未知。`ANALYZED_WITHOUT_CONTROL_FLOW` 对方法体记录的本地调用给出完整覆盖，对分支范围给出部分覆盖。`INCOMPLETE` 和 `RESOLUTION_FAILED` 返回已知缺口。`NATIVE`、`ABSTRACT` 和 `NO_BODY` 返回未知。无效的方法引用或损坏的证据会导致请求失败。响应列出共享该 base 的每个被选中图的注册代次。
+公开结果字段为 `state`（含已知缺口）、`rule`、`interpretation`、`definition`、`domain`（方法声明引用）、`conditions`、`method_identity`（含返回类型）、`status`（缺少绑定证据时为 null）、`premises` 和 `inventories`。结果引用方法声明、完整性组件、已绑定的 `AnalysisScope`、命中的方法例外和状态码。清单附带 base、定义和已核验的记录数，调用方可在同一 base 上用 legacy `select` 读取全部 `AnalysisScopeOption` 和 `MethodEvidence`。当声明存在且完整核验过的 GCP1 例外清单中没有该方法时，状态为 `ANALYZED`。缺少绑定证据时覆盖未知。`ANALYZED_WITHOUT_CONTROL_FLOW` 对方法体记录的本地调用给出完整覆盖，对分支范围给出部分覆盖。`INCOMPLETE` 和 `RESOLUTION_FAILED` 返回已知缺口。`NATIVE`、`ABSTRACT` 和 `NO_BODY` 返回未知。无效的方法引用或损坏的证据会导致请求失败。响应列出共享该 base 的每个被选中图的注册代次。
 
 `qualification` 操作接受 `scope`、`item_kind`（`run`、`basis`、`batch`、`domain` 或 `claim`）和 `id`，返回已验证的类型化声明。调用方可沿依据键追溯直接生产运行及定位信息或派生前提，也可从覆盖声明追溯范围父项。运行响应还提供 `run_provenance`，存在显式旧索引时解析该映射。条目不存在或种类错误均报错。查询不从数据集整体的运行列表猜测生产者；scope 和条目种类都是查询身份的一部分。
 

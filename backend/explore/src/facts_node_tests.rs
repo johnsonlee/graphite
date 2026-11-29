@@ -685,6 +685,79 @@ async fn gcp1_qualifies_only_local_recorded_body_facts_of_the_exact_stored_metho
     let absent = both(&app, &query(old, 0, 0)).await;
     assert_eq!(absent["result"]["state"], json!({"kind":"unknown"}));
     assert_eq!(absent["qualification_available"], false);
+    let component = &absent["result"]["premises"][1];
+    let selected_component = both(
+        &app,
+        &json!({"legacy":true,"graphs":["old"],"operation":{
+            "kind":"select","selection":{"definition":component["definition"],"predicates":[{
+                "op":"equals","role":"name","value":{"kind":"string","value":"graph.completeness"}
+            }]}
+        }}),
+    )
+    .await;
+    let stored = &selected_component["records"][0]["record"];
+    assert_eq!(&stored["reference"], component);
+    assert_eq!(stored["roles"]["present"]["value"], false);
+    assert_eq!(stored["roles"]["attached"]["value"], false);
+    let body = both(&app, &query(base, 1, 1)).await;
+    let options = both(&app, &json!({"legacy":true,"graphs":["body"],"operation":{
+        "kind":"select","selection":{"definition":body["result"]["inventories"][0]["definition"]},"follow":["scope"]
+    }})).await;
+    assert_eq!(options["records"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        options["related_records"][0]["record"]["reference"],
+        body["result"]["premises"][2]
+    );
+    assert_eq!(
+        options["records"][0]["record"]["roles"]["value"]["value"]["text"]["value"],
+        "app"
+    );
+    let mut timed = query(base, 0, 0);
+    timed["timeout_ms"] = json!(0);
+    let (status, error) = request(&app, &timed).await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(error["code"], "facts_timeout");
+    assert_eq!(error["execution_complete"], false);
+    assert!(error.get("result").is_none());
+    // Exhaust a work budget after validating the method declaration, during the GCP scan.
+    let store = graphite_storage::facts::LegacyFactStore::open(
+        &GraphSource::open(&work.0.join("body")).unwrap(),
+    )
+    .unwrap();
+    let probe = &query(base, 1, 1)["operation"];
+    let method: graphite_schema::RecordRef =
+        serde_json::from_value(probe["domain"]["reference"].clone()).unwrap();
+    let work_units = std::cell::Cell::new(0_u64);
+    graphite_storage::facts::FactInventory::scan_controlled(
+        &store,
+        &method.definition,
+        &|w, _| {
+            work_units.set(work_units.get() + w);
+            Ok(())
+        },
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    let remaining = std::cell::Cell::new(work_units.get() + 5);
+    let budget = |w, _| {
+        remaining.set(
+            remaining
+                .get()
+                .checked_sub(w)
+                .ok_or(graphite_storage::facts::FactError::Interrupted)?,
+        );
+        Ok(())
+    };
+    let interrupted = store.method_body_coverage(
+        &serde_json::from_value(probe["definition"].clone()).unwrap(),
+        &method,
+        &serde_json::from_value(probe["conditions"].clone()).unwrap(),
+        &budget,
+    );
+    assert!(matches!(
+        interrupted,
+        Err(graphite_storage::facts::FactError::Interrupted)
+    ));
     let valid = query(base, 0, 0);
     let mut wrong_conditions = valid.clone();
     wrong_conditions["operation"]["conditions"] = json!({"analysis":"dynamic_dispatch"});
