@@ -55,7 +55,7 @@ final class AppleDataset {
         let args: Object = ["kind": "list", "ordered": true, "allow_duplicates": true, "element": Self.node]
         let calls = position.merging(["callee_usr": Self.role(Self.string), "caller_usr": Self.role(Self.string, required: false),
             "site": Self.role(Self.node), "dynamic": Self.role(Self.bool), "explicit_arguments": Self.role(args, required: false)]) { _, new in new }
-        let families: [(String, String, Object, Int)] = [
+        var families: [(String, String, Object, Int)] = [
             ("InputSource", "Selected source or supplemental syntax file and the observations available for that path.",
              ["file": Self.role(Self.string), "selected": Self.role(Self.bool), "index_occurrences": Self.role(Self.bool),
               "syntax": Self.role(Self.bool)], sources.count),
@@ -67,19 +67,47 @@ final class AppleDataset {
             ("CallOccurrence", "An indexed call occurrence. Explicit arguments exist only when source syntax matched its position.",
              calls, model.calls.count),
         ]
-        var inventory: [Object] = families.map { ["definition": Self.definition($0.0, $0.1, $0.2), "count": $0.3] }
+        let compiler = writer.carriesQualifications ? model.compilerIndex : nil
+        if let compiler { families += Self.compilerFamilies(compiler) }
+        var inventory: [Object] = families.map { name, meaning, roles, count in
+            var definition = Self.definition(name, meaning, roles)
+            if name == "CompilerUnitRecord" || name == "CompilerRecordOccurrence" {
+                definition["dependencies"] = [Self.id("CompilerRecord")]
+            }
+            return ["definition": definition, "count": count]
+        }
         func claim(_ family: String, domain: String, aspect: String = "observations", gap: String? = nil) -> Object {
             let coverage: Object = gap.map { ["kind": "partial", "gaps": [$0]] } ?? ["kind": "complete"]
             return ["scope": Self.records, "definition": Self.id(family), "domain": domain,
                     "conditions": ["positions": "one-based line and UTF-8 column", "aspect": aspect], "coverage": coverage]
         }
-        let claims = families.map { claim($0.0, domain: "enumerated \($0.0) inventory of this index adapter run") }
+        let claims = families.map { family in
+            let domain: String
+            switch family.0 {
+            case "CompilerRecord":
+                domain = "distinct named records referenced by the enumerated units for the selected Swift files"
+            case "CompilerUnitRecord":
+                domain = "native record dependencies of enumerated units for the selected Swift files"
+            case "CompilerRecordOccurrence":
+                domain = "explicit declarations, definitions and calls, and occurrences bearing baseOf, in the selected Swift records"
+            default:
+                domain = "enumerated \(family.0) inventory of this index adapter run"
+            }
+            return claim(family.0, domain: domain)
+        }
         let missingSyntax = model.calls.contains { syntax[$0.position.path]?.calls[$0.position] == nil }
         let separatesSourceSyntax = writer.carriesQualifications
         let gap = separatesSourceSyntax && !model.calls.isEmpty ? "The compiler index does not attest the parsed source bytes."
             : (missingSyntax ? "Some indexed calls had no matching source syntax." : nil)
         var coverage = claims + [claim("CallOccurrence", domain: "explicit arguments at indexed call positions",
             aspect: "explicit-arguments", gap: gap)]
+        if let compiler {
+            let ownedFiles = Set(compiler.memberships.map(\.file))
+            let missing = !selected.intersection(model.filesWithOccurrences).isSubset(of: ownedFiles)
+            coverage += [claim("CompilerUnitRecord", domain: "selected source paths with indexed occurrences",
+                               aspect: "source-path-membership",
+                               gap: missing ? "Some indexed paths have no observed Swift compiler unit-record dependency." : nil)]
+        }
         var parsed: [(SyntaxCall, String)] = []
         if separatesSourceSyntax {
             for path in syntax.keys.sorted() {
@@ -144,6 +172,7 @@ final class AppleDataset {
         }
         try writer.declareDataset(recordScope: Self.records, nodeScope: Self.nodes, spec: Self.data(spec))
         for item in qualification { try writer.addQualification(Self.data(item)) }
+        if let compiler { try writeCompilerRecords(compiler) }
         for (i, entry) in parsed.enumerated() {
             let (call, digest) = entry
             try row("ParsedCallSyntax", i, ["file": Self.text(call.position.path), "source_sha256": Self.text(digest),
@@ -225,6 +254,58 @@ final class AppleDataset {
             try row("PositionMatchedArguments", index, ["indexed_call": Self.value("record_ref", Self.reference("CallOccurrence", index)),
                 "syntax": Self.value("record_ref", Self.reference("ParsedCallSyntax", syntax)), "source_alignment": Self.text("unverified"),
                 "legacy_argument_nodes": Self.value("list", arguments.map(Self.nodeRef))])
+        }
+    }
+}
+
+private extension AppleDataset {
+    static func compilerFamilies(_ compiler: CompilerIndexEvidence) -> [(String, String, Object, Int)] {
+        let record = role(["kind": "record_ref", "definition": id("CompilerRecord")])
+        let bits = ["kind": "u64"]
+        let relation: Object = ["kind": "record", "fields": ["usr": role(string), "roles": role(bits)]]
+        let relations: Object = ["kind": "list", "element": relation, "ordered": true, "allow_duplicates": true]
+        return [
+            ("CompilerRecord", "Named libIndexStore record referenced by a selected Swift file in this index store. " +
+             "Its native name identifies an index record within this snapshot.", ["name": role(string)], compiler.records.count),
+            ("CompilerUnitRecord", "A compiler unit's native dependency on a record for a selected Swift file. " +
+             "Unit names, target triples and output spellings are compiler-reported within this store. " +
+             "A dependency does not attest source bytes, compiler flags or an Xcode target name.",
+             ["record": record, "unit": role(string), "module": role(string), "file": role(string),
+              "target": role(string, required: false), "output": role(string, required: false), "system": role(bool)],
+             compiler.memberships.count),
+            ("CompilerRecordOccurrence", "Explicit declaration, definition or call, or an occurrence bearing a baseOf relation, " +
+             "read from the named native record. Symbol kind and role bits use the libIndexStore C ABI. " +
+             "Relations retain the record's order. The owning units are the units referencing this record.",
+             ["record": record, "usr": role(string), "name": role(string), "symbol_kind": role(number), "roles": role(bits),
+              "line": role(number), "utf8_column": role(number), "relations": role(relations)],
+             compiler.records.values.reduce(0) { $0 + $1.count })
+        ]
+    }
+
+    func writeCompilerRecords(_ compiler: CompilerIndexEvidence) throws {
+        let names = compiler.records.keys.sorted()
+        let ordinals = Dictionary(uniqueKeysWithValues: names.enumerated().map { ($1, $0) })
+        func record(_ name: String) -> Object { Self.value("record_ref", Self.reference("CompilerRecord", ordinals[name]!)) }
+        func bits(_ flags: UInt64) -> Object { Self.value("u64", String(flags)) }
+        var occurrence = 0
+        for (i, name) in names.enumerated() {
+            try row("CompilerRecord", i, ["name": Self.text(name)])
+            for obs in compiler.records[name]! {
+                let links = obs.relations.map { Self.value("record", ["usr": Self.text($0.usr), "roles": bits($0.roles)]) }
+                try row("CompilerRecordOccurrence", occurrence, ["record": record(name), "usr": Self.text(obs.usr),
+                    "name": Self.text(obs.name), "symbol_kind": Self.value("u32", obs.kind), "roles": bits(obs.roles),
+                    "line": Self.value("u32", obs.line), "utf8_column": Self.value("u32", obs.column),
+                    "relations": Self.value("list", links)])
+                occurrence += 1
+            }
+        }
+        for (i, membership) in compiler.memberships.enumerated() {
+            let unit = membership.unit
+            var roles = ["record": record(membership.record.name), "module": Self.text(membership.record.module),
+                         "file": Self.text(membership.file), "unit": Self.text(unit.name), "system": Self.value("bool", unit.system)]
+            if !unit.target.isEmpty { roles["target"] = Self.text(unit.target) }
+            if !unit.output.isEmpty { roles["output"] = Self.text(unit.output) }
+            try row("CompilerUnitRecord", i, roles)
         }
     }
 }

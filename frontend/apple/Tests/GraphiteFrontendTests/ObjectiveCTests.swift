@@ -183,6 +183,21 @@ final class ObjectiveCTests: XCTestCase {
         XCTAssertEqual(result.summary.methods, 12)
         XCTAssertEqual(result.summary.fields, 17)
         XCTAssertEqual(result.summary.callSites, 2)
+        let chunks = try IRStream.chunks(of: Data(contentsOf: out))
+        let dataset = try XCTUnwrap(chunks.compactMap { chunk -> GraphiteIRDatasetSpec? in
+            if case .dataset(let spec) = chunk.chunk { return spec }
+            return nil
+        }.first)
+        let spec = try XCTUnwrap(JSONSerialization.jsonObject(with: dataset.specJson) as? [String: Any])
+        let claims = try XCTUnwrap(spec["coverage"] as? [[String: Any]])
+        let availability = try XCTUnwrap(claims.first { ($0["conditions"] as? [String: String])?["aspect"] == "source-path-membership" })
+        XCTAssertEqual((availability["coverage"] as? [String: Any])?["kind"] as? String, "partial")
+        XCTAssertFalse(chunks.contains { chunk in
+            guard case .factRecord(let bytes) = chunk.chunk,
+                  let row = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                  let reference = row["reference"] as? [String: Any] else { return false }
+            return (reference["definition"] as? [String: String])?["name"] == "CompilerUnitRecord"
+        })
         let decoded = try DecodedIR(url: out)
         XCTAssertEqual(decoded.header.options["files"], "2")
         XCTAssertEqual(decoded.header.options["swift_files"], "0")

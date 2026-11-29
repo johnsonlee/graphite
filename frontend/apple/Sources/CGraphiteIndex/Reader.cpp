@@ -19,6 +19,8 @@ using UnitVisitor = bool (*)(void *, GIndexString);
     F(void, unit_reader_dispose, (Object)) \
     F(GIndexString, unit_reader_get_working_dir, (Object)) \
     F(void, unit_reader_get_modification_time, (Object, int64_t *, int64_t *)) \
+    F(GIndexString, unit_reader_get_target, (Object)) \
+    F(GIndexString, unit_reader_get_output_file, (Object)) \
     F(GIndexString, unit_reader_get_module_name, (Object)) \
     F(bool, unit_reader_dependencies_apply_f, (Object, void *, Visitor)) \
     F(unsigned, unit_dependency_get_kind, (Object)) \
@@ -103,6 +105,8 @@ bool gindex_swift_records(GIndex *index, void *context, GIndexRecordReceiver rec
         if (!reader) { index->report(issue, unitName.c_str(), error); return false; }
         int64_t seconds, nanos;
         index->unit_reader_get_modification_time(reader, &seconds, &nanos);
+        const auto target = index->unit_reader_get_target(reader);
+        const auto output = index->unit_reader_get_output_file(reader);
         auto dependency = [&](Object dep) {
             // INDEXSTORE_UNIT_DEPENDENCY_RECORD = 2. Unit and file dependencies
             // do not carry the compiler's occurrence records.
@@ -112,7 +116,7 @@ bool gindex_swift_records(GIndex *index, void *context, GIndexRecordReceiver rec
             auto module = index->unit_dependency_get_modulename(dep);
             if (!module.length) module = index->unit_reader_get_module_name(reader);
             receive(context, path, index->unit_reader_get_working_dir(reader),
-                    module, index->unit_dependency_get_name(dep), index->unit_dependency_is_system(dep), seconds, nanos);
+                    module, index->unit_dependency_get_name(dep), name, target, output, index->unit_dependency_is_system(dep), seconds, nanos);
             return true;
         };
         bool ok = index->unit_reader_dependencies_apply_f(reader, &dependency, visit<decltype(dependency), Object>);

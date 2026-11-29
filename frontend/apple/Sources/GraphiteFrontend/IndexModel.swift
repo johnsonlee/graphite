@@ -121,6 +121,7 @@ public struct IndexModel {
     public fileprivate(set) var filesWithOccurrences = Set<String>()
     public var types: [TypeDecl] = []
     public var members: [MemberDecl] = []
+    var compilerIndex: CompilerIndexEvidence?
     var baseRelations: [IndexedBaseRelation] = []
     var declarationOccurrences: [IndexedDeclaration] = []
     public var supertypes: [SupertypeRelation] = []
@@ -225,12 +226,13 @@ public final class IndexReader {
         return nil
     }
 
-    public func read(files: [String]) throws -> IndexModel {
+    public func read(files: [String], includeCompilerRecords: Bool = false) throws -> IndexModel {
         let paths = Set(files.map(SourcePosition.canonical))
         let swift = paths.filter { $0.hasSuffix(".swift") }
         let raw = try swift.isEmpty ? nil : RawIndexReader(store: storePath, library: libraryPath)
         let catalog = try raw?.records(files: swift) ?? [:]
         var model = IndexModel()
+        if includeCompilerRecords { model.compilerIndex = CompilerIndexEvidence() }
         var observed = Set<IndexedDeclaration>()
         var bases = Set<IndexedBaseRelation>()
         var seen = Set<String>()
@@ -253,8 +255,10 @@ public final class IndexReader {
             // IndexStoreDB returns [] for both an empty record and an unreadable
             // one. If a unit references it, distinguish those cases before saving.
             // Multiple records always need the complete compiler contexts.
-            if occurrences.isEmpty, let records, let raw {
-                occurrences = try raw.occurrences(file: file, records: records)
+            if let records, let raw, occurrences.isEmpty || includeCompilerRecords {
+                let needsLegacy = occurrences.isEmpty
+                let decoded = try raw.occurrences(file: file, records: records, legacy: needsLegacy, evidence: model.compilerIndex)
+                if needsLegacy { occurrences = decoded }
             }
             guard !occurrences.isEmpty else { continue }
             model.filesWithOccurrences.insert(file)

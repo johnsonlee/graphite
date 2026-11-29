@@ -122,7 +122,7 @@ public struct Frontend {
 
         progress(Progress(phase: "index", done: 0, total: files.count))
         let reader = try IndexReader(storePath: storePath, libraryPath: libraryPath)
-        let model = try reader.read(files: files)
+        let model = try reader.read(files: files, includeCompilerRecords: true)
         guard !model.filesWithOccurrences.isEmpty else {
             throw FrontendError.noIndexedSources(store: storePath, files: files.count)
         }

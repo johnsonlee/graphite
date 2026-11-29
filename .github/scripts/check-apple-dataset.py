@@ -20,13 +20,17 @@ def check(cli, graph):
         if family["definition"]["id"]["namespace"] == "graphite.apple.index"
     }
     qualified = "qualification" in inventory
-    syntax_families = {"CoverageDomain", "ParsedCallSyntax", "PositionMatchedArguments", "MatchCallPosition"} if qualified else set()
+    syntax_families = {"CoverageDomain", "ParsedCallSyntax", "PositionMatchedArguments", "MatchCallPosition",
+                       "CompilerRecord", "CompilerUnitRecord", "CompilerRecordOccurrence"} if qualified else set()
     assert set(counts) == syntax_families | {"InputSource", "TypeDeclaration", "MemberDeclaration", "DeclarationOccurrence", "BaseRelationOccurrence", "CallOccurrence"}, counts
     rows = {}
+    compiler_records = set()
     for family, count in counts.items():
         *records, summary = facts("select", "--namespace", "graphite.apple.index", "--name", family, "--version", "1")
         assert summary["execution_complete"] and summary["records_emitted"] == count == len(records)
         assert all(item["record"]["reference"]["scope"] == inventory["scope"] for item in records)
+        if family == "CompilerRecord":
+            compiler_records = {item["record"]["reference"]["id"] for item in records}
         rows[family] = [item["record"]["roles"] for item in records]
 
     sources = {row["file"]["value"] for row in rows["InputSource"] if row["selected"]["value"]}
@@ -55,6 +59,19 @@ def check(cli, graph):
         syntax = rows["ParsedCallSyntax"]
         assert any(row["arguments"]["value"] for row in syntax)
         assert all(len(row["source_sha256"]["value"]) == 64 for row in syntax)
+        def record(row):
+            ref = row["record"]["value"]
+            assert ref["scope"] == inventory["scope"] and ref["definition"] == {
+                "namespace": "graphite.apple.index", "name": "CompilerRecord", "version": "1"}
+            return ref["id"]
+
+        units = rows["CompilerUnitRecord"]
+        observed = rows["CompilerRecordOccurrence"]
+        assert compiler_records == {record(unit) for unit in units}
+        assert observed and {record(row) for row in observed} <= compiler_records
+        assert {row["module"]["value"] for row in units} >= {"AcmeShop", "AcmeShopTool"}
+        assert all(unit["unit"]["value"] and unit["target"]["value"] for unit in units)
+        assert all("source_sha256" not in unit for unit in units)
         claims = [c for c in inventory["coverage"] if c["definition"]["name"] == "CallOccurrence" and
                   c["conditions"].get("aspect") == "explicit-arguments"]
         assert len(claims) == 1 and claims[0]["coverage"]["kind"] == "partial", claims
