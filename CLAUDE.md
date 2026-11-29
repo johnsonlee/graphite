@@ -1074,6 +1074,48 @@ beans and points (unit-tested without a graph) and prove the extraction with rea
 bytecode: the first real build listed an annotation type as a bean because it carried
 `@Service`. Append a new MCP tool after the existing ones; tests and clients index the list.
 
+### Count Instructions When the Host Cannot Hold Still
+
+Loading CPU came out 3% to 6% above the base in four pairs of the pressure protocol, on a
+host whose two base cells differed by 9%: a repeated direction and no decidable size. `valgrind
+--tool=callgrind` on one graph's load gave the answer in two runs: +1.27% instructions, every
+one of them in the forward adjacency build, where this PR's check that no arc points past the
+last node searched each row as it was decoded. Done once over the whole target array (the
+largest target decides; the offending row is looked up only to report it) it costs +0.30%
+and refuses the same graphs (Attempt328). When a difference repeats in direction and drowns
+in run-to-run spread, measure something the scheduler cannot move (instructions, allocations,
+bytes read), attribute it to a function, and only then go back to wall and CPU time. And a
+safety check belongs where the data is already in one array, not inside the loop that
+produces it.
+
+When a table and the sentence under it disagree, the table is right: an earlier version of
+the acceptance text said three cases were "not slower in either order" above a table that
+showed two cells slower. Generate such sentences from the numbers (the judging script now
+prints the no-tolerance reading: slower in both orders, faster in both, direction follows
+the order), and state the stricter reading next to the tolerant one when a reviewer holds
+you to it.
+
+### A Second Server Is a Contract: Run the Suite That Compares Them
+
+The wiring view passed its unit tests, its end-to-end script and the MCP smoke test, and
+failed CI on five pushes in a row, in the one step not run locally: `backend/bench/parity.py`
+starts the legacy Kotlin server beside the Rust one, compares their OpenAPI documents, and
+fails when the document declares a route the suite never calls. A route only the Rust server
+has goes in `RUST_ONLY_PATHS` with behaviour checks of its own in `check_service`. Three more
+things the review of that view found, all of one kind (a new surface that skipped what its
+neighbours do): it ran outside the execution guard (every route that walks a graph takes a
+permit, runs on a blocking thread, and counts its work against a budget and a deadline; an
+output limit is not a work bound when the work is a pass over the graph), it kept the first
+string of an annotation's array where the framework defines every element (`@Bean(name =
+{...})` are aliases of one bean), and the service-level check was never run. Before pushing
+a new route: build `:explore:shadowJar`, serve the same graphs from both servers, and run
+`parity.py` and `mcp-smoke.py`. Pick the fixture jar by name: `ls core-*.jar | head -1`
+found a javadoc jar a publication rehearsal had left in `build/libs`, and a graph of HTML
+files answered `known: false` for every type.
+
+A step's job status is also the status of everything after it: with the parity step red, the
+CLI differentials and three end-to-end checks after it were skipped, not passed.
+
 ### One Definition Means Generated, and the Compiler Is the Checklist
 
 The node record had five hand-written codecs in two languages, then one schema the five were
@@ -1097,6 +1139,14 @@ reader, importer writer), and the review did not accept "checked" as "defined on
   their own; a generator checked only against its own output proves nothing.
 - A generated name is linted like any other (`class_` failed detekt's `VariableNaming`), and a
   file `include!`d or declared `#[rustfmt::skip]` is still compiled under `-D warnings`.
+- "Every codec" has to be counted from the code, not from memory. The first version generated
+  seven and left two written by hand: the importer's string collection (its `match` used `..`,
+  so a new string field compiled and then panicked in the generated writer looking up a string
+  nobody collected) and a bounded decoder in `graph.rs`. Grep for every construction and
+  destructuring of the model before saying the list is complete, give generated patterns
+  every field by name (no `..`), and run the evolution for real: `rehearse-evolution.py` adds
+  a field in a copy of the workspace, compiles it and round-trips an import, which is the
+  check that would have caught it.
 
 ### A Status Needs a Real Input Behind It
 

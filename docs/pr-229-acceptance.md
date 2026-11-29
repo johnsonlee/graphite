@@ -59,7 +59,7 @@ chain is a use-case acceptance test. What is not solved is stated as not solved.
 | 3 | Data safety and corruption | Addressed, with an explicit contract: same-size damage is detected only by verification | `truncation.txt`, `bitflip-fuzz.txt`, `jvm-storage-safety.txt` |
 | 4 | JVM/Rust error and JSON drift | Addressed for every case the differential covers (60 of 228 diverged at baseline, 0 now). Full engine equivalence is not proven | `cli-differential.txt` |
 | 5 | Query service: paging, wide hierarchy, capabilities | Addressed, with stated limits | `query-service.txt` |
-| 6 | Memory/scale: process-wide ids, max-id-sized indexes | Repeated-build drift fixed. Every writer bounds the id space by the node count (the loader numbers from 1, the importer refuses a gap, the JVM writer refuses a span past 4× the nodes or 2^20 more), so every per-id index is proportional to the node count. On the final head the 73-case multi-graph pressure protocol passes the repository's p50, p95, CPU and RSS rules in both orders (author-run, Linux) | section 6 |
+| 6 | Memory/scale: process-wide ids, max-id-sized indexes | Repeated-build drift fixed. Every writer bounds the id space by the node count (the loader numbers from 1, the importer refuses a gap, the JVM writer refuses a span past 4× the nodes or 2^20 more), so every per-id index is proportional to the node count. On the final head the 73-case multi-graph pressure protocol passes the repository's p50 and p95 rules for every case in both orders, peak RSS is within 5%, and loading costs +0.3% instructions (author-run, Linux; CPU time is not decidable on that host, and the review's no-tolerance reading is not shown) | section 6 |
 | 7 | Engineering: scheduling-sensitive tests, slow verification | Ten scheduling-, order- or host-sensitive tests made deterministic, and the product race one of them exposed fixed. The complete path is measured per job and task; its two serial stages run in parallel (locally 9.4→7.2 min and 2.1→1.1 min; hosted medians 17.5→16.4 min for the unit-test job and 18.4→16.1 for the Rust job, over 10 to 18 runs a side). The longest job, the benchmark, is unchanged | section 7 |
 | 8 | Framework-semantic extension layer | The documented extension write API now exists (it did not), and a framework layer exists at read time: container rules as data, with two views over what a graph persists, endpoints and dependency-injection wiring (REST, MCP, capabilities). No frontend knows a framework | section 8 |
 
@@ -306,12 +306,12 @@ one schema made a missed edit a test failure; a new field was still an edit in e
 | --- | --- |
 | `frontend/jvm/webgraph/.../GeneratedNodeRecords.kt` | the tag of a node, its strings, the writer and the reader of `graph.nodedata`; the required-file list |
 | `frontend/jvm/core/.../GeneratedNodeSpill.kt` | the build spill's writer and reader (`MmapGraphBuilder`) |
-| `backend/storage/src/schema_generated.rs` | the tags and their class names, the record reader (`Node::read`), the fixed-offset string fields (`RAW_STRING_FIELDS`), the required-file list (`REQUIRED_ENTRIES`) |
-| `backend/storage/src/interchange_generated.rs` | the JSON importer's writer |
+| `backend/storage/src/schema_generated.rs` | the tags and their class names, the record reader (`Node::read`), the bounded reader of the three kinds the declared-key summary decodes before a graph is trusted, the fixed-offset string fields (`RAW_STRING_FIELDS`), the required-file list (`REQUIRED_ENTRIES`) |
+| `backend/storage/src/interchange_generated.rs` | the JSON importer's string collection and its writer |
 
 The hand-written codecs are gone (`NodeRecordCodec.kt` 319 → 14 lines, 200 lines of
-`MmapGraphBuilder.kt`, the `match` of `Node::read`, the importer's `match`, the offset table,
-two of the three required-file lists). The generated text is plain code with one function per
+`MmapGraphBuilder.kt`, the `match` of `Node::read`, the importer's two `match`es, the bounded
+decoder in `graph.rs`, the offset table, two of the three required-file lists). The generated text is plain code with one function per
 kind and the same reads and writes in the same order as the code it replaced; the files are
 checked in, and `test_generate.py` (in `build.yml` and `rust.yml`) fails when one of them is
 not what the generator writes.
@@ -327,14 +327,24 @@ field that follows the naming rules needs none.
 
 | | Result |
 | --- | --- |
-| Baseline (`70f908c`) | seven hand edits, none of them forced: JVM writer, JVM reader, JVM string collection, spill writer, spill reader, Rust reader, importer writer. `CallSiteNode.origin` was lost in the spill this way before a test caught it |
-| Before this change (`f255810`) | the same seven edits; CI names each one that was missed (the golden records) |
+| Baseline (`70f908c`) | nine hand edits, none of them forced: JVM writer, JVM reader, JVM string collection, spill writer, spill reader, Rust reader, Rust bounded reader, importer string collection, importer writer. `CallSiteNode.origin` was lost in the spill this way before a test caught it |
+| Before this change (`f255810`) | the same nine edits; CI names each one the golden records reach |
+| First generated version (`29f2191`) | seven of the nine were generated. The review added the field and its two model properties and ran an import: the importer's string collection, still written by hand, never collected the new string, and the generated writer panicked looking it up (`no entry found for key`). The bounded reader in `graph.rs` was hand-written too |
 | Candidate | `generate.py` rewrites all four files from the one line. `cargo check` then stops on `NodeKind::Parameter has no field named name` and `InputNode::Parameter does not have a field named name`, and `:core:compileKotlin` on `Too many arguments for constructor(...): ParameterNode` and `Unresolved reference 'name'`: the three models, and nothing else, are left to edit (run here, then restored) |
 
-Committed tests: `test_generate.py`, 18 cases. The worked example as assertions on every
+*The evolution, run.* `backend/storage/schema/rehearse-evolution.py` (in `rust.yml`) does the
+worked example for real in a copy of the workspace: the one schema line, the generator, the
+field in `NodeKind::Parameter` and in the importer's `InputNode::Parameter`, and nothing
+else; then it compiles `graphite-storage` and imports a graph whose parameter carries a name
+no other record holds, loads it and reads the name back, with an absent name and the record
+after it. With the optional-string collection taken out of the generator it fails with the
+review's panic; with it, it passes (14 s here).
+
+Committed tests: `rehearse-evolution.py`, and `test_generate.py`, 20 cases. The worked example as assertions on every
 generated codec (the writer, reader and string collection of `graph.nodedata`, the spill's
-writer and reader, the Rust reader, the importer's writer, each with the new field in the
-record's order; no other kind's code changes); a string field added in front of a kind moves
+writer and reader, the Rust reader and bounded reader, the importer's string collection and
+writer, each with the new field in the record's order; no other kind's code changes; every
+string the importer's writer looks up is one its collection adds, kind by kind); a string field added in front of a kind moves
 the fixed offsets behind it; a file made mandatory in `graph-files.txt` is mandatory in both
 languages; and eight refusals (an encoding no codec knows, a field named twice, a tag reused or
 skipped, a binding for a field the schema lacks, a custom constructor that leaves a new field
@@ -554,18 +564,21 @@ one lookup), which keeps the readers' hot paths as they were; a sparse layout wa
 not built, because it buys nothing for a graph inside the bound and adds a branch to every
 node lookup. A graph saved before the bound, however sparse, still loads.
 
-**Performance on the final head: every case inside the repository's tolerances.** The
-73-case multi-graph pressure protocol (`graphite-benchmark local-query --workload regression
---mode measure`: every request spans 64 graphs, concurrency 4, 2 warm-ups and 20 pressure
-samples per case and arm, then 40 isolated samples at concurrency 1 for a case whose pressure
-p50 is under 100 ms; nearest-rank quantiles, complete responses), base `70f908c` against the
-release binary of `29f2191` (this PR's Rust sources), on 64 graphs the base built from the
-four pinned JARs (legacy layout; `graphs.tsv` SHA-256 `0ff097e6…980eed`), once in each order
-(binaries: base `560f1641…fb3342`, candidate `8c86fb2e…b0e089`). Judged by the rules of `CLAUDE.md`,
-declared before the run: a latency within 100 ms or 5% of the base; p50 and p95 as intervals
-over the two base and the two candidate cells (FAIL only when every candidate cell is past
-every base cell by more than the tolerance); a cheap case's tail from the isolated stage, with
-its pressure p95 as a collision bound; CPU and peak RSS within 5%.
+**Performance on the final head.** The 73-case multi-graph pressure protocol
+(`graphite-benchmark local-query --workload regression --mode measure`: every request spans
+64 graphs, concurrency 4, 2 warm-ups and 20 pressure samples per case and arm, then 40
+isolated samples at concurrency 1 for a case whose pressure p50 is under 100 ms; nearest-rank
+quantiles, complete responses), base `70f908c` against this head's release binary, on 64
+graphs the base built from the four pinned JARs (legacy layout; `graphs.tsv` SHA-256
+`0ff097e6…980eed`), once in each order (binaries: base `560f1641…fb3342`, candidate
+`e9bfed4b…74758c`). The reports, the judging script and the loading measurements are in this
+PR's history under `docs/pr-229-evidence/final-pressure/` at commit `9c18002` (removed from
+the tree by the commit after it, as the earlier evidence was).
+
+*By the rules of `CLAUDE.md`*, declared before the run (a latency within 100 ms or 5% of the
+base; p50 and p95 as intervals over the two base and the two candidate cells, FAIL only when
+every candidate cell is past every base cell by more than the tolerance; a cheap case's tail
+from the isolated stage, its pressure p95 kept as a collision bound):
 
 | | Result |
 | --- | --- |
@@ -574,37 +587,74 @@ its pressure p95 as a collision bound; CPU and peak RSS within 5%.
 | collision bound, 66 cheap cases | PASS 66 |
 | errors, incomplete responses | none in either order |
 
+*Without a tolerance*, which is the stricter reading the review holds this PR to, the same
+samples say:
+
+| Pressure stage, 73 cases | Slower in both orders | Faster in both | Direction follows the order |
+| --- | ---: | ---: | ---: |
+| p50 | 18 | 13 | 42 |
+| p95 | 16 | 25 | 32 |
+
 The seven cases with a pressure p50 of 50 ms or more, ms, base AB/BA → candidate AB/BA:
 
 | Case | p50 | p95 |
 | --- | --- | --- |
-| `shape-group-count` | 267.7/269.9 → 252.8/211.4 | 335.1/363.9 → 290.8/296.7 |
-| `shape-with-aggregate` | 246.5/251.0 → 252.0/222.9 | 318.4/276.4 → 298.6/281.9 |
-| `shape-count-traversal` | 168.1/164.2 → 166.7/161.8 | 185.8/212.0 → 200.9/209.2 |
-| `schema-relationship-histogram` | 166.1/172.8 → 184.2/157.9 | 315.6/358.6 → 350.2/312.1 |
-| `shape-equality` | 123.7/121.8 → 130.7/123.6 | 133.0/159.0 → 165.0/148.8 |
-| `shape-traverse-filtered` | 78.9/82.0 → 83.0/84.4 | 90.9/121.7 → 101.9/105.0 |
-| `targeted/global-wide-four-properties` | 67.0/75.5 → 76.4/81.2 | 100.6/140.3 → 111.6/137.7 |
+| `shape-group-count` | 308.4/273.1 → 266.9/286.5 | 357.2/354.2 → 377.6/401.2 |
+| `shape-with-aggregate` | 298.1/257.0 → 286.3/265.2 | 458.4/350.4 → 354.5/312.2 |
+| `shape-count-traversal` | 206.0/170.8 → 208.4/178.4 | 234.5/189.0 → 235.6/223.3 |
+| `schema-relationship-histogram` | 206.8/169.8 → 188.3/179.4 | 416.4/355.0 → 424.3/343.1 |
+| `shape-equality` | 152.8/122.8 → 149.6/129.7 | 184.9/143.1 → 169.8/152.6 |
+| `shape-traverse-filtered` | 92.5/68.9 → 96.0/84.6 | 125.4/96.3 → 124.7/105.5 |
+| `targeted/global-wide-four-properties` | 94.3/63.0 → 100.7/80.3 | 138.9/124.6 → 150.2/155.8 |
 
-| Resource (base AB/BA → candidate AB/BA) | | Per order | Within +5% |
-| --- | --- | --- | --- |
-| Load CPU | 49.32/48.43 → 50.80/49.77 s | +3.0% / +2.8% | PASS |
-| Load peak RSS | 3.65/3.70 → 3.66/3.68 GiB | +0.2% / −0.3% | PASS |
-| Query-lifetime CPU | 86.77/89.20 → 88.72/87.18 s | +2.3% / −2.3% | PASS |
-| Query-lifetime peak RSS | 4.82/4.70 → 4.82/4.79 GiB | −0.1% / +2.0% | PASS |
-| Pressure-stage CPU | 26.06/27.21 → 27.12/25.81 s | +4.1% / −5.1% | PASS |
-| Pressure-stage wall | 7.88/8.08 → 7.88/7.49 s | +0.1% / −7.3% | PASS |
+So three of these seven are slower in both orders at p50 (`shape-count-traversal` +2.4 and
++7.6 ms, `shape-traverse-filtered` +3.6 and +15.7, `targeted/global-wide-four-properties`
++6.4 and +17.3) and three at p95 (`shape-group-count` +20.4 and +47.0,
+`targeted/global-wide-four-properties` +11.3 and +31.2, `shape-count-traversal` +1.2 and
++34.3); `shape-with-aggregate` is faster in both orders on both. An earlier version of this
+section said the review's three cases were "not slower in either order"; its own table said
+otherwise for two cells, and this run has more.
 
-The three cases the review found slower on macOS (`shape-group-count`,
-`shape-count-traversal`, `shape-with-aggregate`) are not slower here in either order. The load
-CPU is 3% above the base in both orders, inside the limit and the one difference that repeats.
+What separates the engine from the host in these numbers:
+- The base's own two cells differ by more than any of those gaps: `shape-group-count` p50
+  308.4 against 273.1 ms, `shape-with-aggregate` p95 458.4 against 350.4. Four workers on four
+  processors saturate this host, and a request's pressure latency is the queue it stood in.
+- The isolated stage (one worker, 40 samples a case, 67 cases) takes the queue away: the
+  median difference of the candidate from the base is −0.008 ms (AB) and −0.062 ms (BA) at
+  p50, on a median p50 of 1.6 ms, and +0.094 and −0.021 ms at p95; 13 cases are slower in both
+  orders and 21 faster at p50.
+- Two more runs of the protocol on the two preceding binaries gave PASS for all 73 cases on
+  both quantiles as well, with a different set of cases slower in both orders each time.
+
+| Resource (base AB/BA → candidate AB/BA) | | Per order |
+| --- | --- | --- |
+| Load CPU | 59.75/54.80 → 59.25/57.85 s | −0.8% / +5.6% |
+| Load peak RSS | 3.68/3.68 → 3.69/3.66 GiB | +0.3% / −0.5% |
+| Query-lifetime CPU | 108.25/94.47 → 103.27/100.87 s | −4.6% / +6.8% |
+| Query-lifetime peak RSS | 4.83/4.82 → 4.81/4.82 GiB | −0.6% / −0.0% |
+| Pressure-stage CPU | 32.83/27.42 → 31.27/28.46 s | −4.8% / +3.8% |
+| Pressure-stage wall | 9.72/7.88 → 9.10/8.29 s | −6.3% / +5.2% |
+
+Peak RSS is inside the 5% limit in both orders. CPU is not decided by this run: the base's
+two cells differ by 9% (load) and 15% (query lifetime), more than the limit, and the
+candidate is below the base in one order and above it in the other. Two measurements that do
+not depend on the host's scheduling settle the loading side:
+- *Instructions* (`valgrind --tool=callgrind`, loading one graph and answering `RETURN 1`):
+  base 632.0 M; the candidate before Attempt328 640.1 M (+1.27%), all of it in the forward
+  adjacency build, where this PR's check that no arc points past the last node searched every
+  decoded row; the candidate now 633.9 M (+0.30%), with the same check done once over the
+  whole target array (`docs/webgraph-optimization-attempts.md`, Attempt328).
+- *Load-only CPU until the server answers*, base and candidate alternating, three pairs: base
+  57.78, 56.71 and 56.18 s; candidate 56.79, 56.76 and 56.23 s (−1.7%, +0.1%, +0.1%). Before
+  Attempt328 four pairs gave 0.0%, −2.2%, +7.3% and +5.4%.
+
 What limits this evidence: it is author-run on a 4-vCPU cloud container that the protocol
-saturates (4 workers on 4 processors), with one server process per arm and order, so it
-applies the repository's rules to a host that is not the reference machine; the hosted
-benchmark job runs each revision's own graphs and reports its timings without gating on them.
-The JVM side is covered by the large-corpus gates of `:webgraph:largeCorpusTest` (whole-JAR
-build, save, mapped load and query within their limits), which pass on this head. The reports
-and the judging script are kept with this PR's records (`final-pressure/`), not in the tree.
+saturates, with one server process per arm and order; the review's requirement that p50 and
+p95 match the base without a tolerance is not shown by it, and cannot be on a host whose
+base cells differ by 13%; the hosted benchmark job runs each revision's own graphs and
+reports its timings without gating on them. The JVM side is covered by the large-corpus gates
+of `:webgraph:largeCorpusTest` (whole-JAR build, save, mapped load and query within their
+limits), which are correctness and limit gates, not a multi-graph latency comparison.
 
 **Earlier measurements (`6925e90`, `performance-linux.txt`).**
 
@@ -788,7 +838,7 @@ declare a bean, a factory method, an injection point, a bean name and a preferen
 that reads annotations, methods, fields and the type hierarchy of the graph. Adding a
 container is a row of the table; a graph saved before the view existed answers it.
 
-- *Reproducer.* `backend/bench/fixtures/wiring`: 16 application classes annotated with
+- *Reproducer.* `backend/bench/fixtures/wiring`: 17 application classes annotated with
   stand-ins that carry the real names of Spring's and JSR-330's annotations, compiled, built
   by the JVM frontend with `--include wiring.app`, then asked through the service:
   `GET /api/graphs/wiring/injections` (MCP tool `injections`).
@@ -811,8 +861,26 @@ container is a row of the table; a graph saved before the view existed answers i
   | `Notifier.setMailer` #0 | method, JSR-330 | `Mailer` | `unique` | `mailer`, the factory's bean |
   | `Checkout.<init>` #0 | constructor of a `@UseCase` class | `Billing` | `unique` | `billing` |
 
-  `GET /api/capabilities` names the views and the containers
-  (`frameworks.views: ["endpoints", "injections"]`).
+  A tenth point, `Receipts.mailer` with `@Qualifier("aliasMailer")`, is `qualified` by the
+  factory's bean, which the fixture declares as `@Bean(name = {"mailer", "aliasMailer"})`: one
+  bean with a name and an alias, 13 beans in all. `GET /api/capabilities` names the views, the
+  containers and the visit budget (`frameworks.views: ["endpoints", "injections"]`).
+- *Review of the first version (`29f2191`), three findings, each reproduced and fixed.*
+  **Aliases:** the view kept the first string of a name array, so a qualifier naming the second
+  resolved to nothing; a bean now keeps every name (`aliases`), a qualifier may ask for any, and
+  the fixture and a unit test hold it. **Admission:** both routes answered 200 with every
+  permit of the execution guard held, ran on the async executor, and had no budget or
+  cancellation; they now run as a query runs: a permit or 429, a blocking thread, the permit's
+  deadline and cancellation, and a visit budget of 10,000,000 members shared by the graphs of
+  a request (a pass over a graph's methods and fields is the work, so the output limit never
+  bounded it). Filling a point is a lookup in an index built by one hierarchy walk per bean,
+  not a test against every bean.
+  `the_wiring_view_shares_the_query_guard_a_visit_budget_and_the_deadline` holds all of it.
+  **Service parity:** the Kotlin-against-Rust suite (`parity.py`) compares the two servers'
+  OpenAPI documents and requires every declared route to be exercised, and failed on the two
+  new routes; they are now in its Rust-only list with behaviour checks of their own (the
+  grouped route is each graph's own route; every candidate is one of its graph's beans), and
+  the suite passes 1,057 of 1,057 against both servers.
 - *What the real build found.* The first version listed the annotation type `UseCase` itself
   as a bean, because it carries `@Service`. An annotation type is now skipped; the end-to-end
   check asserts it.
