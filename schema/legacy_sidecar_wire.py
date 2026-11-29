@@ -29,23 +29,25 @@ def camel(name):
 
 
 def resource(layout):
-    kr, kw, rr, strict = [], [], [], []
+    kr, kw, rr, strict, validate = [], [], [], [], []
     for field, kind in layout["entry"].items():
         # The old ordinary Rust reader clamps negative lengths and decodes text lossily.
         rr.append("let size = c.i32()?.max(0) as usize;")
         if kind == "utf8":
+            validate.append("text()")
             kr.append(f"val {field} = readString(dis)")
             kw.append(f"writeString(dos, resource.{field})")
             rr.append(f"let {field} = String::from_utf8_lossy(c.bytes(size)?).into_owned();")
             strict.append(f"let {field} = text(&mut c, out.control)?;")
         elif kind == "bytes":
+            validate.append("input.skipNBytes(length())")
             kr.extend(["val size = dis.readInt()", "val bytes = ByteArray(size)", "dis.readFully(bytes)"])
             kw.extend([f"dos.writeInt(resource.{field}.size)", f"dos.write(resource.{field})"])
             rr.append(f"let {field} = c.bytes(size)?.to_vec();")
             strict.append(f"let {field} = blob(&mut c)?;")
         else:
             raise ValueError(f"unsupported resource field {kind}")
-    return ({"resource-read": "\n".join(kr), "resource-write": "\n".join(kw)},
+    return ({"resource-read": "\n".join(kr), "resource-write": "\n".join(kw), "resource-validate": "\n".join(validate)},
             {"resource-read": "\n".join(rr)}, {"resource-read": "\n".join(strict)})
 
 

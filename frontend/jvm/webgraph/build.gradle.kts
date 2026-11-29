@@ -85,6 +85,7 @@ dependencies {
     testImplementation("com.google.jimfs:jimfs:1.3.0")
     api(project(":core"))
     implementation(libs.webgraph)
+    implementation(libs.guava)
     implementation(libs.gson)
     implementation(libs.jna)
     testImplementation(project(":cypher"))

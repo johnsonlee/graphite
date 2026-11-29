@@ -64,8 +64,12 @@ internal object GraphFactSnapshots {
 
     private class Lease(
         val dir: Path, val sourceKey: Any?, val cleanable: Cleaner.Cleanable, val factBearing: Boolean,
-        private val seal: ByteArray?, val foldReport: Path?
+        private val seal: ByteArray?, val readerView: Path
     ) {
+        // Record presence while the private view is complete; a later unlink must fail a copy.
+        val resourceFile = readerView.resolve(PersistedResourceStore.FILE_NAME).takeUnless { Files.notExists(it) }
+        val foldReport = readerView.resolve(FOLD_REPORT_FILE).takeUnless { Files.notExists(it) }
+
         // Retain the explicit handles as long as a live bound graph can be queried or saved.
         var inputs: List<GraphDatasetSnapshot> = emptyList()
         val supplied get() = dependencyStores(inputs)
@@ -109,13 +113,13 @@ internal object GraphFactSnapshots {
                 Files.createDirectory(pinned.resolve("generation")).also { copyEntries(source, it, link = true) }
             } else source.toRealPath()
             Files.createDirectory(view)
-            val foldReport = pinReaderFiles(generation, view, readOnlyMount)
+            pinReaderFiles(generation, view, readOnlyMount)
             if (key != null) requireGeneration(source, key) else verifyPinnedEntries(source, generation)
             val seal = if (factBearing) readSeal(generation) else null
             GraphReaderCaches.register(view, source, key, factBearing)
             val graph = loader(view)
             val cleanup = cleaner.register(graph, Runnable { closeView(pinned, view) })
-            val lease = Lease(generation, key, cleanup, factBearing, seal, foldReport)
+            val lease = Lease(generation, key, cleanup, factBearing, seal, view)
             synchronized(snapshots) { snapshots[graph] = lease }
             transferred = true
             return graph
@@ -125,24 +129,32 @@ internal object GraphFactSnapshots {
     }
 
     /** A mounted read-only volume cannot be replaced by a Graphite publisher and needs no writable sibling. */
-    internal fun pinReaderFiles(generation: Path, view: Path, readOnlyMount: Boolean): Path? {
-        var foldReport: Path? = null
+    internal fun pinReaderFiles(generation: Path, view: Path, readOnlyMount: Boolean) {
         Files.list(generation).use { files ->
             files.filter { it.fileName.toString() in graphFiles && !it.fileName.toString().startsWith(FACT_PREFIX) }
                 .filter(Files::isRegularFile).forEach { path ->
                     val target = view.resolve(path.fileName)
                     val original = path.toRealPath()
                     if (readOnlyMount) Files.createSymbolicLink(target, original) else Files.createLink(target, original)
-                    if (path.fileName.toString() == FOLD_REPORT_FILE) foldReport = target
                 }
         }
-        return foldReport
     }
 
     /** A new analysis owns its report. Reserializing a loaded graph keeps the report from that exact source generation. */
     fun copyFoldReport(graph: Graph, stage: Path) {
         val report = synchronized(snapshots) { snapshots[graph] }?.foldReport ?: return
         Files.copy(report, stage.resolve(FOLD_REPORT_FILE))
+    }
+
+    /** Copy from this graph's retained reader view, including its original component presence. */
+    fun copyRecordedResources(graph: Graph, stage: Path): Boolean {
+        val lease = synchronized(snapshots) { snapshots[graph] } ?: return false
+        require(Files.isDirectory(lease.readerView)) { "Graph generation has been released" }
+        lease.resourceFile?.let { source ->
+            Files.copy(source, stage.resolve(PersistedResourceStore.FILE_NAME))
+            PersistedResourceStore.validateIfPresent(stage)
+        }
+        return true
     }
 
     private fun closeView(root: Path, view: Path) {
@@ -200,11 +212,13 @@ internal object GraphFactSnapshots {
             keepFactGeneration(target, lease.sourceKey) {
                 verifyPinnedEntries(target, lease.dir, ignoreDerived = true)
                 lease.checkedDataset(target).validateAll(lease.supplied)
+                PersistedResourceStore.validateIfPresent(target)
             }
         } else {
             publishFactGraph(target) { stage ->
                 copyEntries(lease.dir, stage, link = false)
                 lease.checkedDataset(stage).validateAll(lease.supplied)
+                PersistedResourceStore.validateIfPresent(stage)
             }
         }
         return true
