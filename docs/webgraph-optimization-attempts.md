@@ -24323,3 +24323,72 @@ peak 3.68/3.68 → 3.69/3.66 GiB in the two orders of the protocol.
 host's noise, and refuses the same graphs. The remaining +0.30% is the rest of this PR's
 load-time checks (one label per arc, file sizes against the manifest).
 
+
+### Attempt329 — the node offset bound as one comparison (2026-11-29)
+
+**Operation and workload:** native query execution, the raw CallSite sweeps (`dense/*` and
+`broad-all-64` of the 73-case regression workload); every request spans the 64 legacy-layout
+graphs the base built from the four pinned JARs.
+
+**Hypothesis.** Attempt326 made this change and reverted it: on `shape-group-count`, timed on
+a host where two starts of one binary differ by 10%, it showed nothing. Counting instructions
+per case (the method below) says why, and where to look instead. That case never reaches
+`Graph::node_offset` in a loop (parent +0.02% against the base); the sweeps do, once per
+record, and they are the cases the parent executes 3.2% to 4.1% more instructions for. #229's
+bound on the stored offset (`stored <= 0 || stored > nodedata.len()`) is two tests where the
+base had one; `(stored as u64).wrapping_sub(1) < len` says the same in one, since zero and a
+negative offset wrap past any length.
+
+**Parent:** `78762ca` (release binary `e9bfed4b…74758c`; `d658240` has the same Rust
+sources). **Base:** `70f908c` (`560f1641…fb3342`). **Candidate:** `6699d22e…068646`.
+
+**Method.** Declared before the runs. `graphite serve` over the 64 graphs under
+`valgrind --tool=callgrind --instr-atstart=no`, instrumentation switched on once the server
+is ready. Each of the 73 cases is requested once unmeasured, then five times at concurrency 1,
+each between `callgrind_control --zero` and `--dump`: a request's count is every instruction
+every server thread executed for it, which no scheduler moves. A case's figure is the median
+of its five. The response bytes of all six requests of a case are hashed and compared across
+arms. Keep the change if the sweep cases fall and every corruption test refuses what it
+refused. (Instruction counts say what the engine does; they are not latency, which the
+repeated pressure protocol of `docs/pr-229-acceptance.md`, section 6, measures on the
+cumulative candidate.)
+
+All 73 cases returned identical bytes in every arm and every repeat. Five requests of one
+case differ by 0.0% for the heavy cases and by a few percent for those under a million
+instructions, where the allocator's state shows.
+
+| Group (cases), median over its cases against the base | parent | candidate |
+| --- | ---: | ---: |
+| `dense/*` (10) | +3.70% | +2.57% |
+| `broad-all-64` (1) | +3.18% | +2.25% |
+| `zero/*` (10) | +7.34% | +8.30% |
+| `targeted/*` (10) | +1.63% | +2.12% |
+| other `shape-*`/`schema-*` under 100 M instructions (35) | +1.26% | +1.27% |
+| the four over 300 M (`shape-group-count`, `shape-with-aggregate`, `shape-count-traversal`, `schema-relationship-histogram`) | −0.43% | −0.43% |
+| all 73: median; cases above +1%; sum of the medians (base 5,541.9 M) | +1.54%; 54; 5,511.1 M | +1.69%; 51; 5,509.4 M |
+
+`dense/global-wide-class-pair` sweeps 131,072 CallSite records. Per request: base 15.084 M,
+parent 15.698 M, candidate 15.541 M. The lookup and the record read, by function:
+
+| | sweep closure | out of line | per record |
+| --- | ---: | ---: | ---: |
+| base | 6,687,783 | 2,695,217 (the record read) | 71.6 |
+| parent | 7,212,071 | 2,695,217 (`node_offset`, holding the record read) | 75.6 |
+| candidate | 7,212,071 | 2,563,743 | 74.6 |
+
+**Change.** One unsigned comparison in `Graph::node_offset`; the values refused are the same.
+
+**Correctness and stability.** `a_node_offset_past_the_node_data_names_no_record` now damages
+the stored offset seven ways (zero, −1, the negated offset, `i64::MIN`, one past the data,
+`i64::MAX / 2`, `i64::MAX`) and expects no record, no tag and no node for each, and keeps
+three offsets that do name a position (the node's own, the data's last byte, the first).
+With `<=` for `<` it fails on the offset one past the data; with the base's zero test alone
+it fails on −1. The 1,102 workspace tests pass; clippy and fmt are clean.
+
+**Query p50/p95, end-to-end time, CPU, RSS:** measured on the cumulative candidate
+(Attempt331) by the repeated pressure protocol, `docs/pr-229-acceptance.md`, section 6.
+
+**Decision: kept.** All 11 sweep cases execute fewer instructions than the parent (one per
+record in the lookup); nothing else moves beyond the spread of five requests. It does not
+bring the sweeps back to the base: the closure still runs 524,288 instructions more, four a
+record, which is not this function's arithmetic (Attempt331).

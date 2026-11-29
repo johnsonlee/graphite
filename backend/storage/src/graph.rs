@@ -1052,13 +1052,16 @@ impl Graph {
         if i >= self.node_capacity {
             return None;
         }
-        let stored = read_i64_at(&self.node_offsets, 8 + i * 8);
-        // An offset past the node data is damage the size check cannot see (a flipped bit):
-        // it names no record, rather than a slice past the end of the map.
-        if stored <= 0 || stored as u64 > self.nodedata.len() as u64 {
-            None
+        // A stored offset is one past the record's position, and zero says "no node". An offset
+        // past the node data is damage the size check cannot see (a flipped bit): it names no
+        // record, rather than a slice past the end of the map. One unsigned comparison refuses
+        // all three, since zero and a negative offset wrap past any length: the hot scans pay
+        // for the bound what they paid for the zero test alone (Attempt329).
+        let offset = (read_i64_at(&self.node_offsets, 8 + i * 8) as u64).wrapping_sub(1);
+        if offset < self.nodedata.len() as u64 {
+            Some(offset as usize)
         } else {
-            Some((stored - 1) as usize)
+            None
         }
     }
 

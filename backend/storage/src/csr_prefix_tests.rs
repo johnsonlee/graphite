@@ -250,12 +250,42 @@ fn a_node_offset_past_the_node_data_names_no_record() {
     ]});
     crate::interchange::import_json(graph.to_string().as_bytes(), &dir).unwrap();
     let path = dir.join("graph.nodeoffsets");
-    let mut bytes = std::fs::read(&path).unwrap();
-    bytes[16..24].copy_from_slice(&(i64::MAX / 2).to_be_bytes());
-    std::fs::write(&path, bytes).unwrap();
-    let graph = Graph::load(&dir).unwrap();
-    assert!(graph.node(0).is_some());
-    assert!(graph.node(1).is_none(), "node 1's offset is past the data");
-    assert!(!graph.has_node(1));
+    let original = std::fs::read(&path).unwrap();
+    let stored = i64::from_be_bytes(original[16..24].try_into().unwrap());
+    let data = std::fs::metadata(dir.join("graph.nodedata")).unwrap().len() as i64;
+    assert!(
+        stored > 1 && stored <= data,
+        "node 1 is the second record: {stored} of {data}"
+    );
+    // The bound is one unsigned comparison of the offset less one (Attempt329): every value that
+    // names no record, on either side of zero and of the data's end, must fall outside it.
+    for damaged in [0, -1, -stored, i64::MIN, data + 1, i64::MAX / 2, i64::MAX] {
+        let mut bytes = original.clone();
+        bytes[16..24].copy_from_slice(&damaged.to_be_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        let graph = Graph::load(&dir).unwrap();
+        assert!(graph.node(0).is_some());
+        assert_eq!(graph.node_offset(1), None, "stored offset {damaged}");
+        assert!(
+            graph.node(1).is_none(),
+            "stored offset {damaged} names no record"
+        );
+        assert!(!graph.has_node(1));
+        assert_eq!(graph.node_tag(1), None);
+    }
+    // The offsets that do name a position: the node's own, and the last byte of the data.
+    for (kept, position) in [(stored, stored - 1), (data, data - 1), (1, 0)] {
+        let mut bytes = original.clone();
+        bytes[16..24].copy_from_slice(&kept.to_be_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        let graph = Graph::load(&dir).unwrap();
+        assert_eq!(
+            graph.node_offset(1),
+            Some(position as usize),
+            "stored offset {kept}"
+        );
+    }
+    std::fs::write(&path, &original).unwrap();
+    assert!(Graph::load(&dir).unwrap().node(1).is_some());
     std::fs::remove_dir_all(&dir).unwrap();
 }
