@@ -110,3 +110,7 @@
 `029203cc` 和 `bcb91114` 实现 JVM 内容域、成员归属及 AAR 字节码加载。实际保存图区分共享内容的不同成员；反转 classpath 顺序后，选中的类来源及其唯一一条调用一起改变。独立审查复现并验证了重复方法体输出、同名 ZIP 歧义及临时资源泄漏的修复。最终候选通过 core 584 项、SootUp 824 项、query 62 项测试，没有失败或跳过；覆盖率分别为 4,258/4,258、6,303/6,303、436/436。Detekt 和 shadow JAR 构建通过。另行执行的 AAR 构建由此前冻结的原生读取器重开，保留有类型的来源、内容和声明，且未遗留归档临时目录。原始调用重数失败及 AAR 空图记录仍保留在 `/private/tmp/graphite-jvm-d3.Rm8lu45u/`，最终证据为其中的 `f34a7fe6-evidence/` 和 `f34a7fe6.log`。这些改动仍须接受累计托管验证及代表性负载验收。
 
 `f48c3873` 修复 APK 平台声明缺失：读取实际胜出的平台类来源，并校验类文件内部名称。对保存事实的独立比较确认，原有 82 个 DEX 类、270 个方法及其来源与重数全部保留；新增恰好两个平台类、四个方法，均记录 classfile 格式及平台来源。既有调用查询结果不变。覆盖结论描述本次选中的解析视图，不代表整个 SDK。SootUp 的 824 项测试和 query 的 62 项测试通过且无跳过，行覆盖率分别为 6,320/6,320 和 436/436；Detekt 与生产 shadow JAR 构建通过。源码相同的提交 `f92e65a4` 的证据保存在 `/private/tmp/graphite-platform-headers.zvW2ue1v/`。这一增量的累计托管验证仍待完成。
+
+## 854ac069 的托管验证
+
+累计 [JVM 工作流](https://github.com/johnsonlee/graphite/actions/runs/46267792296)、[Apple 工作流](https://github.com/johnsonlee/graphite/actions/runs/46267792393)、[Web 工作流](https://github.com/johnsonlee/graphite/actions/runs/46267792416) 与 [Cypher TCK](https://github.com/johnsonlee/graphite/actions/runs/46267792422) 已通过。这补齐了编译单元增量的 Apple Linux 与 Xcode 交接托管证据，也验证了 Web 生产器版本检查修复。在本记录时点，[Rust Linux 互通工作流](https://github.com/johnsonlee/graphite/actions/runs/46267792423) 与[配对 benchmark](https://github.com/johnsonlee/graphite/actions/runs/46267792275) 仍在运行。这些运行不包含后续 APK 平台修复，也不构成正式性能验收。
