@@ -20,6 +20,10 @@ static PROCESS_GROUPS: [AtomicI32; 32] = [const { AtomicI32::new(0) }; 32];
 // Remove inherited benchmark tuning before applying this controller's fixed
 // per-command environment. Toolchain locations and transport/proxy setup remain.
 const CLEARED_TUNING: &[&str] = &[
+    "GRAPHITE_PHASE_JAVA_FILE",
+    "GRAPHITE_PHASE_ROOT",
+    "GRAPHITE_PHASE_ERROR",
+    "GRAPHITE_PHASE_LEAF",
     "RAYON_NUM_THREADS",
     "RAYON_RS_NUM_CPUS",
     "GRAPHITE_NO_FASTPATH",
