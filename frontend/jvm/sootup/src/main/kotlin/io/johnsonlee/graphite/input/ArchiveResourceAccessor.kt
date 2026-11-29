@@ -14,10 +14,9 @@ private const val GLOBSTAR_SLASH_LENGTH = 3
 private const val GLOBSTAR_LENGTH = 2
 
 /**
- * [ResourceAccessor] that supports directories, JARs, Spring Boot fat JARs, WAR files, and APK files.
+ * [ResourceAccessor] that supports directories, JARs, Spring Boot fat JARs, WARs, AARs, and APKs.
  *
- * For fat JARs / WARs, resources inside nested JARs are also accessible.
- * are also accessible.
+ * Selected nested JARs can also contribute resources.
  */
 class ArchiveResourceAccessor private constructor(
     private val sources: List<ResourceSource>,
@@ -72,48 +71,67 @@ class ArchiveResourceAccessor private constructor(
          * The returned accessor should be [closed][close] when no longer needed
          * to clean up any temporary files extracted from nested JARs.
          */
-        fun create(path: Path, dexApi: Int? = null): ArchiveResourceAccessor {
+        fun create(path: Path, dexApi: Int? = null): ArchiveResourceAccessor =
+            create(path, dexApi, null, null)
+
+        internal fun create(
+            path: Path, dexApi: Int?, aarMembers: List<Pair<String, Path>>?, extractionDirectory: Path?
+        ): ArchiveResourceAccessor {
             val sources = mutableListOf<ResourceSource>()
             val closers = mutableListOf<Closeable>()
-            val tempDirs = mutableListOf<Path>()
-            when {
-                path.isDirectory() -> {
-                    sources.add(DirectorySource(path))
-                    collectDirectoryJars(path).appendTo(sources, closers)
-                }
-                path.extension.lowercase() in listOf("jar", "apk") -> {
-                    val zip = ZipFile(path.toFile())
-                    val hasBootInf = zip.getEntry(JavaArchiveLayout.BOOT_INF_CLASSES) != null
-                    if (hasBootInf) {
-                        // Spring Boot fat JAR
+            val tempDirs = listOfNotNull(extractionDirectory).toMutableList()
+            val accessor = ArchiveResourceAccessor(sources, closers, tempDirs, path, dexApi)
+            var complete = false
+            try {
+                when {
+                    path.isDirectory() -> {
+                        sources.add(DirectorySource(path))
+                        collectDirectoryJars(path).appendTo(sources, closers)
+                    }
+                    path.extension.lowercase() in listOf("jar", "apk") -> {
+                        val zip = ZipFile(path.toFile())
+                        val hasBootInf = zip.getEntry(JavaArchiveLayout.BOOT_INF_CLASSES) != null
+                        if (hasBootInf) {
+                            // Spring Boot fat JAR
+                            sources.addManaged(
+                                NestedJarSource(zip, JavaArchiveLayout.BOOT_INF_CLASSES, JavaArchiveLayout.BOOT_INF_CLASSES),
+                                zip,
+                                closers
+                            )
+                            collectNestedJars(zip, JavaArchiveLayout.BOOT_INF_LIB).appendTo(sources, closers, tempDirs)
+                        } else {
+                            sources.addManaged(ZipSource(zip, path.fileName.toString()), zip, closers)
+                        }
+                    }
+                    path.extension.equals("aar", ignoreCase = true) -> {
+                        val zip = ZipFile(path.toFile())
+                        sources.addManaged(ZipSource(zip, path.fileName.toString()), zip, closers)
+                        if (aarMembers == null) {
+                            collectNestedJars(zip, "") { it == "classes.jar" }.appendTo(sources, closers, tempDirs)
+                        } else addExtractedMembers(aarMembers, sources, closers)
+                    }
+                    path.extension.lowercase() == "war" -> {
+                        val zip = ZipFile(path.toFile())
                         sources.addManaged(
-                            NestedJarSource(zip, JavaArchiveLayout.BOOT_INF_CLASSES, JavaArchiveLayout.BOOT_INF_CLASSES),
+                            NestedJarSource(zip, JavaArchiveLayout.WEB_INF_CLASSES, JavaArchiveLayout.WEB_INF_CLASSES),
                             zip,
                             closers
                         )
-                        collectNestedJars(zip, JavaArchiveLayout.BOOT_INF_LIB).appendTo(sources, closers, tempDirs)
-                    } else {
+                        collectNestedJars(zip, JavaArchiveLayout.WEB_INF_LIB).appendTo(sources, closers, tempDirs)
+                    }
+                    // The loader reads a .zip as a plain class archive (never a Spring Boot layout),
+                    // so its entries are listed the same way: an archive the build reads but never
+                    // listed would report no multi-release copies and no duplicate definitions.
+                    path.extension.lowercase() == "zip" -> {
+                        val zip = ZipFile(path.toFile())
                         sources.addManaged(ZipSource(zip, path.fileName.toString()), zip, closers)
                     }
                 }
-                path.extension.lowercase() == "war" -> {
-                    val zip = ZipFile(path.toFile())
-                    sources.addManaged(
-                        NestedJarSource(zip, JavaArchiveLayout.WEB_INF_CLASSES, JavaArchiveLayout.WEB_INF_CLASSES),
-                        zip,
-                        closers
-                    )
-                    collectNestedJars(zip, JavaArchiveLayout.WEB_INF_LIB).appendTo(sources, closers, tempDirs)
-                }
-                // The loader reads a .zip as a plain class archive (never a Spring Boot layout),
-                // so its entries are listed the same way: an archive the build reads but never
-                // listed would report no multi-release copies and no duplicate definitions.
-                path.extension.lowercase() == "zip" -> {
-                    val zip = ZipFile(path.toFile())
-                    sources.addManaged(ZipSource(zip, path.fileName.toString()), zip, closers)
-                }
+                complete = true
+                return accessor
+            } finally {
+                if (!complete) accessor.close()
             }
-            return ArchiveResourceAccessor(sources, closers, tempDirs, path, dexApi)
         }
 
         private data class ArchiveSourceBundle(
@@ -139,6 +157,15 @@ class ArchiveResourceAccessor private constructor(
         ) {
             add(source)
             closers.add(closer)
+        }
+
+        private fun addExtractedMembers(
+            members: List<Pair<String, Path>>, sources: MutableList<ResourceSource>, closers: MutableList<Closeable>
+        ) {
+            members.forEach { (name, path) ->
+                val zip = ZipFile(path.toFile())
+                sources.addManaged(ZipSource(zip, name), zip, closers)
+            }
         }
 
         private fun collectDirectoryJars(root: Path): ArchiveSourceBundle {
@@ -169,9 +196,9 @@ class ArchiveResourceAccessor private constructor(
             return ArchiveSourceBundle(sources = sources, closers = closers)
         }
 
-        private fun collectNestedJars(zip: ZipFile, libPrefix: String): ArchiveSourceBundle {
+        private fun collectNestedJars(zip: ZipFile, libPrefix: String, selected: (String) -> Boolean = { true }): ArchiveSourceBundle {
             val entries = zip.entries().asSequence()
-                .filter { it.name.startsWith(libPrefix) && it.name.endsWith(".jar") && !it.isDirectory }
+                .filter { it.name.startsWith(libPrefix) && it.name.endsWith(".jar") && !it.isDirectory && selected(it.name) }
                 .toList()
             if (entries.isEmpty()) return ArchiveSourceBundle()
 
@@ -179,9 +206,9 @@ class ArchiveResourceAccessor private constructor(
             val closers = mutableListOf<Closeable>()
             val tempDir = Files.createTempDirectory("graphite-resources")
 
-            entries.forEach { entry ->
+            entries.forEachIndexed { index, entry ->
                 val jarName = entry.name.substringAfterLast("/")
-                val tempFile = tempDir.resolve(jarName)
+                val tempFile = tempDir.resolve("$index.jar")
                 zip.getInputStream(entry).use { input ->
                     Files.copy(input, tempFile)
                 }

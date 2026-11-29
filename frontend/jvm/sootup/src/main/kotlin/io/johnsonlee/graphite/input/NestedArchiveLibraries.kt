@@ -5,56 +5,53 @@ import java.nio.file.Path
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
-/** Extracts selected nested archives while preserving each launcher's classpath order. */
+/** Coordinates are taken from the source archive's central directory before extraction. */
+internal data class ArchiveMember(val path: String, val ordinal: Int, val extracted: Path) {
+    val name: String get() = path.substringAfterLast('/')
+}
+
+/** Resolve selected libraries using the same filename filter as the legacy projection. */
 internal class NestedArchiveLibraries(
     private val matchesLibraryFilter: (String) -> Boolean,
     private val jarInScope: (Path, String) -> Boolean,
     private val log: (String) -> Unit
 ) {
-    fun springBoot(zip: ZipFile, tempDir: Path, artifactOrder: List<String>): List<Pair<String, Path>> {
-        val libDir = Files.createDirectories(tempDir.resolve("lib"))
-        val nested = zip.entries().asSequence()
-            .filter { it.name.startsWith(JavaArchiveLayout.BOOT_INF_LIB) && it.name.endsWith(JavaArchiveLayout.JAR_EXTENSION) }
-            .filter { matchesLibraryFilter(it.name.substringAfterLast("/")) }
-            .mapNotNull { extractSelectedLibrary(zip, it, libDir) }
-            .toList()
-        val rank = artifactOrder.withIndex().associate { (index, name) -> name to index }
-        return nested.sortedBy { (name, _) -> rank[name] ?: Int.MAX_VALUE }
+    fun springBoot(zip: ZipFile, tempDir: Path, artifactOrder: List<String>): List<ArchiveMember> {
+        val rank = artifactOrder.withIndex().associate { (index, path) -> path to index }
+        return libraries(zip, tempDir, JavaArchiveLayout.BOOT_INF_LIB)
+            .sortedBy { rank[it.path] ?: rank[it.name] ?: Int.MAX_VALUE }
     }
 
-    fun war(zip: ZipFile, tempDir: Path): List<Pair<String, Path>> {
-        val libDir = Files.createDirectories(tempDir.resolve("lib"))
-        val jars = zip.entries().asSequence()
-            .filter { it.name.startsWith(JavaArchiveLayout.WEB_INF_LIB) && it.name.endsWith(JavaArchiveLayout.JAR_EXTENSION) }
-            .toList()
-        log("Found ${jars.size} JARs in ${JavaArchiveLayout.WEB_INF_LIB}")
-        var skippedByFilter = 0
-        var skippedByPackage = 0
-        val selected = jars.mapNotNull { entry ->
-            val jarName = entry.name.substringAfterLast("/")
-            when {
-                !matchesLibraryFilter(jarName) -> {
-                    skippedByFilter++
-                    null
-                }
-                else -> {
-                    val extracted = extractSelectedLibrary(zip, entry, libDir)
-                    if (extracted == null) {
-                        skippedByPackage++
-                        Files.deleteIfExists(libDir.resolve(jarName))
-                    } else log("  + Loading JAR: $jarName")
-                    extracted
-                }
+    fun war(zip: ZipFile, tempDir: Path): List<ArchiveMember> = libraries(zip, tempDir, JavaArchiveLayout.WEB_INF_LIB)
+
+    fun libraries(zip: ZipFile, tempDir: Path, prefix: String): List<ArchiveMember> {
+        val jars = zip.entries().asSequence().withIndex().filter { (_, entry) ->
+            !entry.isDirectory && entry.name.startsWith(prefix) && entry.name.endsWith(JavaArchiveLayout.JAR_EXTENSION)
+        }.toList()
+        val filtered = jars.filter { (_, entry) -> matchesLibraryFilter(entry.name.substringAfterLast('/')) }
+        val selected = filtered.mapNotNull { (ordinal, entry) ->
+            val member = extract(zip, tempDir, ordinal, entry)
+            if (jarInScope(member.extracted, member.name)) {
+                member
+            } else {
+                Files.delete(member.extracted)
+                null
             }
         }
-        log("Loaded ${selected.size} JARs (skipped: $skippedByFilter by filter, $skippedByPackage by package)")
+        if (prefix == JavaArchiveLayout.WEB_INF_LIB) {
+            log("Found ${jars.size} JARs in $prefix")
+            selected.forEach { log("  + Loading JAR: ${it.name}") }
+            log("Loaded ${selected.size} JARs (skipped: ${jars.size - filtered.size} by filter, " +
+                "${filtered.size - selected.size} by package)")
+        }
         return selected
     }
 
-    private fun extractSelectedLibrary(zip: ZipFile, entry: ZipEntry, libDir: Path): Pair<String, Path>? {
-        val name = entry.name.substringAfterLast("/")
-        val target = libDir.resolve(name)
-        zip.getInputStream(entry).use { Files.copy(it, target) }
-        return (name to target).takeIf { jarInScope(target, name) }
+    companion object {
+        fun extract(zip: ZipFile, tempDir: Path, ordinal: Int, entry: ZipEntry): ArchiveMember {
+            val target = Files.createDirectories(tempDir.resolve("member-$ordinal")).resolve("content.jar")
+            zip.getInputStream(entry).use { Files.copy(it, target) }
+            return ArchiveMember(entry.name, ordinal, target)
+        }
     }
 }

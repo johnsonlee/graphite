@@ -15,7 +15,6 @@ import io.johnsonlee.graphite.schema.FactRecord
 import io.johnsonlee.graphite.schema.FactRole
 import io.johnsonlee.graphite.schema.FactType
 import io.johnsonlee.graphite.schema.FactValue
-import io.johnsonlee.graphite.schema.InputContentDigest
 import io.johnsonlee.graphite.schema.QualificationEmitter
 import io.johnsonlee.graphite.schema.RecordRef
 import io.johnsonlee.graphite.schema.RunProvenance
@@ -65,16 +64,19 @@ internal class JvmProducerFacts(
     private val sourceDomain = "class and method headers selected by this SootUp resolution view"
 
     init {
-        listOf(JvmDeclarations.input, JvmDeclarations.context, JvmDeclarations.clazz, JvmDeclarations.method).forEach(emitter::declare)
+        listOf(JvmDeclarations.input, JvmDeclarations.context, JvmDeclarations.clazz, JvmDeclarations.method,
+            JvmArtifacts.content, JvmArtifacts.origin).forEach(emitter::declare)
         emitter.expect(JvmDeclarations.input.id, locations.locations.size.toULong())
-        val digests = mutableMapOf<Path, String>()
-        fun identity(path: Path) = digests.getOrPut(path.toAbsolutePath().normalize()) { InputContentDigest.sha256(path) }
+        emitter.expect(JvmArtifacts.origin.id, locations.locations.size.toULong())
+        val artifacts = JvmArtifactInputs(emitter, input)
+        artifacts.record(artifacts.primary)
         orderedDigests = locations.locations.mapIndexed { ordinal, location ->
             val name = locations.sources.getValue(location)
             val path = (location as? ParsedClassLocation)?.path ?: locations.externalPaths.getValue(location)
-            val digest = identity(path)
+            val digest = artifacts.content(path).digest
             val ref = RecordRef(emitter.scope, JvmDeclarations.input.id, ordinal.toString())
             origins[location] = ref
+            artifacts.origin(ref, path, locations.members[location])
             emitter.emit(FactRecord(ref, mapOf(ORDINAL to FactValue.U32(ordinal.toUInt()), "source" to FactValue.Text(name),
                 "role" to FactValue.Text(locations.roleOf(location).name), "sha256" to FactValue.Text(digest))))
             "sha256:$digest"
@@ -83,7 +85,8 @@ internal class JvmProducerFacts(
         val orderedInputs = locations.locations.map { FactValue.Ref(origins.getValue(it)) }
         emitter.emit(FactRecord(context, mapOf("inputs" to FactValue.ListValue(orderedInputs))))
         qualification?.orderedInputs(orderedInputs)
-        options["primary_input_sha256"] = identity(input)
+        options["primary_input_sha256"] = artifacts.primary.digest
+        options["primary_input_content_domain"] = artifacts.primary.domain
         locations.dexApi?.let { options["dex_api"] = it.toString() }
         foldConfigSha256?.let { options["fold_config_sha256"] = it }
         claim(CoverageClaim(emitter.scope, JvmDeclarations.input.id, "analysis input locations", emptyMap(), FactCoverage.Complete))

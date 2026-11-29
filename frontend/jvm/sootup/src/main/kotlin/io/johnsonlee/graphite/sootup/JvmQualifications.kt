@@ -18,7 +18,7 @@ import io.johnsonlee.graphite.schema.qualification.RunSource
 import io.johnsonlee.graphite.schema.qualification.Target
 import io.johnsonlee.graphite.schema.qualification.TypedRoles
 
-/** These assignments cover the four built-in producer inventories. Extensions declare their own evidence. */
+/** These assignments cover the built-in producer inventories. Extensions declare their own evidence. */
 internal class JvmQualifications(private val emitter: QualificationEmitter, private val resolution: RecordRef) {
     private val scope = emitter.scope
     private val observed = Key(scope, "$PREFIX/observed")
@@ -28,12 +28,12 @@ internal class JvmQualifications(private val emitter: QualificationEmitter, priv
 
     init {
         emitter.declareQualification(QualificationInventory(1u, QualificationCounts(
-            runs = 1u, bases = 2u, domains = 2u, assignments = 4u, claims = 3u
+            runs = 1u, bases = 2u, domains = 2u, assignments = 6u, claims = 3u
         )))
         emitter.qualify(Item.Domain(ROOT, DomainKey.Scope))
         emitter.qualify(Item.Domain(DOMAIN, DomainKey.Record(resolution), ROOT))
         emitter.qualify(Item.Evidence(observed.id, Basis.Direct(run)))
-        for (d in listOf(JvmDeclarations.input, JvmDeclarations.clazz, JvmDeclarations.method)) {
+        for (d in listOf(JvmDeclarations.input, JvmDeclarations.clazz, JvmDeclarations.method, JvmArtifacts.content, JvmArtifacts.origin)) {
             emitter.qualify(Item.Assignment(Target.Family(d.id), Mode.APPEND, listOf(observed)))
         }
         emitter.qualify(Item.Assignment(Target.Family(JvmDeclarations.context.id), Mode.APPEND, listOf(ordered)))

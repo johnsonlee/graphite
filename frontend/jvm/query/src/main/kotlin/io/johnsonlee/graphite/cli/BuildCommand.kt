@@ -14,10 +14,10 @@ import picocli.CommandLine.Command
 import picocli.CommandLine.Option
 import picocli.CommandLine.Parameters
 
-@Command(name = "build", description = ["Build graph from JAR/WAR/APK/directory and save to disk"])
+@Command(name = "build", description = ["Build graph from JAR/WAR/AAR/APK/directory and save to disk"])
 class BuildCommand : Callable<Int> {
 
-    @Parameters(index = "0", description = ["Input JAR, WAR, APK, or class directory"]) lateinit var input: Path
+    @Parameters(index = "0", description = ["Input JAR, WAR, AAR, APK, or class directory"]) lateinit var input: Path
 
     @Option(names = ["-o", "--output"], description = ["Output directory for saved graph"], required = true) lateinit var output: Path
 
@@ -29,7 +29,7 @@ class BuildCommand : Callable<Int> {
 
     @Option(
         names = ["--include-libs"],
-        description = ["Include library JARs from WEB-INF/lib or BOOT-INF/lib, or Android platform classes for APK inputs"])
+        description = ["Include library JARs from WEB-INF/lib, BOOT-INF/lib or AAR libs/, or Android platform classes for APK inputs"])
     var includeLibs: Boolean = false
 
     @Option(

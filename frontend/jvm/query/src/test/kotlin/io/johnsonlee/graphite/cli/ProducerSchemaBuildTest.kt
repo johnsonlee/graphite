@@ -130,6 +130,17 @@ class ProducerSchemaBuildTest {
             val sources = listOf("a/shared.jar", "b/shared.jar")
             assertEquals(sources.map(FactValue::Text), inputs.map { it.roles["source"] })
             assertEquals(sources.map { "sha256:" + InputDigest.sha256(repository.resolve(it)) }, data.runs.single().inputs)
+            val origins = data.records(DefinitionId("graphite.jvm", "ResolutionInputOrigin", "1")).toList()
+            assertEquals(sources.map(FactValue::Text), origins.map { it.roles["member_path"] })
+            val contents = data.records(DefinitionId("graphite.jvm", "ArtifactContent", "1")).associateBy { FactValue.Ref(it.reference) }
+            for ((input, origin) in inputs.zip(origins)) {
+                assertEquals(FactValue.Ref(input.reference), origin.roles["input"])
+                assertEquals(FactValue.Text("directory-member"), origin.roles["kind"])
+                assertEquals(FactValue.Text("file-bytes-v1"), contents.getValue(origin.roles["content"] as FactValue.Ref).roles["domain"])
+                val container = contents.getValue(origin.roles["container"] as FactValue.Ref)
+                assertEquals(FactValue.Text("jvm-directory-tree-v1"), container.roles["domain"])
+                assertEquals(FactValue.Text(InputDigest.sha256(repository)), container.roles["sha256"])
+            }
             val context = data.records(DefinitionId("graphite.jvm", "ResolutionContext", "1")).single()
             assertEquals(FactValue.ListValue(inputs.map { FactValue.Ref(it.reference) }), context.roles["inputs"])
             val declarations = data.records(DefinitionId("graphite.jvm", "ClassDeclaration", "1")).associateBy { it.roles["binary_name"] }
