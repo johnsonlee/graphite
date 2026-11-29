@@ -47,3 +47,16 @@
 - Apple 跨读取器：Swift 输出的 v3 IR 通过 JVM 生产导入、映射重存、原生归档创建及 HTTP 资格查询，保留七个事实族、三条事实、十八个资格项和七条覆盖声明。原提取运行仍在索引零；追加的导入运行不会获得源事实归属。缺少匹配语法仍为部分覆盖。主代理独立重算三个封印产物的哈希并检查三条源事实的证据响应。证据：`/private/tmp/graphite-kover-jvm.mTQUNxps/v3/apple/{sha256,evidence.json}`。
 
 独立审查复现了两项投影问题。已持久化计划中的类型化引用现已进行授权及存在性校验，回归测试重新打开此前被接受的坏快照，并确认零行限制查询也会被拒绝。跨格式公共投影现使用每快照显式绑定适用性；混合 profile 的 HTTP/MCP 测试返回正确记录，未知适用性和缺失声明不会静默变成空结果。共享 Rust/Kotlin 契约已提交为 `1b050000`。累计 Rust 集成检查通过 1,212 项，零失败，一项容量测试保持显式忽略；这是工作区诊断证据，不是冻结后的完整产品验收。剩余 sidecar 生成、累计 JVM 覆盖率、完整 real64/whole-JAR 正确性及匹配的多图性能和资源门禁仍须完成。
+
+
+## 冻结的集成候选：db7a512a
+
+提交 `db7a512a5e2e2e75a90878ecdd4c3f49b4045544` 包含资格存储、传输及生产器/API 链路。此前的 `fcdd8774` 将剩余 23 个 sidecar 绑定改为生成定义及专用布局；旧 JVM 归档导出的全部 56 个定义和 470 条记录逐字节一致。
+
+冻结 Rust 工作区通过 1,213 项测试，零失败；显式忽略的生产容量测试随后使用新生成的 JVM 图单独通过。四并发请求完成、恢复及无效请求检查仅为正确性证据（`performanceEvidence:false`）。第一次容量检查使用了错误的二进制路径，在启动服务前失败，原失败已保留。格式、生成器一致性及全目标工作区 Clippy 均通过。日志为 `/private/tmp/graphite-db7a512a-{workspace,fmt,generator,clippy,capacity,capacity-verified}.log`。
+
+独立 JVM checkout 运行 3,694 项测试，零失败、零跳过，所有模块的 Detekt、shadow JAR 及 JMH 编译检查通过。初次 Kover 仍遗漏 core 39 行、IR 5 行及 webgraph 26 行。仅修改测试的提交 `ded52272`、`d3eebddb` 随后分别使 IR 和 core 达到 100%；webgraph 仍在处理。这些组件修复尚不构成累计完整覆盖率验收。JVM 原始证据位于 `/private/tmp/graphite-db7a512a-jvm.s3CrLnGX/`。
+
+审计发现 Web SDK 公共事实边界仍把第三方生产者限制在四个内建事实族。`f04b091c` 将开放 wire 类型与内建生产器类型分离。严格 TypeScript 编译及实际 CLI 交换现可保全第三方事实族、宽整数、NaN 位模式、不透明语法及 list-tree 值；全部 75 项 Web 测试和 CLI 集成通过。历史资源缺失状态的保全仍在调查。
+
+生产事实 benchmark 适配器已独立为 [draft PR #237](https://github.com/johnsonlee/graphite/pull/237)，须独立审核并进入可信目标分支后才能做正式比较。目前未声称代表性多图性能/资源验收通过或整体完成。
