@@ -161,6 +161,81 @@ class QualificationTest {
         assertFailsWith<IllegalStateException> { compile(data).qualifyRecord(ref("direct"), Work { error("cancelled") }) }
     }
 
+    @Test fun typedNodeAndRecordLocatorsUseTheSameBoundIdentitiesAsCoverageDomains() {
+        val node = FactValue.NodeRef("saved-base", UInt.MAX_VALUE)
+        val record = ref("direct")
+        val resolver = object : Resolver by local {
+            override fun hasNode(scope: String, id: UInt) = scope == node.scope && id == node.id
+        }
+        val anchors = listOf(Subject.Node(node) to DomainKey.Node(node), Subject.Record(record) to DomainKey.Record(record))
+        val expected = listOf(
+            mapOf("kind" to "node", "reference" to mapOf("scope" to "saved-base", "id" to 4294967295L)),
+            mapOf("kind" to "record", "reference" to mapOf("scope" to "S", "id" to "direct",
+                "definition" to mapOf("namespace" to "test", "name" to "occurrence", "version" to "1")))
+        )
+        for ((index, anchor) in anchors.withIndex()) {
+            val basis = Item.Evidence("observation", Basis.Direct(key("run-a"), Locator(anchor.first, typed("where"))))
+            val domain = Item.Domain("origin", anchor.second, "all")
+            val data = runs + listOf(basis, domains().first(), domain, whole.copy(domain = "origin", bases = listOf(key(basis.id))))
+            val q = compile(data, inputs.copy(resolver = resolver))
+            val json = GsonBuilder().serializeNulls().create()
+            val source = json.toJsonTree(QualificationWire.item(basis)).asJsonObject["source"].asJsonObject
+            assertEquals(json.toJsonTree(expected[index]), source["locator"].asJsonObject["subject"])
+            assertEquals(expected[index], QualificationWire.item(domain)["key"])
+            assertEquals(Support.GROUNDED, q.basisSupport(basis.id, Work()))
+            assertNull(q.basisSupport("absent", Work()))
+            assertTrue(q.cover("origin").closed)
+            val rejecting = object : Resolver {
+                override fun hasNode(scope: String, id: UInt) = false
+                override fun hasRecord(reference: RecordRef) = false
+            }
+            assertFailsWith<IllegalArgumentException> { compile(data, inputs.copy(resolver = rejecting)) }
+        }
+    }
+
+    @Test fun foreignPremisesRequireVerifiedSupportAndShareTheQueryBudget() {
+        val r = ref("direct").copy(scope = "other")
+        val claim = Key("other", "inventory")
+        val basis = Item.Evidence("derived", Basis.Derived(family, listOf(Premise.Record(r), Premise.Coverage(claim)), typed("env")))
+        val default = object : Resolver {
+            override fun hasNode(scope: String, id: UInt) = false
+            override fun hasRecord(reference: RecordRef) = reference == r
+        }
+        assertFalse(default.hasExternalBasis(claim))
+        assertFailsWith<IllegalStateException> { default.externalBasisSupport(claim, Work()) }
+        assertFailsWith<IllegalArgumentException> { compile(listOf(basis), inputs.copy(resolver = default)) }
+        val admitted = object : Resolver by default {
+            override fun hasExternalClaim(key: Key) = key == claim
+        }
+        val q = compile(listOf(basis), inputs.copy(resolver = admitted))
+        assertFailsWith<IllegalStateException> { q.basisSupport("derived", Work()) }
+        val evaluatorWork = Work()
+        var recordSupport = Support.UNKNOWN
+        val verified = object : Resolver by admitted {
+            override fun externalRecordSupport(reference: RecordRef, work: Work): Support {
+                assertEquals(r, reference)
+                assertTrue(work === evaluatorWork)
+                return if (recordSupport == Support.UNKNOWN) default.externalRecordSupport(reference, work) else recordSupport
+            }
+            override fun externalClaimSupport(key: Key, work: Work): Support {
+                assertEquals(claim, key)
+                assertTrue(work === evaluatorWork)
+                return Support.GROUNDED
+            }
+        }
+        val evaluated = compile(listOf(basis), inputs.copy(resolver = verified))
+        assertEquals(Support.UNKNOWN, evaluated.basisSupport("derived", evaluatorWork))
+        recordSupport = Support.GROUNDED
+        assertEquals(Support.GROUNDED, evaluated.basisSupport("derived", evaluatorWork))
+    }
+
+    @Test fun frameBudgetCountsCompactUtf8ExactlyAndRejectsUnsupportedWireValues() {
+        val item = listOf("é", "漢", "😀")
+        val expected = """["é","漢","😀"]""".toByteArray(Charsets.UTF_8).size
+        assertEquals(expected, validateFrame(item))
+        assertFailsWith<IllegalStateException> { validateFrame(setOf("not a JSON array")) }
+    }
+
     @Test fun externalBasisEvaluationSharesTheCallersWork() {
         val dependencyKey = Key("dependency", "basis")
         var actual: Work? = null

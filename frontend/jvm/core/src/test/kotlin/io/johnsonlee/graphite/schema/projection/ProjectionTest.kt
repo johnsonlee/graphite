@@ -158,6 +158,37 @@ class ProjectionTest {
         }
     }
 
+    @Test fun absentPredicateSelectsOnlyRecordsWithoutTheRole() {
+        fun predicate(op: String): PublishedProjection {
+            val filter = obj("op" to string(op), "role" to string("attempt"))
+            val plan = binding.plan.copy(parameters = params.copy(fields = params.fields +
+                ("predicates" to FactValue.ListValue(listOf(filter)))))
+            return view.copy(bindings = listOf(binding.copy(plan = plan)))
+        }
+        val eval = compileProjection(predicate("absent"), registry)
+        assertEquals(rows.first().reference, eval.project(binding.id, rows.first())?.source)
+        assertEquals(null, eval.project(binding.id, rows.last()))
+        assertFailsWith<IllegalArgumentException> { compileProjection(predicate("missing-or-null"), registry) }
+        assertEquals(view.id, assertFailsWith<ProjectionException.Missing> { resolveProjection(view.id, emptyList()) }.id)
+    }
+
+    @Test fun damagedPackageReportsMissingCatalogue() {
+        val source = LegacyProjections::class.java
+        val resource = source.name.replace('.', '/') + ".class"
+        val bytes = requireNotNull(source.classLoader.getResourceAsStream(resource)).use { it.readBytes() }
+        val loader = object : ClassLoader(source.classLoader) {
+            fun isolated(): Class<*> = defineClass(source.name, bytes, 0, bytes.size)
+            override fun getResource(name: String) =
+                if (name.endsWith("/legacy_capabilities.json")) null else super.getResource(name)
+        }
+        val isolated = loader.isolated()
+        val instance = isolated.getField("INSTANCE").get(null)
+        val error = assertFailsWith<java.lang.reflect.InvocationTargetException> {
+            isolated.getMethod("openCapabilities").invoke(instance)
+        }
+        assertEquals("Missing built-in projection catalogue", error.cause?.message)
+    }
+
     @Test fun historicalContractsArePackagedWithoutEnginePolicyDrift() {
         val caps = LegacyProjections.openCapabilities().bufferedReader().use { JsonParser.parseReader(it).asJsonArray }
         assertEquals(4, caps.size())
@@ -183,6 +214,12 @@ class ProjectionTest {
             override val qualification = QualificationInventory(1u, QualificationCounts())
             override val projections = listOf(future)
         }
+        assertTrue(base.qualificationItems().none())
+        val applicable = ProjectionApplicability(future.id, base.scope, mapOf(binding.id to BindingApplicability.Applicable))
+        val qualified = object : FactDataset by extended { override val projectionApplicability = listOf(applicable) }
+        val statement = json.toJsonTree(FactWire.spec(qualified)).asJsonObject["projection_applicability"].asJsonArray.single().asJsonObject
+        assertEquals("s", statement["scope"].asString)
+        assertEquals("applicable", statement["bindings"].asJsonObject[binding.id].asJsonObject["status"].asString)
         val wire = json.toJsonTree(FactWire.spec(extended)).asJsonObject
         assertEquals(fixture["future"], wire["projections"].asJsonArray.single())
         assertEquals(7, wire["qualification"].asJsonObject["counts"].asJsonObject.size())

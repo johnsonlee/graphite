@@ -34,6 +34,27 @@ class FactDatasetTest {
         scope, binding, listOf(FamilyInventory(definition, count), FamilyInventory(empty, 0uL)), claims, records
     )
 
+    @Test fun verifiedMembershipUsesExactScopeFamilyAndOccurrence() {
+        val data = dataset(FactDefinition(id, "row", emptyMap()), listOf(FactRecord(ref, emptyMap())))
+        withValidatedFactRecords(listOf(data), { _, _ -> false }) { contains ->
+            assertTrue(contains(ref))
+            assertFalse(contains(ref.copy(scope = "other")))
+            assertFalse(contains(ref.copy(definition = empty.id)))
+            assertFalse(contains(ref.copy(id = "07")))
+        }
+    }
+
+    @Test fun frozenTreePreservesNestedRecordFieldsAfterSourceMutation() {
+        val fields = mutableMapOf<String, FactValue>("label" to FactValue.Text("observed"))
+        val leaf = TreeToken.Leaf("observation", FactValue.Record(fields))
+        val tokens = mutableListOf(TreeToken.BeginList, leaf, TreeToken.EndList)
+        val snapshot = FactValue.ListTree(tokens).frozenValue()
+        fields.clear()
+        tokens.clear()
+        val expected = TreeToken.Leaf("observation", FactValue.Record(mapOf("label" to FactValue.Text("observed"))))
+        assertEquals(FactValue.ListTree(listOf(TreeToken.BeginList, expected, TreeToken.EndList)), snapshot)
+    }
+
     @Test
     fun typedWireMatchesRustWidthAndPresenceContract() {
         val roles = mapOf(
