@@ -323,11 +323,21 @@ impl Executor {
             let mut factor = 1usize;
             // A branch the union can deduplicate while it reads: every row its window holds
             // is then a distinct one, so one read establishes the page.
-            let distinct_branch = deduplicated[i]
-                && page_rows.is_some()
-                && distinct_within_branch(&mut original.clone(), self.dialect);
+            // Only a branch the union deduplicates under a window is ever read again, with a
+            // larger one. Every other branch (every query that is not such a UNION) is read
+            // once and gives its clauses to that read: cloning them was a copy of the whole
+            // query for each graph a request executes on (Attempt333).
+            let reread = deduplicated[i] && page_rows.is_some();
+            let distinct_branch =
+                reread && distinct_within_branch(&mut original.clone(), self.dialect);
+            let mut original = Some(original);
             let (r, cut) = loop {
-                let mut seg = original.clone();
+                let mut seg = match &original {
+                    Some(clauses) if reread => clauses.clone(),
+                    _ => original
+                        .take()
+                        .expect("a branch that cannot be read again is read once"),
+                };
                 if distinct_branch {
                     distinct_within_branch(&mut seg, self.dialect);
                 }

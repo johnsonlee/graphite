@@ -24549,3 +24549,71 @@ cumulative candidate.
 
 **Decision: kept.** The handler does less than half of what the base's did, for every
 request, kept connection or not.
+
+### Attempt333 — a branch that is read once gives its clauses to that read (2026-11-29)
+
+**Operation and workload:** Cypher execution, once per graph a request executes on; every
+request of the 73-case workload over the 64 graphs.
+
+**Hypothesis.** #229's UNION paging reads a deduplicating branch again with a larger window
+when its first window held too few distinct rows, so the branch loop clones the branch's
+clauses before each read. It does so for every query, UNION or not, and `execute` runs per
+graph: a copy and a drop of the whole query, WHERE tree included, for each of up to 64 graphs
+of a request, where the base moved the clauses into their one read. Only a branch the union
+deduplicates under a window can be read twice; every other one can give its clauses away.
+
+**Parent:** Attempt332 (`17a734e2…9add431`). **Base:** `70f908c`. **Candidate:**
+`ea2351fc…ae30816`. **Method:** Attempt332's kept-connection count by function, and
+Attempt329's 64-graph count of all 73 cases.
+
+| One request on a kept connection, 8 graphs | whole request (median of 7) | `Expr::clone`, inclusive |
+| --- | ---: | ---: |
+| base | 230,800 | 40,258 |
+| parent | 233,541 | 51,402 |
+| candidate | 219,444 | 40,258 |
+
+| 64 graphs, group (cases), median over its cases against the base | Attempt331 | parent | candidate |
+| --- | ---: | ---: | ---: |
+| `zero/*` (10) | −18.59% | −23.52% | −25.42% |
+| `targeted/*` (10) | −4.62% | −5.09% | −6.56% |
+| `dense/*` (10) | −1.89% | −2.10% | −1.74% |
+| other `shape-*`/`schema-*` under 100 M instructions (35) | −3.15% | −3.49% | −3.44% |
+| the four over 300 M | −0.45% | −0.46% | −0.45% |
+| all 73: median; cases above the base; sum of the medians (base 5,541.9 M) | −3.57%; 1; 5,494.0 M | −3.58%; 0; 5,492.8 M | −4.05%; 0; 5,493.1 M |
+
+The parent (Attempt332 alone) executes fewer instructions than Attempt331 for 61 of the 73
+cases, a median of 12,641 a request. The candidate executes fewer than the parent for 44, a
+median of 3,354, and 10,680 for the ten zero-hit cases. The sweeps do not show it: their five
+requests spread by up to 1.8% with the allocator's state, more than a clone of the query
+costs them, and the minimum of five is within 0.3% of the parent's for each of the eleven.
+
+**Change.** In `Executor::execute_clauses_seeded`'s branch loop, the clauses are cloned only
+for a branch that can be read again (`deduplicated[i]` under a page window); any other is
+moved into its read, as in the base.
+
+**Correctness and stability.** The UNION paging contract tests
+(`backend/cypher/tests/union_paging.rs`: every window a prefix of the unwindowed result, over
+generated queries with each operator chosen independently) exercise the branch that is read
+again: with its clone taken away they panic on the second read (two of the seven named in
+the first lines of the failure), and with it they pass. The 1,103 workspace tests, the
+238-case CLI differentials on both fixtures and `parity.py` pass. All 73 responses are byte-identical to the base's in
+every repeat.
+
+**Query p50/p95, end-to-end time, CPU, RSS.** The repeated pressure protocol with its A/A
+control, run a second time on this binary, the cumulative candidate
+(`docs/pr-229-acceptance.md`, section 6). No case is slower in all eight cells at p50 or at
+p95 in either stage; the control has one (`shape-null-check` at pressure p95: a binary
+against its own copy). Three cases are faster in all eight at the pressure stage (one at p50,
+two at p95) and two at isolated p50. Per round, the cases slower in both orders number 10, 6,
+11 and 19 at pressure p50 (control 6, 11, 8 and 8) and 12, 13, 20 and 14 at p95 (control 10,
+19, 12 and 10). The median over cases of the per-case median difference is −0.110 ms at
+pressure p50 and −0.025 ms at p95; the control's are −0.231 and −0.479 ms, so in this
+execution the copy of the base came out further ahead of the base than the candidate did,
+which is the size of what the protocol attributes to nothing. By the tolerance rules of
+`CLAUDE.md` every round passes all 73 cases at p50 and at p95. Load CPU differs between the
+arms of a run by −10.8% to +8.8% (control −11.8% to +5.0%); peak RSS by at most 0.6% in
+every run.
+
+**Decision: kept.** The clone is gone from every query but a windowed, deduplicating UNION,
+which needs it. With the five attempts every one of the 73 cases executes fewer instructions
+than the base (by 0.03% to 35.31%, median 4.05%), where #229 before them executed more for 67.
