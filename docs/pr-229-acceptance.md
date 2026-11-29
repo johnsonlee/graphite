@@ -534,15 +534,25 @@ in one JVM, each saved in turn.
 | 3rd | 61,915–92,871 / 742,984 B | 1–30,957 / 247,672 B |
 | 4th | 92,872–123,828 / 990,640 B | 1–30,957 / 247,672 B |
 
-**The remaining contract, made explicit.**
-- The per-node offset index is still sized by the largest id: 8 bytes of header plus 8
-  bytes per id. Numbering each build from 1 is what keeps it proportional to the node count.
-- The JVM writer accepts sparse ids and pays for them. `SparseNodeIdTest`: ids 1, 7 and
-  1,000,000 read back exactly in both load modes, and the index is 8,000,016 bytes.
-- The Rust JSON importer refuses sparse ids (`sparse_node_ids.rs`).
+**The id space is bounded by the node count, in every writer.** Every per-id structure of a
+saved graph is sized by its largest id: the offset index (8 bytes per id), the adjacency file
+(an entry per id) and the per-id arrays and bit sets both engines keep in memory. Numbering
+each build from 1 fixed the loader; a graph built through the JVM API with ids of its own
+still paid whatever it spanned, without limit (`ids 1 and 2,000,000`: a 16 MB offset index
+for two records; a 2 GiB index before the mapping failed).
 
-Tests: `NodeIdNumberingTest`, `NodeIdAllocationTest`, `SparseNodeIdTest` and
-`sparse_node_ids.rs`.
+| Writer | Contract | Test |
+| --- | --- | --- |
+| `JavaProjectLoader` | numbers each build from 1 | `NodeIdNumberingTest`, `NodeIdAllocationTest`, the table above |
+| Rust JSON importer | ids dense from 0, a gap is refused | `sparse_node_ids.rs` |
+| JVM `GraphStore.save` | ids may span 4× the node count, or the node count and 2^20 more for a small graph, whichever is larger; past that the save is refused before anything is written, naming `NodeId.numbered` as the remedy | `NodeIdSpaceTest`: the bound and where its two terms meet; two nodes with ids 1 and 2,000,000 are refused and the target directory is untouched. `SparseNodeIdTest`: ids 1, 7 and 1,000,000 are inside the bound, read back exactly in both load modes, and the index is the 8,000,016 bytes the span costs |
+
+So the indexes of any graph a writer of this repository produces are at most four times what
+its nodes need, or 8 MiB more for a small graph: proportional to the node count, where the
+baseline's grew with every build a process had made. The layout itself is unchanged (dense,
+one lookup), which keeps the readers' hot paths as they were; a sparse layout was weighed and
+not built, because it buys nothing for a graph inside the bound and adds a branch to every
+node lookup. A graph saved before the bound, however sparse, still loads.
 
 **Performance: measured on Linux, not accepted.** `performance-linux.txt` holds the runs
 below, with every case. They are author-run observations on a 4-vCPU cloud container; they are

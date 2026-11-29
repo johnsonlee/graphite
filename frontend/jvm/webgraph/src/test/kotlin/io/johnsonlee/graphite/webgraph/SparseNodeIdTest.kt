@@ -13,9 +13,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 /**
- * The node-id contract of the JVM writer: sparse ids are accepted and read back exactly, and the per-node offset index is sized by
- * the largest id, eight bytes per id below it. A build numbers its nodes from 1 (`NodeId.numbered`), which is what keeps the index
- * proportional to the node count; a graph that does carry a high id pays for it, and this pins the cost rather than hiding it.
+ * The node-id contract of the JVM writer inside its bound ([NodeIdSpace]): sparse ids are read back exactly, and the per-node
+ * offset index is sized by the largest id, eight bytes per id below it. A build numbers its nodes from 1 (`NodeId.numbered`),
+ * which keeps the index at the node count; a hand-numbered graph may span the bound and pays for what it spans, no more.
  */
 class SparseNodeIdTest {
     @Test

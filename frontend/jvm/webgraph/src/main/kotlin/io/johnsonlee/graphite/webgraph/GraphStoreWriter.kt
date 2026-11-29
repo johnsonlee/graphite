@@ -46,6 +46,7 @@ internal fun saveGraphFiles(
             if (node.ordinal != null) ordinalCount++
         }
     }
+    NodeIdSpace.requireBounded(nodeCount, maxNodeId)
     val classOverviewCounts = classOverviewBuilder.topClassCounts(ClassOverviewStore.MAX_PERSISTED_CLASSES)
     val classOverviewEdges = ClassOverviewEdgeBuilder(classOverviewCounts.keys)
     val prepareCallSiteIndex =
