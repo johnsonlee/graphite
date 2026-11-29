@@ -81,6 +81,6 @@
 
 `574031fb` 修复 Apple 的 D2/D3 源码/索引对应缺陷。V3 将索引调用与当前的 `ParsedCallSyntax` 记录分开，后者携带实际解析输入的 SHA-256。仅按位置建立的关联是显式推导候选，不能证明编译输入一致；编译来源的显式实参覆盖保持 partial。现有 Cypher 行为及显式 v2 输出保留。将同一真实编译器索引配合两个源码版本，经过 JVM 导入、原生归档导出及 HTTP 证据查询后，索引观察相同、语法摘要/实参不同，且不再错误声称完整覆盖。普通路径 checkout 使用 Swift 6.1.3 和真实 Signal bundle，通过全部 93 项 Apple 测试。原始证据位于 `/private/tmp/graphite-d23-audit.3av0pQGU/`，其中 `stable-path` 指向完整测试日志。Linux 的源码哈希功能现需要 OpenSSL 开发头文件。OpenSSL C 分支通过已知向量检查，但完整 Linux 前端构建仍未验证。
 
-本地 real64 准备已完成全部 64 张图，包括来源身份、mapped 检查、事实 payload 摘要及资格校验。首次原生回放使用 debug 二进制，在加载 61 张图后超过 300 秒就绪期限，没有发送查询。这次失败单独保留，不能据此判定相对于 release 历史基线的回归。来自同一 `f1532a7f` 源码的 release 构建正在复用封存图，按原期限回放完整 73 条查询。证据位于 `/private/tmp/graphite-real64-oracle.KXwqducg/`；回放完成仍未证明。
+本地 real64 准备已完成全部 64 张图，包括来源身份、mapped 检查、事实 payload 摘要及资格校验。首次原生回放使用 debug 二进制，在加载 61 张图后超过 300 秒就绪期限，没有发送查询。这次失败单独保留，不能据此判定相对于 release 历史基线的回归。来自同一 `f1532a7f` 源码的 release 构建随后在原期限内注册全部 64 张图，并以四并发完成 73 个查询用例。每个请求均查询全部 64 张图，返回 HTTP 200，完整响应与封存的 `a65c8cb6` 基线一致，包括值、行序及图归属，没有错误或跳过用例。这批新生成的图包含 19,438,099 个节点及 64 个单独核对的生产输入/资格 scope。集成 checkout 独立核验了最终证据清单中的全部 398 个文件。证据位于 `/private/tmp/graphite-real64-oracle.KXwqducg/`，主要结果为 `full/result.json` 和 `full/evidence-final.sha256`。这证明了所声明的本地正确性回放，不是 Linux 执行或延迟/资源验收。
 
 生产事实 benchmark 适配器已独立为 [draft PR #237](https://github.com/johnsonlee/graphite/pull/237)，须独立审核并进入可信目标分支后才能做正式比较。目前未声称代表性多图性能/资源验收通过或整体完成。
