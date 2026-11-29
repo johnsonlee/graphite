@@ -94,3 +94,9 @@
 [Web 工作流](https://github.com/johnsonlee/graphite/actions/runs/46263379255) 失败，是因为参考生产器使用包版本 `2.5.0`，而安装的发行版使用 `0.0.0-ci.1`；来源信息正确区分了二者。修复 `7ef86d6a` 将参考生产器暂存为发行版本并检查两个可执行程序的版本，保留精确归档比较。本地安装前端检查已通过，仍须执行修复后的托管验证。[Rust 工作流](https://github.com/johnsonlee/graphite/actions/runs/46263379196) 的 Rust 测试通过，但下载 JVM 的 JNA 依赖时因 HTTP 429 失败；该轮不能证明后续 JVM/Rust 互操作门禁通过。
 
 分阶段 CPU/RSS 计量已独立为 [draft PR #239](https://github.com/johnsonlee/graphite/pull/239)，基于 #237。本地 Linux/macOS 控制器测试、Clippy、JMH 打包及独享/共享/不可用 cgroup 检查均通过。独立审查未发现最后增量中的阻断问题，包含八个文件的增量证据清单也已独立重算摘要。这些检查证明计量行为，不是图性能证据。两项测试框架修改均须经过独立审核并进入可信目标分支后，才能用于正式配对验收。
+
+## 后续要求审计
+
+`8cb7fb83` 消除 D1 中剩余的一处结构重复：JVM 和 Rust Cypher 的关系属性读取与内联匹配现使用共享边目录生成的绑定，保留原有标量属性、不支持属性的行为，以及与完整关系比较值渲染的区别。JVM Cypher 检查/覆盖率及 Detekt 门禁通过；全部 474 项 Rust Cypher 测试串行重跑通过，保存图 CLI 回归也通过。首次并行运行遇到既有临时目录冲突，保留在 `/private/tmp/graphite-relbinding-rust.log`，成功重跑记录在 `/private/tmp/graphite-relbinding-rust-retry.log`。集成 checkout 独立通过生成一致性检查及 Rust 1.100.1 的 Cypher 全目标 Clippy（`/private/tmp/graphite-8cb7fb83-clippy-retry.log`）。这些是正确性检查，不是性能证据。
+
+同轮审计发现尚未满足的要求：JVM 嵌套输入的父容器/成员归属及摘要域、Apple 编译单元/记录归属，以及覆盖接口对历史方法体完整性的限定解释。一个包含 `classes.jar` 的真实 AAR 构建成功却产生零声明，因此 CLI 输入路由测试不能证明 AAR 支持。这些问题需要实现和生产路径证据才能关闭；此前通过的检查未覆盖它们。
