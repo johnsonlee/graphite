@@ -1,5 +1,9 @@
 # Apple frontend follow-up validation
 
+The Swift frontend hashes the bytes supplied to its syntax parser with system CommonCrypto on macOS and OpenSSL on Linux.
+Install the OpenSSL development package (`libssl-dev` on Ubuntu) to build the Linux frontend and retain its matching libcrypto at runtime.
+The Linux Apple CI container installs the headers before running the producer and native archive checks.
+
 ## Current-main integration and complete enum metadata round trip (2026-11-05)
 
 PR #154 has been rebased onto `main` at `7c59d799`; PR #176 is restacked on the

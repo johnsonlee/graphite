@@ -42,6 +42,7 @@ public enum ObjectiveCSyntax {
         var parser = Parser(tokens: lexer.tokenize(), path: path)
         parser.parseFile()
         parser.recoverIndexedMethods(indexedMethods)
+        parser.facts.sourceSHA256 = SyntaxFacts.digest(bytes)
         return parser.facts
     }
 

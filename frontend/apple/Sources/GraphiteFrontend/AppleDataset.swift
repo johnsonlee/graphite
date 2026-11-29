@@ -2,7 +2,8 @@ import Foundation
 import GraphiteIR
 
 /// Supplementary compiler observations. The IR reader binds these local scopes to the saved snapshot.
-struct AppleDataset {
+final class AppleDataset {
+    private var syntaxOrdinals: [SourcePosition: Int] = [:]
     typealias Object = [String: Any]
     private let writer: IRWriter
     private static let records = "producer:apple:index"
@@ -29,8 +30,12 @@ struct AppleDataset {
     private static func nodeRef(_ id: UInt32) -> Object { value("node_ref", ["scope": nodes, "id": id] as Object) }
     private static func data(_ obj: Object) throws -> Data { try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]) }
 
+    private static func reference(_ family: String, _ ordinal: Int) -> Object {
+        ["scope": records, "definition": id(family), "id": String(ordinal)]
+    }
+
     private func row(_ family: String, _ ordinal: Int, _ roles: Object) throws {
-        let ref: Object = ["scope": Self.records, "definition": Self.id(family), "id": String(ordinal)]
+        let ref = Self.reference(family, ordinal)
         try writer.addFact(Self.data(["reference": ref, "roles": roles]))
     }
 
@@ -70,9 +75,27 @@ struct AppleDataset {
         }
         let claims = families.map { claim($0.0, domain: "enumerated \($0.0) inventory of this index adapter run") }
         let missingSyntax = model.calls.contains { syntax[$0.position.path]?.calls[$0.position] == nil }
-        let coverage = claims + [claim("CallOccurrence", domain: "explicit arguments at indexed call positions",
-            aspect: "explicit-arguments",
-            gap: missingSyntax ? "Some indexed calls had no matching source syntax." : nil)]
+        let separatesSourceSyntax = writer.carriesQualifications
+        let gap = separatesSourceSyntax && !model.calls.isEmpty ? "The compiler index does not attest the parsed source bytes."
+            : (missingSyntax ? "Some indexed calls had no matching source syntax." : nil)
+        var coverage = claims + [claim("CallOccurrence", domain: "explicit arguments at indexed call positions",
+            aspect: "explicit-arguments", gap: gap)]
+        var parsed: [(SyntaxCall, String)] = []
+        if separatesSourceSyntax {
+            for path in syntax.keys.sorted() {
+                guard let facts = syntax[path], let digest = facts.sourceSHA256 else { continue }
+                for call in facts.calls.values.sorted(by: { $0.position < $1.position }) {
+                    syntaxOrdinals[call.position] = parsed.count
+                    parsed.append((call, digest))
+                }
+            }
+            inventory += Self.syntaxInventory(parsed: parsed.count, matches: model.calls.filter { syntaxOrdinals[$0.position] != nil }.count)
+            coverage += [
+                claim("ParsedCallSyntax", domain: "call positions returned by the selected source syntax parsers"),
+                claim("PositionMatchedArguments", domain: "equal positions among the recorded syntax and indexed call inventories",
+                      aspect: "position-candidates")
+            ]
+        }
         var spec: Object = ["scope": Self.records, "base_binding": Self.nodes, "families": inventory,
                             "runs": [], "coverage": coverage]
         var qualification: [Object] = []
@@ -88,8 +111,24 @@ struct AppleDataset {
                 ["kind": "run", "id": "extract", "source": ["kind": "legacy_index", "index": 0]],
                 ["kind": "basis", "id": "extraction", "source": ["kind": "direct",
                     "run": ["scope": Self.records, "id": "extract"], "locator": NSNull()]],
-                ["kind": "assignment", "target": ["kind": "scope"], "mode": "append", "bases": [basis]],
                 ["kind": "domain", "id": "snapshot", "key": ["kind": "scope"], "parent": NSNull(), "split": NSNull()],
+            ]
+            let observations = families.map { $0.0 } + ["ParsedCallSyntax"]
+            qualification += observations.map { name in
+                ["kind": "assignment", "target": ["kind": "family", "definition": Self.id(name)] as Object,
+                 "mode": "append", "bases": [basis]]
+            }
+            let candidates: Object = ["scope": Self.records, "id": "position-match"]
+            let premises: [Object] = ["CallOccurrence", "ParsedCallSyntax"].map { family in
+                let index = coverage.firstIndex { ($0["definition"] as? Object)?["name"] as? String == family }!
+                return ["kind": "coverage", "reference": ["scope": Self.records, "id": "claim-\(index)"]]
+            }
+            qualification += [
+                ["kind": "basis", "id": "position-match", "source": ["kind": "derived",
+                    "rule": Self.id("MatchCallPosition"), "run": ["scope": Self.records, "id": "extract"], "premises": premises,
+                    "context": ["definition": Self.id("MatchCallPosition"), "roles": [:] as Object] as Object] as Object],
+                ["kind": "assignment", "target": ["kind": "family", "definition": Self.id("PositionMatchedArguments")] as Object,
+                 "mode": "replace", "bases": [candidates]]
             ]
             for (index, claim) in coverage.enumerated() {
                 let domain = "domain-\(index)"
@@ -100,11 +139,17 @@ struct AppleDataset {
                     "domain": domain, "conditions": claim["conditions"]!, "coverage": claim["coverage"]!,
                     "bases": [basis], "legacy_index": index, "legacy_domain": claim["domain"]!])
             }
-            spec["qualification"] = ["version": 1, "counts": ["runs": 1, "bases": 1, "batches": 0,
-                "batch_members": 0, "assignments": 1, "domains": coverage.count + 1, "claims": coverage.count]]
+            spec["qualification"] = ["version": 1, "counts": ["runs": 1, "bases": 2, "batches": 0,
+                "batch_members": 0, "assignments": observations.count + 1, "domains": coverage.count + 1, "claims": coverage.count]]
         }
         try writer.declareDataset(recordScope: Self.records, nodeScope: Self.nodes, spec: Self.data(spec))
         for item in qualification { try writer.addQualification(Self.data(item)) }
+        for (i, entry) in parsed.enumerated() {
+            let (call, digest) = entry
+            try row("ParsedCallSyntax", i, ["file": Self.text(call.position.path), "source_sha256": Self.text(digest),
+                "line": Self.value("u32", call.position.line), "utf8_column": Self.value("u32", call.position.column),
+                "arguments": Self.value("list", call.arguments.map(Self.text))])
+        }
         for (i, file) in sources.enumerated() {
             try row("InputSource", i, ["file": Self.text(file), "selected": Self.value("bool", selected.contains(file)),
                 "index_occurrences": Self.value("bool", model.filesWithOccurrences.contains(file)), "syntax": Self.value("bool", syntax[file] != nil)])
@@ -136,6 +181,23 @@ struct AppleDataset {
         }
     }
 
+    private static func syntaxInventory(parsed: Int, matches: Int) -> [Object] {
+        func list(_ element: Object) -> Object { ["kind": "list", "element": element, "ordered": true, "allow_duplicates": true] }
+        func ref(_ family: String) -> Object { role(["kind": "record_ref", "definition": id(family)]) }
+        let syntax = definition("ParsedCallSyntax", "A call observed by the current source parser, with ordered argument text. " +
+            "SHA-256 covers UTF-8 parser input bytes and locations are one-based lines and UTF-8 columns.",
+            ["file": role(string), "source_sha256": role(string), "line": role(number), "utf8_column": role(number),
+             "arguments": role(list(string))])
+        var match = definition("PositionMatchedArguments", "A candidate match by canonical path, line and UTF-8 column. " +
+            "Argument nodes retain the legacy graph interpretation. Compiled source identity is unverified.",
+            ["indexed_call": ref("CallOccurrence"), "syntax": ref("ParsedCallSyntax"),
+             "legacy_argument_nodes": role(list(node)), "source_alignment": role(string)])
+        match["dependencies"] = [id("CallOccurrence"), id("ParsedCallSyntax")]
+        let rule = definition("MatchCallPosition", "Pair the two recorded inventories by canonical path, one-based line and UTF-8 column. " +
+            "Each result references its two inputs. Equal position alone supplies no compiler source content identity.", [:])
+        return [["definition": syntax, "count": parsed], ["definition": match, "count": matches], ["definition": rule, "count": 0]]
+    }
+
     private func position(_ module: String, _ location: SourcePosition) -> Object {
         ["module": Self.text(module), "file": Self.text(location.path), "line": Self.value("u32", location.line),
          "utf8_column": Self.value("u32", location.column)]
@@ -157,7 +219,12 @@ struct AppleDataset {
         if let caller = occurrence.caller { roles["caller_usr"] = Self.text(caller.usr) }
         roles["site"] = Self.nodeRef(site)
         roles["dynamic"] = Self.value("bool", occurrence.isDynamic)
-        if let arguments = explicitArguments { roles["explicit_arguments"] = Self.value("list", arguments.map(Self.nodeRef)) }
+        if !writer.carriesQualifications, let arguments = explicitArguments { roles["explicit_arguments"] = Self.value("list", arguments.map(Self.nodeRef)) }
         try row("CallOccurrence", index, roles)
+        if writer.carriesQualifications, let syntax = syntaxOrdinals[occurrence.position], let arguments = explicitArguments {
+            try row("PositionMatchedArguments", index, ["indexed_call": Self.value("record_ref", Self.reference("CallOccurrence", index)),
+                "syntax": Self.value("record_ref", Self.reference("ParsedCallSyntax", syntax)), "source_alignment": Self.text("unverified"),
+                "legacy_argument_nodes": Self.value("list", arguments.map(Self.nodeRef))])
+        }
     }
 }

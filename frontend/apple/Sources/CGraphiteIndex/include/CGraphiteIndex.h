@@ -9,6 +9,8 @@
 extern "C" {
 #endif
 
+void gindex_source_sha256(const uint8_t *bytes, size_t length, uint8_t out[32]);
+
 typedef struct GIndex GIndex;
 typedef struct { const char *data; size_t length; } GIndexString;
 typedef struct {

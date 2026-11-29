@@ -3,6 +3,8 @@
 import json
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 
 def check(cli, graph):
@@ -17,7 +19,9 @@ def check(cli, graph):
         for family in inventory["families"]
         if family["definition"]["id"]["namespace"] == "graphite.apple.index"
     }
-    assert set(counts) == {"InputSource", "TypeDeclaration", "MemberDeclaration", "DeclarationOccurrence", "BaseRelationOccurrence", "CallOccurrence"}, counts
+    qualified = "qualification" in inventory
+    syntax_families = {"CoverageDomain", "ParsedCallSyntax", "PositionMatchedArguments", "MatchCallPosition"} if qualified else set()
+    assert set(counts) == syntax_families | {"InputSource", "TypeDeclaration", "MemberDeclaration", "DeclarationOccurrence", "BaseRelationOccurrence", "CallOccurrence"}, counts
     rows = {}
     for family, count in counts.items():
         *records, summary = facts("select", "--namespace", "graphite.apple.index", "--name", family, "--version", "1")
@@ -46,7 +50,37 @@ def check(cli, graph):
     assert any(row["module"]["value"] == "AcmeShopTool" for row in calls)
     assert all(row["file"]["value"] in sources and row["line"]["value"] > 0 and row["utf8_column"]["value"] > 0 for row in calls)
     assert all(row["site"]["value"]["scope"] == base and row["site"]["value"]["id"] > 0 for row in calls)
-    arguments = [row["explicit_arguments"]["value"] for row in calls if "explicit_arguments" in row]
+    if qualified:
+        assert all("explicit_arguments" not in row for row in calls)
+        syntax = rows["ParsedCallSyntax"]
+        assert any(row["arguments"]["value"] for row in syntax)
+        assert all(len(row["source_sha256"]["value"]) == 64 for row in syntax)
+        claims = [c for c in inventory["coverage"] if c["definition"]["name"] == "CallOccurrence" and
+                  c["conditions"].get("aspect") == "explicit-arguments"]
+        assert len(claims) == 1 and claims[0]["coverage"]["kind"] == "partial", claims
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "facts"
+            subprocess.run([cli, "facts", "export", graph, "-o", str(output)], check=True)
+            items = [json.loads(line) for line in (output / "qualification.ndjson").read_text().splitlines()]
+        assignments = [i for i in items if i["kind"] == "assignment"]
+        assert all(i["target"]["kind"] == "family" for i in assignments), assignments
+        [assignment] = [i for i in assignments if i["target"]["definition"]["name"] == "PositionMatchedArguments"]
+        [basis] = assignment["bases"]
+        assert assignment["mode"] == "replace" and basis["scope"] == inventory["scope"]
+        [rule] = [i["source"] for i in items if i["kind"] == "basis" and i["id"] == basis["id"]]
+        assert rule["kind"] == "derived" and rule["rule"] == {
+            "namespace": "graphite.apple.index", "name": "MatchCallPosition", "version": "1"}
+        premise_ids = {p["reference"]["id"] for p in rule["premises"] if p["kind"] == "coverage" and
+                       p["reference"]["scope"] == inventory["scope"]}
+        premise_claims = [i for i in items if i["kind"] == "claim" and i["id"] in premise_ids]
+        assert len(rule["premises"]) == len(premise_claims) == 2
+        assert {c["definition"]["name"] for c in premise_claims} == {"CallOccurrence", "ParsedCallSyntax"}
+        assert all(c["conditions"]["aspect"] == "observations" for c in premise_claims)
+        candidates = rows["PositionMatchedArguments"]
+        assert all(row["source_alignment"]["value"] == "unverified" for row in candidates)
+        arguments = [row["legacy_argument_nodes"]["value"] for row in candidates]
+    else:
+        arguments = [row["explicit_arguments"]["value"] for row in calls if "explicit_arguments" in row]
     assert any(arguments) and all(arg["value"]["scope"] == base and arg["value"]["id"] > 0 for args in arguments for arg in args)
     print(f"Verified {counts} in {graph}")
 

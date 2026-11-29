@@ -21,7 +21,7 @@ let package = Package(
             name: "GraphiteIR",
             dependencies: [.product(name: "SwiftProtobuf", package: "swift-protobuf")]
         ),
-        .target(name: "CGraphiteIndex", linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux]))]),
+        .target(name: "CGraphiteIndex", linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux])), .linkedLibrary("crypto", .when(platforms: [.linux]))]),
         // Index store reader, SwiftSyntax literal pass and the Graph IR emitter.
         .target(
             name: "GraphiteFrontend",

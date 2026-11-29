@@ -47,7 +47,7 @@ jobs:
     # The swift image has the Swift toolchain and little else: the Rust and Java actions
     # need curl, cargo needs a C toolchain (cc, make for jemalloc), the assertions python3.
     - name: Install curl, python3 and a C toolchain
-      run: apt-get update -q && apt-get install -y -q --no-install-recommends curl ca-certificates python3 build-essential
+      run: apt-get update -q && apt-get install -y -q --no-install-recommends curl ca-certificates python3 build-essential libssl-dev
 
     - name: Setup Java
       uses: actions/setup-java@v5

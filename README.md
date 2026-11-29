@@ -442,6 +442,8 @@ stream of protobuf chunks) and `graphite import <ir> -o <graph>` persists it wit
 JVM frontend's writer; `build` does both steps and removes the IR. The frontend itself
 speaks a three-command protocol (`describe`, `build --out`, `version`) and can be run on
 its own, or built from source with `frontend/apple/swift.sh build -c release`.
+Linux source builds require OpenSSL development headers (`libssl-dev` on Ubuntu)
+and the deployed binary uses the matching `libcrypto` runtime. macOS uses system CommonCrypto.
 
 For a project or workspace the frontend picks the scheme when there is exactly one
 (shared schemes, as `xcodebuild -list` reports them) and asks for `--scheme` otherwise; it
