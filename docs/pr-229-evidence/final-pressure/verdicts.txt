@@ -1,0 +1,63 @@
+cases 73 complete [True, True] errors [0, 0]
+verdict counts {"p50": {"PASS": 73}, "p95": {"PASS": 73}, "collision": {"PASS": 66, "-": 7}}
+
+not PASS:
+
+slowest cases (base pressure p50 >= 50 ms), ms, base AB/BA -> candidate AB/BA:
+  schema-relationship-histogram          p50 206.8/169.8 -> 188.3/179.4   p95 416.4/355.0 -> 424.3/343.1   PASS/PASS
+  shape-count-traversal                  p50 206.0/170.8 -> 208.4/178.4   p95 234.5/189.0 -> 235.6/223.3   PASS/PASS
+  shape-equality                         p50 152.8/122.8 -> 149.6/129.7   p95 184.9/143.1 -> 169.8/152.6   PASS/PASS
+  shape-group-count                      p50 308.4/273.1 -> 266.9/286.5   p95 357.2/354.2 -> 377.6/401.2   PASS/PASS
+  shape-traverse-filtered                p50 92.5/68.9 -> 96.0/84.6   p95 125.4/96.3 -> 124.7/105.5   PASS/PASS
+  shape-with-aggregate                   p50 298.1/257.0 -> 286.3/265.2   p95 458.4/350.4 -> 354.5/312.2   PASS/PASS
+  targeted/global-wide-four-properties   p50 94.3/63.0 -> 100.7/80.3   p95 138.9/124.6 -> 150.2/155.8   PASS/PASS
+
+without a tolerance: cases slower in both orders, ms (AB, BA):
+  pressure p50: slower in both orders 18, faster in both 13, direction follows the order 42
+    targeted/global-wide-four-properties         +6.39 +17.30   base 94.3/63.0
+    shape-traverse-filtered                      +3.57 +15.73   base 92.5/68.9
+    shape-count-traversal                        +2.44 +7.60   base 206.0/170.8
+    shape-label-scan-callsite                    +0.92 +1.93   base 5.5/3.1
+    shape-collect                                +0.72 +1.74   base 1.4/1.1
+    localized-middle/global-wide-four-properties +1.01 +0.59   base 3.5/3.4
+    shape-all-nodes                              +0.51 +1.75   base 4.7/3.8
+    shape-function-calls                         +0.45 +0.65   base 5.7/3.6
+    shape-one-hop-typed                          +0.66 +0.38   base 2.1/1.7
+    dense/global-wide-parameterized-as-literal   +0.58 +0.35   base 5.5/4.4
+    zero/global-wide-caller-class                +0.13 +0.25   base 0.9/0.8
+    schema-label-histogram                       +0.11 +0.17   base 2.4/2.1
+  pressure p95: slower in both orders 16, faster in both 25, direction follows the order 32
+    shape-group-count                            +20.35 +46.98   base 357.2/354.2
+    targeted/global-wide-four-properties         +11.33 +31.17   base 138.9/124.6
+    zero/global-wide-aliased                     +3.04 +4.50   base 4.4/1.2
+    broad-all-64/global-wide-four-properties     +2.76 +2.18   base 10.5/7.9
+    shape-count-label                            +1.75 +2.72   base 6.8/5.1
+    shape-union                                  +5.43 +1.21   base 2.2/3.9
+    shape-count-traversal                        +1.16 +34.32   base 234.5/189.0
+    shape-cartesian                              +2.27 +0.92   base 8.4/10.0
+    targeted/global-wide-aliased                 +1.48 +0.90   base 3.2/3.8
+    shape-label-scan-field                       +0.86 +1.54   base 7.7/7.5
+    zero/global-wide-caller-class                +0.79 +1.04   base 4.0/3.0
+    targeted/global-wide-caller-class            +1.09 +0.58   base 6.2/5.2
+
+resources (base AB/BA -> candidate AB/BA):
+  load CPU                 59.75/54.80 -> 59.25/57.85 s  per order -0.8%/+5.6%  within +5%: INDETERMINATE
+  load peak RSS            3.68/3.68 -> 3.69/3.66 GiB  per order +0.3%/-0.5%  within +5%: PASS
+  query-lifetime CPU       108.25/94.47 -> 103.27/100.87 s  per order -4.6%/+6.8%  within +5%: INDETERMINATE
+  query-lifetime peak RSS  4.83/4.82 -> 4.81/4.82 GiB  per order -0.6%/-0.0%  within +5%: PASS
+  pressure CPU             32.83/27.42 -> 31.27/28.46 s  per order -4.8%/+3.8%  within +5%: INDETERMINATE
+  pressure wall            9.72/7.88 -> 9.10/8.29 s  per order -6.3%/+5.2%  within +5%: INDETERMINATE
+
+isolated stage, candidate minus base, ms:
+  p50Ms: cases 67; median delta AB -0.008 BA -0.062; mean AB -0.075 BA -0.093; slower in both 13, faster in both 21
+    median base p50Ms 1.600
+  p95Ms: cases 67; median delta AB +0.094 BA -0.021; mean AB -0.021 BA +0.016; slower in both 14, faster in both 11
+    median base p95Ms 1.922
+    zero/global-wide-wrapped-case-insensitive-distinct p50 1.0/0.7 -> 1.2/1.1
+    targeted/global-wide-name-pair                 p50 1.5/1.3 -> 1.8/1.5
+    targeted/global-wide-provenance                p50 1.6/1.4 -> 1.9/1.5
+    zero/global-wide-wrapped-case-insensitive      p50 0.8/0.8 -> 1.0/0.9
+    targeted/global-wide-caller-class              p50 1.4/1.4 -> 1.7/1.5
+    targeted/global-wide-wrapped-case-insensitive-distinct p50 1.8/1.6 -> 1.9/1.7
+    targeted/global-wide-class-pair                p50 1.6/1.4 -> 1.7/1.5
+    targeted/global-wide-wrapped-case-insensitive  p50 1.6/1.3 -> 1.7/1.5
