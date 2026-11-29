@@ -1,0 +1,38 @@
+# Universal schema 验收记录
+
+[English](universal-schema-acceptance.md) | 简体中文
+
+本记录区分冻结候选与后续修复，不表示[逻辑模型](universal-schema-logical-model.zh.md)已经实现完成。
+
+## 冻结候选：7842236d
+
+产品提交：`7842236dff307e0d4205922e4e8991cd2c50d8e7`。
+
+| 检查 | 实际结果 | 边界 |
+| --- | --- | --- |
+| Rust workspace | 1,172 项通过，零失败，一项容量测试显式忽略 | 依赖可选外部 JVM 样本的测试提前成功返回不能证明互操作；实际样本消费单独检查。 |
+| Rust 格式及全目标 Clippy | 通过 | 仅针对冻结源码。 |
+| 生产服务容量正确性 smoke | 使用冻结二进制和 JVM 生成图，显式执行被忽略的测试并通过 | 重复注册用于验证准入与恢复，不是代表性性能证据。 |
+| 七个 JVM 模块的普通及专门测试任务 | 3,657 项通过，零跳过/失败/错误；七项 Detekt 全通过 | 不包含 real64 或完整语料验收。 |
+| JVM 覆盖率门禁 | **失败** | 必需的 100% 阈值保持不变。缺失覆盖行：core 38、IR 5、query 1、SootUp 6、webgraph 24。Cypher 和 Explore 达到 100%。 |
+| Web / Swift / native CLI | 74 / 90 / 6 项通过 | Swift 包含真实 Signal bundle。`/tmp` 与 `/private/tmp` 的路径断言在基线和候选均失败；无路径别名时，候选完整套件通过。原始失败记录保留。 |
+| 前端生产者/消费者交接 | 120 条生产 CLI 命令通过 | Web 和 Apple 的基线/候选生产器及读取器保留公开查询响应；候选事实行与覆盖声明在归档和目录间一致。 |
+| 通用 JVM/Rust 互操作 | 原生生产样本、JVM 消费及写入、原生重读，以及真实 SootUp 扩展消费均通过 | 包括精确快照依赖及独立声明清单。其他 declared-type 样本检查仍单独跟踪。 |
+
+本地证据位置：
+
+- Rust workspace、Clippy、容量日志：`/private/tmp/graphite-7842236d-{rust-workspace,clippy,capacity}.log`。
+- JVM：`/private/tmp/graphite-7842236d-jvm.Lb0d2DVW/{tests,coverage,missed-lines,fixture-seals}.json`。样本封印清单 SHA-256 为 `dcb828a8aad792fe5d1fe1cc7cf8fa56e87ae8b9fb33e73b596d2e3c42be87ed`。
+- 前端：`/private/tmp/graphite-schema-frontends-7842236d.mv4EuWKP/evidence.json`，SHA-256 为 `471c6cdae1e5afca5512978380319dc26d5ff12cbf4c97364e16a113a8349adb`。
+
+## 尚未完成的功能要求
+
+对冻结源码的独立检查找到了以下缺口。上述组件检查通过不能豁免它们。
+
+1. 冻结的 HTTP/MCP 事实 API 无法沿通用 `NodeRef` 取得旧 CallSite。只支持 RecordRef 的关联不足以满足常规框架扩展示例。
+2. 数据集级运行列表没有把具体观察、批次或结论与其支持执行及独立依据关联起来。覆盖尚无通用可执行关系来处理宽域完整与窄域部分覆盖的例外。
+3. 内置投影已有生成映射，但公开投影的身份、版本、依赖及所需操作仍需可发现的契约和显式支持检查。
+4. 历史无事实目录的图加载后再次保存，会丢失已有的 `graph.folds.json`；全新目标与同目录保存均复现。新构建仍必须避免继承过期报告。
+5. 旧资源、分支定义、声明类型及完整性投影已有保真测试；剩余手写结构映射还需满足 D1 的生成专用实现要求。
+
+冻结提交之后的修复需要单独证据。正在进行的 NodeRef 和来源关联工作不能被描述为已由此候选验证。必需的覆盖率检查、完整 73 条查询的 real64 对照、完整 JAR 正确性/OOM 检查、匹配的多图资源/性能验收，以及可信生产事实 benchmark 适配器仍待完成。本记录不声称性能恢复或整体完成。
