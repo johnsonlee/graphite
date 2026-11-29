@@ -86,3 +86,11 @@
 同一批 real64 图还通过未计时的 `/api/facts` 检查。库存返回 64 个独立 scope，与已持久化目录和快照摘要完全一致。单行选择仍匹配全部 64 张图；随后两页各 32 行，按请求顺序返回全部 `ResolutionContext`，没有重复或遗漏。沿引用返回的 64 个 `ResolutionInput` 与独立解码的源记录逐项一致，包括 scope、输入位置和分片摘要。每个响应保留正确的基础绑定与 generation。证据位于 `/private/tmp/graphite-final-gate.HeHCoWbW/`。这些检查不证明持续负载延迟、真实 64 图负载下的取消或 CPU/RSS 验收。旧基线没有通用事实端点，不能为该端点虚构相对性能恢复百分比。
 
 生产事实 benchmark 适配器已独立为 [draft PR #237](https://github.com/johnsonlee/graphite/pull/237)，须独立审核并进入可信目标分支后才能做正式比较。目前未声称代表性多图性能/资源验收通过或整体完成。
+
+## 8aada3a8 的托管验证
+
+[JVM](https://github.com/johnsonlee/graphite/actions/runs/46263379313)、[Cypher TCK](https://github.com/johnsonlee/graphite/actions/runs/46263379540) 和 [Apple](https://github.com/johnsonlee/graphite/actions/runs/46263379182) 工作流已通过。Apple 包含 Linux amd64、macOS 以及 Xcode 到 Linux 的交接，补充了此前本地 Linux arm64 的证据。
+
+[Web 工作流](https://github.com/johnsonlee/graphite/actions/runs/46263379255) 失败，是因为参考生产器使用包版本 `2.5.0`，而安装的发行版使用 `0.0.0-ci.1`；来源信息正确区分了二者。修复 `7ef86d6a` 将参考生产器暂存为发行版本并检查两个可执行程序的版本，保留精确归档比较。本地安装前端检查已通过，仍须执行修复后的托管验证。[Rust 工作流](https://github.com/johnsonlee/graphite/actions/runs/46263379196) 的 Rust 测试通过，但下载 JVM 的 JNA 依赖时因 HTTP 429 失败；该轮不能证明后续 JVM/Rust 互操作门禁通过。
+
+分阶段 CPU/RSS 计量已独立为 [draft PR #239](https://github.com/johnsonlee/graphite/pull/239)，基于 #237。本地 Linux/macOS 控制器测试、Clippy、JMH 打包及独享/共享/不可用 cgroup 检查均通过。独立审查未发现最后增量中的阻断问题，包含八个文件的增量证据清单也已独立重算摘要。这些检查证明计量行为，不是图性能证据。两项测试框架修改均须经过独立审核并进入可信目标分支后，才能用于正式配对验收。
