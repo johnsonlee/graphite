@@ -102,3 +102,7 @@
 `8cb7fb83` 消除 D1 中剩余的一处结构重复：JVM 和 Rust Cypher 的关系属性读取与内联匹配现使用共享边目录生成的绑定，保留原有标量属性、不支持属性的行为，以及与完整关系比较值渲染的区别。JVM Cypher 检查/覆盖率及 Detekt 门禁通过；全部 474 项 Rust Cypher 测试串行重跑通过，保存图 CLI 回归也通过。首次并行运行遇到既有临时目录冲突，保留在 `/private/tmp/graphite-relbinding-rust.log`，成功重跑记录在 `/private/tmp/graphite-relbinding-rust-retry.log`。集成 checkout 独立通过生成一致性检查及 Rust 1.100.1 的 Cypher 全目标 Clippy（`/private/tmp/graphite-8cb7fb83-clippy-retry.log`）。这些是正确性检查，不是性能证据。
 
 同轮审计发现尚未满足的要求：JVM 嵌套输入的父容器/成员归属及摘要域、Apple 编译单元/记录归属，以及覆盖接口对历史方法体完整性的限定解释。一个包含 `classes.jar` 的真实 AAR 构建成功却产生零声明，因此 CLI 输入路由测试不能证明 AAR 支持。这些问题需要实现和生产路径证据才能关闭；此前通过的检查未覆盖它们。
+
+`9e2f1035` 和 `4d13628b` 随后实现了限定范围的 GCP1 coverage 规则。JVM 实际写出的证据经 HTTP/MCP 区分五个返回类型不同的重载，客户端可以读取其引用的组件、选项和范围。缺失证据保持 unknown；错误引用、损坏、超时和被中断的扫描不能发布完整结果。Rust Explore 164 项、Storage 211 项测试，以及全部 517 项 JVM webgraph 测试、Kover 和 Detekt 均通过。限定模块检查排除了未修改的大语料任务，整包验收仍单独跟踪。集成 checkout 通过 Rust 1.100.1 Clippy。共用 GCP1 payload 解压后为 420 字节，SHA-256 为 `d31a25946083a99d4a523695ce03e37c62b1341d67c51908b32e400f355ab74f`。日志：`/private/tmp/graphite-recorded-body-webgraph-focused.log` 及 `/private/tmp/graphite-d4-integrated-clippy.log`。
+
+`b06e90ce` 随后保留 Apple 编译单元依赖及归属于原始记录的观察。实际保存的事实保留三个单元、两个目标三元组对同一个原生记录的引用，声明和调用引用与该记录一致。另一个编译器测试保留同一文件/模块在不同条件编译下的不同记录。macOS 上全部 94 项 Swift 测试通过，包括真实 Signal bundle 和 Objective-C 缺失 owner 的覆盖判断。相同输入的新旧图有 18 个既有物理组件逐字节一致，显式 v2 输出也保持不变。证据位于 `/private/tmp/graphite-apple-units.pYJMIO8P/`，完整测试日志为 `/Users/johnsonlee/.codex/benchmarks/apple-validation/schema-compiler-units.rB78yE0v/full.log`。此新增量的 Linux 执行仍待完成。
