@@ -140,7 +140,7 @@ data class BranchScope(
 ) {
     companion object {
         /** Number of ints per definition in the packed form used by graph builders. */
-        const val DEFINITION_STRIDE = 3
+        const val DEFINITION_STRIDE = LegacySidecarLayout.WRITE_STRIDE
 
         /** The packed constant id of a write whose value is not a constant. */
         const val NO_CONSTANT = -1
@@ -157,9 +157,9 @@ data class BranchScope(
             return List(packed.size / DEFINITION_STRIDE) { index ->
                 val base = index * DEFINITION_STRIDE
                 LocalDefinition(
-                    stmtOrdinal = packed[base],
-                    localNodeId = NodeId(packed[base + 1]),
-                    constantNodeId = packed[base + 2].takeIf { it != NO_CONSTANT }?.let(::NodeId)
+                    stmtOrdinal = packed[base + LegacySidecarLayout.WRITE_STATEMENT_ORDINAL],
+                    localNodeId = NodeId(packed[base + LegacySidecarLayout.WRITE_LOCAL]),
+                    constantNodeId = packed[base + LegacySidecarLayout.WRITE_CONSTANT].takeIf { it != NO_CONSTANT }?.let(::NodeId)
                 )
             }
         }
@@ -180,9 +180,9 @@ data class BranchScope(
             val packed = IntArray(definitions.size * DEFINITION_STRIDE)
             definitions.forEachIndexed { index, definition ->
                 val base = index * DEFINITION_STRIDE
-                packed[base] = definition.stmtOrdinal
-                packed[base + 1] = definition.localNodeId.value
-                packed[base + 2] = definition.constantNodeId?.value ?: NO_CONSTANT
+                packed[base + LegacySidecarLayout.WRITE_STATEMENT_ORDINAL] = definition.stmtOrdinal
+                packed[base + LegacySidecarLayout.WRITE_LOCAL] = definition.localNodeId.value
+                packed[base + LegacySidecarLayout.WRITE_CONSTANT] = definition.constantNodeId?.value ?: NO_CONSTANT
             }
             return packed
         }

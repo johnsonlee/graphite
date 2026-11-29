@@ -14,6 +14,7 @@ from legacy_projection_capabilities import legacy_projection_capabilities
 from legacy_public_bindings import public_outputs
 from legacy_value_bindings import value_outputs
 from legacy_ir_bindings import ir_outputs
+from legacy_sidecar_bindings import sidecar_outputs
 from legacy_metadata_bindings import metadata_outputs
 from legacy_record_codecs import WIRES, kotlin_codec, kotlin_frame_validator, rust_codec, rust_frame_validator
 from legacy_semantic_projections import definitions, rust_projection
@@ -184,6 +185,7 @@ def main():
     outputs.update(legacy_projection_capabilities(ROOT, nodes))
     outputs.update(value_outputs(ROOT))
     outputs.update(metadata_outputs(ROOT))
+    outputs.update(sidecar_outputs(ROOT))
     outputs.update(ir_outputs(ROOT, nodes))
     for target, content in outputs.items():
         if args.check:

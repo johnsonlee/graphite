@@ -1,5 +1,7 @@
 package io.johnsonlee.graphite.webgraph
 
+import io.johnsonlee.graphite.core.LegacySidecarLayout
+
 import io.johnsonlee.graphite.core.LegacyValueTags
 import io.johnsonlee.graphite.core.BranchComparison
 import io.johnsonlee.graphite.core.BranchScope
@@ -83,7 +85,7 @@ internal object NodeSerializer {
     internal const val MAGIC_COMPARISONS = 0x47524300 // "GRC"
     internal const val MAGIC_NODEOFFSETS = 0x47524C00 // "GRL"
     internal const val MAGIC_TYPEINDEX = 0x47525400 // "GRT"
-    internal const val MAGIC_BRANCHDEFS = 0x47524400 // "GRD"
+    internal const val MAGIC_BRANCHDEFS = LegacySidecarLayout.GRD_MAGIC // "GRD"
     internal const val MAGIC_METADATA_TRAILER = 0x47525800 // "GRX", appended to graph.metadata
     internal const val MAGIC_SYNTHETIC_IDENTITIES = 0x47525300 // "GRS", appended to graph.metadata
     internal const val MAGIC_CALL_SITE_ORDINALS = 0x47525100 // "GRQ", the graph.callsite-ordinals sidecar
@@ -98,7 +100,7 @@ internal object NodeSerializer {
     internal const val HEX_DIGIT_BITS = 4
 
     /** Format version of the optional `graph.branchdefs` sidecar, independent of [FORMAT_VERSION]. */
-    internal const val BRANCH_DEFINITIONS_VERSION: Int = 1
+    internal const val BRANCH_DEFINITIONS_VERSION: Int = LegacySidecarLayout.GRD_VERSION
 
     /** Length of the SHA-256 digests carried by the sidecar. */
     internal const val DIGEST_BYTES: Int = 32

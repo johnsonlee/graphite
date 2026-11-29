@@ -1,5 +1,7 @@
 package io.johnsonlee.graphite.webgraph
 
+import io.johnsonlee.graphite.core.LegacySidecarLayout
+
 import io.johnsonlee.graphite.graph.DeclaredTypeTable
 
 /**
@@ -26,8 +28,8 @@ internal class DeclaredTypeSavePlan private constructor(
     }
 
     companion object {
-        const val CURRENT_VERSION = 5
-        const val STRUCTURAL_VERSION = 4
+        const val CURRENT_VERSION = LegacySidecarLayout.GTY_ERASED and BYTE_MASK
+        const val STRUCTURAL_VERSION = LegacySidecarLayout.GTY_STRUCTURAL and BYTE_MASK
 
         fun prepare(table: DeclaredTypeTable, maximumVersion: Int): DeclaredTypeSavePlan {
             val structural = if (maximumVersion >= STRUCTURAL_VERSION) StructuralDeclaredTypeScopes.forTable(table) else null

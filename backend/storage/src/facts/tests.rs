@@ -1542,3 +1542,17 @@ fn reopened_typed_family_with_nested_repeated_call_sites_resolves_against_captur
     assert_eq!(sites[0].roles["line_number"], Value::I32(21));
     assert_eq!(sites[0].roles["source_node"], Value::NodeRef(target));
 }
+
+#[test]
+fn specialized_sidecar_definitions_preserve_the_published_revisions() {
+    use sha2::{Digest, Sha256};
+    // Directory inventory from the pre-generator reader, including role types and dependency closure.
+    let defs = super::sidecars::definitions();
+    assert_eq!(defs.len(), 23);
+    let mut value = serde_json::to_value(defs).unwrap();
+    value.sort_all_objects();
+    assert_eq!(
+        super::hex(&Sha256::digest(serde_json::to_vec(&value).unwrap())),
+        "217dcb992b35c47ff30d1d17ee1a632df997a1afa184dbc89968e660934996ff"
+    );
+}

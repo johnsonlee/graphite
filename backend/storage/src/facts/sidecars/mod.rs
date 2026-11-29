@@ -2,17 +2,15 @@
 //! no row here establishes extraction coverage.
 mod branches;
 pub(super) mod completeness;
+mod generated;
 mod resources;
 pub(super) mod types;
 use super::{base::LegacyDomain, FactControl, FactError};
 use crate::Bytes;
 use graphite_schema::{
-    Definition, DefinitionId, FactRecord, NodeRef, OpaqueValue, RecordRef, Role, Value, ValueType,
+    Definition, DefinitionId, FactRecord, NodeRef, OpaqueValue, RecordRef, Value,
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::OnceLock,
-};
+use std::{collections::BTreeMap, sync::OnceLock};
 
 const NS: &str = "graphite.legacy.sidecar";
 pub(super) fn definition_id(namespace: &str, name: &str) -> DefinitionId {
@@ -22,65 +20,11 @@ pub(super) fn definition_id(namespace: &str, name: &str) -> DefinitionId {
         version: "1".into(),
     }
 }
-fn reference_type(namespace: &str, name: &str) -> ValueType {
-    ValueType::RecordRef {
-        definition: definition_id(namespace, name),
-    }
-}
-fn hex_type() -> ValueType {
-    ValueType::Opaque {
-        grammar: "lowercase-hex".into(),
-    }
-}
 fn hex_value(bytes: &[u8]) -> Value {
     Value::Opaque(OpaqueValue {
         grammar: "lowercase-hex".into(),
         text: super::hex(bytes),
     })
-}
-fn collect_refs(ty: &ValueType, deps: &mut BTreeSet<DefinitionId>) {
-    match ty {
-        ValueType::RecordRef { definition } => {
-            deps.insert(definition.clone());
-        }
-        ValueType::Nullable { inner } | ValueType::List { element: inner, .. } => {
-            collect_refs(inner, deps)
-        }
-        ValueType::Record { fields } => {
-            for f in fields.values() {
-                collect_refs(&f.value_type, deps);
-            }
-        }
-        _ => {}
-    }
-}
-fn list(ty: ValueType) -> ValueType {
-    ValueType::List {
-        element: Box::new(ty),
-        ordered: true,
-        allow_duplicates: true,
-    }
-}
-fn nullable(ty: ValueType) -> ValueType {
-    ValueType::Nullable {
-        inner: Box::new(ty),
-    }
-}
-fn record<const N: usize>(fields: [(&str, ValueType); N]) -> ValueType {
-    ValueType::Record {
-        fields: fields
-            .into_iter()
-            .map(|(name, value_type)| {
-                (
-                    name.into(),
-                    Role {
-                        value_type,
-                        required: true,
-                    },
-                )
-            })
-            .collect(),
-    }
 }
 fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
     Value::Record(
@@ -90,50 +34,11 @@ fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
             .collect(),
     )
 }
-fn definition(
-    name: &str,
-    meaning: &str,
-    fields: impl IntoIterator<Item = (&'static str, ValueType)>,
-) -> Definition {
-    let mut dependencies = BTreeSet::new();
-    let roles = fields
-        .into_iter()
-        .map(|(name, value_type)| {
-            collect_refs(&value_type, &mut dependencies);
-            (
-                name.to_owned(),
-                Role {
-                    required: true,
-                    value_type,
-                },
-            )
-        })
-        .collect();
-    Definition {
-        id: definition_id(NS, name),
-        meaning: meaning.into(),
-        dependencies,
-        identity: vec![],
-        roles,
-    }
-}
 pub(super) fn definitions() -> &'static [Definition] {
     static ALL: OnceLock<Vec<Definition>> = OnceLock::new();
     ALL.get_or_init(|| {
-        let mut defs = vec![definition(
-            "StoredComponent",
-            "Physical presence of an optional authoritative component in this saved graph.",
-            [
-                ("name", ValueType::String),
-                ("present", ValueType::Bool),
-                ("attached", ValueType::Bool),
-            ],
-        )];
-        defs.extend(resources::definitions());
-        defs.extend(branches::definitions());
-        defs.extend(types::definitions());
-        defs.extend(completeness::definitions());
-        defs
+        serde_json::from_str(include_str!("definitions.json"))
+            .expect("generated sidecar definitions")
     })
 }
 fn fact_ref(scope: &str, namespace: &str, name: &str, id: impl ToString) -> RecordRef {
@@ -304,35 +209,31 @@ impl Sidecars {
             ),
         ] {
             out.row("StoredComponent", name, || {
-                [
-                    ("name", Value::String(name.into())),
-                    ("present", Value::Bool(present)),
-                    ("attached", Value::Bool(attached)),
-                ]
+                generated::StoredComponent {
+                    name: Value::String(name.into()),
+                    present: Value::Bool(present),
+                    attached: Value::Bool(attached),
+                }
+                .fields()
             })?;
         }
         if let Some(bytes) = &self.resources {
-            if selected.is_none_or(|n| matches!(n, "ResourceFile" | "ResourceContentChunk")) {
+            if selected.is_none_or(generated::is_resources) {
                 resources::scan(bytes, &mut out)?;
             }
         }
         if let Some(branches) = &self.branches {
-            if selected.is_none_or(|n| {
-                matches!(
-                    n,
-                    "BranchSide" | "BranchSideWrite" | "LocalWriteGroup" | "LocalWrite"
-                )
-            }) {
+            if selected.is_none_or(generated::is_branches) {
                 branches.scan(&mut out)?;
             }
         }
         if let Some(types) = &self.types {
-            if selected.is_none_or(|n| types::definitions().iter().any(|d| d.id.name == n)) {
+            if selected.is_none_or(generated::is_types) {
                 types.scan(&mut out)?;
             }
         }
         if let Some(evidence) = &self.evidence {
-            if selected.is_none_or(|n| completeness::definitions().iter().any(|d| d.id.name == n)) {
+            if selected.is_none_or(generated::is_completeness) {
                 evidence.scan(nodes, &mut out)?;
             }
         }

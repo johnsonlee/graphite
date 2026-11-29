@@ -15,108 +15,6 @@ const DUP: &str = "DuplicateClass";
 const SOURCE: &str = "DuplicateClassSource";
 const GAP: &str = "CallSiteGap";
 const GRAMMAR: &str = "java-modified-utf8-hex";
-fn text_type() -> ValueType {
-    record([
-        ("text", nullable(ValueType::String)),
-        (
-            "encoded",
-            ValueType::Opaque {
-                grammar: GRAMMAR.into(),
-            },
-        ),
-    ])
-}
-fn rf(name: &str) -> ValueType {
-    reference_type(NS, name)
-}
-pub(super) fn definitions() -> Vec<Definition> {
-    Vec::from([
-        definition(
-           SCOPE,
-           "Analysis options recorded by the build, with ordered string options enumerated independently.",
-           [
-               ("include_libraries",ValueType::Bool),
-               ("android_platform_sha256",nullable(text_type())),
-               ("dependency_reachable",nullable(ValueType::I32)),
-           ],
-        ),
-        definition(
-           OPTION,
-           "One ordered occurrence in a named list of analysis scope options.",
-           [
-               ("scope",rf(SCOPE)),
-               ("option",ValueType::String),
-               ("position",ValueType::U32),
-               ("value",text_type()),
-           ],
-        ),
-        definition(
-           CODE,
-           "The producer's in-file code-to-name binding for a status, role or call-site gap.",
-           [
-               ("domain",ValueType::String),
-               ("code",ValueType::U32),
-               ("name",text_type()),
-           ],
-        ),
-        definition(
-           ARTIFACT,
-           "A stored analysis artifact with its role and multi-release flag.",
-           [
-               ("scope",rf(SCOPE)),
-               ("name",text_type()),
-               ("role",rf(CODE)),
-               ("multi_release",ValueType::Bool),
-           ],
-        ),
-        definition(
-           CLASS,
-           "A class status and optional origin recorded in analysis completeness evidence.",
-           [
-               ("scope",rf(SCOPE)),
-               ("name",text_type()),
-               ("origin",nullable(text_type())),
-               ("status",rf(CODE)),
-           ],
-        ),
-        definition(
-           METHOD,
-           "A method status and optional diagnostic in the analysis evidence map.",
-           [
-               ("scope",rf(SCOPE)),
-               ("identity",text_type()),
-               ("status",rf(CODE)),
-               ("message",nullable(text_type())),
-           ],
-        ),
-        definition(
-           DUP,
-           "A class with a recorded duplicate-source inventory, including an empty inventory.",
-           [
-               ("scope",rf(SCOPE)),
-               ("name",text_type()),
-           ],
-        ),
-        definition(
-           SOURCE,
-           "One ordered source occurrence for a duplicate class.",
-           [
-               ("duplicate",rf(DUP)),
-               ("position",ValueType::U32),
-               ("source",text_type()),
-           ],
-        ),
-        definition(
-           GAP,
-           "A recorded gap at a concrete saved call site.",
-           [
-               ("scope",rf(SCOPE)),
-               ("call_site",ValueType::NodeRef),
-               ("reason",rf(CODE)),
-           ],
-        ),
-    ])
-}
 pub(in crate::facts) struct Evidence {
     bytes: Bytes,
 }
@@ -138,7 +36,7 @@ impl Evidence {
         let (file, digest) = file.ok_or_else(|| invalid("bound graph.completeness is missing"))?;
         let bytes = file.verified_copy(digest, control)?;
         if bytes.len() < 68
-            || bytes[..4] != 0x47435001i32.to_be_bytes()
+            || bytes[..4] != crate::sidecar_wire::GCP_HEADER.to_be_bytes()
             || bytes[4..36] != node_digest
             || bytes[bytes.len() - 32..] != binding
         {
@@ -207,16 +105,16 @@ struct Text {
 }
 impl Text {
     fn field(self) -> Value {
-        object([
-            ("text", self.text.map_or(Value::Null, Value::String)),
-            (
-                "encoded",
-                Value::Opaque(OpaqueValue {
+        object(
+            generated::ModifiedUtf8 {
+                text: self.text.map_or(Value::Null, Value::String),
+                encoded: Value::Opaque(OpaqueValue {
                     grammar: GRAMMAR.into(),
                     text: super::super::hex(&self.raw),
                 }),
-            ),
-        ])
+            }
+            .fields(),
+        )
     }
 }
 struct Reader<'a, R> {
@@ -292,12 +190,13 @@ impl<R: Read> Reader<'_, R> {
         for i in 0..self.count()? {
             let v = self.text()?;
             out.row(OPTION, format!("{key}/{i}"), || {
-                [
-                    ("scope", Value::RecordRef(fact_ref(s, NS, SCOPE, 0))),
-                    ("option", Value::String(key.into())),
-                    ("position", Value::U32(i)),
-                    ("value", v.field()),
-                ]
+                generated::AnalysisScopeOption {
+                    scope: Value::RecordRef(fact_ref(s, NS, SCOPE, 0)),
+                    option: Value::String(key.into()),
+                    position: Value::U32(i),
+                    value: v.field(),
+                }
+                .fields()
             })?;
         }
         Ok(())
@@ -319,8 +218,59 @@ impl<R: Read> Reader<'_, R> {
         keys.insert(&key)?;
         Ok(t)
     }
+    fn duplicate_name(
+        &mut self,
+        i: u32,
+        keys: &mut Keys<'_>,
+        out: &mut Output<'_>,
+    ) -> Result<(), FactError> {
+        let scope = out.scope;
+        let name = self.unique(keys, 3)?;
+        out.row(DUP, i, || {
+            generated::DuplicateClass {
+                scope: Value::RecordRef(fact_ref(scope, NS, SCOPE, 0)),
+                name: name.field(),
+            }
+            .fields()
+        })?;
+        Ok(())
+    }
+    fn duplicate_sources(&mut self, i: u32, out: &mut Output<'_>) -> Result<(), FactError> {
+        let scope = out.scope;
+        for j in 0..self.count()? {
+            let source = self.text()?;
+            out.row(SOURCE, format!("{i}/{j}"), || {
+                generated::DuplicateClassSource {
+                    duplicate: Value::RecordRef(fact_ref(scope, NS, DUP, i)),
+                    position: Value::U32(j),
+                    source: source.field(),
+                }
+                .fields()
+            })?;
+        }
+        Ok(())
+    }
+    fn gap_node(
+        &mut self,
+        keys: &mut Keys<'_>,
+        nodes: &LegacyDomain,
+        control: &dyn FactControl,
+    ) -> Result<u32, FactError> {
+        let id = self.count()?;
+        let mut key = [4u8; 5];
+        key[1..].copy_from_slice(&id.to_be_bytes());
+        keys.insert(&key)?;
+        if nodes
+            .checked_frame(id, control)?
+            .is_none_or(|f| f[4] != crate::node::TAG_CALL_SITE_NODE)
+        {
+            return Err(invalid("completeness gap has no matching call-site node"));
+        }
+        Ok(id)
+    }
     fn scan(&mut self, nodes: &LegacyDomain, out: &mut Output<'_>) -> Result<(), FactError> {
         let s = out.scope;
+        // BEGIN generated sidecar scope-read
         self.options("include_packages", out)?;
         self.options("exclude_packages", out)?;
         let libraries = self.boolean()?;
@@ -330,112 +280,107 @@ impl<R: Read> Reader<'_, R> {
         self.options("dependency_packages", out)?;
         let budget = self.int()?;
         self.options("dependency_roots", out)?;
+        // END generated sidecar scope-read
         out.row(SCOPE, 0, || {
-            [
-                ("include_libraries", Value::Bool(libraries)),
-                ("android_platform_sha256", platform),
-                (
-                    "dependency_reachable",
-                    if budget == -1 {
-                        Value::Null
-                    } else {
-                        Value::I32(budget)
-                    },
-                ),
-            ]
+            generated::AnalysisScope {
+                include_libraries: Value::Bool(libraries),
+                android_platform_sha256: platform,
+                dependency_reachable: if budget == -1 {
+                    Value::Null
+                } else {
+                    Value::I32(budget)
+                },
+            }
+            .fields()
         })?;
         let mut dictionaries = [0; 3];
-        for (size, domain) in dictionaries.iter_mut().zip(["status", "role", "gap"]) {
+        // BEGIN generated sidecar dictionary-order
+        let domains = ["status", "role", "gap"];
+        // END generated sidecar dictionary-order
+        for (size, domain) in dictionaries.iter_mut().zip(domains) {
             *size = self.count()?;
             for i in 0..*size {
                 let name = self.text()?;
                 out.row(CODE, format!("{domain}/{i}"), || {
-                    [
-                        ("domain", Value::String(domain.into())),
-                        ("code", Value::U32(i)),
-                        ("name", name.field()),
-                    ]
+                    generated::AnalysisEvidenceCode {
+                        domain: Value::String(domain.into()),
+                        code: Value::U32(i),
+                        name: name.field(),
+                    }
+                    .fields()
                 })?;
             }
         }
+        // BEGIN generated sidecar dictionary-bind
         let [statuses, roles, gaps] = dictionaries;
+        // END generated sidecar dictionary-bind
         let mut keys = Keys::new(0, out.control)?;
         for i in 0..self.count()? {
+            // BEGIN generated sidecar artifact-read
             let name = self.unique(&mut keys, 0)?;
             let role = self.code(s, "role", roles)?;
             let multi = self.boolean()?;
+            // END generated sidecar artifact-read
             out.row(ARTIFACT, i, || {
-                [
-                    ("scope", Value::RecordRef(fact_ref(s, NS, SCOPE, 0))),
-                    ("name", name.field()),
-                    ("role", role),
-                    ("multi_release", Value::Bool(multi)),
-                ]
+                generated::ArtifactEvidence {
+                    scope: Value::RecordRef(fact_ref(s, NS, SCOPE, 0)),
+                    name: name.field(),
+                    role,
+                    multi_release: Value::Bool(multi),
+                }
+                .fields()
             })?;
         }
         for i in 0..self.count()? {
+            // BEGIN generated sidecar class-read
             let name = self.unique(&mut keys, 1)?;
             let origin = self.optional()?;
             let status = self.code(s, "status", statuses)?;
+            // END generated sidecar class-read
             out.row(CLASS, i, || {
-                [
-                    ("scope", Value::RecordRef(fact_ref(s, NS, SCOPE, 0))),
-                    ("name", name.field()),
-                    ("origin", origin),
-                    ("status", status),
-                ]
+                generated::ClassEvidence {
+                    scope: Value::RecordRef(fact_ref(s, NS, SCOPE, 0)),
+                    name: name.field(),
+                    origin,
+                    status,
+                }
+                .fields()
             })?;
         }
         for i in 0..self.count()? {
+            // BEGIN generated sidecar method-read
             let name = self.unique(&mut keys, 2)?;
             let status = self.code(s, "status", statuses)?;
             let message = self.optional()?;
+            // END generated sidecar method-read
             out.row(METHOD, i, || {
-                [
-                    ("scope", Value::RecordRef(fact_ref(s, NS, SCOPE, 0))),
-                    ("identity", name.field()),
-                    ("status", status),
-                    ("message", message),
-                ]
+                generated::MethodEvidence {
+                    scope: Value::RecordRef(fact_ref(s, NS, SCOPE, 0)),
+                    identity: name.field(),
+                    status,
+                    message,
+                }
+                .fields()
             })?;
         }
         for i in 0..self.count()? {
-            let name = self.unique(&mut keys, 3)?;
-            out.row(DUP, i, || {
-                [
-                    ("scope", Value::RecordRef(fact_ref(s, NS, SCOPE, 0))),
-                    ("name", name.field()),
-                ]
-            })?;
-            for j in 0..self.count()? {
-                let source = self.text()?;
-                out.row(SOURCE, format!("{i}/{j}"), || {
-                    [
-                        ("duplicate", Value::RecordRef(fact_ref(s, NS, DUP, i))),
-                        ("position", Value::U32(j)),
-                        ("source", source.field()),
-                    ]
-                })?;
-            }
+            // BEGIN generated sidecar duplicate-read
+            self.duplicate_name(i, &mut keys, out)?;
+            self.duplicate_sources(i, out)?;
+            // END generated sidecar duplicate-read
         }
         for i in 0..self.count()? {
-            let id = self.count()?;
-            let mut key = [4u8; 5];
-            key[1..].copy_from_slice(&id.to_be_bytes());
-            keys.insert(&key)?;
-            if nodes
-                .checked_frame(id, out.control)?
-                .is_none_or(|f| f[4] != crate::node::TAG_CALL_SITE_NODE)
-            {
-                return Err(invalid("completeness gap has no matching call-site node"));
-            }
+            // BEGIN generated sidecar gap-read
+            let id = self.gap_node(&mut keys, nodes, out.control)?;
             let reason = self.code(s, "gap", gaps)?;
+            // END generated sidecar gap-read
             out.row(GAP, i, || {
-                [
-                    ("scope", Value::RecordRef(fact_ref(s, NS, SCOPE, 0))),
-                    ("call_site", node(s, id)),
-                    ("reason", reason),
-                ]
+                generated::CallSiteGap {
+                    scope: Value::RecordRef(fact_ref(s, NS, SCOPE, 0)),
+                    call_site: node(s, id),
+                    reason,
+                }
+                .fields()
             })?;
         }
         Ok(())

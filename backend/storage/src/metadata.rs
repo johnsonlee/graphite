@@ -229,18 +229,20 @@ impl Resources {
         let mut c = Cursor::new(data);
         let version = check_header(c.i32()?, MAGIC_RESOURCES)
             .ok_or(MetadataError::BadHeader("graph.resources"))?;
-        if version != 1 {
+        if version != crate::sidecar_wire::GRR_VERSION {
             return Err(MetadataError::BadVersion(version, "graph.resources"));
         }
         let n = c.i32()?.max(0) as usize;
         let mut r = Resources::default();
         for _ in 0..n {
-            let pl = c.i32()?.max(0) as usize;
-            let path = String::from_utf8_lossy(c.bytes(pl)?).into_owned();
-            let sl = c.i32()?.max(0) as usize;
-            let source = String::from_utf8_lossy(c.bytes(sl)?).into_owned();
-            let cl = c.i32()?.max(0) as usize;
-            let content = c.bytes(cl)?.to_vec();
+            // BEGIN generated sidecar resource-read
+            let size = c.i32()?.max(0) as usize;
+            let path = String::from_utf8_lossy(c.bytes(size)?).into_owned();
+            let size = c.i32()?.max(0) as usize;
+            let source = String::from_utf8_lossy(c.bytes(size)?).into_owned();
+            let size = c.i32()?.max(0) as usize;
+            let content = c.bytes(size)?.to_vec();
+            // END generated sidecar resource-read
             if !r.index.contains_key(&path) {
                 r.index.insert(path.clone(), r.entries.len());
                 r.entries.push(Resource {

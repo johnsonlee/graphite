@@ -1,0 +1,522 @@
+{
+  "records": {
+    "gty_scope": {
+      "class": {
+        "nullable": {
+          "ref": "DeclaredClass"
+        }
+      },
+      "method": {
+        "nullable": {
+          "ref": "DeclaredMethod"
+        }
+      },
+      "tag": {
+        "nullable": "u32"
+      },
+      "text": "string"
+    },
+    "modified_utf8": {
+      "encoded": {
+        "opaque": "java-modified-utf8-hex"
+      },
+      "text": {
+        "nullable": "string"
+      }
+    }
+  },
+  "families": [
+    {
+      "name": "StoredComponent",
+      "meaning": "Physical presence of an optional authoritative component in this saved graph.",
+      "roles": {
+        "attached": "bool",
+        "name": "string",
+        "present": "bool"
+      },
+      "component": "presence"
+    },
+    {
+      "name": "ResourceFile",
+      "meaning": "One physically stored resource occurrence with exact source and path, independent of resource nodes.",
+      "roles": {
+        "byte_length": "u64",
+        "path": "string",
+        "sha256": {
+          "opaque": "lowercase-hex"
+        },
+        "source": "string"
+      },
+      "component": "resources"
+    },
+    {
+      "name": "ResourceContentChunk",
+      "meaning": "The unmodified content bytes of a resource occurrence, as lowercase hexadecimal in successive 65536-byte chunks.",
+      "roles": {
+        "bytes": {
+          "opaque": "lowercase-hex"
+        },
+        "file": {
+          "ref": "ResourceFile"
+        },
+        "ordinal": "u64"
+      },
+      "component": "resources"
+    },
+    {
+      "name": "BranchSide",
+      "meaning": "One side of a stored branch scope, including a side with zero recorded definitions.",
+      "roles": {
+        "branch_scope": {
+          "ref": "graphite.legacy.metadata/BranchScope"
+        },
+        "true_side": "bool"
+      },
+      "component": "branches"
+    },
+    {
+      "name": "BranchSideWrite",
+      "meaning": "One ordered write attributed to this side; the constant is null for a nonconstant write.",
+      "roles": {
+        "constant": {
+          "nullable": "node_ref"
+        },
+        "group": {
+          "ref": "BranchSide"
+        },
+        "local": "node_ref",
+        "position": "u32",
+        "statement_ordinal": "i32"
+      },
+      "component": "branches"
+    },
+    {
+      "name": "LocalWriteGroup",
+      "meaning": "The independent stored table of writes to one tracked local.",
+      "roles": {
+        "local": "node_ref"
+      },
+      "component": "branches"
+    },
+    {
+      "name": "LocalWrite",
+      "meaning": "One write in a tracked local's complete stored write table, including writes outside either branch side.",
+      "roles": {
+        "constant": {
+          "nullable": "node_ref"
+        },
+        "group": {
+          "ref": "LocalWriteGroup"
+        },
+        "local": "node_ref",
+        "position": "u32",
+        "statement_ordinal": "i32"
+      },
+      "component": "branches"
+    },
+    {
+      "name": "DeclaredType",
+      "meaning": "A stored declared type-expression row. References use original GTY row IDs within this snapshot.",
+      "roles": {
+        "arguments": {
+          "list": {
+            "ref": "DeclaredType"
+          }
+        },
+        "component": {
+          "nullable": {
+            "ref": "DeclaredType"
+          }
+        },
+        "kind": "string",
+        "name": "string",
+        "owner": {
+          "nullable": {
+            "ref": "DeclaredType"
+          }
+        },
+        "scope": "gty_scope",
+        "variance": "string"
+      },
+      "component": "types"
+    },
+    {
+      "name": "ErasedMethodSignature",
+      "meaning": "An erased method-signature pool row explicitly present in GTY05.",
+      "roles": {
+        "parameters": {
+          "list": {
+            "ref": "DeclaredType"
+          }
+        },
+        "returns": {
+          "ref": "DeclaredType"
+        }
+      },
+      "component": "types"
+    },
+    {
+      "name": "DeclaredField",
+      "meaning": "A stored field declaration indexed by its exact owner, name and erased descriptor.",
+      "roles": {
+        "declared_type": {
+          "ref": "DeclaredType"
+        },
+        "descriptor": "string",
+        "erased_type": {
+          "nullable": {
+            "ref": "DeclaredType"
+          }
+        },
+        "name": "string",
+        "owner": "string"
+      },
+      "component": "types"
+    },
+    {
+      "name": "DeclaredMethod",
+      "meaning": "A stored method declaration including its full erased descriptor, declared parameters and return.",
+      "roles": {
+        "descriptor": "string",
+        "erased_signature": {
+          "nullable": {
+            "ref": "ErasedMethodSignature"
+          }
+        },
+        "name": "string",
+        "owner": "string",
+        "parameters": {
+          "list": {
+            "ref": "DeclaredType"
+          }
+        },
+        "returns": {
+          "ref": "DeclaredType"
+        }
+      },
+      "component": "types"
+    },
+    {
+      "name": "DeclaredClass",
+      "meaning": "A stored class declaration with superclass and ordered interface type rows.",
+      "roles": {
+        "interfaces": {
+          "list": {
+            "ref": "DeclaredType"
+          }
+        },
+        "name": "string",
+        "superclass": {
+          "nullable": {
+            "ref": "DeclaredType"
+          }
+        }
+      },
+      "component": "types"
+    },
+    {
+      "name": "MethodTypeParameter",
+      "meaning": "A type parameter at the recorded ordered position in its owner's declaration.",
+      "roles": {
+        "bounds": {
+          "list": {
+            "ref": "DeclaredType"
+          }
+        },
+        "declaration": {
+          "ref": "DeclaredMethod"
+        },
+        "name": "string",
+        "position": "u32",
+        "scope": "gty_scope"
+      },
+      "component": "types"
+    },
+    {
+      "name": "ClassTypeParameter",
+      "meaning": "A type parameter at the recorded ordered position in its owner's declaration.",
+      "roles": {
+        "bounds": {
+          "list": {
+            "ref": "DeclaredType"
+          }
+        },
+        "declaration": {
+          "ref": "DeclaredClass"
+        },
+        "name": "string",
+        "position": "u32",
+        "scope": "gty_scope"
+      },
+      "component": "types"
+    },
+    {
+      "name": "AnalysisScope",
+      "meaning": "Analysis options recorded by the build, with ordered string options enumerated independently.",
+      "roles": {
+        "android_platform_sha256": {
+          "nullable": "modified_utf8"
+        },
+        "dependency_reachable": {
+          "nullable": "i32"
+        },
+        "include_libraries": "bool"
+      },
+      "component": "completeness"
+    },
+    {
+      "name": "AnalysisScopeOption",
+      "meaning": "One ordered occurrence in a named list of analysis scope options.",
+      "roles": {
+        "option": "string",
+        "position": "u32",
+        "scope": {
+          "ref": "AnalysisScope"
+        },
+        "value": "modified_utf8"
+      },
+      "component": "completeness"
+    },
+    {
+      "name": "AnalysisEvidenceCode",
+      "meaning": "The producer's in-file code-to-name binding for a status, role or call-site gap.",
+      "roles": {
+        "code": "u32",
+        "domain": "string",
+        "name": "modified_utf8"
+      },
+      "component": "completeness"
+    },
+    {
+      "name": "ArtifactEvidence",
+      "meaning": "A stored analysis artifact with its role and multi-release flag.",
+      "roles": {
+        "multi_release": "bool",
+        "name": "modified_utf8",
+        "role": {
+          "ref": "AnalysisEvidenceCode"
+        },
+        "scope": {
+          "ref": "AnalysisScope"
+        }
+      },
+      "component": "completeness"
+    },
+    {
+      "name": "ClassEvidence",
+      "meaning": "A class status and optional origin recorded in analysis completeness evidence.",
+      "roles": {
+        "name": "modified_utf8",
+        "origin": {
+          "nullable": "modified_utf8"
+        },
+        "scope": {
+          "ref": "AnalysisScope"
+        },
+        "status": {
+          "ref": "AnalysisEvidenceCode"
+        }
+      },
+      "component": "completeness"
+    },
+    {
+      "name": "MethodEvidence",
+      "meaning": "A method status and optional diagnostic in the analysis evidence map.",
+      "roles": {
+        "identity": "modified_utf8",
+        "message": {
+          "nullable": "modified_utf8"
+        },
+        "scope": {
+          "ref": "AnalysisScope"
+        },
+        "status": {
+          "ref": "AnalysisEvidenceCode"
+        }
+      },
+      "component": "completeness"
+    },
+    {
+      "name": "DuplicateClass",
+      "meaning": "A class with a recorded duplicate-source inventory, including an empty inventory.",
+      "roles": {
+        "name": "modified_utf8",
+        "scope": {
+          "ref": "AnalysisScope"
+        }
+      },
+      "component": "completeness"
+    },
+    {
+      "name": "DuplicateClassSource",
+      "meaning": "One ordered source occurrence for a duplicate class.",
+      "roles": {
+        "duplicate": {
+          "ref": "DuplicateClass"
+        },
+        "position": "u32",
+        "source": "modified_utf8"
+      },
+      "component": "completeness"
+    },
+    {
+      "name": "CallSiteGap",
+      "meaning": "A recorded gap at a concrete saved call site.",
+      "roles": {
+        "call_site": "node_ref",
+        "reason": {
+          "ref": "AnalysisEvidenceCode"
+        },
+        "scope": {
+          "ref": "AnalysisScope"
+        }
+      },
+      "component": "completeness"
+    }
+  ],
+  "wire": {
+    "resources": {
+      "prefix": "GRR",
+      "versions": [
+        1
+      ],
+      "entry": {
+        "path": "utf8",
+        "source": "utf8",
+        "content": "bytes"
+      }
+    },
+    "branches": {
+      "prefix": "GRD",
+      "versions": [
+        1
+      ],
+      "write": {
+        "statement_ordinal": "i32",
+        "local": "u32",
+        "constant": "i32"
+      },
+      "sides": [
+        true,
+        false
+      ]
+    },
+    "types": {
+      "prefix": "GTY",
+      "versions": {
+        "inline": 1,
+        "dictionary": 2,
+        "shared": 3,
+        "structural": 4,
+        "erased": 5
+      },
+      "rows": {
+        "type_plain": {
+          "kind": "text",
+          "name": "text",
+          "scope": "scope_text",
+          "owner": "optional",
+          "component": "optional",
+          "variance": "text",
+          "arguments": "references"
+        },
+        "method": {
+          "parameters": "references",
+          "returns": "reference",
+          "type_parameters": "parameters"
+        },
+        "class": {
+          "type_parameters": "parameters",
+          "superclass": "optional",
+          "interfaces": "references"
+        }
+      },
+      "kind_tags": [
+        "class",
+        "primitive",
+        "array",
+        "variable",
+        "wildcard"
+      ],
+      "variance_tags": [
+        "",
+        "extends",
+        "super",
+        "unbounded"
+      ],
+      "structural_type": {
+        "kind": "kind_tag",
+        "variance": "variance_tag",
+        "scope_tag": "scope_tag_reserved",
+        "name": "optional_text_id",
+        "scope": "scope_target",
+        "owner": "optional",
+        "component": "optional",
+        "arguments": "references"
+      },
+      "formal": {
+        "name": "text",
+        "scope": "formal_scope",
+        "bounds": "references"
+      },
+      "member_key": {
+        "owner": "text",
+        "name": "text",
+        "descriptor": "literal_or_erased"
+      },
+      "erased_signature": {
+        "parameters": "references",
+        "returns": "reference"
+      }
+    },
+    "completeness": {
+      "prefix": "GCP",
+      "versions": [
+        1
+      ],
+      "scope": {
+        "include_packages": "strings",
+        "exclude_packages": "strings",
+        "include_libraries": "boolean",
+        "library_filters": "strings",
+        "android_platform_sha256": "optional",
+        "dependency_artifacts": "strings",
+        "dependency_packages": "strings",
+        "dependency_reachable": "budget",
+        "dependency_roots": "strings"
+      },
+      "dictionaries": [
+        "status",
+        "role",
+        "gap"
+      ],
+      "rows": {
+        "artifact": {
+          "name": "unique_text",
+          "role": "role",
+          "multi_release": "boolean"
+        },
+        "class": {
+          "name": "unique_text",
+          "origin": "optional",
+          "status": "status"
+        },
+        "method": {
+          "identity": "unique_text",
+          "status": "status",
+          "message": "optional"
+        }
+      },
+      "groups": {
+        "duplicate": {
+          "name": "unique_text",
+          "sources": "string_list"
+        },
+        "gap": {
+          "call_site": "node",
+          "reason": "gap_code"
+        }
+      }
+    }
+  }
+}

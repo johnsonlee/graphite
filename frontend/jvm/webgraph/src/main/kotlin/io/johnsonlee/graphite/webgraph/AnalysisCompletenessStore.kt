@@ -1,5 +1,7 @@
 package io.johnsonlee.graphite.webgraph
 
+import io.johnsonlee.graphite.core.LegacySidecarLayout
+
 import io.johnsonlee.graphite.graph.AnalysisCompleteness
 import io.johnsonlee.graphite.graph.AnalysisStatus
 import io.johnsonlee.graphite.graph.ArtifactEvidence
@@ -44,8 +46,8 @@ import java.util.zip.ZipException
  */
 internal object AnalysisCompletenessStore {
     const val FILE_NAME = "graph.completeness"
-    internal const val MAGIC = 0x47435000 // "GCP"
-    internal const val VERSION = 1
+    internal const val MAGIC = LegacySidecarLayout.GCP_MAGIC // "GCP"
+    internal const val VERSION = LegacySidecarLayout.GCP_VERSION
     private const val DIGEST_BYTES = 32
     private const val HEADER_BYTES = Int.SIZE_BYTES + DIGEST_BYTES
     private const val NO_BUDGET = -1
@@ -117,6 +119,7 @@ internal object AnalysisCompletenessStore {
 
     internal fun write(out: DataOutputStream, completeness: AnalysisCompleteness) {
         val scope = completeness.scope
+        // BEGIN generated sidecar scope-write
         out.writeStrings(scope.includePackages)
         out.writeStrings(scope.excludePackages)
         out.writeBoolean(scope.includeLibraries)
@@ -126,42 +129,56 @@ internal object AnalysisCompletenessStore {
         out.writeStrings(scope.dependencyPackages)
         out.writeInt(scope.dependencyReachable ?: NO_BUDGET)
         out.writeStrings(scope.dependencyRoots)
+        // END generated sidecar scope-write
         // The codes index these names, so a value added or reordered later still reads as itself.
+        // BEGIN generated sidecar dictionary-write
         out.writeStrings(AnalysisStatus.entries.map { it.name })
         out.writeStrings(ArtifactRole.entries.map { it.name })
         out.writeStrings(CallSiteGap.entries.map { it.name })
+        // END generated sidecar dictionary-write
         out.writeInt(completeness.artifacts.size)
         for ((name, artifact) in completeness.artifacts) {
+            // BEGIN generated sidecar artifact-write
             out.writeUTF(name)
             out.writeByte(artifact.role.ordinal)
             out.writeBoolean(artifact.multiRelease)
+            // END generated sidecar artifact-write
         }
         out.writeInt(completeness.classes.size)
         for ((name, evidence) in completeness.classes) {
+            // BEGIN generated sidecar class-write
             out.writeUTF(name)
             out.writeOptional(evidence.origin)
             out.writeByte(evidence.status.ordinal)
+            // END generated sidecar class-write
         }
         out.writeInt(completeness.methods.size)
         for ((identity, evidence) in completeness.methods) {
+            // BEGIN generated sidecar method-write
             out.writeUTF(identity)
             out.writeByte(evidence.status.ordinal)
             out.writeOptional(evidence.message)
+            // END generated sidecar method-write
         }
         out.writeInt(completeness.duplicateClasses.size)
         for ((name, sources) in completeness.duplicateClasses) {
+            // BEGIN generated sidecar duplicate-write
             out.writeUTF(name)
             out.writeStrings(sources)
+            // END generated sidecar duplicate-write
         }
         out.writeInt(completeness.callSiteGaps.size)
         for ((id, gap) in completeness.callSiteGaps) {
+            // BEGIN generated sidecar gap-write
             out.writeInt(id)
             out.writeByte(gap.ordinal)
+            // END generated sidecar gap-write
         }
     }
 
     private fun read(input: DataInputStream): AnalysisCompleteness {
         val scope = AnalysisIdentity(
+            // BEGIN generated sidecar scope-read
             includePackages = input.readStrings(),
             excludePackages = input.readStrings(),
             includeLibraries = input.readBoolean(),
@@ -171,32 +188,58 @@ internal object AnalysisCompletenessStore {
             dependencyPackages = input.readStrings(),
             dependencyReachable = input.readInt().takeIf { it != NO_BUDGET },
             dependencyRoots = input.readStrings()
+            // END generated sidecar scope-read
         )
+        // BEGIN generated sidecar dictionary-read
         val statuses = input.readStrings().map { named(it, AnalysisStatus.entries, "status") }
         val roles = input.readStrings().map { named(it, ArtifactRole.entries, "role") }
         val gaps = input.readStrings().map { named(it, CallSiteGap.entries, "gap") }
+        // END generated sidecar dictionary-read
         fun DataInputStream.code(names: List<*>): Int = readUnsignedByte().also {
             check(it < names.size) { "$FILE_NAME names code $it among ${names.size}" }
         }
         val artifacts = LinkedHashMap<String, ArtifactEvidence>()
         repeat(input.readCount()) {
-            artifacts[input.readUTF()] = ArtifactEvidence(roles[input.code(roles)], input.readBoolean())
+            // BEGIN generated sidecar artifact-read
+            val name = input.readUTF()
+            val role = roles[input.code(roles)]
+            val multiRelease = input.readBoolean()
+            artifacts[name] = ArtifactEvidence(role = role, multiRelease = multiRelease)
+            // END generated sidecar artifact-read
         }
         val classes = HashMap<String, ClassEvidence>()
         repeat(input.readCount()) {
-            classes[input.readUTF()] = ClassEvidence(input.readOptional(), statuses[input.code(statuses)])
+            // BEGIN generated sidecar class-read
+            val name = input.readUTF()
+            val origin = input.readOptional()
+            val status = statuses[input.code(statuses)]
+            classes[name] = ClassEvidence(origin = origin, status = status)
+            // END generated sidecar class-read
         }
         val methods = HashMap<String, MethodEvidence>()
         repeat(input.readCount()) {
-            methods[input.readUTF()] = MethodEvidence(statuses[input.code(statuses)], input.readOptional())
+            // BEGIN generated sidecar method-read
+            val identity = input.readUTF()
+            val status = statuses[input.code(statuses)]
+            val message = input.readOptional()
+            methods[identity] = MethodEvidence(status = status, message = message)
+            // END generated sidecar method-read
         }
         val duplicates = LinkedHashMap<String, List<String>>()
         repeat(input.readCount()) {
-            duplicates[input.readUTF()] = input.readStrings()
+            // BEGIN generated sidecar duplicate-read
+            val name = input.readUTF()
+            val sources = input.readStrings()
+            duplicates[name] = sources
+            // END generated sidecar duplicate-read
         }
         val callSiteGaps = HashMap<Int, CallSiteGap>()
         repeat(input.readCount()) {
-            callSiteGaps[input.readInt()] = gaps[input.code(gaps)]
+            // BEGIN generated sidecar gap-read
+            val id = input.readInt()
+            val gap = gaps[input.code(gaps)]
+            callSiteGaps[id] = gap
+            // END generated sidecar gap-read
         }
         check(input.read() < 0) { "$FILE_NAME has bytes after its last entry" }
         return AnalysisCompleteness(scope, artifacts, classes, methods, duplicates, callSiteGaps)

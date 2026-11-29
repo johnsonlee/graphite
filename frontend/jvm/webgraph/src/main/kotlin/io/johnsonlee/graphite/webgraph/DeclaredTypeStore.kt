@@ -1,5 +1,7 @@
 package io.johnsonlee.graphite.webgraph
 
+import io.johnsonlee.graphite.core.LegacySidecarLayout
+
 import io.johnsonlee.graphite.graph.ClassTypes
 import io.johnsonlee.graphite.graph.DeclaredType
 import io.johnsonlee.graphite.graph.DeclaredTypeReferences
@@ -26,14 +28,14 @@ import java.util.HexFormat
 internal object DeclaredTypeStore {
     const val FILE_NAME = "graph.types"
     internal const val BINDING_KEY = ForwardProperties.DECLARED_TYPES_KEY
-    private const val LEGACY_HEADER = 0x47545901 // GTY, inline UTF-8
-    private const val HEADER = 0x47545902 // GTY, table-local string dictionary
-    private const val SHARED_HEADER = 0x47545903 // GTY, graph.strings IDs
-    private const val STRUCTURAL_HEADER = 0x47545904 // GTY, enum tags and declaration scope references
-    private const val ERASED_HEADER = 0x47545905 // GTY, erased type and signature references
+    private const val LEGACY_HEADER = LegacySidecarLayout.GTY_INLINE // GTY, inline UTF-8
+    private const val HEADER = LegacySidecarLayout.GTY_DICTIONARY // GTY, table-local string dictionary
+    private const val SHARED_HEADER = LegacySidecarLayout.GTY_SHARED // GTY, graph.strings IDs
+    private const val STRUCTURAL_HEADER = LegacySidecarLayout.GTY_STRUCTURAL // GTY, enum tags and declaration scope references
+    private const val ERASED_HEADER = LegacySidecarLayout.GTY_ERASED // GTY, erased type and signature references
     private const val CURRENT_VERSION = DeclaredTypeSavePlan.CURRENT_VERSION
     private const val STRUCTURAL_VERSION = DeclaredTypeSavePlan.STRUCTURAL_VERSION
-    private const val SHARED_VERSION = 3
+    private const val SHARED_VERSION = LegacySidecarLayout.GTY_SHARED and BYTE_MASK
     private const val DIGEST_SIZE = 32
     private const val TYPE_MIN_BYTES = 28
     private const val FIELD_MIN_BYTES = 16
@@ -145,16 +147,20 @@ internal object DeclaredTypeStore {
             out.writeInt(table.methods.size)
             for ((key, method) in table.methods) {
                 out.key(key, strings, erased?.method(key.descriptor))
+                // BEGIN generated sidecar method-write
                 out.ids(method.parameterTypes)
                 out.writeInt(method.returnType)
                 out.parameters(method.typeParameters, strings, structural)
+                // END generated sidecar method-write
             }
             out.writeInt(table.classes.size)
             for ((name, type) in table.classes) {
                 out.text(name, strings)
+                // BEGIN generated sidecar class-write
                 out.parameters(type.typeParameters, strings, structural)
                 out.writeInt(type.superType ?: -1)
                 out.ids(type.interfaces)
+                // END generated sidecar class-write
             }
         }
         return digest.digest()
@@ -163,21 +169,26 @@ internal object DeclaredTypeStore {
     private fun DataOutputStream.type(
         type: DeclaredType, strings: (String) -> Int, structural: StructuralDeclaredTypeScopes?
     ) {
+        // BEGIN generated sidecar type-write
         if (structural == null) {
             text(type.kind, strings)
             text(type.name, strings)
             text(type.scope, strings)
+            writeInt(type.owner ?: -1)
+            writeInt(type.component ?: -1)
+            text(type.variance, strings)
+            ids(type.arguments)
         } else {
             writeByte(DECLARED_TYPE_KINDS.indexOf(type.kind))
             writeByte(DECLARED_TYPE_VARIANCES.indexOf(type.variance))
             structural.write(this, type.scope)
             writeInt(if (type.name.isEmpty()) -1 else strings(type.name))
             writeInt(structural.target(type.scope))
+            writeInt(type.owner ?: -1)
+            writeInt(type.component ?: -1)
+            ids(type.arguments)
         }
-        writeInt(type.owner ?: -1)
-        writeInt(type.component ?: -1)
-        if (structural == null) text(type.variance, strings)
-        ids(type.arguments)
+        // END generated sidecar type-write
     }
 
     fun load(dir: Path, stringTable: StringTable? = null): DeclaredTypeTable {
@@ -277,9 +288,11 @@ internal object DeclaredTypeStore {
     }
 
     private fun DataOutputStream.key(key: MemberTypeKey, strings: (String) -> Int, erased: Int?) {
+        // BEGIN generated sidecar key-write
         text(key.owner, strings)
         text(key.name, strings)
         if (erased == null) text(key.descriptor, strings) else writeInt(erased)
+        // END generated sidecar key-write
     }
 
     private fun DataOutputStream.parameters(
@@ -287,9 +300,11 @@ internal object DeclaredTypeStore {
     ) {
         writeInt(parameters.size)
         for (parameter in parameters) {
+            // BEGIN generated sidecar formal-write
             text(parameter.name, strings)
             if (structural == null) text(parameter.scope, strings) else structural.write(this, parameter.scope, formal = true)
             ids(parameter.bounds)
+            // END generated sidecar formal-write
         }
     }
 
@@ -393,9 +408,11 @@ internal object DeclaredTypeStore {
                 DeclaredTypeTextField.NAME -> bytes.getInt(offset + StructuralDeclaredTypeWire.NAME_OFFSET).let {
                     if (it == -1) "" else checkNotNull(strings).text(it)
                 }
-                DeclaredTypeTextField.SCOPE -> checkNotNull(structural).scope(bytes, offset + 2)
-                DeclaredTypeTextField.VARIANCE ->
-                    DECLARED_TYPE_VARIANCES[bytes.get(offset + 1).toInt() and StructuralDeclaredTypeWire.BYTE_MASK]
+                DeclaredTypeTextField.SCOPE -> checkNotNull(structural).scope(bytes, offset + LegacySidecarLayout.GTY_SCOPE_TAG_OFFSET)
+                DeclaredTypeTextField.VARIANCE -> {
+                    val tag = bytes.get(offset + LegacySidecarLayout.GTY_VARIANCE_OFFSET).toInt()
+                    DECLARED_TYPE_VARIANCES[tag and StructuralDeclaredTypeWire.BYTE_MASK]
+                }
             }
         }
         override fun atomTextOffset(position: Int): Int = (strings as? DeclaredTypeStringPool)?.offset(bytes.getInt(position))
@@ -642,17 +659,36 @@ internal object DeclaredTypeStore {
             if (pool == null) text() else pool.validateId(int())
         }
         fun key(method: Boolean = false): MemberTypeKey {
+            // BEGIN generated sidecar key-read
             val owner = text()
             val name = text()
             val erased = structural?.erased
             val descriptor = if (erased == null) text() else if (method) erased.method(int()) else erased.field(int())
             return MemberTypeKey(owner, name, descriptor)
+            // END generated sidecar key-read
         }
         fun parameters(): List<TypeParameter> = List(rowCount(Int.SIZE_BYTES)) {
-            TypeParameter(text(), if (structural == null) text() else checkNotNull(structural).readFormal(bytes), ids())
+            // BEGIN generated sidecar formal-read
+            TypeParameter(
+                name = text(),
+                scope = if (structural == null) text() else checkNotNull(structural).readFormal(bytes),
+                bounds = ids()
+            )
+            // END generated sidecar formal-read
         }
         fun type(resolveScope: Boolean = true): DeclaredType {
-            if (structural == null) return DeclaredType(text(), text(), text(), optionalId(), optionalId(), text(), ids())
+            // BEGIN generated sidecar type-plain-read
+            if (structural == null) return DeclaredType(
+                kind = text(),
+                name = text(),
+                scope = text(),
+                owner = optionalId(),
+                component = optionalId(),
+                variance = text(),
+                arguments = ids()
+            )
+            // END generated sidecar type-plain-read
+            // BEGIN generated sidecar type-structural-read
             val kind = DECLARED_TYPE_KINDS[bytes.readDeclaredTypeByte()]
             val variance = DECLARED_TYPE_VARIANCES[bytes.readDeclaredTypeByte()]
             val tag = bytes.readDeclaredTypeByte()
@@ -660,10 +696,26 @@ internal object DeclaredTypeStore {
             val name = int().let { if (it == -1) "" else checkNotNull(strings).text(it) }
             val target = int()
             val scope = if (resolveScope) checkNotNull(structural).render(tag, target) else if (tag == 0) "" else "unresolved"
-            return DeclaredType(kind, name, scope, optionalId(), optionalId(), variance, ids())
+            val owner = optionalId()
+            val component = optionalId()
+            val arguments = ids()
+            return DeclaredType(kind, name, scope, owner, component, variance, arguments)
+            // END generated sidecar type-structural-read
         }
-        fun method() = MethodTypes(ids(), int(), parameters())
-        fun classTypes() = ClassTypes(parameters(), optionalId(), ids())
+        // BEGIN generated sidecar method-read
+        fun method() = MethodTypes(
+            parameterTypes = ids(),
+            returnType = int(),
+            typeParameters = parameters()
+        )
+        // END generated sidecar method-read
+        // BEGIN generated sidecar class-read
+        fun classTypes() = ClassTypes(
+            typeParameters = parameters(),
+            superType = optionalId(),
+            interfaces = ids()
+        )
+        // END generated sidecar class-read
 
         fun reference(typeCount: Int) {
             require(int() in 0 until typeCount) { "Invalid graph.types type ID" }
@@ -675,6 +727,7 @@ internal object DeclaredTypeStore {
         private fun skipIds(typeCount: Int) { repeat(rowCount(Int.SIZE_BYTES)) { reference(typeCount) } }
         private fun skipParameters(typeCount: Int) {
             repeat(rowCount(if (structural == null) PARAMETER_MIN_BYTES else StructuralDeclaredTypeWire.PARAMETER_MIN_BYTES)) {
+                // BEGIN generated sidecar formal-skip
                 skipText()
                 if (structural == null) skipText() else {
                     val tag = bytes.readDeclaredTypeByte()
@@ -682,11 +735,19 @@ internal object DeclaredTypeStore {
                     checkNotNull(structural).validate(tag, int())
                 }
                 skipIds(typeCount)
+                // END generated sidecar formal-skip
             }
         }
         fun skipType(typeCount: Int) {
+            // BEGIN generated sidecar type-skip
             if (structural == null) {
-                skipText(); skipText(); skipText()
+                skipText()
+                skipText()
+                skipText()
+                optionalReference(typeCount)
+                optionalReference(typeCount)
+                skipText()
+                skipIds(typeCount)
             } else {
                 require(bytes.readDeclaredTypeByte() in DECLARED_TYPE_KINDS.indices) { "Invalid graph.types kind tag" }
                 require(bytes.readDeclaredTypeByte() in DECLARED_TYPE_VARIANCES.indices) { "Invalid graph.types variance tag" }
@@ -695,16 +756,25 @@ internal object DeclaredTypeStore {
                 val name = int()
                 if (name != -1) checkNotNull(strings).validateId(name)
                 checkNotNull(structural).validate(tag, int())
+                optionalReference(typeCount)
+                optionalReference(typeCount)
+                skipIds(typeCount)
             }
-            optionalReference(typeCount); optionalReference(typeCount)
-            if (structural == null) skipText()
-            skipIds(typeCount)
+            // END generated sidecar type-skip
         }
         fun skipMethod(typeCount: Int) {
-            skipIds(typeCount); reference(typeCount); skipParameters(typeCount)
+            // BEGIN generated sidecar method-skip
+            skipIds(typeCount)
+            reference(typeCount)
+            skipParameters(typeCount)
+            // END generated sidecar method-skip
         }
         fun skipClass(typeCount: Int) {
-            skipParameters(typeCount); optionalReference(typeCount); skipIds(typeCount)
+            // BEGIN generated sidecar class-skip
+            skipParameters(typeCount)
+            optionalReference(typeCount)
+            skipIds(typeCount)
+            // END generated sidecar class-skip
         }
 
         private fun <K> sameKey(

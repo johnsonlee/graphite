@@ -519,14 +519,14 @@ impl CompactTable {
     }
     fn kind(&self, id: usize) -> &str {
         if self.structural {
-            ["class", "primitive", "array", "variable", "wildcard"][id]
+            crate::sidecar_wire::TYPE_KINDS[id]
         } else {
             self.texts.text(id)
         }
     }
     fn variance(&self, id: usize) -> &str {
         if self.structural {
-            ["", "extends", "super", "unbounded"][id]
+            crate::sidecar_wire::TYPE_VARIANCES[id]
         } else {
             self.texts.text(id)
         }

@@ -1,18 +1,19 @@
 package io.johnsonlee.graphite.webgraph
 
+import io.johnsonlee.graphite.core.LegacySidecarLayout
 import io.johnsonlee.graphite.graph.DeclaredTypeTable
 import io.johnsonlee.graphite.graph.MemberTypeKey
 import java.io.DataOutputStream
 import java.nio.ByteBuffer
 
 internal object StructuralDeclaredTypeWire {
-    const val TYPE_MIN_BYTES = 24
+    const val TYPE_MIN_BYTES = LegacySidecarLayout.GTY_TYPE_MIN_BYTES
     const val PARAMETER_MIN_BYTES = 16
     const val TEXT_FIELDS = 4
-    const val NAME_OFFSET = 4
-    const val REFERENCES_OFFSET = 12
-    const val ARGUMENTS_OFFSET = 20
-    const val TYPE_SCOPE_TARGET_OFFSET = 6
+    const val NAME_OFFSET = LegacySidecarLayout.GTY_NAME_OFFSET
+    const val REFERENCES_OFFSET = LegacySidecarLayout.GTY_REFERENCES_OFFSET
+    const val ARGUMENTS_OFFSET = LegacySidecarLayout.GTY_ARGUMENTS_OFFSET
+    const val TYPE_SCOPE_TARGET_OFFSET = LegacySidecarLayout.GTY_TYPE_SCOPE_TARGET_OFFSET
     const val FORMAL_RESERVED_BYTES = 3
     const val CLASS_SCOPE = 1
     const val METHOD_SCOPE = 2
@@ -127,8 +128,10 @@ internal class StructuralDeclaredTypeContext {
     }
 }
 
+// BEGIN generated sidecar type-tags
 internal val DECLARED_TYPE_KINDS = listOf("class", "primitive", "array", "variable", "wildcard")
 internal val DECLARED_TYPE_VARIANCES = listOf("", "extends", "super", "unbounded")
+// END generated sidecar type-tags
 private fun methodScope(key: MemberTypeKey): String = "method:${key.owner}#${key.name}${key.descriptor}"
 
 internal fun ByteBuffer.readDeclaredTypeByte(): Int {

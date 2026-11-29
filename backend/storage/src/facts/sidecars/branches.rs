@@ -4,55 +4,10 @@ use crate::{
     node::{is_constant_tag, TAG_LOCAL_VARIABLE},
 };
 use sha2::{Digest, Sha256};
-const HEADER: i32 = 0x47524401;
+const HEADER: i32 = crate::sidecar_wire::GRD_HEADER;
 const PAYLOAD_START: usize = 40;
 const MAX_PAYLOAD: usize = 512 * 1024 * 1024;
 
-pub(super) fn definitions() -> [Definition; 4] {
-    let write = |name, meaning, group| {
-        definition(
-            name,
-            meaning,
-            [
-                ("group", reference_type(NS, group)),
-                ("position", ValueType::U32),
-                ("statement_ordinal", ValueType::I32),
-                ("local", ValueType::NodeRef),
-                (
-                    "constant",
-                    ValueType::Nullable {
-                        inner: Box::new(ValueType::NodeRef),
-                    },
-                ),
-            ],
-        )
-    };
-    [
-        definition(
-           "BranchSide",
-           "One side of a stored branch scope, including a side with zero recorded definitions.",
-           [
-               ("branch_scope",reference_type("graphite.legacy.metadata","BranchScope")),
-               ("true_side",ValueType::Bool),
-           ],
-        ),
-     write(
-           "BranchSideWrite",
-           "One ordered write attributed to this side; the constant is null for a nonconstant write.",
-           "BranchSide"),
-     definition(
-           "LocalWriteGroup",
-           "The independent stored table of writes to one tracked local.",
-           [
-               ("local",ValueType::NodeRef),
-           ],
-        ),
-     write(
-           "LocalWrite",
-           "One write in a tracked local's complete stored write table, including writes outside either branch side.",
-           "LocalWriteGroup"),
-    ]
-}
 fn count(c: &mut Cursor<'_>, min: usize) -> Result<usize, FactError> {
     let n = usize::try_from(c.i32()?).map_err(|_| invalid("negative branch-definition count"))?;
     if n > c.remaining() / min {
@@ -60,20 +15,24 @@ fn count(c: &mut Cursor<'_>, min: usize) -> Result<usize, FactError> {
     }
     Ok(n)
 }
+// BEGIN generated sidecar triple
 type Triple = [u8; 12];
+// END generated sidecar triple
 fn entries<'a>(c: &mut Cursor<'a>) -> Result<&'a [Triple], FactError> {
-    let n = count(c, 12)?;
-    Ok(c.bytes(n * 12)?.as_chunks::<12>().0)
+    let n = count(c, std::mem::size_of::<Triple>())?;
+    Ok(c.bytes(n * std::mem::size_of::<Triple>())?.as_chunks().0)
 }
+// BEGIN generated sidecar triple-read
 fn ordinal(t: &Triple) -> i32 {
-    i32::from_be_bytes(t[..4].try_into().unwrap())
+    i32::from_be_bytes(t[0..4].try_into().unwrap())
 }
 fn local(t: &Triple) -> u32 {
     u32::from_be_bytes(t[4..8].try_into().unwrap())
 }
 fn constant(t: &Triple) -> i32 {
-    i32::from_be_bytes(t[8..].try_into().unwrap())
+    i32::from_be_bytes(t[8..12].try_into().unwrap())
 }
+// END generated sidecar triple-read
 
 pub(super) struct Branches {
     bytes: Bytes,
@@ -160,8 +119,10 @@ impl Branches {
             return Err(invalid("trailing graph.branchdefs bytes"));
         }
         for _ in 0..scopes {
+            // BEGIN generated sidecar sides-read
             let yes = entries(&mut side_cursor)?;
             let no = entries(&mut side_cursor)?;
+            // END generated sidecar sides-read
             for (i, side) in [yes, no].into_iter().enumerate() {
                 let mut last = -1;
                 for t in side {
@@ -196,21 +157,19 @@ impl Branches {
         let mut c = Cursor::at(&self.bytes, PAYLOAD_START);
         let scope = out.scope;
         for i in 0..count(&mut c, 8)? {
-            for yes in [true, false] {
+            for yes in crate::sidecar_wire::BRANCH_SIDES {
                 let group = format!("{i}/{yes}");
                 out.row("BranchSide", &group, || {
-                    [
-                        (
-                            "branch_scope",
-                            Value::RecordRef(fact_ref(
-                                scope,
-                                "graphite.legacy.metadata",
-                                "BranchScope",
-                                i,
-                            )),
-                        ),
-                        ("true_side", Value::Bool(yes)),
-                    ]
+                    generated::BranchSide {
+                        branch_scope: Value::RecordRef(fact_ref(
+                            scope,
+                            "graphite.legacy.metadata",
+                            "BranchScope",
+                            i,
+                        )),
+                        true_side: Value::Bool(yes),
+                    }
+                    .fields()
                 })?;
                 write_rows(
                     out,
@@ -223,7 +182,12 @@ impl Branches {
         }
         for _ in 0..count(&mut c, 8)? {
             let id = c.u32()?;
-            out.row("LocalWriteGroup", id, || [("local", node(scope, id))])?;
+            out.row("LocalWriteGroup", id, || {
+                generated::LocalWriteGroup {
+                    local: node(scope, id),
+                }
+                .fields()
+            })?;
             write_rows(
                 out,
                 "LocalWrite",
@@ -245,23 +209,18 @@ fn write_rows(
     let scope = out.scope;
     for (i, t) in writes.iter().enumerate() {
         out.row(name, format!("{group}/{i}"), || {
-            [
-                (
-                    "group",
-                    Value::RecordRef(fact_ref(scope, NS, parent, group)),
-                ),
-                ("position", Value::U32(i as u32)),
-                ("statement_ordinal", Value::I32(ordinal(t))),
-                ("local", node(scope, local(t))),
-                (
-                    "constant",
-                    if constant(t) == -1 {
-                        Value::Null
-                    } else {
-                        node(scope, constant(t) as u32)
-                    },
-                ),
-            ]
+            generated::BranchWrite {
+                group: Value::RecordRef(fact_ref(scope, NS, parent, group)),
+                position: Value::U32(i as u32),
+                statement_ordinal: Value::I32(ordinal(t)),
+                local: node(scope, local(t)),
+                constant: if constant(t) == -1 {
+                    Value::Null
+                } else {
+                    node(scope, constant(t) as u32)
+                },
+            }
+            .fields()
         })?;
     }
     Ok(())

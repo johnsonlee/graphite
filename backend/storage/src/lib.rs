@@ -14,6 +14,7 @@ pub mod javaser;
 pub mod metadata;
 pub mod metadata_projection;
 pub mod node;
+mod sidecar_wire;
 pub mod source;
 pub mod strings;
 pub mod system_derivation;
