@@ -55,8 +55,16 @@
 
 冻结 Rust 工作区通过 1,213 项测试，零失败；显式忽略的生产容量测试随后使用新生成的 JVM 图单独通过。四并发请求完成、恢复及无效请求检查仅为正确性证据（`performanceEvidence:false`）。第一次容量检查使用了错误的二进制路径，在启动服务前失败，原失败已保留。格式、生成器一致性及全目标工作区 Clippy 均通过。日志为 `/private/tmp/graphite-db7a512a-{workspace,fmt,generator,clippy,capacity,capacity-verified}.log`。
 
-独立 JVM checkout 运行 3,694 项测试，零失败、零跳过，所有模块的 Detekt、shadow JAR 及 JMH 编译检查通过。初次 Kover 仍遗漏 core 39 行、IR 5 行及 webgraph 26 行。仅修改测试的提交 `ded52272`、`d3eebddb` 随后分别使 IR 和 core 达到 100%；webgraph 仍在处理。这些组件修复尚不构成累计完整覆盖率验收。JVM 原始证据位于 `/private/tmp/graphite-db7a512a-jvm.s3CrLnGX/`。
+独立 JVM checkout 运行 3,694 项测试，零失败、零跳过，所有模块的 Detekt、shadow JAR 及 JMH 编译检查通过。初次 Kover 仍遗漏 core 39 行、IR 5 行及 webgraph 26 行。仅修改测试的提交 `ded52272`、`d3eebddb`、`faaae099` 随后使这些模块达到 100%。资源修复 `7778ee33` 修改生产代码后，重新全量运行 webgraph，513 项测试全部通过，无失败或跳过，9,616 行全部覆盖，Kover、Detekt 及 JMH 打包检查通过。七模块覆盖率报告均为 100%，其中六个未变化的模块复用已有证据。原始证据位于 `/private/tmp/graphite-db7a512a-jvm.s3CrLnGX/` 及 `/private/tmp/graphite-7778ee33-webgraph.LEmBPyCv/`。覆盖率不能替代完整语料或性能验收。
 
-审计发现 Web SDK 公共事实边界仍把第三方生产者限制在四个内建事实族。`f04b091c` 将开放 wire 类型与内建生产器类型分离。严格 TypeScript 编译及实际 CLI 交换现可保全第三方事实族、宽整数、NaN 位模式、不透明语法及 list-tree 值；全部 75 项 Web 测试和 CLI 集成通过。历史资源缺失状态的保全仍在调查。
+审计发现 Web SDK 公共事实边界仍把第三方生产者限制在四个内建事实族。`f04b091c` 将开放 wire 类型与内建生产器类型分离。严格 TypeScript 编译及实际 CLI 交换现可保全第三方事实族、宽整数、NaN 位模式、不透明语法及 list-tree 值；全部 75 项 Web 测试和 CLI 集成通过。
+
+`7778ee33` 修复另一项 P5 保全缺陷：此前保存资源不可用的旧图时会创建空资源组件，将可用性未知改成组件存在但内容为空。Eager 和 mapped 重开、重存检查现保留缺失状态，涵盖同目录及新目录保存；新建空图仍发布已知为空的组件。实际原生 `StoredComponent` 查询确认重存后仍为 `present:false`、`attached:false`。修复前后的证据位于 `/private/tmp/graphite-db7-audit.tMyGNcC/`。
+
+真实 JVM fixture 交接也通过全部 685 项 Rust storage/Cypher 消费端测试，零失败、零忽略；消费前已按生产端清单核对全部 442 个 fixture 文件。这验证的是 JVM 到 Rust 的边界，没有用 Rust 生成的 fixture 替代。日志为 `/private/tmp/graphite-db7a512a-real-jvm-consumers.log`。
+
+在 `7778ee33` 上，独立公共 API 驱动已在 4 GiB 堆限制下完成整个 Tika 2.9.2 JAR。源图及 mapped 重读均匹配已有 golden：3,900,545 个节点、4,353,588 条持久边、317,985 个方法及 1,006,172 个调用；原生查询同样返回 1,006,172 个调用。输入、产品和驱动身份、显式分析选项及原始结果位于 `/private/tmp/graphite-whole-correctness.W1FtgmnP/`。这是本地生产 API 正确性证据，不是必需的可信 JMH 门禁、Linux 宿主 OOM 证据或性能测量。Hive 和 Kotlin 编译器检查仍待完成。
+
+进一步的生产器审计复现了一项 D4 缺陷：Web 默认参数及有效实参求值目前被标为直接提取，但修改导入的实现会改变求值结果，而调用方语法没有变化。纠正这一区分及验证保存后的证据仍待完成。
 
 生产事实 benchmark 适配器已独立为 [draft PR #237](https://github.com/johnsonlee/graphite/pull/237)，须独立审核并进入可信目标分支后才能做正式比较。目前未声称代表性多图性能/资源验收通过或整体完成。
