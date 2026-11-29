@@ -63,8 +63,20 @@
 
 真实 JVM fixture 交接也通过全部 685 项 Rust storage/Cypher 消费端测试，零失败、零忽略；消费前已按生产端清单核对全部 442 个 fixture 文件。这验证的是 JVM 到 Rust 的边界，没有用 Rust 生成的 fixture 替代。日志为 `/private/tmp/graphite-db7a512a-real-jvm-consumers.log`。
 
-在 `7778ee33` 上，独立公共 API 驱动已在 4 GiB 堆限制下完成整个 Tika 2.9.2 JAR。源图及 mapped 重读均匹配已有 golden：3,900,545 个节点、4,353,588 条持久边、317,985 个方法及 1,006,172 个调用；原生查询同样返回 1,006,172 个调用。输入、产品和驱动身份、显式分析选项及原始结果位于 `/private/tmp/graphite-whole-correctness.W1FtgmnP/`。这是本地生产 API 正确性证据，不是必需的可信 JMH 门禁、Linux 宿主 OOM 证据或性能测量。Hive 和 Kotlin 编译器检查仍待完成。
+在 `7778ee33` 上，独立公共 API 驱动已在 4 GiB 堆限制下完成三个完整 JAR，均有正常退出凭据。源图及 mapped 重读匹配已有 golden，原生调用查询也返回相同计数：
+
+| 完整输入 | 节点 | 持久边 | 方法 | 调用 |
+| --- | ---: | ---: | ---: | ---: |
+| Tika 2.9.2 | 3,900,545 | 4,353,588 | 317,985 | 1,006,172 |
+| Hive 4.0.0 | 5,992,153 | 6,376,682 | 452,507 | 1,443,886 |
+| Kotlin compiler 2.0.21 | 3,291,664 | 3,785,858 | 264,628 | 922,876 |
+
+输入、产品和驱动身份、显式分析选项及原始结果位于 `/private/tmp/graphite-whole-correctness.W1FtgmnP/`，包括 `protocol.json`、`whole-results.json` 和 `evidence.sha256`。这些是本地生产 API 正确性检查，不是必需的可信 JMH 门禁、Linux 宿主 OOM 证据或性能测量。
 
 `0aecbf9d` 修复一项 D4 生产器缺陷：Web 默认参数及有效实参求值此前被标为直接提取，但修改导入的实现会改变结果，而调用方语法没有变化。调用语法保留直接证据；求值现关联 `CallArgumentModel/1` 和共享的输入清单/运行依据。这描述整次模型运行，不是每一步数据流因果关系。独立 checkout 的全部 76 项 Web 测试通过，实际原生归档/HTTP 检查区分了两种依据，并重算输入清单摘要。显式 v2 输出与 `7778ee33` 逐字节一致。证据位于 `/private/tmp/graphite-web-call-qualification.vNluguRw/`。
+
+`dd1fc758` 修复一项 D1/D5 跨引擎差异：原生 Cypher 将分支比较运算符显示为 `Gt`，而非共享名称 `GT`，关系字符串还丢弃了比较条件。原生输出现保留运算符与实际比较操作数节点。JVM 生成的 fixture 包含全部五类关系及有、无比较条件的分支，两端 JSON、CSV、文本输出逐字节一致。全部 474 项 Cypher 测试及新增 CLI 回归通过，集成后的 root 也重新通过 CLI 检查。证据位于 `/private/tmp/graphite-d1-audit.tLpHouJR/` 及 `/private/tmp/graphite-edge-comparison-root.log`。
+
+D2/D3 审计还复现了一项尚未解决的 Apple 输入上下文问题：修改源码却不重建编译器索引时，相同路径/行/列可以匹配到不同实参列表，却发布完整的显式实参覆盖。坐标相同不能证明编译输入一致。整体验收前须修正源码与索引的对应关系。
 
 生产事实 benchmark 适配器已独立为 [draft PR #237](https://github.com/johnsonlee/graphite/pull/237)，须独立审核并进入可信目标分支后才能做正式比较。目前未声称代表性多图性能/资源验收通过或整体完成。

@@ -63,8 +63,20 @@ Audit found the Web SDK's public fact boundary still restricted third-party prod
 
 The real JVM fixture handoff also passed all 685 Rust storage/Cypher consumer tests, with zero failures or ignored tests, after verifying all 442 fixture files against the producer manifest. This checks the JVM-to-Rust boundary rather than substituting Rust-generated fixtures. The log is `/private/tmp/graphite-db7a512a-real-jvm-consumers.log`.
 
-An independent public-API driver at `7778ee33` completed the whole Tika 2.9.2 JAR under a 4 GiB heap. Source and mapped readback matched the existing golden: 3,900,545 nodes, 4,353,588 stored edges, 317,985 methods and 1,006,172 calls; the native query also returned 1,006,172 calls. Input, product and driver identities, explicit analysis options and raw results are in `/private/tmp/graphite-whole-correctness.W1FtgmnP/`. This is local production-API correctness evidence, not the required trusted JMH gate, Linux host OOM evidence or a performance measurement. Hive and Kotlin compiler checks remain pending.
+An independent public-API driver at `7778ee33` completed all three whole JARs under a 4 GiB heap, with normal shutdown receipts. Source and mapped readback matched the existing goldens, and native call queries returned the same counts:
+
+| Whole input | Nodes | Stored edges | Methods | Calls |
+| --- | ---: | ---: | ---: | ---: |
+| Tika 2.9.2 | 3,900,545 | 4,353,588 | 317,985 | 1,006,172 |
+| Hive 4.0.0 | 5,992,153 | 6,376,682 | 452,507 | 1,443,886 |
+| Kotlin compiler 2.0.21 | 3,291,664 | 3,785,858 | 264,628 | 922,876 |
+
+Input, product and driver identities, explicit analysis options and raw results are in `/private/tmp/graphite-whole-correctness.W1FtgmnP/`, including `protocol.json`, `whole-results.json` and `evidence.sha256`. These are local production-API correctness checks, not the required trusted JMH gate, Linux host OOM evidence or performance measurements.
 
 `0aecbf9d` fixes a D4 producer defect: Web default/effective argument evaluation previously claimed direct extraction, although changing an imported implementation changes the result without changing caller syntax. Call syntax retains direct evidence; evaluation now names `CallArgumentModel/1` and a shared input manifest/run basis. This describes the whole model run, not each intermediate data-flow step. All 76 Web tests passed in the independent checkout, and actual native archive/HTTP checks distinguish the two bases and reconstruct the input manifest digest. Explicit v2 output is byte-identical to `7778ee33`. Evidence is under `/private/tmp/graphite-web-call-qualification.vNluguRw/`.
+
+`dd1fc758` repairs a D1/D5 cross-engine mismatch: native Cypher rendered a branch comparison operator as `Gt` instead of the shared `GT` name, and relationship strings discarded the comparison. Native output now retains the operator and actual comparand node. A JVM-produced fixture containing all five relationship families, including present and absent branch comparisons, produces byte-identical JVM/native JSON, CSV and text output. All 474 Cypher tests and the new CLI regression passed; the integrated root repeated the CLI check. Evidence is under `/private/tmp/graphite-d1-audit.tLpHouJR/` and `/private/tmp/graphite-edge-comparison-root.log`.
+
+A D2/D3 audit also reproduced an unresolved Apple input-context problem: changing a source file without rebuilding its compiler index can match a different argument list at the same path/line/column and publish complete explicit-argument coverage. Coordinate equality alone does not establish matching compilation inputs. The source/index correspondence needs correction before overall acceptance.
 
 The production-fact benchmark adapter is isolated in [draft PR #237](https://github.com/johnsonlee/graphite/pull/237). It requires independent review and landing on the trusted target before formal comparison. No representative multi-graph performance/resource acceptance or overall completion is claimed.
