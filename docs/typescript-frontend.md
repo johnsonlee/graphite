@@ -227,6 +227,13 @@ references nested inside typed records and lists. A supplied physical binding
 must exactly match the saved graph. Record references retain their own dataset
 scope. An unsupported required capability fails the import.
 
+Custom TypeScript producers can pass their own `FactDataset` in a `SourceGraph` to
+`writeInterchange`. The public types in `frontend/web/src/fact-wire.ts` describe
+the supported structural grammar and accept arbitrary family and role names.
+Use decimal strings for 64-bit integers and hexadecimal strings for floating-point
+bits. The importer validates these encodings, the complete definitions and actual
+reference targets before publishing a graph.
+
 A reassigned formal parameter has a separate mutable binding. Property stores
 and loads share a location for a resolved receiver binding and key, including
 nested paths such as `obj.cfg.url`. Each load has its own value node.

@@ -6,6 +6,7 @@ import { WebDataset, DATASET_CAPABILITY, QUALIFIED_DATASET_CAPABILITY, type WebD
 import { encodeArtifactString } from './strings.js';
 
 import type { ConstantArguments, GraphNode, Method, NodeArguments } from './graph-node.js';
+import type { FactDataset } from './fact-wire.js';
 export type { GraphNode, Method } from './graph-node.js';
 
 // Higher ranks retain the more specific operation when v3 cannot represent both.
@@ -24,10 +25,10 @@ function edgeRank(edge: GraphEdge): number {
 function edgeDescription(edge: GraphEdge): string {
   return edge.kind + (edge.isDynamic ? ' dynamic' : '') + (edge.isVirtual ? ' virtual' : '');
 }
-export interface SourceGraph {
+export interface SourceGraph<D extends FactDataset = FactDataset> {
   version: 1 | 2 | 3;
   requiredCapabilities?: readonly string[];
-  facts?: WebDatasetResult;
+  facts?: D;
   methods: Method[];
   nodes: GraphNode[];
   edges: GraphEdge[];
@@ -183,14 +184,14 @@ function visitTree(root: ts.Node, context: Context, visit: (n: ts.Node, scope: C
 }
 
 /** A flow-insensitive value graph of emitted JS. No artifacts or build scripts are executed. */
-export function analyze(input: string, warn: (message: string) => void = console.warn, version: 2 | 3 = 3): SourceGraph {
+export function analyze(input: string, warn: (message: string) => void = console.warn, version: 2 | 3 = 3): SourceGraph<WebDatasetResult> {
   const { program, root, sources, inputs } = project(input, warn);
   return new Analyzer(program, root, sources, inputs, warn, version).run();
 }
 
 class Analyzer {
   private checker: ts.TypeChecker;
-  private graph: SourceGraph;
+  private graph: SourceGraph<WebDatasetResult>;
   private facts: WebDataset;
   private contexts = new Map<ts.Node, Context>();
   private descriptors = new Map<ts.SignatureDeclaration, Method>();
@@ -1020,7 +1021,7 @@ class Analyzer {
     } else if (ts.isCallExpression(n) || ts.isNewExpression(n)) this.value(n, context);
     return context;
   }
-  run(): SourceGraph {
+  run(): SourceGraph<WebDatasetResult> {
     if (!this.sources.length) throw new Error('No implementation source files were loaded.');
     for (const source of this.sources) {
       const method: Method = { declaringClass: this.module(source), name: '<module>', parameterTypes: [], returnType: 'void' };

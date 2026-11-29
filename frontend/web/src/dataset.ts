@@ -8,28 +8,14 @@ import { encodeInterchangeNode } from './graph-node.js';
 import { distribution } from './distribution.js';
 import { encodeArtifactString } from './strings.js';
 
+import type { DefinitionId as Id, RecordRef as Ref, Value, ValueType, Role, FactRecord as Row,
+  Definition, DatasetSpec, FactDataset, QualificationItem, Counts } from './fact-wire.js';
+export type { Counts } from './fact-wire.js';
+
 export const QUALIFIED_DATASET_CAPABILITY = 'graphite.dataset/2';
 export const DATASET_CAPABILITY = 'graphite.dataset/1';
 const namespace = 'graphite.web.emitted-js';
 const family = (name: string) => ({ namespace, name, version: '1' });
-type Id = ReturnType<typeof family>;
-interface Ref {
-  scope: string;
-  definition: Id;
-  id: string;
-}
-type Value =
-  | { kind: 'string'; value: string }
-  | { kind: 'u32'; value: number }
-  | { kind: 'bool'; value: boolean }
-  | { kind: 'record_ref'; value: Ref }
-  | { kind: 'node_ref'; value: { scope: string; id: number } }
-  | { kind: 'list'; value: Value[] }
-  | { kind: 'record'; value: Record<string, Value> };
-interface Row {
-  reference: Ref;
-  roles: Record<string, Value>;
-}
 export interface SelectedInput {
   source: ts.SourceFile;
   parsed: boolean;
@@ -51,17 +37,17 @@ const fileId = family('InputFile'),
   declarationId = family('FunctionDeclaration'),
   siteId = family('CallSyntax'),
   evaluationId = family('CallEvaluation');
-const str = { kind: 'string' },
-  u32 = { kind: 'u32' },
-  bool = { kind: 'bool' },
-  nodeRef = { kind: 'node_ref' };
-const role = (value_type: object, required = true) => ({ value_type, required });
-const list = (element: object) => ({ kind: 'list', element, ordered: true, allow_duplicates: true });
-const record = (fields: Record<string, ReturnType<typeof role>>) => ({ kind: 'record', fields });
-const refType = (definition: Id) => ({ kind: 'record_ref', definition });
+const str: ValueType = { kind: 'string' },
+  u32: ValueType = { kind: 'u32' },
+  bool: ValueType = { kind: 'bool' },
+  nodeRef: ValueType = { kind: 'node_ref' };
+const role = (value_type: ValueType, required = true): Role => ({ value_type, required });
+const list = (element: ValueType): ValueType => ({ kind: 'list', element, ordered: true, allow_duplicates: true });
+const record = (fields: Record<string, Role>): ValueType => ({ kind: 'record', fields });
+const refType = (definition: Id): ValueType => ({ kind: 'record_ref', definition });
 const spanFields = { start: role(u32), end: role(u32) };
 const located = { file: role(refType(fileId)), ...spanFields, syntax_kind: role(str) };
-const definitions = [
+const definitions: Definition[] = [
   {
     id: fileId,
     meaning: 'Selected emitted-JavaScript input within this run; content digest covers parser text encoded UTF-16LE.',
@@ -229,7 +215,7 @@ export class WebDataset {
               }
             : { kind: 'complete' },
       })),
-    };
+    } satisfies DatasetSpec;
   }
   private *sourceRecords(): Iterable<Row> {
     const location = (node: ts.Node) => ({
@@ -349,9 +335,6 @@ interface Evaluation {
   implementation?: Ref;
 }
 
-type ItemKind = 'run' | 'basis' | 'batch' | 'batch_member' | 'assignment' | 'domain' | 'claim';
-type QualificationItem = { kind: ItemKind } & Record<string, unknown>;
-export type Counts = Record<'runs' | 'bases' | 'batches' | 'batch_members' | 'assignments' | 'domains' | 'claims', number>;
 function qualifyExtraction(spec: WebDataset['spec']) {
   const run = { scope: spec.scope, id: 'extract' };
   const basis = { scope: spec.scope, id: 'extracted' };
@@ -370,14 +353,12 @@ function qualifyExtraction(spec: WebDataset['spec']) {
 }
 
 // Keep compact evaluation IDs until encoding, and release TypeScript's AST/program after analysis.
-export interface WebDatasetResult {
-  producerNodeScope: string;
-  spec: WebDataset['spec'] & { qualification?: { version: number; counts: Counts }; projections?: readonly object[]; projection_applicability?: readonly object[] };
-  qualificationItems?: Iterable<QualificationItem>;
+export interface WebDatasetResult extends FactDataset {
+  spec: WebDataset['spec'] & Pick<DatasetSpec, 'qualification' | 'projections' | 'projection_applicability'>;
   records: Row[];
 }
-const streams = new WeakMap<WebDatasetResult, () => Iterable<Row>>();
-export function datasetRecords(dataset: WebDatasetResult): Iterable<Row> {
+const streams = new WeakMap<FactDataset, () => Iterable<Row>>();
+export function datasetRecords(dataset: FactDataset): Iterable<Row> {
   return streams.get(dataset)?.() ?? dataset.records;
 }
 function* streamRows(

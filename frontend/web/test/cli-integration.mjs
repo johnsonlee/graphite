@@ -26,6 +26,24 @@ for (const selector of ['js', 'ts']) {
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'graphite-js-cli-'));
 try {
+  // Exercise an independent TS producer through the normal build/import/archive/export path.
+  const { expected } = await import('./open-dataset.mjs');
+  const extensions = path.join(dir,'custom-frontend.mjs');
+  fs.writeFileSync(extensions, `#!/usr/bin/env node
+import {graph} from '${new URL('./open-dataset.mjs',import.meta.url).href}';
+import {writeInterchange} from '${new URL('../dist/interchange.js',import.meta.url).href}';
+writeInterchange(process.argv[process.argv.indexOf('--output')+1],graph);
+`, {mode:0o755});
+  const customGraph = path.join(dir, 'plugin.graphite');
+  const custom = spawnSync(cli, ['build','--lang','js','extension.js','-o',customGraph], {
+    encoding:'utf8', env:{...process.env,GRAPHITE_FRONTEND_JS:extensions},
+  });
+  assert.equal(custom.status,0,custom.stderr);
+  const pluginExport=path.join(dir,'plugin-export');
+  run(['facts','export',customGraph,'-o',pluginExport]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(pluginExport,'records.ndjson'),'utf8')),expected);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(pluginExport,'spec.json'),'utf8')).families[0].definition.id.name,'Width');
+
   const input = path.join(dir, 'main.js'), graph = path.join(dir, 'out.graphite');
   fs.writeFileSync(input, 'function pick(list) { let cur = list; for (cur of list) {} for (cur of list) {} return cur; } pick([1,2]);');
   const build = run(['build', '--lang', 'js', input, '-o', graph]);

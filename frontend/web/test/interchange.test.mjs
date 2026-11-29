@@ -124,3 +124,12 @@ test('overflowing emitted literals remain numeric actuals through direct calls a
   assert.equal(ids.size,3);
   assert.ok(!g.nodes.some(n => n.kind === 'NullConstant' || n.kind === 'DoubleConstant'));
 });
+
+test('third-party definitions stream exact widths and an unfamiliar opaque grammar', async t => {
+  const { graph, expected } = await import('./open-dataset.mjs');
+  const out = temp(t);
+  writeInterchange(out, graph);
+  const {facts} = JSON.parse(fs.readFileSync(out, 'utf8'));
+  assert.deepEqual(facts.spec, graph.facts.spec);
+  assert.deepEqual(facts.records, [expected]);
+});
