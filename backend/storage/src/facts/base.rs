@@ -404,7 +404,12 @@ impl LegacyDomain {
                 },
             )?;
             if tag.is_none_or(|selected| selected == actual) {
-                visit(crate::Node::read_for_projection(frame, self.version, id)?)?;
+                visit(crate::Node::read_for_projection(
+                    frame,
+                    self.version,
+                    id,
+                    control,
+                )?)?;
                 count += 1;
             }
             pos = end;

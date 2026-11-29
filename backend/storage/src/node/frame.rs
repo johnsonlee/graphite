@@ -30,8 +30,10 @@ impl Node {
         frame: &[u8],
         version: u8,
         expected_id: NodeId,
+        control: &dyn FactControl,
     ) -> Result<Node, crate::facts::FactError> {
         let error = |error| match error {
+            NodeDecodeError::Interrupted => FactError::Interrupted,
             NodeDecodeError::ProjectionLimit => {
                 graphite_schema::SchemaError::Limit("fields and values per item").into()
             }
@@ -44,7 +46,7 @@ impl Node {
             version,
             expected_id,
             Some(graphite_schema::MAX_ELEMENTS),
-            &(),
+            control,
         )
         .map_err(error)?;
         Self::read(frame, 0, version).map_err(error)

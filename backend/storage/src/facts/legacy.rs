@@ -14,6 +14,9 @@ use graphite_schema::{DefinitionId, FactRecord, Registry, SchemaRegistry};
 use parking_lot::Mutex;
 use std::sync::Arc;
 
+mod lookup;
+pub use lookup::{node_projection, NodeProjection};
+
 pub struct LegacyFactStore {
     spec: DatasetSpec,
     registry: Registry,
@@ -170,57 +173,17 @@ impl LegacyFactStore {
         }
     }
 
-    fn require_call_site(&self, id: NodeId, control: &dyn FactControl) -> Result<(), FactError> {
-        if self
-            .nodes
-            .checked_frame(id, control)?
-            .is_none_or(|frame| frame[4] != TAG_CALL_SITE_NODE)
-        {
-            return Err(FactError::Integrity(format!(
-                "ordinal sidecar refers to absent or non-call-site node {id}"
-            )));
-        }
-        Ok(())
-    }
     fn load_ordinals(&self, control: &dyn FactControl) -> Result<Arc<CallSiteOrdinals>, FactError> {
         let mut cache = super::lock_controlled(&self.ordinals, control)?;
         if let Some(ready) = cache.as_ref() {
             return Ok(ready.clone());
         }
-        let ordinals = match (&self.ordinal_source, self.ordinal_binding.as_ref()) {
-            (None, None) => CallSiteOrdinals::empty(),
-            (Some((source, digest)), Some(binding)) => {
-                let bytes = source.verified_copy(digest, control)?;
-                let index = CallSiteOrdinals::parse_for_facts(bytes, binding, control)?;
-                let mut previous = None;
-                for (id, _) in index.ordinal_pairs() {
-                    if previous.is_some_and(|p| p >= id) {
-                        return Err(FactError::Integrity(
-                            "unordered or duplicate ordinal IDs".into(),
-                        ));
-                    }
-                    self.require_call_site(id, control)?;
-                    previous = Some(id);
-                }
-                previous = None;
-                for (id, origin) in index.origin_pairs() {
-                    if previous.is_some_and(|p| p >= id) || index.get(id).is_none_or(|n| n >= 0) {
-                        return Err(FactError::Integrity(format!(
-                            "invalid call-site origin for {id}"
-                        )));
-                    }
-                    self.require_call_site(origin, control)?;
-                    previous = Some(id);
-                }
-                index
-            }
-            _ => {
-                return Err(FactError::Integrity(
-                    "call-site ordinal sidecar disagrees with metadata binding".into(),
-                ))
-            }
-        };
-        let ready = Arc::new(ordinals);
+        let ready = Arc::new(read_ordinals(
+            &self.nodes,
+            self.ordinal_source.as_ref(),
+            self.ordinal_binding.as_ref(),
+            control,
+        )?);
         *cache = Some(ready.clone());
         Ok(ready)
     }
@@ -239,6 +202,60 @@ impl LegacyFactStore {
         self.nodes.visit_nodes(tag, control, |node| {
             visit(&projection::project(&node, &context)?)
         })
+    }
+}
+
+fn require_call_site(
+    nodes: &LegacyDomain,
+    id: NodeId,
+    control: &dyn FactControl,
+) -> Result<(), FactError> {
+    if nodes
+        .checked_frame(id, control)?
+        .is_none_or(|frame| frame[4] != TAG_CALL_SITE_NODE)
+    {
+        return Err(FactError::Integrity(format!(
+            "ordinal sidecar refers to absent or non-call-site node {id}"
+        )));
+    }
+    Ok(())
+}
+fn read_ordinals(
+    nodes: &LegacyDomain,
+    source: Option<&(Pinned, [u8; 32])>,
+    binding: Option<&[u8; 32]>,
+    control: &dyn FactControl,
+) -> Result<CallSiteOrdinals, FactError> {
+    match (source, binding) {
+        (None, None) => Ok(CallSiteOrdinals::empty()),
+        (Some((source, digest)), Some(binding)) => {
+            let bytes = source.verified_copy(digest, control)?;
+            let index = CallSiteOrdinals::parse_for_facts(bytes, binding, control)?;
+            let mut previous = None;
+            for (id, _) in index.ordinal_pairs() {
+                if previous.is_some_and(|p| p >= id) {
+                    return Err(FactError::Integrity(
+                        "unordered or duplicate ordinal IDs".into(),
+                    ));
+                }
+                require_call_site(nodes, id, control)?;
+                previous = Some(id);
+            }
+            previous = None;
+            for (id, origin) in index.origin_pairs() {
+                if previous.is_some_and(|p| p >= id) || index.get(id).is_none_or(|n| n >= 0) {
+                    return Err(FactError::Integrity(format!(
+                        "invalid call-site origin for {id}"
+                    )));
+                }
+                require_call_site(nodes, origin, control)?;
+                previous = Some(id);
+            }
+            Ok(index)
+        }
+        _ => Err(FactError::Integrity(
+            "call-site ordinal sidecar disagrees with metadata binding".into(),
+        )),
     }
 }
 

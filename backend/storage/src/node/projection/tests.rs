@@ -352,7 +352,7 @@ fn portable_frame_limit_precedes_materialization_and_does_not_invalidate_histori
     frame.resize(frame.len() + count, 6); // one VAL_NULL per constructor value
     Node::validate_frame(&frame, 3, 42).unwrap();
     assert!(matches!(
-        Node::read_for_projection(&frame, 3, 42),
+        Node::read_for_projection(&frame, 3, 42, &()),
         Err(FactError::Schema(graphite_schema::SchemaError::Limit(_)))
     ));
 }

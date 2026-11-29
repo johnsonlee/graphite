@@ -1,6 +1,7 @@
 //! One-hop joins over explicitly scoped typed record references.
 use graphite_schema::{
-    FactRecord, RecordRef, SchemaRegistry, Selection, TreeToken, Value, ValueType, MAX_ELEMENTS,
+    FactRecord, NodeRef, RecordRef, SchemaRegistry, Selection, TreeToken, Value, ValueType,
+    MAX_ELEMENTS,
 };
 use graphite_storage::facts::{FactControl, FactError, FactInventory};
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Follow {
     roles: Vec<String>,
     pending: BTreeSet<RecordRef>,
+    nodes: BTreeSet<NodeRef>,
     key_bytes: usize,
 }
 impl Follow {
@@ -35,15 +37,19 @@ impl Follow {
                 .ok_or_else(|| invalid("unknown follow role"))?;
             if !contains_reference(&role.value_type) {
                 return Err(invalid(
-                    "follow requires a role containing typed record references",
+                    "follow requires a role containing typed record or node references",
                 ));
             }
         }
         Ok(Self {
             roles: roles.to_vec(),
             pending: BTreeSet::new(),
+            nodes: BTreeSet::new(),
             key_bytes: 0,
         })
+    }
+    pub(super) fn nodes(&self) -> impl Iterator<Item = &NodeRef> {
+        self.nodes.iter()
     }
     /// Called only for emitted page rows, after full record validation. Original roles
     /// retain absent/null, list order and repeated references; targets are returned once.
@@ -78,12 +84,30 @@ impl Follow {
                         .key_bytes
                         .checked_add(size)
                         .ok_or_else(|| invalid("follow key size overflow"))?;
-                    if self.pending.len() >= MAX_ELEMENTS || self.key_bytes > 16 * 1024 * 1024 {
+                    if self.pending.len() + self.nodes.len() >= MAX_ELEMENTS
+                        || self.key_bytes > 16 * 1024 * 1024
+                    {
                         return Err(invalid(
                             "follow reference budget exceeded; reduce the page size",
                         ));
                     }
                     self.pending.insert(reference.clone());
+                }
+            }
+            Value::NodeRef(reference) => {
+                if !self.nodes.contains(reference) {
+                    self.key_bytes = self
+                        .key_bytes
+                        .checked_add(reference.scope.len() + 4)
+                        .ok_or_else(|| invalid("follow key size overflow"))?;
+                    if self.pending.len() + self.nodes.len() >= MAX_ELEMENTS
+                        || self.key_bytes > 16 * 1024 * 1024
+                    {
+                        return Err(invalid(
+                            "follow reference budget exceeded; reduce the page size",
+                        ));
+                    }
+                    self.nodes.insert(reference.clone());
                 }
             }
             Value::List(values) => {
@@ -151,7 +175,7 @@ fn invalid(message: &str) -> FactError {
 }
 fn contains_reference(ty: &ValueType) -> bool {
     match ty {
-        ValueType::RecordRef { .. } => true,
+        ValueType::RecordRef { .. } | ValueType::NodeRef => true,
         ValueType::Nullable { inner } => contains_reference(inner),
         ValueType::List { element, .. } => contains_reference(element),
         ValueType::Record { fields } => fields

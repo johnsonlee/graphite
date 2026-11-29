@@ -648,6 +648,8 @@ fn execute(
                 return Err(Error::OutputLimit);
             }
             result?;
+            output.raw(b"],\"related_nodes\":[")?;
+            let related_nodes = emit_node_targets(&related, &stores, leases, control, &mut output)?;
             output.raw(b"],\"coverage\":[")?;
             for (i, claim) in stores
                 .iter()
@@ -678,7 +680,7 @@ fn execute(
                 output.json(claim)?;
             }
             output.raw(b"],\"summary\":")?;
-            output.json(&json!({"records_scanned":scanned,"records_matched":matched,"records_emitted":emitted,"truncated":has_more,"limit":limit,"scopes":scopes,"matched_offset":offset.to_string(),"related_records":related_count}))?;
+            output.json(&json!({"records_scanned":scanned,"records_matched":matched,"records_emitted":emitted,"truncated":has_more,"limit":limit,"scopes":scopes,"matched_offset":offset.to_string(),"related_records":related_count,"related_nodes":related_nodes}))?;
             output.raw(b",\"next\":")?;
             output.json(&next)?;
             output.raw(b",\"execution_complete\":true}")?;
@@ -686,6 +688,56 @@ fn execute(
     }
     control.checkpoint(0, 0)?;
     Ok(output.0)
+}
+
+fn emit_node_targets(
+    follow: &crate::facts_follow::Follow,
+    stores: &[ScopedInventory<'_>],
+    leases: &[GraphLease],
+    control: &dyn FactControl,
+    output: &mut Output,
+) -> Result<u64, Error> {
+    use graphite_storage::facts::{node_projection, NodeProjection};
+    let mut groups = std::collections::BTreeMap::<&str, Vec<_>>::new();
+    for reference in follow.nodes() {
+        control.checkpoint(1, 0)?;
+        groups.entry(&reference.scope).or_default().push(reference);
+    }
+    let mut count = 0;
+    for (base, references) in groups {
+        let owners: Vec<_> = stores
+            .iter()
+            .enumerate()
+            .filter(|(_, store)| store.spec().base_binding == base)
+            .map(|(index, _)| index)
+            .collect();
+        let first = *owners
+            .first()
+            .ok_or_else(|| FactError::Integrity("follow node domain is unavailable".into()))?;
+        let projection = node_projection(leases[first].source(), base, control)?;
+        for reference in references {
+            control.checkpoint(1, 0)?;
+            let record = projection.lookup(reference, control)?;
+            if count > 0 {
+                output.raw(b",")?;
+            }
+            output.raw(b"{\"reference\":")?;
+            output.json(reference)?;
+            output.raw(b",\"record\":")?;
+            output.json(&record)?;
+            output.raw(b",\"sources\":[")?;
+            for (position, index) in owners.iter().enumerate() {
+                control.checkpoint(1, 0)?;
+                if position > 0 {
+                    output.raw(b",")?;
+                }
+                output.json(&json!({"graph":leases[*index].id,"generation":leases[*index].generation.to_string(),"base_binding":base}))?;
+            }
+            output.raw(b"]}")?;
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 #[cfg(test)]

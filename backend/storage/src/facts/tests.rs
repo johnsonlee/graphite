@@ -592,6 +592,37 @@ fn legacy_callsite_metadata_validates_ordinal_ownership_order_and_origins() {
         let store = LegacyFactStore::open(&src(&dir)).unwrap();
         let f = &store.spec().families[usize::from(crate::node::TAG_CALL_SITE_NODE)];
         let mut derived = None;
+        let source = GraphSource::capture(&dir).unwrap();
+        let lookup = node_projection(&source, &store.spec().base_binding, &()).unwrap();
+        if valid {
+            // Interrupt at the lazy metadata copy. The same lookup must retry successfully.
+            struct CancelMetadata(usize);
+            impl FactControl for CancelMetadata {
+                fn checkpoint(&self, _: u64, bytes: u64) -> Result<(), FactError> {
+                    if bytes == self.0 as u64 {
+                        Err(FactError::Interrupted)
+                    } else {
+                        Ok(())
+                    }
+                }
+            }
+            let reference = NodeRef {
+                scope: lookup.base_binding().into(),
+                id: 1,
+            };
+            let metadata_len = fs::metadata(dir.join("graph.metadata")).unwrap().len() as usize;
+            assert!(matches!(
+                lookup.lookup(&reference, &CancelMetadata(metadata_len)),
+                Err(FactError::Interrupted)
+            ));
+        }
+        let pointed = lookup.lookup(
+            &NodeRef {
+                scope: lookup.base_binding().into(),
+                id: 1,
+            },
+            &(),
+        );
         let result = store.scan(&f.definition.id, &mut |r| {
             if r.reference.id == "1" {
                 derived = Some(r.clone());
@@ -601,6 +632,7 @@ fn legacy_callsite_metadata_validates_ordinal_ownership_order_and_origins() {
         if valid {
             assert_eq!(result.unwrap(), 2);
             let row = derived.unwrap();
+            assert_eq!(pointed.unwrap(), row);
             assert_eq!(row.roles["ordinal"], Value::I32(-1));
             assert_eq!(
                 row.roles["origin"],
@@ -611,6 +643,7 @@ fn legacy_callsite_metadata_validates_ordinal_ownership_order_and_origins() {
             );
         } else {
             assert!(matches!(result, Err(FactError::Integrity(_))));
+            assert!(matches!(pointed, Err(FactError::Integrity(_))));
             assert!(derived.is_none());
         }
     }
@@ -1399,4 +1432,113 @@ fn bound_completeness_preserves_scope_codes_java_text_and_gaps_and_rejects_a_for
     physical[40] ^= 1;
     fs::write(&path, physical).unwrap();
     assert!(LegacyFactStore::open(&source).is_err());
+}
+
+#[test]
+fn point_lookup_opens_only_required_semantics_and_rejects_invalid_references() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("graph");
+    base(&dir);
+    // A corrupt but physically bound resource sidecar cannot affect an integer or string occurrence.
+    fs::write(dir.join("graph.resources"), b"invalid GRR1").unwrap();
+    let path = dir.join("graph.nodedata");
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[12] = crate::node::TAG_STRING_CONSTANT;
+    bytes[13..17].copy_from_slice(&u32::MAX.to_be_bytes());
+    fs::write(&path, bytes).unwrap();
+    let source = GraphSource::capture(&dir).unwrap();
+    let binding = FactStore::base_binding(&source).unwrap();
+    assert!(LegacyFactStore::open(&source).is_err());
+    assert!(node_projection(&source, "other-generation", &()).is_err());
+    let lookup = node_projection(&source, &binding, &()).unwrap();
+    let node = |id| NodeRef {
+        scope: binding.clone(),
+        id,
+    };
+    assert_eq!(
+        lookup
+            .lookup(&node(1), &())
+            .unwrap()
+            .reference
+            .definition
+            .name,
+        "NullConstant"
+    );
+    assert!(matches!(
+        lookup.lookup(&node(0), &()),
+        Err(FactError::Integrity(_))
+    ));
+    assert!(matches!(
+        lookup.lookup(&node(55), &()),
+        Err(FactError::Integrity(_))
+    ));
+    assert!(matches!(
+        lookup.lookup(
+            &NodeRef {
+                scope: "other".into(),
+                id: 1
+            },
+            &()
+        ),
+        Err(FactError::Invalid(_))
+    ));
+}
+
+#[test]
+fn reopened_typed_family_with_nested_repeated_call_sites_resolves_against_captured_generation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("graph");
+    let method =
+        serde_json::json!({"declaringClass":"C","name":"m","returnType":"V","parameterTypes":[]});
+    let nodes = serde_json::json!([{ "id":0,"kind":"CallSite","caller":method,"callee":method,"line":21,"receiver":null,"arguments":[] }]);
+    let graph = serde_json::json!({"version":1,"methods":[method],"nodes":nodes,"edges":[]});
+    crate::interchange::import_json(&serde_json::to_vec(&graph).unwrap()[..], &dir).unwrap();
+    let nested = ValueType::List {
+        element: Box::new(ValueType::List {
+            element: Box::new(ValueType::NodeRef),
+            ordered: true,
+            allow_duplicates: true,
+        }),
+        ordered: true,
+        allow_duplicates: true,
+    };
+    let dataset = spec(&dir, vec![family("Request", 1, [("sites", nested)])]);
+    let target = NodeRef {
+        scope: dataset.base_binding.clone(),
+        id: 0,
+    };
+    let occurrences = Value::List(vec![Value::List(vec![
+        Value::NodeRef(target.clone()),
+        Value::NodeRef(target.clone()),
+    ])]);
+    let row = fact("Request", "req", [("sites", occurrences)]);
+    FactWriter::write(&dir, dataset, [Ok(row)]).unwrap();
+    let source = GraphSource::capture(&dir).unwrap();
+    let store = FactStore::open(&source).unwrap().unwrap();
+    fs::rename(&dir, tmp.path().join("original-generation")).unwrap();
+    base(&dir);
+    let lookup = node_projection(&source, &store.spec().base_binding, &()).unwrap();
+    let mut sites = Vec::new();
+    store
+        .scan(&id("Request"), &mut |r| {
+            let Value::List(outer) = &r.roles["sites"] else {
+                panic!("list")
+            };
+            let Value::List(inner) = &outer[0] else {
+                panic!("nested list")
+            };
+            for occurrence in inner {
+                let Value::NodeRef(reference) = occurrence else {
+                    panic!("node")
+                };
+                sites.push(lookup.lookup(reference, &())?);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(sites.len(), 2);
+    assert_eq!(sites[0], sites[1]);
+    assert_eq!(sites[0].reference.definition.name, "CallSiteNode");
+    assert_eq!(sites[0].roles["line_number"], Value::I32(21));
+    assert_eq!(sites[0].roles["source_node"], Value::NodeRef(target));
 }

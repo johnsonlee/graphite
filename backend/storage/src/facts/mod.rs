@@ -5,7 +5,7 @@ mod federation;
 pub use federation::{federate, FactFederation};
 mod keys;
 mod legacy;
-pub use legacy::LegacyFactStore;
+pub use legacy::{node_projection, LegacyFactStore, NodeProjection};
 mod pinned;
 mod scan;
 mod sidecars;

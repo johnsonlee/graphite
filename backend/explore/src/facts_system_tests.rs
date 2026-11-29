@@ -37,7 +37,7 @@ fn application() -> (Workspace, Arc<AppState>) {
     }
     (work, app)
 }
-async fn request(app: &Arc<AppState>, body: &Value) -> (StatusCode, Value) {
+pub(super) async fn request(app: &Arc<AppState>, body: &Value) -> (StatusCode, Value) {
     let response = router(app.clone())
         .oneshot(
             Request::builder()
@@ -58,7 +58,7 @@ async fn request(app: &Arc<AppState>, body: &Value) -> (StatusCode, Value) {
 fn operation(name: &str, view: &str) -> Value {
     json!({"graphs":["views"],"dependencies":["deployments","sdk"],"operation":{"kind":name,"view":fixture::id("views","SystemView",view)}})
 }
-async fn mcp(server: &crate::mcp::McpServer, args: &Value) -> Value {
+pub(super) async fn mcp(server: &crate::mcp::McpServer, args: &Value) -> Value {
     server.handle(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"facts","arguments":args}})).await.unwrap()
 }
 
