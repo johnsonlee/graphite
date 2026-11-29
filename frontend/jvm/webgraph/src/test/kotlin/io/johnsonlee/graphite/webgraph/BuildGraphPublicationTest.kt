@@ -2,6 +2,8 @@ package io.johnsonlee.graphite.webgraph
 
 import io.johnsonlee.graphite.core.DataFlowEdge
 import io.johnsonlee.graphite.core.DataFlowKind
+import io.johnsonlee.graphite.core.LocalVariable
+import io.johnsonlee.graphite.core.ResourceFileNode
 import io.johnsonlee.graphite.core.IntConstant
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.graph.DefaultGraph
@@ -19,6 +21,39 @@ class BuildGraphPublicationTest {
     }
 
     private fun graph(value: Int) = DefaultGraph.Builder().apply { addNode(IntConstant(NodeId(0), value)) }.build()
+
+    @Test
+    fun failedRetirementRetainsTheDisplacedFilesAndThePublishedGraph() = atTarget { path ->
+        GraphStore.save(graph(3), path)
+        val displaced = Files.createDirectory(path.resolveSibling("displaced"))
+        val unexpected = Files.writeString(displaced.resolve("late-note"), "keep")
+        retireDisplaced(path, displaced, Files::delete)
+        retireDisplaced(path, displaced) { require(Files.notExists(it.resolve("late-note"))) { "Directory ownership changed" } }
+        assertEquals("keep", Files.readString(unexpected))
+        GraphStore.openDataset(path).use { assertEquals(3, (it.graph.node(NodeId(0)) as IntConstant).value) }
+    }
+
+    @Test
+    fun keylessSnapshotsRejectReplacementEntriesInBothDirections() = atTarget { path ->
+        Files.createDirectory(path)
+        val retained = Files.createDirectory(path.resolveSibling("retained"))
+        val name = "graph.labels"
+        Files.writeString(retained.resolve(name), "old")
+        Files.writeString(path.resolve(name), "old")
+        assertTrue(assertFails { GraphFactSnapshots.verifyPinnedEntries(path, retained) }.message.orEmpty().contains("changed during load"))
+        Files.delete(path.resolve(name))
+        Files.createDirectory(path.resolve(name))
+        val removed = assertFails { GraphFactSnapshots.verifyPinnedEntries(path, retained) }
+        assertTrue(removed.message.orEmpty().contains("disappeared during load"))
+    }
+
+    @Test
+    fun unsupportedStringPropertiesLeaveTheGenericLookupAvailable() {
+        for (kind in listOf(LocalVariable::class.java, ResourceFileNode::class.java)) {
+            assertEquals(null, rawFixedStringOffset(kind, "unknown"))
+            assertEquals(false, supportsRawStringProperty(kind, "unknown"))
+        }
+    }
 
     @Test
     fun readOnlyMountStagesPrivateCacheFilesWithReadOnlyLinksToSource() = atTarget { path ->

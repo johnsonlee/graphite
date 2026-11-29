@@ -4,6 +4,7 @@ import com.sun.jna.Memory
 import com.sun.jna.NativeLibrary
 import com.sun.jna.Platform
 import java.io.IOException
+import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.SecureDirectoryStream
@@ -13,7 +14,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** Only derived indexes can be published through a handle pinned to the original source directory. */
 internal object GraphReaderCaches {
-    private data class Source(val dir: Path, val key: Any?, val factBearing: Boolean, val darwin: DarwinDirectoryId?)
+    private data class Source(val dir: Path, val key: Any?, val factBearing: Boolean, val native: PosixDirectoryId?)
     private val owners = ConcurrentHashMap<Path, Source>()
     private val derived = setOf(
         NODE_INDEX_FILE, TYPE_INDEX_FILE, GraphStore.CALL_SITE_STRING_INDEX_FILE,
@@ -23,7 +24,8 @@ internal object GraphReaderCaches {
     fun derived(name: Path): Boolean = name.nameCount == 1 && name.toString() in derived
 
     fun register(view: Path, source: Path, key: Any?, factBearing: Boolean) {
-        val native = if (Platform.isMac() && key != null) DarwinDirectoryId.read(source, key) else null
+        val nativeDirectory = Platform.isMac() && source.fileSystem == FileSystems.getDefault()
+        val native = if (nativeDirectory && key != null) PosixDirectoryId.read(source, key) else null
         owners[view] = Source(source, key, factBearing, native)
     }
 
@@ -34,8 +36,8 @@ internal object GraphReaderCaches {
         require(names.all { it in derived || it == NODE_OFFSETS_FILE })
         // Adding offsets would change the immutable base binding of a v2 fact catalogue.
         return origin.key != null && !(origin.factBearing && NODE_OFFSETS_FILE in names) && try {
-            val darwin = origin.darwin
-            if (darwin != null) darwin.publish(origin.dir, dir, names) else publishSecure(origin, dir, names)
+            val native = origin.native
+            if (native != null) native.publish(origin.dir, dir, names) else publishSecure(origin, dir, names)
         } catch (_: IOException) {
             false
         }
@@ -47,7 +49,7 @@ internal object GraphReaderCaches {
                 output.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey() == origin.key &&
                 Files.newDirectoryStream(dir).use { source ->
                     source is SecureDirectoryStream<Path> && names.all { name ->
-                        withCacheLink(dir, name) { from -> source.move(from.fileName, output, Path.of(name)); true }
+                        withCacheLink(dir, name) { from -> source.move(from.fileName, output, origin.dir.fileSystem.getPath(name)); true }
                     }
                 }
         }
@@ -58,19 +60,19 @@ private fun withCacheLink(dir: Path, name: String, move: (Path) -> Boolean): Boo
     return try { move(link) } finally { Files.deleteIfExists(link) }
 }
 
-/** The macOS JDK does not expose SecureDirectoryStream. Use the same handle-relative rename via Darwin's 64-bit inode ABI. */
-private data class DarwinDirectoryId(val device: Int, val inode: Long) {
+/** Handle-relative rename on 64-bit Darwin/Linux. The macOS JDK does not expose SecureDirectoryStream. */
+internal data class PosixDirectoryId(val device: Long, val inode: Long) {
     fun publish(target: Path, dir: Path, names: Array<out String>): Boolean {
         val libc = NativeLibrary.getInstance("c")
         val fd = libc.getFunction("open").invokeInt(arrayOf(target.toString(), 0))
         if (fd < 0) return false
         return try {
             Memory(STAT64_SIZE).use { stat ->
-                val symbol = if (Platform.isIntel()) "fstat\$INODE64" else "fstat"
+                val symbol = if (Platform.isMac() && Platform.isIntel()) "fstat\$INODE64" else "fstat"
                 libc.getFunction(symbol).invokeInt(arrayOf(fd, stat)) == 0 &&
-                    stat.getInt(0) == device && stat.getLong(INODE_OFFSET) == inode && names.all { name ->
+                    matchesDevice(stat) && stat.getLong(INODE_OFFSET) == inode && names.all { name ->
                         withCacheLink(dir, name) { from ->
-                            libc.getFunction("renameat").invokeInt(arrayOf(AT_FDCWD, from.toString(), fd, name)) == 0
+                            libc.getFunction("renameat").invokeInt(arrayOf(fd, from.toAbsolutePath().toString(), fd, name)) == 0
                         }
                     }
             }
@@ -79,15 +81,16 @@ private data class DarwinDirectoryId(val device: Int, val inode: Long) {
         }
     }
 
+    private fun matchesDevice(stat: Memory) = if (Platform.isMac()) stat.getInt(0) == device.toInt() else stat.getLong(0) == device
+
     companion object {
         private const val STAT64_SIZE = 144L
         private const val INODE_OFFSET = 8L
-        private const val AT_FDCWD = -2
 
-        fun read(path: Path, key: Any): DarwinDirectoryId {
+        fun read(path: Path, key: Any): PosixDirectoryId {
             val attrs = Files.readAttributes(path, "unix:fileKey,dev,ino")
             require(attrs["fileKey"] == key) { "Graph directory changed while pinning its cache destination" }
-            return DarwinDirectoryId((attrs.getValue("dev") as Number).toInt(), (attrs.getValue("ino") as Number).toLong())
+            return PosixDirectoryId((attrs.getValue("dev") as Number).toLong(), (attrs.getValue("ino") as Number).toLong())
         }
     }
 }

@@ -147,7 +147,7 @@ internal object GraphFactSnapshots {
     }
 
     /** Providers without directory file keys can still compare every source inode with the retained hard link. */
-    private fun verifyPinnedEntries(source: Path, generation: Path, ignoreDerived: Boolean = false) {
+    internal fun verifyPinnedEntries(source: Path, generation: Path, ignoreDerived: Boolean = false) {
         Files.walk(source).use { entries ->
             entries.filter { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }.forEach { entry ->
                 val name = source.relativize(entry)

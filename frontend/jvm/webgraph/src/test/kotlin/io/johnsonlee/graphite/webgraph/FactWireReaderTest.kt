@@ -20,6 +20,18 @@ class FactWireReaderTest {
     private val ref = RecordRef("s", id, "0")
 
     @Test
+    fun transportHeaderRetainsSnapshotsAndRejectsDuplicateScope() {
+        val bytes = """{"scope":"s","base_binding":"b","families":[],"runs":[],"coverage":[],
+            "dependencies":[{"scope":"upstream","base_binding":"source","catalog_sha256":"seal"}]}"""
+        val result = FactTransportCodec.spec(bytes.toByteArray())
+        assertEquals("s", result.scope)
+        assertEquals("upstream", result.dependencies.single().scope)
+        assertEquals("seal", result.dependencies.single().catalogSha256)
+        val duplicateScope = bytes.replaceFirst("{", """{"scope":"other",""")
+        assertFails { FactTransportCodec.spec(duplicateScope.toByteArray()) }
+    }
+
+    @Test
     fun allDefinitionAndValueVariantsRetainTheirTypesAndWidths() {
         val types = FactType.Scalar.entries.associate { it.name to FactRole(it, true) } + mapOf(
             "nullable" to FactRole(FactType.Nullable(FactType.Scalar.STRING), false),

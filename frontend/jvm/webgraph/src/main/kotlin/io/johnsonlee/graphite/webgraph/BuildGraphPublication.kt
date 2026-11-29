@@ -40,13 +40,7 @@ internal fun publishBuildGraph(
                 owned = true
                 error("Output changed during publication; previous directory restored")
             }
-            try {
-                previous.remove(stage)
-            } catch (failure: java.io.IOException) {
-                reportDisplaced(target, stage, failure)
-            } catch (failure: IllegalArgumentException) {
-                reportDisplaced(target, stage, failure)
-            }
+            retireDisplaced(target, stage, previous::remove)
         }
     } finally {
         if (owned) deleteFactDirectory(stage)
@@ -59,6 +53,16 @@ internal fun keepFactGeneration(target: Path, sourceKey: Any?, check: () -> Unit
     require(sourceKey != null && existing.directory == sourceKey) { "A different graph generation owns $target" }
     check()
     existing.requireAt(target)
+}
+
+internal fun retireDisplaced(target: Path, stage: Path, remove: (Path) -> Unit) {
+    try {
+        remove(stage)
+    } catch (failure: java.io.IOException) {
+        reportDisplaced(target, stage, failure)
+    } catch (failure: IllegalArgumentException) {
+        reportDisplaced(target, stage, failure)
+    }
 }
 
 private fun reportDisplaced(target: Path, stage: Path, failure: Exception) {

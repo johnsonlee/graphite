@@ -85,6 +85,10 @@ class PersistedCallSitePublicationTest : GraphStoreTestFixture() {
             try {
                 assertFalse(migrated.isCallSiteStringIndexInitialized())
                 assertEquals(1L, migrated.aggregateStringPropertyDisjunction(CallSiteNode::class.java, listOf(predicate), null)?.count)
+                val privateIndex = migrated.context.callSiteStringIndexFile
+                Files.createDirectory(privateIndex)
+                assertFalse(migrated.persistPreparedCallSiteStringIndex())
+                Files.delete(privateIndex)
                 assertTrue(migrated.isCallSiteTrigramIndexInitialized())
                 assertFalse(migrated.isCallSiteStringIndexLoadedFromPersistence())
                 assertFalse(Files.exists(indexFile))

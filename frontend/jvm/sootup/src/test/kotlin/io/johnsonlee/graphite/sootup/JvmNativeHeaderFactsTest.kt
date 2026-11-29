@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.sootup
 
+import io.johnsonlee.graphite.input.DependencyBodyScope
 import io.johnsonlee.graphite.input.LoaderConfig
 import io.johnsonlee.graphite.schema.FactCoverage
 import io.johnsonlee.graphite.schema.FactValue
@@ -13,7 +14,34 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
-class JvmNativeHeaderFactsTest {
+internal class JvmNativeHeaderFactsTest : AdapterTestFixtures() {
+    @Test
+    fun unavailableHeaderLeavesBothDeclarationsPartialAndKeepsRequestedReachability() {
+        val context = GraphiteContext({ error("unexpected method lookup") }, {})
+        assertEquals(null, context.facts)
+        assertEquals(null, context.resolutionContext)
+        val input = Files.createTempFile("incomplete-header", ".class")
+        try {
+            GraphStore.newFactSession().use { facts ->
+                val scope = DependencyBodyScope.Reachable(7, listOf("app.Main"))
+                val config = LoaderConfig(includeLibraries = true, dependencyBodies = scope)
+                val producer = JvmProducerFacts(facts, input, InputLocations(emptyList(), emptyMap()), config, null, null)
+                producer.begin(emptyList())
+                val clazz = FakeSootClass(identifierFactory.getClassType("malformed.Missing"))
+                producer.header(clazz, null, "dex", false)
+                producer.finishHeaders()
+                val dataset = facts.finish("sha256:" + "0".repeat(64))
+                assertEquals("7", requireNotNull(dataset.runs.single().options)["dependency_reachable"])
+                assertEquals("""["app.Main"]""", requireNotNull(dataset.runs.single().options)["dependency_roots"])
+                for (id in listOf(JvmDeclarations.clazz.id, JvmDeclarations.method.id)) {
+                    val claim = dataset.coverage.single { it.definition == id }
+                    assertEquals(FactCoverage.Partial(listOf("1 unavailable class headers")), claim.coverage)
+                    assertTrue(dataset.records(id).none())
+                }
+            }
+        } finally { Files.delete(input) }
+    }
+
     @Test
     fun dexHeadersRetainNativeDescriptorsAndTheOrderedApkPlatformInputs() {
         val apk = Path.of(requireNotNull(System.getProperty("frontend.correctness.android")))

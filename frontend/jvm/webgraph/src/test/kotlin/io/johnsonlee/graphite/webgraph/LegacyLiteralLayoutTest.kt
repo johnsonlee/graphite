@@ -31,6 +31,11 @@ class LegacyLiteralLayoutTest {
                     "list" -> listOf(null, emptyList<Any?>(), "x")
                     else -> error(line)
                 }
+                val frame = Files.write(dir.resolve("literal"), bytes)
+                java.io.RandomAccessFile(frame.toFile(), "r").use { file ->
+                    LegacyFrameReader(file, 3, strings.size()).value(0)
+                    assertEquals(bytes.size.toLong(), file.filePointer, "frame boundary for ${parts.first()}")
+                }
                 val input = DataInputStream(bytes.inputStream())
                 assertEquals(expected, readGraphValue(input, strings, 3))
                 assertEquals(0, input.available())
