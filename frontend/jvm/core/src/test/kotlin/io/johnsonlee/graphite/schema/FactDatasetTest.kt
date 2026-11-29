@@ -193,4 +193,28 @@ class FactDatasetTest {
         val registry = FactRegistry(listOf(def.copy(roles = mapOf("text" to FactRole(FactType.Scalar.STRING, true)))))
         assertFailsWith<IllegalArgumentException> { registry.validate(FactRecord(ref, mapOf("text" to FactValue.Text("\uD800")))) }
     }
+
+    @Test
+    fun snapshotDependenciesRetainExactBindingsAndRequireExplicitFederation() {
+        val local = dataset(FactDefinition(id, "Local family", emptyMap()), emptyList())
+        val input = SnapshotDependency("upstream", "sha256:" + "b".repeat(64), "c".repeat(64))
+        fun withDependencies(values: List<SnapshotDependency>) = object : FactDataset by local {
+            override val dependencies = values
+        }
+        val dependent = withDependencies(listOf(input))
+        dependent.validateInventory()
+        assertEquals(listOf(mapOf(
+            "scope" to "upstream", "base_binding" to "sha256:" + "b".repeat(64),
+            "catalog_sha256" to "c".repeat(64))), FactWire.spec(dependent)["dependencies"])
+        assertFailsWith<UnsupportedOperationException> { dependent.validate { false } }
+        assertFalse(FactWire.spec(local).containsKey("dependencies"))
+        val invalid = listOf(
+            listOf(input.copy(scope = "")), listOf(input.copy(scope = scope)), listOf(input, input),
+            listOf(input.copy(baseBinding = "sha256:" + "B".repeat(64))),
+            listOf(input.copy(catalogSha256 = "c".repeat(63))))
+        for (dependencies in invalid) {
+            assertFailsWith<IllegalArgumentException> { withDependencies(dependencies).validateInventory() }
+        }
+    }
+
 }

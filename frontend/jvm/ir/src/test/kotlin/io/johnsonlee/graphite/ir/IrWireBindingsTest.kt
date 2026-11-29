@@ -7,6 +7,7 @@ import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.ir.v1.Chunk
 import io.johnsonlee.graphite.ir.v1.DatasetSpec
 import io.johnsonlee.graphite.ir.v1.Trailer
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -21,14 +22,62 @@ class IrWireBindingsTest {
     // CallSite.ordinal = 6, sint32 -2 (zigzag 3). Explicit origin = 7, node id zero.
     private val derived = byteArrayOf(0x82.toByte(), 0x01, 0x04, 0x30, 0x03, 0x38, 0x00)
 
+    private fun datasetStream(declare: Boolean = true): IrStream {
+        val stream = IrStream().header(version = 2)
+        val header = stream.chunks.first().header.toBuilder().addRequiredCapabilities(IR_DATASET_CAPABILITY)
+        stream.chunks[0] = Chunk.newBuilder().setHeader(header).build()
+        if (declare) {
+            val spec = DatasetSpec.newBuilder().setProducerRecordScope("producer:records").setProducerNodeScope("producer:nodes")
+                .setSpecJson(ByteString.copyFromUtf8("{}"))
+            stream.chunk(Chunk.newBuilder().setDataset(spec).build())
+        }
+        return stream
+    }
+
+    @Test
+    fun `path reader streams records through the supplied sink and resolves forward node IDs`() {
+        val bytes = ByteString.copyFromUtf8("""{"request":"C7"}""")
+        val stream = datasetStream().chunk(Chunk.newBuilder().setFactRecord(bytes).build())
+            .node(0) { mergeFrom(byteArrayOf(0x42, 0)) } // NullConstant, reached by a forward reference in the payload.
+        val sink = object : IrDatasetSink {
+            val seen = mutableListOf<String>()
+            override fun begin(recordScope: String, nodeScope: String, spec: ByteArray) {
+                seen += "$recordScope/$nodeScope/${spec.decodeToString()}"
+            }
+            override fun record(bytes: ByteArray, savedNodeId: (UInt) -> UInt) {
+                seen += "${bytes.decodeToString()}/${savedNodeId(0u)}"
+            }
+        }
+        val trailer = Trailer.newBuilder().setNodeCount(1).setFactCount(1).build()
+        val file = Files.createTempFile("graphite-fact-transport", ".ir")
+        try {
+            Files.write(file, stream.bytes(trailer))
+            val (_, summary) = IrReader().read(file, sink)
+            assertEquals(1L, summary.nodeCount)
+            assertEquals(listOf("producer:records/producer:nodes/{}", """{"request":"C7"}/1"""), sink.seen)
+        } finally {
+            Files.deleteIfExists(file)
+        }
+    }
+
+    @Test
+    fun `invalid or undeclared fact frames fail before invoking the record consumer`() {
+        val sink = object : IrDatasetSink {
+            override fun begin(recordScope: String, nodeScope: String, spec: ByteArray) = Unit
+            override fun record(bytes: ByteArray, savedNodeId: (UInt) -> UInt) = error("invalid frame reached the consumer")
+        }
+        for ((declared, payload, message) in listOf(
+            Triple(false, ByteString.copyFromUtf8("{}"), "IR fact record without dataset declaration"),
+            Triple(true, ByteString.EMPTY, "Invalid IR dataset JSON item length"))) {
+            val stream = datasetStream(declared).chunk(Chunk.newBuilder().setFactRecord(payload).build())
+            val error = assertFailsWith<IrFormatException> { IrReader().read(stream.bytes().inputStream(), sink) }
+            assertEquals(message, error.message)
+        }
+    }
+
     @Test
     fun `historical extension field numbers decode exact values and presence`() {
-        val stream = IrStream().header(version = 2)
-        val h = stream.chunks[0].header.toBuilder().addRequiredCapabilities(IR_DATASET_CAPABILITY)
-        stream.chunks[0] = Chunk.newBuilder().setHeader(h).build()
-        stream.chunk(Chunk.newBuilder().setDataset(DatasetSpec.newBuilder()
-            .setProducerRecordScope("producer:records").setProducerNodeScope("producer:nodes")
-            .setSpecJson(ByteString.copyFromUtf8("{}"))).build())
+        val stream = datasetStream()
         stream.str(descriptor)
         stream.node(0) { mergeFrom(bareCall) }.node(1) { mergeFrom(derived) }.node(2) { mergeFrom(classLiteral) }
         val sink = object : IrDatasetSink {

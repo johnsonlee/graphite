@@ -225,6 +225,23 @@ class ImportCommandTest {
     }
 
     @Test
+    fun `truncated protobuf chunk reports a decoding IO error without publishing a graph`() {
+        val dir = Files.createTempDirectory("import-truncated-ir")
+        try {
+            val input = dir.resolve("truncated.graphite-ir")
+            val output = dir.resolve("graph")
+            // Delimited Chunk announces a four-byte payload. Its header submessage is cut short.
+            Files.write(input, byteArrayOf(4, 10, 2, 8))
+            val (err, code) = run(input.toString(), "-o", output.toString(), "-v")
+            assertEquals(1, code)
+            assertTrue(err.contains("InvalidProtocolBufferException"), err)
+            assertTrue(Files.notExists(output))
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun `import reports an unwritable output`() {
         val dir = Files.createTempDirectory("import-cmd-test")
         try {
