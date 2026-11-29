@@ -1,0 +1,125 @@
+| Group (cases) | `78762ca` against the base | this head against the base |
+| --- | ---: | ---: |
+| `zero/*` (10) | +7.34% | -25.42% |
+| `targeted/*` (10) | +1.63% | -6.56% |
+| `dense/*` (10) | +3.70% | -1.74% |
+| `localized-early/*` (1) | +1.37% | -6.25% |
+| `localized-middle/*` (1) | +1.52% | -4.25% |
+| `localized-late/*` (1) | -1.36% | -3.27% |
+| `broad-all-64/*` (1) | +3.18% | -1.89% |
+| other `shape-*` and `schema-*` (35) | +1.26% | -3.44% |
+| the four over 300 M instructions (4) | -0.43% | -0.45% |
+`78762ca`: median over the 73 cases +1.54%, from -1.36% to +10.54%; 54 cases more than 1% above the base, 2 more than 1% below, 67 above it at all; sum of the 73 medians 5,511.1 M against 5,541.9 M (-0.56%)
+this head: median over the 73 cases -4.05%, from -35.31% to -0.03%; 0 cases more than 1% above the base, 66 more than 1% below, 0 above it at all; sum of the 73 medians 5,493.1 M against 5,541.9 M (-0.88%)
+
+| Case | base, M | `78762ca` | this head |
+| --- | ---: | ---: | ---: |
+| `shape-group-count` | 329.187 | 329.241 (+0.02%) | 329.078 (-0.03%) |
+| `shape-with-aggregate` | 335.929 | 335.937 (+0.00%) | 335.824 (-0.03%) |
+| `shape-count-traversal` | 2232.325 | 2212.946 (-0.87%) | 2212.835 (-0.87%) |
+| `schema-relationship-histogram` | 2240.822 | 2221.476 (-0.86%) | 2221.311 (-0.87%) |
+| `shape-equality` | 0.944 | 0.974 (+3.12%) | 0.835 (-11.57%) |
+| `shape-traverse-filtered` | 4.177 | 4.225 (+1.16%) | 4.104 (-1.75%) |
+| `targeted/global-wide-four-properties` | 1.750 | 1.779 (+1.69%) | 1.637 (-6.43%) |
+| `dense/global-wide-class-pair` | 15.084 | 15.698 (+4.08%) | 14.782 (-2.00%) |
+| `zero/global-wide-class-pair` | 0.420 | 0.459 (+9.27%) | 0.320 (-23.81%) |
+
+| | A/A (the base against a copy of itself), rounds 1 to 4 | A/B (the base against this head), rounds 1 to 4 |
+| --- | --- | --- |
+| pressure p50, of 73 cases | slower in both orders 6, 11, 8, 8; faster in both 39, 29, 32, 38 | slower in both orders 10, 6, 11, 19; faster in both 29, 29, 33, 13 |
+| pressure p95, of 73 cases | slower in both orders 10, 19, 12, 10; faster in both 26, 20, 14, 29 | slower in both orders 12, 13, 20, 14; faster in both 22, 21, 18, 17 |
+| isolated p50, of 68 cases | slower in both orders 23, 20, 15, 10; faster in both 15, 19, 22, 21 | slower in both orders 8, 8, 13, 13; faster in both 37, 30, 27, 10 |
+| isolated p95, of 68 cases | slower in both orders 24, 18, 14, 14; faster in both 14, 18, 20, 18 | slower in both orders 12, 9, 13, 23; faster in both 25, 23, 26, 15 |
+
+| Over the 8 cells of a comparison | A/A | A/B |
+| --- | --- | --- |
+| pressure p50 | slower in all 8: 0; in 7: 0; faster in all 8: 2; in 7: 15; median difference over cases -0.231 ms | slower in all 8: 0; in 7: 1; faster in all 8: 1; in 7: 7; median difference over cases -0.110 ms |
+| pressure p95 | slower in all 8: 1; in 7: 0; faster in all 8: 0; in 7: 8; median difference over cases -0.479 ms | slower in all 8: 0; in 7: 2; faster in all 8: 2; in 7: 7; median difference over cases -0.025 ms |
+| isolated p50 | slower in all 8: 0; in 7: 1; faster in all 8: 1; in 7: 3; median difference over cases +0.001 ms | slower in all 8: 0; in 7: 0; faster in all 8: 2; in 7: 8; median difference over cases -0.051 ms |
+| isolated p95 | slower in all 8: 0; in 7: 0; faster in all 8: 0; in 7: 2; median difference over cases -0.004 ms | slower in all 8: 0; in 7: 2; faster in all 8: 0; in 7: 2; median difference over cases -0.050 ms |
+
+A/A pressure p50: `dense/global-wide-wrapped-case-insensitive` faster in 7 of 8 cells, median -0.413 ms on 5.152 ms; in the other comparison slower in 3 of 8; instructions -1.71% against the base
+A/A pressure p50: `schema-relationship-histogram` faster in 7 of 8 cells, median -8.841 ms on 176.281 ms; in the other comparison slower in 3 of 8; instructions -0.87% against the base
+A/A pressure p50: `shape-coalesce` faster in 7 of 8 cells, median -1.253 ms on 3.825 ms; in the other comparison slower in 4 of 8; instructions -1.47% against the base
+A/A pressure p50: `shape-count-traversal` faster in 7 of 8 cells, median -7.173 ms on 176.683 ms; in the other comparison slower in 4 of 8; instructions -0.87% against the base
+A/A pressure p50: `shape-function-calls` faster in 7 of 8 cells, median -1.556 ms on 4.954 ms; in the other comparison slower in 3 of 8; instructions -0.70% against the base
+A/A pressure p50: `shape-order-by-desc` faster in 7 of 8 cells, median -0.558 ms on 3.587 ms; in the other comparison slower in 3 of 8; instructions -7.24% against the base
+A/A pressure p50: `shape-var-length` faster in 7 of 8 cells, median -0.372 ms on 2.342 ms; in the other comparison slower in 4 of 8; instructions -3.50% against the base
+A/A pressure p50: `shape-with-aggregate` faster in 7 of 8 cells, median -11.997 ms on 261.088 ms; in the other comparison slower in 5 of 8; instructions -0.03% against the base
+A/A pressure p50: `shape-with-filter` faster in 7 of 8 cells, median -0.866 ms on 2.991 ms; in the other comparison slower in 2 of 8; instructions -4.08% against the base
+A/A pressure p50: `targeted/global-wide-aliased` faster in 7 of 8 cells, median -0.221 ms on 1.743 ms; in the other comparison slower in 3 of 8; instructions -5.84% against the base
+A/A pressure p50: `targeted/global-wide-caller-class` faster in 7 of 8 cells, median -0.345 ms on 2.001 ms; in the other comparison slower in 3 of 8; instructions -7.05% against the base
+A/A pressure p50: `targeted/global-wide-parameterized-as-literal` faster in 7 of 8 cells, median -0.103 ms on 1.605 ms; in the other comparison slower in 3 of 8; instructions -5.96% against the base
+A/A pressure p50: `targeted/global-wide-wrapped-case-insensitive` faster in 7 of 8 cells, median -0.103 ms on 1.579 ms; in the other comparison slower in 5 of 8; instructions -6.68% against the base
+A/A pressure p50: `zero/global-wide-callee-class` faster in 8 of 8 cells, median -0.088 ms on 0.824 ms; in the other comparison slower in 2 of 8; instructions -27.94% against the base
+A/A pressure p50: `zero/global-wide-caller-class` faster in 8 of 8 cells, median -0.188 ms on 0.893 ms; in the other comparison slower in 2 of 8; instructions -25.19% against the base
+A/A pressure p50: `zero/global-wide-four-properties` faster in 7 of 8 cells, median -0.146 ms on 1.100 ms; in the other comparison slower in 2 of 8; instructions -24.57% against the base
+A/A pressure p50: `zero/global-wide-name-pair` faster in 7 of 8 cells, median -0.191 ms on 1.005 ms; in the other comparison slower in 1 of 8; instructions -25.27% against the base
+A/B pressure p50: `dense/global-wide-aliased` faster in 7 of 8 cells, median -0.751 ms on 5.157 ms; in the other comparison slower in 2 of 8; instructions -2.11% against the base
+A/B pressure p50: `schema-key-histogram` faster in 8 of 8 cells, median -0.892 ms on 4.466 ms; in the other comparison slower in 4 of 8; instructions -0.95% against the base
+A/B pressure p50: `shape-group-count` faster in 7 of 8 cells, median -15.733 ms on 264.544 ms; in the other comparison slower in 2 of 8; instructions -0.03% against the base
+A/B pressure p50: `shape-incoming` slower in 7 of 8 cells, median +1.041 ms on 2.317 ms; in the other comparison slower in 2 of 8; instructions -1.92% against the base
+A/B pressure p50: `shape-label-scan-method` faster in 7 of 8 cells, median -0.832 ms on 4.462 ms; in the other comparison slower in 4 of 8; instructions -4.05% against the base
+A/B pressure p50: `zero/global-wide-name-pair` faster in 7 of 8 cells, median -0.117 ms on 0.897 ms; in the other comparison slower in 1 of 8; instructions -25.27% against the base
+A/B pressure p50: `zero/global-wide-provenance` faster in 7 of 8 cells, median -0.141 ms on 0.832 ms; in the other comparison slower in 2 of 8; instructions -27.13% against the base
+A/B pressure p50: `zero/global-wide-wrapped-case-insensitive` faster in 7 of 8 cells, median -0.051 ms on 0.805 ms; in the other comparison slower in 2 of 8; instructions -25.56% against the base
+A/B pressure p50: `zero/global-wide-wrapped-case-insensitive-distinct` faster in 7 of 8 cells, median -0.115 ms on 0.982 ms; in the other comparison slower in 3 of 8; instructions -15.63% against the base
+A/A pressure p95: `dense/global-wide-class-pair` faster in 7 of 8 cells, median -2.212 ms on 10.353 ms; in the other comparison slower in 1 of 8; instructions -2.00% against the base
+A/A pressure p95: `localized-late/global-wide-four-properties` faster in 7 of 8 cells, median -2.273 ms on 8.358 ms; in the other comparison slower in 7 of 8; instructions -3.27% against the base
+A/A pressure p95: `shape-count-traversal` faster in 7 of 8 cells, median -7.172 ms on 205.994 ms; in the other comparison slower in 4 of 8; instructions -0.87% against the base
+A/A pressure p95: `shape-group-count` faster in 7 of 8 cells, median -45.692 ms on 337.165 ms; in the other comparison slower in 1 of 8; instructions -0.03% against the base
+A/A pressure p95: `shape-incoming` faster in 7 of 8 cells, median -2.814 ms on 9.423 ms; in the other comparison slower in 5 of 8; instructions -1.92% against the base
+A/A pressure p95: `shape-label-scan-field` faster in 7 of 8 cells, median -1.305 ms on 11.259 ms; in the other comparison slower in 4 of 8; instructions -4.28% against the base
+A/A pressure p95: `shape-null-check` slower in 8 of 8 cells, median +0.991 ms on 7.200 ms; in the other comparison slower in 3 of 8; instructions -3.25% against the base
+A/A pressure p95: `shape-with-aggregate` faster in 7 of 8 cells, median -25.471 ms on 314.848 ms; in the other comparison slower in 6 of 8; instructions -0.03% against the base
+A/A pressure p95: `targeted/global-wide-parameterized-as-literal` faster in 7 of 8 cells, median -1.691 ms on 4.946 ms; in the other comparison slower in 6 of 8; instructions -5.96% against the base
+A/B pressure p95: `dense/global-wide-class-pair` faster in 7 of 8 cells, median -1.559 ms on 11.031 ms; in the other comparison slower in 1 of 8; instructions -2.00% against the base
+A/B pressure p95: `localized-late/global-wide-four-properties` slower in 7 of 8 cells, median +1.419 ms on 5.936 ms; in the other comparison slower in 1 of 8; instructions -3.27% against the base
+A/B pressure p95: `localized-middle/global-wide-four-properties` faster in 7 of 8 cells, median -0.930 ms on 7.545 ms; in the other comparison slower in 3 of 8; instructions -4.25% against the base
+A/B pressure p95: `schema-label-histogram` faster in 7 of 8 cells, median -2.599 ms on 5.815 ms; in the other comparison slower in 4 of 8; instructions -2.48% against the base
+A/B pressure p95: `shape-all-nodes` faster in 7 of 8 cells, median -1.757 ms on 12.572 ms; in the other comparison slower in 2 of 8; instructions -1.85% against the base
+A/B pressure p95: `shape-group-count` faster in 7 of 8 cells, median -9.388 ms on 324.054 ms; in the other comparison slower in 1 of 8; instructions -0.03% against the base
+A/B pressure p95: `shape-label-scan-method` faster in 8 of 8 cells, median -2.508 ms on 12.920 ms; in the other comparison slower in 4 of 8; instructions -4.05% against the base
+A/B pressure p95: `shape-one-hop` faster in 7 of 8 cells, median -2.230 ms on 8.358 ms; in the other comparison slower in 4 of 8; instructions -2.11% against the base
+A/B pressure p95: `shape-one-hop-typed` faster in 8 of 8 cells, median -2.673 ms on 8.970 ms; in the other comparison slower in 5 of 8; instructions -2.85% against the base
+A/B pressure p95: `shape-wide-contains` faster in 7 of 8 cells, median -2.305 ms on 14.246 ms; in the other comparison slower in 3 of 8; instructions -5.94% against the base
+A/B pressure p95: `zero/global-wide-name-pair` slower in 7 of 8 cells, median +1.093 ms on 4.653 ms; in the other comparison slower in 3 of 8; instructions -25.27% against the base
+A/A isolated p50: `dense/global-wide-wrapped-case-insensitive-distinct` faster in 7 of 8 cells, median -0.300 ms on 8.020 ms; in the other comparison slower in 5 of 8; instructions -1.14% against the base
+A/A isolated p50: `localized-early/global-wide-four-properties` faster in 8 of 8 cells, median -0.094 ms on 1.557 ms; in the other comparison slower in 4 of 8; instructions -6.25% against the base
+A/A isolated p50: `shape-case-expr` faster in 7 of 8 cells, median -0.113 ms on 1.386 ms; in the other comparison slower in 2 of 8; instructions -4.17% against the base
+A/A isolated p50: `shape-traverse-filtered` slower in 7 of 8 cells, median +0.168 ms on 1.825 ms; in the other comparison slower in 3 of 8; instructions -1.75% against the base
+A/A isolated p50: `zero/global-wide-caller-class` faster in 7 of 8 cells, median -0.117 ms on 0.823 ms; in the other comparison slower in 2 of 8; instructions -25.19% against the base
+A/B isolated p50: `dense/global-wide-caller-class` faster in 7 of 8 cells, median -0.077 ms on 2.309 ms; in the other comparison slower in 2 of 8; instructions -2.55% against the base
+A/B isolated p50: `dense/global-wide-name-pair` faster in 7 of 8 cells, median -0.074 ms on 2.348 ms; in the other comparison slower in 2 of 8; instructions -1.39% against the base
+A/B isolated p50: `localized-late/global-wide-four-properties` faster in 7 of 8 cells, median -0.203 ms on 2.224 ms; in the other comparison slower in 2 of 8; instructions -3.27% against the base
+A/B isolated p50: `shape-null-check` faster in 8 of 8 cells, median -0.093 ms on 1.497 ms; in the other comparison slower in 6 of 8; instructions -3.25% against the base
+A/B isolated p50: `shape-order-by-desc` faster in 7 of 8 cells, median -0.163 ms on 1.448 ms; in the other comparison slower in 4 of 8; instructions -7.24% against the base
+A/B isolated p50: `shape-regex` faster in 8 of 8 cells, median -0.078 ms on 1.551 ms; in the other comparison slower in 4 of 8; instructions -5.82% against the base
+A/B isolated p50: `shape-skip` faster in 7 of 8 cells, median -0.329 ms on 2.500 ms; in the other comparison slower in 4 of 8; instructions -1.40% against the base
+A/B isolated p50: `shape-with-filter` faster in 7 of 8 cells, median -0.080 ms on 1.507 ms; in the other comparison slower in 5 of 8; instructions -4.08% against the base
+A/B isolated p50: `zero/global-wide-class-pair` faster in 7 of 8 cells, median -0.146 ms on 0.824 ms; in the other comparison slower in 3 of 8; instructions -23.81% against the base
+A/B isolated p50: `zero/global-wide-name-pair` faster in 7 of 8 cells, median -0.078 ms on 0.836 ms; in the other comparison slower in 4 of 8; instructions -25.27% against the base
+A/A isolated p95: `shape-case-expr` faster in 7 of 8 cells, median -0.163 ms on 1.686 ms; in the other comparison slower in 3 of 8; instructions -4.17% against the base
+A/A isolated p95: `zero/global-wide-caller-class` faster in 7 of 8 cells, median -0.219 ms on 1.148 ms; in the other comparison slower in 5 of 8; instructions -25.19% against the base
+A/B isolated p95: `localized-late/global-wide-four-properties` faster in 7 of 8 cells, median -0.311 ms on 2.621 ms; in the other comparison slower in 2 of 8; instructions -3.27% against the base
+A/B isolated p95: `shape-labels-fn` faster in 7 of 8 cells, median -0.290 ms on 2.481 ms; in the other comparison slower in 4 of 8; instructions -1.19% against the base
+A/B isolated p95: `targeted/global-wide-aliased` slower in 7 of 8 cells, median +0.128 ms on 1.617 ms; in the other comparison slower in 6 of 8; instructions -5.84% against the base
+A/B isolated p95: `targeted/global-wide-caller-class` slower in 7 of 8 cells, median +0.165 ms on 1.583 ms; in the other comparison slower in 5 of 8; instructions -7.05% against the base
+
+| Case, pressure stage | p50: A/A base → copy | p50: A/B base → this head (median difference; cells slower) | p95: A/A | p95: A/B |
+| --- | --- | --- | --- | --- |
+| `schema-relationship-histogram` | 176.3 → 166.7 (-8.8 ms; 1/8) | 180.3 → 173.7 (-7.9 ms; 3/8) | 340.8 → 324.4 (-2.6 ms; 3/8) | 345.6 → 341.4 (-16.6 ms; 3/8) |
+| `shape-count-traversal` | 176.7 → 167.0 (-7.2 ms; 1/8) | 178.3 → 173.0 (-2.1 ms; 4/8) | 206.0 → 191.1 (-7.2 ms; 1/8) | 202.5 → 206.4 (+0.3 ms; 4/8) |
+| `shape-equality` | 124.5 → 120.3 (-3.1 ms; 2/8) | 127.9 → 127.9 (+1.2 ms; 4/8) | 145.8 → 145.8 (+3.0 ms; 5/8) | 149.3 → 146.9 (-4.7 ms; 3/8) |
+| `shape-group-count` | 255.7 → 243.8 (-9.6 ms; 2/8) | 264.5 → 246.3 (-15.7 ms; 1/8) | 337.2 → 300.3 (-45.7 ms; 1/8) | 324.1 → 313.9 (-9.4 ms; 1/8) |
+| `shape-traverse-filtered` | 75.7 → 69.7 (-4.9 ms; 3/8) | 76.2 → 75.6 (+1.0 ms; 4/8) | 96.6 → 100.6 (+0.5 ms; 4/8) | 109.3 → 104.0 (-6.1 ms; 2/8) |
+| `shape-with-aggregate` | 261.1 → 254.1 (-12.0 ms; 1/8) | 256.2 → 257.6 (+8.6 ms; 5/8) | 314.8 → 300.0 (-25.5 ms; 1/8) | 323.1 → 328.6 (+18.7 ms; 6/8) |
+| `targeted/global-wide-four-properties` | 82.3 → 71.6 (-5.0 ms; 4/8) | 80.4 → 78.7 (-3.8 ms; 4/8) | 118.5 → 115.0 (-0.5 ms; 4/8) | 122.9 → 123.8 (+1.2 ms; 5/8) |
+
+| Resource, candidate role against base role | A/A, 8 runs | A/B, 8 runs |
+| --- | --- | --- |
+| Load CPU | -11.8% to +5.0%, median -2.0%; above +5% in 1; order ab median +2.6%, order ba -6.0% | -10.8% to +8.8%, median +1.6%; above +5% in 3; order ab median +5.9%, order ba -6.5% |
+| Load peak RSS | -0.1% to +0.5%, median +0.1%; above +5% in 0; order ab median +0.1%, order ba +0.1% | -0.4% to +0.3%, median -0.1%; above +5% in 0; order ab median -0.1%, order ba -0.0% |
+| Query-lifetime CPU | -10.3% to +2.4%, median -3.1%; above +5% in 0; order ab median -2.5%, order ba -3.9% | -5.9% to +3.1%, median -2.6%; above +5% in 0; order ab median +0.1%, order ba -3.1% |
+| Query-lifetime peak RSS | -0.2% to +0.4%, median +0.1%; above +5% in 0; order ab median +0.1%, order ba +0.0% | -0.6% to +0.1%, median +0.1%; above +5% in 0; order ab median -0.1%, order ba +0.1% |
+| Pressure-stage CPU | -8.9% to -3.0%, median -5.1%; above +5% in 0; order ab median -4.9%, order ba -5.2% | -6.7% to +5.5%, median -1.2%; above +5% in 1; order ab median -2.0%, order ba -1.0% |
