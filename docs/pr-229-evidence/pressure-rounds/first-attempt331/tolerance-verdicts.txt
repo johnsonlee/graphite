@@ -1,8 +1,0 @@
-r1 aa: verdict counts {"p50": {"PASS": 73}, "p95": {"PASS": 73}, "collision": {"PASS": 66, "-": 7}}
-r1 ab: verdict counts {"p50": {"PASS": 73}, "p95": {"PASS": 73}, "collision": {"PASS": 66, "-": 7}}
-r2 aa: verdict counts {"p50": {"PASS": 73}, "p95": {"PASS": 73}, "collision": {"PASS": 66, "-": 7}}
-r2 ab: verdict counts {"p50": {"PASS": 73}, "p95": {"PASS": 73}, "collision": {"PASS": 66, "-": 7}}
-r3 aa: verdict counts {"p50": {"PASS": 73}, "p95": {"PASS": 72, "INDETERMINATE": 1}, "collision": {"PASS": 66, "-": 7}}
-r3 ab: verdict counts {"p50": {"PASS": 73}, "p95": {"PASS": 73}, "collision": {"PASS": 66, "-": 7}}
-r4 aa: verdict counts {"p50": {"PASS": 73}, "p95": {"PASS": 73}, "collision": {"PASS": 66, "-": 7}}
-r4 ab: verdict counts {"p50": {"PASS": 73}, "p95": {"PASS": 73}, "collision": {"PASS": 66, "-": 7}}

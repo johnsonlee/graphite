@@ -59,8 +59,8 @@ chain is a use-case acceptance test. What is not solved is stated as not solved.
 | 3 | Data safety and corruption | Addressed, with an explicit contract: same-size damage is detected only by verification | `truncation.txt`, `bitflip-fuzz.txt`, `jvm-storage-safety.txt` |
 | 4 | JVM/Rust error and JSON drift | Addressed for every case the differential covers (60 of 228 diverged at baseline, 0 now). Full engine equivalence is not proven | `cli-differential.txt` |
 | 5 | Query service: paging, wide hierarchy, capabilities | Addressed, with stated limits | `query-service.txt` |
-| 6 | Memory/scale: process-wide ids, max-id-sized indexes | Repeated-build drift fixed. Every writer bounds the id space by the node count (the loader numbers from 1, the importer refuses a gap, the JVM writer refuses a span past 4× the nodes or 2^20 more), so every per-id index is proportional to the node count. On the final head the 73-case multi-graph pressure protocol passes the repository's p50 and p95 rules for every case in both orders, peak RSS is within 5%, and loading costs +0.3% instructions (author-run, Linux; CPU time is not decidable on that host, and the review's no-tolerance reading is not shown) | section 6 |
-| 7 | Engineering: scheduling-sensitive tests, slow verification | Ten scheduling-, order- or host-sensitive tests made deterministic, and the product race one of them exposed fixed. The complete path is measured per job and task; its two serial stages run in parallel (locally 9.4→7.2 min and 2.1→1.1 min; hosted medians 17.5→16.4 min for the unit-test job and 18.4→16.1 for the Rust job, over 10 to 18 runs a side). The longest job, the benchmark, is unchanged | section 7 |
+| 6 | Memory/scale: process-wide ids, max-id-sized indexes | Repeated-build drift fixed. Every writer bounds the id space by the node count (the loader numbers from 1, the importer refuses a gap, the JVM writer refuses a span past 4× the nodes or 2^20 more), so every per-id index is proportional to the node count. On the final head every one of the 73 query cases over the 64 graphs executes fewer instructions than the base (median −4.05%; `78762ca` executed more for 67, from four causes removed by Attempts 329 to 333), with identical answers. The repeated pressure protocol, run with the base against a copy of itself as control, finds no case slower in all eight cells at p50 or p95 and the candidate's "slower in both orders" counts within the control's range in every round on the final binary (the control gives 6 to 21); peak RSS is within 0.6% in every run and loading costs +0.3% instructions (author-run, Linux; CPU time is not decidable on that host: one binary differs from its copy by −12% to +12%) | section 6 |
+| 7 | Engineering: scheduling-sensitive tests, slow verification | Eleven scheduling-, order-, collector- or host-sensitive tests made deterministic, and the product race one of them exposed fixed. The complete path is measured per job and task; its two serial stages run in parallel (locally 9.4→7.2 min and 2.1→1.1 min; hosted medians 17.5→16.4 min for the unit-test job and 18.4→16.1 for the Rust job, over 10 to 18 runs a side). The longest job, the benchmark, is unchanged | section 7 |
 | 8 | Framework-semantic extension layer | The documented extension write API now exists (it did not), and a framework layer exists at read time: container rules as data, with two views over what a graph persists, endpoints and dependency-injection wiring (REST, MCP, capabilities). No frontend knows a framework | section 8 |
 
 ---
@@ -597,11 +597,190 @@ one lookup), which keeps the readers' hot paths as they were; a sparse layout wa
 not built, because it buys nothing for a graph inside the bound and adds a branch to every
 node lookup. A graph saved before the bound, however sparse, still loads.
 
-**Performance on the final head.** The 73-case multi-graph pressure protocol
+**Performance on the final head.** Two kinds of evidence, each for what it can show. Counted
+instructions say what the engine does for a request, to a fraction of a percent, and say
+nothing about waiting. Latency under the pressure protocol says what a client sees on this
+host, whose own noise is measured beside it by running the base against a copy of itself.
+The raw data of both (every count, every sample of 32 pressure runs, the scripts, the
+protocol as declared) is in this PR's history under `docs/pr-229-evidence/` at commit
+`1d4a468`, removed from the tree by the commit after it.
+
+*What the engine executes.* `graphite serve` over the 64 legacy-layout graphs the base built
+from the four pinned JARs (`graphs.tsv` SHA-256 `0ff097e6…980eed`), under
+`valgrind --tool=callgrind`; each of the 73 cases requested once unmeasured and five times
+measured, each measured request between a zeroing of the counters and a dump, at concurrency
+1; a case's figure is the median of its five. Every response of every arm is byte-identical
+(SHA-256 of all 73 × 6). Five requests of one case differ by 0.0% for the heavy cases and by
+a few percent for those under a million instructions. Base `70f908c` (`560f1641…fb3342`),
+`78762ca` (`e9bfed4b…74758c`), this head (`ea2351fc…ae30816`).
+
+| Group (cases) | `78762ca` against the base | this head against the base |
+| --- | ---: | ---: |
+| `zero/*` (10) | +7.34% | −25.42% |
+| `targeted/*` (10) | +1.63% | −6.56% |
+| `dense/*` (10) | +3.70% | −1.74% |
+| `localized-early/*` (1) | +1.37% | −6.25% |
+| `localized-middle/*` (1) | +1.52% | −4.25% |
+| `localized-late/*` (1) | −1.36% | −3.27% |
+| `broad-all-64/*` (1) | +3.18% | −1.89% |
+| other `shape-*` and `schema-*` (35) | +1.26% | −3.44% |
+| the four over 300 M instructions (4) | −0.43% | −0.45% |
+
+`78762ca`: median over the 73 cases +1.54%, from −1.36% to +10.54%; 54 cases more than 1% above the base, 2 more than 1% below, 67 above it at all; sum of the 73 medians 5,511.1 M against 5,541.9 M (−0.56%).
+
+This head: median over the 73 cases −4.05%, from −35.31% to −0.03%; 0 cases more than 1% above the base, 66 more than 1% below, 0 above it at all; sum of the 73 medians 5,493.1 M against 5,541.9 M (−0.88%).
+
+| Case | base, M | `78762ca` | this head |
+| --- | ---: | ---: | ---: |
+| `shape-group-count` | 329.187 | 329.241 (+0.02%) | 329.078 (−0.03%) |
+| `shape-with-aggregate` | 335.929 | 335.937 (+0.00%) | 335.824 (−0.03%) |
+| `shape-count-traversal` | 2232.325 | 2212.946 (−0.87%) | 2212.835 (−0.87%) |
+| `schema-relationship-histogram` | 2240.822 | 2221.476 (−0.86%) | 2221.311 (−0.87%) |
+| `shape-equality` | 0.944 | 0.974 (+3.12%) | 0.835 (−11.57%) |
+| `shape-traverse-filtered` | 4.177 | 4.225 (+1.16%) | 4.104 (−1.75%) |
+| `targeted/global-wide-four-properties` | 1.750 | 1.779 (+1.69%) | 1.637 (−6.43%) |
+| `dense/global-wide-class-pair` | 15.084 | 15.698 (+4.08%) | 14.782 (−2.00%) |
+| `zero/global-wide-class-pair` | 0.420 | 0.459 (+9.27%) | 0.320 (−23.81%) |
+
+The review's three cases execute the base's instructions to 0.03% (`shape-group-count`,
+`shape-with-aggregate`) or 0.87% fewer (`shape-count-traversal`), at `78762ca` already: the
+engine does not do more for them. It executed more for 67 of the 73 cases, for 54 of them by
+more than 1% and up to 10.5%, from four causes nobody had looked for, removed by five attempts
+(`docs/webgraph-optimization-attempts.md`, Attempts 329 to 333; the first cause took two):
+
+| Cause | Cost | Now |
+| --- | --- | --- |
+| The bound on a stored node offset tipped the compiler into calling `Graph::node_offset` from the sweep's loop instead of inlining it | 4 instructions per CallSite record swept: 524,288 of a 15 M-instruction `dense/*` request | one comparison, always inlined: 70.0 instructions a record against the base's 71.6 |
+| `axum::serve` converts every route again for every connection, and the PR added routes | about 115,000 of the 459,000 instructions of a zero-hit request from a client that closes its connection, as the harness does | a connection clones one reference count; the base paid this conversion too |
+| The page offset was read by a fourth parse of the request body, query text included | 6,300 instructions a request | one parse for all four readers; the handler does 15,194 where the base did 26,984 |
+| UNION paging cloned a branch's clauses before each read, for every query, once per graph | a copy and a drop of the query per graph executed: 11,000 of 51,000 instructions of `Expr::clone` for a zero-hit request over 8 graphs | only a branch that can be read again is cloned |
+
+Loading is as Attempt328 left it: one graph loaded and `RETURN 1` answered is 632,055,324
+instructions in the base and 634,068,411 on the final storage code (+0.32%).
+
+*Latency, with a control.* The protocol was written down before its first run
+(`pressure-rounds/PROTOCOL.md`, 11:22 UTC; first run 12:31): four rounds, each round the
+73-case pressure run (`graphite-benchmark local-query --workload regression --mode measure`:
+every request over the 64 graphs, concurrency 4, 2 warm-ups and 20 pressure samples a case
+and arm, 40 isolated samples at concurrency 1 for a case under 100 ms, nearest-rank quantiles)
+four times: the base against a byte-identical copy of itself (A/A) in order ab, the base
+against the candidate (A/B) in order ab, then both in order ba. Statistics fixed there: per
+round, the cases whose candidate-role arm is slower in both orders, with no tolerance; over a
+comparison's eight cells (4 rounds × 2 orders), the cases slower in all eight (1/256 by
+chance for one case and quantile, so 0.57 expected among 146); the seven cases with a base
+p50 of 50 ms or more whatever they show; CPU and peak RSS of every run. It was executed twice:
+on the binary of Attempt331 (`8d452661…e37566`) and, after Attempts 332 and 333, again on the
+final one. All 32 runs completed without an error or an incomplete response.
+
+| Final binary, cases slower / faster in both orders of a round | A/A: rounds 1, 2, 3, 4 | A/B: rounds 1, 2, 3, 4 |
+| --- | --- | --- |
+| pressure p50, 73 cases | slower 6, 11, 8, 8; faster 39, 29, 32, 38 | slower 10, 6, 11, 19; faster 29, 29, 33, 13 |
+| pressure p95, 73 cases | slower 10, 19, 12, 10; faster 26, 20, 14, 29 | slower 12, 13, 20, 14; faster 22, 21, 18, 17 |
+| isolated p50, 68 cases | slower 23, 20, 15, 10; faster 15, 19, 22, 21 | slower 8, 8, 13, 13; faster 37, 30, 27, 10 |
+| isolated p95, 68 cases | slower 24, 18, 14, 14; faster 14, 18, 20, 18 | slower 12, 9, 13, 23; faster 25, 23, 26, 15 |
+
+| Attempt331's binary, the same | A/A: rounds 1, 2, 3, 4 | A/B: rounds 1, 2, 3, 4 |
+| --- | --- | --- |
+| pressure p50, 73 cases | slower 19, 7, 21, 17; faster 17, 35, 11, 15 | slower 6, 6, 14, 24; faster 26, 17, 26, 19 |
+| pressure p95, 73 cases | slower 20, 16, 21, 17; faster 11, 25, 22, 17 | slower 7, 17, 23, 25; faster 28, 14, 17, 8 |
+| isolated p50, 68 cases | slower 10, 9, 8, 12; faster 26, 33, 14, 27 | slower 6, 2, 6, 26; faster 36, 39, 24, 3 |
+| isolated p95, 68 cases | slower 11, 13, 13, 16; faster 19, 22, 18, 26 | slower 6, 8, 8, 20; faster 30, 33, 27, 8 |
+
+So "slower in both orders of one pair" is true of 6 to 21 of the 73 cases at p50, and of 10 to
+21 at p95, when both arms are the same binary: the 18 (p50) and 16 (p95) the review counted
+for `78762ca` are inside what the protocol reports for no difference at all. The candidate's
+counts are inside the control's range in every round of the second execution and in the first
+two of the first. They are above it in the third round of the first execution at pressure p95
+(23 against the control's highest 21) and in its fourth at pressure p50 (24 against 21), at
+pressure p95 (25 against 21) and at isolated p50 (26 against the control's highest 23); the
+statistic over eight cells below is what says whether any case does so repeatedly.
+
+| Over the eight cells of a comparison, final binary | A/A | A/B |
+| --- | --- | --- |
+| pressure p50 | slower in all 8: 0; in 7: 0; faster in all 8: 2; in 7: 15 | slower in all 8: 0; in 7: 1; faster in all 8: 1; in 7: 7 |
+| pressure p95 | slower in all 8: 1; in 7: 0; faster in all 8: 0; in 7: 8 | slower in all 8: 0; in 7: 2; faster in all 8: 2; in 7: 7 |
+| isolated p50 | slower in all 8: 0; in 7: 1; faster in all 8: 1; in 7: 3 | slower in all 8: 0; in 7: 0; faster in all 8: 2; in 7: 8 |
+| isolated p95 | slower in all 8: 0; in 7: 0; faster in all 8: 0; in 7: 2 | slower in all 8: 0; in 7: 2; faster in all 8: 0; in 7: 2 |
+
+No case is slower in all eight cells against the candidate, at either quantile, in either
+stage, in either execution (on Attempt331's binary: none slower in all eight in A/A or A/B;
+slower in seven: 7 case-quantiles in A/B, 5 in A/A). The one case that is slower in all eight
+is in the control: `shape-null-check` at pressure p95, +0.99 ms on 7.2 ms, a binary against
+its own copy. The candidate's cases slower in seven of eight on the final binary, all five:
+`shape-incoming` (pressure p50, +1.04 ms on 2.3 ms), `localized-late/global-wide-four-properties`
+(pressure p95, +1.42 ms on 5.9 ms; the control has the same case *faster* in seven of eight),
+`zero/global-wide-name-pair` (pressure p95, +1.09 ms on 4.7 ms),
+`targeted/global-wide-aliased` and `targeted/global-wide-caller-class` (isolated p95, +0.13
+and +0.17 ms on 1.6 ms). Each executes fewer instructions than the base (by 1.9%, 3.3%,
+25.3%, 5.8% and 7.1%); the control has 1 case slower in seven of eight and 28 faster in seven.
+
+The seven cases with a base pressure p50 of 50 ms or more, final binary; base → candidate
+role as medians of the eight cells, then the median of the eight differences and the number
+of cells in which the candidate role is slower:
+
+| Case | p50: A/A | p50: A/B | p95: A/A | p95: A/B |
+| --- | --- | --- | --- | --- |
+| `shape-group-count` | 255.7 → 243.8 (−9.6 ms; 2/8) | 264.5 → 246.3 (−15.7 ms; 1/8) | 337.2 → 300.3 (−45.7 ms; 1/8) | 324.1 → 313.9 (−9.4 ms; 1/8) |
+| `shape-with-aggregate` | 261.1 → 254.1 (−12.0 ms; 1/8) | 256.2 → 257.6 (+8.6 ms; 5/8) | 314.8 → 300.0 (−25.5 ms; 1/8) | 323.1 → 328.6 (+18.7 ms; 6/8) |
+| `shape-count-traversal` | 176.7 → 167.0 (−7.2 ms; 1/8) | 178.3 → 173.0 (−2.1 ms; 4/8) | 206.0 → 191.1 (−7.2 ms; 1/8) | 202.5 → 206.4 (+0.3 ms; 4/8) |
+| `schema-relationship-histogram` | 176.3 → 166.7 (−8.8 ms; 1/8) | 180.3 → 173.7 (−7.9 ms; 3/8) | 340.8 → 324.4 (−2.6 ms; 3/8) | 345.6 → 341.4 (−16.6 ms; 3/8) |
+| `shape-equality` | 124.5 → 120.3 (−3.1 ms; 2/8) | 127.9 → 127.9 (+1.2 ms; 4/8) | 145.8 → 145.8 (+3.0 ms; 5/8) | 149.3 → 146.9 (−4.7 ms; 3/8) |
+| `shape-traverse-filtered` | 75.7 → 69.7 (−4.9 ms; 3/8) | 76.2 → 75.6 (+1.0 ms; 4/8) | 96.6 → 100.6 (+0.5 ms; 4/8) | 109.3 → 104.0 (−6.1 ms; 2/8) |
+| `targeted/global-wide-four-properties` | 82.3 → 71.6 (−5.0 ms; 4/8) | 80.4 → 78.7 (−3.8 ms; 4/8) | 118.5 → 115.0 (−0.5 ms; 4/8) | 122.9 → 123.8 (+1.2 ms; 5/8) |
+
+Read with its control, this table does not rank the candidate: in this execution the copy of
+the base came out ahead of the base for most of these cases (the median over all 73 of the
+per-case median difference is −0.231 ms at p50 and −0.479 ms at p95 in A/A, −0.110 and −0.025
+ms in A/B), which is the size of what the protocol attributes to nothing. The case that stands
+against the candidate is `shape-with-aggregate`: +8.6 ms at p50 (slower in 5 of 8 cells) and
++18.7 ms at p95 (6 of 8), where the control has it faster in 7 of 8. On Attempt331's binary
+the same case was −5.1 ms at p50 (3 of 8) and +0.9 ms at p95 (4 of 8) while the control had it
++27.9 ms at p95 (5 of 8), and the two binaries execute the same 335.82 M instructions for it,
+0.03% fewer than the base's 335.93 M. `shape-group-count`, whose p95 the review found 20 to 47
+ms slower at `78762ca`, is −9.4 ms here (slower in 1 of 8) and was +2.6 ms (5 of 8) on
+Attempt331's binary, with the control at −45.7 ms and +29.1 ms: a copy of the base moves this
+case's p95 by more than either candidate does.
+
+By the tolerance rules of `CLAUDE.md` (100 ms or 5%, p50 and p95 as intervals over a round's
+two base and two candidate cells, a cheap case's tail from the isolated stage), every one of
+the eight A/B rounds passes all 73 cases at p50 and at p95 and all 66 collision bounds.
+
+| Resource, candidate role against base role, final binary | A/A, 8 runs | A/B, 8 runs |
+| --- | --- | --- |
+| Load CPU | −11.8% to +5.0%, median −2.0%; order ab median +2.6%, ba −6.0% | −10.8% to +8.8%, median +1.6%; order ab median +5.9%, ba −6.5% |
+| Load peak RSS | −0.1% to +0.5% | −0.4% to +0.3% |
+| Query-lifetime CPU | −10.3% to +2.4%, median −3.1% | −5.9% to +3.1%, median −2.6% |
+| Query-lifetime peak RSS | −0.2% to +0.4% | −0.6% to +0.1% |
+| Pressure-stage CPU | −8.9% to −3.0%, median −5.1% | −6.7% to +5.5%, median −1.2% |
+
+Peak RSS is within 0.6% of the base in all 16 A/B runs of both executions, loading and query
+lifetime. CPU is not decided by these runs and cannot be on this host: the load CPU of one
+binary differs from that of its own copy by −11.8% to +5.0% here and by −9.9% to +12.1% in
+the first execution, and it follows the order the two arms ran in: with the candidate role
+second its median is +2.6% (A/A) and +5.9% (A/B) here and +5.1% and +7.0% in the first
+execution, with it first −6.0% and −6.5% here and −6.9% and −6.0% there, whichever binary it
+is. A per-order figure such as the +5.6% and +6.8% the review read off the `78762ca` pair
+measures that. What is decided is what CPU is spent
+on: fewer instructions than the base for every query case, and 0.32% more for a load.
+
+What this evidence is and is not. It is author-run, on a 4-vCPU container that the protocol
+saturates. The counts establish that the engine does less work than the base for every case
+of the workload, on the base's own graphs, with identical answers; they are user-space
+instructions, not time. The latency rounds establish that no case is slower repeatedly and
+that the candidate's "slower in both orders" counts are those of a binary against itself;
+they do not establish that every case's p50 and p95 are at or below the base's in every run,
+which the base does not achieve against its own copy either (6 to 24 cases slower in both
+orders, one slower in all eight cells). The review's host and the hosted gates remain the
+independent measurements; the hosted benchmark job runs each revision's own graphs and
+reports its timings without gating on them. The JVM side is covered by the large-corpus gates
+of `:webgraph:largeCorpusTest` (whole-JAR build, save, mapped load and query within their
+limits), which are correctness and limit gates, not a multi-graph latency comparison.
+
+**The measurement of `78762ca`, kept as it was made.** The 73-case multi-graph pressure protocol
 (`graphite-benchmark local-query --workload regression --mode measure`: every request spans
 64 graphs, concurrency 4, 2 warm-ups and 20 pressure samples per case and arm, then 40
 isolated samples at concurrency 1 for a case whose pressure p50 is under 100 ms; nearest-rank
-quantiles, complete responses), base `70f908c` against this head's release binary, on 64
+quantiles, complete responses), base `70f908c` against the release binary of `78762ca`, on 64
 graphs the base built from the four pinned JARs (legacy layout; `graphs.tsv` SHA-256
 `0ff097e6…980eed`), once in each order (binaries: base `560f1641…fb3342`, candidate
 `e9bfed4b…74758c`). The reports, the judging script and the loading measurements are in this
@@ -644,9 +823,12 @@ So three of these seven are slower in both orders at p50 (`shape-count-traversal
 +7.6 ms, `shape-traverse-filtered` +3.6 and +15.7, `targeted/global-wide-four-properties`
 +6.4 and +17.3) and three at p95 (`shape-group-count` +20.4 and +47.0,
 `targeted/global-wide-four-properties` +11.3 and +31.2, `shape-count-traversal` +1.2 and
-+34.3); `shape-with-aggregate` is faster in both orders on both. An earlier version of this
-section said the review's three cases were "not slower in either order"; its own table said
-otherwise for two cells, and this run has more.
++34.3); `shape-with-aggregate` is faster in both orders at p95 and, at p50, faster in one order
+(298.1 → 286.3 ms) and slower in the other (257.0 → 265.2 ms). Two earlier versions of this
+section were wrong here, each against its own table: the first said the review's three cases
+were "not slower in either order", the second that `shape-with-aggregate` was "faster in both
+orders on both" quantiles. The sentences of the section above are printed by the script that
+computes its tables.
 
 What separates the engine from the host in these numbers:
 - The base's own two cells differ by more than any of those gaps: `shape-group-count` p50
@@ -681,13 +863,10 @@ not depend on the host's scheduling settle the loading side:
   57.78, 56.71 and 56.18 s; candidate 56.79, 56.76 and 56.23 s (−1.7%, +0.1%, +0.1%). Before
   Attempt328 four pairs gave 0.0%, −2.2%, +7.3% and +5.4%.
 
-What limits this evidence: it is author-run on a 4-vCPU cloud container that the protocol
-saturates, with one server process per arm and order; the review's requirement that p50 and
-p95 match the base without a tolerance is not shown by it, and cannot be on a host whose
-base cells differ by 13%; the hosted benchmark job runs each revision's own graphs and
-reports its timings without gating on them. The JVM side is covered by the large-corpus gates
-of `:webgraph:largeCorpusTest` (whole-JAR build, save, mapped load and query within their
-limits), which are correctness and limit gates, not a multi-graph latency comparison.
+What that run could not say, and the section above now does: one AB/BA pair has no control, so
+its "slower in both orders" counts (18 and 16) could not be told from what two copies of one
+binary give (6 to 21); and its CPU columns compare arms that differ by as much when the binary
+is the same.
 
 **Earlier measurements (`6925e90`, `performance-linux.txt`).**
 
@@ -741,6 +920,7 @@ What this does and does not show:
 | `SplitCallSiteWorkerTest` (interruption during failure cleanup wins without leaving a worker running) | not a test defect: a product race, present on `main`. A failed split execution joined its background worker's body and returned while the worker had yet to leave the active count (the count was kept around the task the join waits for, not inside it). The window is a few instructions wide and opens when waking the caller takes the worker's processor: one full local check failed on it while another build ran, and a 20,000-round stress with every processor busy failed in 1 run of 5 | `executeSplitCallSiteTasks` counts the worker inside the joined task. New test: the worker leaves the count on the test's word, and the execution must not return before it has (fails on the earlier composition every time, passes on the fix) |
 | `listener_binds_default_ipv4_and_explicit_ipv6_loopback` (`serve.rs`) | not scheduling: the host. The test excuses a host without IPv6 by the error kind, and a kernel built without the address family answers `EAFNOSUPPORT`, which std maps to no kind of its own, so the test failed on such a host (this PR's development container; on `main` too) | the excuse also takes that error number, and a test of its own pins that a port in use or a refused permission still fails |
 | `BoundedParallelCallSiteScanTest` (two counts in `RawCallSiteScanAssertions.kt`) | "at least one worker was aborted" held only for some interleavings: in the projection case whichever worker accounted first failed, and when that was the background worker the inline one had already finished its range; in the interruption case the workers were released together with the interrupt and could finish before the interrupted request ran again. Under four CPU hogs the base failed 0 of 34 runs and #229 6 of 84 on the first count and once in 124 on the second; one full local check failed on it | the inline worker is the one that fails and the background worker waits for it to leave; the workers are released once the request has taken the interruption (its interrupt flag is cleared and it waits again); both counts are exact, and 60 runs under the same load pass |
+| `ClosedGraphMappingsTest` (closing mapped graphs past the budget unmaps the files of those nothing holds) | expected one collection request per close after the first, which holds only while no collection of the JVM's own runs between two closes: one that does releases the graph closed before, and the next close has nothing to ask for. One full local check failed on it on a busy host (4 requests of 5); with a collection forced between the closes the old assertion gets 0 | each closed graph is held until the close after its own, so that close finds it counted and asks whatever the collector did; the test waits for the files of every graph it has let go. With the forced collections it passes |
 
 **Verification time.** `.github/scripts/verify-affected.py` maps the changed files to the
 crates and Gradle projects that can observe them, and runs the Rust and JVM groups in

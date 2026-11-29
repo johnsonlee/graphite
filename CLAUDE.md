@@ -1093,7 +1093,46 @@ the acceptance text said three cases were "not slower in either order" above a t
 showed two cells slower. Generate such sentences from the numbers (the judging script now
 prints the no-tolerance reading: slower in both orders, faster in both, direction follows
 the order), and state the stricter reading next to the tolerant one when a reviewer holds
-you to it.
+you to it. The corrected section then said `shape-with-aggregate` was "faster in both orders
+on both" quantiles beside a table whose BA p50 was 257.0 → 265.2: a sentence typed from
+memory of a table is the same defect twice. Every such sentence is a line the analysis
+script printed.
+
+**Count per case, over the served workload.** One graph's load told nothing about queries.
+`graphite serve` over the 64 graphs under `valgrind --tool=callgrind --instr-atstart=no`,
+with `callgrind_control --zero` before a request and `--dump=<name>` after it (the short
+`-d name` reads the name as a process to control and dumps nothing), gives every case of the
+workload a count that five repeats reproduce to 0.0% for a heavy case and a few percent for
+a tiny one. It showed in one run what four pressure pairs could not: the three cases the
+review named execute the base's instructions to 0.02%, while 54 others executed 1% to 10%
+more, from two causes nobody was looking at.
+- An inlining decision is part of a change. The scan's source was byte-identical to the
+  base's and ran four instructions more per record: a bound added to `Graph::node_offset`
+  tipped the compiler into calling it from the sweep's closure and inlining the record read
+  instead. `#[inline]` is a hint; a lookup that sits in every hot loop is `#[inline(always)]`
+  (Attempt331). Attempt326 had tried the cheaper comparison alone, timed it on a case that
+  never reaches the function, and reverted it for showing nothing.
+- Read what a framework does per connection. `axum::serve(listener, router)` converts every
+  route again for every connection (`Router::with_state(())`), about 115,000 of the 459,000
+  instructions of a zero-hit request for a client that sends `Connection: close`, and more
+  with every route a PR adds; `router.into_make_service()` clones one reference count (Attempt330).
+  The base paid it too, which is why it looked like nothing.
+- Count the path a real client takes as well as the harness's. Removing the per-connection
+  cost left a request on a kept connection 10% above the base, which the harness, closing its
+  connection each time, could never show: the page offset was read by a fourth parse of the
+  request body (each reader parsed it for itself; one parse now serves all, Attempt332), and
+  UNION paging cloned the query's clauses before every read, for every query, once per graph
+  (only a branch that can be read again is cloned, Attempt333). A loop written for a rare
+  case must not charge the common one for the rare one's freedom to retry.
+- Give a judgement its null. "Slower in both orders of one AB/BA pair" was the review's count
+  against the candidate (18 cases at p50, 16 at p95). Run under the same protocol in the same
+  session, the base against a byte-identical copy of itself gives 6 to 21 of 73, one case
+  slower in all eight cells of four rounds, and a load CPU that differs by −12% to +12% and
+  follows the order the arms ran in. Declare the rounds and the statistics in a file before
+  the first run, run the control interleaved with the candidate, and print every sentence of
+  the write-up from the script that computed the table: the control can come out ahead of
+  the candidate (it did, in the second execution), and a write-up that says so is the only
+  kind a reviewer can check.
 
 ### A Second Server Is a Contract: Run the Suite That Compares Them
 
@@ -1223,6 +1262,18 @@ from the committed proto. The Apple frontend builds and tests on Linux with the 
 toolchain (`frontend/apple/swift.sh`), which is how its completeness was verified outside
 macOS; an index role or relation the model already reads (`dynamic`, `overrideOf`) may be
 unused downstream, so read the model before concluding a fact is unavailable.
+
+### An Assertion About the Collector Holds Only for What the Test Still Holds
+
+`ClosedGraphMappingsTest` expected one collection request per close after the first, and
+failed once in a full check on a busy host with four of five. A close asks only on account of
+graphs closed before it that are still counted, and a collection of the JVM's own between two
+closes releases an unreachable graph first: the count was exact only while the collector did
+nothing by itself. With a collection forced between the closes the old assertion got zero.
+The test now holds each closed graph until the close after its own, so that close finds it
+counted whatever ran in between, and waits for the files of every graph it has let go. A test
+may assert what happens to an object it holds, or that an object it dropped is eventually
+released; never how many collections it took.
 
 ### A Closed Mapping Is Released by the Collector, and Removed Garbage May Have Been What Ran It
 
