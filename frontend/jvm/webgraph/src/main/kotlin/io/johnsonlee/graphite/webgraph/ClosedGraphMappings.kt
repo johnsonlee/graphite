@@ -23,6 +23,11 @@ import java.nio.file.Path
  *   every request: such a process is never asked, and releases mappings as it did before this class existed. The count is kept, and
  *   the request is made when its last graph closes.
  *
+ * The decision and the request are one step under this object's monitor, and so is [opened]: a graph cannot become open between the
+ * moment none was found open and the end of the request, so the third condition holds for as long as the collection runs, not only
+ * when it was decided (review of #229: with the request made after the monitor was released, another thread's graph was open at a
+ * third of the requests of a last-close/new-open race). A graph being loaded on another thread registers when the request returns.
+ *
  * Under `-XX:+DisableExplicitGC` the request does nothing and mappings are released as they were before.
  */
 internal class ClosedGraphMappings(private val budgetBytes: Long, private val collect: () -> Unit) {
@@ -31,7 +36,7 @@ internal class ClosedGraphMappings(private val budgetBytes: Long, private val co
     private var unreleased = 0L
     private var closedSinceRequest = 0L
 
-    /** Counts a mapped graph as open, until [closed]. */
+    /** Counts a mapped graph as open, until [closed]. Waits for a request in progress: none is made while a graph is open. */
     @Synchronized
     fun opened() {
         open++
@@ -43,7 +48,7 @@ internal class ClosedGraphMappings(private val budgetBytes: Long, private val co
      */
     fun closed(owner: Any, bytes: Long) {
         if (bytes > 0L) cleaner.register(owner, Released(this, bytes))
-        if (overBudget(maxOf(bytes, 0L))) collect()
+        closeAndAsk(maxOf(bytes, 0L))
     }
 
     /** The mapped bytes of closed graphs the collector has not released. */
@@ -52,15 +57,16 @@ internal class ClosedGraphMappings(private val budgetBytes: Long, private val co
     /** The mapped graphs opened and not yet closed. */
     @Synchronized fun openGraphs(): Int = open
 
+    /** The monitor is held across the request, so [opened] cannot complete until the collection has run. */
     @Synchronized
-    private fun overBudget(bytes: Long): Boolean {
+    private fun closeAndAsk(bytes: Long) {
         open--
         val closedBefore = unreleased
         unreleased += bytes
         closedSinceRequest += bytes
-        if (open > 0 || closedBefore <= budgetBytes || closedSinceRequest <= budgetBytes) return false
+        if (open > 0 || closedBefore <= budgetBytes || closedSinceRequest <= budgetBytes) return
         closedSinceRequest = 0L
-        return true
+        collect()
     }
 
     @Synchronized

@@ -1134,6 +1134,11 @@ budget, as `java.nio` does for direct buffers. Lessons:
   on account of graphs closed before the one being closed: a serving process behaves as it did
   before the change, and a process that opens one graph and closes it is never asked. Decide
   who pays for a release before deciding how to trigger it.
+- A guard decided under a lock and acted on after it is released is a guard on the past: the
+  first version of that rule found no graph open, released the monitor and then asked, and a
+  graph another thread had opened meanwhile was open at a third of the requests (review of
+  #229). The condition, the action and everything that can falsify the condition share one
+  critical section, and the test is the race itself, failing when either lock is removed.
 
 ### Why `buildGraph()` Is Not Parallelized
 

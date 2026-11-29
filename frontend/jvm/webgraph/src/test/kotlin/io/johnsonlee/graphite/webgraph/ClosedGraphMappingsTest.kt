@@ -15,6 +15,9 @@ import java.lang.ref.Reference
 import java.nio.MappedByteBuffer
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 import org.junit.Assume.assumeTrue
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -94,6 +97,41 @@ class ClosedGraphMappingsTest {
         assertEquals(0, mappings.openGraphs())
         assertEquals(1, requests.count, "nothing is open any more: the request is made, not lost")
         Reference.reachabilityFence(owners)
+    }
+
+    @Test
+    fun `no graph becomes open while a collection is being requested, whatever other threads do`() {
+        val requests = AtomicInteger()
+        val openDuringRequest = AtomicInteger()
+        lateinit var mappings: ClosedGraphMappings
+        mappings =
+            ClosedGraphMappings(budgetBytes = 0) {
+                requests.incrementAndGet()
+                // A request takes time: give the other threads every chance to open a graph before it ends.
+                if (mappings.openGraphs() != 0) openDuringRequest.incrementAndGet()
+                repeat(YIELDS_PER_REQUEST) { Thread.yield() }
+                if (mappings.openGraphs() != 0) openDuringRequest.incrementAndGet()
+            }
+        // One owner for every close, held to the end: nothing is released, so every last close asks.
+        val owner = Any()
+        val start = CountDownLatch(1)
+        val workers =
+            List(WORKERS) {
+                thread {
+                    start.await()
+                    repeat(LIVES_PER_WORKER) {
+                        mappings.opened()
+                        mappings.closed(owner, 1)
+                    }
+                }
+            }
+        start.countDown()
+        workers.forEach(Thread::join)
+        assertEquals(0, mappings.openGraphs())
+        assertEquals(WORKERS.toLong() * LIVES_PER_WORKER, mappings.unreleasedBytes())
+        assertTrue(requests.get() > WORKERS, "the race was exercised: ${requests.get()} requests")
+        assertEquals(0, openDuringRequest.get(), "of ${requests.get()} requests")
+        Reference.reachabilityFence(owner)
     }
 
     @Test
@@ -299,6 +337,9 @@ class ClosedGraphMappingsTest {
         const val DEADLINE_NANOS = 30_000_000_000L
         const val POLL_MILLIS = 20L
         const val SETTLE_MILLIS = 200L
+        const val WORKERS = 4
+        const val LIVES_PER_WORKER = 5_000
+        const val YIELDS_PER_REQUEST = 20
         val MAPS: Path = Path.of("/proc/self/maps")
     }
 }

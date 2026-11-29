@@ -24179,7 +24179,7 @@ review's protocol: `-f 1 -wi 0 -i 1 -bm ss -bs 1`, G1, `-Xmx4g`, the four pinned
 (JMH jar `0b45a301`), parent `afb6c33` (#229, jar `98d2ddf8`), and three versions of the change
 on `afb6c33`: `first` counts the graph's context object (jar `fff15666`); `958e69a` counts its
 node-data buffer and asks whenever the closed graphs pass the budget (jar `4fcb4837`); `final`
-(this commit, jar `ca1b7aa0`) asks only on account of graphs closed before the one being
+(`46ea9b9`, jar `ca1b7aa0`) asks only on account of graphs closed before the one being
 closed, and never while another mapped graph is open. JDK 21.0.13, Linux 6.18, 4 vCPU, 15 GiB,
 one fork at a time, page cache dropped before each.
 
@@ -24222,7 +24222,7 @@ graphs `958e69a` 1 built, `-Xmx4g -Xms2g`, parent and candidate alternating):
 | final | 66.4, 67.9, 65.9 | 3.340, 2.418, 2.693 | 0.181, 0.181, 0.181 | 4, 3, 4 |
 
 **Result.** Correctness: all 64 graphs built, saved and read back in every fork in the table,
-under `-Xmx4g` with `ExitOnOutOfMemoryError`; the new tests pass and each of thirteen mutations
+under `-Xmx4g` with `ExitOnOutOfMemoryError`; the new tests pass and each of fifteen mutations
 of the change fails one of them.
 
 File-backed residue of closed graphs: the parent held 0.58 and 0.83 GiB at the end of two of
@@ -24256,7 +24256,13 @@ collection whenever a server closed a replaced graph past the budget, a pause in
 it was serving (review of #229). `final` never asks while another mapped graph is open, so a
 process that serves graphs releases mappings exactly as it did before the change, and a process
 that opens one graph and closes it is never asked either (the graph being closed is not
-counted against the budget); both are tests.
+counted against the budget); both are tests. The first `final` (`46ea9b9`, the one the forks
+above ran) decided under its monitor and asked after releasing it, so a graph another thread
+opened in between was open during the request: the review saw one at 2,018 of 5,505 requests
+of an eight-thread open/close race. Decision and request are now one step under the monitor,
+which `opened` takes too; a test of that race (four threads, 20,000 lives) finds no graph open
+during any request and fails when either lock is removed. A fork opens one graph at a time on
+one thread, so the forks were not run again for it.
 
 Samples and GC logs were kept with the run and are not part of the repository's tree.
 
