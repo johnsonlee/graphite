@@ -102,7 +102,7 @@ IPA/Mach-O 和 ELF 适配器初期以包内清单、映像或切片身份、装�
 | JVM、Protobuf、Web 和 Apple 的数据集、来源与字段存在性集成 | JVM 生产事实会话及 IR/Web/Apple v3 资格传输已实现，并经保存图验证，同时保留 v1/v2 兼容性。Web 建模求值现具有基于所选输入的共享版本化推导依据；完整真实负载验收仍待完成 |
 | 原生身份、实参区分及框架事实写入接口 | JVM 描述符与解析上下文、Web 语法/有效实参、Apple 编译器观察及通用生产者写入已实现；前端验证记录列出证据及来源限制 |
 | 系统视图、解析与真实原生输入适配器 | 经过验证的静态路由 profile 及原生 HTTP/MCP 系统操作已实现。真实 ELF/Mach-O/IPA 提取及持久化已测试。派生目录/归档发布及通用重读已验证；框架专属提取器仍是独立工作 |
-| 所有输入的保留性及跨实现正确性 | Web/Apple 基线与候选交叉读取及原生格式检查已记入[前端验证](universal-schema-frontend-verification.md)；JVM real64/完整 JAR 及完整公开查询验收仍待完成 |
+| 所有输入的保留性及跨实现正确性 | Web/Apple 基线与候选交叉读取及原生格式检查已记入[前端验证](universal-schema-frontend-verification.md)；本地完整 JAR 正确性及全部 73 个 real64 查询用例已通过，详见[验收证据](universal-schema-acceptance.zh.md)；可信 Linux 及性能/资源门禁仍待完成 |
 | 有代表性的多图资源与性能验收 | 待验收 |
 
 各项状态须随实现与证据更新。组件测试通过或生成一份目录，本身都不足以解决 P1–P7。
