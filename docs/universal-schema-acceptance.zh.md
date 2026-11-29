@@ -116,3 +116,13 @@
 累计 [JVM 工作流](https://github.com/johnsonlee/graphite/actions/runs/46267792296)、[Apple 工作流](https://github.com/johnsonlee/graphite/actions/runs/46267792393)、[Web 工作流](https://github.com/johnsonlee/graphite/actions/runs/46267792416) 与 [Cypher TCK](https://github.com/johnsonlee/graphite/actions/runs/46267792422) 已通过。这补齐了编译单元增量的 Apple Linux 与 Xcode 交接托管证据，也验证了 Web 生产器版本检查修复。在本记录时点，[Rust Linux 互通工作流](https://github.com/johnsonlee/graphite/actions/runs/46267792423) 与[配对 benchmark](https://github.com/johnsonlee/graphite/actions/runs/46267792275) 仍在运行。这些运行不包含后续 APK 平台修复，也不构成正式性能验收。
 
 Rust 工作流随后通过 fixture 互通和索引等价检查，但 1,039 项服务对照中有两项失败：OpenAPI 与 Swagger 文档包含新增的原生服务专属 `/api/facts` 路由。修复 `8886f839` 按已发布契约核验这条路径的完整定义，确认 JVM 文档没有广告该接口，并保留每条公共路径的严格对照。同一服务的两个文档别名必须一致。实际 HTTP 检查覆盖原生 inventory 和图未加载错误，覆盖检查也计入动态添加的路由。JSON 布尔值不能与数字判为相等。10 项定向测试和全部 1,042 项真实双服务对照通过；独立修改未知路径、布尔字段和公共描述的变体均被拒绝。源码相同的提交 `95795052` 的证据位于 `/private/tmp/graphite-openapi-parity.D2mQ7cHI/`。既有内部 `single` 来源占位例外仍明确报告，不属于本次修复。修复后的托管验证仍待完成。
+
+## 4ff908af 的累计后续验证
+
+[854ac069 benchmark](https://github.com/johnsonlee/graphite/actions/runs/46267792275) 已完成，正确性与 OOM 检查通过。原始证据已封存并与 GitHub artifact 哈希核对。两端使用相同的 64 个输入；73 组查询与响应哈希全部相等，8,898 份请求回执与完整响应字节长度及哈希一致，14 份 JVM 收据均不超过 4 GiB 且正常关闭。可信测试工具仍使用旧 writer，因此这不构成生产 facts 写入或性能验收。证据：`/private/tmp/graphite-854ac069-ci.NDRoKVDL/verification.json`。
+
+`4ff908af` 的 JVM、Web 与 TCK 已通过。其配对 benchmark 也在相同的旧 writer 测试工具下通过正确性与 OOM 检查；计时仍仅供报告。报告与原始证据已核对 GitHub 哈希并封存于 `/private/tmp/graphite-ci-4ff908af.QbOVywOt/archives/`。Apple Linux 首次因发布插件解析失败而中断；保留原始失败后，仅重试失败 job，Linux 与依赖它的 Xcode 交接均通过。Rust 通过全部 1,042 项 HTTP 对照后，旧 MCP smoke 拒绝了新增的 `facts` 工具。修复 `8f706396` 保留精确工具顺序，核验完整输入 schema，并通过 stdio、HTTP MCP 与 REST 验证类型化 legacy inventory 和图未加载错误。完整本地 CI 步骤通过：1,042 项 HTTP 对照、39 项 MCP 检查，以及指标和 packed manifest 指纹断言。源码提交 `1223799c` 的证据位于 `/private/tmp/graphite-mcp-smoke.uyI9ER2A/`。本 smoke 不声称覆盖不可用的 generic inventory；该行为有单独的路由测试。
+
+导致 #237 失败的既有 worker 计数竞态独立于 schema。[前置修复 #240](https://github.com/johnsonlee/graphite/pull/240) 将此前 #216 的修复带入 main。提交 `0528d1ef` 将本实现对齐为同样由任务自身管理计数，并加入确定性取消测试，避免两条分支合并后重复计数。全部 519 项 webgraph 测试通过且无跳过，其中 worker 测试八项；Detekt 通过，行覆盖率为 9,645/9,645。首轮 fixture 设置复用了已生成的输出目录，导致两项测试失败；保留该失败后，使用全新输出完整重跑通过。源码相同的提交 `aee54293` 的证据：`/private/tmp/graphite-worker-align.1iSYLIvO/final/`。这两个增量的累计托管验证仍待完成。
+
+专用 Linux/arm64 环境已通过基线 `a65c8cb6` 与候选 `4ff908af` 的生产 writer 交接、真实 fork 资源采集检查及控制器测试。工具链和产物保留在已停止的 `graphite-schema-acceptance` VM 中。这些检查使用尚未合入的 harness `33a55039`，没有执行代表性性能负载，仅完成环境准备；正式验收仍须使用经审查的可信目标分支和匹配的多图测量。记录：`/private/tmp/graphite-schema-acceptance-preparation/`、`/private/tmp/graphite-linux-writer-handoff.XMA5RWjk/` 和 `/private/tmp/graphite-linux-controller-handoff.yqyUnCzi/`。
