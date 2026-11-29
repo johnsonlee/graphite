@@ -1521,11 +1521,11 @@ fn build_forward_csr(bv: &BvGraph, labels: &[u8]) -> Result<Csr, GraphError> {
     offsets.push(0u32);
     for node in 0..n {
         bv.successors_into_with_prefix(node, &mut buf, &offsets, &targets);
-        check_arc_targets(node, &buf, n)?;
         let end = csr_offset(targets.len() as u64 + buf.len() as u64)?;
         targets.extend_from_slice(&buf);
         offsets.push(end);
     }
+    check_arc_targets(&offsets, &targets, n)?;
     // One label per arc: a label file of another length belongs to another graph or was
     // cut short, and padding it would type the remaining arcs as data flow.
     // A graph without arcs keeps a one-byte label file, since an empty file cannot be mapped.
@@ -1546,14 +1546,25 @@ fn build_forward_csr(bv: &BvGraph, labels: &[u8]) -> Result<Csr, GraphError> {
 }
 
 /// An arc to a node the graph does not hold decodes from damaged bytes; it would index past
-/// every per-node array, beginning with the transpose's offsets.
-fn check_arc_targets(node: usize, row: &[u32], nodes: usize) -> Result<(), GraphError> {
-    match row.iter().find(|&&target| target as usize >= nodes) {
-        Some(target) => Err(GraphError::Integrity(format!(
-            "forward.graph gives node {node} an arc to node {target}, past the graph's {nodes} nodes"
-        ))),
-        None => Ok(()),
+/// every per-node array, beginning with the transpose's offsets. Checked once over the whole
+/// target array, before anything reads it: the largest target decides, which a loop over
+/// plain integers finds at a fraction of an instruction per arc, where a search of every
+/// node's row as it was decoded cost the load 1.3% of its instructions (Attempt328). The
+/// row that holds the arc is looked for only once there is one to report.
+fn check_arc_targets(offsets: &[u32], targets: &[u32], nodes: usize) -> Result<(), GraphError> {
+    let largest = targets.iter().copied().max().unwrap_or(0);
+    if (largest as usize) < nodes || targets.is_empty() {
+        return Ok(());
     }
+    let at = targets
+        .iter()
+        .position(|&target| target as usize >= nodes)
+        .unwrap_or(0);
+    let node = offsets.partition_point(|&start| start as usize <= at) - 1;
+    Err(GraphError::Integrity(format!(
+        "forward.graph gives node {node} an arc to node {}, past the graph's {nodes} nodes",
+        targets[at]
+    )))
 }
 
 fn build_backward_csr(fwd: &Csr) -> Csr {

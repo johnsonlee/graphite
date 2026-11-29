@@ -24269,3 +24269,57 @@ Samples and GC logs were kept with the run and are not part of the repository's 
 **Decision: kept.** The residue of closed graphs is bounded in every run (0.12–0.18 GiB against
 up to 0.83 GiB), the CPU cost is inside the parent's own run-to-run spread, and a process that
 serves graphs is not asked for anything.
+
+### Attempt328 — check arc targets once, not per decoded row (2026-11-29)
+
+**Operation and workload:** native graph loading (`Graph::load`, the forward adjacency build),
+64 legacy-layout graphs the base built from the four pinned JARs. Not a query change.
+
+**Hypothesis.** #229 made the loader refuse an arc that points past the last node (a damaged
+`forward.graph` otherwise indexes past every per-node array, starting with the transpose's
+offsets). It searched each node's row as the row was decoded. Loading CPU on the 73-case
+pressure protocol came out 3.0%, 2.8%, 3.1% and 6.0% above the base in four pairs, the one
+difference that repeated; a per-arc branch in the hottest loop of the load would explain it.
+
+**Parent:** `ad4ee5b` plus the review fixes of this commit's predecessors (release binary
+`dbb1cc2c…`). **Base:** `70f908c` (`560f1641…`). **Candidate:** `e9bfed4b…`.
+
+**Method.** Instructions with `valgrind --tool=callgrind` for
+`graphite query fixture-android-00 "RETURN 1"` (one graph loaded, one trivial query), which
+does not depend on the host's scheduling; then load-only CPU (user plus system until the
+server answers `/api/graphs`, 64 graphs, `--load-mode MAPPED`), base and candidate
+alternating. Declared before running: keep the change if the instruction count falls and
+every corruption test still refuses what it refused.
+
+| | Instructions | Against base |
+| --- | ---: | ---: |
+| base | 632,034,710 | |
+| parent | 640,058,901 | +1.27% |
+| candidate | 633,903,296 | +0.30% |
+
+The parent's whole difference from the base was one function: the forward build, 15.8 M
+instructions in the base and 23.6 M in the parent (inlined into the `catch_unwind` closure
+the load runs it under).
+
+| Load-only CPU, s (wall, s) | base | candidate | |
+| --- | --- | --- | --- |
+| parent, four pairs | 58.69, 55.68, 53.11, 57.20 | 58.70, 54.44, 56.99, 60.26 | 0.0%, −2.2%, +7.3%, +5.4% |
+| candidate, three pairs | 57.78, 56.71, 56.18 | 56.79, 56.76, 56.23 | −1.7%, +0.1%, +0.1% |
+
+**Change.** The check runs once after the build, over the whole target array: the largest
+target decides (a loop over plain integers the compiler vectorises), and the row holding an
+offending arc is looked up only when there is one to report. The error text is unchanged.
+
+**Correctness and stability.** `an_arc_past_the_last_node_is_a_corrupt_graph_not_a_transpose_panic`
+now covers the first row, the last arc, a node without arcs and an empty graph; the 182
+storage tests and the 1,102 workspace tests pass, the CLI's corruption tests among them. The check still precedes every use of the targets.
+
+**Query p50/p95:** not a query change; the pressure protocol on the candidate passes the
+tolerance rules for all 73 cases (`docs/pr-229-acceptance.md`, section 6). **End-to-end
+time:** load wall follows the CPU above (one loader thread). **CPU:** above. **RSS:** load
+peak 3.68/3.68 → 3.69/3.66 GiB in the two orders of the protocol.
+
+**Decision: kept.** The safety check costs a quarter of what it did, measured without the
+host's noise, and refuses the same graphs. The remaining +0.30% is the rest of this PR's
+load-time checks (one label per arc, file sizes against the manifest).
+

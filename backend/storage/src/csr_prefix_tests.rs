@@ -64,12 +64,24 @@ fn short_and_excess_labels_are_refused_instead_of_padded_or_truncated() {
 
 #[test]
 fn an_arc_past_the_last_node_is_a_corrupt_graph_not_a_transpose_panic() {
-    assert!(check_arc_targets(3, &[0, 4, 15], 16).is_ok());
-    let error = check_arc_targets(3, &[0, 16, 99], 16).err().unwrap();
+    // Rows of nodes 0..=3: [2], [], [0, 4], [0, 16, 99]; node 4 has none.
+    let offsets = [0u32, 1, 1, 3, 6, 6];
+    assert!(check_arc_targets(&offsets, &[2, 0, 4, 0, 4, 15], 16).is_ok());
+    assert!(check_arc_targets(&[0], &[], 0).is_ok());
+    let error = check_arc_targets(&offsets, &[2, 0, 4, 0, 16, 99], 16)
+        .err()
+        .unwrap();
     assert_eq!(
         error.to_string(),
         "corrupt graph: forward.graph gives node 3 an arc to node 16, past the graph's 16 nodes"
     );
+    // The first row and the last arc are found too, and a node without arcs is not blamed.
+    let first = check_arc_targets(&offsets, &[16, 0, 4, 0, 4, 15], 16)
+        .err()
+        .unwrap();
+    assert!(first.to_string().contains("gives node 0 an arc to node 16"));
+    let last = check_arc_targets(&[0, 0, 0, 2], &[1, 3], 3).err().unwrap();
+    assert!(last.to_string().contains("gives node 2 an arc to node 3"));
 }
 
 fn assert_fixture_csr(path: &Path) -> Graph {
