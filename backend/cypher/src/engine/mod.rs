@@ -727,12 +727,7 @@ impl GraphContext for Executor {
                 .and_then(|r| r.properties.get(key).cloned())
                 .unwrap_or(Value::Null);
         }
-        props::rel_property(
-            self.graph(rel.source),
-            rel,
-            key,
-            self.graph_id_opt(rel.source),
-        )
+        props::rel_property(rel, key, self.graph_id_opt(rel.source))
     }
     fn rel_type(&self, rel: EdgeRef) -> &'static str {
         rel.edge.rel_type()

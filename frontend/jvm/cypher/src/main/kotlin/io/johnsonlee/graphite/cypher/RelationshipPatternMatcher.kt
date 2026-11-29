@@ -1,13 +1,8 @@
 package io.johnsonlee.graphite.cypher
 
 import io.johnsonlee.graphite.core.LegacyEdgeVocabulary
-import io.johnsonlee.graphite.core.CallEdge
-import io.johnsonlee.graphite.core.ControlFlowEdge
-import io.johnsonlee.graphite.core.DataFlowEdge
 import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.core.Node
-import io.johnsonlee.graphite.core.ResourceEdge
-import io.johnsonlee.graphite.core.TypeEdge
 
 /** Relationship expansion, variable-length trails and relationship predicates. */
 internal class RelationshipPatternMatcher(
@@ -231,17 +226,7 @@ internal class RelationshipPatternMatcher(
         // Check inline property constraints
         return rel.properties.all { (key, value) ->
             val exprValue = context.evaluator.evaluate(value, bindings)
-            val edgeValue = when (edge) {
-                is DataFlowEdge -> if (key == "kind") edge.kind.name else null
-                is CallEdge -> when (key) {
-                    "virtual" -> edge.isVirtual
-                    "dynamic" -> edge.isDynamic
-                    else -> null
-                }
-                is TypeEdge -> if (key == "kind") edge.kind.name else null
-                is ControlFlowEdge -> if (key == "kind") edge.kind.name else null
-                is ResourceEdge -> if (key == "kind") edge.kind.name else null
-            }
+            val edgeValue = relationshipField(edge, key)
             cypherEquals(edgeValue, exprValue) == true
         }
     }

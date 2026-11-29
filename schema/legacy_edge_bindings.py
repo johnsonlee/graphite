@@ -237,6 +237,50 @@ def rust_projection(spec):
         lines.append("        }")
     return "\n".join([*lines,"    }","    Ok(())","}"]) + "\n"
 
+def cypher_properties(spec):
+    """Explicit v1 property surface, restricted to roles actually carried by each family."""
+    exposed = spec["cypherPropertiesV1"]
+    known = {field for family in spec["families"] for field in family["fields"]}
+    if len(set(exposed)) != len(exposed) or not set(exposed) <= known:
+        raise ValueError("invalid Cypher relationship property binding")
+    return [(family, [role for role in exposed if role in family["fields"]]) for family in spec["families"]]
+
+
+def kotlin_cypher_properties(spec):
+    bindings = cypher_properties(spec)
+    accessors = {"kind": "kind.name", "virtual": "isVirtual", "dynamic": "isDynamic"}
+    imports = sorted(["Edge"] + [family["edgeClass"] for family, _ in bindings])
+    lines = [HEADER, "package io.johnsonlee.graphite.cypher", "",
+             *(f"import io.johnsonlee.graphite.core.{name}" for name in imports), "",
+             "internal fun relationshipField(edge: Edge, key: String): Any? = when (key) {"]
+    for role in spec["cypherPropertiesV1"]:
+        lines.append(f'    "{role}" -> when (edge) {{')
+        for family, roles in bindings:
+            if role in roles:
+                lines.append(f'        is {family["edgeClass"]} -> edge.{accessors[role]}')
+        lines += ["        else -> null", "    }"]
+    return "\n".join([*lines, "    else -> null", "}"]) + "\n"
+
+
+def rust_cypher_properties(spec):
+    bindings = cypher_properties(spec)
+    accessors = {"kind": "edge.kind_name().map(Value::str).unwrap_or(Value::Null)",
+                 "virtual": "Value::Bool(edge.is_virtual())", "dynamic": "Value::Bool(edge.is_dynamic())"}
+    lines = [HEADER, "use crate::value::Value;", "use graphite_storage::graph::EdgeFamily;",
+             "use graphite_storage::Edge;", "",
+             "pub(in crate::engine) fn relationship_field(edge: &Edge, key: &str) -> Value {",
+             "    match (key, edge.family()) {"]
+    for role in spec["cypherPropertiesV1"]:
+        families = " | ".join("EdgeFamily::" + family["name"] for family, roles in bindings if role in roles)
+        pattern = f'("{role}", {families})'
+        if len(pattern) > 72:
+            lines += ["        (", f'            "{role}",', "            " + families.replace(" | ", "\n            | ") + ",",
+                      f"        ) => {accessors[role]},"]
+        else:
+            lines.append(f"        {pattern} => {accessors[role]},")
+    return "\n".join([*lines, "        _ => Value::Null,", "    }", "}"]) + "\n"
+
+
 def edge_outputs(root):
     spec = json.loads((root/"schema/legacy-edges.json").read_text())
     families = spec["families"]
@@ -257,6 +301,8 @@ def edge_outputs(root):
     return {
         root/"frontend/jvm/core/src/main/kotlin/io/johnsonlee/graphite/core/LegacyEdgeVocabulary.kt":kotlin_vocabulary(spec),
         root/"frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/LegacyEdgeLayout.kt":kotlin_layout(spec),
+        root/"frontend/jvm/cypher/src/main/kotlin/io/johnsonlee/graphite/cypher/LegacyRelationshipFields.kt":kotlin_cypher_properties(spec),
+        root/"backend/cypher/src/engine/props/relationship_fields.rs":rust_cypher_properties(spec),
         root/"backend/storage/src/graph/legacy_edges.rs":rust_vocab(spec),
         root/"backend/storage/src/metadata/comparison_ops.rs":comparison_ops(spec),
         root/"backend/storage/src/edge_projection/definitions.json":edge_definitions(spec),

@@ -1,17 +1,18 @@
 //! Node/relationship/method property access — `NodePropertyAccessor` parity.
 
 use crate::value::{EdgeRef, MethodRef, NodeRef, Value};
-use graphite_storage::graph::EdgeFamily;
 use graphite_storage::node::*;
 use graphite_storage::{AnyValue, Graph, MethodDesc};
 use indexmap::IndexMap;
 use std::sync::Arc;
 
 mod public_bindings;
+mod relationship_fields;
 pub(super) use public_bindings::{
     declaration_bearing, ELEMENT_ID_PROPERTY, GRAPH_ID_PROPERTY, QUALIFIED_ID_PROPERTY,
 };
 pub use public_bindings::{is_declaration_label, label_tags, node_labels, DECLARATION_PROPERTIES};
+pub(super) use relationship_fields::relationship_field;
 
 pub fn any_to_value(g: &Graph, v: &AnyValue) -> Value {
     match v {
@@ -357,21 +358,11 @@ pub fn is_method_label(label: &str) -> bool {
     label.eq_ignore_ascii_case("method")
 }
 
-pub fn rel_property(g: &Graph, rel: EdgeRef, key: &str, graph_id: Option<&str>) -> Value {
-    let e = &rel.edge;
+pub fn rel_property(rel: EdgeRef, key: &str, graph_id: Option<&str>) -> Value {
     match key {
-        "type" => Value::str(e.rel_type()),
-        "kind" => match e.family() {
-            EdgeFamily::Call => Value::Null,
-            _ => e.kind_name().map(Value::str).unwrap_or(Value::Null),
-        },
-        "virtual" if e.family() == EdgeFamily::Call => Value::Bool(e.is_virtual()),
-        "dynamic" if e.family() == EdgeFamily::Call => Value::Bool(e.is_dynamic()),
-        "graphId" => graph_id.map(Value::str).unwrap_or(Value::Null),
-        _ => {
-            let _ = g;
-            Value::Null
-        }
+        "type" => Value::str(rel.edge.rel_type()),
+        GRAPH_ID_PROPERTY => graph_id.map(Value::str).unwrap_or(Value::Null),
+        _ => relationship_field(&rel.edge, key),
     }
 }
 

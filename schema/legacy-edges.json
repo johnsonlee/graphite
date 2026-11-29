@@ -3,6 +3,7 @@
     "v2": {"versions": [1, 2], "familyBits": 2, "kindBits": 4, "virtualBit": 6, "dynamicBit": 7},
     "v3": {"versions": [3], "familyBits": 3, "kindBits": 4, "virtualBit": 3, "dynamicBit": 4}
   },
+  "cypherPropertiesV1": ["kind", "virtual", "dynamic"],
   "comparisonOperators": ["EQ", "NE", "LT", "GE", "GT", "LE"],
   "families": [
     {

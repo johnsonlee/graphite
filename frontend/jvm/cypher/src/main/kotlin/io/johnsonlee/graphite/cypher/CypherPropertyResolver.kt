@@ -1,12 +1,7 @@
 package io.johnsonlee.graphite.cypher
 
-import io.johnsonlee.graphite.core.CallEdge
-import io.johnsonlee.graphite.core.ControlFlowEdge
-import io.johnsonlee.graphite.core.DataFlowEdge
 import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.core.Node
-import io.johnsonlee.graphite.core.ResourceEdge
-import io.johnsonlee.graphite.core.TypeEdge
 import io.johnsonlee.graphite.graph.Graph
 
 internal class CypherPropertyResolver(private val graph: Graph?) {
@@ -34,20 +29,7 @@ internal class CypherPropertyResolver(private val graph: Graph?) {
 
     fun getEdgeProperty(edge: Edge, prop: String): Any? = when (prop) {
         "type" -> CypherFunctions.call("type", listOf(edge))
-        else -> when (edge) {
-            is DataFlowEdge -> if (prop == "kind") edge.kind.name else null
-            is CallEdge -> when (prop) {
-                "virtual" -> edge.isVirtual
-                "dynamic" -> edge.isDynamic
-                else -> null
-            }
-            is TypeEdge -> if (prop == "kind") edge.kind.name else null
-            is ControlFlowEdge -> when (prop) {
-                "kind" -> edge.kind.name
-                else -> null
-            }
-            is ResourceEdge -> if (prop == "kind") edge.kind.name else null
-        }
+        else -> relationshipField(edge, prop)
     }
     private fun qualifiedNodeProperty(obj: QualifiedNode, propertyName: String): Any? = when (propertyName) {
             GRAPH_ID_PROPERTY -> obj.graphId

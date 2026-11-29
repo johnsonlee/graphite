@@ -98,6 +98,24 @@ class CypherRelationshipStreamingTest : CypherExecutorTestFixture() {
                 "MATCH (a:IntConstant)-[r:CALL {virtual: false, dynamic: false}]->(b:IntConstant) " + "RETURN type(r) AS type")
         assertEquals(listOf(mapOf("type" to "CALL")), constrainedCall.rows)
 
+        val fieldRows =
+            relationshipExecutor.execute(
+                "MATCH ()-[r]->() RETURN r.type AS type, r.kind AS kind, r.virtual AS v, " +
+                    "r.dynamic AS d, r.comparison AS cmp ORDER BY type")
+        assertEquals(
+            listOf(
+                listOf("CALL", null, false, false, null),
+                listOf("CONTROL_FLOW", "SEQUENTIAL", null, null, null),
+                listOf("DATAFLOW", "ASSIGN", null, null, null),
+                listOf("RESOURCE_LOOKUP", "LOOKUP", null, null, null),
+                listOf("TYPE", "EXTENDS", null, null, null)
+            ),
+            fieldRows.rows.map { listOf(it["type"], it["kind"], it["v"], it["d"], it["cmp"]) }
+        )
+        listOf("type: 'CALL'", "comparison: null", "kind: null").forEach { unsupported ->
+            assertTrue(relationshipExecutor.execute("MATCH ()-[r:CALL {$unsupported}]->() RETURN r").rows.isEmpty())
+        }
+
         listOf("D_A_T_A_F_L_O_W", "C_A_L_L", "T_Y_P_E", "C_O_N_T_R_O_L_F_L_O_W", "RESOURCE_EDGE").forEach { malformed ->
             val result = relationshipExecutor.execute("MATCH (a:IntConstant)-[r:$malformed]->(b:IntConstant) RETURN type(r) AS type")
             assertTrue(result.rows.isEmpty(), malformed)

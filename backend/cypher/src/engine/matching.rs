@@ -600,15 +600,7 @@ impl<'a> Matcher<'a> {
         }
         for (k, expr) in &rel.properties {
             let expected = self.ev.eval(expr, row)?;
-            let er = EdgeRef {
-                property_id: None,
-                source,
-                edge: *e,
-            };
-            let actual = super::props::rel_property(self.ex.graph(source), er, k, None);
-            if !matches!(k.as_str(), "kind" | "virtual" | "dynamic") {
-                return Ok(false);
-            }
+            let actual = super::props::relationship_field(e, k);
             if cypher_equals(&actual, &expected) != Some(true) {
                 return Ok(false);
             }
