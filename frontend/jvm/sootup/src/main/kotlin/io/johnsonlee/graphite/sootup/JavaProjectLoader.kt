@@ -79,7 +79,8 @@ internal data class InputLocations(
     val artifactOrder: List<String> = emptyList(),
     val externalPaths: Map<AnalysisInputLocation, Path> = emptyMap(),
     val members: Map<AnalysisInputLocation, InputMember> = emptyMap(),
-    val extractionDirectory: Path? = null
+    val extractionDirectory: Path? = null,
+    val platformLocation: AnalysisInputLocation? = null
 ) {
     /** The role of every source, by its location's source type, see [ArtifactRole]. */
     val roles: Map<String, ArtifactRole>
@@ -142,7 +143,7 @@ private fun createApkInputLocations(
     var platformSource: String? = null
     val externalPaths = mutableMapOf<AnalysisInputLocation, Path>(apkLocation to path)
 
-    if (config.includeLibraries) {
+    val platformLocation = if (config.includeLibraries) {
         val androidJar = resolveAndroidJar(androidVersion.api_version, platforms)
         val sourceName = platforms.relativize(androidJar).toString().replace('\\', '/')
         // The jar's own location, not a class-path wrapper around it: a class source names the
@@ -158,9 +159,11 @@ private fun createApkInputLocations(
         externalPaths[androidJarLocation] = androidJar
         platformSource = sourceName
         log("  + Loading Android platform: $sourceName")
-    }
+        androidJarLocation
+    } else null
 
-    return InputLocations(locations, sources, androidVersion.api_version, platformSource, externalPaths = externalPaths)
+    return InputLocations(locations, sources, androidVersion.api_version, platformSource, externalPaths = externalPaths,
+        platformLocation = platformLocation)
 }
 
 /**

@@ -21,6 +21,9 @@ import io.johnsonlee.graphite.schema.RunProvenance
 import sootup.core.inputlocation.AnalysisInputLocation
 import sootup.core.model.SootClass
 import java.nio.file.Path
+import java.nio.file.Files
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.tree.ClassNode
 
 /** The shared resolution-view definition that analyzer extensions can depend on. */
 val jvmResolutionContextId = DefinitionId("graphite.jvm", "ResolutionContext", "1")
@@ -54,6 +57,7 @@ internal class JvmProducerFacts(
     private val version: String?, foldConfigSha256: String?
 ) {
     private val options = buildOptions(config).toMutableMap()
+    private val platformLocation = locations.platformLocation
     private val origins = mutableMapOf<AnalysisInputLocation, RecordRef>()
     val context = RecordRef(emitter.scope, JvmDeclarations.context.id, "resolution")
     private val qualification = (emitter as? QualificationEmitter)?.let { JvmQualifications(it, context) }
@@ -100,6 +104,14 @@ internal class JvmProducerFacts(
     }
 
     fun header(sootClass: SootClass, header: ClassDeclarations?, format: String, observedOrigin: Boolean) {
+        if (platformLocation != null && sootClass.classSource.analysisInputLocation === platformLocation) {
+            // The APK resource view and DEX name index cannot establish the selected platform class.
+            val platform = selectedClassHeader(sootClass.classSource.sourcePath, sootClass.type.fullyQualifiedName)
+            emitHeader(sootClass, platform, "jvm-classfile", true)
+        } else emitHeader(sootClass, header, format, observedOrigin)
+    }
+
+    private fun emitHeader(sootClass: SootClass, header: ClassDeclarations?, format: String, observedOrigin: Boolean) {
         if (header == null) {
             missingHeaders++
             return
@@ -155,4 +167,16 @@ internal class JvmProducerFacts(
             put("fold_rules", gson.toJson(config.folding?.rules.orEmpty().map { it.document() }))
         }
     }
+}
+
+/** Read the class file supplied by the winning input location, excluding executable code. */
+internal fun selectedClassHeader(path: Path, binaryName: String): ClassDeclarations? {
+    if (!Files.isRegularFile(path)) return null
+    val node = ClassNode()
+    Files.newInputStream(path).use { input ->
+        val reader = ClassReader(input)
+        require(reader.className == binaryName.replace('.', '/')) { "Selected class header does not name $binaryName" }
+        reader.accept(node, ClassReader.SKIP_CODE or ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
+    }
+    return ClassDeclarations.from(node)
 }
