@@ -190,9 +190,14 @@ internal class AdapterResolutionHelpersTest : AdapterTestFixtures() {
         graphBuilder = builder
     )
 
+    /**
+     * In write order. A graph iterates its nodes by the hash of their ids, and ids come from a counter every test of this
+     * JVM shares: the order of two nodes moved when another test class allocated ids first.
+     */
     private fun routeNodes(graph: io.johnsonlee.graphite.graph.Graph) =
         graph.nodes(io.johnsonlee.graphite.core.AnnotationNode::class.java).toList()
             .filter { it.className == "sample.fake.Routes" }
+            .sortedBy { it.id.value }
             .map { Triple(it.name, it.memberName, it.values) }
 
     @Test

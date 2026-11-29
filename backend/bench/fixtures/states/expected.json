@@ -1,0 +1,203 @@
+{
+  "calls": [
+    {
+      "caller": "<init>",
+      "cls": "java.lang.Object",
+      "callee": "<init>",
+      "status": "EXTERNAL"
+    },
+    {
+      "caller": "abstractCallee",
+      "cls": "states.app.States$Shape",
+      "callee": "area",
+      "status": "ABSTRACT",
+      "gap": "DISPATCH_UNRESOLVED"
+    },
+    {
+      "caller": "analyzed",
+      "cls": "states.app.Small",
+      "callee": "read",
+      "status": "ANALYZED"
+    },
+    {
+      "caller": "excluded",
+      "cls": "states.dropped.Dropped",
+      "callee": "read",
+      "status": "EXCLUDED_BY_SCOPE"
+    },
+    {
+      "caller": "external",
+      "cls": "java.lang.String",
+      "callee": "length",
+      "status": "EXTERNAL"
+    },
+    {
+      "caller": "nativeCallee",
+      "cls": "states.app.States",
+      "callee": "now",
+      "status": "NATIVE"
+    },
+    {
+      "caller": "noBody",
+      "cls": "states.app.Hollow",
+      "callee": "stub",
+      "status": "NO_BODY"
+    },
+    {
+      "caller": "partial",
+      "cls": "java.util.function.Supplier",
+      "callee": "get",
+      "status": "EXTERNAL",
+      "gap": "DISPATCH_PARTIAL"
+    },
+    {
+      "caller": "partial",
+      "cls": "states.app.States",
+      "callee": "lambda$partial$0",
+      "status": "ANALYZED"
+    },
+    {
+      "caller": "partial",
+      "cls": "states.app.States",
+      "callee": "lambda$partial$0",
+      "status": "ANALYZED"
+    },
+    {
+      "caller": "reached",
+      "cls": "states.lib.Near",
+      "callee": "read",
+      "status": "ANALYZED"
+    },
+    {
+      "caller": "resolutionFailed",
+      "cls": "states.app.Broken",
+      "callee": "run",
+      "status": "RESOLUTION_FAILED"
+    },
+    {
+      "caller": "unknownMember",
+      "cls": "states.app.Gone",
+      "callee": "vanished",
+      "status": "UNKNOWN_MEMBER"
+    },
+    {
+      "caller": "unresolved",
+      "cls": "java.util.function.Supplier",
+      "callee": "get",
+      "status": "EXTERNAL",
+      "gap": "DISPATCH_UNRESOLVED"
+    },
+    {
+      "caller": "withoutControlFlow",
+      "cls": "states.app.Big",
+      "callee": "run",
+      "status": "ANALYZED_WITHOUT_CONTROL_FLOW"
+    }
+  ],
+  "saturated": [
+    {
+      "caller": "call",
+      "status": "EXTERNAL",
+      "gap": "DISPATCH_SATURATED"
+    }
+  ],
+  "library": [
+    {
+      "caller": "states.lib.Near",
+      "cls": "java.lang.Object",
+      "callee": "<init>",
+      "status": "EXTERNAL"
+    },
+    {
+      "caller": "states.lib.Near",
+      "cls": "states.lib.Far",
+      "callee": "read",
+      "status": "NOT_EXPANDED"
+    }
+  ],
+  "methodStatus": [
+    {
+      "status": "ABSTRACT",
+      "n": 1
+    },
+    {
+      "status": "ANALYZED",
+      "n": 94
+    },
+    {
+      "status": "ANALYZED_WITHOUT_CONTROL_FLOW",
+      "n": 1
+    },
+    {
+      "status": "NATIVE",
+      "n": 1
+    },
+    {
+      "status": "NO_BODY",
+      "n": 2
+    },
+    {
+      "status": "RESOLUTION_FAILED",
+      "n": 1
+    }
+  ],
+  "callSiteStatus": [
+    {
+      "status": "ABSTRACT",
+      "n": 1
+    },
+    {
+      "status": "ANALYZED",
+      "n": 74
+    },
+    {
+      "status": "ANALYZED_WITHOUT_CONTROL_FLOW",
+      "n": 1
+    },
+    {
+      "status": "EXCLUDED_BY_SCOPE",
+      "n": 1
+    },
+    {
+      "status": "EXTERNAL",
+      "n": 11
+    },
+    {
+      "status": "NATIVE",
+      "n": 1
+    },
+    {
+      "status": "NOT_EXPANDED",
+      "n": 1
+    },
+    {
+      "status": "NO_BODY",
+      "n": 1
+    },
+    {
+      "status": "RESOLUTION_FAILED",
+      "n": 1
+    },
+    {
+      "status": "UNKNOWN_MEMBER",
+      "n": 1
+    }
+  ],
+  "dispatchGaps": [
+    {
+      "gap": "DISPATCH_PARTIAL",
+      "n": 1
+    },
+    {
+      "gap": "DISPATCH_SATURATED",
+      "n": 1
+    },
+    {
+      "gap": "DISPATCH_UNRESOLVED",
+      "n": 2
+    },
+    {
+      "n": 89
+    }
+  ]
+}

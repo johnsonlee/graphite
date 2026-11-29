@@ -527,6 +527,14 @@ jobs:
         python3 backend/bench/completeness-e2e.py "${RUNNER_TEMP}/acme-graph" \
           frontend/jvm/query/build/libs/graphite.jar target/release/graphite
 
+    # The acme graph holds three statuses. This one compiles a fixture with one call per status
+    # (a body the frontend cannot convert, a method without code and a callee removed after
+    # compilation among them), builds it with the real frontend and asks both CLIs.
+    - name: Every completeness status end to end (real frontend build, both engines)
+      run: |
+        python3 backend/bench/completeness-states-e2e.py \
+          frontend/jvm/query/build/libs/graphite.jar target/release/graphite
+
     - name: Retain JVM default-policy smoke evidence
       if: always()
       uses: actions/upload-artifact@v7

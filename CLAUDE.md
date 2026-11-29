@@ -1045,6 +1045,26 @@ passed for a wrong implementation too.
   test report's timestamp and test count before calling it a pass (a failed compile or a
   failed detekt leaves the previous run's XML in place).
 
+### A Status Needs a Real Input Behind It
+
+Completeness had a unit test per status, each on a graph built in memory or with a faked
+`JavaSootMethod`, and an end-to-end check over the three statuses the acme fixture happens to
+hold. A jar with one call per status (`backend/bench/completeness-states-e2e.py`) found two
+defects the same day: one method whose bytecode SootUp cannot convert ended the whole build,
+on `main` too (`AsmMethodSource` reports it as a bare `RuntimeException("Failed to convert
+...")`, and the method pass caught only `OutOfMemoryError`), and a method without a `Code`
+attribute, which SootUp says has a body, came out as `RESOLUTION_FAILED` with a
+`NullPointerException`'s text where the documented status is `NO_BODY`. A faked method
+returns what the test tells it to; only a class file exercises what the frontend does
+between the bytes and the status. For every value an enum of outcomes can take, either a real
+input produces it in CI, or the document says which one does not and why (`INCOMPLETE`: an
+out-of-memory error inside one body). Inputs no compiler emits are made from compiled ones
+(a patched opcode, a class rewritten by the ASM of the frontend's own jar, a class replaced
+after its caller was compiled), and the check fails when a status it exists to produce is no
+longer among the answers. When catching a library's failure, take its exact shape (the bare
+class and the message prefix): a `NullPointerException` of this frontend's own must still
+fail the build.
+
 ### A Forked Child Holds Every Descriptor Until It Execs
 
 Two flaky tests had one cause. `fork` copies the descriptor table, `O_CLOEXEC` closes the

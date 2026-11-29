@@ -54,7 +54,7 @@ chain is a use-case acceptance test. What is not solved is stated as not solved.
 
 | # | Original problem | Status | Evidence |
 | --- | --- | --- | --- |
-| 1 | Model fidelity: absent fact vs unrecorded fact | Addressed for JVM-built, JavaScript-built and Apple-built graphs, each within what its frontend can know (`docs/analysis-completeness.md`) | `completeness.txt`; JavaScript section below; `apple-completeness-e2e.py` |
+| 1 | Model fidelity: absent fact vs unrecorded fact | Addressed for JVM-built, JavaScript-built and Apple-built graphs, each within what its frontend can know (`docs/analysis-completeness.md`). Every JVM status but `INCOMPLETE` and every dispatch gap is produced by a real build and answered by both engines | `completeness.txt`; "Every status, end to end" below; JavaScript section below; `apple-completeness-e2e.py` |
 | 2 | Storage evolvability | Addressed for the inventory (manifest, producer, format, whole-directory publication) and for the node record's definition (one schema, every codec tested against it). The codecs are checked, not generated | section 2 |
 | 3 | Data safety and corruption | Addressed, with an explicit contract: same-size damage is detected only by verification | `truncation.txt`, `bitflip-fuzz.txt`, `jvm-storage-safety.txt` |
 | 4 | JVM/Rust error and JSON drift | Addressed for every case the differential covers (60 of 228 diverged at baseline, 0 now). Full engine equivalence is not proven | `cli-differential.txt` |
@@ -103,6 +103,56 @@ Both engines give the same answers (10 of 10).
 - The frontend's recording is covered by the existing `:sootup` tests
   (`DependencyCompletenessTest`, `DependencyLateDispatchGapTest`).
 
+**Every status, end to end.** The acme graph holds three statuses (`ANALYZED`, `EXTERNAL`,
+`DISPATCH_UNRESOLVED`); the others had unit tests only, on graphs built in memory.
+
+- *Reproducer.* `backend/bench/fixtures/states`: a class `States` with one call per status,
+  compiled by `javac`, plus three inputs no compiler emits: a method whose bytecode underflows
+  its stack (`Broken.run`), a class whose methods lost their `Code` attribute (`Hollow`), and a
+  class replaced after compilation by one without the method the caller names (`Gone`). Built
+  with `graphite.jar build --include states.app,states.dropped --exclude states.dropped
+  --include-libs --dependency-reachable 1`, then asked
+  `MATCH (c:CallSite) ... RETURN analysisStatus(c), dispatchGap(c)` through both CLIs.
+- *Expected.* The build succeeds and each call answers the status its name says.
+- *Baseline* (`70f908c`): the build of this input fails,
+  `Error: Failed to convert <states.app.Broken: int run(int)>`, exit 1. One unconvertible
+  method ended the whole build: the method pass caught only an out-of-memory error, and the
+  bytecode frontend reports a failed conversion as a bare `RuntimeException`. The same holds
+  on `main`. Without `Broken`, the bodiless methods of `Hollow` failed it the same way.
+- *Candidate.* The build succeeds; both engines give the same rows for all six queries (12 of
+  12):
+
+  | Call in `States` | Callee | `analysisStatus` | `dispatchGap` |
+  | --- | --- | --- | --- |
+  | `analyzed` | `Small.read` | `ANALYZED` | |
+  | `withoutControlFlow` | `Big.run` (2,504 statements) | `ANALYZED_WITHOUT_CONTROL_FLOW` | |
+  | `abstractCallee` | `States$Shape.area` | `ABSTRACT` | `DISPATCH_UNRESOLVED` |
+  | `nativeCallee` | `States.now` | `NATIVE` | |
+  | `noBody` | `Hollow.stub` | `NO_BODY` | |
+  | `resolutionFailed` | `Broken.run` | `RESOLUTION_FAILED` | |
+  | `excluded` | `states.dropped.Dropped.read` | `EXCLUDED_BY_SCOPE` | |
+  | `external` | `String.length` | `EXTERNAL` | |
+  | `unknownMember` | `Gone.vanished` | `UNKNOWN_MEMBER` | |
+  | `reached` | `states.lib.Near.read` | `ANALYZED` | |
+  | (in `Near`) | `states.lib.Far.read` | `NOT_EXPANDED` | |
+  | `unresolved` | `Supplier.get` | `EXTERNAL` | `DISPATCH_UNRESOLVED` |
+  | `partial` | `Supplier.get` | `EXTERNAL` | `DISPATCH_PARTIAL` |
+  | `Saturated.call` | `Supplier.get` (70 lambdas reach the field) | `EXTERNAL` | `DISPATCH_SATURATED` |
+
+- *What the real build found.* Two defects the in-memory tests could not: the build abort
+  above, and a method without code recorded as `RESOLUTION_FAILED` with SootUp's
+  `NullPointerException` text where the documented status is `NO_BODY`. Both are fixed in
+  the frontend (`catchingMethodFailure`, `declaresCode`).
+- *Committed tests.* `backend/bench/completeness-states-e2e.py` with
+  `fixtures/states/expected.json`, in CI (`rust.yml`, "Every completeness status end to
+  end"): it fails when a status this fixture exists to produce is no longer in the answers.
+  `UnconvertibleBodyTest` (`:sootup`): the unconvertible body, the bodiless method, their
+  analysed neighbours, and that only SootUp's own conversion failure is a method failure;
+  it fails when either fix is removed.
+- *Not covered end to end.* `INCOMPLETE` is the recovery from an out-of-memory error inside
+  one body; no input produces it on demand, and `FoldedBodyObservationLifecycleTest` injects
+  it.
+
 **Fact classes**
 
 | Fact class | Recorded? | How a caller tells |
@@ -147,6 +197,11 @@ Committed tests:
 - Facts the JVM projection never models, such as reflective targets or the effect of a
   native method, are named only as far as the statuses above name them (`NATIVE`,
   `EXTERNAL`).
+- `ANALYZED` is a statement about the projection, not about the program: the graph is
+  context-insensitive (a helper called with several function values dispatches to all of
+  them), an array is its base type with its dimensions lost, and a value that crosses a call
+  is linked only under `--interprocedural`. A status says the body was read and projected
+  under those rules; it does not say the projection kept everything the body means.
 - JavaScript resolution is static: a call the TypeScript checker resolves to a body is not a
   gap, although JavaScript can rebind a function at run time.
 - The Apple frontend now records completeness evidence (the Graph IR trailer's `Completeness`,
@@ -487,6 +542,7 @@ What this does and does not show:
 | `benchmark/src/native.rs` stage test | bound the fixed port 18080, so it failed whenever anything else held it (a local server, a parallel test) | the stage takes its port; the test binds an ephemeral one |
 | C4 warm-up route tests (`routes.rs`) | waited on real idleness time (`C4_WARM_QUIET`) | `freeze_clock` / `advance_clock` drive the idleness clock |
 | `only_one_recoverer_repairs_a_killed_publishers_exact_files` (`cli`, `replace.rs`) | assumed the claim's `flock` free the instant its holder was dropped; a process another test thread forks keeps a copy of the locked descriptor until it execs, so both racing recoverers found the lock held (once in CI on `b57577d`; 48 of 60 runs with 16 threads spawning processes, 0 of 336 run alone) | waits for the lock where it took it for granted, and asserts what `recover` promises: never two winners, and one once nothing else holds the lock. 0 of 60 under the same pressure. `recover` itself is unchanged: declining while the lock is held is its contract |
+| `AdapterResolutionHelpersTest` (a second write of an annotation a member already has is refused) | compared two annotation nodes in the graph's iteration order, which is the hash order of ids taken from a counter every test of the JVM shares: the order moved when a new test class (`UnconvertibleBodyTest`) allocated ids first, and one full local check failed on it | the nodes are compared in id order, which is write order whatever the counter held |
 | `BoundedParallelCallSiteScanTest` (two counts in `RawCallSiteScanAssertions.kt`) | "at least one worker was aborted" held only for some interleavings: in the projection case whichever worker accounted first failed, and when that was the background worker the inline one had already finished its range; in the interruption case the workers were released together with the interrupt and could finish before the interrupted request ran again. Under four CPU hogs the base failed 0 of 34 runs and #229 6 of 84 on the first count and once in 124 on the second; one full local check failed on it | the inline worker is the one that fails and the background worker waits for it to leave; the workers are released once the request has taken the interruption (its interrupt flag is cleared and it waits again); both counts are exact, and 60 runs under the same load pass |
 
 **Verification time.** `.github/scripts/verify-affected.py` maps the changed files to the

@@ -157,9 +157,9 @@ graph.analysisStatus(callSite.callee)               // AnalysisStatus, or null w
 | `ANALYZED_WITHOUT_CONTROL_FLOW` | dataflow and calls are in the graph; branch scopes were left out for the body's size (more than 2,000 statements) | yes |
 | `ABSTRACT` | an abstract or interface method; dispatch reaches its overrides | no |
 | `NATIVE` | a native method; its effect needs a model | no |
-| `NO_BODY` | neither abstract nor native, yet without a body | no |
+| `NO_BODY` | neither abstract nor native, yet without a body: a class file whose method has no `Code` attribute, or a declaration another frontend finds without a definition | no |
 | `INCOMPLETE` | processing stopped part way (out of memory); the nodes created before are in the graph, the rest is not | no |
-| `RESOLUTION_FAILED` | the frontend could not read the body, or the class's methods; nothing of it is in the graph | no |
+| `RESOLUTION_FAILED` | the frontend could not read the body (bytecode it cannot convert: the record carries its diagnostic), or the class's methods; nothing of the body is in the graph | no |
 | `EXCLUDED_BY_SCOPE` | the class was loaded for type resolution only | no |
 | `NOT_EXPANDED` | the class was reached under a `Reachable` scope and left unread because the class budget ran out | no |
 | `EXTERNAL` | the class was never loaded: the JDK, a jar the build did not read, a class no input holds | no |
@@ -174,8 +174,11 @@ spells: a Kotlin facade call (`StringsKt.trim`) names the part that declares the
 
 Node existence never stands in for a status. A method's `ReturnNode` is created before its body
 is read, so a body the build gave up on has nodes and is `INCOMPLETE`; a body the frontend
-could not resolve has none and is `RESOLUTION_FAILED`; a method with no outgoing call and a
-method whose calls were never read are told apart only here. A graph built by a frontend before
+could not convert has the method's declaration and return and nothing else, and is
+`RESOLUTION_FAILED`, as its neighbours in the class are read (one unconvertible method used to
+end the whole build); a method with no outgoing call and a method whose calls were never read
+are told apart only here. `backend/bench/completeness-states-e2e.py` builds one jar that holds
+a call for every status but `INCOMPLETE` and each dispatch gap, and asks both engines. A graph built by a frontend before
 this evidence existed has none, and every answer is `null`: unknown, not analysed.
 
 ## Persistence
