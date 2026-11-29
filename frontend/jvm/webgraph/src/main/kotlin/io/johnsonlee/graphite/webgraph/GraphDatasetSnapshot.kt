@@ -59,7 +59,8 @@ internal object GraphFactSnapshots {
     private val snapshots = WeakHashMap<Graph, Lease>()
 
     private class Lease(
-        val dir: Path, val sourceKey: Any?, val cleanable: Cleaner.Cleanable, val factBearing: Boolean, private val seal: ByteArray?
+        val dir: Path, val sourceKey: Any?, val cleanable: Cleaner.Cleanable, val factBearing: Boolean,
+        private val seal: ByteArray?, val foldReport: Path?
     ) {
         // Retain the explicit handles as long as a live bound graph can be queried or saved.
         var inputs: List<GraphDatasetSnapshot> = emptyList()
@@ -104,13 +105,13 @@ internal object GraphFactSnapshots {
                 Files.createDirectory(pinned.resolve("generation")).also { copyEntries(source, it, link = true) }
             } else source.toRealPath()
             Files.createDirectory(view)
-            pinReaderFiles(generation, view, readOnlyMount)
+            val foldReport = pinReaderFiles(generation, view, readOnlyMount)
             if (key != null) requireGeneration(source, key) else verifyPinnedEntries(source, generation)
             val seal = if (factBearing) readSeal(generation) else null
             GraphReaderCaches.register(view, source, key, factBearing)
             val graph = loader(view)
             val cleanup = cleaner.register(graph, Runnable { closeView(pinned, view) })
-            val lease = Lease(generation, key, cleanup, factBearing, seal)
+            val lease = Lease(generation, key, cleanup, factBearing, seal, foldReport)
             synchronized(snapshots) { snapshots[graph] = lease }
             transferred = true
             return graph
@@ -120,15 +121,24 @@ internal object GraphFactSnapshots {
     }
 
     /** A mounted read-only volume cannot be replaced by a Graphite publisher and needs no writable sibling. */
-    internal fun pinReaderFiles(generation: Path, view: Path, readOnlyMount: Boolean) {
+    internal fun pinReaderFiles(generation: Path, view: Path, readOnlyMount: Boolean): Path? {
+        var foldReport: Path? = null
         Files.list(generation).use { files ->
             files.filter { it.fileName.toString() in graphFiles && !it.fileName.toString().startsWith(FACT_PREFIX) }
                 .filter(Files::isRegularFile).forEach { path ->
                     val target = view.resolve(path.fileName)
                     val original = path.toRealPath()
                     if (readOnlyMount) Files.createSymbolicLink(target, original) else Files.createLink(target, original)
+                    if (path.fileName.toString() == FOLD_REPORT_FILE) foldReport = target
                 }
         }
+        return foldReport
+    }
+
+    /** A new analysis owns its report. Reserializing a loaded graph keeps the report from that exact source generation. */
+    fun copyFoldReport(graph: Graph, stage: Path) {
+        val report = synchronized(snapshots) { snapshots[graph] }?.foldReport ?: return
+        Files.copy(report, stage.resolve(FOLD_REPORT_FILE))
     }
 
     private fun closeView(root: Path, view: Path) {

@@ -102,6 +102,30 @@ class BuildGraphPublicationTest {
     }
 
     @Test
+    fun ordinaryResaveKeepsOnlyTheLoadedGenerationsFoldReport() = atTarget { path ->
+        val expected = """{"version":1,"folds":[],"statementsRemoved":0,"methods":[]}"""
+        for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
+            GraphStore.save(graph(1), path)
+            Files.writeString(path.resolve(FOLD_REPORT_FILE), expected)
+            GraphStore.openDataset(path, mode).use { old ->
+                val copy = path.resolveSibling("copy-$mode")
+                GraphStore.save(old.graph, path)
+                assertEquals(expected, Files.readString(path.resolve(FOLD_REPORT_FILE)))
+                GraphStore.save(graph(2), path)
+                assertTrue(Files.notExists(path.resolve(FOLD_REPORT_FILE)))
+                Files.writeString(path.resolve(FOLD_REPORT_FILE), "report from another generation")
+                GraphStore.save(old.graph, copy)
+                assertEquals(expected, Files.readString(copy.resolve(FOLD_REPORT_FILE)))
+                Files.writeString(copy.resolve(FOLD_REPORT_FILE), "unrelated destination report")
+                GraphStore.save(old.graph, copy)
+                assertEquals(expected, Files.readString(copy.resolve(FOLD_REPORT_FILE)))
+                GraphStore.newFactSession().use { GraphStore.saveBuild(graph(3), it, copy, null) }
+                assertTrue(Files.notExists(copy.resolve(FOLD_REPORT_FILE)))
+            }
+        }
+    }
+
+    @Test
     fun ordinarySaveCanSafelyReadItsMappedSourceWhileSerializingTheReplacement() = atTarget { path ->
         GraphStore.save(graph(7), path)
         val restored = GraphStore.loadMapped(path)

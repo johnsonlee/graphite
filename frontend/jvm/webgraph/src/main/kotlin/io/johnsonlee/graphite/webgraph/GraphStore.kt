@@ -525,6 +525,7 @@ object GraphStore {
         if (GraphFactSnapshots.preserve(graph, dir)) return
         publishBuildGraph(dir, ExclusiveGraphRename.current()::exchange, allowExistingFacts = false) { stage ->
             saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION)
+            GraphFactSnapshots.copyFoldReport(graph, stage)
         }
     }
 
@@ -576,7 +577,7 @@ object GraphStore {
             saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION)
             val binding = factBaseBinding(stage)
             writeFactDataset(stage, session.finish(binding), null, binding)
-            if (foldReport != null) Files.writeString(stage.resolve("graph.folds.json"), foldReport)
+            if (foldReport != null) Files.writeString(stage.resolve(FOLD_REPORT_FILE), foldReport)
         }
     }
 
