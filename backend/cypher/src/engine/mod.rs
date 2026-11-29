@@ -700,7 +700,7 @@ impl GraphContext for Executor {
         }
         self.graph(rel.source)
             .comparison(&rel.edge)
-            .map(|c| (format!("{:?}", c.op), c.comparand))
+            .map(|c| (c.op.name().into(), c.comparand))
     }
     fn node_labels(&self, node: NodeRef) -> Vec<&'static str> {
         if self.property_graph.is_some() {
