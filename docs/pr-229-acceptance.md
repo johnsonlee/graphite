@@ -59,7 +59,7 @@ chain is a use-case acceptance test. What is not solved is stated as not solved.
 | 3 | Data safety and corruption | Addressed, with an explicit contract: same-size damage is detected only by verification | `truncation.txt`, `bitflip-fuzz.txt`, `jvm-storage-safety.txt` |
 | 4 | JVM/Rust error and JSON drift | Addressed for every case the differential covers (60 of 228 diverged at baseline, 0 now). Full engine equivalence is not proven | `cli-differential.txt` |
 | 5 | Query service: paging, wide hierarchy, capabilities | Addressed, with stated limits | `query-service.txt` |
-| 6 | Memory/scale: process-wide ids, max-id-sized indexes | Repeated-build drift fixed. The max-id sizing is kept and pinned as a contract. Matched multi-graph measurements exist for Linux and do not reproduce the review's two findings; performance is **not accepted** | `repeated-builds.txt`, `performance-linux.txt` |
+| 6 | Memory/scale: process-wide ids, max-id-sized indexes | Repeated-build drift fixed. Every writer bounds the id space by the node count (the loader numbers from 1, the importer refuses a gap, the JVM writer refuses a span past 4× the nodes or 2^20 more), so every per-id index is proportional to the node count. On the final head the 73-case multi-graph pressure protocol passes the repository's p50, p95, CPU and RSS rules in both orders (author-run, Linux) | section 6 |
 | 7 | Engineering: scheduling-sensitive tests, slow verification | Nine scheduling- or order-sensitive tests made deterministic, and the product race one of them exposed fixed. The complete path is measured per job and task; its two serial stages run in parallel (locally 9.4→7.2 min and 2.1→1.1 min; hosted medians 17.5→16.4 min for the unit-test job and 18.4→16.1 for the Rust job, over 10 to 18 runs a side). The longest job, the benchmark, is unchanged | section 7 |
 | 8 | Framework-semantic extension layer | The documented extension write API now exists (it did not), and a framework layer exists at read time: container rules as data, with two views over what a graph persists, endpoints and dependency-injection wiring (REST, MCP, capabilities). No frontend knows a framework | section 8 |
 
@@ -554,7 +554,61 @@ one lookup), which keeps the readers' hot paths as they were; a sparse layout wa
 not built, because it buys nothing for a graph inside the bound and adds a branch to every
 node lookup. A graph saved before the bound, however sparse, still loads.
 
-**Performance: measured on Linux, not accepted.** `performance-linux.txt` holds the runs
+**Performance on the final head: every case inside the repository's tolerances.** The
+73-case multi-graph pressure protocol (`graphite-benchmark local-query --workload regression
+--mode measure`: every request spans 64 graphs, concurrency 4, 2 warm-ups and 20 pressure
+samples per case and arm, then 40 isolated samples at concurrency 1 for a case whose pressure
+p50 is under 100 ms; nearest-rank quantiles, complete responses), base `70f908c` against the
+release binary of `29f2191` (this PR's Rust sources), on 64 graphs the base built from the
+four pinned JARs (legacy layout; `graphs.tsv` SHA-256 `0ff097e6…980eed`), once in each order
+(binaries: base `560f1641…fb3342`, candidate `8c86fb2e…b0e089`). Judged by the rules of `CLAUDE.md`,
+declared before the run: a latency within 100 ms or 5% of the base; p50 and p95 as intervals
+over the two base and the two candidate cells (FAIL only when every candidate cell is past
+every base cell by more than the tolerance); a cheap case's tail from the isolated stage, with
+its pressure p95 as a collision bound; CPU and peak RSS within 5%.
+
+| | Result |
+| --- | --- |
+| p50, 73 cases | PASS 73, INDETERMINATE 0, FAIL 0 |
+| p95, 73 cases (isolated stage for the 66 cheap ones) | PASS 73, INDETERMINATE 0, FAIL 0 |
+| collision bound, 66 cheap cases | PASS 66 |
+| errors, incomplete responses | none in either order |
+
+The seven cases with a pressure p50 of 50 ms or more, ms, base AB/BA → candidate AB/BA:
+
+| Case | p50 | p95 |
+| --- | --- | --- |
+| `shape-group-count` | 267.7/269.9 → 252.8/211.4 | 335.1/363.9 → 290.8/296.7 |
+| `shape-with-aggregate` | 246.5/251.0 → 252.0/222.9 | 318.4/276.4 → 298.6/281.9 |
+| `shape-count-traversal` | 168.1/164.2 → 166.7/161.8 | 185.8/212.0 → 200.9/209.2 |
+| `schema-relationship-histogram` | 166.1/172.8 → 184.2/157.9 | 315.6/358.6 → 350.2/312.1 |
+| `shape-equality` | 123.7/121.8 → 130.7/123.6 | 133.0/159.0 → 165.0/148.8 |
+| `shape-traverse-filtered` | 78.9/82.0 → 83.0/84.4 | 90.9/121.7 → 101.9/105.0 |
+| `targeted/global-wide-four-properties` | 67.0/75.5 → 76.4/81.2 | 100.6/140.3 → 111.6/137.7 |
+
+| Resource (base AB/BA → candidate AB/BA) | | Per order | Within +5% |
+| --- | --- | --- | --- |
+| Load CPU | 49.32/48.43 → 50.80/49.77 s | +3.0% / +2.8% | PASS |
+| Load peak RSS | 3.65/3.70 → 3.66/3.68 GiB | +0.2% / −0.3% | PASS |
+| Query-lifetime CPU | 86.77/89.20 → 88.72/87.18 s | +2.3% / −2.3% | PASS |
+| Query-lifetime peak RSS | 4.82/4.70 → 4.82/4.79 GiB | −0.1% / +2.0% | PASS |
+| Pressure-stage CPU | 26.06/27.21 → 27.12/25.81 s | +4.1% / −5.1% | PASS |
+| Pressure-stage wall | 7.88/8.08 → 7.88/7.49 s | +0.1% / −7.3% | PASS |
+
+The three cases the review found slower on macOS (`shape-group-count`,
+`shape-count-traversal`, `shape-with-aggregate`) are not slower here in either order. The load
+CPU is 3% above the base in both orders, inside the limit and the one difference that repeats.
+What limits this evidence: it is author-run on a 4-vCPU cloud container that the protocol
+saturates (4 workers on 4 processors), with one server process per arm and order, so it
+applies the repository's rules to a host that is not the reference machine; the hosted
+benchmark job runs each revision's own graphs and reports its timings without gating on them.
+The JVM side is covered by the large-corpus gates of `:webgraph:largeCorpusTest` (whole-JAR
+build, save, mapped load and query within their limits), which pass on this head. The reports
+and the judging script are kept with this PR's records (`final-pressure/`), not in the tree.
+
+**Earlier measurements (`6925e90`, `performance-linux.txt`).**
+
+`performance-linux.txt` holds the runs
 below, with every case. They are author-run observations on a 4-vCPU cloud container; they are
 not the repository's fixture64 gates and they do not establish acceptance.
 
