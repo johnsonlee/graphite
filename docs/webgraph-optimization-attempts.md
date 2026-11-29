@@ -24506,3 +24506,46 @@ in every run.
 place. What the three attempts show together: a per-record or per-request cost of a few
 instructions is invisible to a latency comparison on a host that cannot hold still and plain
 in a count, per case, of what the engine executed.
+
+### Attempt332 — the request body is parsed once (2026-11-29)
+
+**Operation and workload:** the three Cypher routes of the HTTP service (`/api/cypher`,
+`/api/graphs/{id}/cypher`, `/api/cypher/graphs`); every request of the 73-case workload.
+
+**Hypothesis.** Attempt330 removed what a connection costs, and a client that keeps its
+connection never paid that. On a kept connection the candidate still executes about 24,000
+instructions more than the base for a zero-hit request over 8 graphs (230,000 → 255,000),
+6,500 of them in the handler before the query runs. Each reader of the JSON body
+(`read_dialect`, `read_query`, `read_timeout`) parses the body for itself, query text
+included: three parses in the base, and #229's `read_offset` made it four (five on the
+graph-selecting route, which parsed once more for its own fields). One parse, whose fields
+every reader takes, is less than the base did.
+
+**Parent:** Attempt331 (`8d452661…e37566`). **Base:** `70f908c` (`560f1641…fb3342`).
+**Candidate:** `17a734e2…9add431`. **Method.** Attempt329's counting, on one kept connection
+(HTTP/1.1 keep-alive, three unmeasured requests, then seven counted), `zero/global-wide-four-
+properties` over every eighth graph of the corpus, by function; and the 64-graph, 73-case
+count of the cumulative candidate under Attempt333.
+
+| One request on a kept connection, 8 graphs | whole request (median of 7) | the handler, inclusive |
+| --- | ---: | ---: |
+| base | 230,800 | 26,984 |
+| parent | 255,334 | 33,454 |
+| candidate | 233,541 | 15,194 |
+
+**Change.** `BodyFields::parse` once per request in each of the three handlers; the four
+readers take the parsed fields. A body with no fields (blank, not JSON, JSON that is not an
+object) leaves every reader to the query string, as each parse did.
+
+**Correctness and stability.** `every_reader_takes_its_field_from_the_one_parse_or_from_the_query_string`
+holds the four readers to one body and to seven field-less ones, with a null field and a
+field of the wrong type; the readers' earlier tests are unchanged in what they assert. The
+1,103 workspace tests pass; `parity.py` (1,057 of 1,057 against the Kotlin server), the two
+CLI differentials (238 of 238 each), `mcp-smoke.py` (41) and `wiring-e2e.py` pass on the
+cumulative candidate.
+
+**Query p50/p95, end-to-end time, CPU, RSS:** on the cumulative candidate
+(`docs/pr-229-acceptance.md`, section 6).
+
+**Decision: kept.** The handler does less than half of what the base's did, for every
+request, kept connection or not.

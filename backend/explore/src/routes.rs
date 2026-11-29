@@ -1410,7 +1410,7 @@ async fn schema_response(
     grouped_output: bool,
 ) -> Response {
     let limit = schema_pattern_limit(q);
-    let timeout = match read_timeout("", q) {
+    let timeout = match read_timeout(&BodyFields::none(), q) {
         Ok(t) => t,
         Err(r) => return r,
     };
@@ -1771,27 +1771,42 @@ async fn all_c4(State(s): St, Query(q): Query<Params>, headers: HeaderMap) -> Re
 // Cypher
 // ---------------------------------------------------------------------------
 
-/// POST prefers a JSON body field, falling back to the query parameter.
-fn read_query(body: &str, q: &Params) -> Option<String> {
-    if !body.trim().is_empty() {
-        if let Ok(J::Object(o)) = serde_json::from_str::<J>(body) {
-            if let Some(s) = o.get("query").and_then(|v| v.as_str()) {
-                return Some(s.to_string());
-            }
+/// The fields of a JSON request body, parsed once for every reader of them. An empty body,
+/// one that is not JSON and one that is not an object have none, and each reader then falls
+/// back to the query string. Each reader used to parse the body for itself: four parses of
+/// the query text per Cypher request once the page offset joined them (Attempt332).
+struct BodyFields(Option<Map<String, J>>);
+
+impl BodyFields {
+    fn parse(text: &str) -> Self {
+        match serde_json::from_str::<J>(text) {
+            Ok(J::Object(fields)) => Self(Some(fields)),
+            _ => Self(None),
         }
     }
-    q.get("query").cloned()
+
+    /// A request that has no body to read: only the query string speaks.
+    fn none() -> Self {
+        Self(None)
+    }
+
+    fn get(&self, field: &str) -> Option<&J> {
+        self.0.as_ref()?.get(field)
+    }
+}
+
+/// POST prefers a JSON body field, falling back to the query parameter.
+fn read_query(body: &BodyFields, q: &Params) -> Option<String> {
+    match body.get("query").and_then(|v| v.as_str()) {
+        Some(query) => Some(query.to_string()),
+        None => q.get("query").cloned(),
+    }
 }
 
 /// JSON dialect fields take precedence over URL parameters. Invalid values never execute.
 #[allow(clippy::result_large_err)]
-fn read_dialect(body: &str, q: &Params) -> Result<CypherDialect, Response> {
-    let parsed = serde_json::from_str::<J>(body).ok();
-    let value = parsed
-        .as_ref()
-        .and_then(|v| v.as_object())
-        .and_then(|o| o.get("dialect"));
-    let raw = match value {
+fn read_dialect(body: &BodyFields, q: &Params) -> Result<CypherDialect, Response> {
+    let raw = match body.get("dialect") {
         Some(J::String(s)) => Some(s.as_str()),
         Some(_) => {
             return Err(error_json(
@@ -1807,20 +1822,13 @@ fn read_dialect(body: &str, q: &Params) -> Result<CypherDialect, Response> {
 }
 
 #[allow(clippy::result_large_err)]
-fn read_timeout(body: &str, q: &Params) -> Result<Option<u64>, Response> {
+fn read_timeout(body: &BodyFields, q: &Params) -> Result<Option<u64>, Response> {
     const BAD: &str = "'timeoutMs' must be a positive integer";
-    let raw: Option<String> = if !body.trim().is_empty() {
-        match serde_json::from_str::<J>(body) {
-            Ok(J::Object(o)) => match o.get("timeoutMs") {
-                Some(J::Null) | None => q.get("timeoutMs").cloned(),
-                Some(J::Number(n)) => Some(n.to_string()),
-                Some(J::String(s)) => Some(s.clone()),
-                Some(_) => return Err(error_json(StatusCode::BAD_REQUEST, BAD)),
-            },
-            _ => q.get("timeoutMs").cloned(),
-        }
-    } else {
-        q.get("timeoutMs").cloned()
+    let raw: Option<String> = match body.get("timeoutMs") {
+        Some(J::Null) | None => q.get("timeoutMs").cloned(),
+        Some(J::Number(n)) => Some(n.to_string()),
+        Some(J::String(s)) => Some(s.clone()),
+        Some(_) => return Err(error_json(StatusCode::BAD_REQUEST, BAD)),
     };
     match raw {
         None => Ok(None),
@@ -2031,6 +2039,7 @@ async fn cypher_one(
     Query(q): Query<Params>,
     body: String,
 ) -> Response {
+    let body = BodyFields::parse(&body);
     let dialect = match read_dialect(&body, &q) {
         Ok(d) => d,
         Err(r) => return r,
@@ -2068,6 +2077,7 @@ async fn cypher_one(
 }
 
 async fn cypher_all(State(s): St, Query(q): Query<Params>, body: String) -> Response {
+    let body = BodyFields::parse(&body);
     let dialect = match read_dialect(&body, &q) {
         Ok(d) => d,
         Err(r) => return r,
@@ -2102,12 +2112,12 @@ async fn cypher_all(State(s): St, Query(q): Query<Params>, body: String) -> Resp
 }
 
 async fn cypher_graphs(State(s): St, Query(q): Query<Params>, body: String) -> Response {
+    let body = BodyFields::parse(&body);
     let dialect = match read_dialect(&body, &q) {
         Ok(d) => d,
         Err(r) => return r,
     };
-    let parsed: Option<J> = serde_json::from_str(&body).ok();
-    let obj = parsed.as_ref().and_then(|j| j.as_object());
+    let obj = body.0.as_ref();
     let query = match read_query(&body, &q) {
         Some(query) if !query.trim().is_empty() => query.trim().to_string(),
         _ => return cypher_request_error("Missing 'query' parameter"),
@@ -2416,16 +2426,13 @@ fn drop_leading_rows(result: &mut graphite_cypher::engine::QueryResult, offset: 
 /// `offset`: the number of leading rows a page skips, from the JSON body or the query
 /// string; absent means the first page.
 #[allow(clippy::result_large_err)]
-fn read_offset(body: &str, q: &Params) -> Result<usize, Response> {
+fn read_offset(body: &BodyFields, q: &Params) -> Result<usize, Response> {
     const BAD: &str = "'offset' must be a non-negative integer";
-    let raw = match serde_json::from_str::<J>(body) {
-        Ok(J::Object(o)) => match o.get("offset") {
-            None | Some(J::Null) => q.get("offset").cloned(),
-            Some(J::Number(n)) => Some(n.to_string()),
-            Some(J::String(s)) => Some(s.clone()),
-            Some(_) => return Err(error_json(StatusCode::BAD_REQUEST, BAD)),
-        },
-        _ => q.get("offset").cloned(),
+    let raw = match body.get("offset") {
+        None | Some(J::Null) => q.get("offset").cloned(),
+        Some(J::Number(n)) => Some(n.to_string()),
+        Some(J::String(s)) => Some(s.clone()),
+        Some(_) => return Err(error_json(StatusCode::BAD_REQUEST, BAD)),
     };
     match raw {
         None => Ok(0),
@@ -3409,11 +3416,12 @@ mod tests {
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
         }
         for dialect in [json!(false), json!(null), json!(42)] {
-            assert!(read_dialect(&json!({"dialect":dialect}).to_string(), &Params::new()).is_err());
+            let body = BodyFields::parse(&json!({"dialect":dialect}).to_string());
+            assert!(read_dialect(&body, &Params::new()).is_err());
         }
         assert_eq!(
             read_dialect(
-                "{}",
+                &BodyFields::parse("{}"),
                 &Params::from([("dialect".into(), "opencypher-m23".into())])
             )
             .unwrap(),
@@ -3421,7 +3429,7 @@ mod tests {
         );
         assert_eq!(
             read_dialect(
-                "{\"dialect\":\"graphite\"}",
+                &BodyFields::parse("{\"dialect\":\"graphite\"}"),
                 &Params::from([("dialect".into(), "opencypher-m23".into())])
             )
             .unwrap(),
@@ -4441,26 +4449,65 @@ mod tests {
     fn query_is_read_from_body_then_query_string() {
         let mut q = Params::new();
         q.insert("query".into(), "RETURN 2".into());
-        assert_eq!(
-            read_query(r#"{"query":"RETURN 1"}"#, &q).unwrap(),
-            "RETURN 1"
+        let read = |body: &str, q: &Params| read_query(&BodyFields::parse(body), q);
+        assert_eq!(read(r#"{"query":"RETURN 1"}"#, &q).unwrap(), "RETURN 1");
+        assert_eq!(read("", &q).unwrap(), "RETURN 2");
+        assert_eq!(read("not json", &q).unwrap(), "RETURN 2");
+        assert!(read("", &Params::new()).is_none());
+    }
+
+    /// The body is parsed once and every reader takes its field from that parse. A body
+    /// with no fields (blank, not JSON, JSON that is not an object) leaves each of them to
+    /// the query string, as each did when it parsed the body for itself.
+    #[test]
+    fn every_reader_takes_its_field_from_the_one_parse_or_from_the_query_string() {
+        let q = Params::from([
+            ("query".into(), "RETURN 2".into()),
+            ("timeoutMs".into(), "40".into()),
+            ("offset".into(), "7".into()),
+            ("dialect".into(), "opencypher-m23".into()),
+        ]);
+        let body = BodyFields::parse(
+            r#"{"query":"RETURN 1","timeoutMs":25,"offset":"3","dialect":"graphite"}"#,
         );
-        assert_eq!(read_query("", &q).unwrap(), "RETURN 2");
-        assert_eq!(read_query("not json", &q).unwrap(), "RETURN 2");
-        assert!(read_query("", &Params::new()).is_none());
+        assert_eq!(read_query(&body, &q).unwrap(), "RETURN 1");
+        assert_eq!(read_timeout(&body, &q).ok().unwrap(), Some(25));
+        assert_eq!(read_offset(&body, &q).ok().unwrap(), 3);
+        assert_eq!(read_dialect(&body, &q).unwrap(), CypherDialect::Graphite);
+        for fieldless in ["", "   ", "not json", "[1]", "\"text\"", "null", "{}"] {
+            let body = BodyFields::parse(fieldless);
+            assert_eq!(read_query(&body, &q).unwrap(), "RETURN 2", "{fieldless:?}");
+            assert_eq!(read_timeout(&body, &q).ok().unwrap(), Some(40));
+            assert_eq!(read_offset(&body, &q).ok().unwrap(), 7);
+            assert_eq!(
+                read_dialect(&body, &q).unwrap(),
+                CypherDialect::OpenCypherM23
+            );
+        }
+        // A null field is an absent one for the two that say so; a field of another type is refused.
+        let nulls = BodyFields::parse(r#"{"timeoutMs":null,"offset":null}"#);
+        assert_eq!(read_timeout(&nulls, &q).ok().unwrap(), Some(40));
+        assert_eq!(read_offset(&nulls, &q).ok().unwrap(), 7);
+        let wrong = BodyFields::parse(r#"{"timeoutMs":[1],"offset":{},"dialect":1,"query":2}"#);
+        assert!(read_timeout(&wrong, &q).is_err());
+        assert!(read_offset(&wrong, &q).is_err());
+        assert!(read_dialect(&wrong, &q).is_err());
+        assert_eq!(read_query(&wrong, &q).unwrap(), "RETURN 2");
+        assert_eq!(
+            read_timeout(&BodyFields::none(), &q).ok().unwrap(),
+            Some(40)
+        );
     }
 
     #[test]
     fn timeout_must_be_a_positive_integer() {
         let q = Params::new();
-        assert_eq!(read_timeout("", &q).ok().unwrap(), None);
-        assert_eq!(
-            read_timeout(r#"{"timeoutMs":25}"#, &q).ok().unwrap(),
-            Some(25)
-        );
-        assert!(read_timeout(r#"{"timeoutMs":0}"#, &q).is_err());
-        assert!(read_timeout(r#"{"timeoutMs":"x"}"#, &q).is_err());
-        assert!(read_timeout(r#"{"timeoutMs":true}"#, &q).is_err());
+        let read = |body: &str| read_timeout(&BodyFields::parse(body), &q).ok();
+        assert_eq!(read(""), Some(None));
+        assert_eq!(read(r#"{"timeoutMs":25}"#), Some(Some(25)));
+        assert_eq!(read(r#"{"timeoutMs":0}"#), None);
+        assert_eq!(read(r#"{"timeoutMs":"x"}"#), None);
+        assert_eq!(read(r#"{"timeoutMs":true}"#), None);
     }
 
     #[test]
