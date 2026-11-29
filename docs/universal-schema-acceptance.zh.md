@@ -83,4 +83,6 @@
 
 本地 real64 准备已完成全部 64 张图，包括来源身份、mapped 检查、事实 payload 摘要及资格校验。首次原生回放使用 debug 二进制，在加载 61 张图后超过 300 秒就绪期限，没有发送查询。这次失败单独保留，不能据此判定相对于 release 历史基线的回归。来自同一 `f1532a7f` 源码的 release 构建随后在原期限内注册全部 64 张图，并以四并发完成 73 个查询用例。每个请求均查询全部 64 张图，返回 HTTP 200，完整响应与封存的 `a65c8cb6` 基线一致，包括值、行序及图归属，没有错误或跳过用例。这批新生成的图包含 19,438,099 个节点及 64 个单独核对的生产输入/资格 scope。集成 checkout 独立核验了最终证据清单中的全部 398 个文件。证据位于 `/private/tmp/graphite-real64-oracle.KXwqducg/`，主要结果为 `full/result.json` 和 `full/evidence-final.sha256`。这证明了所声明的本地正确性回放，不是 Linux 执行或延迟/资源验收。
 
+同一批 real64 图还通过未计时的 `/api/facts` 检查。库存返回 64 个独立 scope，与已持久化目录和快照摘要完全一致。单行选择仍匹配全部 64 张图；随后两页各 32 行，按请求顺序返回全部 `ResolutionContext`，没有重复或遗漏。沿引用返回的 64 个 `ResolutionInput` 与独立解码的源记录逐项一致，包括 scope、输入位置和分片摘要。每个响应保留正确的基础绑定与 generation。证据位于 `/private/tmp/graphite-final-gate.HeHCoWbW/`。这些检查不证明持续负载延迟、真实 64 图负载下的取消或 CPU/RSS 验收。旧基线没有通用事实端点，不能为该端点虚构相对性能恢复百分比。
+
 生产事实 benchmark 适配器已独立为 [draft PR #237](https://github.com/johnsonlee/graphite/pull/237)，须独立审核并进入可信目标分支后才能做正式比较。目前未声称代表性多图性能/资源验收通过或整体完成。
