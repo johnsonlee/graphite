@@ -60,6 +60,11 @@ kover {
 kotlin.sourceSets.named("test") { kotlin.srcDir(rootProject.file("benchmark/jvm/src/main/kotlin")) }
 kotlin.sourceSets.named("jmh") { kotlin.srcDir(rootProject.file("benchmark/jvm/src/main/kotlin")) }
 
+// Test the compiled fork hook under the ordinary test worker and coverage agent.
+kotlin.target.compilations.named("test") {
+    associateWith(kotlin.target.compilations.getByName("jmh"))
+}
+
 val androidIntegrationFixture: Configuration by configurations.creating
 androidIntegrationFixture.isTransitive = false
 val androidDeclaredTypesFixture: Configuration by configurations.creating

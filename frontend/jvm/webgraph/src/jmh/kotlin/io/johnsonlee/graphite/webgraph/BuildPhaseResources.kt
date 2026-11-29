@@ -6,10 +6,17 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 
 /** The trusted SingleShot iteration runs inside the actual analysis/save JVM fork. */
-internal class BuildPhaseResources(private val output: Path) {
+internal class BuildPhaseResources(
+    private val output: Path,
+    private val procRoot: Path,
+    private val environment: Map<String, String>,
+    private val mountType: ((Path) -> String)?
+) {
+    constructor(output: Path) : this(output, Path.of("/proc"), System.getenv(), null)
+
     private val pid = ProcessHandle.current().pid()
-    private val proc = Path.of("/proc", pid.toString())
-    private val leaf = System.getenv("GRAPHITE_PHASE_LEAF")?.let(Path::of)
+    private val proc = procRoot.resolve(pid.toString())
+    private val leaf = environment["GRAPHITE_PHASE_LEAF"]?.let(Path::of)
     private val sample = linkedMapOf<String, Any?>(
         "stage" to "build-save-real64", "pid" to pid,
         "boundary" to "JMH iteration setup through completed usable save and mapped verification",
@@ -32,9 +39,9 @@ internal class BuildPhaseResources(private val output: Path) {
         .substringAfterLast(')').trim().split(Regex("\\s+"))[19].toLong()
 
     private fun cpu(): Map<String, Long> {
-        val group = requireNotNull(leaf) { System.getenv("GRAPHITE_PHASE_ERROR") ?: "No delegated Linux CPU cgroup" }
-        val root = requireNotNull(System.getenv("GRAPHITE_PHASE_ROOT")) { "No controller-owned fork cgroup root" }
-        require(group == Path.of(root).resolve("fork-$pid") && Files.getFileStore(group).type() == "cgroup2") {
+        val group = requireNotNull(leaf) { environment["GRAPHITE_PHASE_ERROR"] ?: "No delegated Linux CPU cgroup" }
+        val root = requireNotNull(environment["GRAPHITE_PHASE_ROOT"]) { "No controller-owned fork cgroup root" }
+        require(group == Path.of(root).resolve("fork-$pid") && (mountType?.invoke(group) ?: Files.getFileStore(group).type()) == "cgroup2") {
             "Not the dedicated cgroup for this fork"
         }
         val members = Files.readAllLines(group.resolve("cgroup.procs"))
@@ -62,7 +69,7 @@ internal class BuildPhaseResources(private val output: Path) {
         sample["javaRuntimeVersion"] = System.getProperty("java.runtime.version")
         sample["javaExecutable"] = observe("javaExecutable") { Path.of(System.getProperty("java.home"), "bin", "java").toRealPath().toString() }
         sample["pidStartTicks"] = startTicks
-        sample["bootId"] = observe("bootId") { Files.readString(Path.of("/proc/sys/kernel/random/boot_id")).trim() }
+        sample["bootId"] = observe("bootId") { Files.readString(procRoot.resolve("sys/kernel/random/boot_id")).trim() }
         sample["cgroup"] = leaf?.toString()
         sample["executionValid"] = false
         sample["status"] = "started"
