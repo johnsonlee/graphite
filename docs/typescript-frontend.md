@@ -193,7 +193,7 @@ length of a spread from an unknown iterable remain outside this analysis.
 
 The Web frontend writes interchange v3 with the required capability
 `graphite.dataset/2`. Use `--interchange-version 2` to produce the previous
-`graphite.dataset/1` format for an older consumer. Its four families use the namespace
+`graphite.dataset/1` format for an older consumer. Both versions publish these four families in the namespace
 `graphite.web.emitted-js` and version `1`.
 
 | Family | What a record represents |
@@ -214,10 +214,20 @@ evaluated at multiple modeled call sites.
 graphite facts select app.graphite --namespace graphite.web.emitted-js --name CallSyntax --version 1
 ```
 
-V3 records a direct basis for the extraction run. That basis describes the
-static analyzer’s output, including modeled evaluations. Its four coverage
-claims retain the exact historical family, domain, conditions and gaps.
-The qualification stream has its own counts. See the [v3 catalogue format](universal-schema-catalog-v3.md).
+V3 also publishes one `EvaluationInputs` record and the `CallArgumentModel/1`
+rule definition. The input record identifies the producing run, its compiler and
+analysis options, and the count and digest of its complete selected input manifest.
+Each `InputFile` supplies a manifest entry, including skipped inputs.
+
+Input and syntax observations have direct run evidence. Every `CallEvaluation`
+has a shared derived basis for the execution of `CallArgumentModel/1` over
+the selected program. Its premises are the `EvaluationInputs` record and the
+coverage claim for the selected input inventory. A caller can follow each
+evaluation’s `site` and optional `parameter_implementation` references for
+the specific syntax and selected declaration. The shared basis describes the
+whole model run; it does not enumerate every data dependency of an individual
+argument. All four original coverage claims retain their family, domain,
+conditions and gaps. See the [v3 catalogue format](universal-schema-catalog-v3.md).
 
 The importer also reads legacy interchange v1. For v2 and v3, `facts` carries a
 typed `spec`, `records`, and a `producerNodeScope` starting with `producer:`.

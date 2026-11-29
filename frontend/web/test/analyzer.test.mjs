@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
@@ -1091,6 +1092,7 @@ test('source inventory preserves unused native identities, explicit operands and
   assert.deepEqual(graph.requiredCapabilities,['graphite.dataset/2']);
   const claims = graph.facts.qualificationItems.filter(item => item.kind === 'claim');
   assert.equal(spec.qualification.counts.claims,claims.length);
+  assert.deepEqual(spec.qualification.counts,{runs:1,bases:2,batches:0,batch_members:0,assignments:5,domains:1,claims:4});
   assert.deepEqual(claims.map(c => c.coverage.kind), ['complete','partial','partial','partial']);
   assert.deepEqual(claims.map(c => c.legacy_domain), spec.coverage.map(c => c.domain));
   assert.deepEqual(graph.facts.qualificationItems.find(i => i.kind === 'basis').source.run,
@@ -1103,7 +1105,7 @@ test('source inventory preserves unused native identities, explicit operands and
   assert.ok(inputs.every(row=>/^[0-9a-f]{64}$/.test(row.roles.text_sha256.value)));
   assert.equal(spec.runs[0].options.positions,'UTF-16 code units [start,end)');
   assert.deepEqual(spec.coverage.map(c=>c.coverage.kind),['complete','partial','partial','partial']);
-  assert.deepEqual(spec.families.map(f=>f.count),[3,4,5,5]);
+  assert.deepEqual(spec.families.map(f=>f.count),[3,4,5,5,1,0]);
   const unused = decls.filter(d=>d.roles.name?.value==='unused');
   assert.equal(unused.length,2);
   assert.notDeepEqual(unused[0].roles.file.value,unused[1].roles.file.value);
@@ -1144,8 +1146,49 @@ test('source inventory preserves unused native identities, explicit operands and
 test('an empty parsed module advertises complete zero families and a content-bound scope', t => {
   const root = fixture(t, {'main.mjs':'// nothing to call'});
   const before = analyze(root).facts;
-  assert.deepEqual(before.spec.families.map(f=>f.count),[1,0,0,0]);
+  assert.deepEqual(before.spec.families.map(f=>f.count),[1,0,0,0,1,0]);
+  assert.deepEqual(before.spec.qualification.counts,{runs:1,bases:2,batches:0,batch_members:0,assignments:5,domains:1,claims:4});
   assert.ok(before.spec.coverage.every(c=>c.coverage.kind==='complete'));
   fs.writeFileSync(path.join(root,'main.mjs'),'// changed text');
   assert.notEqual(analyze(root).facts.spec.scope,before.spec.scope);
+});
+
+test('an unchanged call syntax can have different modeled argument values in different input contexts', t => {
+  const caller = "import {f} from './impl.mjs'; f();";
+  const evaluate = declaration => {
+    const dir = fixture(t, {'caller.mjs': caller, 'impl.mjs': declaration});
+    const graph = analyze(dir);
+    const rows = graph.facts.records;
+    const row = name => rows.find(r => r.reference.definition.name === name);
+    const site = row('CallSyntax'), evaluation = row('CallEvaluation');
+    assert.deepEqual(evaluation.roles.site.value,site.reference);
+    assert.deepEqual(evaluation.roles.parameter_implementation.value,row('FunctionDeclaration').reference);
+    const context = row('EvaluationInputs');
+    const model = graph.facts.qualificationItems.find(item => item.kind === 'basis' && item.source.kind === 'derived');
+    assert.deepEqual(model.source.context.roles.inputs.value,context.reference);
+    assert.deepEqual(model.source.premises,[{kind:'record',reference:context.reference},
+      {kind:'coverage',reference:{scope:context.reference.scope,id:'InputFile'}}]);
+    const manifest = createHash('sha256');
+    for (const [file,code] of [['caller.mjs',caller],['impl.mjs',declaration]]) {
+      const hash = createHash('sha256').update(code,'utf16le').digest('hex');
+      manifest.update(JSON.stringify([file,hash,'analyzed']) + '\n');
+    }
+    const digest = context.roles.input_manifest_sha256.value;
+    assert.equal(digest,manifest.digest('hex'));
+    assert.equal(context.roles.input_count.value,2);
+    return {site:site.roles, evaluation:evaluation.roles, nodes:graph.nodes, digest};
+  };
+  const withDefault = evaluate("export function f(x='default'){}");
+  const withoutDefault = evaluate('export function f(x){}');
+  assert.notEqual(withDefault.digest,withoutDefault.digest);
+  for (const {site} of [withDefault, withoutDefault]) {
+    assert.equal(caller.slice(site.start.value,site.end.value),'f()');
+    assert.deepEqual(site.operands.value,[]);
+    assert.equal(site.callee_expression.value.literal_name.value,'f');
+  }
+  assert.equal(withDefault.evaluation.evaluated_defaults.value[0].value.applicability.value,'always');
+  assert.deepEqual(withoutDefault.evaluation.evaluated_defaults.value,[]);
+  const effective = ({nodes,evaluation}) => nodes[evaluation.effective_arguments.value[0].value.id];
+  assert.equal(effective(withDefault).value,'default');
+  assert.equal(effective(withoutDefault).varType,'undefined');
 });

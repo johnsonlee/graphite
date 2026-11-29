@@ -1,6 +1,7 @@
 // Run after building both the Rust CLI and this frontend.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -58,6 +59,7 @@ writeInterchange(process.argv[process.argv.indexOf('--output')+1],graph);
   run(['build','--lang','js',input,'--interchange-version=2','-o',compat]);
   const legacyDataset=JSON.parse(run(['facts','inventory',compat]).stdout).inventory;
   assert.equal(legacyDataset.qualification,undefined);
+  assert.deepEqual(legacyDataset.families.map(f=>f.definition.id.name),['InputFile','FunctionDeclaration','CallSyntax','CallEvaluation']);
   assert.notEqual(legacyDataset.scope,facts.scope);
   assert.equal(legacyDataset.base_binding,facts.base_binding);
   const exported=path.join(dir,'qualified-export');
@@ -65,7 +67,7 @@ writeInterchange(process.argv[process.argv.indexOf('--output')+1],graph);
   const items=fs.readFileSync(path.join(exported,'qualification.ndjson'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
   assert.deepEqual(items.filter(i=>i.kind==='claim').map(c=>c.coverage.kind),Array(4).fill('complete'));
   assert.deepEqual(facts.families.map(f=>[f.definition.id.name,f.count]),[
-    ['InputFile',1],['FunctionDeclaration',1],['CallSyntax',1],['CallEvaluation',1],
+    ['InputFile',1],['FunctionDeclaration',1],['CallSyntax',1],['CallEvaluation',1],['EvaluationInputs',1],['CallArgumentModel',0],
   ]);
   assert.equal(facts.runs[0].producer,'graphite-frontend-js');
   assert.equal(facts.runs[0].version,version);
@@ -78,6 +80,23 @@ writeInterchange(process.argv[process.argv.indexOf('--output')+1],graph);
   assert.equal(evaluation.record.roles.call_node.value.scope,facts.base_binding);
   assert.deepEqual(evaluation.record.roles.parameter_implementation.value,select('FunctionDeclaration')[0].record.reference);
   assert.deepEqual(evaluation.record.roles.site.value,select('CallSyntax')[0].record.reference);
+
+  const { verifyCallEvidence } = await import('./call-evidence.mjs');
+  const derived = await verifyCallEvidence(cli, graph, evaluation.record, select('CallSyntax')[0].record);
+  const modelInputs = select('EvaluationInputs')[0].record;
+  assert.deepEqual(derived.rule,{namespace:'graphite.web.emitted-js',name:'CallArgumentModel',version:'1'});
+  assert.deepEqual(derived.context.roles.inputs.value,modelInputs.reference);
+  assert.deepEqual(derived.premises,[{kind:'record',reference:modelInputs.reference},
+    {kind:'coverage',reference:{scope:facts.scope,id:'InputFile'}}]);
+  assert.deepEqual(derived.run,{scope:facts.scope,id:'extract'});
+  const files = select('InputFile').filter(result => result.record).map(result => result.record.roles);
+  files.sort((a,b) => a.path.value < b.path.value ? -1 : a.path.value > b.path.value ? 1 : 0);
+  const manifest = createHash('sha256');
+  for (const file of files) manifest.update(JSON.stringify([file.path.value,file.text_sha256.value,file.status.value])+'\n');
+  assert.equal(files.length,modelInputs.roles.input_count.value);
+  assert.equal(manifest.digest('hex'),modelInputs.roles.input_manifest_sha256.value);
+  assert.equal(modelInputs.roles.run_id.value,facts.runs[0].run_id);
+  assert.deepEqual(Object.fromEntries(Object.entries(modelInputs.roles.options.value).map(([name,v])=>[name,v.value])),facts.runs[0].options);
 
   // A bare output selects an archive and leaves an existing sibling directory alone.
   // Compare actual values and both published files after failed rebuilds.

@@ -127,6 +127,27 @@ const options = {
   positions: 'UTF-16 code units [start,end)',
 };
 
+const modelInputId = family('EvaluationInputs');
+const modelRuleId = family('CallArgumentModel');
+const modelInputs: Definition = {
+  id: modelInputId,
+  meaning: 'The selected input domain and effective options of this call modeling run. Reconstruct the manifest from all InputFile rows ' +
+    'in this scope ordered by decoded original path in UTF-16 code-unit order. Hash each UTF-8 JSON.stringify([original path,text_sha256,status]) followed by LF. ' +
+    'run_id identifies the published run carrying the producer, compiler options and selected input digests.',
+  roles: {
+    run_id: role(str), input_count: role(u32), input_manifest_sha256: role(str),
+    options: role(record(Object.fromEntries(Object.keys(options).map(key => [key, role(str)])))),
+  },
+  identity: ['run_id'], dependencies: [],
+};
+const modelRule: Definition = {
+  id: modelRuleId,
+  meaning: 'Evaluate explicit operands and spread expressions, resolve parameter implementations when available, and model defaults ' +
+    'using the selected program and compiler options. The derivation applies to the complete model run. Each CallEvaluation retains ' +
+    'its observed site and selected implementation when known; these bindings do not enumerate all per-evaluation dependencies.',
+  roles: { inputs: role(refType(modelInputId)) }, identity: [], dependencies: [modelInputId],
+};
+
 export class WebDataset {
   private scope: string;
   private get producerNodeScope(): string {
@@ -295,7 +316,7 @@ export class WebDataset {
     // Library declarations, module-resolution settings or adapter changes can alter results for byte-identical JS.
     // Hash actual output in addition to inputs. Each line is one JSON value, so record boundaries are unambiguous.
     const hash = createHash('sha256').update(this.scope);
-    if (graph.version === 3) hash.update('graphite.web.emitted-js/qualification/1\n');
+    if (graph.version === 3) hash.update(JSON.stringify(['graphite.web.emitted-js/qualification/2', modelInputs, modelRule]));
     function hashRows<T>(name: string, rows: readonly T[], encode: (row: T) => string = JSON.stringify): void {
       hash.update(JSON.stringify([name, rows.length]) + '\n');
       for (const row of rows) hash.update(encode(row) + '\n');
@@ -312,10 +333,22 @@ export class WebDataset {
     const spec = this.spec,
       producerNodeScope = this.producerNodeScope;
     const stream = () => streamRows(producerNodeScope, spec.scope, sourceRows, evaluations);
-    const qualified = graph.version === 3 ? qualifyExtraction(spec) : undefined;
+    const qualified = graph.version === 3 ? qualifyDataset(spec, this.ref(modelInputId, 0)) : undefined;
+    if (qualified) {
+      const digest = createHash('sha256');
+      for (const file of this.inputs) digest.update(JSON.stringify([file.path, file.digest, file.status]) + '\n');
+      sourceRows.push({
+        reference: qualified.input,
+        roles: {
+          run_id: string(this.scope), input_count: uint(this.inputs.length), input_manifest_sha256: string(digest.digest('hex')),
+          options: fields(Object.fromEntries(Object.entries(options).map(([key, value]) => [key, string(value)]))),
+        },
+      });
+    }
     const result = {
       producerNodeScope,
-      spec: qualified ? { ...spec, qualification: qualified.inventory } : spec,
+      spec: qualified ? { ...spec, families: [...spec.families, { definition: modelInputs, count: 1 }, { definition: modelRule, count: 0 }],
+        qualification: qualified.inventory } : spec,
       ...(qualified && { qualificationItems: qualified.items }),
       get records() {
         return [...stream()];
@@ -335,21 +368,28 @@ interface Evaluation {
   implementation?: Ref;
 }
 
-function qualifyExtraction(spec: WebDataset['spec']) {
+function qualifyDataset(spec: WebDataset['spec'], input: Ref) {
   const run = { scope: spec.scope, id: 'extract' };
   const basis = { scope: spec.scope, id: 'extracted' };
   const items: QualificationItem[] = [
     { kind: 'run', id: run.id, source: { kind: 'legacy_index', index: 0 } },
     { kind: 'basis', id: basis.id, source: { kind: 'direct', run, locator: null } },
-    { kind: 'assignment', target: { kind: 'scope' }, mode: 'append', bases: [basis] },
+    ...[fileId, declarationId, siteId, modelInputId].map((definition): QualificationItem => ({
+      kind: 'assignment', target: { kind: 'family', definition }, mode: 'append', bases: [basis],
+    })),
+    { kind: 'basis', id: 'model', source: { kind: 'derived', rule: modelRuleId, run,
+      premises: [{ kind: 'record', reference: input }, { kind: 'coverage', reference: { scope: spec.scope, id: fileId.name } }],
+      context: { definition: modelRuleId, roles: { inputs: reference(input) } } } },
+    { kind: 'assignment', target: { kind: 'family', definition: evaluationId }, mode: 'replace',
+      bases: [{ scope: spec.scope, id: 'model' }] },
     { kind: 'domain', id: 'selected-inputs', key: { kind: 'scope' }, parent: null, split: null },
     ...spec.coverage.map((c, index): QualificationItem => ({
       kind: 'claim', id: c.definition.name, domain: 'selected-inputs', definition: c.definition,
       conditions: c.conditions, coverage: c.coverage, bases: [basis], legacy_index: index, legacy_domain: c.domain,
     })),
   ];
-  const counts: Counts = { runs: 1, bases: 1, batches: 0, batch_members: 0, assignments: 1, domains: 1, claims: spec.coverage.length };
-  return { items, inventory: { version: 1, counts } };
+  const counts: Counts = { runs: 1, bases: 2, batches: 0, batch_members: 0, assignments: 5, domains: 1, claims: spec.coverage.length };
+  return { items, input, inventory: { version: 1, counts } };
 }
 
 // Keep compact evaluation IDs until encoding, and release TypeScript's AST/program after analysis.
