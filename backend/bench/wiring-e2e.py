@@ -92,6 +92,14 @@ def main():
         if wrong:
             failures += 1
             print(f"--- {why}")
+    # A bean with two names is one bean, and its second name fills a point as its first does.
+    by_alias = [point for point in expected["injections"]["injections"] if point["qualifier"] == "aliasMailer"]
+    if [(p["resolution"], [c["name"] for c in p["candidates"]]) for p in by_alias] != [("qualified", ["mailer"])]:
+        failures += 1
+        print(f"--- a qualifier naming a bean's alias does not resolve to that bean: {by_alias}")
+    if sum(1 for bean in expected["injections"]["beans"] if bean["type"] == "wiring.app.Mailer") != 1:
+        failures += 1
+        print("--- the factory's bean is listed once per name")
     seen = {point["resolution"] for point in expected["injections"]["injections"]}
     for missing in sorted(RESOLUTIONS - seen):
         failures += 1

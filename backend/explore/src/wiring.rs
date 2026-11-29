@@ -179,6 +179,8 @@ pub enum Source {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bean {
     pub name: String,
+    /// Other names of the same bean (`@Bean(name = {"a", "b"})`): a qualifier may ask for any.
+    pub aliases: Vec<String>,
     pub bean_type: String,
     pub source: Source,
     /// The annotation that declares it.
@@ -252,24 +254,21 @@ impl Resolution {
 
 /// The beans that fill `point`, as indexes into `beans`, and how the choice was made.
 ///
-/// `assignable(bean_type, required)` is the build's type hierarchy; `known(type)` says whether
-/// the build holds the class. Candidates are every bean of a fitting type; a qualifier keeps
-/// those of its name (and is not a fallback: a qualifier no bean carries resolves to nothing);
-/// among several, the preferred one wins if there is exactly one.
+/// `by_type` is every bean whose type is the point's or a subtype of it, by the build's type
+/// hierarchy; `known(type)` says whether the build holds the class. A qualifier keeps the
+/// candidates of that name or alias (and is not a fallback: a name no candidate carries
+/// resolves to nothing); among several, the preferred one wins if there is exactly one.
 pub fn resolve(
     point: &InjectionPoint,
     beans: &[Bean],
-    assignable: &dyn Fn(&str, &str) -> bool,
+    by_type: Vec<usize>,
     known: &dyn Fn(&str) -> bool,
 ) -> (Resolution, Vec<usize>) {
-    let by_type: Vec<usize> = (0..beans.len())
-        .filter(|&i| assignable(&beans[i].bean_type, &point.required_type))
-        .collect();
     if let Some(name) = &point.qualifier {
         let named: Vec<usize> = by_type
             .iter()
             .copied()
-            .filter(|&i| &beans[i].name == name)
+            .filter(|&i| &beans[i].name == name || beans[i].aliases.contains(name))
             .collect();
         return match named.len() {
             0 => (absent(point, known), named),
@@ -326,40 +325,70 @@ pub struct Wiring {
 
 type Annotations = [(StrId, Vec<(StrId, AnyValue)>)];
 
-fn text(g: &Graph, value: Option<&AnyValue>) -> Option<String> {
-    let first = match value? {
-        AnyValue::Str(s) => g.str(*s),
-        AnyValue::List(items) => match items.first()? {
-            AnyValue::Str(s) => g.str(*s),
-            _ => return None,
-        },
-        _ => return None,
+/// The non-empty strings of an attribute's value: one, or each element of an array.
+fn texts(g: &Graph, value: Option<&AnyValue>) -> Vec<String> {
+    let strings: Vec<&str> = match value {
+        Some(AnyValue::Str(s)) => vec![g.str(*s)],
+        Some(AnyValue::List(items)) => items
+            .iter()
+            .filter_map(|item| match item {
+                AnyValue::Str(s) => Some(g.str(*s)),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
     };
-    (!first.is_empty()).then(|| first.to_string())
+    strings
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
-/// The bean name `annotations` give: a naming annotation's attribute, or a stereotype's `value`.
+/// The bean names `annotations` give, the first being the name and the rest its aliases: a
+/// naming annotation's attribute (an array names one bean several times), or a stereotype's
+/// `value`.
+fn declared_names(g: &Graph, annotations: &Annotations, stereotype: Option<StrId>) -> Vec<String> {
+    for (fqn, attributes) in annotations {
+        let annotation = g.str(*fqn);
+        let attribute = |name: &str| {
+            let value = attributes.iter().find(|(key, _)| g.str(*key) == name);
+            texts(g, value.map(|(_, v)| v))
+        };
+        let named = name_attribute(annotation)
+            .map(attribute)
+            .find(|names| !names.is_empty());
+        if let Some(names) = named {
+            return names;
+        }
+        if Some(*fqn) == stereotype {
+            let names = attribute("value");
+            if !names.is_empty() {
+                return names;
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// The one name `annotations` ask for or give.
 fn declared_name(
     g: &Graph,
     annotations: &Annotations,
     stereotype: Option<StrId>,
 ) -> Option<String> {
-    for (fqn, attributes) in annotations {
-        let annotation = g.str(*fqn);
-        let attribute = |name: &str| {
-            let value = attributes.iter().find(|(key, _)| g.str(*key) == name);
-            text(g, value.map(|(_, v)| v))
-        };
-        if let Some(name) = name_attribute(annotation).find_map(attribute) {
-            return Some(name);
-        }
-        if Some(*fqn) == stereotype {
-            if let Some(name) = attribute("value") {
-                return Some(name);
-            }
-        }
+    declared_names(g, annotations, stereotype)
+        .into_iter()
+        .next()
+}
+
+/// A bean's name and aliases: what its annotations declare, else `default`.
+fn bean_names(declared: Vec<String>, default: impl FnOnce() -> String) -> (String, Vec<String>) {
+    let mut names = declared.into_iter();
+    match names.next() {
+        Some(name) => (name, names.collect()),
+        None => (default(), Vec::new()),
     }
-    None
 }
 
 struct Reader<'g> {
@@ -406,8 +435,11 @@ impl<'g> Reader<'g> {
 }
 
 /// Reads the wiring `g` declares. A graph without a container's annotations costs a pass over
-/// its annotated members and nothing else.
-pub fn extract(g: &Graph) -> Wiring {
+/// its annotated members and nothing else. `step` is called once before anything is read and
+/// once for every annotated member, method and field the pass examines; its error ends the
+/// pass, which is how a request's budget, deadline and cancellation reach it.
+pub fn extract<E>(g: &Graph, step: &mut dyn FnMut() -> Result<(), E>) -> Result<Wiring, E> {
+    step()?;
     let mut wiring = Wiring::default();
     let mut reader = Reader {
         g,
@@ -418,6 +450,7 @@ pub fn extract(g: &Graph) -> Wiring {
     let mut factories: HashMap<(String, String), StrId> = HashMap::new();
     let mut injected: HashMap<(String, String), StrId> = HashMap::new();
     for (key, annotations) in &g.metadata.member_annotations {
+        step()?;
         let Some((class, member)) = g.str(*key).rsplit_once('#') else {
             continue;
         };
@@ -440,7 +473,7 @@ pub fn extract(g: &Graph) -> Wiring {
         }
     }
     if bean_classes.is_empty() && factories.is_empty() && injected.is_empty() {
-        return wiring;
+        return Ok(wiring);
     }
 
     // A stereotype the application declares carries the annotation that makes its users beans;
@@ -455,9 +488,12 @@ pub fn extract(g: &Graph) -> Wiring {
         wiring.frameworks.insert(framework);
         let class = g.str(class_id);
         let annotations = g.member_annotations(class, CLASS_MEMBER);
+        let (name, aliases) = bean_names(declared_names(g, annotations, Some(annotation)), || {
+            default_bean_name(class)
+        });
         wiring.beans.push(Bean {
-            name: declared_name(g, annotations, Some(annotation))
-                .unwrap_or_else(|| default_bean_name(class)),
+            name,
+            aliases,
             bean_type: class.to_string(),
             source: Source::Class,
             annotation: g.str(annotation).to_string(),
@@ -470,12 +506,16 @@ pub fn extract(g: &Graph) -> Wiring {
     let bean_class_ids: HashSet<StrId> = bean_classes.iter().map(|(class, _, _)| *class).collect();
     let mut constructors: HashMap<StrId, Vec<&MethodDesc>> = HashMap::new();
     for method in g.methods() {
+        step()?;
         let (class, name) = (g.str(method.declaring_class), g.str(method.name));
         let at = (class.to_string(), name.to_string());
         let member = g.member_annotations(class, name);
         if let Some(annotation) = factories.get(&at) {
+            let (bean_name, aliases) =
+                bean_names(declared_names(g, member, None), || name.to_string());
             wiring.beans.push(Bean {
-                name: declared_name(g, member, None).unwrap_or_else(|| name.to_string()),
+                name: bean_name,
+                aliases,
                 bean_type: g.str(method.return_type).to_string(),
                 source: Source::Factory {
                     class: at.0.clone(),
@@ -542,6 +582,7 @@ pub fn extract(g: &Graph) -> Wiring {
     if !fields.is_empty() {
         let mut found = Vec::new();
         for &id in g.ids_by_tag(TAG_FIELD_NODE) {
+            step()?;
             let Some(NodeKind::Field {
                 declaring_class,
                 name,
@@ -581,7 +622,7 @@ pub fn extract(g: &Graph) -> Wiring {
         ))
     });
     wiring.points.dedup();
-    wiring
+    Ok(wiring)
 }
 
 fn parameters(
@@ -611,32 +652,46 @@ fn parameters(
     }
 }
 
-/// Whether the build holds `bean_type` as `required` or as one of its subtypes.
-fn assignable(g: &Graph, bean_type: &str, required: &str) -> bool {
-    let mut seen: HashSet<StrId> = HashSet::new();
-    let mut pending: Vec<&str> = vec![bean_type];
-    while let Some(current) = pending.pop() {
-        if current == required {
-            return true;
-        }
-        for &parent in g.supertypes(current) {
-            if seen.insert(parent) {
-                pending.push(g.str(parent));
+/// Every type each bean can be injected as: its own and, through the build's hierarchy, each
+/// of its supertypes. One walk per bean, so filling a point is a lookup whatever the number
+/// of beans.
+fn candidates_by_type<E>(
+    g: &Graph,
+    beans: &[Bean],
+    step: &mut dyn FnMut() -> Result<(), E>,
+) -> Result<HashMap<String, Vec<usize>>, E> {
+    let mut by_type: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, bean) in beans.iter().enumerate() {
+        let mut seen: HashSet<StrId> = HashSet::new();
+        let mut pending: Vec<&str> = vec![&bean.bean_type];
+        while let Some(current) = pending.pop() {
+            step()?;
+            by_type.entry(current.to_string()).or_default().push(index);
+            for &parent in g.supertypes(current) {
+                if seen.insert(parent) && g.str(parent) != bean.bean_type {
+                    pending.push(g.str(parent));
+                }
             }
         }
     }
-    false
+    Ok(by_type)
 }
 
 /// The view as the service answers it: beans, then each injection point with the beans that
 /// fill it. `class` keeps the points of one class; `limit` bounds the points and the beans.
-pub fn payload(g: &Graph, class: Option<&str>, limit: usize) -> J {
-    let wiring = extract(g);
+pub fn payload<E>(
+    g: &Graph,
+    class: Option<&str>,
+    limit: usize,
+    step: &mut dyn FnMut() -> Result<(), E>,
+) -> Result<J, E> {
+    let wiring = extract(g, step)?;
+    let by_type = candidates_by_type(g, &wiring.beans, step)?;
     let known = |name: &str| g.class_origin(name).is_some() || !g.supertypes(name).is_empty();
-    let fits = |bean: &str, required: &str| assignable(g, bean, required);
     let bean_json = |bean: &Bean| {
         let mut out = json!({
             "name": bean.name,
+            "aliases": bean.aliases,
             "type": bean.bean_type,
             "annotation": bean.annotation,
             "preferred": bean.preferred,
@@ -659,7 +714,12 @@ pub fn payload(g: &Graph, class: Option<&str>, limit: usize) -> J {
     let mut counts: HashMap<&'static str, usize> = HashMap::new();
     let mut injections = Vec::new();
     for point in &selected {
-        let (resolution, candidates) = resolve(point, &wiring.beans, &fits, &known);
+        step()?;
+        let fitting = by_type
+            .get(&point.required_type)
+            .cloned()
+            .unwrap_or_default();
+        let (resolution, candidates) = resolve(point, &wiring.beans, fitting, &known);
         *counts.entry(resolution.as_str()).or_default() += 1;
         if injections.len() < limit {
             injections.push(json!({
@@ -681,14 +741,14 @@ pub fn payload(g: &Graph, class: Option<&str>, limit: usize) -> J {
     for (name, count) in names {
         resolutions.insert(name.to_string(), json!(count));
     }
-    json!({
+    Ok(json!({
         "frameworks": wiring.frameworks,
         "beanCount": wiring.beans.len(),
         "beans": wiring.beans.iter().take(limit).map(bean_json).collect::<Vec<_>>(),
         "injectionCount": selected.len(),
         "resolutions": resolutions,
         "injections": injections,
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -698,6 +758,7 @@ mod tests {
     fn bean(name: &str, bean_type: &str, preferred: bool) -> Bean {
         Bean {
             name: name.to_string(),
+            aliases: Vec::new(),
             bean_type: bean_type.to_string(),
             source: Source::Class,
             annotation: "org.springframework.stereotype.Service".to_string(),
@@ -727,7 +788,10 @@ mod tests {
     }
 
     fn resolved(point: &InjectionPoint, beans: &[Bean]) -> (Resolution, Vec<String>) {
-        let (resolution, picked) = resolve(point, beans, &hierarchy, &known);
+        let by_type = (0..beans.len())
+            .filter(|&i| hierarchy(&beans[i].bean_type, &point.required_type))
+            .collect();
+        let (resolution, picked) = resolve(point, beans, by_type, &known);
         (
             resolution,
             picked.into_iter().map(|i| beans[i].name.clone()).collect(),
@@ -791,6 +855,33 @@ mod tests {
         assert_eq!(
             resolved(&point("app.Clock", Some("fast")), &two),
             (Resolution::Unresolved, names(&[]))
+        );
+    }
+
+    #[test]
+    fn a_qualifier_may_ask_for_any_name_of_a_bean() {
+        // `@Bean(name = {"fast", "quick"})` is one bean with two names, not two beans.
+        let mut fast = bean("fast", "app.Fast", false);
+        fast.aliases = vec!["quick".to_string()];
+        let beans = [fast, bean("slow", "app.Slow", false)];
+        for name in ["fast", "quick"] {
+            assert_eq!(
+                resolved(&point("app.Store", Some(name)), &beans),
+                (Resolution::Qualified, vec!["fast".to_string()]),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            resolved(&point("app.Store", Some("rapid")), &beans).0,
+            Resolution::Unresolved
+        );
+        assert_eq!(
+            bean_names(vec!["a".to_string(), "b".to_string()], || "c".to_string()),
+            ("a".to_string(), vec!["b".to_string()])
+        );
+        assert_eq!(
+            bean_names(Vec::new(), || "c".to_string()),
+            ("c".to_string(), Vec::new())
         );
     }
 

@@ -4,10 +4,11 @@
       "jsr-330",
       "spring"
     ],
-    "beanCount": 12,
+    "beanCount": 13,
     "beans": [
       {
         "name": "audit",
+        "aliases": [],
         "type": "wiring.app.Audit",
         "annotation": "org.springframework.stereotype.Component",
         "preferred": false,
@@ -15,6 +16,7 @@
       },
       {
         "name": "bank",
+        "aliases": [],
         "type": "wiring.app.BankGateway",
         "annotation": "org.springframework.stereotype.Component",
         "preferred": false,
@@ -22,6 +24,7 @@
       },
       {
         "name": "billing",
+        "aliases": [],
         "type": "wiring.app.Billing",
         "annotation": "org.springframework.stereotype.Service",
         "preferred": false,
@@ -29,6 +32,7 @@
       },
       {
         "name": "cardGateway",
+        "aliases": [],
         "type": "wiring.app.CardGateway",
         "annotation": "org.springframework.stereotype.Component",
         "preferred": false,
@@ -36,6 +40,7 @@
       },
       {
         "name": "checkout",
+        "aliases": [],
         "type": "wiring.app.Checkout",
         "annotation": "wiring.app.UseCase",
         "preferred": false,
@@ -43,6 +48,7 @@
       },
       {
         "name": "config",
+        "aliases": [],
         "type": "wiring.app.Config",
         "annotation": "org.springframework.context.annotation.Configuration",
         "preferred": false,
@@ -50,6 +56,7 @@
       },
       {
         "name": "fastStore",
+        "aliases": [],
         "type": "wiring.app.FastStore",
         "annotation": "org.springframework.stereotype.Repository",
         "preferred": true,
@@ -57,6 +64,9 @@
       },
       {
         "name": "mailer",
+        "aliases": [
+          "aliasMailer"
+        ],
         "type": "wiring.app.Mailer",
         "annotation": "org.springframework.context.annotation.Bean",
         "preferred": false,
@@ -66,6 +76,7 @@
       },
       {
         "name": "notifier",
+        "aliases": [],
         "type": "wiring.app.Notifier",
         "annotation": "jakarta.inject.Named",
         "preferred": false,
@@ -73,13 +84,23 @@
       },
       {
         "name": "orders",
+        "aliases": [],
         "type": "wiring.app.Orders",
         "annotation": "org.springframework.stereotype.Service",
         "preferred": false,
         "source": "class"
       },
       {
+        "name": "receipts",
+        "aliases": [],
+        "type": "wiring.app.Receipts",
+        "annotation": "org.springframework.stereotype.Service",
+        "preferred": false,
+        "source": "class"
+      },
+      {
         "name": "reports",
+        "aliases": [],
         "type": "wiring.app.Reports",
         "annotation": "org.springframework.stereotype.Service",
         "preferred": false,
@@ -87,18 +108,19 @@
       },
       {
         "name": "slowStore",
+        "aliases": [],
         "type": "wiring.app.SlowStore",
         "annotation": "org.springframework.stereotype.Repository",
         "preferred": false,
         "source": "class"
       }
     ],
-    "injectionCount": 9,
+    "injectionCount": 10,
     "resolutions": {
       "ambiguous": 1,
       "external": 1,
       "preferred": 1,
-      "qualified": 1,
+      "qualified": 2,
       "unique": 4,
       "unresolved": 1
     },
@@ -115,6 +137,7 @@
         "candidates": [
           {
             "name": "bank",
+            "aliases": [],
             "type": "wiring.app.BankGateway",
             "annotation": "org.springframework.stereotype.Component",
             "preferred": false,
@@ -122,6 +145,7 @@
           },
           {
             "name": "cardGateway",
+            "aliases": [],
             "type": "wiring.app.CardGateway",
             "annotation": "org.springframework.stereotype.Component",
             "preferred": false,
@@ -141,6 +165,7 @@
         "candidates": [
           {
             "name": "billing",
+            "aliases": [],
             "type": "wiring.app.Billing",
             "annotation": "org.springframework.stereotype.Service",
             "preferred": false,
@@ -160,6 +185,7 @@
         "candidates": [
           {
             "name": "audit",
+            "aliases": [],
             "type": "wiring.app.Audit",
             "annotation": "org.springframework.stereotype.Component",
             "preferred": false,
@@ -179,6 +205,9 @@
         "candidates": [
           {
             "name": "mailer",
+            "aliases": [
+              "aliasMailer"
+            ],
             "type": "wiring.app.Mailer",
             "annotation": "org.springframework.context.annotation.Bean",
             "preferred": false,
@@ -200,6 +229,7 @@
         "candidates": [
           {
             "name": "fastStore",
+            "aliases": [],
             "type": "wiring.app.FastStore",
             "annotation": "org.springframework.stereotype.Repository",
             "preferred": true,
@@ -219,10 +249,35 @@
         "candidates": [
           {
             "name": "audit",
+            "aliases": [],
             "type": "wiring.app.Audit",
             "annotation": "org.springframework.stereotype.Component",
             "preferred": false,
             "source": "class"
+          }
+        ]
+      },
+      {
+        "class": "wiring.app.Receipts",
+        "member": "mailer",
+        "kind": "field",
+        "index": null,
+        "type": "wiring.app.Mailer",
+        "qualifier": "aliasMailer",
+        "annotation": "org.springframework.beans.factory.annotation.Autowired",
+        "resolution": "qualified",
+        "candidates": [
+          {
+            "name": "mailer",
+            "aliases": [
+              "aliasMailer"
+            ],
+            "type": "wiring.app.Mailer",
+            "annotation": "org.springframework.context.annotation.Bean",
+            "preferred": false,
+            "source": "factory",
+            "factoryClass": "wiring.app.Config",
+            "factoryMethod": "mailer"
           }
         ]
       },
@@ -260,6 +315,7 @@
         "candidates": [
           {
             "name": "slowStore",
+            "aliases": [],
             "type": "wiring.app.SlowStore",
             "annotation": "org.springframework.stereotype.Repository",
             "preferred": false,
@@ -274,10 +330,11 @@
       "jsr-330",
       "spring"
     ],
-    "beanCount": 12,
+    "beanCount": 13,
     "beans": [
       {
         "name": "audit",
+        "aliases": [],
         "type": "wiring.app.Audit",
         "annotation": "org.springframework.stereotype.Component",
         "preferred": false,
@@ -285,6 +342,7 @@
       },
       {
         "name": "bank",
+        "aliases": [],
         "type": "wiring.app.BankGateway",
         "annotation": "org.springframework.stereotype.Component",
         "preferred": false,
@@ -292,6 +350,7 @@
       },
       {
         "name": "billing",
+        "aliases": [],
         "type": "wiring.app.Billing",
         "annotation": "org.springframework.stereotype.Service",
         "preferred": false,
@@ -299,6 +358,7 @@
       },
       {
         "name": "cardGateway",
+        "aliases": [],
         "type": "wiring.app.CardGateway",
         "annotation": "org.springframework.stereotype.Component",
         "preferred": false,
@@ -306,6 +366,7 @@
       },
       {
         "name": "checkout",
+        "aliases": [],
         "type": "wiring.app.Checkout",
         "annotation": "wiring.app.UseCase",
         "preferred": false,
@@ -313,6 +374,7 @@
       },
       {
         "name": "config",
+        "aliases": [],
         "type": "wiring.app.Config",
         "annotation": "org.springframework.context.annotation.Configuration",
         "preferred": false,
@@ -320,6 +382,7 @@
       },
       {
         "name": "fastStore",
+        "aliases": [],
         "type": "wiring.app.FastStore",
         "annotation": "org.springframework.stereotype.Repository",
         "preferred": true,
@@ -327,6 +390,9 @@
       },
       {
         "name": "mailer",
+        "aliases": [
+          "aliasMailer"
+        ],
         "type": "wiring.app.Mailer",
         "annotation": "org.springframework.context.annotation.Bean",
         "preferred": false,
@@ -336,6 +402,7 @@
       },
       {
         "name": "notifier",
+        "aliases": [],
         "type": "wiring.app.Notifier",
         "annotation": "jakarta.inject.Named",
         "preferred": false,
@@ -343,13 +410,23 @@
       },
       {
         "name": "orders",
+        "aliases": [],
         "type": "wiring.app.Orders",
         "annotation": "org.springframework.stereotype.Service",
         "preferred": false,
         "source": "class"
       },
       {
+        "name": "receipts",
+        "aliases": [],
+        "type": "wiring.app.Receipts",
+        "annotation": "org.springframework.stereotype.Service",
+        "preferred": false,
+        "source": "class"
+      },
+      {
         "name": "reports",
+        "aliases": [],
         "type": "wiring.app.Reports",
         "annotation": "org.springframework.stereotype.Service",
         "preferred": false,
@@ -357,6 +434,7 @@
       },
       {
         "name": "slowStore",
+        "aliases": [],
         "type": "wiring.app.SlowStore",
         "annotation": "org.springframework.stereotype.Repository",
         "preferred": false,
@@ -404,6 +482,7 @@
         "candidates": [
           {
             "name": "slowStore",
+            "aliases": [],
             "type": "wiring.app.SlowStore",
             "annotation": "org.springframework.stereotype.Repository",
             "preferred": false,
@@ -424,6 +503,7 @@
       "cdi",
       "guice",
       "dagger"
-    ]
+    ],
+    "maxVisits": 10000000
   }
 }

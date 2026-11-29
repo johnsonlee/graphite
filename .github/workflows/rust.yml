@@ -110,6 +110,12 @@ jobs:
     - name: Unit tests
       run: cargo test --release --locked
 
+    # One field added to the node schema, in a copy of the workspace: the generator runs, the
+    # two Rust models take the field, and an import that carries it is stored and read back.
+    # A codec the generator does not write, or a string it does not collect, fails here.
+    - name: Schema evolution rehearsal (one field, generated codecs, import round trip)
+      run: python3 backend/storage/schema/rehearse-evolution.py
+
     # The Linux release binary is a static musl build (it must run on any distribution
     # and on the libc-less distroless image); build it as the publish workflow does,
     # check it is static, then build the image from it and run it so the Dockerfile,

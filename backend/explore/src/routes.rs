@@ -44,6 +44,9 @@ pub struct AppState {
     /// Test-only: the visit budget of one hierarchy request, [`MAX_HIERARCHY_VISITS`] by default.
     #[cfg(test)]
     pub(crate) hierarchy_visit_budget: usize,
+    /// The wiring view's visit budget; a test lowers it.
+    #[cfg(test)]
+    pub(crate) wiring_visit_budget: usize,
     pub registry: Arc<GraphRegistry>,
     pub guard: Arc<CypherGuard>,
     pub version: String,
@@ -110,6 +113,8 @@ impl AppState {
             hierarchy_before_walk: None,
             #[cfg(test)]
             hierarchy_visit_budget: MAX_HIERARCHY_VISITS,
+            #[cfg(test)]
+            wiring_visit_budget: MAX_WIRING_VISITS,
             registry,
             guard,
             version,
@@ -631,6 +636,7 @@ async fn capabilities(State(s): St) -> Response {
         "frameworks": {
             "views": ["endpoints", "injections"],
             "containers": crate::wiring::FRAMEWORKS.iter().map(|f| f.name).collect::<Vec<_>>(),
+            "maxVisits": MAX_WIRING_VISITS,
         },
         "graphs": graphs,
     }))
@@ -1130,6 +1136,91 @@ async fn all_endpoints(State(s): St, Query(q): Query<Params>) -> Response {
     ok_json(grouped_envelope(leases.len(), results))
 }
 
+/// Annotated members, methods, fields, bean supertypes and injection points one wiring
+/// request may examine, across every graph it reads. The view passes over a graph's methods
+/// and field nodes, so its output limit does not bound its work; this does, next to the
+/// guard's deadline and cancellation.
+const MAX_WIRING_VISITS: usize = 10_000_000;
+
+struct WiringBudget<'a> {
+    cancel: &'a graphite_cypher::engine::CancelToken,
+    visits: usize,
+    max: usize,
+}
+
+impl WiringBudget<'_> {
+    fn visit(&mut self) -> graphite_cypher::CypherResult<()> {
+        self.visits += 1;
+        if self.visits > self.max {
+            return Err(graphite_cypher::CypherError::Runtime(format!(
+                "The wiring view examined {} members without completing; ask for one graph \
+                 (/api/graphs/{{graphId}}/injections)",
+                self.max
+            )));
+        }
+        self.cancel.check()
+    }
+}
+
+/// Runs the wiring view as a query runs: one of the guard's permits or 429, off the async
+/// executor, under the permit's deadline and cancellation, and within a visit budget shared
+/// by every graph of the request.
+async fn run_wiring(
+    s: &AppState,
+    leases: Vec<GraphLease>,
+    class: Option<String>,
+    limits: Vec<i64>,
+    single: bool,
+) -> Response {
+    let permit = match s.guard.try_acquire(None) {
+        Ok(p) => p,
+        Err(limit) => return concurrency_limit_response(limit),
+    };
+    let timeout_millis = permit.timeout_millis;
+    #[cfg(test)]
+    let (before_walk, max) = (s.hierarchy_before_walk.clone(), s.wiring_visit_budget);
+    #[cfg(not(test))]
+    let max = MAX_WIRING_VISITS;
+    let result = crate::query_job::run(permit, move |permit| {
+        let cancel = permit.cancel.clone();
+        #[cfg(test)]
+        let cancel = {
+            let mut cancel = cancel;
+            if let Some(hook) = before_walk {
+                hook(&mut cancel, timeout_millis);
+            }
+            cancel
+        };
+        let mut budget = WiringBudget {
+            cancel: &cancel,
+            visits: 0,
+            max,
+        };
+        let mut payloads = Vec::with_capacity(leases.len());
+        for (lease, limit) in leases.iter().zip(limits) {
+            let payload = crate::wiring::payload(
+                &lease.graph,
+                class.as_deref(),
+                limit.max(0) as usize,
+                &mut || budget.visit(),
+            )?;
+            payloads.push((lease.id.clone(), payload));
+        }
+        let body = if single {
+            payloads.into_iter().next().map_or(J::Null, |(_, p)| p)
+        } else {
+            let results: Vec<J> = payloads
+                .into_iter()
+                .map(|(id, payload)| grouped(&id, payload))
+                .collect();
+            grouped_envelope(results.len(), results)
+        };
+        Ok(ok_json(body))
+    })
+    .await;
+    query_job_response(result, timeout_millis)
+}
+
 /// `GET /api/graphs/{graphId}/injections`: the dependency-injection wiring one graph declares.
 async fn graph_injections(
     State(s): St,
@@ -1145,11 +1236,7 @@ async fn graph_injections(
         DEFAULT_ENDPOINT_LIMIT,
         MAX_ENDPOINT_LIMIT,
     );
-    ok_json(crate::wiring::payload(
-        &l.graph,
-        q.get("class").map(|s| s.as_str()),
-        limit.max(0) as usize,
-    ))
+    run_wiring(&s, vec![l], q.get("class").cloned(), vec![limit], true).await
 }
 
 /// `GET /api/injections`: the same, for every loaded graph, grouped by graph. Beans of one
@@ -1162,18 +1249,7 @@ async fn all_injections(State(s): St, Query(q): Query<Params>) -> Response {
         MAX_ENDPOINT_LIMIT,
     );
     let limits = distributed_limits(leases.len(), total);
-    let class = q.get("class").map(|s| s.as_str());
-    let results: Vec<J> = leases
-        .iter()
-        .zip(limits)
-        .map(|(l, lim)| {
-            grouped(
-                &l.id,
-                crate::wiring::payload(&l.graph, class, lim.max(0) as usize),
-            )
-        })
-        .collect();
-    ok_json(grouped_envelope(leases.len(), results))
+    run_wiring(&s, leases, q.get("class").cloned(), limits, false).await
 }
 
 fn endpoints_payload(l: &GraphLease, limit: i64, class: Option<&str>) -> J {
@@ -3233,6 +3309,79 @@ mod tests {
         let (status, _) = get_json(&app, "/api/graphs/missing/injections").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The wiring view runs as a query runs (review of #229: both routes answered 200 with
+    /// every permit held, on the async executor, with no budget and no cancellation).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_wiring_view_shares_the_query_guard_a_visit_budget_and_the_deadline() {
+        let (app, state, dir) = service_fixture();
+        let held: Vec<_> = (0..2)
+            .map(|_| match state.guard.try_acquire(None) {
+                Ok(permit) => permit,
+                Err(_) => panic!("the test guard has two permits"),
+            })
+            .collect();
+        for uri in [
+            "/api/graphs/g/injections?limit=1",
+            "/api/injections?limit=1",
+        ] {
+            let (status, body) = get_json(&app, uri).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{uri}: {body}");
+        }
+        drop(held);
+        let (status, body) = get_json(&app, "/api/injections?limit=1").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, caps) = get_json(&app, "/api/capabilities").await;
+        assert_eq!(caps["frameworks"]["maxVisits"], 10_000_000);
+        let _ = std::fs::remove_dir_all(dir);
+
+        // The budget counts what the view examines, across graphs, and stops at the cap: a
+        // request is charged before it reads anything.
+        let (app, dir) = wide_hierarchy_app(4, |state| state.wiring_visit_budget = 0);
+        for uri in ["/api/graphs/w/injections", "/api/injections"] {
+            let (status, body) = get_json(&app, uri).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+            assert!(
+                body["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("examined 0 members without completing"),
+                "{body}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let cancel = graphite_cypher::engine::CancelToken::new();
+        let mut budget = WiringBudget {
+            cancel: &cancel,
+            visits: MAX_WIRING_VISITS - 1,
+            max: MAX_WIRING_VISITS,
+        };
+        assert!(budget.visit().is_ok());
+        assert!(budget.visit().is_err());
+        // A cancelled request stops at its next visit, and one past its deadline answers as a
+        // query past its deadline does.
+        let cancelled = graphite_cypher::engine::CancelToken::new();
+        cancelled.cancel();
+        let mut budget = WiringBudget {
+            cancel: &cancelled,
+            visits: 0,
+            max: MAX_WIRING_VISITS,
+        };
+        assert!(matches!(
+            budget.visit(),
+            Err(graphite_cypher::CypherError::Cancelled)
+        ));
+        let (app, dir) = wide_hierarchy_app(4, |state| {
+            state.hierarchy_before_walk = Some(Arc::new(|cancel, _| {
+                *cancel = CancelToken::with_timeout(0);
+            }));
+        });
+        for uri in ["/api/graphs/w/injections", "/api/injections"] {
+            let (status, body) = get_json(&app, uri).await;
+            assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{uri}: {body}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]

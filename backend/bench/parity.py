@@ -47,6 +47,7 @@ RUST_ONLY = {
 RUST_ONLY_PATHS = {
     "/api/schema", "/api/graphs/{graphId}/schema",
     "/api/capabilities", "/api/hierarchy", "/api/graphs/{graphId}/hierarchy",
+    "/api/injections", "/api/graphs/{graphId}/injections",
 }
 
 def norm(o):
@@ -695,6 +696,9 @@ SERVICE_CASES = [
     ("GET", "/api/graphs/app/hierarchy?type=java.lang.Object&limit=3", None),
     ("GET", "/api/hierarchy?type=java.lang.Object&limit=3", None),
     ("GET", "/api/graphs/missing/hierarchy?type=java.lang.Object", None),
+    ("GET", "/api/graphs/app/injections?limit=5", None),
+    ("GET", "/api/injections?limit=5", None),
+    ("GET", "/api/graphs/missing/injections", None),
 ]
 
 def check_service():
@@ -736,6 +740,26 @@ def check_service():
     caps, graphs = json.loads(caps), json.loads(graphs)
     record("capabilities name every loaded graph",
            sorted(g["id"] for g in caps["graphs"]) == sorted(g["id"] for g in graphs["graphs"]), caps)
+    # The dependency-injection view answers for every loaded graph, each from its own beans:
+    # the grouped route is the per-graph route, graph by graph, and every candidate of a
+    # point is a bean its graph declares. (What the view says of annotated bytecode is
+    # wiring-e2e.py's subject; these graphs carry little or no container annotation.)
+    record("capabilities name the framework views",
+           caps.get("frameworks", {}).get("views") == ["endpoints", "injections"], caps.get("frameworks"))
+    _, grouped = fetch(RUST, "GET", "/api/injections?limit=5000")
+    grouped = json.loads(grouped)
+    record("injections answer for every loaded graph",
+           sorted(r["graphId"] for r in grouped["results"]) == sorted(g["id"] for g in graphs["graphs"]), grouped)
+    for result in grouped["results"]:
+        gid, view = result["graphId"], result["data"]
+        _, single = fetch(RUST, "GET", f"/api/graphs/{gid}/injections?limit=5000")
+        single = json.loads(single)
+        record(f"injections of {gid}: the grouped route is the graph's own route", single["injections"] == view["injections"]
+               and single["beanCount"] == view["beanCount"], single.get("resolutions"))
+        names = {b["name"] for b in single["beans"]}
+        strays = [p for p in single["injections"] for c in p["candidates"] if c["name"] not in names]
+        record(f"injections of {gid}: every candidate is one of the graph's beans",
+               not strays and single["injectionCount"] == sum(single["resolutions"].values()), strays[:2])
 
 check_service()
 
