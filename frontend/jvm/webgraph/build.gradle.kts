@@ -76,6 +76,8 @@ val graphOverrideProperties = listOf(
 
 dependencies {
     add("jmhImplementation", kotlin("test"))
+    add("jmhImplementation", libs.gson)
+    testImplementation(libs.gson)
     api(project(":core"))
     implementation(libs.webgraph)
     testImplementation(project(":cypher"))

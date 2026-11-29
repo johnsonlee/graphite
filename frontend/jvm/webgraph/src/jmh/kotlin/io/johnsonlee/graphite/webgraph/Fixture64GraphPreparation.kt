@@ -5,9 +5,7 @@ package io.johnsonlee.graphite.webgraph
 import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.graph.Graph
-import io.johnsonlee.graphite.input.LoaderConfig
 import io.johnsonlee.graphite.input.ResourceAccessor
-import io.johnsonlee.graphite.sootup.JavaProjectLoader
 import java.io.Closeable
 import java.nio.file.Files
 import java.nio.file.Path
@@ -86,7 +84,7 @@ internal object Fixture64GraphPreparation {
             shards.forEachIndexed { shardIndex, shard ->
                 val graphId = "fixture-${kind.id}-${shardIndex.toString().padStart(2, '0')}"
                 val graphPath = output.resolve(graphId)
-                buildGraph(shard.path, graphPath).useGraph { graph ->
+                buildGraph(shard.path, graphPath) { graph, build ->
                     val callSites = graph.nodes(CallSiteNode::class.java).toList()
                     require(callSites.size >= DENSE_RESULT_LIMIT) {
                         "$graphId has only ${callSites.size} call sites; fixture shard is not pressure-sized"
@@ -106,7 +104,7 @@ internal object Fixture64GraphPreparation {
                         querySemanticSha256,
                         sourceResources
                     )
-                    GraphStore.save(graph, graphPath, prepareCallSiteStringIndex = true)
+                    check(build.save(graph, graphPath)) { "Missing production call-site-index writer" }
                     val callSiteIndex = graphPath.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)
                     require(Files.isRegularFile(callSiteIndex)) {
                         "$graphId did not persist its CallSite query index during fixture construction"
@@ -227,16 +225,12 @@ internal object Fixture64GraphPreparation {
         return prefix % SHARDS_PER_CORPUS
     }
 
-    private fun buildGraph(jar: Path, output: Path): Graph {
+    private inline fun buildGraph(jar: Path, output: Path, block: (Graph, LargeCorpusValidation.ProductionBuild) -> Unit) {
         require(jar.isRegularFile()) { "Fixture shard JAR not found: $jar" }
         require(Files.notExists(output)) { "Fixture graph output already exists: $output" }
-        return JavaProjectLoader(
-            LoaderConfig(
-                buildCallGraph = false,
-                extractAnnotations = false,
-                trackCrossMethodFunctionalDispatch = false
-            )
-        ).load(jar)
+        LargeCorpusValidation.ProductionBuild(jar, sha256(jar)).use { build ->
+            build.load().useGraph { graph -> block(graph, build) }
+        }
     }
 
     private fun selectTerms(graphId: String, callSites: List<CallSiteNode>): FixtureSearchTerms {
