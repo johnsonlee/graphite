@@ -27,7 +27,9 @@ fn java_graph(dir: &Path) -> Vec<(u32, u32)> {
     let hex="17452c4c2a99564554aaa2a915445d10cb629426ae2e85194c580c500c500c500c580c500c580c580c500c500c500c";
     let bytes = hex
         .as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|s| u8::from_str_radix(std::str::from_utf8(s).unwrap(), 16).unwrap())
         .collect::<Vec<_>>();
     fs::write(dir.join("forward.graph"), bytes).unwrap();

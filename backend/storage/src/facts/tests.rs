@@ -523,7 +523,7 @@ fn legacy_saved_node_families_export_and_reopen_through_generic_storage() {
         data.extend(u32::from(tag).to_be_bytes());
         data.push(tag);
         for word in fields {
-            for pair in word.as_bytes().chunks_exact(2) {
+            for pair in word.as_bytes().as_chunks::<2>().0 {
                 data.push(u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap());
             }
         }

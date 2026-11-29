@@ -245,12 +245,12 @@ impl LegacyDomain {
         let mut seen = 0;
         let mut counts = [0; crate::node::TAG_COUNT];
         let mut unknown_tag = None;
-        for (id, raw) in offsets[8..].chunks_exact(8).enumerate() {
+        for (id, raw) in offsets[8..].as_chunks::<8>().0.iter().enumerate() {
             if id % 1024 == 0 {
                 let work = (capacity - id).min(1024) as u64;
                 control.checkpoint(work, work * 8)?;
             }
-            let stored = u64::from_be_bytes(raw.try_into().unwrap());
+            let stored = u64::from_be_bytes(*raw);
             if stored == 0 {
                 continue;
             }

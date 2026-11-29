@@ -359,7 +359,7 @@ mod tests {
             let tag: u8 = words.next().unwrap().parse().unwrap();
             let mut record = vec![0, 0, 0, 42, tag];
             for word in words {
-                for chunk in word.as_bytes().chunks_exact(2) {
+                for chunk in word.as_bytes().as_chunks::<2>().0 {
                     record
                         .push(u8::from_str_radix(std::str::from_utf8(chunk).unwrap(), 16).unwrap());
                 }
@@ -416,7 +416,7 @@ mod tests {
                 other => panic!("unexpected fixture kind {other}"),
             };
             let bytes: Vec<_> = parts
-                .flat_map(|word| word.as_bytes().chunks_exact(2))
+                .flat_map(|word| word.as_bytes().as_chunks::<2>().0.iter())
                 .map(|chunk| u8::from_str_radix(std::str::from_utf8(chunk).unwrap(), 16).unwrap())
                 .collect();
             let mut cursor = Cursor::new(&bytes);
