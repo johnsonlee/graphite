@@ -32,6 +32,7 @@ import java.nio.file.Files
 import java.util.HexFormat
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
@@ -281,6 +282,17 @@ class NodeRecordSchemaTest {
             assertEquals(schema.kinds.getValue(graphNodeTagOf(node)).name, name, "tag ${graphNodeTagOf(node)}")
         }
         assertEquals(samples.indices.toList(), samples.map { it.id.value }, "sample ids are dense")
+    }
+
+    @Test
+    fun `a record whose string the collection never added is refused at the write`() {
+        // The rehearsal's mutation: a string collection that misses a field. Written as -1, the save sealed a graph
+        // whose record failed in the reader; the writer now names the string it cannot place.
+        val strings = table()
+        val node = StringConstant(NodeId(1), "collected by nobody")
+        val refused = assertFailsWith<IllegalStateException> { written(node, strings) }
+        assertEquals("graph.strings does not hold \"collected by nobody\": the record's string collection missed it", refused.message)
+        assertEquals(-1, strings.indexOf("collected by nobody"), "a probe still answers -1")
     }
 
     @Test

@@ -207,10 +207,10 @@ NODEDATA_WRITE = {
     "f32": "dos.writeFloat({v})",
     "f64": "dos.writeDouble({v})",
     "bool": "dos.writeBoolean({v})",
-    "sid": "dos.writeInt(strings.indexOf({v}))",
-    "type": "dos.writeInt(strings.indexOf({v}.className))",
-    "sid?": "{v}.let { dos.writeBoolean(it != null); if (it != null) dos.writeInt(strings.indexOf(it)) }",
-    "type?": "{v}.let { dos.writeBoolean(it != null); if (it != null) dos.writeInt(strings.indexOf(it.className)) }",
+    "sid": "dos.writeInt(strings.idOf({v}))",
+    "type": "dos.writeInt(strings.idOf({v}.className))",
+    "sid?": "{v}.let { dos.writeBoolean(it != null); if (it != null) dos.writeInt(strings.idOf(it)) }",
+    "type?": "{v}.let { dos.writeBoolean(it != null); if (it != null) dos.writeInt(strings.idOf(it.className)) }",
     "i32?": "dos.writeInt({v} ?: -1)",
     "id?": "dos.writeInt({v}?.value ?: -1)",
     "ids": "{v}.let { ids -> dos.writeInt(ids.size); for (id in ids) dos.writeInt(id.value) }",
@@ -218,7 +218,7 @@ NODEDATA_WRITE = {
     "value": "writeGraphValue(dos, {v}, strings)",
     "values": "{v}.let { values -> dos.writeInt(values.size); for (value in values) writeGraphValue(dos, value, strings) }",
     "pairs": "{v}.let { pairs ->\n    dos.writeInt(pairs.size)\n    for ((key, value) in pairs) {\n"
-             "        dos.writeInt(strings.indexOf(key))\n        writeGraphValue(dos, value, strings)\n    }\n}",
+             "        dos.writeInt(strings.idOf(key))\n        writeGraphValue(dos, value, strings)\n    }\n}",
 }
 NODEDATA_READ = {
     "i32": "dis.readInt()",

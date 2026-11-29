@@ -110,12 +110,6 @@ jobs:
     - name: Unit tests
       run: cargo test --release --locked
 
-    # One field added to the node schema, in a copy of the workspace: the generator runs, the
-    # two Rust models take the field, and an import that carries it is stored and read back.
-    # A codec the generator does not write, or a string it does not collect, fails here.
-    - name: Schema evolution rehearsal (one field, generated codecs, import round trip)
-      run: python3 backend/storage/schema/rehearse-evolution.py
-
     # The Linux release binary is a static musl build (it must run on any distribution
     # and on the libc-less distroless image); build it as the publish workflow does,
     # check it is static, then build the image from it and run it so the Dockerfile,
@@ -148,6 +142,15 @@ jobs:
       uses: gradle/actions/setup-gradle@v6
       with:
         cache-read-only: true
+
+    # One field added to the node schema, in a copy of the workspace: the generator runs, the
+    # two Rust models and the one Kotlin model take the field, and nothing else is edited.
+    # The evolved Rust importer stores it and reads it back; every JVM module compiles
+    # against the generated codecs, which spill, save and read it; and each language reads
+    # the graph the other wrote. A codec the generator does not write, or a string it does
+    # not collect, fails here in the language that missed it.
+    - name: Schema evolution rehearsal (one field, generated codecs in both languages, each reads the other's graph)
+      run: python3 backend/storage/schema/rehearse-evolution.py --jvm
 
     # `graphite build` is the Rust CLI driving the JVM frontend (graphite.jar), found
     # here through GRAPHITE_FRONTEND_JVM as the Homebrew wrapper sets it.

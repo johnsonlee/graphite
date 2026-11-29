@@ -71,7 +71,7 @@ class OneFieldOneLine(unittest.TestCase):
         writer = function(text, "private fun writeParameterNode(")
         self.assertTrue(in_order(
             writer, "dos.writeInt(node.index)", "writeGraphMethodDescriptor(dos, node.method, strings)",
-            "node.name.let { dos.writeBoolean(it != null); if (it != null) dos.writeInt(strings.indexOf(it)) }"), writer)
+            "node.name.let { dos.writeBoolean(it != null); if (it != null) dos.writeInt(strings.idOf(it)) }"), writer)
         reader = function(text, "private fun readParameterNode(")
         self.assertTrue(in_order(
             reader, "val method = readGraphMethodDescriptor(dis, strings)",

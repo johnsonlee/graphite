@@ -151,7 +151,18 @@ Both engines give the same answers (10 of 10).
   it fails when either fix is removed.
 - *Not covered end to end.* `INCOMPLETE` is the recovery from an out-of-memory error inside
   one body; no input produces it on demand, and `FoldedBodyObservationLifecycleTest` injects
-  it.
+  it. An input was looked for after the review of `78762ca` listed this again. A valid method
+  is at most 64 KB of code, and what the frontend holds for one grows with that code: a class
+  written with ASM whose one method has 4,000 calls, each inside the ranges of 4,000 handlers
+  of 4,000 exception types (16 million call–handler pairs, the "CFG explodes" shape the
+  recovery was written for), is built in 2 s within `-Xmx512m` and comes out `ANALYZED`,
+  because SootUp keeps a trap as a range. Past that, which allocation fails when a heap is
+  full is the allocator's choice, not the input's: a heap sized so that one body does not fit
+  is a heap in which the class parse, the save or another thread can fail first, and a check
+  that passes or fails by that is the scheduling-sensitive kind of test this PR removes
+  (problem 7). So the status has a real producer in the code, a unit test of the recovery,
+  and no end-to-end input; that is stated here rather than covered by a test that could not
+  be trusted.
 
 **Fact classes**
 
@@ -339,6 +350,28 @@ else; then it compiles `graphite-storage` and imports a graph whose parameter ca
 no other record holds, loads it and reads the name back, with an absent name and the record
 after it. With the optional-string collection taken out of the generator it fails with the
 review's panic; with it, it passes (14 s here).
+
+*In both languages, and across them.* The review of `78762ca` noted that the rehearsal
+compiled only the evolved Rust. With `--jvm` (what `rust.yml` runs) it also gives the field to
+the one Kotlin model, `ParameterNode`, builds every JVM module against the generated codecs
+(`:query:shadowJar`), and runs the evolved jar: the nodes go through the build spill, are
+saved by `GraphStore` and read back eagerly and mapped; the graph the evolved Rust importer
+wrote is read by the evolved JVM reader in both modes; and the graph the evolved JVM writer
+saved is read by the evolved Rust reader (2 min 31 s here, cold).
+
+| Control | Result |
+| --- | --- |
+| `--jvm`, tree as committed | passes |
+| the Kotlin model left without the field | `:core:compileKotlin` fails on the generated spill codec |
+| the generator's Kotlin collection of an optional string removed | the JVM save is refused: `graph.strings does not hold "orderIdentifier": the record's string collection missed it` |
+
+The second control found a defect of its own on the first run: the JVM record writer looked a
+string up with `indexOf`, which answers −1 for a string the collection never added, so the
+save sealed a graph whose record failed only in the reader (`Index (-1) is negative`). The
+node writers (generated, and the method and value codecs they call) now use
+`StringTable.idOf`, which refuses at the write, as the Rust importer's dictionary lookup
+always did (`NodeRecordSchemaTest`: `a record whose string the collection never added is
+refused at the write`).
 
 Committed tests: `rehearse-evolution.py`, and `test_generate.py`, 20 cases. The worked example as assertions on every
 generated codec (the writer, reader and string collection of `graph.nodedata`, the spill's

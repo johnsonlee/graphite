@@ -43,6 +43,14 @@ internal class StringTable private constructor(
      */
     fun indexOf(s: String): Int = indexMap?.get(s) ?: -1
 
+    /**
+     * The index a record writer stores for [s]. A string the collection pass never added is refused here, at the
+     * save: written as -1 it would seal a graph whose record no reader can decode.
+     */
+    fun idOf(s: String): Int = indexOf(s).also { id ->
+        check(id >= 0) { "graph.strings does not hold \"$s\": the record's string collection missed it" }
+    }
+
     /** Finds an id in both builder and loaded tables; persisted tables remain sorted. */
     @Suppress("ReturnCount")
     internal fun findId(s: String): Int {

@@ -1147,6 +1147,13 @@ reader, importer writer), and the review did not accept "checked" as "defined on
   every field by name (no `..`), and run the evolution for real: `rehearse-evolution.py` adds
   a field in a copy of the workspace, compiles it and round-trips an import, which is the
   check that would have caught it.
+- A rehearsal covers the languages it compiles. The first one evolved the Rust side only and
+  the Kotlin codecs it had just generated were never built; `--jvm` gives the field to the
+  Kotlin model, builds every JVM module, and has each language read the graph the other
+  wrote. Its mutation (the generator without the Kotlin string collection) then showed the
+  JVM writer storing −1 for a string nobody collected and sealing the graph: a lookup a
+  writer depends on must refuse at the write (`StringTable.idOf`), not hand back a sentinel
+  a reader trips over later.
 
 ### A Status Needs a Real Input Behind It
 

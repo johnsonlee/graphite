@@ -152,7 +152,7 @@ private fun writeIntConstant(dos: DataOutputStream, node: IntConstant) {
 }
 
 private fun writeStringConstant(dos: DataOutputStream, node: StringConstant, strings: StringTable) {
-    dos.writeInt(strings.indexOf(node.value))
+    dos.writeInt(strings.idOf(node.value))
 }
 
 private fun writeLongConstant(dos: DataOutputStream, node: LongConstant) {
@@ -172,33 +172,33 @@ private fun writeBooleanConstant(dos: DataOutputStream, node: BooleanConstant) {
 }
 
 private fun writeEnumConstant(dos: DataOutputStream, node: EnumConstant, strings: StringTable) {
-    dos.writeInt(strings.indexOf(node.enumType.className))
-    dos.writeInt(strings.indexOf(node.enumName))
+    dos.writeInt(strings.idOf(node.enumType.className))
+    dos.writeInt(strings.idOf(node.enumName))
     node.constructorArgs.let { values -> dos.writeInt(values.size); for (value in values) writeGraphValue(dos, value, strings) }
 }
 
 private fun writeLocalVariable(dos: DataOutputStream, node: LocalVariable, strings: StringTable) {
-    dos.writeInt(strings.indexOf(node.name))
-    dos.writeInt(strings.indexOf(node.type.className))
+    dos.writeInt(strings.idOf(node.name))
+    dos.writeInt(strings.idOf(node.type.className))
     writeGraphMethodDescriptor(dos, node.method, strings)
 }
 
 private fun writeFieldNode(dos: DataOutputStream, node: FieldNode, strings: StringTable) {
-    dos.writeInt(strings.indexOf(node.descriptor.declaringClass.className))
-    dos.writeInt(strings.indexOf(node.descriptor.name))
-    dos.writeInt(strings.indexOf(node.descriptor.type.className))
+    dos.writeInt(strings.idOf(node.descriptor.declaringClass.className))
+    dos.writeInt(strings.idOf(node.descriptor.name))
+    dos.writeInt(strings.idOf(node.descriptor.type.className))
     dos.writeBoolean(node.isStatic)
 }
 
 private fun writeParameterNode(dos: DataOutputStream, node: ParameterNode, strings: StringTable) {
     dos.writeInt(node.index)
-    dos.writeInt(strings.indexOf(node.type.className))
+    dos.writeInt(strings.idOf(node.type.className))
     writeGraphMethodDescriptor(dos, node.method, strings)
 }
 
 private fun writeReturnNode(dos: DataOutputStream, node: ReturnNode, strings: StringTable) {
     writeGraphMethodDescriptor(dos, node.method, strings)
-    node.actualType.let { dos.writeBoolean(it != null); if (it != null) dos.writeInt(strings.indexOf(it.className)) }
+    node.actualType.let { dos.writeBoolean(it != null); if (it != null) dos.writeInt(strings.idOf(it.className)) }
 }
 
 private fun writeCallSiteNode(dos: DataOutputStream, node: CallSiteNode, strings: StringTable) {
@@ -210,35 +210,35 @@ private fun writeCallSiteNode(dos: DataOutputStream, node: CallSiteNode, strings
 }
 
 private fun writeAnnotationNode(dos: DataOutputStream, node: AnnotationNode, strings: StringTable) {
-    dos.writeInt(strings.indexOf(node.name))
-    dos.writeInt(strings.indexOf(node.className))
-    dos.writeInt(strings.indexOf(node.memberName))
+    dos.writeInt(strings.idOf(node.name))
+    dos.writeInt(strings.idOf(node.className))
+    dos.writeInt(strings.idOf(node.memberName))
     node.values.let { pairs ->
         dos.writeInt(pairs.size)
         for ((key, value) in pairs) {
-            dos.writeInt(strings.indexOf(key))
+            dos.writeInt(strings.idOf(key))
             writeGraphValue(dos, value, strings)
         }
     }
 }
 
 private fun writeResourceValueNode(dos: DataOutputStream, node: ResourceValueNode, strings: StringTable) {
-    dos.writeInt(strings.indexOf(node.path))
-    dos.writeInt(strings.indexOf(node.key))
+    dos.writeInt(strings.idOf(node.path))
+    dos.writeInt(strings.idOf(node.key))
     writeGraphValue(dos, node.value, strings)
-    dos.writeInt(strings.indexOf(node.format))
-    node.profile.let { dos.writeBoolean(it != null); if (it != null) dos.writeInt(strings.indexOf(it)) }
+    dos.writeInt(strings.idOf(node.format))
+    node.profile.let { dos.writeBoolean(it != null); if (it != null) dos.writeInt(strings.idOf(it)) }
 }
 
 private fun writeResourceFileNode(dos: DataOutputStream, node: ResourceFileNode, strings: StringTable) {
-    dos.writeInt(strings.indexOf(node.path))
-    dos.writeInt(strings.indexOf(node.source))
-    dos.writeInt(strings.indexOf(node.format))
-    node.profile.let { dos.writeBoolean(it != null); if (it != null) dos.writeInt(strings.indexOf(it)) }
+    dos.writeInt(strings.idOf(node.path))
+    dos.writeInt(strings.idOf(node.source))
+    dos.writeInt(strings.idOf(node.format))
+    node.profile.let { dos.writeBoolean(it != null); if (it != null) dos.writeInt(strings.idOf(it)) }
 }
 
 private fun writeClassConstant(dos: DataOutputStream, node: ClassConstant, strings: StringTable) {
-    dos.writeInt(strings.indexOf(node.value))
+    dos.writeInt(strings.idOf(node.value))
 }
 
 /**
