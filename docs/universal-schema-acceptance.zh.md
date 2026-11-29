@@ -77,6 +77,6 @@
 
 `dd1fc758` 修复一项 D1/D5 跨引擎差异：原生 Cypher 将分支比较运算符显示为 `Gt`，而非共享名称 `GT`，关系字符串还丢弃了比较条件。原生输出现保留运算符与实际比较操作数节点。JVM 生成的 fixture 包含全部五类关系及有、无比较条件的分支，两端 JSON、CSV、文本输出逐字节一致。全部 474 项 Cypher 测试及新增 CLI 回归通过，集成后的 root 也重新通过 CLI 检查。证据位于 `/private/tmp/graphite-d1-audit.tLpHouJR/` 及 `/private/tmp/graphite-edge-comparison-root.log`。
 
-D2/D3 审计还复现了一项尚未解决的 Apple 输入上下文问题：修改源码却不重建编译器索引时，相同路径/行/列可以匹配到不同实参列表，却发布完整的显式实参覆盖。坐标相同不能证明编译输入一致。整体验收前须修正源码与索引的对应关系。
+`574031fb` 修复 Apple 的 D2/D3 源码/索引对应缺陷。V3 将索引调用与当前的 `ParsedCallSyntax` 记录分开，后者携带实际解析输入的 SHA-256。仅按位置建立的关联是显式推导候选，不能证明编译输入一致；编译来源的显式实参覆盖保持 partial。现有 Cypher 行为及显式 v2 输出保留。将同一真实编译器索引配合两个源码版本，经过 JVM 导入、原生归档导出及 HTTP 证据查询后，索引观察相同、语法摘要/实参不同，且不再错误声称完整覆盖。普通路径 checkout 使用 Swift 6.1.3 和真实 Signal bundle，通过全部 93 项 Apple 测试。原始证据位于 `/private/tmp/graphite-d23-audit.3av0pQGU/`，其中 `stable-path` 指向完整测试日志。Linux 的源码哈希功能现需要 OpenSSL 开发头文件。OpenSSL C 分支通过已知向量检查，但完整 Linux 前端构建仍未验证。
 
 生产事实 benchmark 适配器已独立为 [draft PR #237](https://github.com/johnsonlee/graphite/pull/237)，须独立审核并进入可信目标分支后才能做正式比较。目前未声称代表性多图性能/资源验收通过或整体完成。
