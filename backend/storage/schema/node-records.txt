@@ -1,10 +1,15 @@
 # The node record of graph.nodedata, storage format 3: the one definition of its layout.
 #
-# Every codec of the record is tested against this file, so a field added to one of them and
-# not to the others fails in CI: the JVM writer and reader (NodeRecordCodec.kt), the JVM build
-# spill (MmapGraphBuilder.kt, same fields, its own string encoding), the Rust reader
-# (node.rs), the Rust writer (interchange.rs) and the readers at fixed byte offsets
-# (columns.rs RAW_STRING_FIELDS). See NodeRecordSchemaTest.kt and node_schema_tests.rs.
+# Every codec of the record is generated from this file by generate.py, beside it: the JVM
+# writer, reader and string collection (GeneratedNodeRecords.kt), the JVM build spill
+# (GeneratedNodeSpill.kt, same fields, its own string encoding), the Rust reader and the
+# fixed-offset string fields (schema_generated.rs) and the Rust writer of the JSON importer
+# (interchange_generated.rs). A field added to a `kind` line reaches all of them at the next
+# run; CI fails when a generated file is not what the generator writes, and the models the
+# generated code names (the Kotlin node classes, Rust's NodeKind and InputNode) do not compile
+# until they take the field. Both test suites also read this file with interpreters of their
+# own and hold the generated codecs to the golden records below (NodeRecordSchemaTest.kt,
+# node_schema_tests.rs), so the generator is checked, not trusted.
 #
 # A record is: id:i32 tag:u8, then the kind's fields in order. Everything is big-endian.
 #
@@ -15,15 +20,18 @@
 #   bool              one byte, 0 or 1
 #   sid               i32 index into graph.strings
 #   sid?              bool; a sid follows when it is 1
+#   type, type?       a sid, a sid? that names a type (a TypeDescriptor in the JVM model)
 #   i32?              i32, -1 when absent
+#   id?               i32 node id, -1 when absent
+#   i32?min           i32, the least i32 when absent (a carried field: negatives are values)
 #   ids               i32 count, then that many i32 node ids
 #   method            class:sid name:sid, i32 count and that many parameter-type sids, return:sid
 #   value             one tagged value (the `value` lines below)
 #   values            i32 count, then that many tagged values
 #   pairs             i32 count, then that many (sid, value)
 #
-# Not in the record: a call site's ordinal and origin (graph.callsite-ordinals), type
-# arguments of a type (graph.types), and a method's node identity.
+# Not in the record: a call site's ordinal and origin (graph.callsite-ordinals, the `carried`
+# line below), type arguments of a type (graph.types), and a method's node identity.
 
 kind 0 IntConstant value:i32
 kind 1 StringConstant value:sid
@@ -32,16 +40,29 @@ kind 3 FloatConstant value:f32
 kind 4 DoubleConstant value:f64
 kind 5 BooleanConstant value:bool
 kind 6 NullConstant
-kind 7 EnumConstant enum_type:sid name:sid args:values
-kind 8 LocalVariable name:sid type:sid method:method
-kind 9 Field class:sid name:sid type:sid is_static:bool
-kind 10 Parameter index:i32 type:sid method:method
-kind 11 Return method:method actual_type:sid?
-kind 12 CallSite caller:method callee:method line:i32? receiver:i32? arguments:ids
+kind 7 EnumConstant enum_type:type name:sid args:values
+kind 8 LocalVariable name:sid type:type method:method
+kind 9 Field class:type name:sid type:type is_static:bool
+kind 10 Parameter index:i32 type:type method:method
+kind 11 Return method:method actual_type:type?
+kind 12 CallSite caller:method callee:method line:i32? receiver:id? arguments:ids
 kind 13 Annotation name:sid class:sid member:sid values:pairs
 kind 14 ResourceValue path:sid key:sid value:value format:sid profile:sid?
 kind 15 ResourceFile path:sid source:sid format:sid profile:sid?
 kind 16 ClassConstant value:sid
+
+# The class of the JVM model where it is not the kind's name; `nodeTypeName` answers it.
+model 9 FieldNode
+model 10 ParameterNode
+model 11 ReturnNode
+model 12 CallSiteNode
+model 13 AnnotationNode
+model 14 ResourceValueNode
+model 15 ResourceFileNode
+
+# Fields a node carries that the record leaves to a sidecar (graph.callsite-ordinals). The
+# build spill keeps them in its own record, after the record's fields.
+carried 12 ordinal:i32?min origin:id?
 
 # A tagged value is tag:u8, then:
 value 0 Int i32

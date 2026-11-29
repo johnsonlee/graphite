@@ -69,6 +69,8 @@ fn parse(text: &str) -> Schema {
                     .collect();
                 assert!(schema.golden.insert(id, bytes).is_none());
             }
+            // What the generator reads and the record does not hold: model class names, carried fields.
+            Some("model") | Some("carried") => {}
             _ => assert!(line.is_empty() || line.starts_with('#'), "{line}"),
         }
     }
@@ -134,12 +136,12 @@ impl Walker<'_> {
                 1 => "true".to_string(),
                 other => return Err(format!("bool {other}")),
             },
-            "sid" => self.sid()?,
-            "sid?" => match self.field("bool")?.as_str() {
+            "sid" | "type" => self.sid()?,
+            "sid?" | "type?" => match self.field("bool")?.as_str() {
                 "true" => self.sid()?,
                 _ => "-".to_string(),
             },
-            "i32?" => match self.i32()? {
+            "i32?" | "id?" => match self.i32()? {
                 -1 => "-".to_string(),
                 n => n.to_string(),
             },
@@ -680,7 +682,7 @@ fn a_schema_that_names_or_types_a_field_otherwise_is_caught() {
         ("StringConstant value:sid", "StringConstant value:i32"),
         ("IntConstant value:i32", "IntConstant value:i32?"),
         // The same encoding, the names exchanged.
-        ("line:i32? receiver:i32?", "receiver:i32? line:i32?"),
+        ("line:i32? receiver:id?", "receiver:i32? line:id?"),
         (
             "name:sid class:sid member:sid",
             "class:sid name:sid member:sid",
@@ -701,7 +703,7 @@ fn a_schema_that_names_or_types_a_field_otherwise_is_caught() {
             "ClassConstant value:sid",
             "ClassConstant value:sid flags:i32",
         ),
-        ("actual_type:sid?", ""),
+        ("actual_type:type?", ""),
     ];
     for (from, to) in mutations {
         assert_eq!(SCHEMA.matches(from).count(), 1, "{from}");
@@ -716,7 +718,7 @@ fn a_schema_that_names_or_types_a_field_otherwise_is_caught() {
 fn the_fixed_offset_readers_point_at_the_fields_the_schema_puts_there() {
     let schema = schema();
     let width = |encoding: &str| match encoding {
-        "i32" | "sid" | "f32" | "i32?" => Some(4),
+        "i32" | "sid" | "type" | "f32" | "i32?" | "id?" => Some(4),
         "i64" | "f64" => Some(8),
         "bool" => Some(1),
         _ => None,
@@ -732,9 +734,10 @@ fn the_fixed_offset_readers_point_at_the_fields_the_schema_puts_there() {
             }
             offset = offset.zip(width(encoding)).map(|(at, w)| at + w);
         }
+        let found = found.map(|(at, encoding)| (at, matches!(encoding, "sid" | "type")));
         assert_eq!(
             found,
-            Some((Some(raw.offset), "sid")),
+            Some((Some(raw.offset), true)),
             "{kind}.{}: a string id at a fixed offset of {}",
             raw.property,
             raw.offset

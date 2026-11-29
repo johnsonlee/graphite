@@ -27,6 +27,12 @@ class AffectedPlanTest(unittest.TestCase):
         self.assertEqual(set(affected.GRADLE_DEPENDENTS), modules)
         self.assertTrue(web)
 
+    def test_the_storage_schema_reaches_both_languages(self):
+        # A field added to node-records.txt changes the generated Kotlin of core and webgraph as well as the Rust.
+        crates, modules, _ = affected.plan(["backend/storage/schema/node-records.txt"])
+        self.assertIn("graphite-storage", crates)
+        self.assertEqual(set(affected.GRADLE_DEPENDENTS), modules)
+
     def test_all_checks_everything_even_with_no_changed_paths(self):
         crates, modules, web = affected.plan([], everything=True)
         self.assertEqual(crates, set(affected.CARGO_DEPENDENTS) | {c for d in affected.CARGO_DEPENDENTS.values() for c in d})

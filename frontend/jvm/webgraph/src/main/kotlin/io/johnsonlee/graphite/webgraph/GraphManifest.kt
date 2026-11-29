@@ -30,11 +30,11 @@ object GraphManifest {
     const val STORAGE_FORMAT = "storage-format"
     const val SEAL = "seal"
 
-    /** The files every graph writer produces; a manifest that does not list them all is not the inventory of a complete graph. */
-    val REQUIRED_FILES = listOf(
-        "forward.graph", "forward.offsets", "forward.properties", "graph.labels", "graph.metadata", "graph.nodedata",
-        "graph.nodeoffsets", "graph.strings", "graph.typeindex",
-    )
+    /**
+     * The files every graph writer produces; a manifest that does not list them all is not the inventory of a complete graph.
+     * Generated from `backend/storage/schema/graph-files.txt`, as the Rust list is.
+     */
+    val REQUIRED_FILES: List<String> = REQUIRED_GRAPH_FILES
 
     /** The storage format this reader understands. A manifest naming a later one was written by a newer producer and is refused. */
     const val CURRENT_STORAGE_FORMAT = 1

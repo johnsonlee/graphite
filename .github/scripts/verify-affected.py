@@ -55,8 +55,12 @@ GRADLE_DEPENDENTS = {
     "query": ["explore"],
     "explore": ["query"],
 }
-# Files every build reads: a change there needs everything.
-EVERYTHING = ("Cargo.toml", "Cargo.lock", "build.gradle.kts", "settings.gradle.kts", "gradle/", "gradle.properties")
+# Files every build reads: a change there needs everything. The storage schema is one: the codecs of both languages are
+# generated from it.
+EVERYTHING = (
+    "Cargo.toml", "Cargo.lock", "build.gradle.kts", "settings.gradle.kts", "gradle/", "gradle.properties",
+    "backend/storage/schema/",
+)
 
 
 def closure(start, dependents):

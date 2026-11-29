@@ -161,9 +161,9 @@ class NodeRecordSchemaTest {
                 1 -> "true"
                 else -> error("bool $byte")
             }
-            "sid" -> sid()
-            "sid?" -> if (field("bool") == "true") sid() else "-"
-            "i32?" -> input.readInt().let { if (it == -1) "-" else it.toString() }
+            "sid", "type" -> sid()
+            "sid?", "type?" -> if (field("bool") == "true") sid() else "-"
+            "i32?", "id?" -> input.readInt().let { if (it == -1) "-" else it.toString() }
             else -> null
         }
 
@@ -336,7 +336,7 @@ class NodeRecordSchemaTest {
             mutated("StringConstant value:sid", "StringConstant value:i32"),
             mutated("IntConstant value:i32", "IntConstant value:i32?"),
             // The same encoding, the names exchanged.
-            mutated("line:i32? receiver:i32?", "receiver:i32? line:i32?"),
+            mutated("line:i32? receiver:id?", "receiver:i32? line:id?"),
             mutated("name:sid class:sid member:sid", "class:sid name:sid member:sid"),
             mutated("path:sid source:sid format:sid", "path:sid format:sid source:sid"),
             mutated("is_static:bool", "static:bool"),
@@ -348,7 +348,7 @@ class NodeRecordSchemaTest {
             mutated("value 7 EnumRef sid sid", "value 7 EnumRef sid"),
             // A field more, a field less.
             mutated("ClassConstant value:sid", "ClassConstant value:sid flags:i32"),
-            mutated("actual_type:sid?", "")
+            mutated("actual_type:type?", "")
         )
         for (lines in mutations) {
             assertNotNull(disagreement(lines), lines.first { it !in schemaLines() })

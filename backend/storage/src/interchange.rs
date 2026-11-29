@@ -527,6 +527,9 @@ fn encode_dictionary(
     Ok((dictionary, encode_strings(&encoded, total)))
 }
 
+// `input_tag` and `encode_input_fields`: the record of each `InputNode`, generated from the schema.
+include!("interchange_generated.rs");
+
 fn encode(g: &InputGraph) -> Result<EncodedFiles, ImportError> {
     let (dictionary, string_file) = encode_dictionary(graph_strings(g))?;
     let sid = |out: &mut Vec<u8>, s: &str| int(out, dictionary[s]);
@@ -537,89 +540,14 @@ fn encode(g: &InputGraph) -> Result<EncodedFiles, ImportError> {
     for record in &g.nodes {
         let start = data.len() as i64;
         offsets.extend((start + 1).to_be_bytes());
-        let tag = match record.node {
-            InputNode::IntConstant { .. } => 0,
-            InputNode::StringConstant { .. } => 1,
-            InputNode::DoubleConstant { .. } => 4,
-            InputNode::BooleanConstant { .. } => 5,
-            InputNode::NullConstant => 6,
-            InputNode::ClassConstant { .. } => crate::node::TAG_CLASS_CONSTANT,
-            InputNode::LocalVariable { .. } => 8,
-            InputNode::Field { .. } => 9,
-            InputNode::Parameter { .. } => 10,
-            InputNode::Return { .. } => 11,
-            InputNode::CallSite { .. } => 12,
-        };
+        let tag = input_tag(&record.node);
         tags[tag as usize].push(record.id);
         index.extend(record.id.to_be_bytes());
         index.push(tag);
         index.extend(start.to_be_bytes());
         data.extend(record.id.to_be_bytes());
         data.push(tag);
-        match &record.node {
-            InputNode::IntConstant { value } => signed(&mut data, *value),
-            InputNode::StringConstant { value } | InputNode::ClassConstant { value } => {
-                sid(&mut data, value)
-            }
-            InputNode::DoubleConstant { value } => data.extend(value.to_be_bytes()),
-            InputNode::BooleanConstant { value } => data.push(u8::from(*value)),
-            InputNode::NullConstant => {}
-            InputNode::LocalVariable {
-                name,
-                var_type,
-                method: m,
-            } => {
-                sid(&mut data, name);
-                sid(&mut data, var_type);
-                method(&mut data, m, &dictionary);
-            }
-            InputNode::Field {
-                declaring_class,
-                name,
-                field_type,
-                is_static,
-            } => {
-                sid(&mut data, declaring_class);
-                sid(&mut data, name);
-                sid(&mut data, field_type);
-                data.push(u8::from(*is_static));
-            }
-            InputNode::Parameter {
-                index,
-                param_type,
-                method: m,
-            } => {
-                signed(&mut data, *index);
-                sid(&mut data, param_type);
-                method(&mut data, m, &dictionary);
-            }
-            InputNode::Return {
-                method: m,
-                actual_type,
-            } => {
-                method(&mut data, m, &dictionary);
-                data.push(u8::from(actual_type.is_some()));
-                if let Some(t) = actual_type {
-                    sid(&mut data, t);
-                }
-            }
-            InputNode::CallSite {
-                caller,
-                callee,
-                line,
-                receiver,
-                arguments,
-            } => {
-                method(&mut data, caller, &dictionary);
-                method(&mut data, callee, &dictionary);
-                signed(&mut data, line.unwrap_or(-1));
-                signed(&mut data, receiver.map_or(-1, |n| n as i32));
-                int(&mut data, arguments.len());
-                for id in arguments {
-                    data.extend(id.to_be_bytes());
-                }
-            }
-        }
+        encode_input_fields(&mut data, &record.node, &dictionary);
     }
     let mut type_index = header(MAGIC_TYPEINDEX, tags.len());
     let mut at = 8 + tags.len() * 13;

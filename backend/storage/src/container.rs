@@ -38,17 +38,7 @@ pub const EXTENSION: &str = "graphite";
 /// The backward adjacency is not among them, since the frontend does not always write
 /// it and the reader derives it from `forward`. `pack` refuses a set of files lacking
 /// any of these and `verify` reports them, so a container is a graph or an error.
-pub const REQUIRED_ENTRIES: [&str; 9] = [
-    "forward.graph",
-    "forward.offsets",
-    "forward.properties",
-    "graph.labels",
-    "graph.metadata",
-    "graph.nodedata",
-    "graph.nodeoffsets",
-    "graph.strings",
-    "graph.typeindex",
-];
+pub use crate::schema_generated::REQUIRED_ENTRIES;
 
 /// Every file name a graph writer or reader may leave in a graph directory beside
 /// [`REQUIRED_ENTRIES`]: optional sidecars, files derived after the save (`backward.*`,

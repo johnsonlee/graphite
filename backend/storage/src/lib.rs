@@ -13,6 +13,9 @@ pub mod javaser;
 pub mod manifest;
 pub mod metadata;
 pub mod node;
+// Generated from schema/node-records.txt and graph-files.txt by schema/generate.py.
+#[rustfmt::skip]
+mod schema_generated;
 pub mod source;
 pub mod strings;
 pub mod types;

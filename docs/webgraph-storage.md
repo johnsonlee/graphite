@@ -641,12 +641,29 @@ The layout of a `graph.nodedata` record is stated once, in
 `backend/storage/schema/node-records.txt`: the tag and name of every node kind, its fields in
 order and the encoding of each, plus golden records against a fixed string table (one per
 kind, and variants that reach every tagged value and both cases of every optional field).
-The codecs are still written by hand, in two languages, and each is tested against that file:
-the JVM writer and reader and the build spill (`NodeRecordSchemaTest`), the Rust reader, the
-JSON importer's writer and the readers at fixed byte offsets (`node_schema_tests.rs`). To add a
-field, change the schema line and the golden record of its kind, then every codec; a codec left
-behind fails its test. The tests read each golden record by the schema alone and compare its
-fields, by name, type and value, to the node they spell out, so the schema line itself is
-checked, not only the record's length. A change of layout is a change of storage format: bump
+Every codec of the record is generated from that file by `backend/storage/schema/generate.py`
+and checked in: the JVM writer, reader and string collection (`GeneratedNodeRecords.kt`), the
+build spill (`GeneratedNodeSpill.kt`), the Rust reader, tags and fixed-offset string fields
+(`schema_generated.rs`) and the JSON importer's writer (`interchange_generated.rs`).
+`graph-files.txt` beside it generates the required-file list of both languages.
+
+To add a field:
+
+1. add `name:encoding` to the kind's line in `node-records.txt` (and a golden record that holds
+   it);
+2. run `python3 backend/storage/schema/generate.py`;
+3. give the field to the models the compilers then name: the Kotlin node class, Rust's
+   `NodeKind`, and `InputNode` if the JSON interchange carries the kind. A model property whose
+   name is not the schema's (camelCase in Kotlin, the same name in Rust) is one line in
+   `bindings.kotlin.txt` or `bindings.rust.txt`.
+
+No codec is edited. CI fails when a generated file is not what the generator writes
+(`test_generate.py`), and both test suites still read each golden record by the schema alone,
+with interpreters of their own, and compare its fields, by name, type and value, to the node
+they spell out (`NodeRecordSchemaTest`, `node_schema_tests.rs`), so the generated codecs and
+the schema line itself are checked rather than trusted. A field a node carries that the record
+leaves to a sidecar is a `carried` line: the build spill keeps it, and `graph.nodedata`'s
+reader takes it from the expression its `sidecar` binding names.
+A change of layout is a change of storage format: bump
 `NodeSerializer.FORMAT_VERSION` and the version the Rust reader accepts, and keep reading the
 earlier one.
