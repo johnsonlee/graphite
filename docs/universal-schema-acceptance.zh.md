@@ -95,6 +95,8 @@
 
 分阶段 CPU/RSS 计量已独立为 [draft PR #239](https://github.com/johnsonlee/graphite/pull/239)，基于 #237。本地 Linux/macOS 控制器测试、Clippy、JMH 打包及独享/共享/不可用 cgroup 检查均通过。独立审查未发现最后增量中的阻断问题，包含八个文件的增量证据清单也已独立重算摘要。这些检查证明计量行为，不是图性能证据。两项测试框架修改均须经过独立审核并进入可信目标分支后，才能用于正式配对验收。
 
+[首次托管 benchmark](https://github.com/johnsonlee/graphite/actions/runs/46263379228) 随后通过兼容性和 OOM 门禁。其准备记录确认可信测试框架为 `a65c8cb6`，使用旧写入路径，因此不能关闭生产事实构建/保存验收。报告和原始证据保留在 `/private/tmp/graphite-pr238-initial-benchmark-{report,evidence}/`。对封存的完整响应回执及响应体摘要进行独立检查，覆盖每个产品 146 个 warmup、1,460 个 pressure 和 2,760 个 isolated 响应。原生服务 cgroup OOM 计数没有增加。计时仍仅供报告；该轮不能证明分阶段资源或性能验收通过。
+
 ## 后续要求审计
 
 `8cb7fb83` 消除 D1 中剩余的一处结构重复：JVM 和 Rust Cypher 的关系属性读取与内联匹配现使用共享边目录生成的绑定，保留原有标量属性、不支持属性的行为，以及与完整关系比较值渲染的区别。JVM Cypher 检查/覆盖率及 Detekt 门禁通过；全部 474 项 Rust Cypher 测试串行重跑通过，保存图 CLI 回归也通过。首次并行运行遇到既有临时目录冲突，保留在 `/private/tmp/graphite-relbinding-rust.log`，成功重跑记录在 `/private/tmp/graphite-relbinding-rust-retry.log`。集成 checkout 独立通过生成一致性检查及 Rust 1.100.1 的 Cypher 全目标 Clippy（`/private/tmp/graphite-8cb7fb83-clippy-retry.log`）。这些是正确性检查，不是性能证据。
