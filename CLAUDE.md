@@ -1206,8 +1206,14 @@ attribute, which SootUp says has a body, came out as `RESOLUTION_FAILED` with a
 `NullPointerException`'s text where the documented status is `NO_BODY`. A faked method
 returns what the test tells it to; only a class file exercises what the frontend does
 between the bytes and the status. For every value an enum of outcomes can take, either a real
-input produces it in CI, or the document says which one does not and why (`INCOMPLETE`: an
-out-of-memory error inside one body). Inputs no compiler emits are made from compiled ones
+input produces it in CI, or the document says which one does not and why. "No input produces
+it" is a claim to test, not to reason out: `INCOMPLETE` (an out-of-memory error inside one
+body) was written off twice, once on the argument that which allocation fails is the
+allocator's choice, before a method that keeps 20,000 values on the operand stack across
+15,000 jumps (300 million stack slots for SootUp to copy, in 65 KB of valid bytecode) ran a
+512 MB frontend out of memory in that body every time, and converted normally in 6 GB. Find
+what the consumer holds per unit of input and multiply two things the format lets you make
+large; one large thing (4,000 handlers over 4,000 calls) had not been enough. Inputs no compiler emits are made from compiled ones
 (a patched opcode, a class rewritten by the ASM of the frontend's own jar, a class replaced
 after its caller was compiled), and the check fails when a status it exists to produce is no
 longer among the answers. When catching a library's failure, take its exact shape (the bare

@@ -541,7 +541,8 @@ jobs:
 
     # The acme graph holds three statuses. This one compiles a fixture with one call per status
     # (a body the frontend cannot convert, a method without code and a callee removed after
-    # compilation among them), builds it with the real frontend and asks both CLIs.
+    # compilation among them), builds it with the real frontend and asks both CLIs. A second
+    # build, under a 512 MB heap, is of a valid method that exhausts it inside its own body.
     - name: Every completeness status end to end (real frontend build, both engines)
       run: |
         python3 backend/bench/completeness-states-e2e.py \

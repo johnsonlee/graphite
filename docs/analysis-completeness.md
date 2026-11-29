@@ -178,7 +178,9 @@ could not convert has the method's declaration and return and nothing else, and 
 `RESOLUTION_FAILED`, as its neighbours in the class are read (one unconvertible method used to
 end the whole build); a method with no outgoing call and a method whose calls were never read
 are told apart only here. `backend/bench/completeness-states-e2e.py` builds one jar that holds
-a call for every status but `INCOMPLETE` and each dispatch gap, and asks both engines. A graph built by a frontend before
+a call for every status and each dispatch gap, and asks both engines; `INCOMPLETE` has a
+build of its own there, of a valid method that holds 20,000 values on the operand stack across
+15,000 jumps and runs a 512 MB frontend out of memory inside that one body. A graph built by a frontend before
 this evidence existed has none, and every answer is `null`: unknown, not analysed.
 
 ## Persistence

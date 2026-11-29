@@ -54,7 +54,7 @@ chain is a use-case acceptance test. What is not solved is stated as not solved.
 
 | # | Original problem | Status | Evidence |
 | --- | --- | --- | --- |
-| 1 | Model fidelity: absent fact vs unrecorded fact | Addressed for JVM-built, JavaScript-built and Apple-built graphs, each within what its frontend can know (`docs/analysis-completeness.md`). Every JVM status but `INCOMPLETE` and every dispatch gap is produced by a real build and answered by both engines | `completeness.txt`; "Every status, end to end" below; JavaScript section below; `apple-completeness-e2e.py` |
+| 1 | Model fidelity: absent fact vs unrecorded fact | Addressed for JVM-built, JavaScript-built and Apple-built graphs, each within what its frontend can know (`docs/analysis-completeness.md`). Every JVM status, `INCOMPLETE` included (a valid method that exhausts a 512 MB heap in its own body), and every dispatch gap is produced by a real build and answered by both engines | `completeness.txt`; "Every status, end to end" below; JavaScript section below; `apple-completeness-e2e.py` |
 | 2 | Storage evolvability | Addressed for the inventory (manifest, producer, format, whole-directory publication) and for the node record: one schema, every codec of both languages generated from it and held to it by golden records; one required-file list. A new field is one schema line plus the model property the compilers then demand | section 2 |
 | 3 | Data safety and corruption | Addressed, with an explicit contract: same-size damage is detected only by verification | `truncation.txt`, `bitflip-fuzz.txt`, `jvm-storage-safety.txt` |
 | 4 | JVM/Rust error and JSON drift | Addressed for every case the differential covers (60 of 228 diverged at baseline, 0 now). Full engine equivalence is not proven | `cli-differential.txt` |
@@ -120,7 +120,7 @@ Both engines give the same answers (10 of 10).
   bytecode frontend reports a failed conversion as a bare `RuntimeException`. The same holds
   on `main`. Without `Broken`, the bodiless methods of `Hollow` failed it the same way.
 - *Candidate.* The build succeeds; both engines give the same rows for all six queries (12 of
-  12):
+  12; with the two of the `INCOMPLETE` build below, 16 of 16):
 
   | Call in `States` | Callee | `analysisStatus` | `dispatchGap` |
   | --- | --- | --- | --- |
@@ -149,20 +149,29 @@ Both engines give the same answers (10 of 10).
   `UnconvertibleBodyTest` (`:sootup`): the unconvertible body, the bodiless method, their
   analysed neighbours, and that only SootUp's own conversion failure is a method failure;
   it fails when either fix is removed.
-- *Not covered end to end.* `INCOMPLETE` is the recovery from an out-of-memory error inside
-  one body; no input produces it on demand, and `FoldedBodyObservationLifecycleTest` injects
-  it. An input was looked for after the review of `78762ca` listed this again. A valid method
-  is at most 64 KB of code, and what the frontend holds for one grows with that code: a class
-  written with ASM whose one method has 4,000 calls, each inside the ranges of 4,000 handlers
-  of 4,000 exception types (16 million call–handler pairs, the "CFG explodes" shape the
-  recovery was written for), is built in 2 s within `-Xmx512m` and comes out `ANALYZED`,
-  because SootUp keeps a trap as a range. Past that, which allocation fails when a heap is
-  full is the allocator's choice, not the input's: a heap sized so that one body does not fit
-  is a heap in which the class parse, the save or another thread can fail first, and a check
-  that passes or fails by that is the scheduling-sensitive kind of test this PR removes
-  (problem 7). So the status has a real producer in the code, a unit test of the recovery,
-  and no end-to-end input; that is stated here rather than covered by a test that could not
-  be trusted.
+- *`INCOMPLETE`, from a real input.* The status is the recovery from an out-of-memory error
+  inside one body, and an earlier version of this document said no input produces it on
+  demand, after a first attempt failed (a method of 4,000 calls inside the ranges of 4,000
+  handlers converts in 2 s within 512 MB, because SootUp keeps a trap as a range). That was
+  wrong. `states.heavy.Heavy.heavy()` (`fixtures/states/tools/StackBomb.java`, written with the
+  ASM of the frontend's own jar) is a valid method under 64 KB of code that holds 20,000
+  values on the operand stack across 15,000 jumps; converting it keeps a copy of the stack for
+  every jump, 300 million references. Built with `-Xmx512m` by the same script, in a build of
+  its own:
+
+  | Heap | `Heavy.heavy()` | `Heavy.light(int)`, same class | Build |
+  | --- | --- | --- | --- |
+  | 256 MB | `INCOMPLETE` | `ANALYZED` | succeeds, 2 s |
+  | 512 MB (the committed check) | `INCOMPLETE` | `ANALYZED` | succeeds, 3 s |
+  | 1 GB | `INCOMPLETE` | `ANALYZED` | succeeds, 4 s |
+  | 6 GB | `ANALYZED` | `ANALYZED` | succeeds, 4 s |
+
+  The frontend logs `Skipping method due to OOM while building states.heavy.Heavy.heavy(): Java
+  heap space`, which the check requires, and goes on: the neighbour is read, the caller's calls
+  answer `INCOMPLETE` and `ANALYZED`, and both engines agree (4 more answers, 16 of 16; five
+  runs in a row). With room the same body converts, so the status is the heap's and not a
+  defect of the input. Every status the JVM frontend records, and every dispatch gap, now has
+  a real build behind it in CI; `FoldedBodyObservationLifecycleTest` keeps the injected case.
 
 **Fact classes**
 

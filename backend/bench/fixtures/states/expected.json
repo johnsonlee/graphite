@@ -199,5 +199,29 @@
     {
       "n": 89
     }
+  ],
+  "exhausted": [
+    {
+      "method": "heavy",
+      "status": "INCOMPLETE"
+    },
+    {
+      "method": "light",
+      "status": "ANALYZED"
+    }
+  ],
+  "exhaustedCalls": [
+    {
+      "callee": "<init>",
+      "status": "EXTERNAL"
+    },
+    {
+      "callee": "heavy",
+      "status": "INCOMPLETE"
+    },
+    {
+      "callee": "light",
+      "status": "ANALYZED"
+    }
   ]
 }
