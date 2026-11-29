@@ -33,10 +33,7 @@ pub(super) fn execute(
     control: &dyn FactControl,
 ) -> Result<Vec<u8>, Error> {
     if request.legacy {
-        return Err(FactError::Unsupported(
-            "qualifications require explicit fact inventories".into(),
-        )
-        .into());
+        return legacy_coverage(request, leases, inventories, control);
     }
     let stores = inventories
         .iter()
@@ -117,6 +114,60 @@ pub(super) fn execute(
             output.raw(b",")?;
         }
         output.json(&json!({"graph":lease.id,"generation":lease.generation.to_string(),"snapshot":store.snapshot()}))?;
+    }
+    output.raw(b"],\"execution_complete\":true}")?;
+    Ok(output.0)
+}
+
+fn legacy_coverage(
+    request: &Request,
+    leases: &[GraphLease],
+    inventories: &[Option<Inventory>],
+    control: &dyn FactControl,
+) -> Result<Vec<u8>, Error> {
+    let Operation::Coverage {
+        scope,
+        definition,
+        domain,
+        conditions,
+    } = &request.operation
+    else {
+        return Err(FactError::Unsupported(
+            "legacy evidence supports recorded method-body coverage only".into(),
+        )
+        .into());
+    };
+    let graphite_schema::qualification::DomainKey::Record { reference } = domain else {
+        return Err(FactError::Unsupported(
+            "legacy coverage requires a method declaration record".into(),
+        )
+        .into());
+    };
+    let mut sources = leases
+        .iter()
+        .zip(inventories)
+        .take(request.graphs.len())
+        .filter_map(|(lease, entry)| match entry {
+            Some(Inventory::Legacy(store)) if &store.spec().scope == scope => Some((lease, store)),
+            _ => None,
+        })
+        .peekable();
+    let (_, store) = sources
+        .peek()
+        .ok_or_else(|| FactError::Invalid("coverage scope must belong to a source graph".into()))?;
+    let result = store.method_body_coverage(definition, reference, conditions, control)?;
+    let mut output = Output(Vec::new());
+    output.raw(b"{\"result\":")?;
+    output.json(&result)?;
+    output.raw(b",\"qualification_available\":")?;
+    output.json(&result.evidence_available())?;
+    output.raw(b",\"snapshots\":[")?;
+    for (index, (lease, _)) in sources.enumerate() {
+        control.checkpoint(1, 0)?;
+        if index > 0 {
+            output.raw(b",")?;
+        }
+        output.json(&json!({"graph":lease.id,"generation":lease.generation.to_string(),"base_binding":scope}))?;
     }
     output.raw(b"],\"execution_complete\":true}")?;
     Ok(output.0)

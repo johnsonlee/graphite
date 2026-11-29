@@ -118,7 +118,7 @@ inventory、select 或 export 的 `--legacy` 选项通过同一套通用操作�
 | 资源（GRR1） | 每次物理出现各自保留路径、来源、字节数和 SHA-256，允许重复路径及空文件。内容按 64 KiB 有序分块，以小写十六进制保留原始字节，每块引用对应的文件记录。 |
 | 分支定义（GRD1） | metadata 的 GRX 绑定、payload 摘要及分支范围数须一致。两侧各自引用所属分支范围，没有写入的一侧也保留记录。分支侧和局部变量表中的写入保留位置、语句序号、限定 scope 的局部变量节点及可空常量节点。读取时验证节点类别、两侧互斥以及与独立局部变量表的一致性。 |
 | 声明类型（GTY1–5） | 类型表达式、字段、方法、类及其形式类型参数保留原生行引用、描述符和有序实参、上界列表。结构化作用域标签引用对应的类或方法行。GTY5 还公开独立的擦除签名池。读取器验证 forward.properties 和 metadata 绑定，GTY3–5 另验证序列化字典绑定。 |
-| 分析完整性（GCP1） | 读取器验证节点布局与 sidecar 摘要，将 gzip 证据流解码为分析范围选项、文件内码表、产物／类／方法证据、重复类来源及调用点缺口。Java modified UTF-8 字段保留原始字节，能表示为 Unicode 的值同时提供文本。历史证据按原有分析范围提供，不据此增加通用覆盖声明。 |
+| 分析完整性（GCP1） | 读取器验证节点布局与 sidecar 摘要，将 gzip 证据流解码为分析范围选项、文件内码表、产物／类／方法证据、重复类来源及调用点缺口。Java modified UTF-8 字段保留原始字节，能表示为 Unicode 的值同时提供文本。历史证据按原有分析范围提供，可用于下文的方法体覆盖规则。 |
 
 `StoredComponent` 分别记录物理文件是否存在、是否已绑定并载入。未绑定的类型或完整性文件不会产生声明或证据行。缺少资源存储的图与持久化了空资源存储的图有不同的组件记录。一份含非空 GRD1、GTY5 和 GCP1 的 JVM 图经历史格式导出得到 56 个定义、470 条记录；导入全新归档并再次导出后，`spec.json` 和 `records.ndjson` 分别逐字节相同。独立样本另行覆盖任意二进制资源、较早 GTY 版本、损坏绑定及无节点的声明。以上验证针对数据保留，代表性多图性能尚未测量。
 
@@ -243,6 +243,10 @@ cargo build --release --locked --manifest-path "$TRUSTED/Cargo.toml" -p graphite
 证据结果返回适用的归属层、独立依据键与有效支持状态。独立依据保持分离；派生依据要求满足其声明的前提。循环依据不能证明结论成立。覆盖查询按请求条件求值精确类型化范围，包含更小范围的例外与冲突声明。覆盖结果 `result:null` 表示未发布对应的精确类型化锚点；`qualification_available:false` 表示快照未发布资格能力。两种缺失均不意味着完整。有效依据描述声明的证据模型，不代表观察到的运行时行为。
 
 响应标识输入快照，区分查询完成与提取覆盖范围。资格载荷、校验封印及引用在请求预算内验证；损坏数据使整个响应失败，不返回未知或部分结果。普通选择和旧查询不会因此自动遍历证据。
+
+当 `legacy:true` 时，`inventory` 通过 `coverage_rules` 公布可用规则。`graphite.jvm.gcp.method_body/1` 接受 `coverage` 请求。调用方传入具体 base 的 scope、指向已存 `graphite.legacy.metadata/MethodDeclaration/1` 的记录域，以及精确条件 `{"analysis":"recorded_method_body"}`。目标定义限于 `graphite.legacy.node/CallSiteNode/1` 和 `graphite.legacy.metadata/BranchScope/1`。结论只描述该次构建按实际范围和变换处理的本地方法体。源码语法全集、派生分派目标、其他服务的调用方及运行时行为需要各自的证据。
+
+结果引用方法声明、完整性组件、已绑定的 `AnalysisScope`、命中的方法例外和状态码。清单附带 base、定义和已核验的记录数，调用方可在同一 base 上用 legacy `select` 读取全部 `AnalysisScopeOption` 和 `MethodEvidence`。当声明存在且完整核验过的 GCP1 例外清单中没有该方法时，状态为 `ANALYZED`。缺少绑定证据时覆盖未知。`ANALYZED_WITHOUT_CONTROL_FLOW` 对方法体记录的本地调用给出完整覆盖，对分支范围给出部分覆盖。`INCOMPLETE` 和 `RESOLUTION_FAILED` 返回已知缺口。`NATIVE`、`ABSTRACT` 和 `NO_BODY` 返回未知。无效的方法引用或损坏的证据会导致请求失败。响应列出共享该 base 的每个被选中图的注册代次。
 
 `qualification` 操作接受 `scope`、`item_kind`（`run`、`basis`、`batch`、`domain` 或 `claim`）和 `id`，返回已验证的类型化声明。调用方可沿依据键追溯直接生产运行及定位信息或派生前提，也可从覆盖声明追溯范围父项。运行响应还提供 `run_provenance`，存在显式旧索引时解析该映射。条目不存在或种类错误均报错。查询不从数据集整体的运行列表猜测生产者；scope 和条目种类都是查询身份的一部分。
 

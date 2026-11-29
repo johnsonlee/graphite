@@ -583,3 +583,128 @@ async fn dangling_node_in_later_source_cannot_publish_an_earlier_page_or_complet
         "{message}"
     );
 }
+
+#[tokio::test]
+async fn gcp1_qualifies_only_local_recorded_body_facts_of_the_exact_stored_method() {
+    use std::io::Write;
+    let work = Fixture::new();
+    let methods = ["void", "int", "long", "short", "byte"].map(|returns|
+        json!({"declaringClass":"app.C","name":"run","parameterTypes":["int[]"],"returnType":returns}));
+    let graph = json!({"version":1,"methods":methods,"edges":[],"nodes":[]});
+    for alias in ["body", "copy", "old"] {
+        let dir = work.0.join(alias);
+        graphite_storage::interchange::import_json(graph.to_string().as_bytes(), &dir).unwrap();
+        if alias == "old" {
+            continue;
+        }
+        let layout = Sha256::digest(fs::read(dir.join("graph.nodedata")).unwrap());
+        let mut bytes = 0x47435001_i32.to_be_bytes().to_vec();
+        bytes.extend_from_slice(&layout);
+        bytes.extend(include_bytes!(
+            "../../../frontend/jvm/webgraph/src/test/resources/method-body-gcp1.gz"
+        ));
+        let digest = Sha256::digest(&bytes);
+        bytes.extend_from_slice(&digest);
+        fs::write(dir.join("graph.completeness"), bytes).unwrap();
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        writeln!(
+            fs::OpenOptions::new()
+                .append(true)
+                .open(dir.join("forward.properties"))
+                .unwrap(),
+            "\ngraphite.nodeLayout.sha256={}\ngraphite.completeness.sha256={}",
+            hex(&layout),
+            hex(&digest)
+        )
+        .unwrap();
+    }
+    let app = work.app(&["body", "copy", "old"]);
+    let discovery = both(
+        &app,
+        &json!({"legacy":true,"graphs":["body","copy","old"],"operation":{"kind":"inventory"}}),
+    )
+    .await;
+    let rule = &discovery["coverage_rules"][0];
+    assert_eq!(rule["id"], "graphite.jvm.gcp.method_body/1");
+    let base = &discovery["inventories"][0]["inventory"]["scope"];
+    let old = &discovery["inventories"][2]["inventory"]["scope"];
+    assert_ne!(base, old);
+    let query = |binding: &Value, method: u8, family: usize| {
+        json!({"legacy":true,"graphs":["body","copy","old"],"operation":{
+            "kind":"coverage","scope":binding,"definition":rule["definitions"][family],
+            "domain":{"kind":"record","reference":{"scope":binding,"definition":rule["domain_definition"],"id":method.to_string()}},
+            "conditions":rule["conditions"]
+        }})
+    };
+    for (id, family, status, state) in [
+        (0, 0, "ANALYZED", "complete"),
+        (0, 1, "ANALYZED", "complete"),
+        (1, 0, "ANALYZED_WITHOUT_CONTROL_FLOW", "complete"),
+        (1, 1, "ANALYZED_WITHOUT_CONTROL_FLOW", "partial"),
+        (2, 0, "INCOMPLETE", "partial"),
+        (3, 0, "NATIVE", "unknown"),
+        (4, 1, "RESOLUTION_FAILED", "partial"),
+    ] {
+        let response = both(&app, &query(base, id, family)).await;
+        let result = &response["result"];
+        assert_eq!(response["qualification_available"], true);
+        assert_eq!(result["state"]["kind"], state);
+        assert_eq!(result["status"], status);
+        assert_eq!(result["rule"], rule["id"]);
+        assert_eq!(result["interpretation"], rule["meaning"]);
+        if state == "partial" {
+            assert_eq!(result["state"]["gaps"], json!([status]));
+        }
+        let premises = result["premises"].as_array().unwrap();
+        assert!(premises.iter().all(|r| r["scope"] == *base));
+        assert!(premises
+            .iter()
+            .any(|r| r["definition"]["name"] == "AnalysisScope" && r["id"] == "0"));
+        assert_eq!(
+            premises
+                .iter()
+                .any(|r| r["definition"]["name"] == "MethodEvidence"),
+            id != 0
+        );
+        assert_eq!(
+            premises
+                .iter()
+                .any(|r| r["definition"]["name"] == "AnalysisEvidenceCode"),
+            id != 0
+        );
+        let inventories = result["inventories"].as_array().unwrap();
+        assert!(inventories
+            .iter()
+            .any(|r| r["definition"]["name"] == "MethodEvidence" && r["count"] == 4));
+        assert!(inventories
+            .iter()
+            .any(|r| r["definition"]["name"] == "AnalysisScopeOption" && r["count"] == 3));
+        assert_eq!(response["snapshots"][0]["graph"], "body");
+        assert_eq!(response["snapshots"][1]["graph"], "copy");
+    }
+    let absent = both(&app, &query(old, 0, 0)).await;
+    assert_eq!(absent["result"]["state"], json!({"kind":"unknown"}));
+    assert_eq!(absent["qualification_available"], false);
+    let valid = query(base, 0, 0);
+    let mut wrong_conditions = valid.clone();
+    wrong_conditions["operation"]["conditions"] = json!({"analysis":"dynamic_dispatch"});
+    let mut wrong_family = valid.clone();
+    wrong_family["operation"]["definition"] =
+        json!({"namespace":"graphite.legacy.edge","name":"CallEdge","version":"1"});
+    let mut foreign = valid;
+    foreign["operation"]["domain"]["reference"]["scope"] = old.clone();
+    for invalid in [query(base, 99, 0), wrong_conditions, wrong_family, foreign] {
+        let (status, body) = request(&app, &invalid).await;
+        assert!(!status.is_success());
+        assert_eq!(body["execution_complete"], false);
+        assert!(body.get("result").is_none());
+    }
+    let path = work.0.join("body/graph.completeness");
+    let mut broken = fs::read(&path).unwrap();
+    broken[40] ^= 1;
+    fs::write(&path, broken).unwrap();
+    let (status, error) = request(&app, &query(base, 0, 0)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(error["execution_complete"], false);
+    assert!(error.get("result").is_none());
+}

@@ -79,6 +79,27 @@ class AnalysisCompletenessPersistenceTest {
         callSiteGaps = mapOf(1 to CallSiteGap.DISPATCH_UNRESOLVED, 3 to CallSiteGap.DISPATCH_SATURATED, 5 to CallSiteGap.DISPATCH_PARTIAL)
     )
 
+    @Test
+    fun `GCP1 method body oracle includes exceptions and an implicit analyzed overload`() {
+        val methods = listOf("void", "int", "long", "short", "byte").map { method("app.C", "run", "int[]", returns = it) }
+        val statuses = listOf(
+            AnalysisStatus.ANALYZED, AnalysisStatus.ANALYZED_WITHOUT_CONTROL_FLOW, AnalysisStatus.INCOMPLETE,
+            AnalysisStatus.NATIVE, AnalysisStatus.RESOLUTION_FAILED
+        )
+        val evidence = AnalysisCompleteness(
+            scope = AnalysisIdentity(includePackages = listOf("app", "app.sub"), excludePackages = listOf("app.internal")),
+            artifacts = emptyMap(),
+            classes = mapOf("app.C" to ClassEvidence(null, AnalysisStatus.ANALYZED)),
+            methods = methods.drop(1).zip(statuses.drop(1)).associate { (method, status) -> method.identity to MethodEvidence(status) }
+        )
+        assertEquals(statuses, methods.map { evidence.statusOf(it, inGraph = true) })
+        val bytes = java.io.ByteArrayOutputStream()
+        java.io.DataOutputStream(bytes).use { AnalysisCompletenessStore.write(it, evidence) }
+        val golden = requireNotNull(javaClass.getResourceAsStream("/method-body-gcp1.gz"))
+        val expected = java.util.zip.GZIPInputStream(golden).use { it.readBytes() }
+        kotlin.test.assertContentEquals(expected, bytes.toByteArray())
+    }
+
     private fun graph(evidence: AnalysisCompleteness? = completeness): Graph = DefaultGraph.Builder().apply {
         addNode(IntConstant(NodeId(0), 42))
         addNode(CallSiteNode(NodeId(1), analysed, external, 7, null, emptyList(), ordinal = 1))

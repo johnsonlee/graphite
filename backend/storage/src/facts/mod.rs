@@ -5,7 +5,10 @@ mod federation;
 pub use federation::{federate, FactFederation};
 mod keys;
 mod legacy;
-pub use legacy::{node_projection, LegacyFactStore, NodeProjection};
+pub use legacy::{
+    method_body_rule, node_projection, BodyCoverage, LegacyFactStore, MethodBodyRule,
+    NodeProjection,
+};
 mod pinned;
 pub mod qualification;
 mod qualification_frames;

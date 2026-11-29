@@ -541,7 +541,13 @@ fn execute(
                     snapshot: store.as_ref().and_then(|store| store.snapshot()),
                 })?;
             }
-            output.raw(b"],\"payloads_validated\":false,\"execution_complete\":true}")?;
+            output.raw(b"]")?;
+            if request.legacy {
+                output.raw(b",\"coverage_rules\":[")?;
+                output.json(&graphite_storage::facts::method_body_rule())?;
+                output.raw(b"]")?;
+            }
+            output.raw(b",\"payloads_validated\":false,\"execution_complete\":true}")?;
         }
         Operation::Select {
             selection,

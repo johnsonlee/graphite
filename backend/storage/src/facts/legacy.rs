@@ -14,6 +14,8 @@ use graphite_schema::{DefinitionId, FactRecord, Registry, SchemaRegistry};
 use parking_lot::Mutex;
 use std::sync::Arc;
 
+mod body_coverage;
+pub use body_coverage::{method_body_rule, BodyCoverage, MethodBodyRule};
 mod lookup;
 pub use lookup::{node_projection, NodeProjection};
 

@@ -245,7 +245,7 @@ pub fn tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "facts",
-            description: "Inspect declared typed fact families, discover published projection revisions and their required operations, or select records across explicit graph snapshots. Projection discovery reports supported bindings, missing definitions and unsupported operations per snapshot; it does not validate record payloads. Execute published projections, inspect record evidence, or evaluate typed coverage domains including narrower exceptions. Supports third-party definitions, typed predicates and field projection; reports coverage separately from execution completion. Uses shared query capacity and timeout limits.",
+            description: "Inspect declared typed fact families, discover published projection revisions and their required operations, or select records across explicit graph snapshots. Projection discovery reports supported bindings, missing definitions and unsupported operations per snapshot; it does not validate record payloads. Execute published projections, inspect record evidence, or evaluate typed coverage domains including narrower exceptions. With legacy:true, discover coverage_rules for recorded JVM method bodies and evaluate their exact MethodDeclaration domains. Supports third-party definitions, typed predicates and field projection; reports coverage separately from execution completion. Uses shared query capacity and timeout limits.",
             input_schema: serde_json::from_str::<Value>(include_str!("facts-openapi.json"))
                 .expect("embedded facts OpenAPI operation is valid")["post"]["requestBody"]["content"]["application/json"]["schema"].clone(),
         },
