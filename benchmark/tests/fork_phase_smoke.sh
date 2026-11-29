@@ -21,6 +21,11 @@ javac -cp "$jar" -d "$out" "$bench/jvm/src/test/java/BuildPhaseSmoke.java"
 PATH="$out/shims:$PATH" "$out/java-wrapper" -Xmx128m -cp "$jar:$out" BuildPhaseSmoke "$out/delegated.json" complete
 GRAPHITE_PHASE_ROOT='' GRAPHITE_PHASE_ERROR='no delegated cgroup' "$out/java-wrapper" \
     -Xmx128m -cp "$jar:$out" BuildPhaseSmoke "$out/unavailable.json" unavailable
+# Deliberately bypass the controller/wrapper: Java and this launcher share the
+# delegated parent. Even with a real cgroup containing both PIDs it is not this
+# fork's measurement domain, and must never yield a CPU number.
+GRAPHITE_PHASE_LEAF="$parent" GRAPHITE_PHASE_ROOT="$root" \
+    "$java_path/bin/java" -Xmx128m -cp "$jar:$out" BuildPhaseSmoke "$out/shared.json" unavailable
 mkdir "$out/already-present" "$out/heap" "$out/agent-classes"
 javac -d "$out/agent-classes" "$bench/jvm/src/main/java/HeapGuard.java"
 printf 'Premain-Class: HeapGuard\n\n' > "$out/manifest"

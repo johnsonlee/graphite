@@ -115,3 +115,61 @@ impl Drop for Forks {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{collections::BTreeMap, process::Command, time::Duration};
+
+    #[test]
+    fn undelegated_launcher_never_inherits_phase_accounting() {
+        const NAME: &str =
+            "fork_resources::tests::undelegated_launcher_never_inherits_phase_accounting";
+        const CHILD: &str = "GRAPHITE_TEST_AMBIENT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            // Isolate the intentionally poisoned environment from concurrent Rust tests.
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME])
+                .env(CHILD, "1")
+                .env("GRAPHITE_BENCHMARK_CGROUP_PARENT", "/dev/null")
+                .env("GRAPHITE_PHASE_ROOT", "/sys/fs/cgroup")
+                .env("GRAPHITE_PHASE_LEAF", "/sys/fs/cgroup")
+                .env("GRAPHITE_PHASE_ERROR", "fake-success")
+                .env("GRAPHITE_PHASE_JAVA_FILE", "/dev/null")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("graphite-ambient-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut spec = ProcessSpec {
+            label: "ambient JMH launcher".into(),
+            program: "/usr/bin/env".into(),
+            args: vec![],
+            cwd: None,
+            env: BTreeMap::new(),
+            stdout: dir.join("environment"),
+            stderr: dir.join("stderr"),
+            timeout: Duration::from_secs(5),
+        };
+        let _forks = Forks::configure(&dir, &mut spec);
+        assert!(
+            spec.args.is_empty(),
+            "unavailable delegation installed a JVM wrapper"
+        );
+        assert!(crate::process::run(&spec).unwrap().success);
+        let environment = fs::read_to_string(&spec.stdout).unwrap();
+        let internal: Vec<_> = environment
+            .lines()
+            .filter(|s| s.starts_with("GRAPHITE_PHASE_"))
+            .collect();
+        if cfg!(target_os = "linux") {
+            assert_eq!(internal.len(), 1);
+            assert!(internal[0].starts_with("GRAPHITE_PHASE_ERROR=not a cgroup v2 directory"));
+        } else {
+            assert!(internal.is_empty());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

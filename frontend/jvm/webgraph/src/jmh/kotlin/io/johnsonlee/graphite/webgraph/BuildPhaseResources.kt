@@ -33,7 +33,13 @@ internal class BuildPhaseResources(private val output: Path) {
 
     private fun cpu(): Map<String, Long> {
         val group = requireNotNull(leaf) { System.getenv("GRAPHITE_PHASE_ERROR") ?: "No delegated Linux CPU cgroup" }
-        require(Files.readAllLines(group.resolve("cgroup.procs")).contains(pid.toString())) { "Fork left its cgroup" }
+        val root = requireNotNull(System.getenv("GRAPHITE_PHASE_ROOT")) { "No controller-owned fork cgroup root" }
+        require(group == Path.of(root).resolve("fork-$pid") && Files.getFileStore(group).type() == "cgroup2") {
+            "Not the dedicated cgroup for this fork"
+        }
+        val members = Files.readAllLines(group.resolve("cgroup.procs"))
+        val launcher = ProcessHandle.current().parent().orElseThrow().pid()
+        require(pid.toString() in members && launcher.toString() !in members) { "Missing fork or shared launcher cgroup" }
         return Files.readAllLines(group.resolve("cpu.stat")).associate { line ->
             val (key, value) = line.split(' ')
             key to value.toLong()
