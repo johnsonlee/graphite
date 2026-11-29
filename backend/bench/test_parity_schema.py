@@ -15,6 +15,7 @@ class ReviewedSchemaTest(unittest.TestCase):
     def setUp(self):
         self.rust = json.loads((HERE.parent / "explore/src/openapi.json").read_text())
         self.legacy = schema.without_reviewed_dialect(self.rust)
+        self.rust["paths"][schema.FACTS_PATH] = schema.facts_path_item()
         self.extra_paths = {"/api/schema", "/api/graphs/{graphId}/schema"}
         for path in self.extra_paths:
             self.legacy["paths"].pop(path, None)
@@ -30,6 +31,39 @@ class ReviewedSchemaTest(unittest.TestCase):
         self.assertEqual(self.rust, before)
         self.assertEqual(len(schema._dialect_locations(self.rust)), 9)
         self.assertFalse(schema._dialect_locations(rust))
+
+    def test_native_facts_path_must_match_exactly_and_remain_native_only(self):
+        path = schema.FACTS_PATH
+        for change in ("missing", "method", "parameter", "numeric-flag", "error"):
+            with self.subTest(change=change):
+                rust = copy.deepcopy(self.rust)
+                item = rust["paths"][path]
+                if change == "missing":
+                    del rust["paths"][path]
+                elif change == "method":
+                    item["get"] = {}
+                elif change == "parameter":
+                    item["post"]["requestBody"]["required"] = False
+                elif change == "numeric-flag":
+                    item["post"]["requestBody"]["required"] = 1
+                else:
+                    del item["post"]["responses"]["409"]
+                with self.assertRaisesRegex(ValueError, "native /api/facts"):
+                    self.pair(rust)
+        self.legacy["paths"][path] = self.rust["paths"][path]
+        with self.assertRaisesRegex(ValueError, "JVM OpenAPI"):
+            self.pair()
+
+    def test_unexercised_operations_in_the_native_path_are_reported(self):
+        item = schema.facts_path_item()
+        item.update({"options": {}, "trace": {}, "summary": "path metadata"})
+        exercised = {("POST", schema.FACTS_PATH)}
+        self.assertEqual(schema.declared_operations({schema.FACTS_PATH: item}) - exercised,
+                         {("OPTIONS", schema.FACTS_PATH), ("TRACE", schema.FACTS_PATH)})
+
+    def test_other_native_paths_are_not_accepted(self):
+        self.rust["paths"]["/api/other-facts"] = schema.facts_path_item()
+        self.assertNotEqual(*self.pair())
 
     def test_missing_duplicate_moved_or_extra_parameters_are_rejected(self):
         path = schema.DIALECT_PATHS[0]
