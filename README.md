@@ -1176,7 +1176,17 @@ record as `RESOLUTION_FAILED`. Apple builds do not record it yet.
 
 Graphite deliberately has no layer that encodes framework semantics (Spring, Dagger,
 Android lifecycles, …) into the graph model: the model stays language- and
-framework-neutral, and framework knowledge enters as data. There are three places for it:
+framework-neutral, and framework knowledge enters as data and is applied when a graph is
+read. The service has two such views over what a graph persists: HTTP endpoints from mapping
+annotations (`/api/graphs/{id}/endpoints`) and dependency-injection wiring
+(`/api/graphs/{id}/injections`, MCP tool `injections`): the beans a build declares, each
+injection point, and the beans that fill it (`unique`, `qualified`, `preferred`, `ambiguous`,
+`unresolved` or `external`), for Spring, JSR-330, CDI, Guice and Dagger. What a container
+means is a table of annotation names (`backend/explore/src/wiring.rs`), so a graph built
+before a view existed answers it, and an annotation an extension records takes part like one
+the bytecode carries. `GET /api/capabilities` lists the views.
+
+There are three places for framework knowledge to enter:
 a JVM `GraphiteExtension` adds annotations and metadata while the graph is built (below);
 a frontend that emits the JSON interchange (`graphite import`) can record any nodes,
 edges and `supertypes`; and queries combine that data at read time (the C4 architecture

@@ -95,6 +95,9 @@ jobs:
       with:
         workspaces: .
 
+    - name: Node codecs are what the schema generates
+      run: python3 backend/storage/schema/test_generate.py
+
     - name: Format
       run: cargo fmt --all --check
 
@@ -533,6 +536,13 @@ jobs:
     - name: Every completeness status end to end (real frontend build, both engines)
       run: |
         python3 backend/bench/completeness-states-e2e.py \
+          frontend/jvm/query/build/libs/graphite.jar target/release/graphite
+
+    # The framework layer reads what a graph persists: annotated bytecode, the JVM frontend, the
+    # saved graph, then the dependency-injection view through the MCP tool and its REST route.
+    - name: Dependency-injection wiring end to end (real frontend build, the Rust service)
+      run: |
+        python3 backend/bench/wiring-e2e.py \
           frontend/jvm/query/build/libs/graphite.jar target/release/graphite
 
     - name: Retain JVM default-policy smoke evidence

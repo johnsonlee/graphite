@@ -1,0 +1,429 @@
+{
+  "injections": {
+    "frameworks": [
+      "jsr-330",
+      "spring"
+    ],
+    "beanCount": 12,
+    "beans": [
+      {
+        "name": "audit",
+        "type": "wiring.app.Audit",
+        "annotation": "org.springframework.stereotype.Component",
+        "preferred": false,
+        "source": "class"
+      },
+      {
+        "name": "bank",
+        "type": "wiring.app.BankGateway",
+        "annotation": "org.springframework.stereotype.Component",
+        "preferred": false,
+        "source": "class"
+      },
+      {
+        "name": "billing",
+        "type": "wiring.app.Billing",
+        "annotation": "org.springframework.stereotype.Service",
+        "preferred": false,
+        "source": "class"
+      },
+      {
+        "name": "cardGateway",
+        "type": "wiring.app.CardGateway",
+        "annotation": "org.springframework.stereotype.Component",
+        "preferred": false,
+        "source": "class"
+      },
+      {
+        "name": "checkout",
+        "type": "wiring.app.Checkout",
+        "annotation": "wiring.app.UseCase",
+        "preferred": false,
+        "source": "class"
+      },
+      {
+        "name": "config",
+        "type": "wiring.app.Config",
+        "annotation": "org.springframework.context.annotation.Configuration",
+        "preferred": false,
+        "source": "class"
+      },
+      {
+        "name": "fastStore",
+        "type": "wiring.app.FastStore",
+        "annotation": "org.springframework.stereotype.Repository",
+        "preferred": true,
+        "source": "class"
+      },
+      {
+        "name": "mailer",
+        "type": "wiring.app.Mailer",
+        "annotation": "org.springframework.context.annotation.Bean",
+        "preferred": false,
+        "source": "factory",
+        "factoryClass": "wiring.app.Config",
+        "factoryMethod": "mailer"
+      },
+      {
+        "name": "notifier",
+        "type": "wiring.app.Notifier",
+        "annotation": "jakarta.inject.Named",
+        "preferred": false,
+        "source": "class"
+      },
+      {
+        "name": "orders",
+        "type": "wiring.app.Orders",
+        "annotation": "org.springframework.stereotype.Service",
+        "preferred": false,
+        "source": "class"
+      },
+      {
+        "name": "reports",
+        "type": "wiring.app.Reports",
+        "annotation": "org.springframework.stereotype.Service",
+        "preferred": false,
+        "source": "class"
+      },
+      {
+        "name": "slowStore",
+        "type": "wiring.app.SlowStore",
+        "annotation": "org.springframework.stereotype.Repository",
+        "preferred": false,
+        "source": "class"
+      }
+    ],
+    "injectionCount": 9,
+    "resolutions": {
+      "ambiguous": 1,
+      "external": 1,
+      "preferred": 1,
+      "qualified": 1,
+      "unique": 4,
+      "unresolved": 1
+    },
+    "injections": [
+      {
+        "class": "wiring.app.Billing",
+        "member": "gateway",
+        "kind": "field",
+        "index": null,
+        "type": "wiring.app.Gateway",
+        "qualifier": null,
+        "annotation": "org.springframework.beans.factory.annotation.Autowired",
+        "resolution": "ambiguous",
+        "candidates": [
+          {
+            "name": "bank",
+            "type": "wiring.app.BankGateway",
+            "annotation": "org.springframework.stereotype.Component",
+            "preferred": false,
+            "source": "class"
+          },
+          {
+            "name": "cardGateway",
+            "type": "wiring.app.CardGateway",
+            "annotation": "org.springframework.stereotype.Component",
+            "preferred": false,
+            "source": "class"
+          }
+        ]
+      },
+      {
+        "class": "wiring.app.Checkout",
+        "member": "<init>",
+        "kind": "constructor",
+        "index": 0,
+        "type": "wiring.app.Billing",
+        "qualifier": null,
+        "annotation": null,
+        "resolution": "unique",
+        "candidates": [
+          {
+            "name": "billing",
+            "type": "wiring.app.Billing",
+            "annotation": "org.springframework.stereotype.Service",
+            "preferred": false,
+            "source": "class"
+          }
+        ]
+      },
+      {
+        "class": "wiring.app.Config",
+        "member": "mailer",
+        "kind": "factory-parameter",
+        "index": 0,
+        "type": "wiring.app.Audit",
+        "qualifier": null,
+        "annotation": "org.springframework.context.annotation.Bean",
+        "resolution": "unique",
+        "candidates": [
+          {
+            "name": "audit",
+            "type": "wiring.app.Audit",
+            "annotation": "org.springframework.stereotype.Component",
+            "preferred": false,
+            "source": "class"
+          }
+        ]
+      },
+      {
+        "class": "wiring.app.Notifier",
+        "member": "setMailer",
+        "kind": "method",
+        "index": 0,
+        "type": "wiring.app.Mailer",
+        "qualifier": null,
+        "annotation": "jakarta.inject.Inject",
+        "resolution": "unique",
+        "candidates": [
+          {
+            "name": "mailer",
+            "type": "wiring.app.Mailer",
+            "annotation": "org.springframework.context.annotation.Bean",
+            "preferred": false,
+            "source": "factory",
+            "factoryClass": "wiring.app.Config",
+            "factoryMethod": "mailer"
+          }
+        ]
+      },
+      {
+        "class": "wiring.app.Orders",
+        "member": "<init>",
+        "kind": "constructor",
+        "index": 0,
+        "type": "wiring.app.Store",
+        "qualifier": null,
+        "annotation": null,
+        "resolution": "preferred",
+        "candidates": [
+          {
+            "name": "fastStore",
+            "type": "wiring.app.FastStore",
+            "annotation": "org.springframework.stereotype.Repository",
+            "preferred": true,
+            "source": "class"
+          }
+        ]
+      },
+      {
+        "class": "wiring.app.Orders",
+        "member": "<init>",
+        "kind": "constructor",
+        "index": 1,
+        "type": "wiring.app.Audit",
+        "qualifier": null,
+        "annotation": null,
+        "resolution": "unique",
+        "candidates": [
+          {
+            "name": "audit",
+            "type": "wiring.app.Audit",
+            "annotation": "org.springframework.stereotype.Component",
+            "preferred": false,
+            "source": "class"
+          }
+        ]
+      },
+      {
+        "class": "wiring.app.Reports",
+        "member": "clock",
+        "kind": "field",
+        "index": null,
+        "type": "wiring.app.Clock",
+        "qualifier": null,
+        "annotation": "jakarta.inject.Inject",
+        "resolution": "unresolved",
+        "candidates": []
+      },
+      {
+        "class": "wiring.app.Reports",
+        "member": "executor",
+        "kind": "field",
+        "index": null,
+        "type": "java.util.concurrent.Executor",
+        "qualifier": null,
+        "annotation": "org.springframework.beans.factory.annotation.Autowired",
+        "resolution": "external",
+        "candidates": []
+      },
+      {
+        "class": "wiring.app.Reports",
+        "member": "store",
+        "kind": "field",
+        "index": null,
+        "type": "wiring.app.Store",
+        "qualifier": "slowStore",
+        "annotation": "org.springframework.beans.factory.annotation.Autowired",
+        "resolution": "qualified",
+        "candidates": [
+          {
+            "name": "slowStore",
+            "type": "wiring.app.SlowStore",
+            "annotation": "org.springframework.stereotype.Repository",
+            "preferred": false,
+            "source": "class"
+          }
+        ]
+      }
+    ]
+  },
+  "ofReports": {
+    "frameworks": [
+      "jsr-330",
+      "spring"
+    ],
+    "beanCount": 12,
+    "beans": [
+      {
+        "name": "audit",
+        "type": "wiring.app.Audit",
+        "annotation": "org.springframework.stereotype.Component",
+        "preferred": false,
+        "source": "class"
+      },
+      {
+        "name": "bank",
+        "type": "wiring.app.BankGateway",
+        "annotation": "org.springframework.stereotype.Component",
+        "preferred": false,
+        "source": "class"
+      },
+      {
+        "name": "billing",
+        "type": "wiring.app.Billing",
+        "annotation": "org.springframework.stereotype.Service",
+        "preferred": false,
+        "source": "class"
+      },
+      {
+        "name": "cardGateway",
+        "type": "wiring.app.CardGateway",
+        "annotation": "org.springframework.stereotype.Component",
+        "preferred": false,
+        "source": "class"
+      },
+      {
+        "name": "checkout",
+        "type": "wiring.app.Checkout",
+        "annotation": "wiring.app.UseCase",
+        "preferred": false,
+        "source": "class"
+      },
+      {
+        "name": "config",
+        "type": "wiring.app.Config",
+        "annotation": "org.springframework.context.annotation.Configuration",
+        "preferred": false,
+        "source": "class"
+      },
+      {
+        "name": "fastStore",
+        "type": "wiring.app.FastStore",
+        "annotation": "org.springframework.stereotype.Repository",
+        "preferred": true,
+        "source": "class"
+      },
+      {
+        "name": "mailer",
+        "type": "wiring.app.Mailer",
+        "annotation": "org.springframework.context.annotation.Bean",
+        "preferred": false,
+        "source": "factory",
+        "factoryClass": "wiring.app.Config",
+        "factoryMethod": "mailer"
+      },
+      {
+        "name": "notifier",
+        "type": "wiring.app.Notifier",
+        "annotation": "jakarta.inject.Named",
+        "preferred": false,
+        "source": "class"
+      },
+      {
+        "name": "orders",
+        "type": "wiring.app.Orders",
+        "annotation": "org.springframework.stereotype.Service",
+        "preferred": false,
+        "source": "class"
+      },
+      {
+        "name": "reports",
+        "type": "wiring.app.Reports",
+        "annotation": "org.springframework.stereotype.Service",
+        "preferred": false,
+        "source": "class"
+      },
+      {
+        "name": "slowStore",
+        "type": "wiring.app.SlowStore",
+        "annotation": "org.springframework.stereotype.Repository",
+        "preferred": false,
+        "source": "class"
+      }
+    ],
+    "injectionCount": 3,
+    "resolutions": {
+      "external": 1,
+      "qualified": 1,
+      "unresolved": 1
+    },
+    "injections": [
+      {
+        "class": "wiring.app.Reports",
+        "member": "clock",
+        "kind": "field",
+        "index": null,
+        "type": "wiring.app.Clock",
+        "qualifier": null,
+        "annotation": "jakarta.inject.Inject",
+        "resolution": "unresolved",
+        "candidates": []
+      },
+      {
+        "class": "wiring.app.Reports",
+        "member": "executor",
+        "kind": "field",
+        "index": null,
+        "type": "java.util.concurrent.Executor",
+        "qualifier": null,
+        "annotation": "org.springframework.beans.factory.annotation.Autowired",
+        "resolution": "external",
+        "candidates": []
+      },
+      {
+        "class": "wiring.app.Reports",
+        "member": "store",
+        "kind": "field",
+        "index": null,
+        "type": "wiring.app.Store",
+        "qualifier": "slowStore",
+        "annotation": "org.springframework.beans.factory.annotation.Autowired",
+        "resolution": "qualified",
+        "candidates": [
+          {
+            "name": "slowStore",
+            "type": "wiring.app.SlowStore",
+            "annotation": "org.springframework.stereotype.Repository",
+            "preferred": false,
+            "source": "class"
+          }
+        ]
+      }
+    ]
+  },
+  "frameworks": {
+    "views": [
+      "endpoints",
+      "injections"
+    ],
+    "containers": [
+      "spring",
+      "jsr-330",
+      "cdi",
+      "guice",
+      "dagger"
+    ]
+  }
+}

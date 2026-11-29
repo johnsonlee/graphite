@@ -106,7 +106,7 @@ def main():
     names = [t["name"] for t in listed]
     expected = ["graphs", "openapi", "cypher", "node", "outgoing", "incoming", "annotations",
                 "endpoints", "resources", "resource", "subgraph", "overview", "c4", "schema",
-                "capabilities", "hierarchy"]
+                "capabilities", "hierarchy", "injections"]
     if names != expected:
         fail(f"tools/list: {names}")
 
@@ -147,6 +147,8 @@ def main():
     check("outgoing", {"id": 1, "graph_id": first}, "GET", f"/api/graphs/{first}/node/1/outgoing")
     check("incoming", {"id": 1, "graph_id": first}, "GET", f"/api/graphs/{first}/node/1/incoming")
     check("endpoints", {"graph_id": first}, "GET", f"/api/graphs/{first}/endpoints?limit=200")
+    check("injections", {"graph_id": first}, "GET", f"/api/graphs/{first}/injections?limit=200")
+    check("injections", {"class_name": "sample.Missing", "limit": 5}, "GET", "/api/injections?class=sample.Missing&limit=5")
     check("resources", {"pattern": "**", "limit": 5}, "GET", "/api/resources?pattern=**&limit=5")
     check("subgraph", {"center": 1, "depth": 1, "graph_id": first},
           "GET", f"/api/graphs/{first}/subgraph?center=1&depth=1")

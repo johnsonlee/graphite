@@ -453,6 +453,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/resources", get(all_resources))
         .route("/api/resources/{*path}", get(all_resource_content))
         .route("/api/endpoints", get(all_endpoints))
+        .route("/api/injections", get(all_injections))
         .route("/api/architecture/c4", get(all_c4))
         .route("/api/overview", get(all_overview))
         .route("/api/schema", get(all_schema))
@@ -466,6 +467,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(graph_resource_content),
         )
         .route("/api/graphs/{graphId}/endpoints", get(graph_endpoints))
+        .route("/api/graphs/{graphId}/injections", get(graph_injections))
         .route("/api/graphs/{graphId}/architecture/c4", get(graph_c4))
         .route("/api/graphs/{graphId}/overview", get(graph_overview))
         .route("/api/graphs/{graphId}/schema", get(graph_schema))
@@ -625,6 +627,10 @@ async fn capabilities(State(s): St) -> Response {
             "maxLimit": MAX_HIERARCHY_LIMIT,
             "maxVisits": MAX_HIERARCHY_VISITS,
             "continuation": "nextOffset",
+        },
+        "frameworks": {
+            "views": ["endpoints", "injections"],
+            "containers": crate::wiring::FRAMEWORKS.iter().map(|f| f.name).collect::<Vec<_>>(),
         },
         "graphs": graphs,
     }))
@@ -1120,6 +1126,52 @@ async fn all_endpoints(State(s): St, Query(q): Query<Params>) -> Response {
         .iter()
         .zip(limits)
         .map(|(l, lim)| grouped(&l.id, endpoints_payload(l, lim, class)))
+        .collect();
+    ok_json(grouped_envelope(leases.len(), results))
+}
+
+/// `GET /api/graphs/{graphId}/injections`: the dependency-injection wiring one graph declares.
+async fn graph_injections(
+    State(s): St,
+    AxPath(gid): AxPath<String>,
+    Query(q): Query<Params>,
+) -> Response {
+    let l = match lease(&s, &gid) {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    let limit = bounded_limit(
+        q.get("limit").map(|s| s.as_str()),
+        DEFAULT_ENDPOINT_LIMIT,
+        MAX_ENDPOINT_LIMIT,
+    );
+    ok_json(crate::wiring::payload(
+        &l.graph,
+        q.get("class").map(|s| s.as_str()),
+        limit.max(0) as usize,
+    ))
+}
+
+/// `GET /api/injections`: the same, for every loaded graph, grouped by graph. Beans of one
+/// graph fill the injection points of that graph only.
+async fn all_injections(State(s): St, Query(q): Query<Params>) -> Response {
+    let leases = s.registry.acquire_all();
+    let total = bounded_limit(
+        q.get("limit").map(|s| s.as_str()),
+        DEFAULT_ENDPOINT_LIMIT,
+        MAX_ENDPOINT_LIMIT,
+    );
+    let limits = distributed_limits(leases.len(), total);
+    let class = q.get("class").map(|s| s.as_str());
+    let results: Vec<J> = leases
+        .iter()
+        .zip(limits)
+        .map(|(l, lim)| {
+            grouped(
+                &l.id,
+                crate::wiring::payload(&l.graph, class, lim.max(0) as usize),
+            )
+        })
         .collect();
     ok_json(grouped_envelope(leases.len(), results))
 }
@@ -3149,6 +3201,37 @@ mod tests {
         // from analysisStatus answering null.
         assert_eq!(graph["facts"]["completeness"], false);
         assert_eq!(graph["facts"]["declaredTypes"], false);
+        // The framework views a client may ask for, and the containers the wiring view reads.
+        assert_eq!(
+            body["frameworks"]["views"],
+            json!(["endpoints", "injections"])
+        );
+        assert_eq!(
+            body["frameworks"]["containers"],
+            json!(["spring", "jsr-330", "cdi", "guice", "dagger"])
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A graph that carries no container's annotations (the JSON importer writes none) has no
+    /// wiring, and says so rather than failing: both shapes of the route, and an unknown graph.
+    /// The view over annotated bytecode is `backend/bench/wiring-e2e.py`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_graph_without_a_container_has_no_wiring() {
+        let (app, _state, dir) = service_fixture();
+        let empty = json!({
+            "frameworks": [], "beanCount": 0, "beans": [], "injectionCount": 0,
+            "resolutions": {}, "injections": [],
+        });
+        let (status, body) = get_json(&app, "/api/graphs/g/injections").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, empty);
+        let (status, body) = get_json(&app, "/api/injections?class=app.Orders&limit=5").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["results"][0]["graphId"], "g");
+        assert_eq!(body["results"][0]["data"]["injections"], json!([]));
+        let (status, _) = get_json(&app, "/api/graphs/missing/injections").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
         let _ = std::fs::remove_dir_all(dir);
     }
 

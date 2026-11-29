@@ -264,6 +264,18 @@ pub fn tools() -> Vec<ToolDef> {
                 &["type"],
             ),
         },
+        ToolDef {
+            name: "injections",
+            description: "Dependency-injection wiring across all graphs, grouped by graph, or of one explicit graph: the beans a build declares, each injection point, and the beans that can fill it (unique, qualified, preferred, ambiguous, unresolved or external)",
+            input_schema: schema(
+                json!({
+                    "graph_id": graph_id_property("Explicit graph id; omit to query all graphs"),
+                    "class_name": {"type": "string", "description": "Optional filter: the class that is injected into"},
+                    "limit": {"type": "number", "default": 200, "description": "Max injection points and beans to return"}
+                }),
+                &[],
+            ),
+        },
     ]
 }
 
@@ -562,6 +574,18 @@ pub fn plan(tool: &str, args: &Map<String, Value>) -> Result<ApiCall, String> {
         "endpoints" => {
             let graph_id = a.string("graph_id")?;
             let mut call = ApiCall::get(graph_api_path(graph_id.as_deref(), "/endpoints"));
+            if let Some(class_name) = a.string("class_name")? {
+                call = call.param("class", class_name);
+            }
+            let limit = a.number_or("limit", 200)?;
+            if truthy_number(&limit) {
+                call = call.param("limit", limit);
+            }
+            Ok(call)
+        }
+        "injections" => {
+            let graph_id = a.string("graph_id")?;
+            let mut call = ApiCall::get(graph_api_path(graph_id.as_deref(), "/injections"));
             if let Some(class_name) = a.string("class_name")? {
                 call = call.param("class", class_name);
             }
@@ -1315,7 +1339,8 @@ mod tests {
                 "c4",
                 "schema",
                 "capabilities",
-                "hierarchy"
+                "hierarchy",
+                "injections"
             ]
         );
         for tool in tools() {
@@ -1478,6 +1503,22 @@ mod tests {
         assert_eq!(
             plan("endpoints", &args(&[])).unwrap().uri(),
             "/api/endpoints?limit=200"
+        );
+        assert_eq!(
+            plan("injections", &args(&[])).unwrap().uri(),
+            "/api/injections?limit=200"
+        );
+        assert_eq!(
+            plan(
+                "injections",
+                &args(&[
+                    ("graph_id", json!("g")),
+                    ("class_name", json!("app.Orders"))
+                ])
+            )
+            .unwrap()
+            .uri(),
+            "/api/graphs/g/injections?class=app.Orders&limit=200"
         );
         assert_eq!(
             plan(
@@ -1693,7 +1734,7 @@ mod tests {
             .handle(&json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"}))
             .await
             .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 16);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 17);
         assert_eq!(list["result"]["tools"][0]["name"], "graphs");
         assert!(list["result"]["tools"][2]["inputSchema"]["properties"]["query"].is_object());
 
@@ -2026,7 +2067,7 @@ mod tests {
         let body: Value =
             serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
                 .unwrap();
-        assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 16);
+        assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 17);
 
         let accepted = app
             .clone()

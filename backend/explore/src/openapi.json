@@ -750,6 +750,36 @@
         ]
       }
     },
+    "/api/injections": {
+      "get": {
+        "summary": "Dependency-injection wiring across all loaded graphs, grouped by graphId",
+        "responses": {
+          "200": {
+            "description": "The containers found, the beans the build declares, and each injection point with the beans that fill it and how the choice was made"
+          }
+        },
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "description": "Maximum number of injection points and of beans",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "class",
+            "required": false,
+            "description": "Optional filter: the class that is injected into",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/architecture/c4": {
       "get": {
         "summary": "Build C4 architecture views for all loaded graphs, grouped by graphId for JSON",
@@ -1313,6 +1343,45 @@
             "name": "class",
             "required": false,
             "description": "Optional controller class filter",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/graphs/{graphId}/injections": {
+      "get": {
+        "summary": "Dependency-injection wiring of one explicit graph",
+        "responses": {
+          "200": {
+            "description": "The containers found, the beans the build declares, and each injection point with the beans that fill it and how the choice was made"
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "graphId",
+            "required": true,
+            "description": "Unique graph id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "description": "Maximum number of injection points and of beans",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "class",
+            "required": false,
+            "description": "Optional filter: the class that is injected into",
             "schema": {
               "type": "string"
             }

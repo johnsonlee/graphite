@@ -1045,6 +1045,59 @@ passed for a wrong implementation too.
   test report's timestamp and test count before calling it a pass (a failed compile or a
   failed detekt leaves the previous run's XML in place).
 
+### A Join Must Cover Everything the Caller Can Observe
+
+`executeSplitCallSiteTasks` joined its background worker through a latch the worker released
+in its own `finally`, while the active-worker count was decremented by a wrapper *around* that
+task: the join returned with the worker still counted. The window is a few instructions wide
+and opens when waking the joiner takes the worker's processor, which a busy host does; it was
+on `main`, and one full local check failed on it while another build ran. Lessons:
+
+- When a join exists so that a caller sees no trace of the worker, everything the caller can
+  observe (a count, a metric, a released resource) belongs inside what the join waits for.
+- A stress test did not catch it: 20,000 rounds with every processor busy failed one run in
+  five. The test that does is a seam (the function takes how a worker is counted) and a
+  negative wait: the worker leaves the count on the test's word, and the call must not have
+  returned 300 ms later. A correct implementation can never fail that; a wrong one fails it
+  unless the host stalls, so the test has no false failures and near-certain detection.
+- A scheduling-sensitive failure in a test the change did not touch is still a finding. Read
+  the product code under the test before calling it a flake.
+
+### A Framework View Reads the Graph; It Is Not in the Graph
+
+The framework-semantic layer is a table (which annotations declare a bean, a factory, an
+injection point, a name, a preference, per container) and views that apply it to persisted
+annotations, methods, fields and the type hierarchy (`backend/explore/src/wiring.rs`, beside
+the endpoints view). No frontend learns a framework, a graph saved before a view existed
+answers it, and a new container is a row. Keep the resolution rules a pure function over
+beans and points (unit-tested without a graph) and prove the extraction with real annotated
+bytecode: the first real build listed an annotation type as a bean because it carried
+`@Service`. Append a new MCP tool after the existing ones; tests and clients index the list.
+
+### One Definition Means Generated, and the Compiler Is the Checklist
+
+The node record had five hand-written codecs in two languages, then one schema the five were
+tested against. That turned a missed edit into a test failure and left the edits: a field was
+still seven changes (JVM writer, reader, string collection, spill writer and reader, Rust
+reader, importer writer), and the review did not accept "checked" as "defined once".
+`backend/storage/schema/generate.py` writes all of them from `node-records.txt`. Lessons:
+
+- Generate plain code shaped like the code it replaces (one function per kind, the same reads
+  in the same order, the Rust reader `#[inline(always)]` into `Node::read`), check the output
+  in, and fail CI when it is stale. A build-time generator in each build system would have
+  been two generators to keep in step and nothing to review in a diff.
+- Leave the models hand-written and let the generated code name every field in them: a model
+  that has not taken a field does not compile, which is the complete list of what is left to
+  edit. Where a model's name is not the schema's, that is data (a bindings file), not a
+  template per kind.
+- The schema has to say what the codecs disagree about. The spill writes a type by number and
+  a string inline, so `type` became an encoding of its own (a `sid` on disk); the spill keeps
+  two call-site fields the record leaves to a sidecar, so they are a `carried` line.
+- Keep the independent oracle. Both test suites read the golden records with interpreters of
+  their own; a generator checked only against its own output proves nothing.
+- A generated name is linted like any other (`class_` failed detekt's `VariableNaming`), and a
+  file `include!`d or declared `#[rustfmt::skip]` is still compiled under `-D warnings`.
+
 ### A Status Needs a Real Input Behind It
 
 Completeness had a unit test per status, each on a graph built in memory or with a faked

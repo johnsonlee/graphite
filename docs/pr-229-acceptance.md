@@ -55,13 +55,13 @@ chain is a use-case acceptance test. What is not solved is stated as not solved.
 | # | Original problem | Status | Evidence |
 | --- | --- | --- | --- |
 | 1 | Model fidelity: absent fact vs unrecorded fact | Addressed for JVM-built, JavaScript-built and Apple-built graphs, each within what its frontend can know (`docs/analysis-completeness.md`). Every JVM status but `INCOMPLETE` and every dispatch gap is produced by a real build and answered by both engines | `completeness.txt`; "Every status, end to end" below; JavaScript section below; `apple-completeness-e2e.py` |
-| 2 | Storage evolvability | Addressed for the inventory (manifest, producer, format, whole-directory publication) and for the node record's definition (one schema, every codec tested against it). The codecs are checked, not generated | section 2 |
+| 2 | Storage evolvability | Addressed for the inventory (manifest, producer, format, whole-directory publication) and for the node record: one schema, every codec of both languages generated from it and held to it by golden records; one required-file list. A new field is one schema line plus the model property the compilers then demand | section 2 |
 | 3 | Data safety and corruption | Addressed, with an explicit contract: same-size damage is detected only by verification | `truncation.txt`, `bitflip-fuzz.txt`, `jvm-storage-safety.txt` |
 | 4 | JVM/Rust error and JSON drift | Addressed for every case the differential covers (60 of 228 diverged at baseline, 0 now). Full engine equivalence is not proven | `cli-differential.txt` |
 | 5 | Query service: paging, wide hierarchy, capabilities | Addressed, with stated limits | `query-service.txt` |
 | 6 | Memory/scale: process-wide ids, max-id-sized indexes | Repeated-build drift fixed. The max-id sizing is kept and pinned as a contract. Matched multi-graph measurements exist for Linux and do not reproduce the review's two findings; performance is **not accepted** | `repeated-builds.txt`, `performance-linux.txt` |
-| 7 | Engineering: scheduling-sensitive tests, slow verification | Six tests made deterministic. The complete path is measured per job and task; its two serial stages run in parallel now (locally 9.4→7.2 min and 2.1→1.1 min), hosted numbers pending | section 7 |
-| 8 | Framework-semantic extension layer | The documented extension write API now exists (it did not). A framework layer remains a design boundary, not implemented | section 8 |
+| 7 | Engineering: scheduling-sensitive tests, slow verification | Nine scheduling- or order-sensitive tests made deterministic, and the product race one of them exposed fixed. The complete path is measured per job and task; its two serial stages run in parallel (locally 9.4→7.2 min and 2.1→1.1 min; hosted medians 17.5→16.4 min for the unit-test job and 18.4→16.1 for the Rust job, over 10 to 18 runs a side). The longest job, the benchmark, is unchanged | section 7 |
+| 8 | Framework-semantic extension layer | The documented extension write API now exists (it did not), and a framework layer exists at read time: container rules as data, with two views over what a graph persists, endpoints and dependency-injection wiring (REST, MCP, capabilities). No frontend knows a framework | section 8 |
 
 ---
 
@@ -298,14 +298,62 @@ names exchanged between fields of one encoding, a tagged value's encoding or nam
 field added or removed. Zeroing the JVM's tagged `Float` and `Double` payloads by hand fails
 `the JVM writer produces every golden record` (checked once; the tree is unchanged).
 
-Adding a node field is now: the schema line and its golden record, then each codec, and CI
-names every codec that was left behind.
+**Generated from that definition, not written beside it.** Holding five hand-written codecs to
+one schema made a missed edit a test failure; a new field was still an edit in each of them.
+`backend/storage/schema/generate.py` now writes them from `node-records.txt`:
+
+| Generated file | What it holds |
+| --- | --- |
+| `frontend/jvm/webgraph/.../GeneratedNodeRecords.kt` | the tag of a node, its strings, the writer and the reader of `graph.nodedata`; the required-file list |
+| `frontend/jvm/core/.../GeneratedNodeSpill.kt` | the build spill's writer and reader (`MmapGraphBuilder`) |
+| `backend/storage/src/schema_generated.rs` | the tags and their class names, the record reader (`Node::read`), the fixed-offset string fields (`RAW_STRING_FIELDS`), the required-file list (`REQUIRED_ENTRIES`) |
+| `backend/storage/src/interchange_generated.rs` | the JSON importer's writer |
+
+The hand-written codecs are gone (`NodeRecordCodec.kt` 319 → 14 lines, 200 lines of
+`MmapGraphBuilder.kt`, the `match` of `Node::read`, the importer's `match`, the offset table,
+two of the three required-file lists). The generated text is plain code with one function per
+kind and the same reads and writes in the same order as the code it replaced; the files are
+checked in, and `test_generate.py` (in `build.yml` and `rust.yml`) fails when one of them is
+not what the generator writes.
+
+What stays written by hand is each language's model: the Kotlin node classes, Rust's
+`NodeKind` and `InputNode`. The generated code names every field there, so a model that has
+not taken a field does not compile. Where a model's name is not the schema's, one line of
+`bindings.kotlin.txt` or `bindings.rust.txt` says so (17 lines for the 17 existing kinds); a
+field that follows the naming rules needs none.
+
+*Worked example.* Reproducer: add an optional name to a parameter, one edit:
+`kind 10 Parameter index:i32 type:type method:method name:sid?`.
+
+| | Result |
+| --- | --- |
+| Baseline (`70f908c`) | seven hand edits, none of them forced: JVM writer, JVM reader, JVM string collection, spill writer, spill reader, Rust reader, importer writer. `CallSiteNode.origin` was lost in the spill this way before a test caught it |
+| Before this change (`f255810`) | the same seven edits; CI names each one that was missed (the golden records) |
+| Candidate | `generate.py` rewrites all four files from the one line. `cargo check` then stops on `NodeKind::Parameter has no field named name` and `InputNode::Parameter does not have a field named name`, and `:core:compileKotlin` on `Too many arguments for constructor(...): ParameterNode` and `Unresolved reference 'name'`: the three models, and nothing else, are left to edit (run here, then restored) |
+
+Committed tests: `test_generate.py`, 18 cases. The worked example as assertions on every
+generated codec (the writer, reader and string collection of `graph.nodedata`, the spill's
+writer and reader, the Rust reader, the importer's writer, each with the new field in the
+record's order; no other kind's code changes); a string field added in front of a kind moves
+the fixed offsets behind it; a file made mandatory in `graph-files.txt` is mandatory in both
+languages; and eight refusals (an encoding no codec knows, a field named twice, a tag reused or
+skipped, a binding for a field the schema lacks, a custom constructor that leaves a new field
+out, a field name Rust cannot spell, an encoding the importer has no code for, a carried field
+without its sidecar expression). The golden-record suites above are unchanged in what they
+prove and now hold the *generated* codecs to the schema through interpreters of their own, so
+the generator is checked, not trusted. `verify-affected.py` treats a schema change as a change
+to both languages.
 
 **Not addressed.**
-- The codecs are still written by hand. They are checked against one definition, not generated
-  from it: a new field is still an edit in each codec, and the schema makes a missed one a test
-  failure instead of a silent divergence. Generating the decoders would put generated code on
-  the query hot path, which needs its own multi-graph acceptance.
+- The models are per language. A new field is one schema line plus the property in each model
+  that should carry it, which the compilers demand; exposing it as a Cypher property is an edit
+  in each engine, checked by the CLI differential only where a case asks for it.
+- A new *kind* still names its tag constant in `NodeSerializer` and `MmapGraphBuilder` (the
+  schema tests compare them) and needs its model class; a new *encoding* needs its lines in
+  the generator's tables.
+- The generated readers are on the query path. Their text is the code they replaced, with the
+  record reader inlined into `Node::read`; the fixture64 gates on this head are the evidence
+  that the shape did not move (row 6).
 - The JVM readers at fixed offsets (`MappedGraphNodeAccess.kt` and its neighbours) and the Rust
   call-site fast paths are covered by their own tests on real graphs, not by the schema.
 - The other persisted files (metadata, type table, sidecars) have no schema file.
@@ -455,7 +503,7 @@ graph.
   level/name order, each type once with its parent. A 500-visit budget stops the walk
   (400). An expired deadline returns 504.
 - **`the_hierarchy_walk_is_bounded_resumable_and_says_when_a_type_is_unknown`.**
-- **MCP smoke:** `backend/bench/mcp-smoke.py`, 39 checks including `capabilities`,
+- **MCP smoke:** `backend/bench/mcp-smoke.py`, 41 checks including `capabilities`,
   `hierarchy` and `cypher` with `offset`.
 
 **Limits (stated, not hidden)**
@@ -543,6 +591,7 @@ What this does and does not show:
 | C4 warm-up route tests (`routes.rs`) | waited on real idleness time (`C4_WARM_QUIET`) | `freeze_clock` / `advance_clock` drive the idleness clock |
 | `only_one_recoverer_repairs_a_killed_publishers_exact_files` (`cli`, `replace.rs`) | assumed the claim's `flock` free the instant its holder was dropped; a process another test thread forks keeps a copy of the locked descriptor until it execs, so both racing recoverers found the lock held (once in CI on `b57577d`; 48 of 60 runs with 16 threads spawning processes, 0 of 336 run alone) | waits for the lock where it took it for granted, and asserts what `recover` promises: never two winners, and one once nothing else holds the lock. 0 of 60 under the same pressure. `recover` itself is unchanged: declining while the lock is held is its contract |
 | `AdapterResolutionHelpersTest` (a second write of an annotation a member already has is refused) | compared two annotation nodes in the graph's iteration order, which is the hash order of ids taken from a counter every test of the JVM shares: the order moved when a new test class (`UnconvertibleBodyTest`) allocated ids first, and one full local check failed on it | the nodes are compared in id order, which is write order whatever the counter held |
+| `SplitCallSiteWorkerTest` (interruption during failure cleanup wins without leaving a worker running) | not a test defect: a product race, present on `main`. A failed split execution joined its background worker's body and returned while the worker had yet to leave the active count (the count was kept around the task the join waits for, not inside it). The window is a few instructions wide and opens when waking the caller takes the worker's processor: one full local check failed on it while another build ran, and a 20,000-round stress with every processor busy failed in 1 run of 5 | `executeSplitCallSiteTasks` counts the worker inside the joined task. New test: the worker leaves the count on the test's word, and the execution must not return before it has (fails on the earlier composition every time, passes on the fix) |
 | `BoundedParallelCallSiteScanTest` (two counts in `RawCallSiteScanAssertions.kt`) | "at least one worker was aborted" held only for some interleavings: in the projection case whichever worker accounted first failed, and when that was the background worker the inline one had already finished its range; in the interruption case the workers were released together with the interrupt and could finish before the interrupted request ran again. Under four CPU hogs the base failed 0 of 34 runs and #229 6 of 84 on the first count and once in 124 on the second; one full local check failed on it | the inline worker is the one that fails and the background worker waits for it to leave; the workers are released once the request has taken the interruption (its interrupt flag is cleared and it waits again); both counts are exact, and 60 runs under the same load pass |
 
 **Verification time.** `.github/scripts/verify-affected.py` maps the changed files to the
@@ -556,7 +605,7 @@ parallel. Some plans:
 | `backend/storage` reader | storage, cypher, explore, cli, tck |
 | `frontend/jvm/webgraph` | `:webgraph`, `:query`, `:explore` |
 | `frontend/jvm/core` | all 7 Gradle projects |
-| build files, or `--all` | everything, including `npm test` |
+| build files, the storage schema, or `--all` | everything, including `npm test` |
 
 **The complete path, measured.** The complete path is CI: every job below runs on every PR. On
 `6925e90` (hosted runners, one run):
@@ -586,14 +635,43 @@ starting JVMs as running tests.
 Neither removes or weakens a check. `:webgraph:largeCorpusTest` stays serial: its three gates
 time whole-JAR builds and must not share the host.
 
+**The complete path on hosted runners, before and after.** Wall time of every first-attempt
+run of each workflow that ran every job (collected 2026-11-29 from the Actions API; minutes,
+`min / median / max`). "Before" for the two jobs this PR changed is this PR's own runs before
+`b57577d` (the commit that runs two test classes and four differential cases at a time);
+`main` is the same workflows on pushes to `main`, which this PR's base is.
+
+| Workflow | `main` | #229 before `b57577d` | #229 after |
+| --- | --- | --- | --- |
+| Run unit tests (`build.yml`) | 12.8 / 19.1 / 19.8 (14 runs) | 16.3 / 17.5 / 22.4 (12) | 14.1 / 16.4 / 21.4 (10) |
+| Rust (`rust.yml`) | 8.8 / 11.7 / 18.3 (13) | 15.3 / 18.4 / 21.4 (18) | 14.7 / 16.1 / 20.7 (18) |
+| Benchmark correctness and OOM | no runs on `main`; other PRs of 11-14 to 11-16: 25.9 / 31.9 / 40.1 (10) | | 27.3 / 29.4 / 35.3 (9) |
+| Apple frontend | 8.0 / 10.4 / 17.1 (7, none since 11-14) | | 5.6 / 6.6 / 8.0 (15) |
+| JavaScript artifact frontend | 3.1 / 4.2 / 7.2 (15) | | 3.0 / 3.8 / 4.5 (15) |
+| Cypher TCK | 0.8 / 1.0 / 2.2 (15) | | 0.9 / 1.1 / 1.2 (15) |
+
+What the numbers say, and do not:
+- The complete path is its longest job, the benchmark: a median of 29.4 minutes here against
+  31.9 on the PRs before this one. It builds 64 graphs with each of two revisions and this PR
+  does not change how; the difference is within the spread of either group.
+- The unit-test job's median went from 17.5 to 16.4 minutes across the change and is 2.7
+  minutes under `main`'s (19.1), with the tests this PR adds. Both groups are
+  bimodal (about 14-16 or 19-22 minutes for runs minutes apart: the runner, not the
+  revision), so a single pair proves nothing and the medians are the comparison.
+- The Rust job's median went from 18.4 to 16.1 minutes across the change, and is 4.4 minutes
+  *over* `main`'s (11.7). That is the price of checks this PR added to the job and `main`
+  does not run: the CLI differential over two graphs (238 cases each, about 4 minutes
+  together), the completeness, importer-interoperability and wiring end-to-end checks, and
+  the JVM frontend build they need. The job is not on the longest path (the benchmark is),
+  so the complete path did not grow by it.
+- `main`'s runs are push events and mostly from 11-12 to 11-16; this PR's are `pull_request`
+  events on the merge ref. Durations include queueing. `rust.yml` does not cancel superseded
+  runs, so some of this PR's runs overlapped.
+
 **Not addressed.**
-- On hosted runners (one run each, `6925e90` before and `2f5f317` after, so run-to-run
-  variance is not separated out): the `./gradlew check` step went from 18.7 to 15.4 min with
-  the tests added since, and the unit-test job from 20.2 to 16.7 min. The CLI differential
-  step went from 3.2 to 2.8 min while growing from 228 to 238 cases, a smaller gain than the
-  local one. The Rust job as a whole went from 19.8 to 20.7 min, because it gained a check:
-  the same differential over an importer-written graph (1.4 min).
-- The benchmark job (32 min) is the longest path and is unchanged: it builds 64 graphs twice.
+- The benchmark job is the longest path and is unchanged: it builds 64 graphs twice. Reusing
+  the base revision's graphs across runs would halve it and would also put a cache between a
+  trusted-base gate and its inputs; that trade is not made here.
 - `:webgraph:test` is still bounded by the Android gate (4.5 min in one class).
 - `verify-affected.py` shortens the first feedback loop for a narrow change; it does not
   shorten the complete path.
@@ -637,14 +715,62 @@ is refused) and `ExtensionAnnotationPersistenceTest` (an extension registered th
 `ServiceLoader`, real bytecode with an annotation of its own, both builders: metadata and
 `Annotation` rows agree in the built graph and after `GraphStore.save` and `loadMapped`).
 
-**Still a design boundary.** This is the write half of the documented contract, not a
-framework layer:
-- an extension adds annotations; it cannot add node kinds or edges, and the JavaScript and
-  Apple frontends have no extension point;
-- dependency-injection wiring, routing tables and lifecycles are not first-class facts. A
-  query or an extension derives them, as the endpoints view derives routes from mapping
-  annotations (README, "Extension Mechanism");
-- no extension ships with Graphite.
+**A framework layer, at read time.** The model stays framework-neutral (README, "Extension
+Mechanism"): what a framework means is applied to a saved graph, not encoded in it. The layer
+is `backend/explore/src/wiring.rs` beside the endpoints view: a table of containers
+(`FRAMEWORKS`: Spring, JSR-330, CDI, Guice, Dagger), each a list of the annotations that
+declare a bean, a factory method, an injection point, a bean name and a preference, and a view
+that reads annotations, methods, fields and the type hierarchy of the graph. Adding a
+container is a row of the table; a graph saved before the view existed answers it.
+
+- *Reproducer.* `backend/bench/fixtures/wiring`: 16 application classes annotated with
+  stand-ins that carry the real names of Spring's and JSR-330's annotations, compiled, built
+  by the JVM frontend with `--include wiring.app`, then asked through the service:
+  `GET /api/graphs/wiring/injections` (MCP tool `injections`).
+- *Expected.* The beans the build declares, each injection point, the beans that can fill it
+  and how the choice is made.
+- *Baseline* (`70f908c`): no such route or tool (`404`; `tools/list` has 16 tools, none for
+  wiring). The question needed a hand-written query per container and per injection style.
+- *Candidate.* 12 beans (11 classes, one of them through the application's own stereotype
+  `@UseCase`, and one factory method), 9 injection points:
+
+  | Injection point | Kind | Asked for | Resolution | Filled by |
+  | --- | --- | --- | --- | --- |
+  | `Orders.<init>` #0 | the one constructor, no annotation | `Store` | `preferred` | `fastStore` (`@Primary`), of two |
+  | `Orders.<init>` #1 | constructor | `Audit` | `unique` | `audit` |
+  | `Reports.store` | field, `@Qualifier("slowStore")` | `Store` | `qualified` | `slowStore`, against the preference |
+  | `Reports.clock` | field, `@Inject` | `Clock` | `unresolved` | a class of the build no bean has |
+  | `Reports.executor` | field | `java.util.concurrent.Executor` | `external` | not a class of the build |
+  | `Billing.gateway` | field | `Gateway` | `ambiguous` | `bank`, `cardGateway` |
+  | `Config.mailer` #0 | factory parameter (`@Bean`) | `Audit` | `unique` | `audit` |
+  | `Notifier.setMailer` #0 | method, JSR-330 | `Mailer` | `unique` | `mailer`, the factory's bean |
+  | `Checkout.<init>` #0 | constructor of a `@UseCase` class | `Billing` | `unique` | `billing` |
+
+  `GET /api/capabilities` names the views and the containers
+  (`frameworks.views: ["endpoints", "injections"]`).
+- *What the real build found.* The first version listed the annotation type `UseCase` itself
+  as a bean, because it carries `@Service`. An annotation type is now skipped; the end-to-end
+  check asserts it.
+- *Committed tests.* `backend/bench/wiring-e2e.py` with `fixtures/wiring/expected.json`, in CI
+  (`rust.yml`): annotated bytecode, the JVM frontend, the saved graph, the MCP tool and the
+  REST route behind it; it fails when a resolution it exists to produce is no longer among
+  the answers. `wiring.rs` unit tests: the resolution rules (type through the hierarchy, a
+  qualifier that is not a fallback, one preference among several), the default bean name, and
+  that every annotation of the table has one role and one container. Route tests: both shapes
+  of the route over a graph without a container, an unknown graph, and the capabilities.
+  `mcp.rs`: the tool, appended after the existing sixteen so no client's tool order moves.
+
+**Still a boundary, stated.**
+- The view reads declarations. Beans registered in code or XML, conditions, profiles, scopes
+  and the element type of a collection (`List<Handler>`) are outside it.
+- A parameter's own annotations are not in the graph, so a qualifier is read from the member
+  that carries the parameter; overloads share a member's annotations (the metadata key is the
+  member name, as on `main`).
+- An extension adds annotations and cannot add node kinds or edges; the JavaScript and Apple
+  frontends have no extension point and record no annotations, so their graphs answer an empty
+  wiring.
+- Routing tables beyond Spring Web and lifecycles are not views yet. The Kotlin legacy server
+  has neither view's capability entry; the layer is the Rust service's.
 
 ---
 
