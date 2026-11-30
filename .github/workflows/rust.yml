@@ -7,7 +7,7 @@ env:
 # Kotlin explorer as the baseline, so a frontend, Gradle or fixture change must run it too.
 on:
   push:
-    branches: [ '*' ]
+    branches: [ '*', 'codex/schema-validation-072' ]
   pull_request:
     branches: [ '**' ]
 
