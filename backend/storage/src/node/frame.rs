@@ -97,6 +97,7 @@ impl Node {
             control,
             legacy: true,
             references,
+            checked_strings_in_batch: 0,
         };
         if !(1..=3).contains(&version) {
             return Err(walker.invalid("unsupported node record version"));
@@ -154,6 +155,7 @@ impl Node {
             control,
             legacy: false,
             references: None,
+            checked_strings_in_batch: 0,
         };
         if !(1..=3).contains(&version) {
             return Err(frame.invalid("unsupported node record version"));
@@ -175,6 +177,8 @@ pub(super) struct NodeFrame<'a> {
     remaining_elements: Option<usize>,
     pub(super) legacy: bool,
     references: Option<&'a dyn FrameReferences>,
+    // Shared across fields and nested values of this record; bounded to 0..1023.
+    checked_strings_in_batch: u16,
 }
 
 impl NodeFrame<'_> {
@@ -209,11 +213,12 @@ impl NodeFrame<'_> {
 
     pub(super) fn string_ids(&mut self, count: usize) -> Result<(), NodeDecodeError> {
         if let Some(references) = self.references {
-            for i in 0..count {
-                if i % 1024 == 0 {
+            for _ in 0..count {
+                if self.checked_strings_in_batch == 0 {
                     self.poll()?;
                 }
                 references.string(self.cursor.u32()?)?;
+                self.checked_strings_in_batch = (self.checked_strings_in_batch + 1) % 1024;
             }
         } else {
             self.cursor.skip(count * 4)?;
@@ -317,6 +322,7 @@ impl MethodDesc {
             remaining_elements: Some(graphite_schema::MAX_ELEMENTS),
             legacy: false,
             references: None,
+            checked_strings_in_batch: 0,
         };
         check.method().map_err(primitive_error)?;
         Ok(Self::read(cursor)?)
@@ -346,6 +352,7 @@ impl AnyValue {
             remaining_elements: Some(graphite_schema::MAX_ELEMENTS),
             legacy: false,
             references: None,
+            checked_strings_in_batch: 0,
         };
         check.value(0).map_err(primitive_error)?;
         Ok(Self::read(cursor, version)?)
@@ -356,6 +363,178 @@ impl AnyValue {
 mod tests {
     use super::*;
     use crate::node::{AnyValue, MethodDesc, NodeKind, MAX_VALUE_LIST_DEPTH};
+
+    struct SidProbe {
+        seen: std::cell::RefCell<Vec<u32>>,
+        polls: std::cell::RefCell<Vec<usize>>,
+        cancel_after: Option<usize>,
+    }
+    impl SidProbe {
+        fn new(cancel_after: Option<usize>) -> Self {
+            Self {
+                seen: Default::default(),
+                polls: Default::default(),
+                cancel_after,
+            }
+        }
+    }
+    impl FrameReferences for SidProbe {
+        fn string(&self, id: u32) -> Result<(), NodeDecodeError> {
+            self.seen.borrow_mut().push(id);
+            if id == u32::MAX {
+                Err(NodeDecodeError::InvalidString(id))
+            } else {
+                Ok(())
+            }
+        }
+        fn node(&self, _: u32) -> Result<(), NodeDecodeError> {
+            panic!("SID-only fixture must not access node references")
+        }
+    }
+    impl FactControl for SidProbe {
+        fn checkpoint(&self, _: u64, _: u64) -> Result<(), FactError> {
+            let count = self.seen.borrow().len();
+            self.polls.borrow_mut().push(count);
+            if self.cancel_after.is_some_and(|limit| count >= limit) {
+                Err(FactError::Interrupted)
+            } else {
+                Ok(())
+            }
+        }
+    }
+    fn sid_frame<'a>(data: &'a [u8], probe: &'a SidProbe, resolve: bool) -> NodeFrame<'a> {
+        NodeFrame {
+            cursor: Cursor::new(data),
+            control: probe,
+            version: 3,
+            remaining_elements: None,
+            legacy: true,
+            references: resolve.then_some(probe as &dyn FrameReferences),
+            checked_strings_in_batch: 0,
+        }
+    }
+    fn sid_bytes(count: u32) -> Vec<u8> {
+        (0..count).flat_map(u32::to_be_bytes).collect()
+    }
+
+    #[test]
+    fn sid_batches_span_fixed_helpers_and_reset_for_each_record() {
+        let data = sid_bytes(2049);
+        let probe = SidProbe::new(None);
+        let mut frame = sid_frame(&data, &probe, true);
+        frame.string_ids(2).unwrap();
+        for _ in 0..1021 {
+            frame.string_id().unwrap();
+        }
+        frame.string_ids(2).unwrap();
+        frame.string_ids(1024).unwrap();
+        assert_eq!(*probe.seen.borrow(), (0..2049).collect::<Vec<_>>());
+        assert_eq!(*probe.polls.borrow(), vec![0, 1024, 2048]);
+        assert_eq!(frame.cursor.position(), data.len());
+        let mut next = sid_frame(&data, &probe, true);
+        next.string_id().unwrap();
+        assert_eq!(*probe.polls.borrow(), vec![0, 1024, 2048, 2049]);
+        assert_eq!(probe.seen.borrow().last(), Some(&0));
+    }
+
+    #[test]
+    fn sid_batch_cancellation_precedes_the_next_boundary_sid_across_helpers() {
+        let data = sid_bytes(2049);
+        let probe = SidProbe::new(Some(1024));
+        let mut frame = sid_frame(&data, &probe, true);
+        frame.string_ids(1023).unwrap();
+        frame.string_id().unwrap();
+        assert!(matches!(
+            frame.string_ids(2),
+            Err(NodeDecodeError::Interrupted)
+        ));
+        assert_eq!(*probe.seen.borrow(), (0..1024).collect::<Vec<_>>());
+        assert_eq!(*probe.polls.borrow(), vec![0, 1024]);
+        assert_eq!(frame.cursor.position(), 4096);
+        let cancelled = SidProbe::new(Some(0));
+        let mut frame = sid_frame(&data, &cancelled, true);
+        assert!(matches!(
+            frame.string_id(),
+            Err(NodeDecodeError::Interrupted)
+        ));
+        assert_eq!(frame.cursor.position(), 0);
+        assert!(cancelled.seen.borrow().is_empty());
+    }
+
+    #[test]
+    fn sid_batch_checks_every_value_including_bad_ids_around_boundaries() {
+        for bad in [0usize, 1023, 1024, 1025, 2048] {
+            let mut data = sid_bytes(2049);
+            data[bad * 4..bad * 4 + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+            let probe = SidProbe::new(None);
+            let mut frame = sid_frame(&data, &probe, true);
+            let result = (|| {
+                frame.string_id()?;
+                frame.string_ids(1023)?;
+                frame.string_ids(1025)
+            })();
+            assert!(matches!(
+                result,
+                Err(NodeDecodeError::InvalidString(u32::MAX))
+            ));
+            assert_eq!(probe.seen.borrow().len(), bad + 1);
+            assert_eq!(
+                &probe.seen.borrow()[..bad],
+                (0..bad as u32).collect::<Vec<_>>()
+            );
+            assert_eq!(frame.cursor.position(), (bad + 1) * 4);
+        }
+    }
+
+    #[test]
+    fn sid_batch_does_not_poll_without_a_reference_resolver() {
+        let data = sid_bytes(2049);
+        let probe = SidProbe::new(Some(0));
+        let mut frame = sid_frame(&data, &probe, false);
+        frame.string_id().unwrap();
+        frame.string_ids(2048).unwrap();
+        assert_eq!(frame.cursor.position(), data.len());
+        assert!(probe.seen.borrow().is_empty());
+        assert!(probe.polls.borrow().is_empty());
+    }
+
+    #[test]
+    fn sid_batch_nested_strings_accumulate_without_removing_value_list_polls() {
+        let mut data = sid_bytes(1023);
+        // A tagged list containing two tagged string values (legacy value tag 2).
+        data.extend([8, 0, 0, 0, 2, 2]);
+        data.extend(1023u32.to_be_bytes());
+        data.push(2);
+        data.extend(1024u32.to_be_bytes());
+        let probe = SidProbe::new(None);
+        let mut frame = sid_frame(&data, &probe, true);
+        frame.string_ids(1023).unwrap();
+        frame.value(0).unwrap();
+        assert_eq!(*probe.seen.borrow(), (0..1025).collect::<Vec<_>>());
+        // Existing values() poll at list entry remains, followed by SID batch boundary.
+        assert_eq!(*probe.polls.borrow(), vec![0, 1023, 1024]);
+        assert_eq!(frame.cursor.position(), data.len());
+    }
+
+    #[test]
+    fn sid_batch_short_callsite_keeps_first_poll_and_checks_both_method_signatures() {
+        let mut data = 3u32.to_be_bytes().to_vec();
+        data.push(crate::node::TAG_CALL_SITE_NODE);
+        for word in [0i32, 1, 0, 2, 3, 4, 0, 5, -1, -1, 0] {
+            data.extend(word.to_be_bytes());
+        }
+        let probe = SidProbe::new(None);
+        Node::validate_legacy_frame(&data, 3, Some(&probe), &probe).unwrap();
+        assert_eq!(*probe.seen.borrow(), vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(*probe.polls.borrow(), vec![0]);
+        let cancelled = SidProbe::new(Some(0));
+        assert!(matches!(
+            Node::validate_legacy_frame(&data, 3, Some(&cancelled), &cancelled),
+            Err(NodeDecodeError::Interrupted)
+        ));
+        assert!(cancelled.seen.borrow().is_empty());
+        assert_eq!(*cancelled.polls.borrow(), vec![0]);
+    }
 
     // An independent model oracle: swapping two same-width string fields must fail.
     fn expected_kind(tag: u8, version: u8) -> NodeKind {

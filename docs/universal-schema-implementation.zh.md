@@ -289,6 +289,12 @@ Legacy 物理 occurrence 与当前 ID 查找是不同的概念。已有 writer �
 
 实现已通过[验收记录](universal-schema-acceptance.zh.md)所列的 JVM 与 Rust 本地门禁。跨语言交接、最终 hosted CI 及累计资源/延迟验收另行记录；本地门禁不能证明整体验收完成。共享证明必须绑定已加载的图及必需域，仅在校验成功后发布，并支持安全的取消与重试。这个策略不要求每个带标签查询都 eager 校验全图。校验成本归入实际执行它的操作，适用时包括加载；把工作移到加载或查询的另一端不能证明性能改善。正确性和稳定性通过后，才进行代表性多图性能验收。
 
-Rust 按物理 occurrence 复用两种不同的证明：引用目标的 framing 证明与记录的完整语义证明。只有 framing 证明时，仍不能跳过字符串 ID 或引用检查。语义证明仅在完整校验器及其最终控制 checkpoint 成功后发布；缓存命中仍检查取消状态和完整性预算。冷语义路径保留原有 checkpoint。两份位图属于不可变的已加载图，按物理 occurrence 数量分配，使别名共享证明而不同图代次不共享。已完成的记录证明可在后续域遍历失败或取消后保留；occurrence 清单、layout eligibility 与整个域的发布仍是独立要求。这会减少重复校验工作，但本身不能证明冷查询能在默认上限内完成。
+Rust 按物理 occurrence 复用两种不同的证明：引用目标的 framing 证明与记录的完整语义证明。只有 framing 证明时，仍不能跳过字符串 ID 或引用检查。语义证明仅在完整校验器及其最终控制 checkpoint 成功后发布；缓存命中仍检查取消状态和完整性预算。Attempts 071–073 保留了冷语义路径原有的 checkpoint；Attempt 074 仅调整下述 SID checkpoint 粒度。两份位图属于不可变的已加载图，按物理 occurrence 数量分配，使别名共享证明而不同图代次不共享。已完成的记录证明可在后续域遍历失败或取消后保留；occurrence 清单、layout eligibility 与整个域的发布仍是独立要求。这会减少重复校验工作，但本身不能证明冷查询能在默认上限内完成。
 
 Rust 还按选定的物理 kind 保留一种狭窄的 current-unique 布局的独立正向清单证明。它将权威 occurrence ID 及当前 offset 与每个 kind 的精确 posting 序列及数量比较；物理 header ID 仍是提示信息。只有已证明的清单才能以直接遍历物理记录替代临时的 multiplicity、target 和 uniqueness 集合。重复历史、跨 kind 替换、重排 posting 及替代别名 posting 保留既有回退路径。不相关的无效或未知 kind 不能扩大带标签查询的必需域。清单证明在最终控制 checkpoint 后发布，不发布记录语义、完整域或专用路径资格；这些仍须各自检查成功。该候选的正确性与待完成的 real64 可用性、性能证据分别验证。
+
+### SID checkpoint 粒度修正（Attempt 074）
+
+该候选在每条 legacy 记录内累计已检查的字符串 ID，跨固定字段、方法签名和嵌套值共享计数。在第 1、1025、2049 个 SID 以及后续每 1024 个 SID 的边界前轮询，不再在每次 `string_ids(1/2/...)` helper 调用时重启间隔。每个 SID 仍执行相同的有界字节读取和字典校验。每条新记录重新开始批次。既有可变值/list 轮询、引用检查、清单检查及最终发布 checkpoint 保留；不带引用 resolver 的 framing 路径不增加 SID 轮询。
+
+这是明确的完整性 checkpoint 粒度变更，不是减少已校验事实，也不是缓存优化。默认上限和独立计数器不变，计费前仍先检查取消和 deadline。同一上限现在可能允许更多 SID 检查，异步取消也可能在有界批次内较晚被发现；不承诺它与并发损坏值错误的先后顺序完全相同。既有查询工作单位和成功响应形状不变。没有把工作移入加载阶段或请求边界之外。六项新行为测试及全部 26 项 checked-node 测试已在本地通过，随后 storage（报告 268 项通过）、Cypher（436 项通过）和 Clippy 均通过。本地运行未设置类型 fixture 路径，七项依赖可选 fixture 的 declared-summary、双 Java wire 和 CSR 测试提前返回。其未改路径保留此前 hosted 覆盖；报告的 storage 数量不代表本地完整 fixture 执行。同一 64 张图上的原始 C4 及独立新进程冷 C1 请求，现已在本地以不变上限通过，完整响应与原始 oracle 匹配，输入、源码封存检查通过。完整 published CI 和既定累计多图性能验收仍待完成。这证明这些请求的本地可用性恢复，不代表整体性能恢复。
