@@ -4,6 +4,10 @@
 
 本记录区分冻结候选与后续修复，不表示[逻辑模型](universal-schema-logical-model.zh.md)已经实现完成。
 
+## 当前验收状态
+
+产品候选 `35660326` 已通过下文记录的当前 JVM/Rust 正确性检查。构建 CPU/RSS、native 首次查询 CPU 及查询 p50/p95 验收仍未完成；受竞争影响的构建配对不能证明性能恢复。实现集中在 [#238](https://github.com/johnsonlee/graphite/pull/238)，唯一前置 PR 为 [#239](https://github.com/johnsonlee/graphite/pull/239)。下文提及 #237 和 #240 的段落记录的是后来合并到 #239 的历史工作；两者均已关闭。以下记录保留各原始版本的结果与失败。
+
 ## 冻结候选：7842236d
 
 产品提交：`7842236dff307e0d4205922e4e8991cd2c50d8e7`。
@@ -171,3 +175,24 @@ Linux/arm64 配对 `a65-dd9-b372-20261130-a` 以零退出码完成，七项 fron
 该精确提交的 [JVM workflow](https://github.com/johnsonlee/graphite/actions/runs/46366247355) 和 [Rust workflow](https://github.com/johnsonlee/graphite/actions/runs/46366247339) 均通过。七个 JVM 模块合计覆盖 33,310/33,310 行。artifact 包含覆盖率而非 JUnit 测试总数，不以先前计数替代。Rust 通过全部 1,042 项 HTTP 对比和 39 项 MCP 检查，并实际执行通过最终验证取消/回滚、零上限跨图计数、带 scope 的引用关联及依赖绑定分页测试。这补齐了 `c79f2a54` 的 hosted 验证。日志、artifact 身份及精确测试行记录在 `/private/tmp/graphite-7e-ci-evidence-summary.json`；覆盖率 ZIP 的 SHA-256 为 `f1cb05ee22ec0e2b25923e39aee89d081bb5cf1fade36c5e3f91bf79f0e731dc`。这些正确性结果不关闭剩余资源和延迟要求。
 
 [Hosted benchmark](https://github.com/johnsonlee/graphite/actions/runs/46366247328) 随后通过全部七项前端和八项 native 检查。其产品基线及可信 harness 均为 `b372b054`，候选为 `7e46c069`，不同于已接受的回归前性能基线。独立归档检查验证全部 8,898 个完整响应收据、73 组精确查询/响应、实际 64 图请求范围及未增加的 OOM 计数。前端两侧均完成新建的生产 build/save/readback 及完整 JAR 正确性检查，各有七份 4 GiB/G1 收据。证据位于 `/private/tmp/graphite-7e-benchmark-ci/`；原始 ZIP 的 SHA-256 为 `7b5fa6fafee75cb8e2ebb95f254761bb10507fe283098200dd88077c154675c3`。Hosted 耗时继续仅作报告。
+
+## 有界事实 JSON 编码：正确性完成，资源观测受竞争影响
+
+候选 `35660326e542f5459e208d9cae74a853c62448b5` 仅改变事实 JSON 写入／编码的缓冲策略。Gson 配置、严格 Unicode 处理、4 MiB 字节上限、JSON 解析、引用检查及最终发布校验保持不变。全部 528 项 webgraph 测试通过，无失败或跳过，行覆盖为 9,735/9,735，Detekt 通过。测试覆盖独立字节期望、旧 writer 对照、Unicode／surrogate 处理及精确大小边界。这是正确性证据，不是分配量或性能收益。
+
+配对运行 `a65-35660326-frontend-20261130-a` 使用已接受的基线 `a65c8cb6`、可信测试框架 `b372b054`、原基线 JMH jar 和四个已封存输入。全部七项前端正确性／堆／覆盖／OOM 检查通过。两端均重新构建并读回真实 64 图，完成完整 Tika/Hive/Kotlin JAR 正确性检查，各产生 15 份在 4 GiB G1 下正常关闭的收据。完整 JAR 耗时不作为性能证据。
+
+| 真实 64 图构建至可用保存／读回 | 基线 → 候选 | 绝对变化 | 相对变化 |
+| --- | ---: | ---: | ---: |
+| CPU 总秒数 | 505.192482 → 531.980286 | +26.787804 | +5.3025% |
+| 进程峰值 RSS 字节 | 4,039,364,608 → 4,354,433,024 | +315,068,416 | +7.7999% |
+| JMH 经过毫秒数 | 377,289.044820 → 404,057.321782 | +26,768.276962 | +7.0949% |
+
+两份资源收据均为 `executionValid:true`，但该配对不构成正式性能／资源验收。宿主上的外部 PR229 基准进程（PID 87584，16:23:02 KST 启动）生命周期与本轮重叠；保留的快照记录了 95.5% CPU、10,682,272 KiB RSS 及宿主内存压缩压力。这不证明每秒竞争程度相同，不能归因全部基线增量，也不能据此认定此前运行受影响。两项负载均未被停止。观测中的 CPU 与 RSS 比值各自超过 5%，竞争环境也使其无法用于归因 Attempt327 的收益。其增量收益仍未证实，不声称恢复或放宽限额。后续测量前须检查整个宿主及 guest 的竞争负载。Native 查询验收仍独立进行。
+
+运行后检查确认全部消费产物哈希、已提交源码及产品身份匹配，并确认候选 jar 包含且调用新 writer。证据位于 `/private/tmp/graphite-a65-35660326-frontend/`，包含宿主快照与限制说明。完整归档 SHA-256 为 `b06682cf4d4bd6c81a532c23fc5561433e5c6b369b99ad8044b93663419f8cd3`；图清单归档 SHA-256 为 `b067d9629fca3f1d4470ea88a6fa9ab8f5d693bf822f3b14e84b6783c4a97d8a`。假设、本地验证及保留决定见[优化记录](webgraph-optimization-attempts.md)的 Attempt327。
+
+
+另已独立检查当前候选的 hosted 正确性。[JVM 运行](https://github.com/johnsonlee/graphite/actions/runs/46373394849)与 [Rust 运行](https://github.com/johnsonlee/graphite/actions/runs/46373394698)检出合并提交 `7e65ad96`，其 Git tree 与 `35660326` 完全一致。七个 JVM 模块均执行测试，覆盖 33,331/33,331 行；成功的 CI 日志不提供逐项 JUnit 计数。Rust release workspace 报告 1,229 项通过、零失败，一项需要单独配置生产服务与持久图的容量测试被忽略。Schema 契约、投影、资格、系统推导、federation 及六项原生输入测试均通过，真实 JVM/Rust 互读、1,042 项 HTTP 对比及跨三图的 39 项 MCP 检查也通过。这些证据不替代单独要求的生产容量或多图性能检查。证据与哈希保存在 `/private/tmp/graphite-356-ci-evidence-summary.json`；覆盖率 artifact SHA-256 为 `321e130bf33efa8b17eb0f85355f8430c26eb8127b455c4b633e671a6e5fe08d`。
+
+[356 hosted benchmark](https://github.com/johnsonlee/graphite/actions/runs/46373394780) 随后通过全部三个任务，包括最终回归门禁：七项前端及八项 native 检查通过。基线与可信测试框架为 `b372b054`，候选为 `35660326`。独立检查确认全部 8,898 份完整响应与长度／哈希收据相符，全部 73 组基线／候选查询响应完全一致，请求实际覆盖 64 图。两端均完成新建 real64 和完整 Tika/Hive/Kotlin 读回，各有七份符合 4 GiB 上限的 JVM 收据，OOM 计数保持为零。Hosted 环境不允许创建专属 cgroup，两端构建 CPU 均不可用；不能解释为零或资源验收通过。所有耗时仍仅作报告。证据为 `/private/tmp/graphite-356-benchmark-ci/verification.json`；原始归档 SHA-256 为 `02a2524d5d7d42ff03da610ed69186d81e369dab73a98e89c14525e9e10f46bb`。

@@ -24255,3 +24255,47 @@ construction-through-usable-save/readback boundary. Keep whole-JAR checks as
 correctness/OOM gates only. CPU and peak process RSS retain independent 5%
 limits; query acceptance remains separate. No allocation or performance gain
 is claimed until the changed path is measured on the real multi-graph workload.
+
+**Completed paired observation, with host contention.** Frozen candidate
+`35660326e542f5459e208d9cae74a853c62448b5` completed
+`a65-35660326-frontend-20261130-a` against accepted `a65c8cb6`, using trusted
+`b372b054`, the original baseline JMH jar and the same four sealed inputs.
+All seven frontend correctness, heap, coverage and OOM checks passed. Both
+arms freshly built and read back real64 and completed whole Tika/Hive/Kotlin
+correctness checks, each with 15 receipts confirming 4 GiB G1 and normal
+shutdown. Whole-JAR timings are not performance evidence.
+
+| Real64 construction through usable save/readback | Baseline | Candidate | Absolute change | Relative change |
+| --- | ---: | ---: | ---: | ---: |
+| Total CPU seconds | 505.192482 | 531.980286 | +26.787804 | +5.3025% |
+| Peak process RSS bytes | 4,039,364,608 | 4,354,433,024 | +315,068,416 | +7.7999% |
+| JMH elapsed milliseconds | 377,289.044820 | 404,057.321782 | +26,768.276962 | +7.0949% |
+
+Both phase receipts have `executionValid:true`, but the host was not isolated.
+An independent PR229 benchmark process, PID 87584, started at 16:23:02 KST;
+its lifetime overlapped this run. The retained `ps` snapshot recorded
+95.5% CPU and 10,682,272 KiB RSS; `vm_stat` recorded substantial host
+memory-compression pressure.
+The snapshot does not establish identical contention throughout the run,
+attribute the whole baseline increase to that process, or establish interference
+in earlier runs. The external process and this run were left intact. The
+snapshot is retained as `host-contention.json` with the evidence below.
+
+The observed CPU and RSS ratios each exceed 5%; host contention additionally
+prevents using this pair for formal performance/resource acceptance or causal
+attribution of Attempt327's effect. Its incremental benefit remains **unproven**.
+Retain the candidate under investigation, without claiming recovery; the next
+measurement requires checking competing workloads across the whole host as well
+as the guest. No additional measurement or acceptance allowance follows from
+these observations. Native query acceptance remains separate.
+
+Post-run checks verified every consumed artifact hash, recomputed the committed
+source tree and canonical product identity, and confirmed that the candidate jar
+contains `FactJsonWriter` referenced by `FactJson`. Candidate jar SHA-256:
+`be9e86f048fece51a9a8d7953a0277fbaccf44c5319e0b8462e621ee1118f2cc`.
+Evidence is `/private/tmp/graphite-a65-35660326-frontend/`, including
+`analysis.json`, `final-identity-check.json`, raw logs and heap/resource receipts.
+The completed archive SHA-256 is
+`b06682cf4d4bd6c81a532c23fc5561433e5c6b369b99ad8044b93663419f8cd3`;
+the separately retained graph-manifest archive SHA-256 is
+`b067d9629fca3f1d4470ea88a6fa9ab8f5d693bf822f3b14e84b6783c4a97d8a`.
