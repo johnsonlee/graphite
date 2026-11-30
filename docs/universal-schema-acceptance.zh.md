@@ -11,8 +11,8 @@
 | 要求 | 最新证据及待完成工作 |
 | --- | --- |
 | 受检查 legacy 查询的语义与兼容性 | P5 修正通过封存的 JVM/Rust 测试、覆盖率/静态检查及实际 JVM producer → Rust CLI 交接。详细结果及保留的失败见下文。这不能证明 real64 可用性。 |
-| 消除重复校验工作 | 本地候选 `49f88789`（Attempt 071）复用成功的引用目标 framing，不跳过完整语义检查，不改变预算。14 项定向用例、250 项存储测试、436 项 Cypher 测试及 Clippy 通过。原始输入的本地诊断仍已准备，但受另一项 benchmark 占用主机阻断。其 hosted `09836165` 运行现已因同一预算错误而失败。Attempt 072 已在 `15f76cc8` 上通过远程正确性验证，现以相同 storage 源码/测试字节纳入。其 real64 可用性检查仍待完成，不宣称恢复。 |
-| 下游 CI | 已发布 `b295f401` 通过 JVM、Rust、TCK、Apple 和 JavaScript workflow。Rust 原始 fixture/差异验证及 JVM 测试/覆盖率证据已审计，详见下文。配对 real64 benchmark 仍在运行。此前的编译及可用性失败保留在各版本历史中；常规 CI 成功不能证明可用性或性能验收通过。 |
+| 消除重复校验工作 | Attempts 071/072 通过相应正确性检查，但 hosted real64 首次访问可用性仍失败。Attempt 073 增加独立证明的 canonical 清单路径；完全相同的源码通过 262 项 storage/436 项 Cypher 测试及互操作检查。现暂时纳入供测量；可用性及性能恢复仍未证明。 |
+| 下游 CI | 已发布 `b295f401` 通过 JVM、Rust、TCK、Apple 和 JavaScript workflow。Rust 原始 fixture/差异验证及 JVM 测试/覆盖率证据已审计，详见下文。配对 real64 benchmark 在 `b295f401` 上失败；下一候选不继承通过结论。此前的编译及可用性失败保留在各版本历史中；常规 CI 成功不能证明可用性或性能验收通过。 |
 | 原生资源及逐查询延迟约束 | 最近完整结束的 `a65`→`26b87f7a` 配对通过正确性/容量及六项中的五项资源限制，但首用 CPU 增加 0.18 秒（12.245%），逐查询延迟仍有回归。失败的 `294f301f` 候选窗口不能将这些未解决结果替换为通过。 |
 | JVM 构建/保存约束 | `691c7734` 套件的临时文件系统失败予以保留；不变产物的补充运行完成了缺失的三项完整 JAR 正确性检查。其已完成 real64 测量中，CPU 与 RSS 均超出各自独立的 5% 上限。构建恢复仍未证明。 |
 
@@ -653,3 +653,9 @@ Cypher TCK workflow [46464022462](https://github.com/johnsonlee/graphite/actions
 ### b295 hosted JVM 验证
 
 [JVM run 46476127985](https://github.com/johnsonlee/graphite/actions/runs/46476127985) 在与 `b295f401` 相同的 PR 合并源码树上通过。原始日志显示 core、Cypher、Explore、IR、query、SootUp 和 webgraph 的测试及 Detekt 任务。覆盖率门禁报告七个模块的行覆盖率均为 100%（依次为 4,307 / 6,871 / 5,536 / 239 / 436 / 6,320 / 10,121 行）。Hive、Kotlin compiler 和 Tika 均在 `-Xmx4g`、correctness-only 模式下报告 `CORRECTNESS_PASS` 及完整 JAR 测试通过。不据此推断 JUnit 总用例数或单图性能结果。主代理核对了原始证据摘要、checkout 身份、模块任务行、覆盖率结果及语料结果行。证据：`/private/tmp/graphite-b295-ci/jvm-receipt.json`，SHA-256 为 `189e75fc86dbaa7c6836236a896d670accc62b7b3e86ce42c06f7ba3ef0aa0f4`。常规 hosted CI 现已完成；配对 real64 benchmark 仍在运行，累计可用性/资源/延迟验收仍未关闭。
+
+### b295 real64 失败与 Attempt 073 纳入
+
+[Benchmark run 46476128022](https://github.com/johnsonlee/graphite/actions/runs/46476128022) 在 `b295f401` 上失败。主代理独立读取了候选四份原始收据及响应体：caller-class 返回完整 HTTP 429 `cypher_integrity_budget_exceeded`，上限为 100,000,000 次检查；其余三个请求状态未知、响应不完整、响应体为零字节。四个对应的 `b372b054` 基线请求均返回 HTTP 200、零行。两臂前端均在 4 GiB 下完成 real64 及三项完整 JAR 正确性用例，OOM 计数未变。审计保留并核对了 4,409 份基线收据及四次候选尝试。候选三项资源窗口均无效，后续候选阶段未执行。这是又一次可用性失败，不是相对已接受基线的性能结果。审计：`/private/tmp/graphite-b295-ci/benchmark/audit.json`，SHA-256 为 `7cdfd08a2997151c740f1c72dfc13b2f948b9fdb184a742e4baed3da9d11fb9f`；原始归档 SHA-256 为 `8071f797cf3b9fadc1351f3aff1381417f1b189197949339081a8c0d0dcbf8a9`。
+
+Attempt 073 暂时纳入，供下一轮 real64 检查。其完全相同的 storage 文件已通过 [Rust CI 46478681024](https://github.com/johnsonlee/graphite/actions/runs/46478681024)，产品提交 `c3ffa390`、仅验证提交 `dce8a4c6`：真实 fixture 的 storage 262 项、Cypher 436 项、全部 26 项 checked-node 用例、专用互操作、Clippy、Windows、HTTP 差异 1,042 项及 MCP 39 项检查。主代理核对了源码字节与原始日志；收据 `/private/tmp/graphite-attempt073-ci/receipt.json` 的 SHA-256 为 `51b390f2a96fc826b33a9c9b65cb4895cb5d925e0f0bfcc1e81b86006e8918c4`。不纳入临时触发器。新 head 的 hosted CI、real64 C4 可用性、独立冷 C1 准入及累计性能验收仍待完成。不从这些正确性检查推断收益或恢复。

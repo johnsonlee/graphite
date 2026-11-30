@@ -290,3 +290,5 @@ Legacy 物理 occurrence 与当前 ID 查找是不同的概念。已有 writer �
 实现已通过[验收记录](universal-schema-acceptance.zh.md)所列的 JVM 与 Rust 本地门禁。跨语言交接、最终 hosted CI 及累计资源/延迟验收另行记录；本地门禁不能证明整体验收完成。共享证明必须绑定已加载的图及必需域，仅在校验成功后发布，并支持安全的取消与重试。这个策略不要求每个带标签查询都 eager 校验全图。校验成本归入实际执行它的操作，适用时包括加载；把工作移到加载或查询的另一端不能证明性能改善。正确性和稳定性通过后，才进行代表性多图性能验收。
 
 Rust 按物理 occurrence 复用两种不同的证明：引用目标的 framing 证明与记录的完整语义证明。只有 framing 证明时，仍不能跳过字符串 ID 或引用检查。语义证明仅在完整校验器及其最终控制 checkpoint 成功后发布；缓存命中仍检查取消状态和完整性预算。冷语义路径保留原有 checkpoint。两份位图属于不可变的已加载图，按物理 occurrence 数量分配，使别名共享证明而不同图代次不共享。已完成的记录证明可在后续域遍历失败或取消后保留；occurrence 清单、layout eligibility 与整个域的发布仍是独立要求。这会减少重复校验工作，但本身不能证明冷查询能在默认上限内完成。
+
+Rust 还按选定的物理 kind 保留一种狭窄的 current-unique 布局的独立正向清单证明。它将权威 occurrence ID 及当前 offset 与每个 kind 的精确 posting 序列及数量比较；物理 header ID 仍是提示信息。只有已证明的清单才能以直接遍历物理记录替代临时的 multiplicity、target 和 uniqueness 集合。重复历史、跨 kind 替换、重排 posting 及替代别名 posting 保留既有回退路径。不相关的无效或未知 kind 不能扩大带标签查询的必需域。清单证明在最终控制 checkpoint 后发布，不发布记录语义、完整域或专用路径资格；这些仍须各自检查成功。该候选的正确性与待完成的 real64 可用性、性能证据分别验证。

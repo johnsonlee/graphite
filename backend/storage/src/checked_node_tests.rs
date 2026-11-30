@@ -188,12 +188,14 @@ fn checked_domains_distinguish_unsupported_absent_and_invalid_index_claims() {
     assert!(graph.checked_node(0, ok).unwrap().is_none());
     graph.type_index[TAG_INT_CONSTANT as usize].push(0);
     graph.checked_node_domains = std::sync::atomic::AtomicU32::new(0);
+    graph.checked_frames = std::sync::OnceLock::new();
     assert!(matches!(
         graph.validate_node_records(Some(&[TAG_INT_CONSTANT]), ok),
         Err(NodeReadError::Invalid { .. })
     ));
     graph.type_index[TAG_INT_CONSTANT as usize] = vec![];
     graph.checked_node_domains = std::sync::atomic::AtomicU32::new(0);
+    graph.checked_frames = std::sync::OnceLock::new();
     assert!(matches!(
         graph.validate_node_records(Some(&[TAG_INT_CONSTANT]), ok),
         Err(NodeReadError::Invalid { .. })
@@ -1005,4 +1007,231 @@ fn semantic_frame_publication_is_reused_by_another_request_thread_and_alias() {
         producer.join().unwrap();
         consumer.join().unwrap();
     });
+}
+
+fn canonical(graph: &Graph, tags: Option<&[u8]>) -> bool {
+    graph
+        .checked_frames(&mut ok)
+        .unwrap()
+        .canonical_inventory(graph, tags, &mut ok)
+        .unwrap()
+}
+
+#[test]
+fn canonical_inventory_preserves_advisory_headers_aliases_and_selected_domains() {
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[(3, call(700)), (7, record(900, TAG_INT_CONSTANT, &[42]))],
+        &[(8, 3)],
+    );
+    assert!(canonical(&graph, Some(&[TAG_CALL_SITE_NODE])));
+    assert_eq!(graph.proven_node_domains(), 0);
+    assert!(!graph.type_index_layout_is_current_unique(Some(&[TAG_CALL_SITE_NODE])));
+    graph
+        .validate_node_records(Some(&[TAG_CALL_SITE_NODE]), ok)
+        .unwrap();
+    assert_eq!(graph.checked_node(8, ok).unwrap().unwrap().id, 700);
+    assert!(graph.type_index_layout_is_current_unique(Some(&[TAG_CALL_SITE_NODE])));
+    assert!(!graph.type_index_layout_is_current_unique(None));
+    graph.validate_node_records(None, ok).unwrap();
+    assert!(matches!(
+        graph.checked_node(7, ok).unwrap().unwrap().kind,
+        crate::NodeKind::IntConstant(42)
+    ));
+    assert!(graph.type_index_layout_is_current_unique(None));
+}
+
+#[test]
+fn canonical_inventory_refuses_only_the_fast_path_for_valid_occurrence_variants() {
+    let (_dir, mut graph) = fixture();
+    install(&mut graph, &[(3, call(3)), (3, call(3))], &[]);
+    assert!(!canonical(&graph, None));
+    graph.validate_node_records(None, ok).unwrap();
+    assert_eq!(graph.ids_by_tag(TAG_CALL_SITE_NODE), vec![3, 3]);
+    assert!(!graph.type_index_layout_is_current_unique(None));
+    install(
+        &mut graph,
+        &[(3, call(3)), (3, record(3, TAG_INT_CONSTANT, &[42]))],
+        &[],
+    );
+    assert!(!canonical(&graph, Some(&[TAG_CALL_SITE_NODE])));
+    graph.validate_node_records(None, ok).unwrap();
+    assert!(matches!(
+        graph.checked_node(3, ok).unwrap().unwrap().kind,
+        crate::NodeKind::IntConstant(42)
+    ));
+    assert_eq!(graph.ids_by_tag(TAG_CALL_SITE_NODE), vec![3]);
+    install(&mut graph, &[(3, call(3)), (7, call(7))], &[(8, 3)]);
+    graph.type_index[TAG_CALL_SITE_NODE as usize].reverse();
+    assert!(!canonical(&graph, None));
+    graph.validate_node_records(None, ok).unwrap();
+    assert_eq!(graph.ids_by_tag(TAG_CALL_SITE_NODE), vec![7, 3]);
+    assert!(graph.type_index_layout_is_current_unique(None));
+    install(&mut graph, &[(3, call(700))], &[(8, 3)]);
+    graph.type_index[TAG_CALL_SITE_NODE as usize] = vec![8];
+    assert!(!canonical(&graph, None));
+    graph.validate_node_records(None, ok).unwrap();
+    assert_eq!(graph.ids_by_tag(TAG_CALL_SITE_NODE), vec![8]);
+    assert_eq!(graph.checked_node(8, ok).unwrap().unwrap().id, 700);
+}
+
+#[test]
+fn canonical_inventory_keeps_unselected_bad_indexes_and_unknown_kinds_out_of_labeled_proof() {
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[
+            (3, record(3, TAG_INT_CONSTANT, &[42])),
+            (7, vec![0, 0, 0, 7, 255]),
+        ],
+        &[],
+    );
+    graph.type_index[TAG_CALL_SITE_NODE as usize] = vec![999];
+    assert!(canonical(&graph, Some(&[TAG_INT_CONSTANT])));
+    graph
+        .validate_node_records(Some(&[TAG_INT_CONSTANT]), ok)
+        .unwrap();
+    assert!(matches!(
+        graph.checked_node(3, ok).unwrap().unwrap().kind,
+        crate::NodeKind::IntConstant(42)
+    ));
+    assert!(!canonical(&graph, None));
+    assert!(matches!(
+        graph.validate_node_records(None, ok),
+        Err(NodeReadError::Unsupported { .. })
+    ));
+    assert!(matches!(
+        graph.validate_node_records(Some(&[TAG_CALL_SITE_NODE]), ok),
+        Err(NodeReadError::Invalid { .. })
+    ));
+    assert!(!graph.type_index_layout_is_current_unique(None));
+}
+
+#[test]
+fn canonical_inventory_does_not_replace_required_inventory_or_semantic_failures() {
+    let (_dir, mut graph) = fixture();
+    for postings in [vec![], vec![3, 3], vec![99]] {
+        install(&mut graph, &[(3, call(3))], &[]);
+        graph.type_index[TAG_CALL_SITE_NODE as usize] = postings;
+        assert!(!canonical(&graph, None));
+        assert!(matches!(
+            graph.validate_node_records(None, ok),
+            Err(NodeReadError::Invalid { .. })
+        ));
+        assert_eq!(graph.proven_node_domains(), 0);
+    }
+    let mut bad = call(3);
+    bad[5..9].copy_from_slice(&u32::MAX.to_be_bytes());
+    install(&mut graph, &[(3, bad)], &[]);
+    assert!(canonical(&graph, None));
+    for _ in 0..2 {
+        assert!(matches!(
+            graph.validate_node_records(None, ok),
+            Err(NodeReadError::Invalid { node: Some(3), .. })
+        ));
+        assert_eq!(graph.proven_node_domains(), 0);
+        assert!(!graph.type_index_layout_is_current_unique(None));
+    }
+}
+
+#[test]
+fn canonical_inventory_publication_is_cancel_safe_and_reusable_across_threads() {
+    let (_dir, mut graph) = fixture();
+    let records = [(3, call(3)), (7, record(7, TAG_INT_CONSTANT, &[42]))];
+    install(&mut graph, &records, &[]);
+    let mut total = 0;
+    graph
+        .checked_frames(&mut ok)
+        .unwrap()
+        .canonical_inventory(&graph, None, &mut || {
+            total += 1;
+            ok()
+        })
+        .unwrap();
+    for stop in 1..=total {
+        install(&mut graph, &records, &[]);
+        let frames = graph.checked_frames(&mut ok).unwrap();
+        let mut seen = 0;
+        assert!(matches!(
+            frames.canonical_inventory(&graph, None, &mut || {
+                seen += 1;
+                if seen == stop {
+                    Err(173)
+                } else {
+                    Ok(())
+                }
+            }),
+            Err(NodeReadError::Control(173))
+        ));
+        let mut retry = 0;
+        assert!(frames
+            .canonical_inventory(&graph, None, &mut || {
+                retry += 1;
+                ok()
+            })
+            .unwrap());
+        assert_eq!(
+            retry, total,
+            "interrupted inventory must not publish positive bits"
+        );
+    }
+    let frames = graph.checked_frames(&mut ok).unwrap();
+    assert!(matches!(
+        frames.canonical_inventory(&graph, None, &mut || Err(179)),
+        Err(NodeReadError::Control(179))
+    ));
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let mut hot = 0;
+                assert!(frames
+                    .canonical_inventory(&graph, None, &mut || {
+                        hot += 1;
+                        ok()
+                    })
+                    .unwrap());
+                assert!(hot < total);
+                assert_eq!(graph.proven_node_domains(), 0);
+                graph.validate_node_records(None, ok).unwrap();
+                assert_eq!(graph.ids_by_tag(TAG_CALL_SITE_NODE), vec![3]);
+                assert!(matches!(
+                    graph.checked_node(7, ok).unwrap().unwrap().kind,
+                    crate::NodeKind::IntConstant(42)
+                ));
+            })
+            .join()
+            .unwrap();
+    });
+}
+
+#[test]
+fn canonical_known_kind_bits_never_imply_all_or_cross_graph_inventory() {
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[
+            (3, record(3, TAG_INT_CONSTANT, &[42])),
+            (7, vec![0, 0, 0, 7, 255]),
+        ],
+        &[],
+    );
+    for tag in 0..crate::node::TAG_COUNT as u8 {
+        assert!(canonical(&graph, Some(&[tag])));
+    }
+    assert_eq!(graph.proven_node_domains(), 0);
+    assert!(!canonical(&graph, None));
+    assert!(!canonical(&graph, Some(&[255])));
+    assert!(matches!(
+        graph.validate_node_records(None, ok),
+        Err(NodeReadError::Unsupported { .. })
+    ));
+    let (_other_dir, mut other) = fixture();
+    install(&mut other, &[(3, record(3, TAG_INT_CONSTANT, &[42]))], &[]);
+    other.type_index[TAG_INT_CONSTANT as usize].clear();
+    assert!(!canonical(&other, Some(&[TAG_INT_CONSTANT])));
+    assert!(matches!(
+        other.validate_node_records(Some(&[TAG_INT_CONSTANT]), ok),
+        Err(NodeReadError::Invalid { .. })
+    ));
 }
