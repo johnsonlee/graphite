@@ -423,17 +423,23 @@ fn fact_names(src: &GraphSource, control: &dyn FactControl) -> Result<BTreeSet<S
             for entry in std::fs::read_dir(dir)? {
                 control.checkpoint(1, 0)?;
                 let entry = entry?;
-                if let Some(s) = entry
-                    .file_name()
-                    .to_str()
-                    .filter(|s| s.starts_with("graph.facts."))
-                {
-                    names.insert(s.to_string());
+                let name = entry.file_name();
+                if !name.as_encoded_bytes().starts_with(b"graph.facts.") {
+                    continue;
                 }
+                let name = name
+                    .to_str()
+                    .ok_or_else(|| FactError::Integrity("non-UTF-8 fact entry name".into()))?;
+                if !entry.file_type()?.is_file() {
+                    return Err(FactError::Integrity(format!(
+                        "fact input is not a regular file: {name}"
+                    )));
+                }
+                names.insert(name.to_owned());
             }
         }
         GraphSource::CapturedDirectory(d) => {
-            for name in d.names() {
+            for name in d.names()? {
                 control.checkpoint(1, 0)?;
                 if name.starts_with("graph.facts.") {
                     names.insert(name.to_owned());

@@ -225,11 +225,11 @@ impl Graph {
 
     /// Load a graph from its directory or from a `.graphite` container file.
     pub fn load(path: &Path) -> Result<Graph, GraphError> {
-        Self::load_source(GraphSource::capture(path)?)
+        Self::load_source(GraphSource::open(path)?)
     }
     /// Load and retain a single publication, including files needed by lazy reads.
     pub fn load_source(source: GraphSource) -> Result<Graph, GraphError> {
-        let src = source.into_captured()?;
+        let src = source.into_query_source()?;
         let dir = src.location().to_owned();
         let io = |(path, e)| GraphError::Io(path, e);
         // Parallel-ish: strings and bvgraph are the heavy ones.
@@ -320,9 +320,16 @@ impl Graph {
         // answering from a stale index would be wrong.
         let content_identity = src
             .bytes("graph.callsite-string-content.identity")
-            .ok()
-            .flatten()
-            .and_then(|b| <[u8; 32]>::try_from(&b[..]).ok());
+            .map_err(io)?
+            .map(|bytes| {
+                <[u8; 32]>::try_from(&bytes[..]).map_err(|_| {
+                    GraphError::CallSiteIndex(format!(
+                        "graph.callsite-string-content.identity must contain 32 bytes, found {}",
+                        bytes.len()
+                    ))
+                })
+            })
+            .transpose()?;
         let call_site_index = crate::callsite_index::CallSiteStringIndex::load_from(
             &src,
             strings.len(),

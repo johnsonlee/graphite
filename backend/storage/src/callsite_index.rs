@@ -944,6 +944,42 @@ mod tests {
         b
     }
 
+    #[test]
+    fn graph_load_requires_a_present_callsite_identity_to_bind_the_index() {
+        use crate::{
+            graph::{Graph, GraphError},
+            interchange::import_json,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("graph");
+        import_json(&br#"{"version":1,"methods":[],"nodes":[{"id":0,"kind":"StringConstant","value":"source"}],"edges":[]}"#[..], &path).unwrap();
+        let strings = Graph::load(&path).unwrap().strings().len();
+        let index = Builder::new(strings, 0);
+        index.write(&path.join("graph.callsite-string-index"));
+        let identity = path.join("graph.callsite-string-content.identity");
+        assert!(!identity.exists());
+        assert!(Graph::load(&path).unwrap().call_site_index().is_some());
+        for length in [31, 33] {
+            std::fs::write(&identity, vec![7; length]).unwrap();
+            assert!(
+                matches!(Graph::load(&path), Err(GraphError::CallSiteIndex(error))
+                if error.contains("graph.callsite-string-content.identity") && error.contains(&length.to_string()))
+            );
+        }
+        std::fs::write(&identity, [0; CONTENT_IDENTITY_BYTES]).unwrap();
+        let expected = IndexError::Mismatch(
+            path.join("graph.callsite-string-index")
+                .display()
+                .to_string(),
+        )
+        .to_string();
+        assert!(
+            matches!(Graph::load(&path), Err(GraphError::CallSiteIndex(error)) if error == expected)
+        );
+        std::fs::write(&identity, index.identity).unwrap();
+        assert!(Graph::load(&path).unwrap().call_site_index().is_some());
+    }
+
     fn tempdir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("graphite-csidx-{name}"));
         let _ = std::fs::remove_dir_all(&dir);

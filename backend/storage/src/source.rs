@@ -61,6 +61,26 @@ impl GraphSource {
             captured => Ok(captured),
         }
     }
+    /// A query can use a stable subset even if an unrelated directory entry is
+    /// unreadable. Physical copies and fingerprints still require a full capture.
+    pub(crate) fn into_query_source(self) -> Result<Self, SourceError> {
+        #[cfg(unix)]
+        if let Self::Dir(path) = self {
+            let strict = Self::Dir(path.clone()).into_captured();
+            return match strict {
+                Err(SourceError::Io(_, error))
+                    if DirectorySnapshot::query_fallback_allowed(&error) =>
+                {
+                    DirectorySnapshot::capture_for_query(&path, error)
+                        .map(Self::CapturedDirectory)
+                        .map_err(|e| SourceError::Io(path.display().to_string(), e))
+                }
+                result => result,
+            };
+        }
+        self.into_captured()
+    }
+
     pub fn fingerprint(&self) -> Result<String, ContainerError> {
         match self {
             Self::CapturedDirectory(d) => d

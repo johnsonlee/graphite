@@ -14,7 +14,12 @@ use std::{
 // Match the existing directory fingerprint reader's bounded streaming batch.
 const COPY_BUFFER_BYTES: usize = 1 << 20;
 
+mod query;
+use query::QueryCapture;
+
 pub struct DirectorySnapshot {
+    query: Option<QueryCapture>,
+    fact_inventory_error: Option<io::Error>,
     pub(super) path: PathBuf,
     entries: BTreeMap<String, Entry>,
     oversized_fact_seal: bool,
@@ -227,6 +232,8 @@ impl DirectorySnapshot {
     pub(super) fn capture(path: &Path) -> io::Result<Self> {
         let root = Handle::from_path(path)?;
         let mut snapshot = Self {
+            query: None,
+            fact_inventory_error: None,
             path: path.to_owned(),
             entries: BTreeMap::new(),
             oversized_fact_seal: false,
@@ -253,12 +260,13 @@ impl DirectorySnapshot {
             if matches!(raw.to_bytes(), b"." | b"..") {
                 continue;
             }
-            let s = raw.to_str().map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 graph entry name")
-            })?;
+            let s = raw
+                .to_str()
+                .map_err(|_| query::invalid_name("non-UTF-8 graph entry name"))?;
             let name = format!("{prefix}{s}");
             let kind =
                 FileType::from_raw_mode(statat(dir, raw, AtFlags::SYMLINK_NOFOLLOW)?.st_mode);
+            self.check_fact_kind(&name, kind == FileType::RegularFile);
             if !matches!(kind, FileType::RegularFile | FileType::Directory) {
                 self.has_special_entries = true;
             }
@@ -304,12 +312,12 @@ impl DirectorySnapshot {
             let ent = ent?;
             let name = format!(
                 "{prefix}{}",
-                ent.file_name().into_string().map_err(|_| io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "non-UTF-8 graph entry name"
-                ))?
+                ent.file_name()
+                    .into_string()
+                    .map_err(|_| query::invalid_name("non-UTF-8 graph entry name"))?
             );
             let kind = ent.file_type()?;
+            self.check_fact_kind(&name, kind.is_file());
             if !kind.is_dir() && !kind.is_file() {
                 self.has_special_entries = true;
             }
@@ -325,12 +333,17 @@ impl DirectorySnapshot {
         }
         Ok(())
     }
+    fn check_fact_kind(&mut self, name: &str, regular: bool) {
+        if !regular && name.starts_with("graph.facts.") && self.fact_inventory_error.is_none() {
+            self.fact_inventory_error = Some(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("fact input is not a regular file: {name}"),
+            ));
+        }
+    }
     fn directory(&mut self, name: &str) -> io::Result<()> {
         if !crate::container::valid_name(name) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid directory entry name",
-            ));
+            return Err(query::invalid_name("invalid directory entry name"));
         }
         self.directories.push(name.to_owned());
         Ok(())
@@ -343,10 +356,7 @@ impl DirectorySnapshot {
         handles: &mut usize,
     ) -> io::Result<()> {
         if !crate::container::valid_name(&name) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid graph entry name",
-            ));
+            return Err(query::invalid_name("invalid graph entry name"));
         }
         let backing = if name.starts_with("graph.facts.") {
             // Reads using an offset detect short/truncated payloads instead of faulting a mapping.
@@ -394,6 +404,9 @@ impl DirectorySnapshot {
         Ok(())
     }
     pub(crate) fn fact_entry(&self, name: &str) -> io::Result<Option<&Backing>> {
+        if let Some(query) = &self.query {
+            query.check_name(name)?;
+        }
         if self.entries.get(name).is_some_and(|e| !e.fingerprinted) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -412,17 +425,29 @@ impl DirectorySnapshot {
         self.entries.get(name).map(|e| &e.backing)
     }
     pub(super) fn bytes(&self, name: &str) -> io::Result<Option<Bytes>> {
+        if let Some(query) = &self.query {
+            query.check_name(name)?;
+        }
         self.entry(name).map(Backing::bytes).transpose()
     }
     pub(super) fn scan_bytes(&self, name: &str) -> io::Result<Option<Bytes>> {
+        if let Some(query) = &self.query {
+            query.check_name(name)?;
+        }
         self.entry(name)
             .map(|entry| entry.scan_bytes_with(map_file))
             .transpose()
     }
-    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
-        self.entries.keys().map(String::as_str)
+    pub(crate) fn names(&self) -> io::Result<impl Iterator<Item = &str>> {
+        if let Some(error) = &self.fact_inventory_error {
+            return Err(query::retained_error(error));
+        }
+        Ok(self.entries.keys().map(String::as_str))
     }
     pub fn copy_to(&self, output: &Path) -> io::Result<()> {
+        if let Some(query) = &self.query {
+            return Err(query.physical_error());
+        }
         if self.has_special_entries {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -443,6 +468,9 @@ impl DirectorySnapshot {
         Ok(())
     }
     pub(super) fn fingerprint(&self) -> io::Result<String> {
+        if let Some(query) = &self.query {
+            return Err(query.physical_error());
+        }
         let mut manifest = Manifest::default();
         for (name, entry) in &self.entries {
             if !entry.fingerprinted || name == MANIFEST_NAME {
