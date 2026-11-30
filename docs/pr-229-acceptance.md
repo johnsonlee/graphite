@@ -962,6 +962,104 @@ of the one-order protocol, −4.69%, +1.34%, −2.57%, −3.64% here. This is 16
 host; the review's repeat on its own, with a control arm and rotated positions, is the
 measurement of the frozen protocol.
 
+*Attempts 338 and 339, on `264d5b1` (`9e4d84a1…35651601`).* The review's repeat on `10c6474`
+had every p50 below the base and `bi-global-target-support` p95 above it in all four blocks
+(+308 to +512 ms), which its own position analysis could not assign to the binary or to the
+company the requests keep, and which no run on this host shows. Comparing the head with the
+base had nothing left to say about that case, so it was profiled alone: 45% of one request
+was the output of its groups, each of which cloned its first row, renamed its aggregates,
+rebuilt its output row by insertion and copied it back for an ORDER BY the query does not
+have, and the base does the same. Attempt338 fills a group's row from one that has the keys
+and reads the first row only when an item does; Attempt339 orders two strings by their bytes
+unless the first difference is where UTF-16 disagrees. The raw records are in this PR's
+history under `docs/pr-229-evidence/attempt338-339/` at commit `b744e59`, removed from the
+tree by the commit after it.
+
+| Case, 8 graphs, one request, instructions | base | `10c6474` | Attempt338 | Attempt339 |
+| --- | ---: | ---: | ---: | ---: |
+| `bi-caller-dependency-rollup` | 4,229,881,718 | 3,854,147,145 (−8.883%) | 2,402,461,801 (−43.203%) | 2,302,581,147 (−45.564%) |
+| `bi-global-target-support` | 4,958,795,413 | 4,557,476,793 (−8.093%) | 2,794,374,608 (−43.648%) | 2,569,923,484 (−48.174%) |
+| `bi-two-hop-dataflow` | 8,375,672,765 | 7,355,039,505 (−12.186%) | 7,288,451,545 (−12.981%) | 7,288,469,237 (−12.981%) ¹ |
+| `bi-dataflow-degree-histogram` | 7,126,333,987 | 6,398,399,880 (−10.215%) | 6,377,276,676 (−10.511%) | 6,393,525,386 (−10.283%) |
+| `bi-dataflow-optional-sinks` | 13,031,510,059 | 9,507,877,525 (−27.039%) | 9,486,426,329 (−27.204%) | 9,483,718,383 (−27.225%) |
+| `bi-dependency-co-use` | 3,210,083,715 | 3,042,957,217 (−5.206%) | 2,897,143,376 (−9.749%) | 2,637,755,204 (−17.829%) |
+
+¹ The run that counted the other five read 7,338,391,740 for this case, and two more
+processes of the same binary 7,288,469,237 and 7,288,422,934: every row of a request shares
+one SipHash key, and in the first process two variable names of one length fell on the same
+tag (779,985 more `memcmp` calls from the row's `entry`, the number of rows one stage of the
+matcher extends). The six responses are byte-identical in every count.
+
+The 73 cases on the same binary (64 graphs, five requests a case), all responses identical in
+every repeat: against the base, median −6.35%, from −41.28% to +0.11%, 65 cases more than 1%
+below it and none more than 1% above. Two cases that were below the base at `10c6474` are no
+longer: `shape-group-count` +0.11% (329.19 M → 329.55 M) and `shape-with-aggregate` +0.01%.
+On 8 graphs the first reads 52.96 M at `10c6474`, 53.06 M at Attempt338 and at Attempt339, and
+53.10 M at the base: the rise is 0.75 M instructions (64 graphs) in the self cost of
+`bounded_call_site_groups`, which neither attempt edits and which makes the same calls.
+Against `10c6474`, nine cases fall by more than 1% (`shape-order-by` −35.5%, the two schema
+histograms −12.3% and −11.6%, `shape-count-traversal` −1.77%) and six requests of 0.2 M to
+3.3 M instructions rise by more than 1% (3,500 to 41,000 instructions each, the largest
++2.03%), with about twenty more of that size rising by 0.5% to 1%: `IndexMap::get` is a
+function of its own in this build where it was inlined before. Neither is chased. The hosted
+gate's 73 responses for `264d5b1` (run 46513966615) are the same digests as for every earlier
+head, and its other 14 checks pass.
+
+Concurrency 4 over 16 graphs, all six cases, in the harness's own request order (the six
+cases in catalog order, 100 times, four workers; the order the review's host serves, which no
+earlier protocol of mine did): base A, its copy A', `10c6474` E, Attempt339 F; four blocks in
+Latin-square order, 400 samples per case and arm, no failed request, every body hash equal.
+
+| Pooled, ms | A p50 / p95 | A' | E | F | F against A, p50 and p95 | blocks F above A, p50 / p95 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `bi-caller-dependency-rollup` | 1524 / 1726 | 1529 / 1748 | 1407 / 1625 | 1074 / 1261 | −450 ms (−29.51%), −465 ms (−26.96%) | 0/4, 0/4 |
+| `bi-global-target-support` | 1872 / 2130 | 1873 / 2126 | 1787 / 2096 | 1308 / 1524 | −564 ms (−30.12%), −606 ms (−28.44%) | 0/4, 0/4 |
+| `bi-two-hop-dataflow` | 1460 / 1707 | 1444 / 1743 | 1326 / 1641 | 1417 / 1704 | −42 ms (−2.90%), −3 ms (−0.18%) | 0/4, 2/4 |
+| `bi-dataflow-degree-histogram` | 2439 / 2747 | 2445 / 2732 | 2264 / 2550 | 2236 / 2538 | −203 ms (−8.31%), −209 ms (−7.60%) | 0/4, 0/4 |
+| `bi-dataflow-optional-sinks` | 4726 / 5138 | 4707 / 5111 | 3789 / 4201 | 3920 / 4339 | −806 ms (−17.05%), −798 ms (−15.53%) | 0/4, 0/4 |
+| `bi-dependency-co-use` | 1728 / 1971 | 1724 / 1985 | 1632 / 1887 | 1597 / 1839 | −131 ms (−7.56%), −132 ms (−6.69%) | 0/4, 0/4 |
+
+F against A is PASS at p50 for all six and at p95 for five; `bi-two-hop-dataflow` p95 is
+INDETERMINATE (A's runs 1760 1669 1744 1645, F's 1657 1654 1752 1722), as A' against A is for
+it. By queue position, `bi-global-target-support` in F took longer than the same position in
+A at 0, 1, 0 and 0 of 100 positions per block, the median of the paired differences −601,
+−601, −557 and −517 ms (A' against A: 52, 40, 48 and 59 positions; +7, −58, −10, +42 ms). The
+pressure stage of a run, F against A per block: wall −18.17%, −16.70%, −14.05%, −14.52%;
+server CPU −18.15%, −17.23%, −14.02%, −14.67% (PASS at 5%); minor faults −7.79%, −7.35%,
+−7.35%, −7.62%. Highest RssAnon +5.23%, +0.37%, +1.73%, −2.72% (INDETERMINATE at 5%, PASS at
+10%; A' against A +6.12%, +1.01%, +1.60%, −2.74%, the same verdicts); against E it is +0.54%,
++3.44%, +6.90%, +3.13% (INDETERMINATE at 5%, PASS at 10%), E having been below A where F is
+level with it.
+
+Against its parent F is not better everywhere, and that is the instrument the review's
+question was about. `bi-two-hop-dataflow` p50 is 1326 ms in E and 1417 ms in F, above E in
+all four blocks (+91 ms pooled, INDETERMINATE), and `bi-dataflow-optional-sinks` 3789 ms and
+3920 ms, above E in all four (+130 ms, INDETERMINATE; p95 +138 ms, three blocks of four),
+although one request of either executes the same instructions in both binaries (−0.9% and
+−0.2%). A diagnostic declared after that table and before its first run serves only the three
+cases the attempts do not change (two-hop, degree, optional; 60 requests a case at
+concurrency 4 in catalog order; E F F E F E E F), so that both arms keep the same company:
+
+| Three unchanged cases alone, pooled ms | E p50 / p95 | F p50 / p95 | F against E | pairs with F above E, p50 / p95 |
+| --- | --- | --- | --- | --- |
+| `bi-two-hop-dataflow` | 1355 / 1746 | 1380 / 1723 | +25 ms (+1.87%), −23 ms (−1.30%) | 2/4, 2/4 |
+| `bi-dataflow-degree-histogram` | 2407 / 2835 | 2333 / 2732 | −74 ms (−3.07%), −103 ms (−3.62%) | 1/4, 2/4 |
+| `bi-dataflow-optional-sinks` | 4000 / 4496 | 3989 / 4513 | −11 ms (−0.29%), +17 ms (+0.37%) | 2/4, 2/4 |
+
+Interval verdicts F against E: PASS for the p50 of two-hop and degree, INDETERMINATE for the
+other four quantiles, E's own four runs differing by more than the tolerance among themselves
+(optional p50 3895 to 4143 ms); the stage's wall −0.78% and server CPU −0.70%. With the
+company held equal the two cases are not slower in F: by the reading declared before the
+runs, the +91 ms and +130 ms of the six-case table are what the same requests cost beside
+different neighbours once two of the six cases take 30% less time in a closed loop of a fixed
+number of requests. A case's latency in that loop is therefore not a property of the case's
+code alone, and "the same sign in four blocks of four" can be produced by shortening its
+neighbours; this shows the mechanism on this host with an order of the harness, not that it
+is what the review's host measured for `bi-global-target-support` at `10c6474`.
+
+Not established: 64 graphs with all six cases, which this host cannot hold, and the review's
+host, whose measurement of `264d5b1` under its frozen protocol is the one that decides.
+
 *Earlier on `2e68eda`, before the attempts* (the 73-case workload and loading, on the 64
 base-built graphs, arms A, A' and B): loading to readiness in 24 rotated blocks, CPU of B
 against A per block from −3.82% to +3.75% (median +0.40%; A' against A −5.39% to +3.27%), none

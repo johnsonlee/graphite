@@ -1,4 +1,0 @@
-base identity 21de43110821fcade4b520e46341a8a980e8fc8cb94a48a2b05a82c0c38e705d
-head identity ad4217658b9541610fa255b72e3866b11d2f48844969bac085253064fc44f874
-cases 73 rows in PR229_OBSERVATIONS 73 identical row for row: True
-exact 71 not approved: ['shape-id-lookup', 'shape-traverse-filtered'] errors ['shape-id-lookup: No compiled-in transition approves this directed source and case difference', 'shape-traverse-filtered: No compiled-in transition approves this directed source and case difference']

@@ -1,2 +1,0 @@
-2026-11-30T21:10:51Z during b1: git commits and one git push of the repository, identity.py over the tree (about 1 s of CPU), gh api calls, edits of documents; no build, no test, no other server
-2026-11-30T21:39:33Z download and read of the hosted run's 20 MB evidence artifact (a few seconds of CPU)

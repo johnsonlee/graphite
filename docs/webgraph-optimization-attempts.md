@@ -25129,10 +25129,42 @@ of its own in this build (41,756 instructions) where it was inlined into `projec
 `graph_ids` and a row's clone before, which shrink by less. These are the compiler's
 decisions about code these attempts do not touch; they are recorded, not chased.
 
-**Query p50/p95, end-to-end time, CPU, RSS.** Declared before its first run and in progress
-when this record was written: base, its copy, `10c6474` and this candidate; the six cases at
-concurrency 4 over 16 graphs in the harness's own request order; four blocks. Its result is
-recorded in `docs/pr-229-acceptance.md`, section 6, and below this record once it exists.
+**Query p50/p95, end-to-end time, CPU, RSS** (the cumulative candidate, Attempts 338 and 339).
+A four-arm protocol declared before its first run (`docs/pr-229-acceptance.md`, section 6):
+base A, its byte-identical copy A', `10c6474` E, this binary F; the six cases at concurrency 4
+over every fourth graph of the v2.15.0-built corpus, in the harness's own request order (the
+cases in catalog order, 100 times, four workers); four blocks in Latin-square order; 400
+samples per case and arm; no failed request, every body hash equal.
 
-**Decision: kept**, on the counts and the correctness evidence; the latency conclusion is the
-protocol's.
+| Pooled, ms | A p50 / p95 | E | F | F against A, p50 | F against E, p50 | blocks F above A, p50 / p95 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `bi-caller-dependency-rollup` | 1524 / 1726 | 1407 / 1625 | 1074 / 1261 | −450 ms (−29.51%) | −333 ms (−23.64%) | 0/4, 0/4 |
+| `bi-global-target-support` | 1872 / 2130 | 1787 / 2096 | 1308 / 1524 | −564 ms (−30.12%) | −479 ms (−26.80%) | 0/4, 0/4 |
+| `bi-two-hop-dataflow` | 1460 / 1707 | 1326 / 1641 | 1417 / 1704 | −42 ms (−2.90%) | +91 ms (+6.87%) | 0/4, 2/4 |
+| `bi-dataflow-degree-histogram` | 2439 / 2747 | 2264 / 2550 | 2236 / 2538 | −203 ms (−8.31%) | −28 ms (−1.22%) | 0/4, 0/4 |
+| `bi-dataflow-optional-sinks` | 4726 / 5138 | 3789 / 4201 | 3920 / 4339 | −806 ms (−17.05%) | +130 ms (+3.43%) | 0/4, 0/4 |
+| `bi-dependency-co-use` | 1728 / 1971 | 1632 / 1887 | 1597 / 1839 | −131 ms (−7.56%) | −34 ms (−2.11%) | 0/4, 0/4 |
+
+F against A is PASS at p50 for all six and at p95 for five (`bi-two-hop-dataflow` p95
+INDETERMINATE, −3 ms, as the control is). `bi-global-target-support` in F took longer than the
+same queue position in A at 1 of 400 positions. Pressure-stage server CPU −18.15% to −14.02%
+per block (PASS at 5%), wall −18.17% to −14.05%, minor faults −7.79% to −7.35%. Highest
+RssAnon +5.23% to −2.72% against A (INDETERMINATE at 5%, PASS at 10%; the control +6.12% to
+−2.74%) and +0.54% to +6.90% against E, which had been below A.
+
+**Mixed against the parent, and what it is.** `bi-two-hop-dataflow` and
+`bi-dataflow-optional-sinks` have a higher p50 in F than in E in all four blocks (+91 ms and
++130 ms, both INDETERMINATE) with unchanged instruction counts. A diagnostic declared before
+its first run serves only the three cases these attempts do not change, 60 requests a case at
+concurrency 4 in catalog order, E F F E F E E F: two-hop 1355 → 1380 ms p50 (+1.87%; F above
+E in 2 pairs of 4), degree 2407 → 2333 ms (−3.07%; 1 of 4), optional 4000 → 3989 ms (−0.29%;
+2 of 4), wall −0.78%, server CPU −0.70%. With the same company the binary serves them no
+slower; in the six-case loop the two cases that take 30% less time leave the others beside
+heavier neighbours. The tradeoff as measured on this host: 450 ms and 564 ms off two cases,
+91 ms and 130 ms onto two others that remain 42 ms and 806 ms below the base, the stage's
+wall and CPU 6% below the parent's.
+
+Not established: 64 graphs with all six cases, which this host cannot hold, and the review's
+host under its frozen protocol.
+
+**Decision: kept.**

@@ -1174,6 +1174,13 @@ more, from two causes nobody was looking at.
   that one did.
 - `rustfmt` changes a release binary (a panic's line number is in it). Count and name the
   build of the tree that is committed, not the one from before formatting.
+- In a closed loop of a fixed number of requests a case's latency is also its neighbours'.
+  Attempt338 took 30% off two of six cases, and two cases whose instructions did not change
+  had a higher p50 than under the parent in four blocks of four (+91 ms, +130 ms); served
+  alone on both binaries, the unchanged cases did not differ. Before reading a
+  parent-relative slowdown of a case that executes the same instructions, serve the
+  unchanged cases by themselves on both binaries: equal there is company, slower there is
+  the binary.
 
 ### A Second Server Is a Contract: Run the Suite That Compares Them
 
