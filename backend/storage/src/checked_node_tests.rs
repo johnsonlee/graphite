@@ -337,14 +337,18 @@ fn known_domain_proofs_do_not_certify_unknown_kinds_or_publish_cancelled_tail() 
 
     install(&mut graph, &[(3, call(3))], &[]);
     graph.checked_frames(&mut ok).unwrap();
+    // Measure a separate cold graph so its completed per-record proofs cannot
+    // change the cancellation traversal's checkpoint sequence.
+    let (_measured_dir, mut measured) = fixture();
+    install(&mut measured, &[(3, call(3))], &[]);
+    measured.checked_frames(&mut ok).unwrap();
     let mut total = 0;
-    graph
+    measured
         .validate_node_records(None, || {
             total += 1;
             ok()
         })
         .unwrap();
-    graph.checked_node_domains = std::sync::atomic::AtomicU32::new(0);
     let mut seen = 0;
     assert!(matches!(
         graph.validate_node_records(None, || {
@@ -357,7 +361,9 @@ fn known_domain_proofs_do_not_certify_unknown_kinds_or_publish_cancelled_tail() 
         }),
         Err(NodeReadError::Control(37))
     ));
+    assert_eq!(seen, total);
     assert_eq!(graph.proven_node_domains(), 0);
+    assert!(!graph.type_index_layout_is_current_unique(None));
     graph.validate_node_records(None, ok).unwrap();
     let mut hot = 0;
     graph
