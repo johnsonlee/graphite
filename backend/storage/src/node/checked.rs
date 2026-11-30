@@ -3,7 +3,7 @@ use super::{frame::FrameReferences, Node, NodeDecodeError, NodeId};
 use crate::facts::{FactControl, FactError};
 use crate::Graph;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 const _: () = assert!(super::TAG_COUNT <= 31);
 const ALL_NODE_DOMAINS: u32 = 1 << 31;
@@ -33,6 +33,7 @@ pub(crate) struct PhysicalFrames {
     tags: Vec<u8>,
     framed: Vec<AtomicU64>,
     semantic: Vec<AtomicU64>,
+    canonical: AtomicU32,
 }
 
 struct Control<'a, F, E> {
@@ -84,6 +85,7 @@ impl PhysicalFrames {
             tags: Vec::new(),
             framed: Vec::new(),
             semantic: Vec::new(),
+            canonical: AtomicU32::new(0),
         };
         let mut pos = 8;
         while pos < graph.nodedata().len() {
@@ -150,6 +152,7 @@ impl PhysicalFrames {
             tags: Vec::with_capacity(count),
             framed: (0..count.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
             semantic: (0..count.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
+            canonical: AtomicU32::new(0),
         };
         let mut ordered = true;
         for (i, entry) in bytes[8..].as_chunks::<13>().0.iter().enumerate() {
@@ -284,6 +287,66 @@ impl PhysicalFrames {
             }
         }
         Ok(())
+    }
+
+    /// Positive inventory-only proof for the requested physical kinds. Header IDs
+    /// are advisory; the occurrence index and current lookup remain authoritative.
+    pub(crate) fn canonical_inventory<E>(
+        &self,
+        graph: &Graph,
+        tags: Option<&[u8]>,
+        check: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, NodeReadError<E>> {
+        check().map_err(NodeReadError::Control)?;
+        let requested = match tags {
+            None => ALL_NODE_DOMAINS | KNOWN_NODE_DOMAINS,
+            Some(tags) => {
+                if tags.iter().any(|&tag| usize::from(tag) >= super::TAG_COUNT) {
+                    return Ok(false);
+                }
+                tags.iter().fold(0u32, |mask, &tag| mask | (1 << tag))
+            }
+        };
+        if self.canonical.load(Ordering::Acquire) & requested == requested {
+            check().map_err(NodeReadError::Control)?;
+            return Ok(true);
+        }
+        let mut cursors = [0usize; super::TAG_COUNT];
+        for (ordinal, (&id, &tag)) in self.ids.iter().zip(&self.tags).enumerate() {
+            if ordinal % 1024 == 0 {
+                check().map_err(NodeReadError::Control)?;
+            }
+            if tags.is_some_and(|tags| !tags.contains(&tag)) {
+                continue;
+            }
+            if usize::from(tag) >= super::TAG_COUNT {
+                return Ok(false);
+            }
+            check().map_err(NodeReadError::Control)?;
+            let offset = (id as usize)
+                .checked_mul(8)
+                .and_then(|at| graph.checked_offsets().get(at..))
+                .and_then(|tail| tail.get(..8))
+                .map(|raw| u64::from_be_bytes(raw.try_into().unwrap()));
+            if offset != Some(self.starts[ordinal] as u64 + 1) {
+                return Ok(false);
+            }
+            let cursor = &mut cursors[usize::from(tag)];
+            if graph.ids_by_tag(tag).get(*cursor) != Some(&id) {
+                return Ok(false);
+            }
+            *cursor += 1;
+        }
+        for (tag, &count) in cursors.iter().enumerate() {
+            if tags.is_none_or(|tags| tags.contains(&(tag as u8)))
+                && count != graph.ids_by_tag(tag as u8).len()
+            {
+                return Ok(false);
+            }
+        }
+        check().map_err(NodeReadError::Control)?;
+        self.canonical.fetch_or(requested, Ordering::Release);
+        Ok(true)
     }
 
     fn framing_proven(&self, ordinal: usize) -> bool {
@@ -558,6 +621,30 @@ impl Graph {
             return Ok(0);
         }
         let frames = self.checked_frames(&mut check)?;
+        if frames.canonical_inventory(self, tags, &mut check)? {
+            for (ordinal, &pos) in frames.starts.iter().enumerate() {
+                check().map_err(NodeReadError::Control)?;
+                if tags.is_some_and(|tags| !tags.contains(&frames.tags[ordinal])) {
+                    continue;
+                }
+                let end = frames
+                    .starts
+                    .get(ordinal + 1)
+                    .copied()
+                    .unwrap_or(self.nodedata().len());
+                self.validate_checked_frame(
+                    &self.nodedata()[pos..end],
+                    ordinal,
+                    Some(frames.ids[ordinal]),
+                    frames,
+                    &mut check,
+                )?;
+            }
+            check().map_err(NodeReadError::Control)?;
+            return Ok(tags.map_or(KNOWN_NODE_DOMAINS, |tags| {
+                tags.iter().fold(0u32, |mask, &tag| mask | (1 << tag))
+            }));
+        }
         // The index lists occurrences, including duplicates and old kinds. Its
         // IDs resolve through the final lookup; neither list multiplicity nor a
         // cross-kind replacement is corruption.
