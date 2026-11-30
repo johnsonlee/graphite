@@ -515,3 +515,9 @@ C4 的 p50 有 33 项变快、40 项变慢，p95 有 47 项变快、26 项变慢
 C4 的 p50 有 34 项变快、39 项变慢，p95 有 35 项变快、38 项变慢。C4 p95 增幅最大的两项是 `dense/global-wide-wrapped-case-insensitive-distinct`（13.429 → 47.211 毫秒，+33.782）和 `targeted/global-wide-class-pair`（16.209 → 22.424 毫秒，+6.216）。C1 的 p50 有 32 项变快、41 项变慢，p95 有 40 项变快、33 项变慢。73 项查询中，20 项在 C4 的两个分位数均通过，29 项在 C1 的两个分位数均通过，12 项在四个分位数均通过。`query-verdict.csv` 保留每项查询及每个分位数的结果。
 
 本轮累计配对通过了加载的两项资源限制，压力 CPU 和分组延迟也下降。首用 CPU 及逐查询延迟仍未通过。单次 a65 对照无法分离增大指纹读取缓冲区的贡献。文件系统缓存状态未受控，宿主预检记录到已核实的常驻 supervisor 占用 CPU 91.9%，虚拟化进程占用 52.9%。构建不在本次配对范围。全部样本、原始计数及审计位于 `/private/tmp/graphite-a65-26b87f7a-explicit-native/`。原始归档 SHA-256 为 `136943c2d547169bce7168caf7c235715e79c40b5a0c07a3a17fc096f7252aa3`。
+
+### 9a Linux Apple 工具链准备失败与待验证修复
+
+`9a0ef380` 的 Linux Apple 作业在[第一次](https://github.com/johnsonlee/graphite/actions/runs/46424408062/attempts/1)和[第二次](https://github.com/johnsonlee/graphite/actions/runs/46424408062/attempts/2)均失败，尚未开始 Java/Swift 准备或产品编译。官方 Ubuntu HTTP 软件源无法连接；`apt-get update` 报警后继续，安装阶段随后报告软件包不可用。两次运行均不能证明 Linux Apple 正确性。macOS 作业通过，依赖它们的 Xcode 图作业被跳过。原始日志保留在 `/private/tmp/graphite-9a-apple-ci/failed-job.log` 和 `failed-job-attempt2.log`。
+
+提交 `65536f49` 只把官方 Ubuntu 软件源地址改为 HTTPS，保留 suites、components 和签名配置，使索引错误直接导致步骤失败，并增加三次有界下载重试。Shell 语法及离线软件源改写、错误传播检查通过（`/private/tmp/graphite-apple-bootstrap-fix/receipt.json`）。该修复尚未实际验证容器的 APT HTTPS 信任及网络路径，仍需托管 CI 成功执行。其余健康运行的工作流继续保留，不以仅文档推送触发重启。
