@@ -788,11 +788,14 @@ impl Graph {
             + self.call_site_ordinals.mapped_bytes()
     }
 
-    /// maxNodeId + 1
+    /// The captured publication retained by this loaded graph, including lazy inputs.
     #[inline]
     pub fn source(&self) -> &GraphSource {
         &self.source
     }
+
+    /// maxNodeId + 1
+    #[inline]
     pub fn node_capacity(&self) -> usize {
         self.node_capacity
     }
