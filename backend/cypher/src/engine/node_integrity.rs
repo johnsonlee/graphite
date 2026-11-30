@@ -6,7 +6,7 @@ use super::{
 use crate::ast::{Clause, Direction, Expr, Pattern, SetItem};
 use crate::value::{NodeRef, Value};
 use crate::{CypherError, CypherResult};
-use graphite_storage::node::NodeReadError;
+use graphite_storage::node::{NodeEndpointLookup, NodeReadError};
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -259,8 +259,16 @@ impl Domain {
 }
 
 pub(super) fn read_error(graph: &str, error: NodeReadError<CypherError>) -> CypherError {
+    map_read_error(graph, error, |error| error)
+}
+
+fn map_read_error<E>(
+    graph: &str,
+    error: NodeReadError<E>,
+    control_error: impl FnOnce(E) -> CypherError,
+) -> CypherError {
     match error {
-        NodeReadError::Control(error) => error,
+        NodeReadError::Control(error) => control_error(error),
         NodeReadError::Invalid { node, reason } => CypherError::Integrity {
             graph: graph.into(),
             node,
@@ -308,6 +316,18 @@ impl Executor {
 
     fn validate_edge_domain(&self, source: u32, domain: &EdgeDomain) -> CypherResult<()> {
         let graph = self.graph(source);
+        let proven = graph.proven_node_endpoints();
+        // Count empty rows and filtered arcs as well as matching arcs. The index lookup on
+        // an all-node proof is constant-size; uncovered endpoint checks keep their own control.
+        let mut remaining = 0;
+        let mut step = || {
+            if proven.is_none() || remaining == 0 {
+                self.cancel.integrity_checkpoint()?;
+                remaining = 1024;
+            }
+            remaining -= 1;
+            Ok::<(), CypherError>(())
+        };
         for &tag in &domain.tags {
             for &id in graph.ids_by_tag(tag) {
                 for incoming in [false, true] {
@@ -316,7 +336,7 @@ impl Executor {
                     {
                         continue;
                     }
-                    self.cancel.integrity_checkpoint()?;
+                    step()?;
                     let csr = if incoming {
                         &graph.backward
                     } else {
@@ -338,7 +358,7 @@ impl Executor {
                     let targets = csr.targets.get(range.clone()).ok_or_else(invalid)?;
                     let labels = csr.labels.get(range).ok_or_else(invalid)?;
                     for (&other, &label) in targets.iter().zip(labels) {
-                        self.cancel.integrity_checkpoint()?;
+                        step()?;
                         let edge = graphite_storage::Edge {
                             from: if incoming { other } else { id },
                             to: if incoming { id } else { other },
@@ -350,10 +370,23 @@ impl Executor {
                         }
                         // Both CSR directions assert that the opposite endpoint exists,
                         // even when its kind/properties would later exclude the match.
-                        self.validate_result_nodes(&Value::Node(NodeRef { source, id: other }))?;
+                        if let Some(endpoints) = &proven {
+                            if !endpoints.contains(other).map_err(|error| {
+                                map_read_error(&self.sources[source as usize].id, error, |never| {
+                                    match never {}
+                                })
+                            })? {
+                                return Err(self.missing_node_reference(source, other));
+                            }
+                        } else {
+                            self.validate_node_reference(NodeRef { source, id: other })?;
+                        }
                     }
                 }
             }
+        }
+        if proven.is_some() {
+            self.cancel.integrity_checkpoint()?;
         }
         Ok(())
     }
@@ -393,11 +426,15 @@ impl Executor {
         {
             Ok(())
         } else {
-            Err(CypherError::Integrity {
-                graph: source.id.to_string(),
-                node: Some(node.id),
-                reason: "explicit node reference has no record".into(),
-            })
+            Err(self.missing_node_reference(node.source, node.id))
+        }
+    }
+
+    fn missing_node_reference(&self, source: u32, id: u32) -> CypherError {
+        CypherError::Integrity {
+            graph: self.sources[source as usize].id.to_string(),
+            node: Some(id),
+            reason: "explicit node reference has no record".into(),
         }
     }
 
@@ -660,6 +697,7 @@ mod tests {
         graph.backward.targets[0] = 2;
         let reverse_only = Executor::single("inverse-only", Arc::new(graph));
         for query in [
+            "MATCH (a)-->(b) RETURN count(*)",
             "MATCH (a:IntConstant)-->(b:IntConstant) RETURN count(*)",
             "MATCH (a:IntConstant)-->(b:IntConstant) WHERE false RETURN b LIMIT 0",
             "MATCH (a:IntConstant)<--(b:IntConstant) RETURN b.value LIMIT 1",
@@ -671,6 +709,90 @@ mod tests {
                 ),
                 "{query}"
             );
+        }
+    }
+
+    #[test]
+    fn bounded_edge_scan_counts_empty_rows_short_rows_filtered_arcs_and_final_check() {
+        use crate::engine::CancelToken;
+        use graphite_storage::node::TAG_INT_CONSTANT;
+        let (saved, original) = empty();
+        drop(original);
+        std::fs::remove_dir_all(&saved.0).unwrap();
+        let nodes: Vec<_> = (0..1025)
+            .map(|id| serde_json::json!({"id":id,"kind":"IntConstant","value":0}))
+            .collect();
+        let input = serde_json::json!({"version":1,"methods":[],"nodes":nodes,"edges":[]});
+        graphite_storage::interchange::import_json(input.to_string().as_bytes(), &saved.0).unwrap();
+        for with_arcs in [false, true] {
+            let mut graph = graphite_storage::Graph::load(&saved.0).unwrap();
+            if with_arcs {
+                // A short adjacency for every source. Only the final target is missing.
+                graph.forward.offsets = (0..=1025).collect();
+                graph.forward.targets = (0..1025).collect();
+                graph.forward.targets[1024] = 1025;
+                graph.forward.labels = vec![0; 1025];
+            }
+            let graph = Arc::new(graph);
+            let domain = |types| EdgeDomain {
+                tags: vec![TAG_INT_CONSTANT],
+                direction: Direction::Outgoing,
+                types,
+            };
+            if !with_arcs {
+                graph
+                    .validate_node_records(Some(&[TAG_INT_CONSTANT]), || Ok::<_, ()>(()))
+                    .unwrap();
+                assert!(graph.proven_node_endpoints().is_none());
+                let budget = CancelToken::with_integrity_limit(CancelToken::new(), 3).unwrap();
+                let executor = Executor::single("narrow", graph.clone()).with_cancel(budget);
+                assert!(matches!(
+                    executor.validate_edge_domain(0, &domain(vec![])),
+                    Err(CypherError::IntegrityBudgetExceeded(3))
+                ));
+            }
+            graph
+                .validate_node_records(None, || Ok::<_, ()>(()))
+                .unwrap();
+            let cancelled = CancelToken::new();
+            cancelled.cancel();
+            let executor =
+                Executor::single("cancelled", graph.clone()).with_cancel(cancelled.clone());
+            assert!(matches!(
+                executor.validate_edge_domain(0, &domain(vec![])),
+                Err(CypherError::Cancelled)
+            ));
+            assert_eq!(cancelled.integrity_checks_consumed(), 0);
+            let run = |limit, types| {
+                let token = CancelToken::with_integrity_limit(CancelToken::new(), limit).unwrap();
+                let executor = Executor::single("rows", graph.clone()).with_cancel(token.clone());
+                let domain = domain(types);
+                let result = executor.validate_edge_domain(0, &domain);
+                (result, token.integrity_checks_consumed())
+            };
+            // The query's type predicate excludes every label-0 arc.
+            let types = vec!["CONTROL_FLOW".to_owned()];
+            let checks = if with_arcs { 4 } else { 3 };
+            assert!(matches!(
+                run(checks - 1, types.clone()).0,
+                Err(CypherError::IntegrityBudgetExceeded(_))
+            ));
+            let (result, used) = run(checks, types);
+            result.unwrap();
+            assert_eq!(used, checks);
+            if with_arcs {
+                assert!(matches!(
+                    run(2, vec![]).0,
+                    Err(CypherError::IntegrityBudgetExceeded(2))
+                ));
+                assert!(matches!(
+                    run(4, vec![]).0,
+                    Err(CypherError::Integrity {
+                        node: Some(1025),
+                        ..
+                    })
+                ));
+            }
         }
     }
 

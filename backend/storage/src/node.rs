@@ -12,7 +12,7 @@ pub type NodeId = u32;
 
 pub(crate) mod checked;
 pub(crate) mod frame;
-pub use checked::NodeReadError;
+pub use checked::{NodeEndpointLookup, NodeReadError};
 pub(crate) mod offsets;
 use frame::NodeFrame;
 mod legacy_record;

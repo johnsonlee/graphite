@@ -687,3 +687,7 @@ Attempt 073 暂时纳入，供下一轮 real64 检查。其完全相同的 stora
 未改动的可信 b372 driver 完成已接受的 a65 基线端后，在精确 `85a453d8` 候选的首次访问阶段停止。基线完成 73 次 first-use、146 次 warmup、1,460 次 pressure、2,920 次 isolated 请求及容量检查。候选保留 53 份 first-use 回执：49 份完整成功响应，`schema-relationship-histogram` 的一份完整 HTTP 429 `cypher_integrity_budget_exceeded`，以及控制器停止服务后的三份零字节不完整响应。候选未执行 warmup、pressure 和容量检查。全部 3,557 个实际消费的输入/sidecar 封存前后检查通过；`executionValid: true` 不改变 `suitePassed: false`。Root 独立核对了全部保留的 first-use 响应长度及哈希。完整归档 SHA-256：`faa623a9d53a33c8c486f3690c6a55c6e1662efd88628185808ca0df72c52ca8`；证据：`/private/tmp/graphite-a65-85a453d8-correctness-evidence/`。宿主后台活动使计时观测仅供报告。
 
 失败查询为 `MATCH (a)-[r]->(b) RETURN labels(a) AS a, type(r) AS t, labels(b) AS b, count(*) AS c ORDER BY c DESC LIMIT 40`。源码检查确定了这些有效布局的准入下界：两次节点索引遍历，以及两个 CSR 方向每条访问弧各三次检查。registry 中有 19,438,099 个节点、21,081,153 条边，因此即使节点证明已热，查询执行前也至少需要 `2N + 6E = 165,363,116` 次 checkpoint。该算式仅针对已核实的清单，不假设任意历史别名或损坏 CSR 布局具有相同计数。保留 Attempt 074 原始 C4/冷 C1 的改善，但完整可用性仍未解决。
+
+### Attempt 075：冷关系查询可用性
+
+精确 `7c732dc2` 加补丁 `b93d86411401d5300993383ce80ceb136f165d39e2a0dc572e6aaa3cea9dc664` 的候选，在新进程中对全部 64 张图执行原关系直方图查询通过，没有查询预热或提高预算。完整 HTTP 200 响应体为 56,813 字节，SHA-256 `e9c714d402bdf6c03d004064e68296f1a3ffc7ec0f9fbe2e6389719a31c5f7ca`，与执行前固定的历史通过版本26b HEAD oracle 逐字节相同。许可释放、纯表达式恢复、源码/二进制身份及全部 3,555 个输入封存检查通过。Root 独立核对了原始响应体、回执及原始 oracle。二进制 SHA-256：`c23e1a1cee545f8564e9149d931c489fbc88599adbb4f08df40ed50c8bfbde68`；证据：`/private/tmp/graphite-attempt075-cold-evidence/`。这验证了冷节点准入、关系准入及该查询能共同满足不变上限。完整负载、修正后的 fixture CI 及性能/资源验收仍待完成。

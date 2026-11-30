@@ -96,6 +96,38 @@ fn checked_legacy_preserves_aliases_negative_counts_and_header_identity() {
 }
 
 #[test]
+fn batch_endpoint_lookup_requires_complete_proof_and_uses_offset_identity() {
+    use crate::node::NodeEndpointLookup;
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[(3, record(99, TAG_INT_CONSTANT, &[1]))],
+        &[(8, 3)],
+    );
+    graph
+        .validate_node_records(Some(&[TAG_INT_CONSTANT]), ok)
+        .unwrap();
+    assert!(graph.proven_node_endpoints().is_none());
+    assert!(matches!(
+        graph.validate_node_records(None, || Err("stop")),
+        Err(NodeReadError::Control("stop"))
+    ));
+    assert!(graph.proven_node_endpoints().is_none());
+    graph.validate_node_records(None, ok).unwrap();
+    let lookup = graph.proven_node_endpoints().unwrap();
+    for (id, exists) in [
+        (3, true),
+        (8, true),
+        (4, false),
+        (99, false),
+        (u32::MAX, false),
+    ] {
+        assert_eq!(lookup.contains(id).unwrap(), exists);
+        assert_eq!(graph.validate_node_record(id, ok).unwrap(), exists);
+    }
+}
+
+#[test]
 fn checked_legacy_literal_fallback_and_large_record_are_not_portable_limits() {
     let (_dir, mut graph) = fixture();
     let mut bytes = record(4, TAG_ENUM_CONSTANT, &[0, 0, 1]);

@@ -453,23 +453,33 @@ fn decode_error<E>(id: Option<NodeId>, error: NodeDecodeError) -> NodeReadError<
     }
 }
 
+/// Endpoint membership on an immutable graph with a complete physical and semantic node proof.
+/// Callers traversing adjacency must provide bounded cancellation and work checks.
+pub trait NodeEndpointLookup {
+    fn contains(&self, id: NodeId) -> Result<bool, NodeReadError<std::convert::Infallible>>;
+}
+
+struct ProvenEndpoints<'a>(&'a Graph);
+
+impl NodeEndpointLookup for ProvenEndpoints<'_> {
+    fn contains(&self, id: NodeId) -> Result<bool, NodeReadError<std::convert::Infallible>> {
+        Ok(self.0.lookup_endpoint_tag(id)?.is_some())
+    }
+}
+
 impl Graph {
-    /// Prove one legacy record without allocating a Node. False means an absent
-    /// offset; malformed and unsupported records are explicit errors. A completed
-    /// domain proof on this immutable graph makes this a checked, constant-size access.
-    pub fn validate_node_record<E>(
-        &self,
-        id: NodeId,
-        mut check: impl FnMut() -> Result<(), E>,
-    ) -> Result<bool, NodeReadError<E>> {
-        check().map_err(NodeReadError::Control)?;
+    /// Available only after all offset slots, physical frames and semantic domains validate.
+    pub fn proven_node_endpoints(&self) -> Option<impl NodeEndpointLookup + '_> {
+        (self.proven_node_domains() & ALL_NODE_DOMAINS != 0).then_some(ProvenEndpoints(self))
+    }
+
+    fn lookup_endpoint_tag<E>(&self, id: NodeId) -> Result<Option<u8>, NodeReadError<E>> {
         let raw = (id as usize)
             .checked_mul(8)
             .and_then(|offset| self.checked_offsets().get(offset..))
             .and_then(|tail| tail.get(..8));
         let Some(raw) = raw.filter(|raw| *raw != [0; 8]) else {
-            check().map_err(NodeReadError::Control)?;
-            return Ok(false);
+            return Ok(None);
         };
         let pos = usize::try_from(u64::from_be_bytes(raw.try_into().unwrap()) - 1)
             .map_err(|_| invalid(Some(id), "record offset overflow"))?;
@@ -486,6 +496,22 @@ impl Graph {
                 reason: format!("node tag {tag}"),
             });
         }
+        Ok(Some(tag))
+    }
+
+    /// Prove one legacy record without allocating a Node. False means an absent
+    /// offset; malformed and unsupported records are explicit errors. A completed
+    /// domain proof on this immutable graph makes this a checked, constant-size access.
+    pub fn validate_node_record<E>(
+        &self,
+        id: NodeId,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, NodeReadError<E>> {
+        check().map_err(NodeReadError::Control)?;
+        let Some(tag) = self.lookup_endpoint_tag(id)? else {
+            check().map_err(NodeReadError::Control)?;
+            return Ok(false);
+        };
         if self.proven_node_domains() & (1 << tag) == 0 {
             let frames = self.checked_frames(&mut check)?;
             let (ordinal, frame) = frames
