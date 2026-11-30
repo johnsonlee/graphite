@@ -735,3 +735,7 @@ Attempt 073 暂时纳入，供下一轮 real64 检查。其完全相同的 stora
 冻结补丁 `3ac2126cfe18534253393f8bd9439eeaf9cc3c4c038fda9398b2794f68b68b11` 通过 78 项 Rust 测试、显式子进程测试和 all-target Clippy。旧产品 `b372b054` 与具有事实写入能力的 `27f88939` 均在显式声明事实 API 预期的情况下通过两项生产写入测试、七项资源测试，并成功构建 JMH JAR。真实 fork smoke 覆盖专用、不可用、共享 cgroup，以及生成的 JMH fork 中止；六份堆保护收据均记录 4 GiB，未发生 OOM。主代理独立核对源码身份、XML 和原始收据。证据：`/private/tmp/graphite-pr239-validation/evidence/`。
 
 首次 feature 验证准备错误地覆盖了旧版 Gradle 构建文件，缺少产品依赖而编译失败；该失败记录保留。恢复 feature 原始构建文件后修复了准备问题，仅重跑受影响的 feature 验证。这些是测试框架正确性检查，不是性能验收。此前性能观测不变；此新提交的 hosted 验证仍待执行。
+
+### d33 前置 CI 的恢复测试失败
+
+[d33 Rust 运行](https://github.com/johnsonlee/graphite/actions/runs/46515572094) 中 `only_one_recoverer_repairs_a_killed_publishers_exact_files` 失败：存在旧 sidecar、尚未发布的窗口中，最终两个恢复调用均返回 false（另外 137 项 CLI 测试通过）。该恢复代码与 `b372b054` 相同，但已有问题不豁免失败门禁。基于精确 `d33f6c7f` 的私有测试诊断补丁记录拒绝阶段并保留失败现场，不增加重试或改变判断。Linux 定向测试通过，随后普通并行套件的 138 项 CLI 测试全部通过。原 CI 失败未复现，仍未解决。独立的同步 fork 探针证明继承的描述符可能延长文件锁持有时间，但不能据此确定本次 CI 失败的原因。原始源码、日志与封存：`/private/tmp/graphite-d33-recovery-review/evidence/`。
