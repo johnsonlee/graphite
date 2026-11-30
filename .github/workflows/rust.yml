@@ -7,7 +7,7 @@ env:
 # Kotlin explorer as the baseline, so a frontend, Gradle or fixture change must run it too.
 on:
   push:
-    branches: [ '*' ]
+    branches: [ '*', 'codex/schema-validation-072' ]
   pull_request:
     branches: [ '**' ]
 
@@ -448,11 +448,10 @@ jobs:
       run: |
         # These proofs need a loaded graph; the earlier unit-test pass has no fixture.
         test -s "${GRAPHITE_INDEX_FIXTURE}/graph.nodedata"
-        cargo test --release --locked -p graphite-storage --lib ordered_callsite_tests -- --nocapture
+        cargo test --release --locked -p graphite-storage --lib -- --nocapture
         # Run the complete library with the real fixture: fixture-dependent tests
         # in the initial unit pass otherwise return early.
         cargo test --release --locked -p graphite-cypher --lib -- --nocapture
-        cargo test --release --locked -p graphite-storage --lib call_site_validity_tests -- --nocapture
         cargo test --release --locked -p graphite-storage in_memory_build_reproduces_a_real_persisted_index -- --nocapture
         cargo test --release --locked -p graphite-storage a_packed_graph_is_the_same_graph_as_its_directory -- --nocapture
         cargo test --release --locked -p graphite-cli select_sites_reads_call_site_keys_off_a_real_graph -- --nocapture
