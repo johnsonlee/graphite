@@ -4114,6 +4114,8 @@ configured and are not claimed covered. Evidence is
 `/private/tmp/graphite-reciprocal-proof/receipt.json`; log SHA-256 is
 `d5e0f7f533ab3a5a9c8336fba6c3431d4ce1ed78e2c329ab1179f4edf844cd88`.
 
+**Pre-run expectations.**
+
 | Boundary or requirement | Evidence / decision |
 | --- | --- |
 | Correctness and cancellation | Independent review, 12 fixture-backed ordered tests, 225 library tests and Clippy passed; production stability measurement pending |
@@ -4122,7 +4124,7 @@ configured and are not claimed covered. Evidence is
 | Multi-graph query p50/p95 | Pending; no latency gain claimed |
 | Startup through complete first-use bodies | Pending; cannot hide work moved between phases |
 | Construction/save | Separate boundary; no construction/save changes in this attempt |
-| Keep/revert | Correctness-validated candidate awaiting measurement; no recovery or acceptance claim |
+| Keep/revert | Pre-run decision. The completed pair and acceptance decision are recorded below |
 
 Performance validation follows correctness checks using the unchanged
 trusted b372 real64 protocol with the original persisted 64-graph manifests:
@@ -4131,3 +4133,17 @@ consumption, original warmup/pressure/isolated stages and all input seals. Keep
 all samples and failures; compare per-case p50/p95 and each operation's CPU/RSS
 independently. The crossed-input and hybrid diagnostics do not replace these
 acceptance inputs or limits.
+
+### Original 64-graph pair for `0434df9b`
+
+The frozen release CLI and a65 ran the trusted b372 protocol once on the original BASE64 and HEAD64 manifests. Each of the 73 queries addressed all 64 graphs. All 73 response pairs matched exactly, all 9,218 complete-body receipts passed length and SHA-256 checks, and capacity and OOM checks passed. Independent verification reproduced 584 per-case quantiles and six CPU/RSS windows. The driver verified all 3,539 input seals before and after execution.
+
+| Stage | CPU seconds, a65 → 0434 | Peak process RSS bytes, a65 → 0434 |
+| --- | --- | --- |
+| Load to registry readiness | 24.87 → 26.21 | 3,958,415,360 → 3,967,209,472 (+0.222%) |
+| First use | 1.75 → 1.72 | 5,134,155,776 → 5,143,830,528 (+0.188%) |
+| Pressure | 8.55 → 8.22 | 5,183,717,376 → 5,184,061,440 (+0.007%) |
+
+**Cumulative native performance acceptance failed.** Loading CPU increased by 1.34 s (+5.388%), above the 5% limit. User CPU fell from 19.11 to 18.70 s while system CPU rose from 5.76 to 7.51 s. Registry readiness took 23,670.97 → 26,314.76 ms, and startup through complete first-use bodies took 24,386.89 → 26,980.19 ms. This comparison cannot attribute the loading difference to the proof change or establish an incremental gain over b28. The run recorded host background activity and used uncontrolled filesystem cache state.
+
+Under four-way pressure, 40 cases were faster and 33 slower at p50, and 39 were faster and 34 slower at p95. Relationship histogram p95 went from 98.02 to 108.65 ms (+10.63 ms), and wide wrapped case-insensitive distinct from 50.39 to 57.06 ms (+6.67 ms). In isolated repeats, 43 cases were faster and 30 slower at p50, and 47 were faster and 26 slower at p95. The `shape-with-aggregate` p95 went from 45.39 to 69.36 ms (+23.97 ms). Construction and save were outside this pair. The complete evidence archive SHA-256 is `fc8f9bbb5ca8f75a37b431d2b1b4fb5e68c14b16e214e9a97bb378884f5e9f28`.

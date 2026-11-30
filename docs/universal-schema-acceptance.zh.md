@@ -6,7 +6,7 @@
 
 ## 当前验收状态
 
-候选 `b28e38e8` 已通过下文记录的本地 native 正确性检查，但 native 性能验收未通过，其 JVM/Rust hosted CI 已通过，benchmark 仍在运行。此前 JVM/Rust CI 结果仍只适用于各自记录的版本。后续访问器注释及属性位置修复目前仅通过格式检查。构建 CPU/RSS、native 首次查询 CPU 及查询 p50/p95 验收仍未完成；受竞争影响的构建配对不能证明性能恢复。实现集中在 [#238](https://github.com/johnsonlee/graphite/pull/238)，唯一前置 PR 为 [#239](https://github.com/johnsonlee/graphite/pull/239)。下文提及 #237 和 #240 的段落记录的是后来合并到 #239 的历史工作；两者均已关闭。以下记录保留各原始版本的结果与失败。
+候选 `0434df9b` 已通过本地带真实 fixture 的 12 项有序索引校验测试、225 项存储库测试、全部 target 的 Clippy 及原始 64 图正确性检查。该版本的 hosted CI 结果待确认。累积候选因加载 CPU 和部分查询延迟未通过 native 性能验收。本轮首次查询 CPU 及三个 native 阶段的峰值 RSS 均在 5% 限制内。构建 CPU/RSS 仍待验收。实现集中在 [#238](https://github.com/johnsonlee/graphite/pull/238)，唯一前置 PR 为 [#239](https://github.com/johnsonlee/graphite/pull/239)。下文提及 #237 和 #240 的段落记录的是后来合并到 #239 的历史工作；两者均已关闭。以下记录保留各原始版本的结果与失败。
 
 ## 冻结候选：7842236d
 
@@ -242,4 +242,22 @@ Linux/arm64 配对 `a65-dd9-b372-20261130-a` 以零退出码完成，七项 fron
 
 `b28e38e8` 的 [JVM 工作流](https://github.com/johnsonlee/graphite/actions/runs/46389386813)和 [Rust 工作流](https://github.com/johnsonlee/graphite/actions/runs/46389386843)均通过，实际 merge checkout 的源码树与候选一致。七个 JVM 模块实际执行测试和 Detekt，覆盖 33,331/33,331 行；完整 Tika/Hive/Kotlin 正确性检查也实际执行。Rust 日志确认 1,042 项 HTTP 对比、39 项 MCP 检查、两项 Handler 回归及真实 JVM/Rust portable-facts 互通通过。证据为 `/private/tmp/graphite-b28-ci-evidence-summary.json`。
 
-新增 ordered-certificate 测试只出现在普通单元测试阶段，缺少 fixture 时会提前返回，后续持久化图阶段的命令没有运行它们。因此，这次 hosted 通过不能替代此前本地绑定真实图的验证。后续工作流修正会在检查真实图文件存在后运行全部八项 ordered-validation 测试。Actionlint 已通过，新 CI 命令的实际执行仍待验证。现有 CI 图有 48,846 个节点，但日志未打印 CallSite 数量，测试所需的 CallSite 超过 1,024 个这一前提仍待在该图上验证。Hosted benchmark 仍在运行；native 和构建性能验收仍未完成。
+新增 ordered-certificate 测试只出现在普通单元测试阶段，缺少 fixture 时会提前返回，后续持久化图阶段的命令没有运行它们。因此，这次 hosted 通过不能替代此前本地绑定真实图的验证。后续工作流修正会在检查真实图文件存在后运行整个 ordered-validation 测试模块。Actionlint 已通过，新 CI 命令的实际执行仍待验证。现有 CI 图有 48,846 个节点，但日志未打印 CallSite 数量，测试所需的 CallSite 超过 1,024 个这一前提仍待在该图上验证。b28 的 hosted benchmark 此后已完成；native 和构建性能验收仍未完成。
+
+### `0434df9b` 的原始 64 图配对
+
+冻结的 release CLI 和 a65 使用原始 BASE64 和 HEAD64 清单，按受信任的 b372 协议各运行一次。73 项查询每项均覆盖全部 64 图。73 对响应逐一精确匹配，全部 9,218 份完整响应收据通过长度和 SHA-256 校验，容量与 OOM 检查通过。独立复核重算了 584 个逐查询分位数和六个 CPU/RSS 窗口。驱动在运行前后均核验了全部 3,539 项输入封存记录。
+
+| 阶段 | CPU 秒数，a65 → 0434 | 进程峰值 RSS 字节数，a65 → 0434 |
+| --- | --- | --- |
+| 加载至图注册表就绪 | 24.87 → 26.21 | 3,958,415,360 → 3,967,209,472（+0.222%） |
+| 首次查询 | 1.75 → 1.72 | 5,134,155,776 → 5,143,830,528（+0.188%） |
+| 压力查询 | 8.55 → 8.22 | 5,183,717,376 → 5,184,061,440（+0.007%） |
+
+**累积候选的 native 性能验收未通过。** 加载 CPU 增加 1.34 秒（+5.388%），超过 5% 上限。用户态 CPU 从 19.11 降至 18.70 秒，系统态 CPU 从 5.76 升至 7.51 秒。图注册表就绪用时从 23,670.97 增至 26,314.76 毫秒，启动至首次查询响应全部读完从 24,386.89 增至 26,980.19 毫秒。该配对无法把加载差异归因于本次校验改动，也无法证明相对 b28 的增量收益。运行记录了宿主机后台活动，文件系统缓存状态未受控制。
+
+四并发压力下，p50 有 40 项变快、33 项变慢，p95 有 39 项变快、34 项变慢。关系直方图 p95 从 98.02 增至 108.65 毫秒（+10.63），宽范围包装式大小写不敏感去重查询从 50.39 增至 57.06 毫秒（+6.67）。单独重复执行各项多图查询时，p50 有 43 项变快、30 项变慢，p95 有 47 项变快、26 项变慢。`shape-with-aggregate` 的 p95 从 45.39 增至 69.36 毫秒（+23.97）。本轮未测构建和保存。完整证据归档的 SHA-256 为 `fc8f9bbb5ca8f75a37b431d2b1b4fb5e68c14b16e214e9a97bb378884f5e9f28`。
+
+### b28 hosted benchmark 审计完成
+
+[b28 benchmark](https://github.com/johnsonlee/graphite/actions/runs/46389386782) 的三个任务均通过。独立检查验证了 8,898 份完整响应收据（69 个用例符合独立重复阶段条件）、73 组精确查询结果及实际 64 图范围。七项前端和八项 native 检查通过；每端均有七份实际 4 GiB JVM 正常退出收据，并完成完整 Tika/Hive/Kotlin 正确性检查。源码树、产品身份和全部七项可信 overlay 均与准备记录匹配。基线和测试框架为 `b372b054`，不同于已接受的 a65 性能基线。构建 CPU 因 cgroup 权限不可用，hosted 耗时仅作报告。证据为 `/private/tmp/graphite-b28-benchmark-ci/verification.json`；原始归档 SHA-256 为 `bda73282cf2a1947f6b0a3971eeb1d1e1a2fe85692430cb96ea62d277a9bdfe5`。这不验证后续 0434 CI，也不关闭本地性能验收。
