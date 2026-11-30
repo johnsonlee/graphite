@@ -642,7 +642,10 @@ fn repeated_target_records() -> Vec<(u32, Vec<u8>)> {
 #[test]
 fn repeated_reference_framing_reuses_physical_alias_proof_but_not_semantic_validation() {
     let (_dir, mut graph) = fixture();
-    let records = repeated_target_records();
+    let mut records = repeated_target_records();
+    let mut second = records[0].1.clone();
+    second[..4].copy_from_slice(&4u32.to_be_bytes());
+    records.push((4, second));
     install(&mut graph, &records, &[(8, 7)]);
     graph.checked_frames(&mut ok).unwrap();
     let mut cold = 0;
@@ -654,7 +657,7 @@ fn repeated_reference_framing_reuses_physical_alias_proof_but_not_semantic_valid
         .unwrap();
     let mut warm = 0;
     graph
-        .validate_node_record(3, || {
+        .validate_node_record(4, || {
             warm += 1;
             ok()
         })
@@ -733,4 +736,267 @@ fn reference_framing_keeps_corruption_unsupported_and_every_cancellation_retry_o
             Err(NodeReadError::Unsupported { .. })
         ));
     }
+}
+
+#[test]
+fn semantic_frame_proof_reuses_aliases_without_certifying_a_domain() {
+    let (_dir, mut graph) = fixture();
+    let records = repeated_target_records();
+    install(&mut graph, &records, &[(8, 7), (9, 3)]);
+    graph.checked_frames(&mut ok).unwrap();
+    let mut cold = 0;
+    graph
+        .validate_node_record(3, || {
+            cold += 1;
+            ok()
+        })
+        .unwrap();
+    let mut warm = 0;
+    graph
+        .validate_node_record(9, || {
+            warm += 1;
+            ok()
+        })
+        .unwrap();
+    assert!(
+        cold > warm + 8,
+        "semantic reuse must omit more than target framing"
+    );
+    assert_eq!(graph.proven_node_domains(), 0);
+    assert!(!graph.type_index_layout_is_current_unique(Some(&[TAG_CALL_SITE_NODE])));
+    assert!(matches!(graph.checked_node(9, ok).unwrap().unwrap().kind,
+        crate::NodeKind::CallSite { arguments, .. } if arguments == [7, 8, 7]));
+    assert!(matches!(
+        graph.validate_node_record(9, || Err(151)),
+        Err(NodeReadError::Control(151))
+    ));
+    let mut consumed = 0;
+    assert!(matches!(
+        graph.validate_node_record(9, || {
+            consumed += 1;
+            if consumed > 1 {
+                Err(152)
+            } else {
+                ok()
+            }
+        }),
+        Err(NodeReadError::Control(152))
+    ));
+    graph.validate_node_records(None, ok).unwrap();
+    assert!(graph.type_index_layout_is_current_unique(None));
+}
+
+#[test]
+fn semantic_frame_final_checkpoint_cancellation_does_not_publish_success() {
+    let (_dir, mut graph) = fixture();
+    let records = [(3, call(3))];
+    install(&mut graph, &records, &[]);
+    graph.checked_frames(&mut ok).unwrap();
+    let mut cold = 0;
+    graph
+        .validate_node_record(3, || {
+            cold += 1;
+            ok()
+        })
+        .unwrap();
+    install(&mut graph, &records, &[]);
+    graph.checked_frames(&mut ok).unwrap();
+    let mut seen = 0;
+    // validate_node_record has one outer checkpoint after the semantic proof.
+    assert!(matches!(
+        graph.validate_node_record(3, || {
+            seen += 1;
+            if seen == cold - 1 {
+                Err(157)
+            } else {
+                ok()
+            }
+        }),
+        Err(NodeReadError::Control(157))
+    ));
+    assert_eq!(seen, cold - 1);
+    let mut retry = 0;
+    graph
+        .validate_node_record(3, || {
+            retry += 1;
+            ok()
+        })
+        .unwrap();
+    assert_eq!(
+        retry, cold,
+        "cancelled semantic proof must perform its full walk again"
+    );
+    assert_eq!(graph.proven_node_domains(), 0);
+}
+
+#[test]
+fn semantic_frame_partial_progress_never_hides_later_corruption_or_new_graph_bytes() {
+    let (_dir, mut graph) = fixture();
+    let mut bad = call(4);
+    bad[5..9].copy_from_slice(&u32::MAX.to_be_bytes());
+    install(&mut graph, &[(3, call(3)), (4, bad.clone())], &[]);
+    for _ in 0..2 {
+        assert!(matches!(
+            graph.validate_node_records(None, ok),
+            Err(NodeReadError::Invalid { node: Some(4), .. })
+        ));
+        assert_eq!(graph.proven_node_domains(), 0);
+        assert!(!graph.type_index_layout_is_current_unique(None));
+    }
+    let mut reused = 0;
+    graph
+        .validate_node_record(3, || {
+            reused += 1;
+            ok()
+        })
+        .unwrap();
+    let (_other_dir, mut other) = fixture();
+    install(&mut other, &[(3, call(3))], &[]);
+    other.checked_frames(&mut ok).unwrap();
+    let mut fresh = 0;
+    other
+        .validate_node_record(3, || {
+            fresh += 1;
+            ok()
+        })
+        .unwrap();
+    assert!(
+        fresh > reused,
+        "completed earlier record remains reusable after domain failure"
+    );
+    // Identical IDs in another immutable backing cannot inherit the earlier proof.
+    let (_corrupt_dir, mut corrupt) = fixture();
+    bad[..4].copy_from_slice(&3u32.to_be_bytes());
+    install(&mut corrupt, &[(3, bad)], &[]);
+    assert!(matches!(
+        corrupt.validate_node_record(3, ok),
+        Err(NodeReadError::Invalid { node: Some(3), .. })
+    ));
+}
+
+#[test]
+fn semantic_frame_proof_does_not_hide_missing_references_or_stale_occurrence_layout() {
+    let (_dir, mut graph) = fixture();
+    let mut missing = call(3);
+    missing[45..49].copy_from_slice(&1i32.to_be_bytes());
+    missing.extend(99u32.to_be_bytes());
+    install(&mut graph, &[(3, missing)], &[]);
+    for _ in 0..2 {
+        assert!(matches!(
+            graph.validate_node_record(3, ok),
+            Err(NodeReadError::Invalid { .. })
+        ));
+        assert_eq!(graph.proven_node_domains(), 0);
+    }
+    install(
+        &mut graph,
+        &[
+            (3, call(3)),
+            (3, call(3)),
+            (3, record(3, crate::node::TAG_STRING_CONSTANT, &[0])),
+        ],
+        &[],
+    );
+    graph.validate_node_record(3, ok).unwrap();
+    graph
+        .validate_node_records(Some(&[TAG_CALL_SITE_NODE]), ok)
+        .unwrap();
+    assert_eq!(graph.ids_by_tag(TAG_CALL_SITE_NODE), vec![3, 3]);
+    assert!(!graph.type_index_layout_is_current_unique(Some(&[TAG_CALL_SITE_NODE])));
+    assert!(matches!(
+        graph.checked_node(3, ok).unwrap().unwrap().kind,
+        crate::NodeKind::StringConstant(_)
+    ));
+    graph.validate_node_records(None, ok).unwrap();
+    assert!(!graph.type_index_layout_is_current_unique(None));
+}
+
+#[test]
+fn semantic_frame_success_survives_cancelled_domain_without_publishing_the_domain() {
+    let (_dir, mut graph) = fixture();
+    let records = [(3, call(3)), (4, call(4))];
+    install(&mut graph, &records, &[]);
+    graph.checked_frames(&mut ok).unwrap();
+    let mut total = 0;
+    graph
+        .validate_node_records(None, || {
+            total += 1;
+            ok()
+        })
+        .unwrap();
+    install(&mut graph, &records, &[]);
+    graph.checked_frames(&mut ok).unwrap();
+    let mut seen = 0;
+    assert!(matches!(
+        graph.validate_node_records(None, || {
+            seen += 1;
+            if seen == total {
+                Err(163)
+            } else {
+                ok()
+            }
+        }),
+        Err(NodeReadError::Control(163))
+    ));
+    assert_eq!(graph.proven_node_domains(), 0);
+    assert!(!graph.type_index_layout_is_current_unique(None));
+    // A different request thread may reuse completed records, not the incomplete domain.
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let mut retry = 0;
+                graph
+                    .validate_node_records(None, || {
+                        retry += 1;
+                        ok()
+                    })
+                    .unwrap();
+                assert!(retry < total);
+                assert!(graph.type_index_layout_is_current_unique(None));
+            })
+            .join()
+            .unwrap();
+    });
+    assert_eq!(graph.ids_by_tag(TAG_CALL_SITE_NODE), vec![3, 4]);
+}
+
+#[test]
+fn semantic_frame_publication_is_reused_by_another_request_thread_and_alias() {
+    let (_dir, mut graph) = fixture();
+    install(&mut graph, &repeated_target_records(), &[(8, 7), (9, 3)]);
+    graph.checked_frames(&mut ok).unwrap();
+    let (published, ready) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let shared = &graph;
+        let producer = scope.spawn(move || {
+            let mut cold = 0;
+            shared
+                .validate_node_record(3, || {
+                    cold += 1;
+                    ok()
+                })
+                .unwrap();
+            published.send(cold).unwrap();
+        });
+        let consumer = scope.spawn(move || {
+            let cold = ready.recv().unwrap();
+            let mut reused = 0;
+            shared
+                .validate_node_record(9, || {
+                    reused += 1;
+                    ok()
+                })
+                .unwrap();
+            assert!(cold > reused + 8);
+            assert_eq!(shared.proven_node_domains(), 0);
+            assert!(matches!(shared.checked_node(9, ok).unwrap().unwrap().kind,
+                crate::NodeKind::CallSite { arguments, .. } if arguments == [7, 8, 7]));
+            assert!(matches!(
+                shared.validate_node_record(9, || Err(167)),
+                Err(NodeReadError::Control(167))
+            ));
+        });
+        producer.join().unwrap();
+        consumer.join().unwrap();
+    });
 }
