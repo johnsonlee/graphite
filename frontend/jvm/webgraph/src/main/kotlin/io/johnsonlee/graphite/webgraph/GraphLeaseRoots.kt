@@ -168,14 +168,13 @@ internal object GraphLeaseRoots {
             val inspectMounts = children.hasNext() && Platform.isLinux()
             if (inspectMounts && hasNestedLeaseMount(retired)) {
                 reportOnce("Kept a lease with a nested or unverifiable mount: $retired")
-                false
-            } else {
-                var complete = true
-                for (child in children) {
-                    if (!retireAllocation(child, id, uid)) complete = false
-                }
-                complete
+                return@use false
             }
+            var complete = true
+            for (child in children) {
+                if (!retireAllocation(child, id, uid)) complete = false
+            }
+            complete
         }
 
     private fun retireAllocation(path: Path, id: String, uid: Int): Boolean {
@@ -263,6 +262,7 @@ private fun identity(path: Path) = attrs(path).let { "${it["dev"]}:${it["ino"]}"
 
 private const val MAX_MOUNTINFO_BYTES = 4_194_304
 private const val MOUNTINFO_PREFIX_FIELDS = 6
+private const val MOUNTINFO_MOUNT_POINT_INDEX = 4
 
 /** Covers existing bind mounts on Linux. Concurrent mount changes by the owner or an administrator are outside the lease contract. */
 internal fun hasNestedLeaseMount(root: Path, mountInfo: Path = Path.of("/proc/self/mountinfo")): Boolean {
@@ -272,7 +272,7 @@ internal fun hasNestedLeaseMount(root: Path, mountInfo: Path = Path.of("/proc/se
     if (bytes.size > MAX_MOUNTINFO_BYTES || bytes.isEmpty() || '\uFFFD' in path) return true
     val escaped = path.replace("\\", "\\134").replace(" ", "\\040").replace("\t", "\\011").replace("\n", "\\012")
     return bytes.toString(Charsets.UTF_8).lineSequence().filter(String::isNotEmpty).any { line ->
-        val mount = line.split(' ', limit = MOUNTINFO_PREFIX_FIELDS).getOrNull(4)
+        val mount = line.split(' ', limit = MOUNTINFO_PREFIX_FIELDS).getOrNull(MOUNTINFO_MOUNT_POINT_INDEX)
         mount == null || mount == escaped || mount.startsWith("$escaped/")
     }
 }
