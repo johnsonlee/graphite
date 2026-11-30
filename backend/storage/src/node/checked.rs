@@ -32,6 +32,7 @@ pub(crate) struct PhysicalFrames {
     ids: Vec<NodeId>,
     tags: Vec<u8>,
     framed: Vec<AtomicU64>,
+    semantic: Vec<AtomicU64>,
 }
 
 struct Control<'a, F, E> {
@@ -82,6 +83,7 @@ impl PhysicalFrames {
             ids: Vec::new(),
             tags: Vec::new(),
             framed: Vec::new(),
+            semantic: Vec::new(),
         };
         let mut pos = 8;
         while pos < graph.nodedata().len() {
@@ -110,6 +112,9 @@ impl PhysicalFrames {
             ));
         }
         frames.check_offsets(graph, check)?;
+        frames.semantic = (0..frames.starts.len().div_ceil(64))
+            .map(|_| AtomicU64::new(0))
+            .collect();
         frames.framed = (0..frames.starts.len().div_ceil(64))
             .map(|_| AtomicU64::new(0))
             .collect();
@@ -144,6 +149,7 @@ impl PhysicalFrames {
             ids: Vec::with_capacity(count),
             tags: Vec::with_capacity(count),
             framed: (0..count.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
+            semantic: (0..count.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
         };
         let mut ordered = true;
         for (i, entry) in bytes[8..].as_chunks::<13>().0.iter().enumerate() {
@@ -664,6 +670,15 @@ impl Graph {
         frames: &PhysicalFrames,
         check: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<(), NodeReadError<E>> {
+        // This proof is stronger than reference-target framing: it includes this
+        // record's string IDs and one-hop reference checks. It does not certify
+        // occurrence inventory, layout eligibility, or a complete kind domain.
+        if frames.semantic[ordinal / 64].load(Ordering::Acquire) & (1u64 << (ordinal % 64)) != 0 {
+            // Cold callers already check entry; only a reused proof needs this
+            // replacement checkpoint before returning without the full walker.
+            check().map_err(NodeReadError::Control)?;
+            return Ok(());
+        }
         let control = Control {
             check: RefCell::new(check),
             error: RefCell::new(None),
@@ -685,6 +700,7 @@ impl Graph {
         }
         result.map_err(|e| decode_error(id, e))?;
         frames.publish_framing(ordinal);
+        frames.semantic[ordinal / 64].fetch_or(1u64 << (ordinal % 64), Ordering::Release);
         Ok(())
     }
 }

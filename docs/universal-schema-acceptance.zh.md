@@ -11,7 +11,7 @@
 | 要求 | 最新证据及待完成工作 |
 | --- | --- |
 | 受检查 legacy 查询的语义与兼容性 | P5 修正通过封存的 JVM/Rust 测试、覆盖率/静态检查及实际 JVM producer → Rust CLI 交接。详细结果及保留的失败见下文。这不能证明 real64 可用性。 |
-| 消除重复校验工作 | 本地候选 `49f88789`（Attempt 071）复用成功的引用目标 framing，不跳过完整语义检查，不改变预算。14 项定向用例、250 项存储测试、436 项 Cypher 测试及 Clippy 通过。原始输入的本地诊断仍已准备，但受另一项 benchmark 占用主机阻断。其 hosted `09836165` 运行现已因同一预算错误而失败。Attempt 072 正在独立进行远程正确性检查，不宣称恢复。 |
+| 消除重复校验工作 | 本地候选 `49f88789`（Attempt 071）复用成功的引用目标 framing，不跳过完整语义检查，不改变预算。14 项定向用例、250 项存储测试、436 项 Cypher 测试及 Clippy 通过。原始输入的本地诊断仍已准备，但受另一项 benchmark 占用主机阻断。其 hosted `09836165` 运行现已因同一预算错误而失败。Attempt 072 已在 `15f76cc8` 上通过远程正确性验证，现以相同 storage 源码/测试字节纳入。其 real64 可用性检查仍待完成，不宣称恢复。 |
 | 下游 CI | Hosted JVM、Apple 和 JavaScript 检查已在 `294f301f` 上通过，benchmark 因同一完整性预算错误而失败。Rust/TCK 因漏掉三个错误变体而编译失败。`cd23ceff` 已修正分类及真实 fixture 测试选择；13 项本地 probe 测试和包级 Clippy 通过，hosted TCK workflow 现已在 `09836165` 上通过。其观察器 smoke/harness job 及完整 Rust、JVM workflow 也已通过；配对 benchmark 已因同一预算错误而失败。旧 head 的成功不能验证新 head 尚未完成的检查。 |
 | 原生资源及逐查询延迟约束 | 最近完整结束的 `a65`→`26b87f7a` 配对通过正确性/容量及六项中的五项资源限制，但首用 CPU 增加 0.18 秒（12.245%），逐查询延迟仍有回归。失败的 `294f301f` 候选窗口不能将这些未解决结果替换为通过。 |
 | JVM 构建/保存约束 | `691c7734` 套件的临时文件系统失败予以保留；不变产物的补充运行完成了缺失的三项完整 JAR 正确性检查。其已完成 real64 测量中，CPU 与 RSS 均超出各自独立的 5% 上限。构建恢复仍未证明。 |
@@ -637,3 +637,9 @@ Cypher TCK workflow [46464022462](https://github.com/johnsonlee/graphite/actions
 已结束的 benchmark [46464022667](https://github.com/johnsonlee/graphite/actions/runs/46464022667) 失败。主代理独立读取了候选四份收据及响应体：两个完整 HTTP 429 响应含 `cypher_integrity_budget_exceeded` 与 `maxIntegrityChecks: 100000000`；另两个 HTTP 状态未知、响应不完整且响应体为零字节。对应基线请求返回 HTTP 200、零行。这里的基线是 `b372b054`，不是已接受的性能基线 `a65`。
 
 保留的 artifact 审计核对了 4,409 份基线收据与四次候选尝试的长度及 SHA-256。两臂前端均在 4 GiB 下完成 real64 和三项完整 JAR 用例，OOM 计数未增加。候选原生三项资源窗口的 `executionValid` 均为 `false`，后续候选阶段未执行。这证明 Attempt 071 后可用性问题仍未解决，不代表它毫无增量收益，也不是对 Attempt 072 的性能结论。证据：`/private/tmp/graphite-09836165-ci/audit.json`；原始 artifact SHA-256 为 `4f6c5b66f02de027fddd7587ec475dd9284e7902052f2a93548b7a5e162a5e44`。
+
+### Attempt 072 正确性与纳入
+
+语义证明复用候选在临时提交 `15f76cc8` 上通过 [Rust CI 46470860250](https://github.com/johnsonlee/graphite/actions/runs/46470860250)：真实 fixture 的 storage 256 项和 Cypher 436 项，其中全部 20 项 checked-node 用例均执行；Linux Clippy、互操作及 Kotlin/Rust 差异验证；Windows Check/no-clobber。主代理核对了源码文件，并将提取的测试行与完整日志逐一匹配。主 PR 纳入完全相同的产品文件和已测试的完整 storage 命令，不纳入临时 push 触发器。此前两次测试失败仍保留在 Attempt 072 历史中。证据：`/private/tmp/graphite-attempt072-push-15f7/receipt.json`，SHA-256 为 `cf3a0efe665916c1c2fe5aa34d30b958051275bd340cf665c35a7c5865a6b32b`。
+
+这证明候选的正确性覆盖，不证明 real64 可用性或资源/延迟验收。下一轮 benchmark 必须执行新 head。协议的 C4 首次访问阶段和已预热 C1 阶段不能证明独立冷请求的可用性。此前的失败及所有未解决性能约束仍保持开放。
