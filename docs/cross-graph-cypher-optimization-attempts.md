@@ -3746,3 +3746,76 @@ observations do not support attributing the regression to additional repeated
 cold initialization. No cache-lock change follows from them. Counter receipts
 are `/private/tmp/graphite-cold-diagnostic/{receipt,counts,validation}.json`;
 uninstrumented performance observations remain separate and unresolved.
+
+### Attempt060 — investigate reuse of the retained nodedata mapping (2026-11-30)
+
+**Evidence and hypothesis.** An isolated software CPU-clock profile of the
+original a65/f78 explicit-target binaries retained all 73 complete responses per
+arm, unchanged input seals and zero lost samples. Most additional scalar-decoder
+samples landed at its first record-data load, `+0x28: ldrb w11,[x9,#4]`
+(224 → 808 samples). Work counters and decoder instructions otherwise agree.
+Software sampling has skid and this environment has no hardware PMU; this is
+evidence to investigate memory access, not proof of a cache/TLB cause. Profile
+periods are not substituted for the uninstrumented CPU observations. Receipts
+and instruction comparisons are in `/private/tmp/graphite-profile-diagnostic/`.
+
+Attempt059 gives every reader a separate mapping so temporary decoders can
+release their input. `Graph.nodedata`, however, is retained for the Graph's whole
+lifetime alongside its source. The isolated candidate returns the captured
+anchor for this one component, retaining the identity/length checks and old
+generation after replacement. Other decoders still receive independent mappings;
+fingerprints still stream through an identity-verified temporary descriptor.
+The filename branch is only a hypothesis probe, not a proposed final storage API.
+
+The candidate is `f78f924f` plus patch SHA-256
+`e142bf6f13fb9b307ee0b410ab876efbcc66f9ffd81010a53f89cc5228c8dbb3`,
+binary SHA-256
+`448b662511a70f230aa74ffdce8f162e1b2798fbe8c9a9f9ab50c02aca45157f`.
+Seven directory tests and the replacement-FIFO child check passed, including
+anchor ownership, generation retention, truncation rejection and the unchanged
+temporary-decoder release test. Root product sources are unchanged. Build/test
+overlapped the separate JVM JFR diagnostic from 07:04:08 to 07:07:20 UTC; this
+limitation belongs to that diagnostic, not to a claimed performance gain.
+
+**Declared comparison.** After JVM execution, compilation and JFR export ended,
+`a65-f78-nodedata-anchor-native-20261130-a` started the unchanged b372 native
+suite against accepted a65, with the original sealed real64 graphs. Keep all
+73 cases, actual 64-graph request scope, concurrency four, complete response
+consumption, original warmup/pressure/isolated/capacity protocol and independent
+phase CPU/RSS constraints. The original driver is unchanged; its candidate
+identity explicitly records the source patch. No perf recorder runs during this
+comparison. Results and any decision to integrate an interface-based version
+remain pending; no improvement or regression recovery is claimed.
+
+**Do not integrate: the hypothesis is unsupported.** The original run ended
+with exit 1 and `suitePassed:false`. Its diagnostic launcher supplied a readable
+composite product identity rather than the required full lowercase SHA-256;
+the reviewed-semantics top-level gate rejected that metadata. Keep that failure,
+including every timing's `comparable:false`; do not relabel this as a passing
+suite or performance acceptance. The pre/post input seals and the other seven
+checks passed. Separate host inspection of all 73 pairs of original complete
+responses verified typed values, array order, query hashes, row counts and
+64-graph scope. That independent response evidence does not override the
+top-level failure.
+
+| Diagnostic phase | CPU seconds, baseline → candidate | Peak process RSS bytes, baseline → candidate |
+| --- | ---: | ---: |
+| loading | 35.03 → 36.46 | 3,965,489,152 → 3,965,833,216 |
+| first-use | 2.33 → 3.80 | 5,147,254,784 → 5,147,693,056 |
+| pressure | 10.45 → 8.82 | 5,196,365,824 → 5,199,347,712 |
+
+First-use CPU increased by 1.47 seconds; the proposed mapping reuse did not
+produce the intended recovery. Pressure p50 increased in 24 of 73 cases and
+p95 in 32. Group-count p95 was 147.780 → 93.981 ms (-53.799 ms), but
+broad-all-64/four-properties p95 was 7.072 → 42.750 ms (+35.678 ms).
+These are retained diagnostic observations, not accepted improvements. The a65
+arm itself differs materially from earlier runs; that variation neither
+isolates the patch's effect nor proves the remaining regression environmental.
+There is no follow-up run solely to repair metadata or obtain favorable values.
+The filename-based candidate remains outside the product branch.
+
+The original archive is
+`/private/tmp/graphite-nodedata-anchor-native/native-run.tar`, SHA-256
+`9fe326544846353a7b10b38612b2d0863d1ac7adc0a4f3c1852675a7d0dd5e7a`.
+`independent-analysis.json` alongside it retains every case and the distinct
+response-verification and failed-suite conclusions.
