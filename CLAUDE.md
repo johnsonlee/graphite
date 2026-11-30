@@ -1154,6 +1154,27 @@ more, from two causes nobody was looking at.
   under concurrency in both heads" was reported from three, and twelve rounds showed nothing
   for one case and overlapping ranges for the other. Say what the sample can carry, or wait.
 
+**A diff-relative count is blind to what the base wastes too** (Attempts 338 and 339).
+- Four attempts compared the candidate's instructions with the base's, function by function,
+  and brought every case below the base. The case the review still held above it spent 45% of
+  its request finishing groups: each group cloned its first row, renamed its aggregates,
+  rebuilt its output row by insertion and copied it back for an ORDER BY the query does not
+  have. The base does the same, so no comparison showed it. When a case is named and the diff
+  explains nothing, profile the case alone and read its largest inclusive costs against what
+  the query asks for.
+- Rows cloned from one another share one hasher, so a request has one SipHash key: in one
+  process in a few, two variable names fall on the same tag and every insertion compares
+  them, about 0.5% more instructions for the same binary. A count that differs only in
+  `HashTable::entry` and `memcmp`, with equal call counts, is that; repeat the process, do
+  not chase the function.
+- A mutation caught only by another module's test is a finding about your own test. The
+  comparison with the replaced implementation passed "every first row is kept" because the
+  out-of-order input sat on a group whose later rows merged over it. Put the distinguishing
+  input where nothing after it can restore the answer, and read which test failed, not only
+  that one did.
+- `rustfmt` changes a release binary (a panic's line number is in it). Count and name the
+  build of the tree that is committed, not the one from before formatting.
+
 ### A Second Server Is a Contract: Run the Suite That Compares Them
 
 The wiring view passed its unit tests, its end-to-end script and the MCP smoke test, and
