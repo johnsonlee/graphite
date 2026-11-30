@@ -1,0 +1,12 @@
+gradle exit=0
+run-1-A exit 0 wall 482.5 s; fork peak VmHWM 2.511 GiB; at peak RSS: anon 2.428 file 0.068 ; max anon 2.428 max file 0.12 ; fork cpu 659.89
+run-2-B exit 0 wall 398.4 s; fork peak VmHWM 2.597 GiB; at peak RSS: anon 2.434 file 0.163 ; max anon 2.434 max file 0.173 ; fork cpu 575.59
+run-3-B exit 0 wall 382.9 s; fork peak VmHWM 2.826 GiB; at peak RSS: anon 2.628 file 0.16 ; max anon 2.628 max file 0.179 ; fork cpu 546.06
+run-4-A exit 0 wall 445.9 s; fork peak VmHWM 3.235 GiB; at peak RSS: anon 3.017 file 0.218 ; max anon 3.021 max file 0.218 ; fork cpu 622.38
+run-5-A exit 0 wall 458.5 s; fork peak VmHWM 2.442 GiB; at peak RSS: anon 2.316 file 0.126 ; max anon 2.316 max file 0.146 ; fork cpu 639.92
+run-6-B exit 0 wall 392.9 s; fork peak VmHWM 2.702 GiB; at peak RSS: anon 2.536 file 0.105 ; max anon 2.536 max file 0.174 ; fork cpu 562.19
+run-7-B exit 0 wall 394.4 s; fork peak VmHWM 2.329 GiB; at peak RSS: anon 2.13 file 0.18 ; max anon 2.166 max file 0.18 ; fork cpu 572.26
+run-8-A exit 0 wall 465.5 s; fork peak VmHWM 2.52 GiB; at peak RSS: anon 2.381 file 0.138 ; max anon 2.381 max file 0.138 ; fork cpu 660.48
+run-9-A exit 0 wall 464.0 s; fork peak VmHWM 2.411 GiB; at peak RSS: anon 2.282 file 0.116 ; max anon 2.282 max file 0.136 ; fork cpu 653.87
+run-10-B exit 0 wall 388.4 s; fork peak VmHWM 2.152 GiB; at peak RSS: anon 2.033 file 0.091 ; max anon 2.057 max file 0.165 ; fork cpu 562.14
+construction-done 2026-11-30T11:12:00Z

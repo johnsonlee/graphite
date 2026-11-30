@@ -1,0 +1,1 @@
+Stopped by me 2026-11-30T03:17:41Z during block 2 (b2-C incomplete): blocks 1-2 already show bi-dataflow-optional-sinks slower on the head (15042->15439, 14664->15292 ms run medians), in line with the reviewer's C4 result; the head will change, so the protocol is rerun on the fixed head.

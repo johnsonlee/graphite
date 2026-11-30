@@ -1,0 +1,39 @@
+{
+ "arm": "C",
+ "binary": "/tmp/claude-0/base-bin-copy/graphite",
+ "tick": 100,
+ "stages": [
+  {
+   "stage": "first-use",
+   "requests": 4,
+   "wallSeconds": 25.866781957,
+   "peakRssAnonKb": 5134476,
+   "utime": 2264,
+   "stime": 284,
+   "minflt": 1181352,
+   "majflt": 29
+  },
+  {
+   "stage": "warmup",
+   "requests": 8,
+   "wallSeconds": 16.578537739,
+   "peakRssAnonKb": 9475408,
+   "utime": 5023,
+   "stime": 925,
+   "minflt": 2374339,
+   "majflt": 2697
+  },
+  {
+   "stage": "pressure",
+   "requests": 240,
+   "wallSeconds": 456.328210776,
+   "peakRssAnonKb": 10266892,
+   "utime": 154884,
+   "stime": 23472,
+   "minflt": 63288904,
+   "majflt": 1395
+  }
+ ],
+ "pressureSeed": 24,
+ "vmHwmKb": 11119152
+}

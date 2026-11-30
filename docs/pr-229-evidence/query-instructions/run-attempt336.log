@@ -1,0 +1,74 @@
+ready after 312s
+ 0 zero/global-wide-four-properties                        [331410, 349303, 314419, 375013, 369563] 321s
+ 1 zero/global-wide-class-pair                             [321768, 316863, 314496, 318604, 326590] 323s
+ 2 zero/global-wide-name-pair                              [324809, 320722, 307907, 320800, 307551] 326s
+ 3 zero/global-wide-caller-class                           [310556, 317752, 319126, 308498, 321022] 328s
+ 4 zero/global-wide-callee-class                           [314308, 309397, 326371, 307871, 309146] 330s
+ 5 zero/global-wide-provenance                             [325600, 324141, 324031, 337112, 327266] 332s
+ 6 zero/global-wide-aliased                                [331742, 317846, 314392, 323729, 330304] 335s
+ 7 zero/global-wide-parameterized-as-literal               [331325, 324984, 325928, 407255, 323371] 337s
+ 8 zero/global-wide-wrapped-case-insensitive               [359773, 343429, 347366, 372233, 357344] 339s
+ 9 zero/global-wide-wrapped-case-insensitive-distinct      [593194, 600560, 607864, 590477, 594580] 342s
+10 targeted/global-wide-four-properties                    [1629320, 1641507, 1637217, 1637905, 1658006] 344s
+11 targeted/global-wide-class-pair                         [1609487, 1640127, 1597974, 1637622, 1610119] 347s
+12 targeted/global-wide-name-pair                          [1597810, 1583609, 1640589, 1626500, 1595580] 349s
+13 targeted/global-wide-caller-class                       [1608167, 1600334, 1598273, 1610088, 1604194] 351s
+14 targeted/global-wide-callee-class                       [1596788, 1606574, 1611110, 1580827, 1615119] 354s
+15 targeted/global-wide-provenance                         [1681633, 1652496, 1700877, 1654008, 1639522] 356s
+16 targeted/global-wide-aliased                            [1654328, 1753536, 1627104, 1623989, 1642574] 359s
+17 targeted/global-wide-parameterized-as-literal           [1650408, 1638281, 1645940, 1628654, 1627906] 361s
+18 targeted/global-wide-wrapped-case-insensitive           [1675940, 1647100, 1636988, 1644073, 1656984] 364s
+19 targeted/global-wide-wrapped-case-insensitive-distinct  [2181622, 2173293, 2212725, 2191983, 2196080] 366s
+20 dense/global-wide-four-properties                       [15433296, 15380715, 15282652, 15297769, 15469074] 369s
+21 dense/global-wide-class-pair                            [15043875, 14965052, 14948269, 14963878, 14958868] 372s
+22 dense/global-wide-name-pair                             [14872895, 15085083, 14880800, 14958338, 14904315] 375s
+23 dense/global-wide-caller-class                          [14787181, 14832649, 14783861, 14788221, 14772945] 377s
+24 dense/global-wide-callee-class                          [14777378, 14742502, 14826575, 14771257, 14749923] 380s
+25 dense/global-wide-provenance                            [15436142, 15415006, 15414746, 15371152, 15539712] 383s
+26 dense/global-wide-aliased                               [15297050, 15273232, 15389640, 15285906, 15191631] 386s
+27 dense/global-wide-parameterized-as-literal              [15297386, 15301857, 15346354, 15222947, 15258420] 389s
+28 dense/global-wide-wrapped-case-insensitive              [16565721, 16520899, 16490226, 16471667, 16499497] 391s
+29 dense/global-wide-wrapped-case-insensitive-distinct     [46732300, 46729124, 46738088, 46742909, 46617535] 395s
+30 localized-early/global-wide-four-properties             [1697016, 1659974, 1695082, 1727032, 1660537] 398s
+31 localized-middle/global-wide-four-properties            [2718729, 2725566, 2738890, 2702793, 2716572] 400s
+32 localized-late/global-wide-four-properties              [3134239, 3133087, 3148345, 3103768, 3109400] 403s
+33 broad-all-64/global-wide-four-properties                [15284945, 15242298, 15329165, 15238270, 15275783] 405s
+34 schema-label-histogram                                  [4559837, 4553094, 4567775, 4604878, 4558643] 408s
+35 schema-key-histogram                                    [10147194, 10174885, 10099267, 10140754, 10090342] 411s
+36 schema-relationship-histogram                           [2182747341, 2182538706, 2182379413, 2182512593, 2182335423] 475s
+37 shape-wide-contains                                     [1639565, 1647502, 1658671, 1642258, 1643257] 478s
+38 shape-label-scan-callsite                               [2717621, 2690016, 2694267, 2678818, 2682760] 480s
+39 shape-label-scan-method                                 [2295983, 2295742, 2296452, 2280853, 2287750] 482s
+40 shape-label-scan-constant                               [2212007, 2211590, 2278871, 2212419, 2201144] 485s
+41 shape-label-scan-field                                  [2198451, 2188514, 2198416, 2197012, 2181520] 487s
+42 shape-all-nodes                                         [6909428, 6906199, 6887914, 6905159, 6936348] 490s
+43 shape-equality                                          [851529, 832998, 821770, 830707, 830268] 492s
+44 shape-inequality                                        [2454054, 2460321, 2476299, 2440188, 2446828] 495s
+45 shape-id-lookup                                         [346375, 342143, 354869, 352757, 338573] 497s
+46 shape-in-list                                           [1122451, 1113124, 1117530, 1110789, 1117244] 500s
+47 shape-null-check                                        [2559497, 2571084, 2558499, 2554685, 2549367] 502s
+48 shape-regex                                             [1784783, 1778398, 1797859, 1783437, 1776318] 505s
+49 shape-one-hop                                           [3952298, 3942193, 3936025, 3947868, 3927607] 507s
+50 shape-one-hop-typed                                     [3382727, 3386101, 3376103, 3372269, 3380188] 509s
+51 shape-two-hop                                           [3560571, 3549540, 3574931, 3530914, 3555592] 512s
+52 shape-incoming                                          [3870720, 3836261, 3860836, 3845129, 3863098] 514s
+53 shape-var-length                                        [2802347, 2793318, 2784061, 2792967, 2783372] 517s
+54 shape-path                                              [4185959, 4224743, 4216075, 4219568, 4211805] 519s
+55 shape-traverse-filtered                                 [4128029, 4097505, 4072267, 4072532, 4066365] 522s
+56 shape-count-all                                         [201165, 208287, 197197, 193675, 210735] 524s
+57 shape-count-label                                       [192135, 200456, 191893, 190264, 192177] 527s
+58 shape-group-count                                       [329079433, 329107923, 329068363, 329105080, 329053255] 543s
+59 shape-distinct                                          [50088579, 50041929, 50032384, 49929965, 49944572] 548s
+60 shape-collect                                           [246100, 245619, 239180, 247642, 238079] 558s
+61 shape-count-traversal                                   [2173925826, 2173948493, 2174012608, 2173940268, 2173950057] 619s
+62 shape-order-by                                          [3400357, 3394660, 3358255, 3361190, 3347412] 628s
+63 shape-order-by-desc                                     [1865074, 1848739, 1845756, 1844509, 1850774] 637s
+64 shape-skip                                              [8990242, 8849265, 8836848, 8819651, 8758065] 640s
+65 shape-function-calls                                    [13164302, 13161369, 13171803, 13213430, 13165915] 643s
+66 shape-case-expr                                         [2165597, 2195627, 2171856, 2172972, 2172904] 645s
+67 shape-coalesce                                          [7454484, 7450587, 7440100, 7440902, 7444100] 648s
+68 shape-labels-fn                                         [7685225, 7692091, 7681603, 7669133, 7678718] 651s
+69 shape-with-filter                                       [2684705, 2692051, 2679300, 2684556, 2691665] 653s
+70 shape-with-aggregate                                    [335801497, 335788024, 335782270, 335786223, 335844786] 663s
+71 shape-cartesian                                         [639493, 638465, 617977, 627322, 641987] 665s
+72 shape-union                                             [1984058, 1979321, 1967098, 1952336, 1975744] 668s

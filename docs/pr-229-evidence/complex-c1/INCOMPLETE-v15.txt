@@ -1,0 +1,8 @@
+Second execution (v2.15.0-produced corpus), stopped by the author at 2026-11-30T05:30Z after block 3 of 6
+(nine complete runs: runs/b1-*, b2-*, b3-*). Reason: a source-level cause was found by instruction counts while
+the run was in flight (Graph::node_offset's bound, inlining drift in the compact OPTIONAL path) and the head is
+about to change, so the remaining blocks would have measured a head that will not be merged. The decision was
+taken after looking at the per-run medians of blocks 1 and 2 and at the first three requests of b3-B.
+runs-stopped-at-b3/b4-C, b4-B and b4-A are what the stop left of block 4 (the server of b4-C was killed, b4-B
+and b4-A then found no server); none is a run of the protocol. The declared statistics need six blocks and are not claimed
+for this execution; the nine runs are kept as they are.

@@ -1,0 +1,61 @@
+[
+    {
+        "jmhVersion" : "1.37",
+        "benchmark" : "io.johnsonlee.graphite.webgraph.Fixture64BuildBenchmark.buildAndSaveDistinctRealGraphs",
+        "mode" : "ss",
+        "threads" : 1,
+        "forks" : 1,
+        "jvm" : "/usr/lib/jvm/java-21-openjdk-amd64/bin/java",
+        "jvmArgs" : [
+            "-Xmx4g",
+            "-XX:+UseG1GC",
+            "-Dgraphite.correctness.only=true",
+            "-XX:+ExitOnOutOfMemoryError",
+            "-Dgraphite.fixture64.output=/tmp/claude-0/con/run-10-B/graphs",
+            "-Dandroid.jar.path=/tmp/claude-0/p6/fixtures/android.jar",
+            "-Dtika.jar.path=/tmp/claude-0/p6/fixtures/tika.jar",
+            "-Dhive.jar.path=/tmp/claude-0/p6/fixtures/hive.jar",
+            "-Dkotlin.compiler.jar.path=/tmp/claude-0/p6/fixtures/kotlin-compiler.jar",
+            "-Djava.io.tmpdir=/tmp/claude-0/con/run-10-B/tmp"
+        ],
+        "jdkVersion" : "21.0.13.0.3",
+        "vmName" : "OpenJDK 64-Bit Server VM",
+        "vmVersion" : "21.0.13.0.3+1-1-24.04.1-Ubuntu",
+        "warmupIterations" : 0,
+        "warmupTime" : "single-shot",
+        "warmupBatchSize" : 1,
+        "measurementIterations" : 1,
+        "measurementTime" : "single-shot",
+        "measurementBatchSize" : 1,
+        "primaryMetric" : {
+            "score" : 387513.81319,
+            "scoreError" : "NaN",
+            "scoreConfidence" : [
+                "NaN",
+                "NaN"
+            ],
+            "scorePercentiles" : {
+                "0.0" : 387513.81319,
+                "50.0" : 387513.81319,
+                "90.0" : 387513.81319,
+                "95.0" : 387513.81319,
+                "99.0" : 387513.81319,
+                "99.9" : 387513.81319,
+                "99.99" : 387513.81319,
+                "99.999" : 387513.81319,
+                "99.9999" : 387513.81319,
+                "100.0" : 387513.81319
+            },
+            "scoreUnit" : "ms/op",
+            "rawData" : [
+                [
+                    387513.81319
+                ]
+            ]
+        },
+        "secondaryMetrics" : {
+        }
+    }
+]
+
+

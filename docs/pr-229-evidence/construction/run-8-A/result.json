@@ -1,0 +1,23 @@
+{
+ "label": "run-8-A",
+ "exit": 0,
+ "wall_s": 465.5,
+ "peak": {
+  "VmHWM": 2705305600,
+  "VmRSS": 2705305600,
+  "at_peak_rss": {
+   "VmHWM": 2705305600,
+   "VmRSS": 2705305600,
+   "RssAnon": 2556997632,
+   "RssFile": 148307968,
+   "RssShmem": 0,
+   "cpu_s": 575.63,
+   "t": 399.9
+  },
+  "RssAnon": 2556997632,
+  "RssFile": 148307968,
+  "RssShmem": 0,
+  "cpu_s": 660.48
+ },
+ "samples": 929
+}

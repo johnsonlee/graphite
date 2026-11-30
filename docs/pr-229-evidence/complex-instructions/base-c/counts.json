@@ -1,0 +1,24 @@
+[
+ {
+  "case": "bi-dataflow-optional-sinks",
+  "instructions": [
+   13044494792
+  ],
+  "bytes": 1147,
+  "responseSha256": [
+   "366091f7624253e58f109819b0d0000ac8420f534e4981d21293217e7dd026f1",
+   "366091f7624253e58f109819b0d0000ac8420f534e4981d21293217e7dd026f1"
+  ]
+ },
+ {
+  "case": "bi-caller-dependency-rollup",
+  "instructions": [
+   4264353405
+  ],
+  "bytes": 17256,
+  "responseSha256": [
+   "10abe7157e55e446cd17456d4044982a21f540510022e91ea26cbfdbe7c8ab34",
+   "10abe7157e55e446cd17456d4044982a21f540510022e91ea26cbfdbe7c8ab34"
+  ]
+ }
+]

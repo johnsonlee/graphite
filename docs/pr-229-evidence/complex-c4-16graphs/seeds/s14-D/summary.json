@@ -1,0 +1,39 @@
+{
+ "arm": "D",
+ "binary": "/tmp/claude-0/fix-bin/graphite-336",
+ "tick": 100,
+ "stages": [
+  {
+   "stage": "first-use",
+   "requests": 6,
+   "wallSeconds": 11.926176054,
+   "peakRssAnonKb": 2305804,
+   "utime": 1018,
+   "stime": 160,
+   "minflt": 843211,
+   "majflt": 0
+  },
+  {
+   "stage": "warmup",
+   "requests": 12,
+   "wallSeconds": 7.886505247,
+   "peakRssAnonKb": 3679936,
+   "utime": 2165,
+   "stime": 354,
+   "minflt": 1699074,
+   "majflt": 0
+  },
+  {
+   "stage": "pressure",
+   "requests": 600,
+   "wallSeconds": 345.289744407,
+   "peakRssAnonKb": 5153312,
+   "utime": 115427,
+   "stime": 19884,
+   "minflt": 70700604,
+   "majflt": 0
+  }
+ ],
+ "pressureSeed": 14,
+ "vmHwmKb": 5435700
+}

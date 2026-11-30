@@ -1,0 +1,23 @@
+{
+ "label": "run-6-B",
+ "exit": 0,
+ "wall_s": 392.9,
+ "peak": {
+  "VmHWM": 2901549056,
+  "VmRSS": 2835501056,
+  "at_peak_rss": {
+   "VmHWM": 2901549056,
+   "VmRSS": 2835501056,
+   "RssAnon": 2723160064,
+   "RssFile": 112340992,
+   "RssShmem": 0,
+   "cpu_s": 500.73,
+   "t": 347.9
+  },
+  "RssAnon": 2723160064,
+  "RssFile": 186720256,
+  "RssShmem": 0,
+  "cpu_s": 562.19
+ },
+ "samples": 784
+}

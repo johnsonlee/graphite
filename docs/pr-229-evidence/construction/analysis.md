@@ -1,0 +1,23 @@
+- run-1-A: exit 0, peak VmHWM 2,695,770,112 B (2.511 GiB), fork CPU 659.9 s, wall 482.5 s
+- run-2-B: exit 0, peak VmHWM 2,788,810,752 B (2.597 GiB), fork CPU 575.6 s, wall 398.4 s
+- run-3-B: exit 0, peak VmHWM 3,034,771,456 B (2.826 GiB), fork CPU 546.1 s, wall 382.9 s
+- run-4-A: exit 0, peak VmHWM 3,473,891,328 B (3.235 GiB), fork CPU 622.4 s, wall 445.9 s
+- run-5-A: exit 0, peak VmHWM 2,621,714,432 B (2.442 GiB), fork CPU 639.9 s, wall 458.5 s
+- run-6-B: exit 0, peak VmHWM 2,901,549,056 B (2.702 GiB), fork CPU 562.2 s, wall 392.9 s
+- run-7-B: exit 0, peak VmHWM 2,500,808,704 B (2.329 GiB), fork CPU 572.3 s, wall 394.4 s
+- run-8-A: exit 0, peak VmHWM 2,705,305,600 B (2.520 GiB), fork CPU 660.5 s, wall 465.5 s
+- run-9-A: exit 0, peak VmHWM 2,589,032,448 B (2.411 GiB), fork CPU 653.9 s, wall 464.0 s
+- run-10-B: exit 0, peak VmHWM 2,310,455,296 B (2.152 GiB), fork CPU 562.1 s, wall 388.4 s
+- peak VmHWM, A (base 70f908c) (n=5): median 2.511 GiB, min 2.411, max 3.235; max/min +34.2%
+- peak VmHWM, B (head 2e68eda) (n=5): median 2.597 GiB, min 2.152, max 2.826; max/min +31.3%
+- peak VmHWM, ratio of medians B/A: +3.45%
+- peak VmHWM, limit 5%: INDETERMINATE
+- peak VmHWM, limit 10%: INDETERMINATE
+- fork CPU, A (base 70f908c) (n=5): median 653.870 s, min 622.380, max 660.480; max/min +6.1%
+- fork CPU, B (head 2e68eda) (n=5): median 562.190 s, min 546.060, max 575.590; max/min +5.4%
+- fork CPU, ratio of medians B/A: -14.02%
+- fork CPU, limit 5%: PASS
+- fork CPU, limit 10%: PASS
+- wall, A (base 70f908c) (n=5): median 464.000 s, min 445.900, max 482.500; max/min +8.2%
+- wall, B (head 2e68eda) (n=5): median 392.900 s, min 382.900, max 398.400; max/min +4.0%
+- wall, ratio of medians B/A: -15.32%

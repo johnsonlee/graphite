@@ -1,0 +1,32 @@
+[
+  {
+    "id": "bi-caller-dependency-rollup",
+    "query": "MATCH (n:CallSite) WITH n.graphId AS graph, n.caller_class AS caller, n.callee_class AS target, count(*) AS calls RETURN graph, caller, sum(calls) AS calls, count(*) AS targets ORDER BY calls DESC, graph, caller LIMIT 100",
+    "sha256": "1a9bb9aa2d925adce57df8131584d4efc8ba94ccdb2b232f2e7c7845c1a4bed4"
+  },
+  {
+    "id": "bi-global-target-support",
+    "query": "MATCH (n:CallSite) WITH n.graphId AS graph, n.caller_class AS caller, n.callee_class AS target, count(*) AS calls RETURN target, count(DISTINCT graph) AS graphs, count(*) AS caller_graph_pairs, sum(calls) AS calls ORDER BY calls DESC, target LIMIT 100",
+    "sha256": "192087fc7f97a4a22b2324a16d9722c50d207784d7d3962a1279218e832424d6"
+  },
+  {
+    "id": "bi-two-hop-dataflow",
+    "query": "MATCH (a:CallSite)-[:DATAFLOW]->(b)-[:DATAFLOW]->(c) RETURN a.graphId AS graph, count(*) AS paths, count(DISTINCT a) AS starts, count(DISTINCT c) AS destinations ORDER BY paths DESC, graph LIMIT 100",
+    "sha256": "bbe89d995147a486af06c0436f3428d85fc2199483f6fce4ed187d9c1d327a07"
+  },
+  {
+    "id": "bi-dataflow-degree-histogram",
+    "query": "MATCH (a:CallSite)-[:DATAFLOW]->(b) WITH a.graphId AS graph, a AS source, count(*) AS degree RETURN graph, degree, count(*) AS sources ORDER BY graph, degree LIMIT 100",
+    "sha256": "28fa6c54b5f2753fba5c6d2557c7b272110ea4788c3217ea1b00b722261b7cd6"
+  },
+  {
+    "id": "bi-dataflow-optional-sinks",
+    "query": "MATCH (a:CallSite) OPTIONAL MATCH (a)-[:DATAFLOW]->(b) WITH a.graphId AS graph, a AS source, count(b) AS degree RETURN graph, count(*) AS sources, sum(degree) AS edges, sum(CASE WHEN degree = 0 THEN 1 ELSE 0 END) AS sinks ORDER BY graph LIMIT 100",
+    "sha256": "9de5d312149c971aa3db851bf56af18232713be9173d5ff2394126a8d641a7ab"
+  },
+  {
+    "id": "bi-dependency-co-use",
+    "query": "MATCH (n:CallSite) WITH n.graphId AS graph, n.caller_class AS caller, collect(DISTINCT n.callee_class) AS targets UNWIND targets AS left_target UNWIND targets AS right_target WITH graph, caller, left_target, right_target WHERE left_target < right_target RETURN left_target, right_target, count(*) AS caller_graph_pairs, count(DISTINCT graph) AS graphs ORDER BY caller_graph_pairs DESC, left_target, right_target LIMIT 100",
+    "sha256": "36a1532bfe41b0f18e8dcf9eeba96ff7418e8dee39cde2ed2cefb42d75154266"
+  }
+]
