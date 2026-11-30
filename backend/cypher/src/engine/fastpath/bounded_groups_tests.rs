@@ -464,3 +464,299 @@ fn cached_certificate_cancellation_and_timeout_precede_zero_limit() {
         }
     }
 }
+
+// Independent persisted Java string-table writer, ratio=1, UTF-16 code units.
+fn utf(out: &mut Vec<u8>, value: &str) {
+    out.extend((value.len() as u16).to_be_bytes());
+    out.extend(value.as_bytes());
+}
+fn descriptor(out: &mut Vec<u8>, name: &str, fields: &[(u8, &str)]) {
+    out.push(0x72);
+    utf(out, name);
+    out.extend(0i64.to_be_bytes());
+    out.push(2);
+    out.extend((fields.len() as u16).to_be_bytes());
+    for (kind, name) in fields {
+        out.push(*kind);
+        utf(out, name);
+        if *kind == b'L' || *kind == b'[' {
+            out.push(0x74);
+            utf(out, "Ljava/lang/Object;");
+        }
+    }
+    out.extend([0x78, 0x70]);
+}
+fn serialized(units: &[Vec<u16>]) -> Vec<u8> {
+    let mut out = vec![0xac, 0xed, 0, 5, 0x73];
+    descriptor(
+        &mut out,
+        "it.unimi.dsi.util.FrontCodedStringList",
+        &[(b'Z', "utf8"), (b'L', "charFrontCodedList")],
+    );
+    out.extend([0, 0x73]);
+    descriptor(
+        &mut out,
+        "it.unimi.dsi.fastutil.chars.CharArrayFrontCodedList",
+        &[(b'I', "n"), (b'I', "ratio"), (b'[', "array")],
+    );
+    out.extend((units.len() as i32).to_be_bytes());
+    out.extend(1i32.to_be_bytes());
+    out.push(0x75);
+    descriptor(&mut out, "[C", &[]);
+    out.extend((units.iter().map(|s| s.len() + 1).sum::<usize>() as i32).to_be_bytes());
+    for value in units {
+        assert!(value.len() < 0x8000);
+        out.extend((value.len() as u16).to_be_bytes());
+        for unit in value {
+            out.extend(unit.to_be_bytes());
+        }
+    }
+    out
+}
+
+// Correctness-only mutations of real persisted CallSite records. Rebuild the
+// optional CSR from those records, never from the merge implementation.
+fn text_variant(graph: &Graph, texts: &[&str], extra: &[&str]) -> (Variant, Arc<Graph>) {
+    let ids = &graph.ids_by_tag(TAG_CALL_SITE_NODE)[..texts.len()];
+    let (path, stale) = variant(graph, ids, false, None);
+    drop(stale);
+    let mut dictionary = (0..graph.strings().len())
+        .map(|sid| graph.strings().get(sid))
+        .chain(texts.iter().chain(extra).copied())
+        .collect::<Vec<_>>();
+    dictionary.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    dictionary.dedup();
+    for file in [
+        "graph.strings",
+        "graph.strings.identity",
+        "graph.nodedata",
+        "graph.callsite-string-index",
+        "graph.callsite-string-content.identity",
+    ] {
+        let file = path.0.join(file);
+        if file.exists() {
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+    let units = dictionary
+        .iter()
+        .map(|text| text.encode_utf16().collect())
+        .collect::<Vec<_>>();
+    std::fs::write(path.0.join("graph.strings"), serialized(&units)).unwrap();
+    let mut data = graph.nodedata().to_vec();
+    for (&id, text) in ids.iter().zip(texts) {
+        let sid = dictionary.iter().position(|entry| entry == text).unwrap() as u32;
+        let start = graph.node_offset(id).unwrap() + graphite_storage::node::NODE_HEADER_BYTES;
+        let mut method = start;
+        for _ in 0..2 {
+            let params = i32::from_be_bytes(data[method + 8..method + 12].try_into().unwrap())
+                .max(0) as usize;
+            // Keep parameter/return texts intact after inserting new dictionary entries.
+            for at in (method + 12..=method + 12 + params * 4).step_by(4) {
+                let old_sid = u32::from_be_bytes(data[at..at + 4].try_into().unwrap());
+                let old_text = graph.str(old_sid);
+                let new_sid = dictionary
+                    .iter()
+                    .position(|entry| *entry == old_text)
+                    .unwrap() as u32;
+                data[at..at + 4].copy_from_slice(&new_sid.to_be_bytes());
+            }
+            for at in [method, method + 4] {
+                data[at..at + 4].copy_from_slice(&sid.to_be_bytes());
+            }
+            method += 16 + params * 4;
+        }
+    }
+    std::fs::write(path.0.join("graph.nodedata"), data).unwrap();
+    let loaded = Arc::new(Graph::load(&path.0).unwrap());
+    for (&id, text) in ids.iter().zip(texts) {
+        use graphite_storage::node::NodeKind;
+        let NodeKind::CallSite {
+            caller: old_caller,
+            callee: old_callee,
+            line: old_line,
+            receiver: old_receiver,
+            arguments: old_arguments,
+            ..
+        } = graph.node(id).unwrap().kind
+        else {
+            panic!("real CallSite")
+        };
+        let NodeKind::CallSite {
+            caller,
+            callee,
+            line,
+            receiver,
+            arguments,
+            ..
+        } = loaded.node(id).unwrap().kind
+        else {
+            panic!("preserved CallSite")
+        };
+        assert_eq!(
+            (line, receiver, arguments),
+            (old_line, old_receiver, old_arguments)
+        );
+        for (new, old) in [(caller, old_caller), (callee, old_callee)] {
+            assert_eq!(loaded.str(new.declaring_class), *text);
+            assert_eq!(loaded.str(new.name), *text);
+            assert_eq!(loaded.str(new.return_type), graph.str(old.return_type));
+            assert_eq!(
+                new.parameter_types
+                    .iter()
+                    .map(|sid| loaded.str(*sid))
+                    .collect::<Vec<_>>(),
+                old.parameter_types
+                    .iter()
+                    .map(|sid| graph.str(*sid))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+    assert!(loaded
+        .validated_ordered_call_site(2, || Ok::<_, ()>(()))
+        .unwrap()
+        .is_some());
+    (path, loaded)
+}
+
+#[test]
+fn merge_unicode_dictionaries_with_different_ids_and_interleaved_exhaustion() {
+    let Some(graph) = fixture() else { return };
+    let (_a, a) = text_variant(&graph, &["\u{e000}", "a", "\u{10000}", "\u{10000}"], &[]);
+    let (_b, b) = text_variant(&graph, &["\u{10000}", "z", "\u{e000}"], &["\u{ff}"]);
+    let (_c, c) = text_variant(&graph, &["a", "\u{e000}", "z", "z"], &["\u{fe}", "\u{fd}"]);
+    assert_ne!(
+        a.strings().index_of("\u{10000}"),
+        b.strings().index_of("\u{10000}")
+    );
+    let ex = Executor::new(
+        vec![
+            Source {
+                id: Arc::from("z-first"),
+                graph: a,
+            },
+            Source {
+                id: Arc::from("a-second"),
+                graph: b,
+            },
+            Source {
+                id: Arc::from("middle"),
+                graph: c,
+            },
+        ],
+        true,
+    );
+    for descending in [false, true] {
+        for limit in [0, 1, 2, 10] {
+            for minimum in [None, Some(2), Some(3)] {
+                let actual =
+                    bounded_call_site_groups(&ex, 2, &columns(), limit, minimum, descending)
+                        .unwrap()
+                        .unwrap();
+                let mut expected = raw(&ex, 2, 100, descending);
+                expected.rows.retain(|row| match row["c"] {
+                    Value::Int(count) => minimum.is_none_or(|min| count > min),
+                    _ => panic!("count must be an integer"),
+                });
+                expected.rows.truncate(limit);
+                same(&actual, &expected);
+            }
+        }
+    }
+    let actual = bounded_call_site_groups(&ex, 2, &columns(), 10, None, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        actual
+            .rows
+            .iter()
+            .map(|row| (
+                row["value"].as_str().unwrap(),
+                match row["c"] {
+                    Value::Int(n) => n,
+                    _ => panic!("integer"),
+                }
+            ))
+            .collect::<Vec<_>>(),
+        [("\u{e000}", 3), ("\u{10000}", 3), ("z", 3), ("a", 2)]
+    );
+    assert_eq!(
+        QueryResult::graph_ids(&actual.rows[0]),
+        ["a-second", "middle", "z-first"]
+    );
+}
+
+#[test]
+fn merge_cancellation_and_timeout_after_partial_progress_never_complete() {
+    let Some(graph) = fixture() else { return };
+    let (_path, changed) = text_variant(&graph, &["a", "b", "c"], &[]);
+    for timeout in [false, true] {
+        let token = CancelToken::new();
+        let ex = Executor::new(sources(&changed, &["first", "second", "third"]), true)
+            .with_cancel(token.clone());
+        let mut seen = 0;
+        let result = merge_groups(&ex, 2, &mut |_, _| {
+            seen += 1;
+            if seen == 1 {
+                if timeout {
+                    token.timeout(60_000);
+                } else {
+                    token.cancel();
+                }
+            }
+            Ok(())
+        });
+        assert!(seen >= 1);
+        assert!(matches!(
+            result,
+            Err(CypherError::Cancelled | CypherError::Timeout(60_000))
+        ));
+        let retry = Executor::new(ex.sources.clone(), true);
+        same(
+            &bounded_call_site_groups(&retry, 2, &columns(), 3, None, true)
+                .unwrap()
+                .unwrap(),
+            &raw(&retry, 2, 3, true),
+        );
+    }
+}
+
+#[test]
+fn direct_and_ancestor_work_budgets_keep_hash_aggregation() {
+    let Some(graph) = fixture() else { return };
+    let (_path, changed) = text_variant(&graph, &["a", "b", "a"], &[]);
+    for inherited in [false, true] {
+        for limit in [0, 1, 100_000] {
+            let budget = CancelToken::child_with_limits(CancelToken::new(), 60_000, limit);
+            let token = if inherited {
+                Arc::new(CancelToken {
+                    parent: Some(budget.clone()),
+                    ..CancelToken::default()
+                })
+            } else {
+                budget.clone()
+            };
+            let ex = Executor::new(sources(&changed, &["first", "second", "third"]), true)
+                .with_cancel(token);
+            let before = MERGES.with(|count| count.get());
+            let actual = bounded_call_site_groups(&ex, 2, &columns(), 10, None, true);
+            assert_eq!(MERGES.with(|count| count.get()), before);
+            if limit == 100_000 {
+                let unbudgeted = Executor::new(ex.sources.clone(), true);
+                same(&actual.unwrap().unwrap(), &raw(&unbudgeted, 2, 10, true));
+            } else {
+                assert!(matches!(actual, Err(CypherError::BudgetExceeded(_))));
+            }
+            assert!(
+                budget
+                    .work
+                    .as_ref()
+                    .unwrap()
+                    .consumed
+                    .load(Ordering::Relaxed)
+                    > 0
+            );
+        }
+    }
+}

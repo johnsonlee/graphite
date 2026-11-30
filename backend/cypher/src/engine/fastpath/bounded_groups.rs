@@ -61,52 +61,16 @@ pub(in crate::engine) fn bounded_call_site_groups(
             return Ok(None);
         }
     }
-    let mut groups: HashMap<&str, Group> = HashMap::new();
-    for (source_number, source) in ex.sources.iter().enumerate() {
-        ex.cancel.check()?;
-        if source.graph.count_by_tag(TAG_CALL_SITE_NODE) == 0 {
-            continue;
-        }
-        let Some(index) = source.graph.call_site_index() else {
-            return Ok(None);
-        };
-        let Some(values) = index.property_values(field, false) else {
-            return Ok(None);
-        };
-        for (sid, nodes) in values {
-            ex.tick()?;
-            let Some(first_node) = nodes.first() else {
-                return Ok(None);
-            };
-            let Ok(count) = i64::try_from(nodes.len()) else {
-                return Ok(None);
-            };
-            let value = source.graph.str(sid);
-            let first = (source_number, first_node);
-            match groups.entry(value) {
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    let group = entry.get_mut();
-                    let Some(count) = group.count.checked_add(count) else {
-                        return Ok(None);
-                    };
-                    group.count = count;
-                    group.first = group.first.min(first);
-                }
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(Group { count, first });
-                }
-            }
-        }
-    }
-    // A rank is unique: the complete CSR proof makes node IDs ascending and
-    // disjoint, so two distinct values cannot have the same first source/node.
-    // This restores raw first-encounter order without sorting each source's groups.
-    // A max heap holds the worst selected rank; smaller ranks are better.
+    // Preserve the existing checkpoint order for direct and inherited budgets.
+    // Ordinary requests merge certified, strictly ordered source dictionaries.
     let mut winners = BinaryHeap::new();
-    for (value, group) in groups {
+    // Complete proofs make first source/node ranks unique. Preserve raw encounter
+    // order (including count ties), never the merge's dictionary order. The max
+    // heap retains the worst selected rank; smaller ranks are better.
+    let mut select = |value, group: Group| -> CypherResult<()> {
         ex.tick()?;
         if limit == 0 || minimum_exclusive.is_some_and(|min| group.count <= min) {
-            continue;
+            return Ok(());
         }
         let rank = (
             if descending_count { -group.count } else { 0 },
@@ -119,6 +83,51 @@ pub(in crate::engine) fn bounded_call_site_groups(
         } else if rank < winners.peek().unwrap().0 {
             *winners.peek_mut().unwrap() = winner;
         }
+        Ok(())
+    };
+    if ex.has_work_budget() {
+        let mut groups: HashMap<&str, Group> = HashMap::new();
+        for (source_number, source) in ex.sources.iter().enumerate() {
+            ex.cancel.check()?;
+            if source.graph.count_by_tag(TAG_CALL_SITE_NODE) == 0 {
+                continue;
+            }
+            let Some(index) = source.graph.call_site_index() else {
+                return Ok(None);
+            };
+            let Some(values) = index.property_values(field, false) else {
+                return Ok(None);
+            };
+            for (sid, nodes) in values {
+                ex.tick()?;
+                let Some(first_node) = nodes.first() else {
+                    return Ok(None);
+                };
+                let Ok(count) = i64::try_from(nodes.len()) else {
+                    return Ok(None);
+                };
+                let value = source.graph.str(sid);
+                let first = (source_number, first_node);
+                match groups.entry(value) {
+                    std::collections::hash_map::Entry::Occupied(mut entry) => {
+                        let group = entry.get_mut();
+                        let Some(count) = group.count.checked_add(count) else {
+                            return Ok(None);
+                        };
+                        group.count = count;
+                        group.first = group.first.min(first);
+                    }
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(Group { count, first });
+                    }
+                }
+            }
+        }
+        for (value, group) in groups {
+            select(value, group)?;
+        }
+    } else if merge_groups(ex, field, &mut select)?.is_none() {
+        return Ok(None);
     }
     let mut selected = Vec::with_capacity(winners.len());
     while let Some(winner) = winners.pop() {
@@ -166,8 +175,122 @@ pub(in crate::engine) fn bounded_call_site_groups(
     }))
 }
 
+/// One current header per source. Java's UTF-16 order differs from UTF-8 order
+/// for supplementary characters, so only two ASCII strings use byte ordering.
+struct Header<'a> {
+    value: &'a str,
+    ascii: bool,
+    source: usize,
+    group: Group,
+}
+
+impl PartialEq for Header<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source && self.value == other.value
+    }
+}
+impl Eq for Header<'_> {}
+impl PartialOrd for Header<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Header<'_> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let text = if self.ascii && other.ascii {
+            self.value.cmp(other.value)
+        } else {
+            graphite_storage::strings::java_cmp(self.value, other.value)
+        };
+        // BinaryHeap is a max heap; source ordinal makes equal text deterministic.
+        text.then_with(|| self.source.cmp(&other.source)).reverse()
+    }
+}
+
+fn merge_groups<'a>(
+    ex: &'a Executor,
+    field: usize,
+    select: &mut impl FnMut(&'a str, Group) -> CypherResult<()>,
+) -> CypherResult<Option<()>> {
+    #[cfg(test)]
+    MERGES.with(|count| count.set(count.get() + 1));
+    let mut cursors = Vec::with_capacity(ex.sources.len());
+    let mut heads = BinaryHeap::new();
+    for (number, source) in ex.sources.iter().enumerate() {
+        ex.cancel.check()?;
+        let cursor = if source.graph.count_by_tag(TAG_CALL_SITE_NODE) == 0 {
+            None
+        } else {
+            let Some(index) = source.graph.call_site_index() else {
+                return Ok(None);
+            };
+            let Some(values) = index.property_values(field, false) else {
+                return Ok(None);
+            };
+            Some(values)
+        };
+        cursors.push(cursor);
+        if !advance_header(ex, number, &mut cursors[number], &mut heads)? {
+            return Ok(None);
+        }
+    }
+    while let Some(header) = heads.pop() {
+        let value = header.value;
+        let mut group = header.group;
+        if !advance_header(ex, header.source, &mut cursors[header.source], &mut heads)? {
+            return Ok(None);
+        }
+        while heads.peek().is_some_and(|next| next.value == value) {
+            let next = heads.pop().unwrap();
+            let Some(count) = group.count.checked_add(next.group.count) else {
+                return Ok(None);
+            };
+            group.count = count;
+            group.first = group.first.min(next.group.first);
+            if !advance_header(ex, next.source, &mut cursors[next.source], &mut heads)? {
+                return Ok(None);
+            }
+        }
+        select(value, group)?;
+    }
+    ex.cancel.check()?;
+    Ok(Some(()))
+}
+
+fn advance_header<'a>(
+    ex: &'a Executor,
+    source: usize,
+    cursor: &mut Option<graphite_storage::callsite_index::PropertyValues<'a>>,
+    heads: &mut BinaryHeap<Header<'a>>,
+) -> CypherResult<bool> {
+    let Some((sid, nodes)) = cursor.as_mut().and_then(Iterator::next) else {
+        return Ok(true);
+    };
+    ex.tick()?;
+    let Some(first) = nodes.first() else {
+        return Ok(false);
+    };
+    let Ok(count) = i64::try_from(nodes.len()) else {
+        return Ok(false);
+    };
+    let value = ex.sources[source].graph.str(sid);
+    heads.push(Header {
+        value,
+        ascii: value.is_ascii(),
+        source,
+        group: Group {
+            count,
+            first: (source, first),
+        },
+    });
+    Ok(true)
+}
+
 #[cfg(test)]
-thread_local! { pub(super) static DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+thread_local! {
+    pub(super) static DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MERGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 #[path = "bounded_groups_tests.rs"]
