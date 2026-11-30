@@ -3819,3 +3819,161 @@ The original archive is
 `9fe326544846353a7b10b38612b2d0863d1ac7adc0a4f3c1852675a7d0dd5e7a`.
 `independent-analysis.json` alongside it retains every case and the distinct
 response-verification and failed-suite conclusions.
+
+
+**Follow-up page-state diagnosis; no product change (2026-11-30).** Original
+sealed a65/f78 explicit-target binaries ran the unchanged 73-case, all-64-graph
+first-use catalog at concurrency four. An isolated observer captured raw
+`stat → smaps → stat` at readiness and final complete response body. Both arms'
+73 typed responses matched the original exact-target run; all 3,533 input seals,
+source/binary identities and 146 reference responses passed pre/post checks.
+
+Readiness `graph.nodedata` RSS was 4,096 KiB on both sides. After the queries it
+was 784,756 → 784,912 KiB (+156 KiB); `graph.nodeoffsets` was 158,028 → 158,020
+KiB and call-site index 327,900 → 327,900 KiB. The head's 64 retained string
+anchor mappings had zero RSS in both observations, consistent with released
+temporary decoder mappings. Mapping ownership is conditional source-backed
+inference, not an exported pointer identity. These observations do not support
+a large pre-query nodedata residency deficit, and do not prove equal PTE,
+CPU-cache or TLB behavior. No further mapping-policy change follows from them.
+
+Process-wide minor faults were 53,850 → 55,595 and major faults 311 → 29;
+these cannot be attributed to individual mappings. Diagnostic stat CPU was
+1.24 → 1.30 seconds, not formal phase-resource/performance acceptance. Snapshot
+captures took 36–59 ms, below the two-second C4 idle threshold, without proving
+that no other background work occurred. No heartbeat, prewarming or feature
+disabling was added. Performance recovery and query p50/p95 remain unproved.
+
+The whole-host/guest checks found no new heavy benchmark before this run.
+A supplemental basename-only filter nevertheless rejected three long-lived,
+zero-CPU Gradle/Kotlin/homebrew-server processes; its outer shell failed to stop
+and launched the authorized diagnostic. Retain that failure rather than claim
+a clean filter pass. Follow-up snapshots confirmed these were idle existing
+services, and no other task was stopped. The completed run was not restarted.
+A separate future launcher now fails closed; an offline exit-7 probe prevented
+its downstream command. This does not repair this run's original preflight.
+
+Raw evidence and the limitation are under
+`/private/tmp/graphite-page-state-results/`, including `summary.json`, full
+`analysis.json` and `manifest.json`. Raw archive SHA-256:
+`c58f60946fbe45348adb7ebba3bc3ff02b155d45311816553bca0740b06b7ae1`.
+Manifest SHA-256:
+`6f92d8d9970873b1ee13a3697740f69768ee6e7a03eeba233aa77ed1b899e07c`.
+
+
+**Current cumulative native measurement: cde07c1b (2026-11-30).** After the
+external benchmark ended, one original-protocol pair compared accepted a65
+with exact `cde07c1b53a75e65b0b3bdb0a6541089fa5b5aff`. The latter adds the
+verified Handler-type correction; it does not integrate the rejected mapping
+probe. Both binaries use the explicit aarch64 release target and matching
+compiler settings. Trusted driver/harness remains `b372b054`; original saved
+real64 graphs are reused, with 3,535 pre/post seals (the original 3,533 plus two
+current-candidate identity files). No JVM build or concurrent local experiment
+ran during the measurement. Host observations retain ordinary background work;
+they are not a claim of an absolutely idle machine.
+
+All eight correctness/coverage/OOM checks passed. Independent checking verified
+9,218 complete responses, all 73 exact base/head query-response pairs, actual
+64-graph scopes, capacity recovery and unchanged OOM counts. Every raw resource
+window and all 584 per-arm/per-case/stage p50/p95 values were independently
+recomputed. Sampling was the original first-use sequence once, warmup twice,
+C4 pressure 20 times per case, then C1 isolated 40 times for each qualifying
+case. Percentiles use nearest rank per case; response timing ends at complete
+body consumption. First use is not an independent cold start for each query,
+and no disk-cold claim is made.
+
+| Stage | CPU seconds, base → head | Absolute CPU change | Peak process RSS bytes, base → head |
+| --- | ---: | ---: | ---: |
+| loading | 23.31 → 24.21 | +0.90 (+3.8610%) | 3,954,196,480 → 3,966,394,368 |
+| first-use | 1.33 → 1.79 | +0.46 (+34.5865%) | 5,137,248,256 → 5,146,427,392 |
+| C4 pressure | 8.56 → 8.27 | -0.29 (-3.3879%) | 5,178,417,152 → 5,185,335,296 |
+
+RSS increases were +12,197,888/+9,179,136/+6,918,144 bytes respectively
+(+0.3085%/+0.1787%/+0.1336%). First-use CPU still fails its independent 5%
+limit; the other measured CPU/RSS windows satisfy theirs. C4 p50 increased
+in 37 cases and p95 in 32. The largest C4 p95 increase was
+`broad-all-64/global-wide-four-properties`, 3.558823 → 22.867182 ms
+(+19.308359 ms); `shape-distinct` p50 was 7.435451 → 10.912653 ms
+(+3.477202 ms). C1 isolated p50 increased in 22 cases and p95 in 19;
+`shape-with-aggregate` p95 was 46.009458 → 71.058896 ms (+25.049438 ms).
+Retain all faster and slower cases; counts of favorable cases are not an
+acceptance rule. There is no performance recovery claim or immediate rerun to
+obtain favorable values. Construction CPU/RSS remains separately unresolved.
+
+Evidence: `/private/tmp/graphite-a65-cde07c1b-explicit-native/`, including
+`comparison.json`, `response-verification.json`,
+`independent-metric-verification.json`, raw receipts and host observations.
+Archive SHA-256:
+`c2a3df0af9e2a783419356d1af8fac318bdfdbc1ab8cac65d17c832d21f4b458`.
+
+
+Offline decomposition of the same first-use receipts attributes +0.41 s of the
++0.46 s to user ticks and +0.05 s to system ticks (100 Hz on both sides).
+The largest cold single-request body-time increase is `shape-group-count`,
+282.73 → 381.69 ms (+98.96 ms), with overlapping distinct/collect/order work.
+Those are one-shot overlapping request observations, not per-request CPU or
+latency distributions. Full 73-case timelines and overlap bounds are retained
+in `first-use-analysis.json` and `.csv` alongside this run.
+
+A read-only ownership audit found four long-lived mapped readers (nodedata,
+nodeoffsets, callsite-string-index and callsite-ordinals); other normal graph
+loaders decode owned values or release their input after CSR construction.
+The already-captured a65/f78 page snapshots contain 439 → 1,908 total VMAs,
+with 256 → 1,728 graph-file mappings. Reusing all four persistent-reader anchors
+could remove 256 mappings but would leave 1,216 additional cold anchors.
+These are structural counts, not performance evidence. The mapped loader code
+is unchanged from f78 to cde, but no cde VMA capture is claimed. The mostly
+user-mode increase, unsupported nodedata-only probe and similar residency do
+not justify implementing a shared-anchor candidate. Continue attribution of
+cold user-mode work; no new code or run was introduced by this audit.
+
+
+**Low-frequency user call-chain diagnosis, not recovery.** The existing private
+perf passed a small non-Graphite DWARF-unwind smoke without rebuilding either
+sealed product. A single a65/cde first-use pair then used `cpu-clock:u -F 199
+--call-graph dwarf,16384 -m 256` with enable/disable ACKs bracketing the original
+73 complete responses at concurrency four across all 64 graphs. All typed
+responses and 3,535 pre/post seals passed. Lost/throttle records were zero.
+There were 278/266 total samples and 104/90 scalar-decoder samples: 91/80 through
+`validate_property → bounded_call_site_groups` and 13/10 through
+`scalar_records_valid → collect_prefix`. All 194 decoder stacks had actual
+`routes::run_cypher` ancestry and identifiable direct callers. Unknown leaf
+symbols affected 7.19%/11.28% of all samples, primarily libc; this is not the
+same as unwind failure. No single-frame stacks occurred. Absent inline frames
+or unsampled background work cannot be treated as proof of absence.
+
+This run did **not** reproduce the formal CPU regression: process user/system
+were 148/13 versus 145/11 ticks at 100 Hz. Recorder startup introduced
+123.368/121.893 ms between readiness and enable ACK; ACK to first send marker
+was 0.354/0.495 ms. These additional gaps and profiling overhead mean this run
+supports caller identification, not performance recovery or a causal cost
+allocation. The next specific question is whether the readiness-to-request
+gap changes the observation; no product delay or mapping change is introduced.
+Evidence is `/private/tmp/graphite-callchain-diagnostic/`, including full
+per-thread samples, period weights, stacks and timing markers. Raw archive
+SHA-256: `b996305912dcc1d34d1463cfa2624e6c212596ab0e7d095d20f98fc74b222203`.
+
+
+**Readiness-delay control (same cde binary; diagnostic only).** A predeclared
+four-process sequence used delay targets 0/125/125/0 ms, the same sealed cde
+binary and head real64 inputs, with no profiler, metrics request, smaps capture,
+prewarming or C4 disabling. Actual readiness-to-dispatch intervals were
+0.454/135.324/136.121/2.013 ms. All 292 complete typed responses matched the
+formal cde oracle; all 3,535 source/input/binary seals passed before and after.
+
+| Trial / target delay | First-use user/system ticks (100 Hz) | First-use CPU |
+| --- | ---: | ---: |
+| 1 / 0 ms | 127 / 19 | 1.46 s |
+| 2 / 125 ms | 140 / 10 | 1.50 s |
+| 3 / 125 ms | 140 / 13 | 1.53 s |
+| 4 / 0 ms | 142 / 11 | 1.53 s |
+
+All delay windows recorded zero user/system tick changes, whose 10 ms
+resolution cannot prove absence of all execution. Added waiting did not
+consistently reduce CPU: both delayed observations lie within the two
+zero-delay observations. Zero delay also did not reproduce the formal 1.79 s.
+The host monitor retained ordinary supervisor/system-service CPU variability;
+this is not an isolated-run performance claim. No trial was discarded or rerun,
+no delay is introduced into the product, and formal acceptance remains failed.
+Evidence: `/private/tmp/graphite-ready-delay-diagnostic/result.json` and raw
+archive SHA-256 `6c52e86c5e118a76135e15dc8c828ac59f6615843570f6970e427786eb255114`.

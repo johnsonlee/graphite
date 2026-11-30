@@ -199,4 +199,10 @@ Linux/arm64 配对 `a65-dd9-b372-20261130-a` 以零退出码完成，七项 fron
 
 ## 后续修复：系统影响查询的目标类型
 
-静态审计发现，了解 profile 的 `system_impact` 边界把已解码视图中的任意引用都接受为 handler，因此可读取的 SystemView 或 ServiceRevision 也能得到成功的影响结果。该边界现要求精确的 static-route Handler 定义，再调用通用 resolver；原有引用检查仍验证记录存在。它不要求该 handler 在目标服务中已有被观察到的 provider。新增 HTTP/MCP 用例拒绝上述两种可读取的错误类型，并保留合法 handler 在所选服务中没有 provider 的情况，包括未解决的覆盖状态，而非错误的精确零值。这些用例尚未执行；格式检查与静态审阅不能证明正确性。Hosted 验证待完成。
+静态审计发现，了解 profile 的 `system_impact` 边界把已解码视图中的任意引用都接受为 handler，因此可读取的 SystemView 或 ServiceRevision 也能得到成功的影响结果。该边界现要求精确的 static-route Handler 定义，再调用通用 resolver；原有引用检查仍验证记录存在。它不要求该 handler 在目标服务中已有被观察到的 provider。新增 HTTP/MCP 用例拒绝上述两种可读取的错误类型，并保留合法 handler 在所选服务中没有 provider 的情况，包括未解决的覆盖状态，而非错误的精确零值。[当前 Rust CI](https://github.com/johnsonlee/graphite/actions/runs/46379239260) 随后通过。日志明确记录两个新增 HTTP/MCP 用例及两个现有系统 API 用例实际执行成功。该 workflow 还通过 1,042 项 HTTP 对比及跨三图的 39 项 MCP 检查。这补齐该正确性缺口，不代表剩余资源／延迟要求已经满足。原始日志为 `/private/tmp/graphite-cde-rust-ci.log`，SHA-256 为 `53ac919625de97955dc7669ab3853e178b6b715c0ff9bd117f29a9c14605c507`。
+
+## 当前 native 资源与延迟结果
+
+按原协议执行的 a65→`cde07c1b` 64 图配对通过全部八项正确性／覆盖／OOM 检查，独立验证了 9,218 份完整响应及 73 组精确查询响应，全部 3,535 项前后封存检查匹配。加载 CPU 为 23.31→24.21 秒（+0.90 秒），首次查询 CPU 为 1.33→1.79 秒（+0.46 秒），C4 压力 CPU 为 8.56→8.27 秒（-0.29 秒）。首次查询 CPU 超过其 5% 限制；其他 CPU 窗口和全部三个 RSS 窗口满足各自独立限制。C4 p50 有 37 项上升，p95 有 32 项上升；最大 C4 p95 增量出现在 broad-all-64/global-wide-four-properties，为 3.558823→22.867182 毫秒（+19.308359 毫秒）。全部样本及独立重算的分位值保存在 `/private/tmp/graphite-a65-cde07c1b-explicit-native/`。该结果为性能验收未通过，不是新增正确性缺口，也不构成放宽限制的理由。[优化记录](cross-graph-cypher-optimization-attempts.md)保留完整边界、后台负载观察、页面状态诊断和资源测量。构建验收仍独立进行。
+
+[当前 hosted benchmark](https://github.com/johnsonlee/graphite/actions/runs/46379239349) 也已通过全部三个任务：七项前端及八项 native 检查通过。独立检查验证了 8,818 份完整响应收据（68 个用例符合原有独立阶段条件）、73 组精确查询响应及实际 64 图请求范围。两端均完成新建 real64 和完整 Tika/Hive/Kotlin 读回，各有七份符合 4 GiB 上限的 JVM 收据，OOM 计数保持为零。基线／可信测试框架为 `b372b054`，候选为 `cde07c1b`。Hosted 构建 CPU 仍因 cgroup 权限而不可用，耗时仅作报告。证据为 `/private/tmp/graphite-cde-benchmark-ci/verification.json`；原始 artifact SHA-256 为 `11906db9513010d82f5b9a4224e337b76b8e94774e1dae64dfc4b71c40a676a5`。这些结果不推翻上面的本地资源／延迟未通过结论。
