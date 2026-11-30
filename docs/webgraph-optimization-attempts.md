@@ -25046,3 +25046,93 @@ count and the measurement under concurrency are run on the cumulative candidate 
 with Attempt339.
 
 **Decision: kept.**
+
+### Attempt339 — two strings are ordered by their bytes unless the first difference is where UTF-16 disagrees (2026-11-30)
+
+**Operation and workload:** Cypher execution, every ordering of two strings (`ORDER BY`, the
+bounded top-k heap, ordered properties, sorted map keys, `min`/`max` of strings) and the
+key read of the full sort. The six `complex` cases of the harness and the 73 regression
+cases, each over every loaded graph.
+
+**Hypothesis.** After Attempt338 the sort of `bi-global-target-support` is the largest single
+piece of its request that is not hashing or allocation: `ORDER BY calls DESC, target` over
+every group, 369 M instructions on the parent's parent, 240 M of them in
+`EncodeUtf16::cmp_by`. `compare_utf16` orders strings as Kotlin's `String.compareTo` does, by
+UTF-16 code unit, and did it by encoding both strings unit by unit; class names share long
+prefixes. UTF-8 bytes order strings by code point, and code-unit order is code-point order
+except between a surrogate pair (U+10000 and above) and a code point of U+E000 to U+FFFF.
+Equal prefixes end on the same character boundary, so the first bytes that differ are two
+lead bytes or two bytes of characters of one length, and only two lead bytes, one 0xF0 or
+more and the other 0xEE or 0xEF, can be that exception. `order_rows` also formatted the
+name of an ORDER BY stash for every row and key and looked it up by hash.
+
+**Parent:** Attempt338 (`713acc6c…259d0baf`). **Base:** `70f908c`. **Candidate:**
+`9e4d84a1…35651601`. **Method:** Attempt334's (8 graphs, one request a case, one callgrind
+process on the host at a time).
+
+| Case, 8 graphs, one request | base | parent | candidate | against parent | against `10c6474` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `bi-caller-dependency-rollup` | 4,229,881,718 | 2,402,461,801 (-43.203%) | 2,302,581,147 (-45.564%) | -4.16% | -40.26% |
+| `bi-global-target-support` | 4,958,795,413 | 2,794,374,608 (-43.648%) | 2,569,923,484 (-48.174%) | -8.03% | -43.61% |
+| `bi-two-hop-dataflow` | 8,375,672,765 | 7,288,451,545 (-12.981%) | 7,338,391,740 (-12.384%) ¹ | +0.69% | -0.23% |
+| `bi-dataflow-degree-histogram` | 7,126,333,987 | 6,377,276,676 (-10.511%) | 6,393,525,386 (-10.283%) | +0.25% | -0.08% |
+| `bi-dataflow-optional-sinks` | 13,031,510,059 | 9,486,426,329 (-27.204%) | 9,483,718,383 (-27.225%) | -0.03% | -0.25% |
+| `bi-dependency-co-use` | 3,210,083,715 | 2,897,143,376 (-9.749%) | 2,637,755,204 (-17.829%) | -8.95% | -13.32% |
+
+¹ Two more requests of the same binary in two new processes: 7,288,469,237 and
+7,288,422,934, the parent's count. By function the 49.9 M are `HashTable::entry` of a binding
+row (+42.1 M, 202.6 → 222.7 instructions a call for the same 2,477,669 calls) and `memcmp`
+(+7.8 M, 779,985 calls from `entry` where the parent has none): 779,985 is the number of
+rows one stage of the matcher extends. Rows are cloned from one another and a clone keeps
+its hasher, so every row of a request has one SipHash key; in that process two variable
+names of one length fell on the same 7-bit tag, and every insertion compared them. The
+same shows as +0.45% in the unformatted build's one count. A count of a request that builds
+rows therefore has a second state about 0.5% above its usual one, taken by chance per
+process; it is told apart by function (`entry` and `memcmp` with equal call counts), not by
+repeating the total.
+
+**Change.** `compare_utf16` finds the first bytes that differ and compares them, unless both
+are 0xEE or more and one is 0xF0 or more, in which case it compares the code units as before;
+a string that is a prefix of the other is the smaller. `order_rows` formats the stash names
+once and reads them with `short_get`.
+
+**Correctness and stability.** `strings_compare_by_utf16_code_units_wherever_the_first_difference_is`
+compares the function with `encode_utf16().cmp` for every pair of the 343 strings of up to two
+characters over an alphabet with both ends of every UTF-8 length and both sides of the
+surrogate range (U+0000, `a`, `b`, U+007F, U+0080, U+00E9, U+07FF, U+0800, U+D7FF, U+E000,
+U+E001, U+EFFF, U+F000, U+FFFF, U+10000, U+10001, U+1F600, U+10FFFF), alone and behind three
+shared prefixes: 470,596 pairs, more than a thousand of which bytes alone order the other
+way. Seven mutations each fail between 1 and 10 of the engine's 421 unit tests: bytes
+deciding every pair (5), the exception starting above 0xEE (4) or above 0xF0 (5), a prefix
+equal to the longer string (1), the differing bytes compared the other way (10), a stashed
+key not read (3), the stash names off by one (4). On this candidate: the 1,111 workspace
+tests, clippy and rustfmt; the 996 tests of the four Rust crates in release with every
+fixture variable CI sets; `parity.py` (1,057 checks against the Kotlin server);
+`mcp-smoke.py` (41); the 238-case CLI differential on both fixtures; `completeness-e2e.py`
+(10 of 10). The six responses and the 73 are byte-identical to the base's in every repeat.
+
+**The 73 cases, counted** (64 graphs, five requests a case). Against the base: median −6.35%,
+from −41.28% to +0.11%, 65 cases more than 1% below it and none more than 1% above. Two are
+no longer below it: `shape-group-count` +0.11% (329.19 M → 329.55 M) and
+`shape-with-aggregate` +0.01%. On 8 graphs the first reads 52.96 M at `10c6474`, 53.06 M at
+Attempt338 and at this candidate, 53.10 M at the base: Attempt338's build added 0.75 M
+instructions (64 graphs) to the self cost of `bounded_call_site_groups`, a function neither
+attempt edits and whose calls are the same in number, and that is where both cases' rise
+is. Against `10c6474`: `shape-order-by` −35.5%, the two schema histograms −12.3% and −11.6%,
+`shape-count-traversal` −1.77% (2,171.6 M; 2,174 M before Attempt337), nine cases more than 1%
+lower in all; six more than 1% higher, all requests of 0.2 M to 3.3 M instructions rising by
+3,500 to 41,000 (`shape-count-label` +2.03%, `shape-collect` +1.79%,
+`localized-late/global-wide-four-properties` +1.34%, `shape-union` +1.11%, `shape-two-hop`
++1.05%, `shape-with-filter` +1.00%), and about twenty more of that size by 0.5% to 1%. By
+function (`shape-label-scan-callsite`, +16,024 of 2.6 M): `IndexMap::get::<str>` is a function
+of its own in this build (41,756 instructions) where it was inlined into `project_row`,
+`graph_ids` and a row's clone before, which shrink by less. These are the compiler's
+decisions about code these attempts do not touch; they are recorded, not chased.
+
+**Query p50/p95, end-to-end time, CPU, RSS.** Declared before its first run and in progress
+when this record was written: base, its copy, `10c6474` and this candidate; the six cases at
+concurrency 4 over 16 graphs in the harness's own request order; four blocks. Its result is
+recorded in `docs/pr-229-acceptance.md`, section 6, and below this record once it exists.
+
+**Decision: kept**, on the counts and the correctness evidence; the latency conclusion is the
+protocol's.

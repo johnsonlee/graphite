@@ -3192,11 +3192,13 @@ fn project_filtered(
 fn order_rows(ev: &Evaluator, rows: Vec<Row>, items: &[OrderItem]) -> CypherResult<Vec<Row>> {
     // Precompute sort keys.
     let mut keyed: Vec<(Vec<Value>, Row)> = Vec::with_capacity(rows.len());
+    let stashes: Vec<String> = (0..items.len())
+        .map(|i| format!("{ORDER_STASH_PREFIX}{i}"))
+        .collect();
     for r in rows {
         let mut keys = Vec::with_capacity(items.len());
-        for (i, it) in items.iter().enumerate() {
-            let stash = format!("{ORDER_STASH_PREFIX}{i}");
-            let v = match r.get(&stash) {
+        for (it, stash) in items.iter().zip(&stashes) {
+            let v = match crate::semantics::short_get(&r, stash) {
                 Some(v) => v.clone(),
                 None => ev.eval(&it.expr, &r)?,
             };
