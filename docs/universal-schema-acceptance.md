@@ -6,7 +6,7 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 
 ## Current acceptance status
 
-Candidate `9a0ef380` passed native 64-graph correctness and capacity checks. Five of six resource limits passed. Load CPU increased by 3.73 s (16.410%). Group-count and WITH p50/p95 improved at both concurrency levels, while other per-case latency regressions remain open. Attempt 064 passed all 29 fixture-backed partition tests and the 414-test Cypher library suite. The original `691c7734` construction suite failed when the guest temporary filesystem filled; a separate unchanged-artifact run completed its three missing whole-JAR correctness cases. The original completed real64 CPU and RSS observations both exceed their independent 5% limits. The failed original suite remains unchanged; construction recovery is not established. Hosted results below apply to their respective revisions. The implementation is tracked in [#238](https://github.com/johnsonlee/graphite/pull/238), with [#239](https://github.com/johnsonlee/graphite/pull/239) as its sole prerequisite. References below to #237 and #240 describe earlier work subsequently consolidated into #239; both PRs are closed. The following entries retain the original revision-specific results and failures.
+Candidate `26b87f7a` passed native 64-graph correctness and capacity checks. Five of six resource limits passed. Both loading limits passed. First-use CPU increased by 0.18 s (12.245%). Group-count and WITH p50/p95 improved at both concurrency levels, while other per-case latency regressions remain open. Attempt 064 passed all 29 fixture-backed partition tests and the 414-test Cypher library suite. The original `691c7734` construction suite failed when the guest temporary filesystem filled; a separate unchanged-artifact run completed its three missing whole-JAR correctness cases. The original completed real64 CPU and RSS observations both exceed their independent 5% limits. The failed original suite remains unchanged; construction recovery is not established. Hosted results below apply to their respective revisions. The implementation is tracked in [#238](https://github.com/johnsonlee/graphite/pull/238), with [#239](https://github.com/johnsonlee/graphite/pull/239) as its sole prerequisite. References below to #237 and #240 describe earlier work subsequently consolidated into #239; both PRs are closed. The following entries retain the original revision-specific results and failures.
 
 ## Frozen candidate: 7842236d
 
@@ -490,3 +490,28 @@ Five of six limits passed. Load CPU increased by 3.73 seconds (0.76 user and 2.9
 At C4, 33 cases improved and 40 slowed at p50, while 47 improved and 26 slowed at p95. The largest C4 p95 increases were `schema-relationship-histogram` (66.048 → 99.503 ms, +33.455) and `shape-traverse-filtered` (25.236 → 31.200 ms, +5.964). At C1, 50 improved and 23 slowed at p50, while 51 improved and 22 slowed at p95. The largest C1 p95 increase was `dense/global-wide-wrapped-case-insensitive-distinct` (2.754 → 3.004 ms, +0.250).
 
 Retain the measured grouping, first-use CPU and pressure CPU gains. The load CPU limit and per-case query latency remain unresolved. A single cumulative comparison cannot isolate Attempt 068 or establish why the histogram tail increased. Filesystem cache state was uncontrolled. Host preflight recorded the virtualization process at 55.4% CPU and one long-running idle service. Construction was outside this pair. All samples, counters and audits are under `/private/tmp/graphite-a65-9a0ef380-explicit-native/`. Raw archive SHA-256 is `52a0a942353362fc5811b8d778c015a58ea93d715961f45a030d7550e4493669`.
+
+### Original 64-graph native pair for `26b87f7a`
+
+The trusted b372 driver ran a65/BASE64 and `26b87f7a`/HEAD64 using the original manifests. All 73 typed results matched across their actual 64-graph scope. Independent checks verified 9,218 complete response receipts, all 584 nearest-rank percentiles, all six resource measurements, capacity and unchanged OOM counters. All 3,553 input seals passed before and after. Each arm kept 73 first-use requests, 146 warmups, 20 pressure rounds at concurrency four and 40 isolated rounds. The candidate CLI SHA-256 is `0a1e302523e9f73b3c2b8fb0d745543f88e297b6674a006a39df67b9bca2765e`.
+
+| Phase | CPU seconds, a65 → candidate | Peak process RSS in bytes, a65 → candidate |
+| --- | ---: | ---: |
+| Load | 23.63 → 23.99 (+1.523%) | 3,959,631,872 → 3,982,008,320 (+0.565%) |
+| First use | 1.47 → 1.65 (+12.245%) | 5,135,548,416 → 5,123,473,408 (-0.235%) |
+| Pressure | 8.31 → 7.42 (-10.710%) | 5,191,942,144 → 5,134,548,992 (-1.105%) |
+
+Five of six limits passed. Load CPU rose by 0.36 seconds (0.35 user and 0.01 system) and registry readiness went from 22,520.528 to 22,995.072 ms. First-use CPU rose by 0.18 seconds (17 user ticks and one system tick), exceeding its 5% limit. Pressure CPU fell by 0.89 seconds.
+
+| Query and concurrency | Complete-body p50 in ms, a65 → candidate | Complete-body p95 in ms, a65 → candidate |
+| --- | ---: | ---: |
+| `shape-group-count`, C4 | 69.224 → 62.881 | 99.190 → 77.810 |
+| `shape-group-count`, C1 | 42.340 → 39.585 | 48.307 → 40.875 |
+| `shape-with-aggregate`, C4 | 76.504 → 58.973 | 90.055 → 67.083 |
+| `shape-with-aggregate`, C1 | 43.809 → 41.181 | 47.544 → 43.254 |
+| `schema-relationship-histogram`, C4 | 52.503 → 50.889 | 102.212 → 96.960 |
+| `schema-relationship-histogram`, C1 | 35.224 → 33.242 | 38.861 → 36.075 |
+
+At C4, 34 cases improved and 39 slowed at p50, while 35 improved and 38 slowed at p95. The largest C4 p95 increases were `dense/global-wide-wrapped-case-insensitive-distinct` (13.429 → 47.211 ms, +33.782) and `targeted/global-wide-class-pair` (16.209 → 22.424 ms, +6.216). At C1, 32 improved and 41 slowed at p50, while 40 improved and 33 slowed at p95. Of 73 cases, 20 passed both C4 percentiles, 29 passed both C1 percentiles and 12 passed all four. The evidence file `query-verdict.csv` records every case and percentile.
+
+The cumulative pair passed both loading resource limits and showed lower pressure CPU and grouping latency. First-use CPU and per-case latency remain unresolved. A single a65 comparison cannot isolate the contribution of the larger fingerprint buffer. Filesystem cache state was uncontrolled. The host preflight recorded the identified supervisor at 91.9% CPU and the virtualization process at 52.9%. Construction was outside this pair. All samples, counters and audits are under `/private/tmp/graphite-a65-26b87f7a-explicit-native/`. Raw archive SHA-256 is `136943c2d547169bce7168caf7c235715e79c40b5a0c07a3a17fc096f7252aa3`.
