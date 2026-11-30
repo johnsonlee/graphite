@@ -627,3 +627,110 @@ fn reordered_occurrence_index_keeps_advisory_header_aliases_and_cancellable_sort
     assert_eq!(graph.checked_node(3, ok).unwrap().unwrap().id, 2150);
     assert!(!graph.type_index_layout_is_current_unique(Some(&[TAG_CALL_SITE_NODE])));
 }
+
+fn repeated_target_records() -> Vec<(u32, Vec<u8>)> {
+    let mut caller = call(3);
+    caller[45..49].copy_from_slice(&3i32.to_be_bytes());
+    for id in [7u32, 8, 7] {
+        caller.extend(id.to_be_bytes());
+    }
+    let mut target = record(700, TAG_ENUM_CONSTANT, &[0, 0, 6145]);
+    target.resize(target.len() + 6145, 6);
+    vec![(3, caller), (7, target)]
+}
+
+#[test]
+fn repeated_reference_framing_reuses_physical_alias_proof_but_not_semantic_validation() {
+    let (_dir, mut graph) = fixture();
+    let records = repeated_target_records();
+    install(&mut graph, &records, &[(8, 7)]);
+    graph.checked_frames(&mut ok).unwrap();
+    let mut cold = 0;
+    graph
+        .validate_node_record(3, || {
+            cold += 1;
+            ok()
+        })
+        .unwrap();
+    let mut warm = 0;
+    graph
+        .validate_node_record(3, || {
+            warm += 1;
+            ok()
+        })
+        .unwrap();
+    // The only omitted work is one complete target value-list framing walk:
+    // seven bounded value batches and its publication checkpoint, not three walks.
+    assert_eq!(cold - warm, 8);
+    assert_eq!(graph.proven_node_domains(), 0);
+    assert!(matches!(graph.checked_node(3, ok).unwrap().unwrap().kind,
+        crate::NodeKind::CallSite { arguments, .. } if arguments == [7,8,7]));
+
+    // Structural reference validity must not certify the target's own string IDs.
+    let mut invalid_sid = records.clone();
+    invalid_sid[1].1[5..9].copy_from_slice(&u32::MAX.to_be_bytes());
+    install(&mut graph, &invalid_sid, &[(8, 7)]);
+    graph.validate_node_record(3, ok).unwrap();
+    assert!(matches!(
+        graph.validate_node_record(7, ok),
+        Err(NodeReadError::Invalid { .. })
+    ));
+    assert!(matches!(
+        graph.validate_node_records(None, ok),
+        Err(NodeReadError::Invalid { .. })
+    ));
+}
+
+#[test]
+fn reference_framing_keeps_corruption_unsupported_and_every_cancellation_retry_observable() {
+    let (_dir, mut graph) = fixture();
+    let records = repeated_target_records();
+    install(&mut graph, &records, &[(8, 7)]);
+    graph.checked_frames(&mut ok).unwrap();
+    let mut total = 0;
+    graph
+        .validate_node_record(3, || {
+            total += 1;
+            ok()
+        })
+        .unwrap();
+    for stop in 1..=total {
+        install(&mut graph, &records, &[(8, 7)]);
+        graph.checked_frames(&mut ok).unwrap();
+        let mut seen = 0;
+        assert!(matches!(
+            graph.validate_node_record(3, || {
+                seen += 1;
+                if seen == stop {
+                    Err(127)
+                } else {
+                    Ok(())
+                }
+            }),
+            Err(NodeReadError::Control(127))
+        ));
+        graph.validate_node_record(3, ok).unwrap();
+        assert!(matches!(
+            graph.validate_node_record(3, || Err(131)),
+            Err(NodeReadError::Control(131))
+        ));
+    }
+    let mut malformed = records.clone();
+    malformed[1].1.pop();
+    install(&mut graph, &malformed, &[(8, 7)]);
+    for _ in 0..2 {
+        assert!(matches!(
+            graph.validate_node_record(3, ok),
+            Err(NodeReadError::Invalid { .. })
+        ));
+    }
+    let mut unsupported = records;
+    unsupported[1].1 = record(700, 255, &[]);
+    install(&mut graph, &unsupported, &[(8, 7)]);
+    for _ in 0..2 {
+        assert!(matches!(
+            graph.validate_node_record(3, ok),
+            Err(NodeReadError::Unsupported { .. })
+        ));
+    }
+}

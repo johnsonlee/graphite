@@ -3,6 +3,7 @@ use super::{frame::FrameReferences, Node, NodeDecodeError, NodeId};
 use crate::facts::{FactControl, FactError};
 use crate::Graph;
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const _: () = assert!(super::TAG_COUNT <= 31);
 const ALL_NODE_DOMAINS: u32 = 1 << 31;
@@ -30,6 +31,7 @@ pub(crate) struct PhysicalFrames {
     starts: Vec<usize>,
     ids: Vec<NodeId>,
     tags: Vec<u8>,
+    framed: Vec<AtomicU64>,
 }
 
 struct Control<'a, F, E> {
@@ -79,6 +81,7 @@ impl PhysicalFrames {
             starts: Vec::new(),
             ids: Vec::new(),
             tags: Vec::new(),
+            framed: Vec::new(),
         };
         let mut pos = 8;
         while pos < graph.nodedata().len() {
@@ -107,6 +110,9 @@ impl PhysicalFrames {
             ));
         }
         frames.check_offsets(graph, check)?;
+        frames.framed = (0..frames.starts.len().div_ceil(64))
+            .map(|_| AtomicU64::new(0))
+            .collect();
         check().map_err(NodeReadError::Control)?;
         Ok(frames)
     }
@@ -137,6 +143,7 @@ impl PhysicalFrames {
             starts: Vec::with_capacity(count),
             ids: Vec::with_capacity(count),
             tags: Vec::with_capacity(count),
+            framed: (0..count.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
         };
         let mut ordered = true;
         for (i, entry) in bytes[8..].as_chunks::<13>().0.iter().enumerate() {
@@ -273,7 +280,23 @@ impl PhysicalFrames {
         Ok(())
     }
 
+    fn framing_proven(&self, ordinal: usize) -> bool {
+        self.framed[ordinal / 64].load(Ordering::Acquire) & (1u64 << (ordinal % 64)) != 0
+    }
+
+    fn publish_framing(&self, ordinal: usize) {
+        self.framed[ordinal / 64].fetch_or(1u64 << (ordinal % 64), Ordering::Release);
+    }
+
     fn frame<'a>(&self, graph: &'a Graph, id: NodeId) -> Result<Option<&'a [u8]>, NodeDecodeError> {
+        Ok(self.frame_with_ordinal(graph, id)?.map(|(_, frame)| frame))
+    }
+
+    fn frame_with_ordinal<'a>(
+        &self,
+        graph: &'a Graph,
+        id: NodeId,
+    ) -> Result<Option<(usize, &'a [u8])>, NodeDecodeError> {
         let Some(raw) = (id as usize)
             .checked_mul(8)
             .and_then(|offset| graph.checked_offsets().get(offset..))
@@ -301,7 +324,7 @@ impl PhysicalFrames {
             .get(i + 1)
             .copied()
             .unwrap_or(graph.nodedata().len());
-        Ok(Some(&graph.nodedata()[pos..end]))
+        Ok(Some((i, &graph.nodedata()[pos..end])))
     }
 }
 
@@ -321,17 +344,25 @@ impl FrameReferences for References<'_> {
         self.control
             .checkpoint(1, 0)
             .map_err(|_| NodeDecodeError::Interrupted)?;
-        let frame = self
+        let (ordinal, frame) = self
             .frames
-            .frame(self.graph, id)?
+            .frame_with_ordinal(self.graph, id)?
             .ok_or(NodeDecodeError::MissingReference(id))?;
+        if self.frames.framing_proven(ordinal) {
+            return Ok(());
+        }
         // Validate the referenced record's framing, without recursively following cycles.
         Node::validate_legacy_frame(frame, self.graph.node_version(), None, self.control).map_err(
             |source| NodeDecodeError::Reference {
                 id,
                 source: Box::new(source),
             },
-        )
+        )?;
+        self.control
+            .checkpoint(1, 0)
+            .map_err(|_| NodeDecodeError::Interrupted)?;
+        self.frames.publish_framing(ordinal);
+        Ok(())
     }
 }
 
@@ -388,11 +419,11 @@ impl Graph {
         }
         if self.proven_node_domains() & (1 << tag) == 0 {
             let frames = self.checked_frames(&mut check)?;
-            let frame = frames
-                .frame(self, id)
+            let (ordinal, frame) = frames
+                .frame_with_ordinal(self, id)
                 .map_err(|e| decode_error(Some(id), e))?
                 .expect("present offset belongs to checked physical inventory");
-            self.validate_checked_frame(frame, Some(id), frames, &mut check)?;
+            self.validate_checked_frame(frame, ordinal, Some(id), frames, &mut check)?;
         }
         check().map_err(NodeReadError::Control)?;
         Ok(true)
@@ -615,6 +646,7 @@ impl Graph {
                 .unwrap_or(self.nodedata().len());
             self.validate_checked_frame(
                 &self.nodedata()[pos..end],
+                i,
                 Some(frames.ids[i]),
                 frames,
                 &mut check,
@@ -627,6 +659,7 @@ impl Graph {
     fn validate_checked_frame<E>(
         &self,
         frame: &[u8],
+        ordinal: usize,
         id: Option<u32>,
         frames: &PhysicalFrames,
         check: &mut impl FnMut() -> Result<(), E>,
@@ -641,10 +674,17 @@ impl Graph {
             control: &control,
         };
         let result =
-            Node::validate_legacy_frame(frame, self.node_version(), Some(&references), &control);
+            Node::validate_legacy_frame(frame, self.node_version(), Some(&references), &control)
+                .and_then(|()| {
+                    control
+                        .checkpoint(1, 0)
+                        .map_err(|_| NodeDecodeError::Interrupted)
+                });
         if let Some(error) = control.error.into_inner() {
             return Err(NodeReadError::Control(error));
         }
-        result.map_err(|e| decode_error(id, e))
+        result.map_err(|e| decode_error(id, e))?;
+        frames.publish_framing(ordinal);
+        Ok(())
     }
 }
