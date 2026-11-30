@@ -1134,6 +1134,25 @@ more, from two causes nobody was looking at.
   the candidate (it did, in the second execution), and a write-up that says so is the only
   kind a reviewer can check.
 
+**What a protocol holds fixed is part of what it measures** (Attempts 334 to 336).
+- A lookup fixed for the loop that showed it is not fixed for its other callers. Attempt331
+  inlined `Graph::node_offset` so a scan's loop could hoist the bound's operand; two functions
+  called once per node could not hoist it and paid ten instructions a node, in queries no
+  count had covered. When a hot lookup changes, count every caller's own instructions on a
+  workload that reaches it, and keep what the bound compares against where one load finds it.
+- A count is comparable only with one callgrind process on the host: four at once beside a
+  release build added 0.45% to the same binary's request, because a server that waits
+  executes instructions too. Totals of an allocating request also move by about 0.2% between
+  two processes (libc's `memcmp` and jemalloc's extents); attribute by function.
+- One shuffle seed for every run makes every run serve the same order, and an arm whose
+  requests take a different time then meets the same different coincidences each time: the
+  candidate's peak RSS was above the base's in four blocks of four, and above it in one of
+  four once each block had its own order. Give each block its own order and every arm of a
+  block the same one.
+- Three rounds of a measurement that moves by 10% between rounds are an impression. "Slower
+  under concurrency in both heads" was reported from three, and twelve rounds showed nothing
+  for one case and overlapping ranges for the other. Say what the sample can carry, or wait.
+
 ### A Second Server Is a Contract: Run the Suite That Compares Them
 
 The wiring view passed its unit tests, its end-to-end script and the MCP smoke test, and

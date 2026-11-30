@@ -24841,12 +24841,36 @@ differentials (Attempt335) include 2,051 seeds of two groups, a bound a thousand
 table. The 1,106 workspace tests, clippy and rustfmt pass, and the six responses are
 byte-identical to the base's.
 
-**Query p50/p95, end-to-end time, CPU, RSS.** The cumulative candidate (this binary) is arm D
-of a four-arm protocol declared before its first run: base, a byte-identical copy of the
-base, the parent of Attempt334 (`2e68eda`) and D, over the 64 graphs v2.15.0 built, the six
-cases at concurrency 1 (the host's 15 GiB limit kills the base server at concurrency 4), four
-blocks in the orders of a Latin square. Its results, and the 73-case counts of this binary,
-are recorded in `docs/pr-229-acceptance.md`, section 6, when they have run; until then the
-decision below rests on the counts and the faults above.
+**Query p50/p95, end-to-end time, CPU, RSS.** Measured on the cumulative candidate (this
+binary, arm D) against the base (A), a byte-identical copy of the base (A') and the parent of
+Attempt334 (B, `2e68eda`), by protocols declared before their first runs;
+`docs/pr-229-acceptance.md`, section 6, has every table. The concurrency-1 protocol this
+record first named was declared and never run: the review's finding was at concurrency 4, so
+that was measured, on what this host can hold (15 GiB kills the base server in the six cases
+over 64 graphs).
 
-**Decision: kept**, on the rehash and the faults; the latency evidence is the protocol's.
+- *Concurrency 4, every fourth graph of the v2.15.0-built corpus, all six cases, 400 samples
+  per case and arm.* `bi-dataflow-optional-sinks`: p50 4796 → 4226 ms (−11.90%), p95 5373 →
+  4789 ms (−10.87%), below the base in all four blocks, PASS on both; the parent is +40 and
+  +165 ms. The other five: none FAIL, pooled p50 −41 to −8 ms, p95 −105 to +27 ms (the control
+  −38 to −4 and −111 to +39). Pressure-stage server CPU −7.18% to −2.81% per block (PASS at
+  5%), minor faults −6.68% to −6.22%.
+- *Peak anonymous RSS of that stage.* Above the base in all four blocks (+1.80% to +13.05%),
+  under the one request order all 16 runs shared; under four other orders, above it in one of
+  four (−6.76% to +4.76%, median −4.82%; INDETERMINATE at 5%, PASS at 10%). The first figure
+  measured the order.
+- *Concurrency 4, all 64 graphs, the four cases that fit four at a time, 240 samples per case
+  and arm, a different order per block.* D is below the base at the pooled p50 and p95 of all
+  four (p50 −237 to −63 ms, p95 −588 to −119 ms), PASS at p50, PASS or INDETERMINATE at p95;
+  server CPU and highest RssAnon PASS at 5%.
+- *The 73 cases, counted.* Every case below the base (median −4.30%); against Attempt333 the
+  two large traversals −1.75% and −1.76%, eight `dense/*` sweeps +0.6% to +1.6%, where the
+  sweep is now the base's to the instruction (Attempt334 changed what the compiler inlines
+  there).
+
+Not established: the review's own measurement of this binary on its host has three of the
+six cases slower than the base at concurrency 4 over 64 graphs with all six in the mix. None
+of the runs above shows it, and none of them is that run.
+
+**Decision: kept.** The rehash and the faults are gone, and under concurrency the path is
+about 11% faster than the base with nothing else slower beyond the tolerance on this host.

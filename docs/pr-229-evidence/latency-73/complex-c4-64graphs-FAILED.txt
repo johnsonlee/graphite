@@ -1,2 +1,0 @@
-Part III stopped 2026-11-30T02:22:27Z: r1-aa-ab failed (base server OOM-killed by the container's memory cgroup at anon-rss 13933076 kB during the C4 pressure stage, 8/600 complete; harness aborted before the candidate arm). r1-ab-ab aborted by me during base loading (same order, would fail the same way). Not repeatable on this 15 GB host.
-[ 8092.133383] Memory cgroup out of memory: Killed process 9976 (graphite) total-vm:39292480kB, anon-rss:13933076kB, file-rss:2376kB, shmem-rss:0kB, UID:0 pgtables:37116kB oom_score_adj:0
