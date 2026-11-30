@@ -24363,11 +24363,11 @@ correctness and lint results are reviewed.
 | --- | --- |
 | Exact canonical bytes and frozen snapshots | Independent oracle/golden compatibility tests passed; final focused run 11 tests |
 | Final persisted byte/shape/reference validation | Full webgraph 535 tests passed, zero failures/errors/skips; Detekt passed; Kover 9,750 covered lines, zero missed |
-| Construction through usable save/readback | Representative real64 measurement pending |
-| CPU and peak process RSS | Pending; independent 5% limits against accepted a65 remain |
+| Construction through usable save/readback | One trusted b372 real64 pair completed on frozen c0a17eaa; all seven correctness/heap/coverage/OOM checks passed |
+| CPU and peak process RSS | CPU +64.075602 s (+21.19%) fails; RSS −278,679,552 B (−6.93%) passes; independent limits remain |
 | Query p50/p95 and stability | Separate acceptance boundary; no query-path change or gain claimed |
 | Heap ceiling | No setting change; matched JAR workload must retain 4 GiB |
-| Keep/revert | Semantic review and module correctness passed; representative performance pending, no benefit or recovery claimed |
+| Keep/revert | Correctness passed; cumulative CPU remains over limit. Incremental benefit unproven without a matched parent comparison; no recovery claimed |
 
 Any performance evaluation must use the unchanged trusted b372 real64
 production build/save/readback protocol and sealed real input JARs against
@@ -24395,5 +24395,39 @@ Source-byte receipts, all failures, passing XML, full coverage and exact
 launchers are retained at `/private/tmp/graphite-attempt328/`; the original
 327 dirty files are separately archived there. Only generated fixture outputs
 were redirected for the successful full run; original native/index/type input
-fixtures and required-fixture checks remained active. No representative
-construction/query performance run was launched for this attempt.
+fixtures and required-fixture checks remained active. The following production
+construction pair was launched only after these correctness results passed.
+
+**Matched production execution.** Frozen `c0a17eaafa05ffcab126701db13068e42f79ec09`
+ran the original trusted b372 frontend protocol once against accepted a65,
+with its original baseline jar and four sealed JARs. Both arms used guest
+JDK17.0.21.1+2, 4 GiB G1 and the same heap guard. A private matched guest build
+completed in 68 seconds; the earlier host preparation jar was not measured.
+All seven suite checks passed, including fresh real64 usable save/readback,
+whole Tika/Hive/Kotlin correctness and unchanged OOM counters. Each arm had
+15 valid heap/shutdown receipts. No single-graph timing is performance evidence.
+
+| Real64 operation | a65 | c0a17eaa | Absolute and relative change |
+| --- | --- | --- | --- |
+| CPU seconds | 302.441468 | 366.517070 | +64.075602 s (+21.19%): fails |
+| Peak process RSS bytes | 4,023,689,216 | 3,745,009,664 | −278,679,552 B (−6.93%): passes |
+| Single-shot wall milliseconds | 237,189.889 | 280,997.543 | +43,807.654 ms (+18.47%); one sample per arm |
+
+The measured boundary includes iteration setup through completed usable save
+and mapped verification, with dedicated fork/descendant CPU and fork-process
+peak RSS. These valid receipts do not close construction acceptance: CPU
+exceeds its independent 5% allowance, which lower RSS cannot offset. This
+a65 cumulative comparison cannot attribute gains to Attempt328 versus an
+earlier unmatched run. Incremental benefit remains unproven. Query p50/p95
+remains a separate boundary. No favorable rerun was selected.
+
+Whole-host/guest preflight and 74 process snapshots (maximum 10.63 s gap)
+found no competing benchmark/compiler; ordinary mediaanalysisd/coreaudiod/
+autopilot background activity remained. Sampling does not establish continuous
+exclusivity; filesystem cache state was uncontrolled. The known completed
+Gradle daemon was verified and gracefully terminated before preflight, while
+an unrelated long-lived idle Graphite service remained untouched. Post-run
+checks confirmed clean frozen source, all 28 consumed artifact seals and no
+remaining Java/frontend workload. Evidence: `/private/tmp/graphite-frontend328-run/analysis.json`;
+compact archive SHA-256 `6f19f39899468244701bfb36e302a8342d1fe55d989e1603e1a4a491f7069a63`.
+Raw saved graphs remain in guest run `a65-c0a17eaa-frontend-20261130-a`.
