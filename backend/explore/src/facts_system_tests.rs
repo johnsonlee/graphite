@@ -138,6 +138,57 @@ async fn verified_system_rules_have_identical_http_and_mcp_results() {
 }
 
 #[tokio::test]
+async fn impact_rejects_readable_non_handler_targets_in_http_and_mcp() {
+    let (_work, app) = application();
+    let server = crate::mcp::McpServer::new(router(app.clone()));
+    let mut args = operation("system_impact", "staging");
+    args["operation"]["service"] = json!(fixture::id("deployments", "ServiceRevision", "payments"));
+    // Both records exist in the verified view. Existence alone is not a
+    // valid handler type, even when the resolver would find no matching calls.
+    for target in [
+        fixture::id("views", "SystemView", "staging"),
+        fixture::id("deployments", "ServiceRevision", "payments"),
+    ] {
+        args["operation"]["handler"] = json!(target);
+        let (status, response) = request(&app, &args).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+        assert_eq!(response["code"], "facts_invalid");
+        assert_eq!(response["execution_complete"], false);
+        assert!(response.get("result").is_none());
+        let via = mcp(&server, &args).await;
+        assert_eq!(via["result"]["isError"], true, "{via}");
+        assert!(via["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("facts_invalid"));
+    }
+}
+
+#[tokio::test]
+async fn impact_accepts_known_handler_without_a_provider_in_the_target_service() {
+    let (_work, app) = application();
+    let server = crate::mcp::McpServer::new(router(app.clone()));
+    let mut args = operation("system_impact", "staging");
+    args["operation"]["service"] = json!(fixture::id("deployments", "ServiceRevision", "orders"));
+    args["operation"]["handler"] = json!(fixture::id("sdk", "Handler", "H1"));
+    let (status, response) = request(&app, &args).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let result = &response["result"]["value"];
+    assert_eq!(result["handler"], args["operation"]["handler"]);
+    assert_eq!(result["service"], args["operation"]["service"]);
+    assert_eq!(result["confirmed_sites"], json!([]));
+    assert_eq!(result["possible_sites"], json!([]));
+    assert_eq!(result["unresolved_sites"][0]["id"], "B2");
+    assert_eq!(result["unexamined_services"][0]["id"], "legacy");
+    assert!(result["exact_site_count"].is_null());
+    let via = mcp(&server, &args).await;
+    assert_ne!(via["result"]["isError"], true, "{via}");
+    let parsed: Value =
+        serde_json::from_str(via["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(parsed, response);
+}
+
+#[tokio::test]
 async fn missing_or_unselected_view_sources_and_legacy_mode_never_return_partial_resolutions() {
     let (_work, app) = application();
     let server = crate::mcp::McpServer::new(router(app.clone()));

@@ -318,6 +318,7 @@
                         }
                       },
                       "handler": {
+                        "description": "An existing Handler record from the verified graphite.system.static-route/1 profile. Other readable record types are invalid. A known Handler need not have a provider in the selected service.",
                         "type": "object",
                         "additionalProperties": false,
                         "required": [

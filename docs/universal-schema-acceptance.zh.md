@@ -196,3 +196,7 @@ Linux/arm64 配对 `a65-dd9-b372-20261130-a` 以零退出码完成，七项 fron
 另已独立检查当前候选的 hosted 正确性。[JVM 运行](https://github.com/johnsonlee/graphite/actions/runs/46373394849)与 [Rust 运行](https://github.com/johnsonlee/graphite/actions/runs/46373394698)检出合并提交 `7e65ad96`，其 Git tree 与 `35660326` 完全一致。七个 JVM 模块均执行测试，覆盖 33,331/33,331 行；成功的 CI 日志不提供逐项 JUnit 计数。Rust release workspace 报告 1,229 项通过、零失败，一项需要单独配置生产服务与持久图的容量测试被忽略。Schema 契约、投影、资格、系统推导、federation 及六项原生输入测试均通过，真实 JVM/Rust 互读、1,042 项 HTTP 对比及跨三图的 39 项 MCP 检查也通过。这些证据不替代单独要求的生产容量或多图性能检查。证据与哈希保存在 `/private/tmp/graphite-356-ci-evidence-summary.json`；覆盖率 artifact SHA-256 为 `321e130bf33efa8b17eb0f85355f8430c26eb8127b455c4b633e671a6e5fe08d`。
 
 [356 hosted benchmark](https://github.com/johnsonlee/graphite/actions/runs/46373394780) 随后通过全部三个任务，包括最终回归门禁：七项前端及八项 native 检查通过。基线与可信测试框架为 `b372b054`，候选为 `35660326`。独立检查确认全部 8,898 份完整响应与长度／哈希收据相符，全部 73 组基线／候选查询响应完全一致，请求实际覆盖 64 图。两端均完成新建 real64 和完整 Tika/Hive/Kotlin 读回，各有七份符合 4 GiB 上限的 JVM 收据，OOM 计数保持为零。Hosted 环境不允许创建专属 cgroup，两端构建 CPU 均不可用；不能解释为零或资源验收通过。所有耗时仍仅作报告。证据为 `/private/tmp/graphite-356-benchmark-ci/verification.json`；原始归档 SHA-256 为 `02a2524d5d7d42ff03da610ed69186d81e369dab73a98e89c14525e9e10f46bb`。
+
+## 后续修复：系统影响查询的目标类型
+
+静态审计发现，了解 profile 的 `system_impact` 边界把已解码视图中的任意引用都接受为 handler，因此可读取的 SystemView 或 ServiceRevision 也能得到成功的影响结果。该边界现要求精确的 static-route Handler 定义，再调用通用 resolver；原有引用检查仍验证记录存在。它不要求该 handler 在目标服务中已有被观察到的 provider。新增 HTTP/MCP 用例拒绝上述两种可读取的错误类型，并保留合法 handler 在所选服务中没有 provider 的情况，包括未解决的覆盖状态，而非错误的精确零值。这些用例尚未执行；格式检查与静态审阅不能证明正确性。Hosted 验证待完成。

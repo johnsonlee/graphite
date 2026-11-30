@@ -495,13 +495,24 @@ fn execute_inner(
             let result = match &request.operation {
                 Operation::SystemImpact {
                     service, handler, ..
-                } => ResultValue::SystemImpact(Box::new(resolver.impact(
-                    verified.view(),
-                    verified.references(),
-                    service,
-                    handler,
-                    &rule_control,
-                )?)),
+                } => {
+                    if handler.definition
+                        != graphite_schema::system::profile::definition_id("Handler")
+                    {
+                        return Err(FactError::Invalid(
+                            "system impact target must use the static-route Handler definition"
+                                .into(),
+                        )
+                        .into());
+                    }
+                    ResultValue::SystemImpact(Box::new(resolver.impact(
+                        verified.view(),
+                        verified.references(),
+                        service,
+                        handler,
+                        &rule_control,
+                    )?))
+                }
                 _ => ResultValue::SystemResolve(resolver.resolve(
                     verified.view(),
                     verified.references(),
