@@ -24468,3 +24468,9 @@ No performance result is claimed. Acceptance must use the original trusted
 b372 real64 build/save/readback protocol against accepted a65, with matching
 4 GiB G1, compiler, input and resource boundaries. CPU and peak process RSS
 retain separate 5% limits; whole JAR runs remain correctness checks only.
+
+### Matched 691 run: completed real64, interrupted whole-JAR validation
+
+The a65/`691c7734` pair completed the baseline's real64 and all three whole-JAR checks, then the candidate's real64 stage. Candidate Tika failed during save with `java.io.IOException: No space left on device`; candidate Hive and Kotlin did not start. The guest root filesystem, used by `Files.createTempDirectory`, had only 389 MiB available. Preparation checked the data volume but omitted this actual temporary-filesystem requirement. This is a preparation failure, not evidence of a product regression. The original suite remains failed, with candidate CPU/RSS unavailable at suite level. The completed phase's raw receipts are retained but do not independently close acceptance.
+
+Source identity and all 28 consumed artifact seals matched after the run. There were 15 baseline and 13 candidate 4 GiB G1 JVM receipts. Evidence is retained under `/private/tmp/graphite-frontend329-run/`; compact archive SHA-256 is `e0d657497baadf9d81eecb08cd78e4d7ae8cc6e52173446dd441e982d87ca44c`. Recovery reuses completed stages and runs only the three missing candidate whole-JAR correctness cases with the unchanged sealed JAR and a fresh data-volume temporary directory. It must produce a separate completion receipt, not rewrite the failed suite or repeat performance samples.
