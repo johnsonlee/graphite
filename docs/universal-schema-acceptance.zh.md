@@ -6,7 +6,7 @@
 
 ## 当前验收状态
 
-产品候选 `35660326` 已通过下文记录的当前 JVM/Rust 正确性检查。构建 CPU/RSS、native 首次查询 CPU 及查询 p50/p95 验收仍未完成；受竞争影响的构建配对不能证明性能恢复。实现集中在 [#238](https://github.com/johnsonlee/graphite/pull/238)，唯一前置 PR 为 [#239](https://github.com/johnsonlee/graphite/pull/239)。下文提及 #237 和 #240 的段落记录的是后来合并到 #239 的历史工作；两者均已关闭。以下记录保留各原始版本的结果与失败。
+候选 `b28e38e8` 已通过下文记录的本地 native 正确性检查，但 native 性能验收未通过，其 hosted CI 尚未完成。此前 JVM/Rust CI 结果仍只适用于各自记录的版本。后续访问器注释及属性位置修复目前仅通过格式检查。构建 CPU/RSS、native 首次查询 CPU 及查询 p50/p95 验收仍未完成；受竞争影响的构建配对不能证明性能恢复。实现集中在 [#238](https://github.com/johnsonlee/graphite/pull/238)，唯一前置 PR 为 [#239](https://github.com/johnsonlee/graphite/pull/239)。下文提及 #237 和 #240 的段落记录的是后来合并到 #239 的历史工作；两者均已关闭。以下记录保留各原始版本的结果与失败。
 
 ## 冻结候选：7842236d
 

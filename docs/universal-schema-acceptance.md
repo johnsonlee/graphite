@@ -6,7 +6,7 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 
 ## Current acceptance status
 
-Product candidate `35660326` has passed the current JVM/Rust correctness checks described below. Construction CPU/RSS, native first-use CPU and query p50/p95 acceptance remain unresolved; the contended construction pair does not establish recovery. The implementation is tracked in [#238](https://github.com/johnsonlee/graphite/pull/238), with [#239](https://github.com/johnsonlee/graphite/pull/239) as its sole prerequisite. References below to #237 and #240 describe earlier work subsequently consolidated into #239; both PRs are closed. The following entries retain the original revision-specific results and failures.
+Candidate `b28e38e8` passed the local native correctness checks below but failed native performance acceptance; its hosted CI is pending. Earlier JVM/Rust CI results remain scoped to their recorded revisions. The subsequent accessor annotation repair has passed formatting checks only. Construction CPU/RSS, native first-use CPU and query p50/p95 acceptance remain unresolved; the contended construction pair does not establish recovery. The implementation is tracked in [#238](https://github.com/johnsonlee/graphite/pull/238), with [#239](https://github.com/johnsonlee/graphite/pull/239) as its sole prerequisite. References below to #237 and #240 describe earlier work subsequently consolidated into #239; both PRs are closed. The following entries retain the original revision-specific results and failures.
 
 ## Frozen candidate: 7842236d
 
