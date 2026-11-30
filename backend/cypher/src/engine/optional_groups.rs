@@ -308,6 +308,12 @@ pub(super) fn try_execute(
     if let Some(mut groups) = CompactGroups::build(ex, &plan) {
         #[cfg(test)]
         COMPACT_HITS.with(|hits| hits.set(hits.get() + 1));
+        // A seed starts at most one group, so the seeds bound the table. Sized once, it is
+        // not copied into a table twice its size at every doubling on the way to millions
+        // of groups, each copy touching fresh pages; the pages of a bound the groups do not
+        // reach are never touched at all. A reservation the allocator refuses is not an
+        // error: the table then grows as it did before (Attempt336).
+        let _ = groups.groups.try_reserve(rows.len());
         // Keep seed polling even though the matcher polls edges: sinks have none.
         for (index, seed) in std::mem::take(rows).into_iter().enumerate() {
             if index & 1023 == 0 {

@@ -24788,3 +24788,65 @@ server), `mcp-smoke.py` (41), the 238-case CLI differential on both fixtures and
 Attempts 334 to 336 by the declared four-arm protocol recorded with Attempt336.
 
 **Decision: kept.**
+
+### Attempt336 — the optional count's group table is sized once (2026-11-30)
+
+**Operation and workload:** as Attempt335: the compact optional count,
+`bi-dataflow-optional-sinks`.
+
+**Hypothesis.** The groups are an `IndexMap` keyed by the source node that starts empty and
+grows by doubling: each doubling rehashes the index table and moves every group into a
+vector twice the size, on fresh pages. A seed starts at most one group, and the seeds are
+counted before the first is read, so the table can be reserved once. The moves are `rep
+movs` copies an instruction count barely sees; the rehash and the page faults it does see.
+
+**Parent:** Attempt335 (`487d1610…263ae1ac`). **Base:** `70f908c`. **Candidate:**
+`835b0055…7cbe8a18`. **Method:** Attempt334's count on 8 graphs; and, as a diagnostic of
+what the count cannot see, one server per binary over the 64 base-built graphs answering the
+case four times at concurrency 1, with the server's minor faults and user and system time
+per request from `/proc/<pid>/stat` (the first request of a server also faults the graphs
+in and is listed apart).
+
+| `bi-dataflow-optional-sinks` | parent | candidate |
+| --- | ---: | ---: |
+| instructions, one request, 8 graphs | 10,926,139,460 | 10,877,420,833 (−0.446%) |
+| of them, rehashing the group table | 35,392,347 | 112 |
+| minor faults, 64 graphs, requests 2 to 4 | 1,275,666; 1,275,406; 1,254,919 | 1,220,055; 1,223,304; 1,168,635 |
+| system seconds, the same requests | 2.51; 2.52; 2.55 | 2.37; 2.20; 2.17 |
+| user seconds, the same requests | 12.89; 12.79; 12.49 | 12.68; 11.86; 12.52 |
+| first request: minor faults; system seconds | 1,567,057; 4.02 | 1,468,341; 3.72 |
+| VmHWM after the four requests, kB | 9,792,572 | 9,819,828 |
+
+| Case, 8 graphs, one request | base | parent | candidate |
+| --- | ---: | ---: | ---: |
+| `bi-caller-dependency-rollup` | 4,229,881,718 | 4,235,750,799 (+0.139%) | 4,233,033,380 (+0.075%) |
+| `bi-global-target-support` | 4,958,795,413 | 4,959,377,820 (+0.012%) | 4,959,140,517 (+0.007%) |
+| `bi-two-hop-dataflow` | 8,375,672,765 | 8,340,036,062 (−0.425%) | 8,358,768,055 (−0.202%) |
+| `bi-dataflow-degree-histogram` | 7,126,333,987 | 7,104,781,724 (−0.302%) | 7,109,772,224 (−0.232%) |
+| `bi-dataflow-optional-sinks` | 13,031,510,059 | 10,926,139,460 (−16.156%) | 10,877,420,833 (−16.530%) |
+| `bi-dependency-co-use` | 3,210,083,715 | 3,212,083,074 (+0.062%) | 3,203,190,398 (−0.215%) |
+
+The rehash is gone and a request touches 52,000 to 86,000 fewer pages (210 to 350 MB) and
+spends 0.14 to 0.38 s less in the kernel. The peak resident size of the server is 0.28%
+higher in this one pair, which one process against another does not attribute. The other
+five cases execute nothing that was edited; their totals move by up to 0.28% against the
+parent, as two processes do (Attempt334's record).
+
+**Change.** `try_execute` calls `try_reserve(rows.len())` on the group table before it reads
+the first seed. The reservation is a bound, not a size: pages the groups do not reach are
+never touched, and a reservation the allocator refuses leaves the table growing as it did.
+
+**Correctness and stability.** Nothing the path answers depends on a capacity; its
+differentials (Attempt335) include 2,051 seeds of two groups, a bound a thousand times the
+table. The 1,106 workspace tests, clippy and rustfmt pass, and the six responses are
+byte-identical to the base's.
+
+**Query p50/p95, end-to-end time, CPU, RSS.** The cumulative candidate (this binary) is arm D
+of a four-arm protocol declared before its first run: base, a byte-identical copy of the
+base, the parent of Attempt334 (`2e68eda`) and D, over the 64 graphs v2.15.0 built, the six
+cases at concurrency 1 (the host's 15 GiB limit kills the base server at concurrency 4), four
+blocks in the orders of a Latin square. Its results, and the 73-case counts of this binary,
+are recorded in `docs/pr-229-acceptance.md`, section 6, when they have run; until then the
+decision below rests on the counts and the faults above.
+
+**Decision: kept**, on the rehash and the faults; the latency evidence is the protocol's.
