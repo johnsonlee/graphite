@@ -459,3 +459,11 @@ C4 的 p50 有 58 项变快、15 项变慢，p95 有 50 项变快、23 项变慢
 C4 的 p50 有 53 项变快、20 项变慢，p95 有 45 项变快、28 项变慢。C4 p95 增幅最大的两项是 `shape-all-nodes`（3.464 → 10.294 毫秒，+6.830）和 `shape-cartesian`（3.348 → 8.651 毫秒，+5.303）。C1 的 p50 有 38 项变快、35 项变慢，p95 有 37 项变快、36 项变慢。group count 的两项 C1 分位数均变慢（+3.800/+0.355 毫秒），WITH 的 C1 p50 增加 2.197 毫秒。
 
 保留本轮观测到的 C4 分组查询、WITH 和压力 CPU 结果。首用 CPU 及逐查询延迟仍未通过。单次累计配对无法把耗时变化归因于 Attempt 067。文件系统缓存状态未受控，宿主预检将一项长期空闲服务记录为例外。构建不在本次配对范围。全部样本、原始计数及审计位于 `/private/tmp/graphite-a65-63804ae2-explicit-native/`。原始归档 SHA-256 为 `5536204b5a6f2d55c4e3925c1c2e7db290e1356fe7ae26d98fc66102014db470`。
+
+### 已完成的 78c hosted benchmark 审计
+
+历史版本的 [78c benchmark](https://github.com/johnsonlee/graphite/actions/runs/46418616428) 已通过。独立检查验证了 8,898 份完整响应正文及收据、全部 73 项完全一致的配对带类型结果及查询身份、实际 64 图范围、568 个最近秩分位数及六个 CPU/RSS 窗口。每端有 4,449 份收据，包括 69 个用例的 2,760 次单独重复执行。全部七项 frontend 和八项 native 检查通过；每端完成三个完整 JAR 正确性用例，并留下七份 4 GiB 正常退出收据，OOM 计数未变。
+
+基线和可信 harness 为 `b372b054913f93a752481f2a2806d4464a2d5b0d`；产品候选为 `78c2364a231713724c71d93f404f2d95f7e4018a`，源码树为 `32887ddcc288481abb63e901a63d72ed4cc25deb`。规范产品身份及全部七个 overlay 均与准备记录一致。证据位于 `/private/tmp/graphite-78c-benchmark-ci/verification.json` 和 `quantile-verification.json`；artifact 的 SHA-256 为 `7df90344faf6625746d6b978938d2c05538858fd2b68a0958977810e08eaa24c`。
+
+由于 cgroup 权限限制，hosted 构建 CPU 仍不可用。耗时仍仅作报告，完整 JAR 观测仅证明正确性，本次对 b372 的比较不替代 a65 性能验收。这些结果属于历史 78c，不属于 #238 随后发布的 `9a0ef380` head；此处不声称该新版本已通过 CI 或验收。
