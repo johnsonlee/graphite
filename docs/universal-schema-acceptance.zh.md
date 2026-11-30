@@ -711,3 +711,7 @@ Attempt 073 暂时纳入，供下一轮 real64 检查。其完全相同的 stora
 冻结补丁 `902a44ba0951efed2af021b1928480c3cdd6e3f2e16ddabb36cd2d151900f866` 通过14项node-integrity、完整响应HTTP重载测试、Cypher441/Explore174及两包Clippy；源码和30项fixture封存通过。本地可选类型fixture覆盖限制仍记录于 `/private/tmp/graphite-attempt076-validation-evidence/`。原accepted-a65双端完整协议八项检查均通过：每端73次首次访问、146次预热、1460次C4压力、2920次独立请求，73个完整带类型首次结果完全一致，原作用域断言、独立冷启动64图恢复/OOM探测及3557项前后封存通过。Root独立核对全部146个原始首次响应的哈希/状态及证据封存。源码明确为e8d2加已审查补丁，并非干净e8d2；二进制SHA `979b9109c423e1e282eebb020bee79d7fdccbd68c94fcdfe11095a6e5ee0f67d`。归档SHA `1f8faed66d72bfb92d9a8ddbfece9d4296346e08d8e639e5d9c8452f6ea747a2`；证据 `/private/tmp/graphite-a65-attempt076-correctness-evidence/`。
 
 保留已验证的改善，不宣称累计验收完成。相比前一轮075，两跳C4 p50/p95从1155.690/1210.247降至0.854/2.911毫秒，关系统计从688.768/740.764降至49.682/94.896毫秒，压力CPU从113.63降至7.11秒（本轮a65为8.41秒）。这是存在后台活动的顺序运行报告观察，不能视为受控因果估计。当前首次访问CPU仍为33.80秒，对应a65为1.78秒；压力峰值RSS仍为10,688,720,896字节，对应5,183,995,904字节。冷CPU、内存、所有剩余逐用例延迟约束及构建验收仍未完成。恢复探测不能证明饱和或确定性超时行为。
+
+### e8d2 线上 fixture 覆盖修正已执行
+
+[e8d2 Rust 运行](https://github.com/johnsonlee/graphite/actions/runs/46503622776)通过，完整库步骤实际设置了原索引fixture、全部五种类型wire fixture、继承／类常量fixture及四项严格标志。此前提前返回的七项storage测试均实际执行，同时执行两项075回归、全部27项checked-node及六项SID测试；storage269/Cypher437、HTTP对照1042及MCP39通过。Root独立核对原始日志哈希、fixture环境及精确测试名称。合并树 `bc32e3257d8ec51cca08c24936eb834b2349cc4b` 与e8d2一致。Linux日志SHA-256：`b6d35a6d88e65cd982a8b3846b51886d21bb438fd6f78b9fe37abf2b4afc3f29`；审计 `/private/tmp/graphite-e8d2-ci/rust-audit.json`。这证明工作流修正在075上已实际执行，不能提高本地可选fixture报告数量的证据强度，也不能认证后续076/077版本。e8d2所有常规工作流通过；其基准单独跟踪。
