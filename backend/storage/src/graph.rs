@@ -863,8 +863,13 @@ impl Graph {
             return Ok(*valid);
         }
         let mut valid = true;
-        for &id in self.ids_by_tag(TAG_CALL_SITE_NODE) {
+        for (at, &id) in self.ids_by_tag(TAG_CALL_SITE_NODE).iter().enumerate() {
             check()?;
+            // Another validator may have completed this immutable domain. Only a
+            // positive proof can replace the tail without changing error order.
+            if at & 1023 == 0 && self.call_site_scalar_validity.get() == Some(&true) {
+                break;
+            }
             let Some(fields) = self.call_site_scalar_strings(id) else {
                 valid = false;
                 break;

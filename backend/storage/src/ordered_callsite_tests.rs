@@ -465,3 +465,108 @@ fn cold_ordered_proof_does_not_certify_malformed_records_or_other_scalar_fields(
         assert_eq!(graph.call_site_scalar_validity.get(), Some(&false));
     }
 }
+
+// Two sparse-certificate checkpoints, followed by enough rows to distinguish
+// a successful handoff from finishing the original scan.
+const HANDOFF_ROWS: usize = 1_100;
+const HANDOFF_POLL: usize = 1 + 1_024 + 1; // entry, 1024 rows, next row's check
+
+fn scalar_handoff_fixture() -> Option<Graph> {
+    let mut graph = fixture()?;
+    graph.strings = super::call_site_scalar_tests::strings(&["a", "b", "c", "d", "e"]);
+    let record = super::call_site_scalar_tests::record([0, 0, 0]);
+    let mut offsets = vec![0; 8];
+    for i in 0..HANDOFF_ROWS {
+        offsets.extend((1 + (i * record.len()) as i64).to_be_bytes());
+    }
+    graph.nodedata = Bytes::owned(record.repeat(HANDOFF_ROWS));
+    graph.node_offsets = Bytes::owned(offsets);
+    graph.node_capacity = HANDOFF_ROWS;
+    let ids: Vec<_> = (0..HANDOFF_ROWS as u32).collect();
+    graph.call_site_index = Some(
+        crate::callsite_index::CallSiteStringIndex::build(
+            graph.strings.len(),
+            &|id| graph.str(id as u32).to_owned(),
+            &mut ids.iter().map(|&id| (id, [0, 1, 2, 3])),
+        )
+        .unwrap(),
+    );
+    graph.type_index[TAG_CALL_SITE_NODE as usize] = ids;
+    Some(graph)
+}
+
+#[test]
+fn scalar_scan_reuses_late_ordered_success_after_check_and_keeps_final_check() {
+    for stop in [None, Some(HANDOFF_POLL), Some(HANDOFF_POLL + 1)] {
+        let Some(graph) = scalar_handoff_fixture() else {
+            return;
+        };
+        let mut polls = 0;
+        let result = graph.call_site_scalar_records_valid(|| {
+            polls += 1;
+            if polls == 3 {
+                // Row 1: the initial cache check and row 0's probe already missed.
+                assert!(graph
+                    .validated_ordered_call_site(0, || Ok::<_, ()>(()))
+                    .unwrap()
+                    .is_some());
+            }
+            if Some(polls) == stop {
+                return Err("budget exhausted");
+            }
+            Ok(())
+        });
+        assert_eq!(polls, stop.unwrap_or(HANDOFF_POLL + 1));
+        assert_eq!(result, stop.map_or(Ok(true), |_| Err("budget exhausted")));
+        assert_eq!(graph.call_site_scalar_validity.get(), Some(&true));
+        assert_eq!(
+            graph.call_site_scalar_records_valid(|| Err("cancelled")),
+            Err("cancelled")
+        );
+    }
+}
+
+#[test]
+fn scalar_scan_without_a_concurrent_certificate_checks_every_row_and_completion() {
+    let Some(graph) = scalar_handoff_fixture() else {
+        return;
+    };
+    let mut polls = 0;
+    assert!(graph
+        .call_site_scalar_records_valid(|| {
+            polls += 1;
+            Ok::<_, ()>(())
+        })
+        .unwrap());
+    assert_eq!(polls, HANDOFF_ROWS + 2);
+}
+
+#[test]
+fn scalar_scan_keeps_its_original_error_order_when_another_scan_publishes_false() {
+    let Some(mut graph) = scalar_handoff_fixture() else {
+        return;
+    };
+    let bad_id = HANDOFF_ROWS - 3;
+    let offset = graph.node_offset(bad_id as u32).unwrap() + NODE_HEADER_BYTES;
+    let mut data = graph.nodedata.to_vec();
+    data[offset..offset + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+    graph.nodedata = Bytes::owned(data);
+
+    let mut polls = 0;
+    let result = graph.call_site_scalar_records_valid(|| {
+        polls += 1;
+        if polls == 3 {
+            assert!(!graph
+                .call_site_scalar_records_valid(|| Ok::<_, ()>(()))
+                .unwrap());
+        }
+        if polls == bad_id + 3 {
+            // The original scan encountered the bad row and reached its final check.
+            return Err("cancelled after malformed row");
+        }
+        Ok(())
+    });
+    assert_eq!(result, Err("cancelled after malformed row"));
+    assert_eq!(polls, bad_id + 3);
+    assert_eq!(graph.call_site_scalar_validity.get(), Some(&false));
+}
