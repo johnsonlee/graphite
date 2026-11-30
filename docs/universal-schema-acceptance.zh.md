@@ -539,3 +539,9 @@ a65 和 `26b87f7a` 的私有诊断版本分别在 BASE64 和 HEAD64 上，以并
 第二遍使用 23 个调用方类名值为所选 201 个元组补齐来源。它遍历全部 64 个来源，其中 62 个明确为空。两条非空流均耗尽，分别读取 `fixture-android-00` 的 873 条和 `fixture-tika-00` 的 12 条。全部 885 条均完成投影，274 条匹配所选元组。第一遍提前停止的工作量与第二遍完整补齐来源的工作量分别计数。
 
 全部 440 份完整的带类型响应与对应正式运行的预期结果一致。全部 3,553 项原始输入封存及私有源码、二进制和驱动身份均通过前后校验。每侧恰有一份完整轨迹，无溢出，离线解码复现了逐来源计数。这次预热后的观测确认两端均有已执行而未消费的筛选结果，无法据此解释 C4 尾延迟、首用 CPU，或断定后续优化的耗时收益。补丁、逐来源计数及原始归档位于 `/private/tmp/graphite-distinct-workcount-26b/`。原始归档 SHA-256 为 `fcbcbbd880703123d193f38cef2675e601c91ba74a22cd5ca90d61e7ad32d147`。
+
+### 已完成的 9a hosted benchmark 审计
+
+[运行 46424407811](https://github.com/johnsonlee/graphite/actions/runs/46424407811) 已成功完成，历史 head 为 `9a0ef380b67d6cd3db4e276fb2443c5e6fd727d6`，tree 为 `60c87e7f64ee1bc90a2a26dc28effd7c5566c142`，基线与可信 harness 均为 `b372b054913f93a752481f2a2806d4464a2d5b0d`。独立核验确认 canonical identity 和全部七项 overlay 匹配，检查了 8,858 个完整响应 receipt、实际 64 图 scope 上的 73 对精确结果，重算了 566 项 nearest-rank 分位数，并核验六个资源窗口。isolated 采样覆盖基线 68 个、候选 69 个 case，每个 40 次；两臂各保留 73 个 first-use、146 个 warmup、1,460 个 pressure 和十个 capacity receipt。
+
+七项 frontend 与八项 native 检查全部通过。每臂保留七个正常结束的 4 GiB heap receipt 和三项相同的 whole-JAR 正确性结果；OOM 计数未变。证据位于 `/private/tmp/graphite-9a-benchmark-ci/verification.json` 和 `quantile-verification.json`。原始 artifact SHA-256 为 `9e7cb3e1b19dd29514cabe3df1efce15cd671cf43e56ae540085a80138823d07`；workflow 日志 SHA-256 为 `99b0f0856425bea12d1902dd03d0e68d4f7011f14ed6234d9e9a0f025f7eda84`。hosted 构建 CPU 仍不可用，不是零。时间数据仅 report-only；whole-JAR 观察仅用于正确性。本历史结果不覆盖后续 `9f61056d` head（本次更新时其 CI 仍在运行），不建立 a65 性能验收，也不关闭另行记录的 P5 损坏数据缺陷。
