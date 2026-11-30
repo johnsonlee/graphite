@@ -4027,3 +4027,17 @@ peak process RSS retain independent 5% limits, and per-case p50/p95 remain
 separate requirements. Preserve every sample and failure. No additional
 single-graph timing or altered readiness delay is permitted as evidence.
 No performance gain or final acceptance is claimed at this point.
+
+#### Frozen candidate and paired result
+
+The `b372b054` driver paired accepted baseline `a65c8cb6` with candidate `b28e38e8`. Every query used all 64 graphs. Each arm ran the original 73 cases once at first use, twice for warmup, 20 times under four-way concurrency and 40 times in isolation. All eight correctness, scope and OOM checks passed. Independent verification matched 9,218 complete responses to their receipts, confirmed exact first-use responses for all 73 cases, reproduced all 584 per-case percentile values, and checked all six resource windows against raw CPU ticks and RSS readings. All 3,537 input seals passed before and after execution.
+
+| Phase | CPU seconds, a65 → b28 (change) | Peak process RSS bytes, a65 → b28 (change) |
+| --- | --- | --- |
+| Load to registry readiness | 25.83 → 24.01 (−1.82, −7.05%) | 3,956,731,904 → 3,970,523,136 (+13,791,232, +0.35%) |
+| First use | 1.31 → 1.75 (+0.44, +33.59%) | 5,140,205,568 → 5,141,127,168 (+921,600, +0.018%) |
+| Four concurrent queries | 8.42 → 8.48 (+0.06, +0.71%) | 5,192,810,496 → 5,197,557,760 (+4,747,264, +0.091%) |
+
+First-use CPU exceeded its independent 5% limit. User CPU rose from 1.23 to 1.64 s, and system CPU rose from 0.08 to 0.11 s. Registry readiness took 24,740.845 → 22,897.491 ms. Startup through consumption of all first-use bodies took 25,250.602 → 23,576.791 ms. Under concurrency, p50 was slower in 41 of 73 cases and p95 in 38. The largest p50 increase was `shape-traverse-filtered`, 15.968 → 23.286 ms (+7.318 ms). The largest p95 increase was `targeted/global-wide-class-pair`, 17.027 → 25.327 ms (+8.300 ms). In isolation, p50 was slower in 41 cases and p95 in 39.
+
+**Decision.** Cumulative native performance acceptance failed. Attempt 061 remains under investigation. Its first-use user CPU excess over a65 was +0.41 s, the same as in the separate `cde07c1b` pair. The two runs used separate baseline observations and do not establish an incremental benefit. Build/save remains a separate acceptance boundary. Raw responses, per-case samples and host activity are retained in `/private/tmp/graphite-a65-b28e38e8-explicit-native/`. Archive SHA-256 is `519c1425fda31641bb1660cd653e7d430cb9e3053479cb3a02a6ff566b4702d0`.
