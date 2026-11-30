@@ -3661,9 +3661,42 @@ passed. Logs are `/private/tmp/graphite-decoder-map-{storage,explore,clippy}-fin
 The returned mapping length is checked after creation as well as before it;
 this does not promise safety under unsupported concurrent in-place mutation.
 
-**Result pending.** The candidate is the working-tree increment after
-`85ad0d75`, on top of `f212a640`. The frozen source identity and matched
-multi-graph result must be recorded separately from the component checks. Keep
+**Retain; remaining first-use CPU and latency acceptance is unresolved.**
+Frozen candidate `f78f924f` completed `a65-f78-native-20261130-a` using the
+same trusted suite and sealed graph inputs as attempt 058. All eight native
+checks and driver pre/post integrity checks passed. Independent archive
+inspection verified 9,218 complete-body receipts, the exact 73 query/response
+hash pairs and actual 64-graph scope for all measured requests.
+
+| Phase | CPU s, baseline → candidate (absolute Δ) | Peak process RSS bytes, baseline → candidate (absolute Δ) |
+|---|---:|---:|
+| loading | 25.14 → 25.07 (-0.07) | 3,960,225,792 → 3,965,607,936 (+5,382,144) |
+| first-use oracle | 1.34 → 1.83 (+0.49) | 5,137,772,544 → 5,143,625,728 (+5,853,184) |
+| pressure | 8.55 → 8.37 (-0.18) | 5,184,393,216 → 5,207,633,920 (+23,240,704) |
+
+RSS increases are 0.14%, 0.11% and 0.45%, all within their independent 5%
+bounds. Loading and pressure CPU also meet their bounds; first-use CPU is
+36.57% higher. Registry readiness is 23,947.918 → 23,990.429 ms (+42.511 ms);
+startup through first-use is 24,511.047 → 24,744.527 ms (+233.480 ms).
+Pressure p50 increases in 32 of 73 cases and p95 in 31. Slow-case p95 examples
+are aggregate 121.384 → 83.996 ms (-37.388 ms), group-count
+103.300 → 92.705 ms (-10.595 ms), and relationship-histogram
+104.055 → 109.857 ms (+5.802 ms). These mixed results do not prove latency recovery.
+
+All 1,472 legacy component files match byte for byte. Source inspection found
+unchanged cold-proof functions on these ordinary query routes. The host monitor
+recorded newly active `mediaanalysisd` at 121.4% CPU near the candidate oracle,
+absent in baseline-adjacent snapshots. This observed environmental difference
+does not prove causality or waive the CPU limit. A same-binary/same-input control
+investigates first-use variance and cannot establish candidate acceptance alone.
+
+Archive: `/private/tmp/graphite-a65-f78-native/completed-evidence.tar.gz`,
+SHA-256 `b4a12826926243e8d8cf3124c9f1fc8cbca796747b23cfd6e829514eaebb85ee`.
+Candidate binary SHA-256:
+`b8874fe043056f2665f9dc63c77e003b3a090d3902fa8ad54195601e9080dfa6`.
+The same binary subsequently passed the separate real64 fact timeout,
+disconnect, capacity-release and exact recovery probe, as correctness evidence.
+Keep both verified memory improvements. Keep
 `a65c8cb6` as the accepted baseline, the same 64 persisted real inputs, the fixed
 73-case complete-response protocol and independent phase CPU/RSS limits.
 Resource acceptance, query p50/p95, end-to-end time and stability remain pending;
