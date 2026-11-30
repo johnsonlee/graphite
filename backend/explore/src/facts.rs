@@ -28,6 +28,9 @@ const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_WORK: u64 = 100_000_000;
 const MAX_READ_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
+#[cfg(test)]
+#[path = "facts_completion_tests.rs"]
+mod completion_tests;
 #[path = "facts_projection.rs"]
 mod projection;
 #[path = "facts_qualification.rs"]
@@ -345,6 +348,19 @@ impl Output {
 }
 
 fn execute(
+    request: &Request,
+    leases: &[GraphLease],
+    control: &dyn FactControl,
+    epoch: &str,
+) -> Result<Vec<u8>, Error> {
+    let bytes = execute_inner(request, leases, control, epoch)?;
+    // Every operation, including delegated projection and qualification queries,
+    // must observe cancellation after constructing its complete atomic response.
+    control.checkpoint(0, 0)?;
+    Ok(bytes)
+}
+
+fn execute_inner(
     request: &Request,
     leases: &[GraphLease],
     control: &dyn FactControl,
@@ -788,7 +804,6 @@ fn execute(
             output.raw(b",\"execution_complete\":true}")?;
         }
     }
-    control.checkpoint(0, 0)?;
     Ok(output.0)
 }
 
