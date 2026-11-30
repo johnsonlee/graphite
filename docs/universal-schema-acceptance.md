@@ -391,3 +391,17 @@ The homogeneous 256-request sequence changes competition from the original mixed
 The later persisted-fixture stage explicitly supplied `GRAPHITE_INDEX_FIXTURE` and executed all five dense-prefix, two scalar-validity and 15 ordered-validation tests. This closes the pending hosted fixture-execution gap noted above; the early unit-test results alone did not establish that coverage. The Cypher library reported 419 passing tests, and HTTP parity and MCP checks reported 1,042 and 39 passes respectively. JVM coverage was 33,349/33,349 lines across seven modules, including 9,753/9,753 webgraph lines. All seven modules' test/Detekt tasks and three whole-JAR correctness cases completed. No hosted module test count is inferred from a local run, and whole-JAR timings remain correctness-only evidence.
 
 Logs, source verification and hashes are recorded in `/private/tmp/graphite-d5-ci-evidence-summary.json`. At this update, [benchmark run 46412757237](https://github.com/johnsonlee/graphite/actions/runs/46412757237) is still in progress; its success and raw evidence have not been established. Rust/JVM success does not establish benchmark completion or close the separately recorded a65 performance acceptance failures.
+
+### Concurrent ordered-proof observations during first use
+
+A private diagnostic replayed the original 73 first-use queries at concurrency four on a65/BASE64, then on `7c5ac178`/HEAD64. Every request targeted all 64 graphs. At existing cancellation polls, each cold ordered-index validator observed whether another request had already validated the same graph and field. It continued its original scan and counted the remaining record reads.
+
+| Arm and ordered field | Reader | Cold proofs | Lost publications | Observed positive at a poll | Record reads remaining when first observed |
+| --- | --- | ---: | ---: | ---: | ---: |
+| a65 `callee_class` | Full framing | 126 | 62 | 61 | 34,324 |
+| 7c `callee_class` | Full framing | 65 | 30 | 30 | 551,405 |
+| 7c `callee_class` | Prefix | 67 | 38 | 11 | 260,333 |
+
+The `caller_class` and `callee_name` proofs each ran 64 times per arm with zero lost publications. On a65, five graphs had remaining reads when the positive proof was observed. On 7c, 24 observations on 23 graphs had **811,738 remaining reads** in total. Another 17 observations came during final membership or cancellation checks, after all reader calls. Of 63 cold scalar scans on 7c, 49 took the existing handoff, skipping 1,204,688 decodes. The actual decoder ran 3,746,571 times. All 64 a65 scalar scans ran to completion, totaling 5,051,914 decodes.
+
+All 146 complete typed responses matched the corresponding formal oracles. All 3,545 input seals and source/binary identities passed before and after. An independent parser reconciled events with per-graph counts without overflow or missing events. The private patches added local counters and a bounded event buffer, with one metrics request after each arm's last body. This fixed-order execution shows an opportunity to reuse a completed ordered proof. The observations can change scheduling and cannot attribute the formal 0.41 s first-use CPU increase or establish a latency gain. Patches, protocol, `independent-audit.json` and raw evidence are in `/private/tmp/graphite-proof-opportunity-7c/`. The raw archive SHA-256 is `1801fe52912f48b89cd353d6a4a7affd9f22f2b6cc95f3af552b21fac6d05057`.
