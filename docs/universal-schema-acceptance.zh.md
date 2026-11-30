@@ -166,6 +166,8 @@ Linux/arm64 配对 `a65-dd9-b372-20261130-a` 以零退出码完成，七项 fron
 
 使用一致显式编译目标的 a65/f78 real64 运行通过全部正确性/OOM 检查，并独立验证了 9,218 个完整响应，包括全部 73 组查询/响应及实际 64 图范围。加载、首次使用及压力阶段的 RSS 增量均低于 0.5%。但首次使用 CPU 为 1.32 → 1.81 秒（+0.49 秒）；压力 p50 在 50 个用例中增加，p95 在 39 个用例中增加。内存恢复不证明 CPU 或延迟验收通过。同一二进制的对照也表现出延迟波动，但不豁免候选的限制。
 
-候选 `7e46c069` 另以有界内存缓存 JVM 私有 key 校验索引的槽位表。核心测试、完整行覆盖及选定的生产发布测试通过。其配对 real64 构建和完整 JAR 正确性运行正在进行，尚不声称构建性能收益。在新证据证明改善之前，先前构建 CPU 回归仍未关闭。这些检查继续采用已接受的 `a65c8cb6` 基线及独立的操作/资源边界。
+候选 `7e46c069` 另以有界内存缓存 JVM 私有 key 校验索引的槽位表。核心测试、完整行覆盖及选定的生产发布测试通过。其配对 real64 构建和完整 JAR 正确性运行随后在 4 GiB 下通过全部七项检查。real64 CPU 为 300.665040 → 366.647771 秒（+65.982731 秒，+21.9456%），峰值进程 RSS 为 4,713,189,376 → 4,607,090,688 字节（-106,098,688 字节）。CPU 仍超出独立的 5% 限制。缓存的增量收益尚未证实，不能用先前另一次运行隔离归因。构建 CPU 回归仍未关闭。证据位于 `/private/tmp/graphite-a65-7e46-frontend/`。这些检查继续采用已接受的 `a65c8cb6` 基线及独立的操作/资源边界。
 
 该精确提交的 [JVM workflow](https://github.com/johnsonlee/graphite/actions/runs/46366247355) 和 [Rust workflow](https://github.com/johnsonlee/graphite/actions/runs/46366247339) 均通过。七个 JVM 模块合计覆盖 33,310/33,310 行。artifact 包含覆盖率而非 JUnit 测试总数，不以先前计数替代。Rust 通过全部 1,042 项 HTTP 对比和 39 项 MCP 检查，并实际执行通过最终验证取消/回滚、零上限跨图计数、带 scope 的引用关联及依赖绑定分页测试。这补齐了 `c79f2a54` 的 hosted 验证。日志、artifact 身份及精确测试行记录在 `/private/tmp/graphite-7e-ci-evidence-summary.json`；覆盖率 ZIP 的 SHA-256 为 `f1cb05ee22ec0e2b25923e39aee89d081bb5cf1fade36c5e3f91bf79f0e731dc`。这些正确性结果不关闭剩余资源和延迟要求。
+
+[Hosted benchmark](https://github.com/johnsonlee/graphite/actions/runs/46366247328) 随后通过全部七项前端和八项 native 检查。其产品基线及可信 harness 均为 `b372b054`，候选为 `7e46c069`，不同于已接受的回归前性能基线。独立归档检查验证全部 8,898 个完整响应收据、73 组精确查询/响应、实际 64 图请求范围及未增加的 OOM 计数。前端两侧均完成新建的生产 build/save/readback 及完整 JAR 正确性检查，各有七份 4 GiB/G1 收据。证据位于 `/private/tmp/graphite-7e-benchmark-ci/`；原始 ZIP 的 SHA-256 为 `7b5fa6fafee75cb8e2ebb95f254761bb10507fe283098200dd88077c154675c3`。Hosted 耗时继续仅作报告。

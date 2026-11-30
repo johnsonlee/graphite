@@ -24174,3 +24174,32 @@ source hashes, XML counts and coverage counters are recorded in
 revision, construction latency/CPU/RSS and cumulative acceptance remain pending.
 Keep this as an unmeasured candidate for validation; no performance benefit or
 regression recovery is claimed.
+
+**Completed real64 observation.** Frozen candidate `7e46c069` completed
+`a65-7e46-frontend-20261130-a` against accepted `a65c8cb6`, using unchanged
+trusted controller `b372b054`, the sealed four-corpus inputs and fresh outputs.
+All seven suite checks passed. Both arms completed the real64 production
+build/save/readback and whole Tika/Hive/Kotlin correctness checks, with 15 heap
+receipts per arm under 4 GiB G1 and unchanged OOM counters. Whole-JAR durations
+are not performance evidence.
+
+| Real64 construction metric | Baseline → candidate | Absolute change | Conclusion |
+| --- | ---: | ---: | --- |
+| CPU seconds, fork and descendants | 300.665040 → 366.647771 | +65.982731 (+21.9456%) | Exceeds independent 5% limit |
+| Peak fork process RSS bytes | 4,713,189,376 → 4,607,090,688 | -106,098,688 (-2.2511%) | Within independent 5% limit |
+| JMH build/save/readback milliseconds | 234,777.872049 → 295,119.537713 | +60,341.665664 (+25.7016%) | No recovery |
+
+The earlier dd9 observation used a separate paired run; its absolute CPU values
+do not isolate this cache's effect. Attempt326's incremental performance benefit
+is therefore **unproven**, despite passing correctness and the matched RSS limit.
+Keep the candidate under investigation, without treating it as a verified
+optimization or accepted recovery. Profile the actual multi-graph construction
+before selecting the next change. Native query acceptance remains separate.
+
+Evidence is in `/private/tmp/graphite-a65-7e46-frontend/`: the completed evidence
+archive SHA-256 is
+`acebe1c9b7199f76bd76d6c3b6089c0e496abdebe11478a86a26e136774fd4b5`;
+the separately retained saved-graph manifests archive SHA-256 is
+`05ef24e0da760d900e83332743d93b7f210013c16a97e55e9ae17a77a87c5f9c`.
+Host process snapshots began after launch, not at the beginning of the run;
+background activity is retained without claiming full-run environmental control.
