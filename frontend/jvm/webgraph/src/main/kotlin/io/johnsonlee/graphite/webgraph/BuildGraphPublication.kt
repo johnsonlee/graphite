@@ -49,10 +49,11 @@ internal fun publishBuildGraph(
 
 /** Same-source preservation is idempotent. Verify all bytes and the source identity before acknowledging it. */
 internal fun keepFactGeneration(target: Path, sourceKey: Any?, check: () -> Unit) {
-    val existing = BuildGeneration.read(target)
+    val nativeKey = sourceKey is WindowsFileId
+    val existing = BuildGeneration.read(target, nativeKey)
     require(sourceKey != null && existing.directory == sourceKey) { "A different graph generation owns $target" }
     check()
-    existing.requireAt(target)
+    existing.requireAt(target, nativeKey)
 }
 
 internal fun retireDisplaced(target: Path, stage: Path, remove: (Path) -> Unit) {
@@ -102,13 +103,16 @@ private val factFile = Regex("""graph\.facts\.[0-9a-f]{8}""")
 
 private data class BuildEntry(val key: Any, val seal: FactSeal) {
     companion object {
-        fun read(path: Path): BuildEntry {
+        fun read(path: Path, nativeKey: Boolean = false): BuildEntry {
             val attributes = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
             require(attributes.isRegularFile) { "Unrelated entry in graph directory: $path" }
-            return BuildEntry(requireNotNull(attributes.fileKey()), factSeal(path))
+            return BuildEntry(entryKey(path, attributes, nativeKey), factSeal(path))
         }
     }
 }
+
+private fun entryKey(path: Path, attr: BasicFileAttributes, nativeKey: Boolean): Any =
+    if (nativeKey) WindowsIdentity.pin(path, attr.isDirectory).use { it.id } else requireNotNull(attr.fileKey())
 
 private const val MANIFEST_DIRECTORY = "META-INF"
 private const val MANIFEST_FILE = "META-INF/graphite.manifest"
@@ -135,7 +139,7 @@ private data class BuildGeneration(val directory: Any, val files: Map<String, Bu
         }
     }
 
-    fun requireAt(path: Path) = require(read(path) == this) { "Graph output generation changed: $path" }
+    fun requireAt(path: Path, nativeKey: Boolean = false) = require(read(path, nativeKey) == this) { "Graph output generation changed: $path" }
 
     fun remove(path: Path) {
         requireAt(path)
@@ -153,28 +157,28 @@ private data class BuildGeneration(val directory: Any, val files: Map<String, Bu
     }
 
     companion object {
-        private fun directoryKey(path: Path): Any {
+        private fun directoryKey(path: Path, nativeKey: Boolean = false): Any {
             val attr = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
             require(attr.isDirectory) { "Output entry is not a directory: $path" }
-            return requireNotNull(attr.fileKey())
+            return entryKey(path, attr, nativeKey)
         }
 
-        fun read(path: Path): BuildGeneration {
-            val key = directoryKey(path)
+        fun read(path: Path, nativeKey: Boolean = false): BuildGeneration {
+            val key = directoryKey(path, nativeKey)
             val entries = mutableMapOf<String, BuildEntry>()
             var meta: Any? = null
             Files.walk(path).use { children -> children.skip(1).forEach { child ->
                 val name = path.relativize(child).joinToString("/")
                 if (name == MANIFEST_DIRECTORY) {
-                    meta = directoryKey(child)
+                    meta = directoryKey(child, nativeKey)
                 } else {
                     require(name == MANIFEST_FILE || name in graphFiles || factFile.matches(name)) {
                         "Unrelated entry in graph directory: $child"
                     }
-                    entries[name] = BuildEntry.read(child)
+                    entries[name] = BuildEntry.read(child, nativeKey)
                 }
             } }
-            require(directoryKey(path) == key) { "Directory changed during inspection: $path" }
+            require(directoryKey(path, nativeKey) == key) { "Directory changed during inspection: $path" }
             return BuildGeneration(key, entries, meta)
         }
     }

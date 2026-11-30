@@ -4,6 +4,7 @@ import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.schema.DefinitionId
 import io.johnsonlee.graphite.schema.projection.ProjectionId
 import io.johnsonlee.graphite.schema.FactDataset
+import java.io.IOException
 import java.lang.ref.Cleaner
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -103,24 +104,47 @@ internal object GraphFactSnapshots {
 
     internal fun loadPinned(source: Path, key: Any?, loader: (Path) -> Graph): Graph {
         val temporary = Path.of(System.getProperty("java.io.tmpdir")).toRealPath()
-        return loadCaptured(source, key, ReaderGeneration.capture(source, key, temporary), loader)
+        val owner = if (key == null && WindowsIdentity.supported(source) && hasFactMarker(source)) {
+            try {
+                WindowsIdentity.pin(source, directory = true)
+            } catch (_: IOException) {
+                // Providers without a usable directory ID keep the keyless preservation boundary.
+                null
+            }
+        } else null
+        val retained = try {
+            ReaderGeneration.capture(source, key, temporary)
+        } catch (failure: Throwable) {
+            try {
+                owner?.close()
+            } catch (closeFailure: IOException) {
+                failure.addSuppressed(closeFailure)
+            }
+            throw failure
+        }
+        return loadCaptured(source, key, retained, owner, loader)
     }
 
-    internal fun loadCaptured(source: Path, key: Any?, retained: ReaderGeneration, loader: (Path) -> Graph): Graph {
+    internal fun loadCaptured(
+        source: Path, key: Any?, retained: ReaderGeneration, owner: WindowsIdentityHandle? = null, loader: (Path) -> Graph
+    ): Graph {
         val pinned = retained.root
         val view = retained.view
         var transferred = false
         try {
+            if (owner != null) WindowsIdentity.pin(source, directory = true).use {
+                require(it.id == owner.id) { "Graph generation changed during load" }
+            }
             val seal = if (retained.factBearing) readSeal(retained.generation) else null
             GraphReaderCaches.register(view, source, if (retained.copied) null else key, retained.factBearing)
             val graph = loader(view)
-            val cleanup = cleaner.register(graph, Runnable { closeView(pinned, view) })
-            val lease = Lease(retained, key, cleanup, seal)
+            val cleanup = cleaner.register(graph, Runnable { releaseView(pinned, view, owner) })
+            val lease = Lease(retained, key ?: owner?.id, cleanup, seal)
             synchronized(snapshots) { snapshots[graph] = lease }
             transferred = true
             return graph
         } finally {
-            if (!transferred) closeView(pinned, view)
+            if (!transferred) releaseView(pinned, view, owner)
         }
     }
 
@@ -146,6 +170,14 @@ internal object GraphFactSnapshots {
             PersistedResourceStore.validateIfPresent(stage)
         }
         return true
+    }
+
+    private fun releaseView(root: Path, view: Path, owner: WindowsIdentityHandle?) {
+        try {
+            closeView(root, view)
+        } finally {
+            owner?.close()
+        }
     }
 
     private fun closeView(root: Path, view: Path) {
