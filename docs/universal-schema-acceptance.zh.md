@@ -521,3 +521,11 @@ C4 的 p50 有 34 项变快、39 项变慢，p95 有 35 项变快、38 项变慢
 `9a0ef380` 的 Linux Apple 作业在[第一次](https://github.com/johnsonlee/graphite/actions/runs/46424408062/attempts/1)和[第二次](https://github.com/johnsonlee/graphite/actions/runs/46424408062/attempts/2)均失败，尚未开始 Java/Swift 准备或产品编译。官方 Ubuntu HTTP 软件源无法连接；`apt-get update` 报警后继续，安装阶段随后报告软件包不可用。两次运行均不能证明 Linux Apple 正确性。macOS 作业通过，依赖它们的 Xcode 图作业被跳过。原始日志保留在 `/private/tmp/graphite-9a-apple-ci/failed-job.log` 和 `failed-job-attempt2.log`。
 
 提交 `65536f49` 只把官方 Ubuntu 软件源地址改为 HTTPS，保留 suites、components 和签名配置，使索引错误直接导致步骤失败，并增加三次有界下载重试。Shell 语法及离线软件源改写、错误传播检查通过（`/private/tmp/graphite-apple-bootstrap-fix/receipt.json`）。该修复尚未实际验证容器的 APT HTTPS 信任及网络路径，仍需托管 CI 成功执行。其余健康运行的工作流继续保留，不以仅文档推送触发重启。
+
+### 已完成的 9a Rust 与 JVM CI 证据
+
+[Rust 运行 46424407987](https://github.com/johnsonlee/graphite/actions/runs/46424407987) 与 [JVM 运行 46424407785](https://github.com/johnsonlee/graphite/actions/runs/46424407785) 在 `9a0ef380b67d6cd3db4e276fb2443c5e6fd727d6` 上通过。实际检出的是 merge `58cf68067ba8aaf979118c89772416e834357940`；其 tree `60c87e7f64ee1bc90a2a26dc28effd7c5566c142` 与产品 head tree 相同。Rust 执行了 423 项 Cypher 和 231 项 storage 库测试。后续设置了 `GRAPHITE_INDEX_FIXTURE` 的持久化 fixture 阶段实际执行了 18 项 ordered certificate、2 项 scalar validity、5 项 dense prefix 和 10 项 bounded group 测试。该阶段还显式选中并通过 `ordered_handoff_preserves_direct_and_inherited_work_budget_checkpoints`：它单独验证 proof 复用的预算行为，不等同于已有的 bounded group 预算测试。
+
+HTTP 差分检查通过 1,042 项，保留已说明的排除项：20 行使用基线内部的 `single` graphId 占位符；MCP 在三个图上通过 39 项检查。JVM coverage gate 报告七个模块共 33,349/33,349 行：core 4,305；cypher 6,792；explore 5,504；ir 239；query 436；sootup 6,320；webgraph 9,753。这些数字来自实际执行的覆盖率门禁，不是推算的测试数量。完整日志、哈希与来源核验保存在 `/private/tmp/graphite-9a-ci-evidence-summary.json`。
+
+这些证据属于历史 9a，不覆盖后续提交。截至本次更新，benchmark 运行 `46424407811` 仍在进行，上述 Linux Apple 失败也尚未由 hosted 执行证明修复。Rust/JVM 成功不代表全部 CI 或 a65 性能验收通过。本次审计没有重跑健康任务。
