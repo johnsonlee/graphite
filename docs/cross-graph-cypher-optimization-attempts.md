@@ -4322,4 +4322,27 @@ Root and independent source review passed. Deterministic tests trigger another r
 
 Evidence: `/private/tmp/graphite-attempt067/receipt.json`, SHA-256 `1d5c45fda9efcbcf385355ac18e87afc4663ba423c6f9d5c9d30ba2991d4caa6`; full log SHA-256 `857c2f99541c2be6e410a5605ccb2003a11dedde328404df5a1196f9a4213709`. The tested checkout was `137aa4da` plus the sealed patch, whose parent product is `78c2364a`. The existing storage fixture selector includes the new cases; CI explicitly adds the Cypher budget case. Workflow validation without ShellCheck passed; the known pre-existing ShellCheck warnings were not altered.
 
-Retain for the original a65/real64 matched protocol, with all 73 queries actually scoped to 64 graphs, full-body correctness, original stage boundaries and samples, per-case p50/p95, and separate CPU/RSS limits. No performance result exists for Attempt 067 yet; the cumulative loading/first-use CPU, query latency and separate construction failures remain open.
+Retain for the original a65/real64 matched protocol, with all 73 queries actually scoped to 64 graphs, full-body correctness, original stage boundaries and samples, per-case p50/p95, and separate CPU/RSS limits. The paired results follow below. The separate construction failures remain open.
+
+### Original 64-graph native pair for `63804ae2`
+
+The trusted b372 driver ran a65/BASE64 and `63804ae2`/HEAD64 using the original manifests. All 73 typed results matched across their actual 64-graph scope. Independent checks verified 9,218 complete response receipts, all 584 nearest-rank percentiles, all six resource measurements, capacity and unchanged OOM counters. All 3,549 input seals passed before and after. Each arm kept 73 first-use requests, 146 warmups, 20 pressure rounds at concurrency four and 40 isolated rounds. The candidate CLI SHA-256 is `309a22988394c0dd93d7aa86a9d4bd23238cd3342741f50ddf941f3d10f2fa82`.
+
+| Phase | CPU seconds, a65 → candidate | Peak process RSS in bytes, a65 → candidate |
+| --- | ---: | ---: |
+| Load | 21.46 → 22.04 (+2.703%) | 3,967,639,552 → 3,976,052,736 (+0.212%) |
+| First use | 1.24 → 1.32 (+6.452%) | 5,140,393,984 → 5,139,722,240 (-0.013%) |
+| Pressure | 8.16 → 7.30 (-10.539%) | 5,185,327,104 → 5,138,550,784 (-0.902%) |
+
+Five of six limits passed. First-use CPU increased by 0.08 s, from 117 to 125 user ticks with seven system ticks per arm (100 ticks/s). This 6.452% increase exceeds the 5% limit. Registry readiness went from 20,432.533 to 21,176.378 ms.
+
+| Query and concurrency | Complete-body p50 in ms, a65 → candidate | Complete-body p95 in ms, a65 → candidate |
+| --- | ---: | ---: |
+| `shape-group-count`, C4 | 69.856 → 54.514 | 100.403 → 77.628 |
+| `shape-group-count`, C1 | 39.363 → 43.162 | 43.313 → 43.667 |
+| `shape-with-aggregate`, C4 | 66.570 → 62.016 | 83.417 → 81.151 |
+| `shape-with-aggregate`, C1 | 42.244 → 44.441 | 50.458 → 46.703 |
+
+At C4, 53 cases improved and 20 slowed at p50, while 45 improved and 28 slowed at p95. The largest C4 p95 increases were `shape-all-nodes` (3.464 → 10.294 ms, +6.830) and `shape-cartesian` (3.348 → 8.651 ms, +5.303). At C1, 38 improved and 35 slowed at p50, while 37 improved and 36 slowed at p95. Group count was slower at both C1 percentiles (+3.800/+0.355 ms), and WITH p50 increased by 2.197 ms.
+
+Retain the observed C4 group-count, WITH and pressure CPU results. First-use CPU and per-case latency remain unresolved. A single cumulative pair cannot attribute a timing change to Attempt 067. Filesystem cache state was uncontrolled. The host preflight recorded one long-running idle service as an exception. Construction was outside this pair. All samples, counters and audits are under `/private/tmp/graphite-a65-63804ae2-explicit-native/`. Raw archive SHA-256 is `5536204b5a6f2d55c4e3925c1c2e7db290e1356fe7ae26d98fc66102014db470`.
