@@ -777,7 +777,7 @@ fn semantic_frame_proof_reuses_aliases_without_certifying_a_domain() {
             if consumed > 1 {
                 Err(152)
             } else {
-                ok()
+                Ok(())
             }
         }),
         Err(NodeReadError::Control(152))
@@ -809,7 +809,7 @@ fn semantic_frame_final_checkpoint_cancellation_does_not_publish_success() {
             if seen == cold - 1 {
                 Err(157)
             } else {
-                ok()
+                Ok(())
             }
         }),
         Err(NodeReadError::Control(157))
@@ -933,7 +933,7 @@ fn semantic_frame_success_survives_cancelled_domain_without_publishing_the_domai
             if seen == total {
                 Err(163)
             } else {
-                ok()
+                Ok(())
             }
         }),
         Err(NodeReadError::Control(163))
