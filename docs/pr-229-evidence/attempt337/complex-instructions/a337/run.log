@@ -1,0 +1,7 @@
+ready after 48s
+ 0 bi-caller-dependency-rollup                             [3853328476] 98s
+ 1 bi-global-target-support                                [4555173013] 144s
+ 2 bi-two-hop-dataflow                                     [7358949080] 224s
+ 3 bi-dataflow-degree-histogram                            [6397669383] 290s
+ 4 bi-dataflow-optional-sinks                              [9522336729] 385s
+ 5 bi-dependency-co-use                                    [3035247077] 414s

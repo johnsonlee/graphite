@@ -1,0 +1,68 @@
+[
+ {
+  "case": "bi-caller-dependency-rollup",
+  "instructions": [
+   3853328476
+  ],
+  "bytes": 17256,
+  "responseSha256": [
+   "10abe7157e55e446cd17456d4044982a21f540510022e91ea26cbfdbe7c8ab34",
+   "10abe7157e55e446cd17456d4044982a21f540510022e91ea26cbfdbe7c8ab34"
+  ]
+ },
+ {
+  "case": "bi-global-target-support",
+  "instructions": [
+   4555173013
+  ],
+  "bytes": 21356,
+  "responseSha256": [
+   "3dd059fe23f160ebcd188b3e80810c87824ad8c5a4a38f3f6512b3a767675cf7",
+   "3dd059fe23f160ebcd188b3e80810c87824ad8c5a4a38f3f6512b3a767675cf7"
+  ]
+ },
+ {
+  "case": "bi-two-hop-dataflow",
+  "instructions": [
+   7358949080
+  ],
+  "bytes": 1168,
+  "responseSha256": [
+   "c8c9efaa7680b3366d208548145add42f33244a0deb93eb94eaf2bac4ffb22a1",
+   "c8c9efaa7680b3366d208548145add42f33244a0deb93eb94eaf2bac4ffb22a1"
+  ]
+ },
+ {
+  "case": "bi-dataflow-degree-histogram",
+  "instructions": [
+   6397669383
+  ],
+  "bytes": 969,
+  "responseSha256": [
+   "0e6b90b67c9730eef48478a1ea4f606c550630ad0fc0a2e14768d7c1faf1f2bc",
+   "0e6b90b67c9730eef48478a1ea4f606c550630ad0fc0a2e14768d7c1faf1f2bc"
+  ]
+ },
+ {
+  "case": "bi-dataflow-optional-sinks",
+  "instructions": [
+   9522336729
+  ],
+  "bytes": 1147,
+  "responseSha256": [
+   "366091f7624253e58f109819b0d0000ac8420f534e4981d21293217e7dd026f1",
+   "366091f7624253e58f109819b0d0000ac8420f534e4981d21293217e7dd026f1"
+  ]
+ },
+ {
+  "case": "bi-dependency-co-use",
+  "instructions": [
+   3035247077
+  ],
+  "bytes": 30047,
+  "responseSha256": [
+   "0e9b65a890fcab6e120b64819c21f8ad23b1997248032c8bca9ff2e29cc86e2d",
+   "0e9b65a890fcab6e120b64819c21f8ad23b1997248032c8bca9ff2e29cc86e2d"
+  ]
+ }
+]
