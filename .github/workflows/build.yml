@@ -37,6 +37,7 @@ jobs:
       run: >-
         .\gradlew.bat :webgraph:test
         --tests "*WindowsFileIdentityTest"
+        --tests "*IndexOutputContractTest"
         --tests "*BuildGraphPublicationTest.sameSourceFactSaveIsIdempotentAndRejectsUnrelatedChangesOrDifferentTargets"
         --no-daemon --max-workers=2
         "-Dorg.gradle.jvmargs=-Xmx4g -XX:+ExitOnOutOfMemoryError"
@@ -48,6 +49,8 @@ jobs:
         })
         $required = @(
           'acquiredHandleIsReleasedOnceEvenWhenIdentificationFails',
+          'failedIdentificationRetainsItsCauseWhenCleanupAlsoFails',
+          'positionalIndexesKeepWireBytesForHolesDuplicatesAndInterleavedTags',
           'sameSourceQualifiedSaveChecksTheDirectoryObjectEvenWhenAllFilesAreHardLinks',
           'sameSourceFactSaveIsIdempotentAndRejectsUnrelatedChangesOrDifferentTargets'
         )

@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.webgraph
 
+import com.sun.jna.Platform
 import io.johnsonlee.graphite.core.BranchComparison
 import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.Edge
@@ -17,12 +18,9 @@ import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.OutputStream
-import java.nio.ByteBuffer
-import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
-import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.Arrays
 
@@ -64,23 +62,17 @@ internal class CountingOutputStream(private val delegate: OutputStream) : Output
     override fun close() = delegate.close()
 }
 
-internal class NodeOffsetIndexWriter(path: Path, private val size: Int) : Closeable {
-    private val channel: FileChannel
-    private val buffer: java.nio.MappedByteBuffer
+internal class NodeOffsetIndexWriter(path: Path, private val size: Int, positional: Boolean = Platform.isWindows()) : Closeable {
+    private val buffer: IndexOutput
 
     init {
         require(size >= 0) { "Invalid node offset index size: $size" }
         val totalBytes = NODE_OFFSET_DATA_START.toLong() + size.toLong() * Long.SIZE_BYTES
         require(totalBytes <= Int.MAX_VALUE) { "Mapped node offset index is too large to map as a single buffer: $totalBytes bytes" }
-        channel =
-            FileChannel.open(
-                path, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.READ, StandardOpenOption.WRITE)
-        if (totalBytes > 0) {
-            channel.write(ByteBuffer.wrap(byteArrayOf(0)), totalBytes - 1)
+        buffer = openIndexOutput(path, totalBytes, positional) {
+            putInt(0, NodeSerializer.MAGIC_NODEOFFSETS or NodeSerializer.FORMAT_VERSION)
+            putInt(Int.SIZE_BYTES, size)
         }
-        buffer = channel.map(FileChannel.MapMode.READ_WRITE, 0, totalBytes)
-        buffer.putInt(0, NodeSerializer.MAGIC_NODEOFFSETS or NodeSerializer.FORMAT_VERSION)
-        buffer.putInt(Int.SIZE_BYTES, size)
     }
 
     fun write(nodeId: Int, offset: Long) {
@@ -89,18 +81,14 @@ internal class NodeOffsetIndexWriter(path: Path, private val size: Int) : Closea
         buffer.putLong(NODE_OFFSET_DATA_START + nodeId * Long.SIZE_BYTES, offset + 1L)
     }
 
-    override fun close() {
-        buffer.force()
-        channel.close()
-    }
+    override fun close() = buffer.close()
 }
 
-internal class TypeIndexWriter(path: Path, private val counts: IntArray) : Closeable {
+internal class TypeIndexWriter(path: Path, private val counts: IntArray, positional: Boolean = Platform.isWindows()) : Closeable {
     private val tags = nodeTagEntries()
     private val offsets = IntArray(UByte.MAX_VALUE.toInt() + 1) { -1 }
     private val fillPositions = IntArray(UByte.MAX_VALUE.toInt() + 1)
-    private val channel: FileChannel
-    private val buffer: java.nio.MappedByteBuffer
+    private val buffer: IndexOutput
 
     init {
         var totalBytesLong = (Int.SIZE_BYTES + Int.SIZE_BYTES + tags.size * TYPE_INDEX_TABLE_ENTRY_BYTES).toLong()
@@ -112,24 +100,18 @@ internal class TypeIndexWriter(path: Path, private val counts: IntArray) : Close
             totalBytesLong += counts[tag].toLong() * Int.SIZE_BYTES
         }
         require(totalBytesLong <= Int.MAX_VALUE) { "Mapped node type index is too large to map as a single buffer: $totalBytesLong bytes" }
-        val totalBytes = totalBytesLong.toInt()
 
-        channel =
-            FileChannel.open(
-                path, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.READ, StandardOpenOption.WRITE)
-        if (totalBytes > 0) {
-            channel.write(ByteBuffer.wrap(byteArrayOf(0)), totalBytesLong - 1L)
-        }
-        buffer = channel.map(FileChannel.MapMode.READ_WRITE, 0, totalBytesLong)
-        buffer.putInt(0, NodeSerializer.MAGIC_TYPEINDEX or NodeSerializer.FORMAT_VERSION)
-        buffer.putInt(Int.SIZE_BYTES, tags.size)
+        buffer = openIndexOutput(path, totalBytesLong, positional) {
+            putInt(0, NodeSerializer.MAGIC_TYPEINDEX or NodeSerializer.FORMAT_VERSION)
+            putInt(Int.SIZE_BYTES, tags.size)
 
-        var tableOffset = Int.SIZE_BYTES + Int.SIZE_BYTES
-        for (tag in tags) {
-            buffer.put(tableOffset, tag.toByte())
-            buffer.putInt(tableOffset + Byte.SIZE_BYTES, counts[tag])
-            buffer.putLong(tableOffset + Byte.SIZE_BYTES + Int.SIZE_BYTES, offsets[tag].toLong())
-            tableOffset += TYPE_INDEX_TABLE_ENTRY_BYTES
+            var tableOffset = Int.SIZE_BYTES + Int.SIZE_BYTES
+            for (tag in tags) {
+                put(tableOffset, tag.toByte())
+                putInt(tableOffset + Byte.SIZE_BYTES, counts[tag])
+                putLong(tableOffset + Byte.SIZE_BYTES + Int.SIZE_BYTES, offsets[tag].toLong())
+                tableOffset += TYPE_INDEX_TABLE_ENTRY_BYTES
+            }
         }
     }
 
@@ -141,10 +123,7 @@ internal class TypeIndexWriter(path: Path, private val counts: IntArray) : Close
         buffer.putInt(offset + index * Int.SIZE_BYTES, nodeId)
     }
 
-    override fun close() {
-        buffer.force()
-        channel.close()
-    }
+    override fun close() = buffer.close()
 }
 
 internal fun readMappedNodeIndex(dir: Path): NodeIndexData {
