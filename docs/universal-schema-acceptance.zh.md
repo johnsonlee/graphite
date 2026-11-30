@@ -549,3 +549,11 @@ a65 和 `26b87f7a` 的私有诊断版本分别在 BASE64 和 HEAD64 上，以并
 ### 9f61056d 的 hosted Apple 引导验证
 
 [Run 46433352996](https://github.com/johnsonlee/graphite/actions/runs/46433352996) 在 `9f61056d162c21d67abe7f5711f14068449400db` 上成功完成，包含 Linux Apple、macOS Apple 和下游 Xcode graph job。原始日志确认从官方 Ubuntu HTTPS 地址获取软件包、成功编译产品，以及 AcmeApp 导入/查询消费端执行。这验证了 `65536f49` 离线检查无法证明的信任与网络路径；此前两次失败仍保留为历史失败。日志保存在 `/private/tmp/graphite-9f-ci-evidence/apple.log`，SHA-256 为 `1cb0887f5e091092fd5ff53c56a0abde11b6a587ef7dfcbea24b30191042cc5d`。此结果不覆盖后续尚未提交的 P5 修正，也不构成性能验收。
+
+### P5 受检查节点存储基础
+
+受检查节点的存储基础通过了五项定向完整性测试、全部 237 项 storage library 测试和 all-target Clippy。定向检查覆盖 legacy 别名/count 解释、大值与 literal 回退、精确帧边界损坏/字符串/引用错误、选中类型域的索引完整性，以及取消后重试。这仅验证 storage；Cypher、HTTP 和 JVM 接入仍未验证。首次 Clippy 因两处固定宽度 chunk 迭代写法失败，记录予以保留；最终代码改用 `as_chunks::<8>()`。主代理独立核对了全部十一项最终源码 hash、六项证据 hash，并检查了 `/private/tmp/graphite-p5-storage/receipt.json` 和 `check.log` 中的测试结果；日志 SHA-256 为 `8d8581e6557a543e593b2c3506af8c390ec14da48ac877e78bf77a5d59d77067`。三十项 fixture 封存在验证前后保持一致。本轮没有性能运行，也不声称性能验收通过。
+
+### 已发布 9f61056d 的 benchmark 正确性核验
+
+[Run 46433352989](https://github.com/johnsonlee/graphite/actions/runs/46433352989) 及其 regression gate 已成功完成。独立核验将 8,978 份完整响应与 receipt 对照，检查了实际覆盖 64 张图的全部 73 对精确 base/head 查询、572 个 nearest-rank 分位数和六个资源窗口。每臂还检查了七份正常退出的 4 GiB heap receipt 和三项相同的 whole-JAR 正确性记录，OOM 计数未变。原始证据 artifact `15389046324` 与 GitHub digest `07f1e005bca939a76be81908c98a47268f7bd5040ded2cc51221e536b65db881` 一致；核验保存在 `/private/tmp/graphite-9f-benchmark-ci/verification.json`。本次核验还独立核对了两臂的 Git 源码树、规范化产品身份、每臂七项可信 overlay 及 fixture 身份。归档不包含实际消费的二进制字节，无法独立重新计算其 hash。hosted 比较使用目标分支基线 `b372b054`，并非已接受的回归前基线 `a65c8cb6`；时间数据仍仅供报告，whole-JAR 运行仅用于正确性。本证据覆盖已发布的 `9f61056d`，不覆盖后续正在进行的 P5 修改。
