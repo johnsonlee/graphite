@@ -224,11 +224,35 @@ pub struct DeclaredKeyPartition {
     pub count: usize,
 }
 
+/// The node records, with their length beside them. `Graph::node_offset` bounds every stored
+/// offset by that length, and a `Bytes` only yields it by slicing its map again (variant, range
+/// and map length, about ten instructions): a caller the compiler does not inline the lookup
+/// into, and so cannot hoist the slice out of its loop for, paid that per node (Attempt334).
+struct NodeData {
+    bytes: Bytes,
+    len: u64,
+}
+
+impl From<Bytes> for NodeData {
+    fn from(bytes: Bytes) -> Self {
+        let len = bytes.len() as u64;
+        Self { bytes, len }
+    }
+}
+
+impl std::ops::Deref for NodeData {
+    type Target = [u8];
+    #[inline]
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 pub struct Graph {
     pub dir: PathBuf,
     node_version: u8,
     strings: StringTable,
-    nodedata: Bytes,
+    nodedata: NodeData,
     node_count: usize,
     node_offsets: Bytes,
     /// number of entries in nodeoffsets (= maxNodeId + 1)
@@ -416,7 +440,7 @@ impl Graph {
             dir,
             node_version,
             strings,
-            nodedata,
+            nodedata: nodedata.into(),
             node_count,
             node_offsets,
             node_capacity,
@@ -1058,7 +1082,7 @@ impl Graph {
         // all three, since zero and a negative offset wrap past any length: the hot scans pay
         // for the bound what they paid for the zero test alone (Attempt329).
         let offset = (read_i64_at(&self.node_offsets, 8 + i * 8) as u64).wrapping_sub(1);
-        if offset < self.nodedata.len() as u64 {
+        if offset < self.nodedata.len {
             Some(offset as usize)
         } else {
             None
@@ -2241,7 +2265,7 @@ mod call_site_validity_tests {
                 1 => graph.type_index[TAG_CALL_SITE_NODE as usize].push(u32::MAX),
                 _ => bytes.truncate(offset + 6),
             }
-            graph.nodedata = Bytes::owned(bytes);
+            graph.nodedata = Bytes::owned(bytes).into();
             if kind == 0 {
                 let mut checks = 0;
                 assert_eq!(

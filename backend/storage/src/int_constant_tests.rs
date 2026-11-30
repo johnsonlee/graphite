@@ -65,7 +65,7 @@ fn int_scalar_graph_lookup_preserves_holes_header_id_and_truncation() {
         offsets.extend(stored.to_be_bytes());
     }
     graph.node_offsets = Bytes::owned(offsets);
-    graph.nodedata = Bytes::owned(record(99, -7));
+    graph.nodedata = Bytes::owned(record(99, -7)).into();
     assert_eq!(graph.int_constant_value(1), Some(-7));
     let full = graph.node(1).unwrap();
     assert_eq!(full.id, 99); // Existing reader does not require header id == lookup id.
@@ -75,7 +75,7 @@ fn int_scalar_graph_lookup_preserves_holes_header_id_and_truncation() {
         assert!(graph.node(id).is_none());
     }
     for len in 0..9 {
-        graph.nodedata = Bytes::owned(record(99, -7)[..len].to_vec());
+        graph.nodedata = Bytes::owned(record(99, -7)[..len].to_vec()).into();
         assert_eq!(graph.int_constant_value(1), None, "len={len}");
         assert!(graph.node(1).is_none(), "len={len}");
     }

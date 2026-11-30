@@ -72,7 +72,7 @@ fn ordered_graph_proof_refuses_duplicates_phantoms_omissions_unsorted_and_trunca
     graph.type_index[TAG_CALL_SITE_NODE as usize] = original.clone();
     graph.ordered_call_site_valid[0] = std::sync::OnceLock::new();
     let end = graph.node_offset(original[0]).unwrap() + 6;
-    graph.nodedata = Bytes::owned(graph.nodedata[..end].to_vec());
+    graph.nodedata = Bytes::owned(graph.nodedata[..end].to_vec()).into();
     assert!(graph
         .validated_ordered_call_site(0, || Ok::<_, ()>(()))
         .unwrap()
@@ -89,7 +89,7 @@ fn ordered_graph_proof_checks_unordered_projection_string_ids_too() {
     // must force fallback even if an ordered LIMIT would never project this row.
     data[offset + NODE_HEADER_BYTES + 4..offset + NODE_HEADER_BYTES + 8]
         .copy_from_slice(&u32::MAX.to_be_bytes());
-    graph.nodedata = Bytes::owned(data);
+    graph.nodedata = Bytes::owned(data).into();
     let fields = graph.call_site_scalar_strings(id).unwrap();
     assert_eq!(fields.caller_name, u32::MAX);
     assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(

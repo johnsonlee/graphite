@@ -24617,3 +24617,80 @@ every run.
 **Decision: kept.** The clone is gone from every query but a windowed, deduplicating UNION,
 which needs it. With the five attempts every one of the 73 cases executes fewer instructions
 than the base (by 0.03% to 35.31%, median 4.05%), where #229 before them executed more for 67.
+
+### Attempt334 — the node data's length is kept beside it (2026-11-30)
+
+**Operation and workload:** Cypher execution; the six `complex` cases of the benchmark harness
+(`graphite-benchmark local-query --workload complex`: roll-ups over every CallSite, one- and
+two-hop DATAFLOW counts), each over every loaded graph. They are the slowest multi-graph
+queries the harness has (about 5 to 16 s over the 64 graphs at concurrency 1) and were outside the
+73-case counts of Attempts 329 to 333.
+
+**Hypothesis.** The review's comparison of release assets had `bi-dataflow-optional-sinks` 3
+to 4% slower on #229 than on the base, and the first matched local runs here did not rule it
+out. Counted per function, three of the six cases execute the same instructions as
+the base everywhere but in two functions: `partition_node_offset` (34 instructions a CallSite
+in the base, 45 in the parent) and `Graph::call_site_scalar_strings` (17, 22.4). Both call
+`Graph::node_offset`, which since Attempt329 bounds the stored offset by
+`self.nodedata.len()`. `nodedata` is a `Bytes`, and its length is only reachable by slicing
+the map again: the variant, the range check, the map's own length. Attempt331 made the lookup
+`#[inline(always)]`, which lets a scan's loop hoist that slice; a caller that is itself
+called once per node cannot, and pays it per node. The length never changes after load, so
+it is kept in a field beside the bytes and the bound is one load and one comparison.
+
+**Parent:** `2e68eda` (`d357b142…69eb2e07`). **Base:** `70f908c` (`560f1641…fb3342`).
+**Candidate:** `0e65b971…177af696`. All built here by
+`cargo build --release --locked -p graphite-cli`, rustc 1.97.0. **Method:** as Attempt329's,
+`graphite serve` under `valgrind --tool=callgrind --instr-atstart=no` over 8 of the 64
+legacy-layout graphs the base built (every eighth of `graphs.tsv` `0ff097e6…980eed`), each
+case requested once unmeasured and once between a zeroing of the counters and a dump, one
+callgrind process on the host at a time. That last condition is part of the method: the same
+binary counted 0.45% more for `bi-caller-dependency-rollup` while four callgrind processes
+and a release build shared the four cores, because a server that waits executes
+instructions too; those counts were set aside.
+
+| Case, 8 graphs, one request | base | parent | candidate |
+| --- | ---: | ---: | ---: |
+| `bi-caller-dependency-rollup` | 4,229,881,718 | 4,244,453,705 (+0.345%) | 4,236,816,994 (+0.164%) |
+| `bi-global-target-support` | 4,958,795,413 | 4,970,620,029 (+0.238%) | 4,963,751,204 (+0.100%) |
+| `bi-two-hop-dataflow` | 8,375,672,765 | 8,387,917,608 (+0.146%) | 8,395,803,688 (+0.240%) |
+| `bi-dataflow-degree-histogram` | 7,126,333,987 | 7,127,060,184 (+0.010%) | 7,139,838,776 (+0.190%) |
+| `bi-dataflow-optional-sinks` | 13,031,510,059 | 13,068,479,148 (+0.284%) | 13,068,528,755 (+0.284%) |
+| `bi-dependency-co-use` | 3,210,083,715 | 3,222,943,449 (+0.401%) | 3,215,027,478 (+0.154%) |
+
+| Function, instructions of its own in one request | base | parent | candidate |
+| --- | ---: | ---: | ---: |
+| `partition_node_offset`, in each of the three roll-ups (652,363 CallSites) | 22,180,342 | 29,356,335 | 22,180,342 |
+| `Graph::call_site_scalar_strings`, the same three | 11,090,464 | 14,619,248 | 11,090,464 |
+| `Graph::node_tag`, `bi-two-hop-dataflow` | 50,434,829 | 51,607,732 | 51,607,732 |
+| libc `memcmp`, `bi-caller-dependency-rollup` (the same calls in every arm) | 51,491,179 | 53,459,014 | 55,223,532 |
+| libc `memcmp`, `bi-two-hop-dataflow` (the same calls in every arm) | 141,735,089 | 150,263,901 | 158,132,317 |
+
+The two functions the hypothesis names are back at the base's count to the instruction, which
+is 10.7 M of the parent's 14.6 M over the base in the roll-up. `node_tag` keeps one
+instruction a call over the base, the comparison itself. The totals do not come back as far
+as the functions do, and the two traversal cases rise against the parent: by function, all of
+that is libc's `memcmp` and jemalloc's extent bookkeeping, which execute a different number of
+instructions for the same calls depending on the addresses the process happens to hold
+(`memcmp`: 3,905,760 calls from `add_provenance_id` in every arm of the two-hop case, 141.7 M
+to 158.1 M instructions). A total of these cases is therefore good to about 0.2% between two
+processes, and a per-function count is what attributes a change.
+
+**Change.** `Graph::nodedata` is a `NodeData { bytes, len }` built from the `Bytes` in one
+place (`From<Bytes>`); `node_offset` compares against `len`. Every other reader sees the same
+slice through `Deref`.
+
+**Correctness and stability.** The bound refuses what it refused: with the length 64 bytes
+too long `a_node_offset_past_the_node_data_names_no_record` fails, and with it 64 bytes short
+that test, the importer round trip and one more fail. The workspace tests (1,106 with the two
+Attempt335 adds), clippy and rustfmt pass; the six responses are byte-identical in every arm.
+
+**Loading.** Unchanged: four graphs loaded to readiness execute 44,034,068,262 instructions
+(parent 44,034,103,097, base 43,917,153,017) on the base-built graphs and 44,015,509,184
+(parent 44,015,363,464, base 43,896,961,426) on the same four as v2.15.0 built them.
+
+**Query p50/p95, end-to-end time, CPU, RSS.** Measured on the cumulative candidate of
+Attempts 334 to 336 by the declared four-arm protocol recorded with Attempt336.
+
+**Decision: kept.** It removes a per-node cost #229 added and the counts show nothing else
+moving in the engine.
