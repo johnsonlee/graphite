@@ -445,6 +445,19 @@ jobs:
     - name: Persisted-index equivalence and relaxed scan plans against the real fixture
       env:
         GRAPHITE_INDEX_FIXTURE: ${{ runner.temp }}/fixture-graph
+        # Reuse the preceding interoperability step's actual JVM fixtures so
+        # full-library tests do not silently return before exercising their bodies.
+        GRAPHITE_TYPES_FIXTURE: ${{ runner.temp }}/declared-types-graph
+        GRAPHITE_TYPES_V1_FIXTURE: ${{ runner.temp }}/declared-types-v1-graph
+        GRAPHITE_TYPES_V2_FIXTURE: ${{ runner.temp }}/declared-types-v2-graph
+        GRAPHITE_TYPES_V3_FIXTURE: ${{ runner.temp }}/declared-types-v3-graph
+        GRAPHITE_TYPES_V4_FIXTURE: ${{ runner.temp }}/declared-types-v4-graph
+        GRAPHITE_INHERITED_TYPES_FIXTURE: ${{ runner.temp }}/inherited-types-graphs
+        GRAPHITE_CLASS_CONSTANT_FIXTURE: ${{ runner.temp }}/class-constant-graphs
+        GRAPHITE_REQUIRE_ALL_TYPES_FIXTURES: "1"
+        GRAPHITE_REQUIRE_DUAL_TYPES_FIXTURES: "1"
+        GRAPHITE_REQUIRE_INHERITED_TYPES_FIXTURE: "1"
+        GRAPHITE_REQUIRE_CLASS_CONSTANT_FIXTURE: "1"
       run: |
         # These proofs need a loaded graph; the earlier unit-test pass has no fixture.
         test -s "${GRAPHITE_INDEX_FIXTURE}/graph.nodedata"
