@@ -92,6 +92,9 @@ impl AppState {
                             .collect(),
                     );
                 }
+                executor
+                    .check_access_failure()
+                    .map_err(|error| error.to_string())?;
                 Ok(crate::topology::QueryRows {
                     columns: result.columns,
                     rows,

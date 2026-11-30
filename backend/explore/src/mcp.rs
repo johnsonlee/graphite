@@ -110,6 +110,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "mode": {"type": "string", "enum": ["cross-graph", "fanout"], "default": "cross-graph", "description": "One union query across graphs, or independent per-graph fan-out"},
                     "limit": {"type": "number", "description": "Maximum total result rows for the request"},
                     "timeout_ms": {"type": "integer", "exclusiveMinimum": 0, "description": "Client timeout in milliseconds, capped by the server maximum (60 seconds by default)"},
+                    "max_integrity_checks": {"type": "integer", "minimum": 1, "maximum": 100000000, "default": 100000000, "description": "Integrity validation checkpoints shared across the request's graphs; independent of result rows and timeout"},
                     "per_graph_limit": {"type": "number", "description": "Optional maximum result rows per graph for multi-graph queries"},
                     "include_graph_rows": {"type": "boolean", "default": false, "description": "Include duplicate per-graph row arrays in multi-graph responses"}
                 }),
@@ -631,6 +632,10 @@ fn plan_cypher(a: &ToolArgs) -> Result<ApiCall, String> {
     let mode = a.one_of("mode", &["cross-graph", "fanout"], "cross-graph")?;
     let limit = a.number("limit")?;
     let timeout_ms = a.positive_integer("timeout_ms")?;
+    let max_integrity_checks = a.positive_integer("max_integrity_checks")?;
+    if max_integrity_checks.is_some_and(|limit| limit > 100_000_000) {
+        return Err("max_integrity_checks must not exceed 100000000".into());
+    }
     let per_graph_limit = a.number("per_graph_limit")?;
     let include_graph_rows = a.bool("include_graph_rows")?;
 
@@ -660,6 +665,9 @@ fn plan_cypher(a: &ToolArgs) -> Result<ApiCall, String> {
         }
         if let Some(t) = timeout_ms {
             call = call.param("timeoutMs", t.to_string());
+        }
+        if let Some(limit) = max_integrity_checks {
+            call = call.param("maxIntegrityChecks", limit.to_string());
         }
         if let Some(p) = &per_graph_limit {
             call = call.param("perGraphLimit", number_text(p));
@@ -1504,6 +1512,52 @@ mod tests {
         assert!(plan("c4", &args(&[("level", json!("floor"))]))
             .unwrap_err()
             .contains("level must be one of"));
+    }
+
+    #[test]
+    fn cypher_integrity_limit_is_validated_and_forwarded_for_each_graph_scope() {
+        for selection in [
+            vec![],
+            vec![("graph_id", json!("g"))],
+            vec![("graphs", json!(["a", "b"]))],
+            vec![("all_graphs", json!(true)), ("mode", json!("fanout"))],
+        ] {
+            let mut values = selection;
+            values.extend([
+                ("query", json!("RETURN 1")),
+                ("max_integrity_checks", json!(7)),
+            ]);
+            let call = plan("cypher", &args(&values)).unwrap();
+            assert!(call.uri().contains("maxIntegrityChecks=7"));
+        }
+        for value in [
+            json!(0),
+            json!(-1),
+            json!(1.5),
+            json!(true),
+            json!("7"),
+            json!(100_000_001),
+        ] {
+            assert!(plan(
+                "cypher",
+                &args(&[
+                    ("query", json!("RETURN 1")),
+                    ("max_integrity_checks", value)
+                ])
+            )
+            .is_err());
+        }
+        let max = plan(
+            "cypher",
+            &args(&[
+                ("query", json!("RETURN 1")),
+                ("max_integrity_checks", json!(100_000_000)),
+            ]),
+        )
+        .unwrap();
+        assert!(max.uri().contains("maxIntegrityChecks=100000000"));
+        let default = plan("cypher", &args(&[("query", json!("RETURN 1"))])).unwrap();
+        assert_eq!(default.uri(), "/api/cypher");
     }
 
     #[test]

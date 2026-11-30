@@ -12,11 +12,11 @@ from legacy_spill_bindings import spill_codec
 from legacy_edge_bindings import edge_outputs
 from legacy_projection_capabilities import legacy_projection_capabilities
 from legacy_public_bindings import public_outputs
-from legacy_value_bindings import value_outputs
+from legacy_value_bindings import value_outputs, kotlin_query_value_validator
 from legacy_ir_bindings import ir_outputs
 from legacy_sidecar_bindings import sidecar_outputs
 from legacy_metadata_bindings import metadata_outputs
-from legacy_record_codecs import WIRES, kotlin_codec, kotlin_frame_validator, rust_codec, rust_frame_validator
+from legacy_record_codecs import WIRES, kotlin_codec, kotlin_frame_validator, kotlin_query_frame_validator, rust_codec, rust_frame_validator
 from legacy_semantic_projections import definitions, rust_projection
 from legacy_string_projections import call_site_columns, kotlin_projections, projection_positions, rust_projections
 
@@ -180,6 +180,7 @@ def main():
             kotlin_projections(nodes, HEADER),
     }
     outputs[ROOT / "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/LegacyFrameFields.kt"] = kotlin_frame_validator(nodes, symbol, HEADER)
+    outputs[ROOT / "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/LegacyQueryFrameFields.kt"] = kotlin_query_frame_validator(nodes, symbol, HEADER) + "\n" + kotlin_query_value_validator()
     outputs.update(edge_outputs(ROOT))
     outputs.update(public_outputs(ROOT, nodes, symbol))
     outputs.update(legacy_projection_capabilities(ROOT, nodes))

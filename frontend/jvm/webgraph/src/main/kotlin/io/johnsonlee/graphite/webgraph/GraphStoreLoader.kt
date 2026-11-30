@@ -49,11 +49,14 @@ internal fun loadEagerGraph(dir: Path): Graph {
 
     val callSiteOrdinals = loadPersistedCallSiteOrdinals(dir)
     val nodesById = mutableMapOf<Int, Node>()
-    DataInputStream(BufferedInputStream(dir.resolve(GraphStore.NODE_DATA_FILE).toFile().inputStream())).use { dis ->
-        NodeSerializer.readHeader(dis, NodeSerializer.MAGIC_NODEDATA)
-        val count = dis.readInt()
-        repeat(count) {
-            val node = readGraphNode(dis, stringTable, nodeDataVersion, callSiteOrdinals)
+    LegacyNodeFile(dir.resolve(GraphStore.NODE_DATA_FILE)).use { file ->
+        val frames = LegacyPhysicalFrames.read(dir, file, nodeDataVersion, nodeCount)
+        for ((i, offset) in frames.starts.withIndex()) {
+            if (!frames.isCurrentOccurrence(i)) continue
+            file.seek(offset)
+            frames.validate(offset, file, nodeDataVersion, stringTable) { id -> frames.offset(id) >= 0 }
+            file.seek(offset)
+            val node = readGraphNode(file, stringTable, nodeDataVersion, callSiteOrdinals)
             nodesById[node.id.value] = node
         }
     }

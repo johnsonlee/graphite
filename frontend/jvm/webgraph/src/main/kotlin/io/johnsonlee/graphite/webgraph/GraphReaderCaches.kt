@@ -29,6 +29,8 @@ internal object GraphReaderCaches {
         owners[view] = Source(source, key, factBearing, native)
     }
 
+    fun isPinnedView(view: Path): Boolean = owners.containsKey(view)
+
     fun forget(view: Path) { owners.remove(view) }
 
     fun publish(dir: Path, vararg names: String): Boolean {

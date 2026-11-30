@@ -4,6 +4,7 @@ import io.johnsonlee.graphite.core.BranchComparison
 import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.UnsupportedGraphEncodingException
 import io.johnsonlee.graphite.schema.FactDataset
 import io.johnsonlee.graphite.schema.FactSink
 import it.unimi.dsi.fastutil.io.BinIO
@@ -187,9 +188,15 @@ internal fun readLegacyNodeIndexStats(nodeIndexPath: Path): LegacyNodeIndexStats
     DataInputStream(BufferedInputStream(nodeIndexPath.toFile().inputStream())).use { dis ->
         NodeSerializer.readHeader(dis, NodeSerializer.MAGIC_NODEINDEX)
         val nodeCount = dis.readInt()
+        val width = Int.SIZE_BYTES + 1 + Long.SIZE_BYTES
+        integrity(nodeCount >= 0 && Files.size(nodeIndexPath) == NODE_OFFSET_DATA_START + nodeCount.toLong() * width) {
+            "Invalid node index entry count $nodeCount"
+        }
         repeat(nodeCount) {
             val nodeId = dis.readInt()
-            val tag = dis.readByte().toInt()
+            val tag = dis.readUnsignedByte()
+            if (nodeClassForTag(tag) == null) throw UnsupportedGraphEncodingException("Unknown persisted node tag $tag")
+            integrity(nodeId in 0 until Int.MAX_VALUE) { "Invalid indexed node ID $nodeId" }
             dis.readLong()
             if (nodeId > maxNodeId) maxNodeId = nodeId
             nodeTypeCounts[tag]++

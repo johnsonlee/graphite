@@ -41,6 +41,7 @@ impl NodeFrame<'_> {
                 }
                 self.values(depth + 1)?;
             }
+            _ if self.legacy => self.string_id()?,
             _ => return Err(self.invalid("unknown value tag")),
         }
         Ok(())

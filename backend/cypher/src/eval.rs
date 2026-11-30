@@ -335,8 +335,17 @@ impl<'a> Evaluator<'a> {
                 Ok(Value::Bool(self.ctx.pattern_exists(pattern, row)?))
             }
             Expr::Literal(l) => Ok(literal_value(l)),
-            Expr::Variable(name) => Ok(row.get(name).cloned().unwrap_or(Value::Null)),
-            Expr::Parameter(name) => Ok(self.params.get(name).cloned().unwrap_or(Value::Null)),
+            Expr::Variable(name) | Expr::Parameter(name) => {
+                let value = if matches!(expr, Expr::Parameter(_)) {
+                    self.params.get(name)
+                } else {
+                    row.get(name)
+                };
+                if let Some(value) = value {
+                    self.ctx.validate_value_access(value)?;
+                }
+                Ok(value.cloned().unwrap_or(Value::Null))
+            }
             Expr::Property { expr, key } => {
                 let base = self.eval(expr, row)?;
                 if let Some(graph) = self.ctx.property_graph() {

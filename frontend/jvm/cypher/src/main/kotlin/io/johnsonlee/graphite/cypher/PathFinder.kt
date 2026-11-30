@@ -20,7 +20,8 @@ object PathFinder {
         val direction: Direction,
         val workTracker: CypherWorkTracker? = null,
         val edgePredicate: ((Edge) -> Boolean)? = null,
-        val nodePredicate: ((Node) -> Boolean)? = null
+        val nodePredicate: ((Node) -> Boolean)? = null,
+        val integrity: IntegrityMeter = workTracker?.integrity ?: IntegrityMeter()
     )
 
     internal class SearchState(
@@ -72,7 +73,7 @@ object PathFinder {
     ): List<Path> {
         val options = SearchOptions(targets, edgeType, minDepth, maxDepth, direction)
         return sources.asSequence().flatMap { source ->
-            val startNode = loadNode(graph, source, workTracker = null)
+            val startNode = loadNode(graph, source, options)
             if (startNode == null) emptySequence() else breadthFirst(graph, startNode, options)
         }.map { it.materialize(workTracker = null) }.toList()
     }
@@ -83,7 +84,7 @@ object PathFinder {
         options: SearchOptions
     ): Sequence<PathMatch> = sequence {
         for (source in sources) {
-            val startNode = loadNode(graph, source, options.workTracker) ?: continue
+            val startNode = loadNode(graph, source, options) ?: continue
             yieldAll(depthFirst(graph, startNode, options))
         }
     }
@@ -104,7 +105,7 @@ object PathFinder {
                 for (edge in edgesForDirection(graph, state.node.id, options)) {
                     if (!hasAncestorEdge(state, edge)) {
                         val nextId = nextNodeId(edge, state.node.id, options.direction)
-                        loadNode(graph, nextId, options.workTracker)?.let { nextNode ->
+                        loadNode(graph, nextId, options, referenced = true)?.let { nextNode ->
                             queue.add(SearchState(nextNode, edge, state, state.depth + 1))
                         }
                     }
@@ -182,7 +183,7 @@ object PathFinder {
             null
         } else {
             val nextId = nextNodeId(edge, frame.state.node.id, options.direction)
-            loadNode(graph, nextId, options.workTracker)?.let { node ->
+            loadNode(graph, nextId, options, referenced = true)?.let { node ->
                 SearchState(node, edge, frame.state, frame.state.depth + 1)
             }
         }
@@ -197,7 +198,7 @@ object PathFinder {
     ): Sequence<PathMatch> = sequence {
         for (edge in edgesForDirection(graph, start.node.id, options)) {
             val nextId = nextNodeId(edge, start.node.id, options.direction)
-            val nextNode = loadNode(graph, nextId, options.workTracker) ?: continue
+            val nextNode = loadNode(graph, nextId, options, referenced = true) ?: continue
             val nextState = SearchState(nextNode, edge, start, depth = 1)
             if (matchesTarget(nextState, options)) yield(PathMatch(nextState))
         }
@@ -267,9 +268,9 @@ object PathFinder {
         Direction.BOTH -> if (edge.from == current) edge.to else edge.from
     }
 
-    private fun loadNode(graph: Graph, nodeId: NodeId, workTracker: CypherWorkTracker?): Node? {
-        workTracker?.consume()
-        return graph.node(nodeId)
+    private fun loadNode(graph: Graph, nodeId: NodeId, options: SearchOptions, referenced: Boolean = false): Node? {
+        options.workTracker?.consume()
+        return readQueryNode(graph, nodeId, referenced, options.integrity)
     }
 
     private fun filteredEdges(

@@ -85,7 +85,7 @@ class MappedStringPropertyProjectionTest {
                 data.writeInt(Int.MAX_VALUE)
             }
             (GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph).use { mapped ->
-                assertFailsWith<IndexOutOfBoundsException> { mapped.node(NodeId(0)) }
+                assertFailsWith<io.johnsonlee.graphite.graph.GraphIntegrityException> { mapped.node(NodeId(0)) }
                 val rows = mutableListOf<StringPropertyProjectionRow>()
                 assertTrue(mapped.forEachStringPropertyProjection(CallSiteNode::class.java, properties, {}, rows::add))
                 assertEquals(expected, rows.map { it.values })

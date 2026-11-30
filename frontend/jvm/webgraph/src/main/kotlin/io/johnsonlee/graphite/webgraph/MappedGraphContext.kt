@@ -31,6 +31,14 @@ internal class MappedGraphContext(
     internal val nodeDataVersion = nodes.nodeDataVersion
     internal val stringTable = nodes.stringTable
     internal val nodeOffsets = nodes.nodeOffsets
+    @Volatile private var observedFrames: LegacyPhysicalFrames? = null
+
+    internal fun physicalFrames(check: () -> Unit): LegacyPhysicalFrames =
+        observedFrames ?: LegacyPhysicalFrames.inventory(
+            metadataFile.toPath().parent, mappedNodeData.limit().toLong(), nodeDataVersion, mappedNodeData.getInt(Int.SIZE_BYTES),
+            nodeOffsets, check
+        ) { at -> ByteBufferDataInput(mappedNodeData, at.toInt()) }.also { observedFrames = it }
+
     internal val nodeTypeIndex = nodes.nodeTypeIndex
     internal val forward = edges.forward
     internal val backward = edges.backward
@@ -39,6 +47,8 @@ internal class MappedGraphContext(
     internal val edgeCount = edges.edgeCount
     internal val comparisonLookup = edges.comparisonLookup
     internal val metadataFile = sidecars.metadataFile
+    // GraphStore pins a generation for this reader; direct constructors can supply mutable index adapters.
+    internal val nodeProofs = if (GraphReaderCaches.isPinnedView(metadataFile.toPath().parent)) MappedNodeProofs() else null
     internal val metadata = sidecars.metadata
     internal val methodCount = sidecars.methodCount
     internal val classOverviewProvider = sidecars.classOverviewProvider

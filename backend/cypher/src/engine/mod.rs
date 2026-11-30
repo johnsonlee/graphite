@@ -5,6 +5,7 @@ pub mod hop;
 mod id_candidate;
 pub mod matching;
 mod method_source_guard;
+mod node_integrity;
 mod ordered_property;
 pub mod partition;
 pub mod pipeline;
@@ -53,6 +54,22 @@ pub struct CancelToken {
     deadline: Mutex<Option<Instant>>,
     parent: Option<Arc<CancelToken>>,
     work: Option<WorkBudget>,
+    integrity: Arc<IntegrityBudget>,
+}
+
+pub const DEFAULT_MAX_INTEGRITY_CHECKS: u64 = 100_000_000;
+
+struct IntegrityBudget {
+    limit: u64,
+    consumed: AtomicU64,
+}
+impl Default for IntegrityBudget {
+    fn default() -> Self {
+        Self {
+            limit: DEFAULT_MAX_INTEGRITY_CHECKS,
+            consumed: AtomicU64::new(0),
+        }
+    }
 }
 
 struct WorkBudget {
@@ -89,6 +106,7 @@ impl CancelToken {
                     .checked_add(std::time::Duration::from_millis(ms))
                     .unwrap_or_else(Instant::now),
             )),
+            integrity: parent.integrity.clone(),
             parent: Some(parent),
             work: Some(WorkBudget {
                 limit: work_limit,
@@ -96,6 +114,71 @@ impl CancelToken {
             }),
             ..CancelToken::default()
         })
+    }
+
+    /// A request-specific integrity limit; child executors share this counter.
+    pub fn with_integrity_limit(parent: Arc<Self>, limit: u64) -> CypherResult<Arc<Self>> {
+        if limit == 0 {
+            return Err(CypherError::runtime("maxIntegrityChecks must be positive"));
+        }
+        Ok(Arc::new(Self {
+            parent: Some(parent),
+            integrity: Arc::new(IntegrityBudget {
+                limit,
+                consumed: AtomicU64::new(0),
+            }),
+            ..Self::default()
+        }))
+    }
+
+    fn check_integrity_state(&self) -> CypherResult<()> {
+        if let Some(parent) = &self.parent {
+            parent.check_integrity_state()?;
+        }
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err(self.error().unwrap_or(CypherError::Cancelled));
+        }
+        if let Some(deadline) = *self.deadline.lock() {
+            if Instant::now() >= deadline {
+                self.timeout(self.timeout_ms.load(Ordering::Relaxed));
+                return Err(self.error().unwrap());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn integrity_checkpoint(&self) -> CypherResult<()> {
+        self.check_integrity_state()?;
+        let mut token = Some(self);
+        let mut previous: Option<&Arc<IntegrityBudget>> = None;
+        while let Some(current) = token {
+            if previous.is_none_or(|budget| !Arc::ptr_eq(budget, &current.integrity)) {
+                let budget = &current.integrity;
+                let mut consumed = budget.consumed.load(Ordering::Relaxed);
+                loop {
+                    if consumed >= budget.limit {
+                        return Err(CypherError::IntegrityBudgetExceeded(budget.limit));
+                    }
+                    match budget.consumed.compare_exchange_weak(
+                        consumed,
+                        consumed + 1,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    ) {
+                        Ok(_) => break,
+                        Err(observed) => consumed = observed,
+                    }
+                }
+            }
+            previous = Some(&current.integrity);
+            token = current.parent.as_deref();
+        }
+        Ok(())
+    }
+
+    /// Separate from legacy graph-work diagnostics; never changes successful wire output.
+    pub fn integrity_checks_consumed(&self) -> u64 {
+        self.integrity.consumed.load(Ordering::Relaxed)
     }
 
     fn charge_work(&self) -> CypherResult<()> {
@@ -211,11 +294,13 @@ pub struct Executor {
     /// on the same thread. Monotonic, so it never repeats the way an address can.
     epoch: u64,
     poll: AtomicU64,
-    /// The first declared-type table this query needed and could not read. A table that fails
-    /// to parse is absent for the whole process, so without this the query would answer as if
-    /// the graph declared nothing; the query ends with this error instead (see
-    /// `execute_clauses`). Reads that never consult the table leave it untouched.
-    declared_failure: std::sync::Mutex<Option<String>>,
+    /// Legacy type lists retain occurrence multiplicity and stale kind claims.
+    /// Once required, general evaluation remains selected for this executor,
+    /// including nested/concurrent uses; never reset between segments.
+    occurrence_fallback: AtomicBool,
+    /// First checked-access error observed through an infallible property/rendering API.
+    /// It must be propagated before any successful result is published.
+    access_failure: std::sync::Mutex<Option<CypherError>>,
 }
 
 impl Executor {
@@ -263,21 +348,22 @@ impl Executor {
             partition: true,
             epoch: EPOCH.fetch_add(1, Ordering::Relaxed),
             poll: AtomicU64::new(0),
-            declared_failure: std::sync::Mutex::new(None),
+            occurrence_fallback: AtomicBool::new(false),
+            access_failure: std::sync::Mutex::new(None),
         }
+    }
+
+    pub(super) fn needs_occurrence_fallback(&self) -> bool {
+        self.occurrence_fallback.load(Ordering::Acquire)
     }
 
     /// Records that this query needed `g`'s declared table and the table is unreadable. Called
     /// after an access that read the state, so this never reads it for a graph left unread.
     pub(super) fn note_declared_failure(&self, g: &Graph) {
         if let Some(error) = g.declared_types_failure() {
-            let mut slot = self
-                .declared_failure
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if slot.is_none() {
-                *slot = Some(format!("declared types unreadable: {error}"));
-            }
+            self.note_access_failure(CypherError::runtime(format!(
+                "declared types unreadable: {error}"
+            )));
         }
     }
 
@@ -318,13 +404,6 @@ impl Executor {
                 .for_each(|item| self.note_declared_result_value(item)),
             _ => {}
         }
-    }
-
-    pub(super) fn take_declared_failure(&self) -> Option<String> {
-        self.declared_failure
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
     }
 
     /// `g`'s declared table for an access this query makes.
@@ -429,7 +508,25 @@ impl Executor {
         }) {
             return Some(hit);
         }
-        let n = Arc::new(self.graph(r.source).node(r.id)?);
+        let node = match self.checked_legacy_node(r) {
+            Ok(Some(node)) => node,
+            Ok(None) => {
+                self.note_access_failure(CypherError::Integrity {
+                    graph: self
+                        .sources
+                        .get(r.source as usize)
+                        .map_or_else(|| format!("source:{}", r.source), |s| s.id.to_string()),
+                    node: Some(r.id),
+                    reason: "explicit node reference has no record".into(),
+                });
+                return None;
+            }
+            Err(error) => {
+                self.note_access_failure(error);
+                return None;
+            }
+        };
+        let n = Arc::new(node);
         NODE.with(|c| *c.borrow_mut() = Some((me, r, n.clone())));
         Some(n)
     }
@@ -489,6 +586,9 @@ impl Executor {
 }
 
 impl GraphContext for Executor {
+    fn validate_value_access(&self, value: &Value) -> CypherResult<()> {
+        self.validate_result_nodes(value)
+    }
     fn pattern_rows(
         &self,
         pattern: &crate::ast::Pattern,
@@ -557,6 +657,11 @@ impl GraphContext for Executor {
                 .and_then(|n| n.properties.get(key).cloned())
                 .unwrap_or(Value::Null);
         }
+        // Dynamic references can reach this getter without a MATCH domain proof.
+        // Reuse the checked storage proof without materializing a Node.
+        if !self.node_reference_valid(node) {
+            return Value::Null;
+        }
         // The id is the reference itself: no record to decode, but a reference that
         // no record backs (a phantom type-index entry) has no properties at all.
         if key == "id" {
@@ -623,7 +728,7 @@ impl GraphContext for Executor {
                 }
                 m
             }
-            None => IndexMap::new(),
+            None => return IndexMap::new(),
         };
         if self.cross {
             m.insert(
@@ -659,14 +764,14 @@ impl GraphContext for Executor {
                 .map(|n| n.properties.into_keys().collect())
                 .unwrap_or_default();
         }
-        let mut keys = self.node(node).map_or_else(Vec::new, |n| {
-            let g = self.graph(node.source);
-            let keys = props::node_keys(g, &n);
-            if props::declaration_bearing(&n) {
-                self.note_declared_failure(g);
-            }
-            keys
-        });
+        let Some(record) = self.node(node) else {
+            return Vec::new();
+        };
+        let g = self.graph(node.source);
+        let mut keys = props::node_keys(g, &record);
+        if props::declaration_bearing(&record) {
+            self.note_declared_failure(g);
+        }
         if self.cross {
             keys.extend(
                 [
@@ -706,7 +811,7 @@ impl GraphContext for Executor {
                 }
                 m
             }
-            None => IndexMap::new(),
+            None => return IndexMap::new(),
         };
         if self.cross {
             m.insert(
@@ -731,17 +836,23 @@ impl GraphContext for Executor {
         if self.property_graph.is_some() {
             return Vec::new();
         }
+        if !self.node_reference_valid(node) {
+            return Vec::new();
+        }
         match self.graph(node.source).node_tag(node.id) {
-            Some(t) => props::node_labels(t),
-            None => vec![],
+            Some(tag) => props::node_labels(tag),
+            None => Vec::new(),
         }
     }
     fn node_type_name(&self, node: NodeRef) -> &'static str {
         if self.property_graph.is_some() {
             return "Node";
         }
+        if !self.node_reference_valid(node) {
+            return "Node";
+        }
         match self.graph(node.source).node_tag(node.id) {
-            Some(t) => graphite_storage::node::tag_type_name(t),
+            Some(tag) => graphite_storage::node::tag_type_name(tag),
             None => "Node",
         }
     }
@@ -824,3 +935,6 @@ mod maintenance_budget_tests;
 
 #[cfg(test)]
 mod property_graph_tests;
+
+#[cfg(test)]
+mod legacy_fixture;

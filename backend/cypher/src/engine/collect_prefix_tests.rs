@@ -361,7 +361,7 @@ fn variant(graph: &Graph, ids: &[u32], damage: Damage) -> (Variant, Arc<Graph>) 
     }
     std::fs::write(path.0.join("graph.typeindex"), bytes).unwrap();
     match damage {
-        Damage::None => {}
+        Damage::None => crate::engine::legacy_fixture::call_sites(graph, &path.0, ids),
         Damage::BadSid(property, sid) => {
             let offset = graph.node_offset(*ids.last().unwrap()).unwrap();
             let mut bytes = graph.nodedata().to_vec();

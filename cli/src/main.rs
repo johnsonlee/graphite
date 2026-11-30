@@ -334,6 +334,19 @@ fn query(args: QueryArgs) -> Result<(), String> {
     let result = executor
         .execute(&args.query, None)
         .map_err(|e| e.to_string())?;
+    let output = render_query_result(&executor, &result, &args.format)?;
+    print!("{output}");
+    Ok(())
+}
+
+/// Build the whole result before publishing stdout: formatting may dereference nodes.
+fn render_query_result(
+    executor: &Executor,
+    result: &graphite_cypher::engine::QueryResult,
+    format: &str,
+) -> Result<String, String> {
+    use std::fmt::Write as _;
+    let mut output = String::new();
     let columns = &result.columns;
     let value = |row: &graphite_cypher::engine::Row, col: &str| {
         row.get(col)
@@ -342,7 +355,7 @@ fn query(args: QueryArgs) -> Result<(), String> {
     };
 
     // An unrecognised format falls through to the table, as the `when` branch does.
-    match args.format.to_lowercase().as_str() {
+    match format.to_lowercase().as_str() {
         "json" => {
             let rows: Vec<J> = result
                 .rows
@@ -350,7 +363,7 @@ fn query(args: QueryArgs) -> Result<(), String> {
                 .map(|row| {
                     let mut obj = Map::new();
                     for col in columns {
-                        obj.insert(col.clone(), raw_json(&value(row, col), &executor));
+                        obj.insert(col.clone(), raw_json(&value(row, col), executor));
                     }
                     J::Object(obj)
                 })
@@ -366,12 +379,17 @@ fn query(args: QueryArgs) -> Result<(), String> {
             ordered.insert("columns".into(), out["columns"].clone());
             ordered.insert("rows".into(), J::Array(rows));
             ordered.insert("rowCount".into(), out["rowCount"].clone());
-            println!("{}", graphite_cypher::gson::to_pretty(&J::Object(ordered)));
+            writeln!(
+                &mut output,
+                "{}",
+                graphite_cypher::gson::to_pretty(&J::Object(ordered))
+            )
+            .unwrap();
         }
         "csv" => {
             // A result with no columns prints nothing at all, not even a blank line.
             if !columns.is_empty() {
-                println!("{}", columns.join(","));
+                writeln!(&mut output, "{}", columns.join(",")).unwrap();
                 for row in &result.rows {
                     let cells: Vec<String> = columns
                         .iter()
@@ -383,20 +401,20 @@ fn query(args: QueryArgs) -> Result<(), String> {
                             graphite_cypher::value::Value::Str(s) => {
                                 format!("\"{}\"", s.replace('"', "\"\""))
                             }
-                            other => java_to_string(&other, &executor),
+                            other => java_to_string(&other, executor),
                         })
                         .collect();
-                    println!("{}", cells.join(","));
+                    writeln!(&mut output, "{}", cells.join(",")).unwrap();
                 }
             }
         }
         _ => {
             if columns.is_empty() {
-                println!("(no results)");
-                return Ok(());
+                executor.check_access_failure().map_err(|e| e.to_string())?;
+                return Ok("(no results)\n".into());
             }
             let cell = |row: &graphite_cypher::engine::Row, col: &str| {
-                java_to_string(&value(row, col), &executor)
+                java_to_string(&value(row, col), executor)
             };
             // Width is measured in UTF-16 code units, because `String.length` and
             // `padEnd` on the other side count those, not characters.
@@ -426,21 +444,22 @@ fn query(args: QueryArgs) -> Result<(), String> {
                 .enumerate()
                 .map(|(i, col)| pad(col, widths[i]))
                 .collect();
-            println!("{}", header.join(" | "));
+            writeln!(&mut output, "{}", header.join(" | ")).unwrap();
             let rule: Vec<String> = widths.iter().map(|w| "-".repeat(*w)).collect();
-            println!("{}", rule.join("-+-"));
+            writeln!(&mut output, "{}", rule.join("-+-")).unwrap();
             for row in &result.rows {
                 let line: Vec<String> = columns
                     .iter()
                     .enumerate()
                     .map(|(i, col)| pad(&cell(row, col), widths[i]))
                     .collect();
-                println!("{}", line.join(" | "));
+                writeln!(&mut output, "{}", line.join(" | ")).unwrap();
             }
-            println!("\n{} row(s)", result.rows.len());
+            writeln!(&mut output, "\n{} row(s)", result.rows.len()).unwrap();
         }
     }
-    Ok(())
+    executor.check_access_failure().map_err(|e| e.to_string())?;
+    Ok(output)
 }
 
 /// Silences the unused-import warning when the trait is only needed for method
@@ -568,5 +587,32 @@ mod cli_tests {
             build_ts::select_language(&args.args).unwrap(),
             (frontend::Lang::Js, vec![OsString::from("--help")])
         );
+    }
+}
+
+#[cfg(test)]
+mod query_render_integrity_tests {
+    use super::*;
+    #[test]
+    fn all_formats_refuse_missing_explicit_node_without_publishing_a_partial_body() {
+        use graphite_cypher::{
+            engine::QueryResult,
+            value::{NodeRef, Value},
+        };
+        for format in ["json", "csv", "table"] {
+            let ex = Executor::new(vec![], true);
+            let result = QueryResult {
+                columns: vec!["n".into()],
+                rows: vec![[("n".into(), Value::Node(NodeRef { source: 0, id: 7 }))]
+                    .into_iter()
+                    .collect()],
+                compact: None,
+                more: false,
+            };
+            assert!(
+                render_query_result(&ex, &result, format).is_err(),
+                "{format}"
+            );
+        }
     }
 }

@@ -892,7 +892,8 @@ fn schema_payload(
     .with_cancel(cancel.clone());
     let run = |query: &str| -> Result<Vec<Vec<J>>, CypherError> {
         let r = ex.execute(query, None)?;
-        Ok(r.rows
+        let rows = r
+            .rows
             .iter()
             .map(|row| {
                 r.columns
@@ -900,7 +901,9 @@ fn schema_payload(
                     .map(|c| materialize(&row[c], &ex))
                     .collect()
             })
-            .collect())
+            .collect();
+        ex.check_access_failure()?;
+        Ok(rows)
     };
     let mut keys_by_labels: HashMap<String, J> = HashMap::new();
     for row in run(
@@ -1012,10 +1015,20 @@ async fn schema_response(
         Ok(t) => t,
         Err(r) => return r,
     };
-    let permit = match s.guard.try_acquire(timeout) {
+    let integrity_limit = match read_integrity_limit("", q) {
+        Ok(limit) => limit,
+        Err(response) => return response,
+    };
+    let mut permit = match s.guard.try_acquire(timeout) {
         Ok(p) => p,
         Err(limit) => return concurrency_limit_response(limit),
     };
+    if let Some(limit) = integrity_limit {
+        permit.cancel = match CancelToken::with_integrity_limit(permit.cancel.clone(), limit) {
+            Ok(cancel) => cancel,
+            Err(error) => return cypher_error_response(&error, permit.timeout_millis),
+        };
+    }
     let timeout_millis = permit.timeout_millis;
     let graph_count = leases.len();
     let result = crate::query_job::run(permit, move |permit| {
@@ -1429,10 +1442,47 @@ fn read_timeout(body: &str, q: &Params) -> Result<Option<u64>, Response> {
     }
 }
 
+#[allow(clippy::result_large_err)]
+fn read_integrity_limit(body: &str, q: &Params) -> Result<Option<u64>, Response> {
+    const BAD: &str = "'maxIntegrityChecks' must be a positive integer at most 100000000";
+    let raw: Option<String> = if !body.trim().is_empty() {
+        match serde_json::from_str::<J>(body) {
+            Ok(J::Object(o)) => match o.get("maxIntegrityChecks") {
+                Some(J::Null) | None => q.get("maxIntegrityChecks").cloned(),
+                Some(J::Number(n)) => Some(n.to_string()),
+                Some(J::String(s)) => Some(s.clone()),
+                Some(_) => return Err(error_json(StatusCode::BAD_REQUEST, BAD)),
+            },
+            _ => q.get("maxIntegrityChecks").cloned(),
+        }
+    } else {
+        q.get("maxIntegrityChecks").cloned()
+    };
+    match raw {
+        None => Ok(None),
+        Some(s) => match s.parse::<i64>() {
+            Ok(v) if v > 0 && v as u64 <= graphite_cypher::engine::DEFAULT_MAX_INTEGRITY_CHECKS => {
+                Ok(Some(v as u64))
+            }
+            _ => Err(error_json(StatusCode::BAD_REQUEST, BAD)),
+        },
+    }
+}
+
 fn cypher_error_response(e: &CypherError, timeout_millis: u64) -> Response {
     let (status, code) = match e {
+        CypherError::Integrity { .. } => {
+            (StatusCode::INTERNAL_SERVER_ERROR, "cypher_integrity_failed")
+        }
+        CypherError::UnsupportedData { .. } => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "cypher_unsupported")
+        }
         CypherError::Timeout(_) => (StatusCode::GATEWAY_TIMEOUT, "cypher_query_timeout"),
         CypherError::Cancelled => (StatusCode::SERVICE_UNAVAILABLE, "cypher_query_cancelled"),
+        CypherError::IntegrityBudgetExceeded(_) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "cypher_integrity_budget_exceeded",
+        ),
         CypherError::BudgetExceeded(_) => {
             (StatusCode::TOO_MANY_REQUESTS, "cypher_work_budget_exceeded")
         }
@@ -1441,6 +1491,9 @@ fn cypher_error_response(e: &CypherError, timeout_millis: u64) -> Response {
     let mut body = Map::new();
     body.insert("error".into(), J::String(e.to_string()));
     body.insert("code".into(), J::String(code.into()));
+    if let CypherError::IntegrityBudgetExceeded(limit) = e {
+        body.insert("maxIntegrityChecks".into(), json!(limit));
+    }
     if matches!(e, CypherError::Timeout(_)) {
         body.insert("timeoutMs".into(), json!(timeout_millis));
     }
@@ -1614,13 +1667,17 @@ impl serde::Serialize for ResultBody<'_> {
 /// the body -- so the wire format is now compact. The differential suite compares JSON
 /// responses structurally and is unaffected; the CLI's `json` output keeps its
 /// Gson-compatible pretty form, since that is compared byte for byte.
-fn result_body(r: &QueryResult, ex: &Executor, extra: &[(&str, J)]) -> String {
-    serde_json::to_string(&ResultBody {
+fn result_body(r: &QueryResult, ex: &Executor, extra: &[(&str, J)]) -> Result<String, CypherError> {
+    let body = serde_json::to_string(&ResultBody {
         result: r,
         ex,
         extra,
     })
-    .unwrap_or_else(|_| "null".into())
+    .map_err(|error| {
+        CypherError::runtime(format!("Cypher response serialization failed: {error}"))
+    });
+    ex.check_access_failure()?;
+    body
 }
 
 async fn cypher_one(
@@ -1646,6 +1703,10 @@ async fn cypher_one(
         Ok(t) => t,
         Err(r) => return r,
     };
+    let integrity_limit = match read_integrity_limit(&body, &q) {
+        Ok(limit) => limit,
+        Err(response) => return response,
+    };
     let limit = bounded_row_limit(q.get("limit").map(|s| s.as_str()));
     run_cypher(
         s,
@@ -1655,6 +1716,7 @@ async fn cypher_one(
         dialect,
         limit,
         timeout,
+        integrity_limit,
         vec![],
     )
     .await
@@ -1673,6 +1735,10 @@ async fn cypher_all(State(s): St, Query(q): Query<Params>, body: String) -> Resp
         Ok(t) => t,
         Err(r) => return r,
     };
+    let integrity_limit = match read_integrity_limit(&body, &q) {
+        Ok(limit) => limit,
+        Err(response) => return response,
+    };
     let sources = s.registry.acquire_all_sources();
     let count = sources.len();
     let limit = bounded_row_limit(q.get("limit").map(|s| s.as_str()));
@@ -1684,6 +1750,7 @@ async fn cypher_all(State(s): St, Query(q): Query<Params>, body: String) -> Resp
         dialect,
         limit,
         timeout,
+        integrity_limit,
         vec![("graphCount", json!(count))],
     )
     .await
@@ -1769,6 +1836,10 @@ async fn cypher_graphs(State(s): St, Query(q): Query<Params>, body: String) -> R
         Ok(t) => t,
         Err(r) => return r,
     };
+    let integrity_limit = match read_integrity_limit(&body, &q) {
+        Ok(limit) => limit,
+        Err(response) => return response,
+    };
     let limit = bounded_row_limit(
         obj.and_then(|o| o.get("limit"))
             .map(|v| v.to_string())
@@ -1794,6 +1865,7 @@ async fn cypher_graphs(State(s): St, Query(q): Query<Params>, body: String) -> R
             dialect,
             limit,
             timeout,
+            integrity_limit,
             vec![
                 ("mode", json!("cross-graph")),
                 ("graphs", json!(graph_ids)),
@@ -1826,6 +1898,7 @@ async fn cypher_graphs(State(s): St, Query(q): Query<Params>, body: String) -> R
         per_graph,
         include_rows,
         timeout,
+        integrity_limit,
     )
     .await
 }
@@ -1885,12 +1958,19 @@ async fn run_cypher(
     dialect: CypherDialect,
     limit: i64,
     timeout: Option<u64>,
+    integrity_limit: Option<u64>,
     extra: Vec<(&'static str, J)>,
 ) -> Response {
-    let permit = match s.guard.try_acquire(timeout) {
+    let mut permit = match s.guard.try_acquire(timeout) {
         Ok(p) => p,
         Err(limit) => return concurrency_limit_response(limit),
     };
+    if let Some(limit) = integrity_limit {
+        permit.cancel = match CancelToken::with_integrity_limit(permit.cancel.clone(), limit) {
+            Ok(cancel) => cancel,
+            Err(error) => return cypher_error_response(&error, permit.timeout_millis),
+        };
+    }
     let timeout_millis = permit.timeout_millis;
     #[cfg(test)]
     let before_execute = s.cypher_before_execute.clone();
@@ -1929,7 +2009,7 @@ async fn run_cypher(
         Ok((
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/json")],
-            result_body(&result, &executor, &extra),
+            result_body(&result, &executor, &extra)?,
         )
             .into_response())
     })
@@ -1961,8 +2041,9 @@ async fn run_fanout(
     per_graph: i64,
     include_rows: bool,
     timeout: Option<u64>,
+    integrity_limit: Option<u64>,
 ) -> Response {
-    let permit = match s.guard.try_acquire(timeout) {
+    let mut permit = match s.guard.try_acquire(timeout) {
         Ok(p) => p,
         Err(l) => {
             return (
@@ -1976,6 +2057,12 @@ async fn run_fanout(
                 .into_response();
         }
     };
+    if let Some(limit) = integrity_limit {
+        permit.cancel = match CancelToken::with_integrity_limit(permit.cancel.clone(), limit) {
+            Ok(cancel) => cancel,
+            Err(error) => return cypher_error_response(&error, permit.timeout_millis),
+        };
+    }
     let timeout_millis = permit.timeout_millis;
     let graph_count = leases.len();
     let outcome = crate::query_job::run(permit, move |permit| {
@@ -2025,6 +2112,7 @@ async fn run_fanout(
                     J::Object(obj)
                 })
                 .collect();
+            ex.check_access_failure()?;
             remaining -= rows.len() as i64;
             truncated = truncated || remaining <= 0;
             let mut entry = Map::new();
@@ -2471,6 +2559,7 @@ mod tests {
             query.into(),
             CypherDialect::Graphite,
             200,
+            None,
             None,
             vec![("graphCount", json!(2))],
         )
@@ -3347,3 +3436,7 @@ mod tests {
         assert_eq!(split_ids("a, b ,,c"), vec!["a", "b", "c"]);
     }
 }
+
+#[cfg(test)]
+#[path = "node_integrity_tests.rs"]
+mod node_integrity_tests;

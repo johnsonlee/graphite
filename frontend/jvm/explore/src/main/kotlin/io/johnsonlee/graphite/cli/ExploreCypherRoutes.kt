@@ -3,6 +3,7 @@ package io.johnsonlee.graphite.cli
 import io.javalin.Javalin
 import io.javalin.http.Context
 import io.johnsonlee.graphite.cypher.CrossGraphCypherExecutor
+import io.johnsonlee.graphite.cypher.CypherIntegrityBudgetExceededException
 import io.johnsonlee.graphite.cypher.CypherBudgetExceededException
 import io.johnsonlee.graphite.cypher.CypherCancellationSignal
 import io.johnsonlee.graphite.cypher.CypherExecutionContext
@@ -10,6 +11,8 @@ import io.johnsonlee.graphite.cypher.CypherExecutor
 import io.johnsonlee.graphite.cypher.CypherGraph
 import io.johnsonlee.graphite.cypher.CypherQueryCancelledException
 import io.johnsonlee.graphite.cypher.CypherQueryTimeoutException
+import io.johnsonlee.graphite.graph.GraphIntegrityException
+import io.johnsonlee.graphite.graph.UnsupportedGraphEncodingException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 
@@ -29,6 +32,8 @@ internal fun ExploreRoutes.executeSingleGraphCypher(ctx: Context, provider: Grap
 
 internal fun ExploreRoutes.registerCypherLifecycle(app: Javalin) {
     app.events { events -> events.serverStopping { cypherGuard.close() } }
+    app.exception(GraphIntegrityException::class.java) { error, ctx -> respondCypherError(ctx, error) }
+    app.exception(UnsupportedGraphEncodingException::class.java) { error, ctx -> respondCypherError(ctx, error) }
 }
 
 internal fun <T : Any> ExploreRoutes.executeCypherAsync(
@@ -47,9 +52,9 @@ internal fun <T : Any> ExploreRoutes.createCypherFuture(
     execute: (List<GraphLease>, CypherExecutionContext) -> T,
     respond: (T, CypherCancellationSignal) -> Unit
 ): CompletableFuture<Unit> {
-    val clientTimeoutMillis =
+    val (clientTimeoutMillis, integrityLimit) =
         try {
-            parseClientCypherTimeoutMillis(ctx)
+            parseClientCypherTimeoutMillis(ctx) to parseIntegrityBudget(ctx)
         } catch (error: IllegalArgumentException) {
             respondCypherError(ctx, error)
             return CompletableFuture.completedFuture(Unit)
@@ -70,6 +75,7 @@ internal fun <T : Any> ExploreRoutes.createCypherFuture(
             cypherGuard.submit(
                 cancellationSignal,
                 clientTimeoutMillis = clientTimeoutMillis,
+                maxIntegrityChecks = integrityLimit,
                 continuation = { outcome ->
                     try {
                         val error = unwrapCompletionFailure(outcome.exceptionOrNull())
@@ -143,27 +149,23 @@ internal fun ExploreRoutes.respondCypherError(ctx: Context, error: Throwable) {
         ctx.status(HTTP_NOT_FOUND).json(mapOf(API_FIELD_ERROR to error.message))
         return
     }
-    val code =
-        when (error) {
-            is CypherConcurrencyLimitException -> "cypher_concurrency_limit"
-            is CypherBudgetExceededException -> "cypher_work_budget_exceeded"
-            is CypherQueryTimeoutException -> "cypher_query_timeout"
-            is CypherQueryCancelledException -> "cypher_query_cancelled"
-            else -> "cypher_query_failed"
-        }
-    val status =
-        when (code) {
-            "cypher_query_failed" -> HTTP_BAD_REQUEST
-            "cypher_query_timeout" -> HTTP_GATEWAY_TIMEOUT
-            "cypher_query_cancelled" -> HTTP_SERVICE_UNAVAILABLE
-            else -> HTTP_TOO_MANY_REQUESTS
-        }
+    val (code, status) = when (error) {
+        is GraphIntegrityException -> "cypher_integrity_failed" to HTTP_INTERNAL_SERVER_ERROR
+        is UnsupportedGraphEncodingException -> "cypher_unsupported" to HTTP_UNPROCESSABLE_ENTITY
+        is CypherConcurrencyLimitException -> "cypher_concurrency_limit" to HTTP_TOO_MANY_REQUESTS
+        is CypherIntegrityBudgetExceededException -> "cypher_integrity_budget_exceeded" to HTTP_TOO_MANY_REQUESTS
+        is CypherBudgetExceededException -> "cypher_work_budget_exceeded" to HTTP_TOO_MANY_REQUESTS
+        is CypherQueryTimeoutException -> "cypher_query_timeout" to HTTP_GATEWAY_TIMEOUT
+        is CypherQueryCancelledException -> "cypher_query_cancelled" to HTTP_SERVICE_UNAVAILABLE
+        else -> "cypher_query_failed" to HTTP_BAD_REQUEST
+    }
     if (error is CypherConcurrencyLimitException) ctx.header("Retry-After", "1")
     ctx.status(status)
         .json(
             buildMap<String, Any?> {
                 put(API_FIELD_ERROR, error.message ?: "Query execution failed")
                 put("code", code)
+                if (error is CypherIntegrityBudgetExceededException) put("maxIntegrityChecks", error.maxChecks)
                 if (error is CypherQueryTimeoutException) put(API_PARAM_TIMEOUT_MILLIS, error.timeoutMillis)
             })
 }

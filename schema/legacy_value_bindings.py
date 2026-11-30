@@ -51,14 +51,14 @@ def rust_values():
               "impl NodeFrame<'_> {", "    pub(super) fn value(&mut self, depth: usize) -> Result<(), NodeDecodeError> {",
               "        match self.cursor.u8()? {"]
     lines += [line.replace("frame.", "self.") for line in checks]
-    lines += ['            _ => return Err(self.invalid("unknown value tag")),', "        }", "        Ok(())", "    }", "}"]
+    lines += ['            _ if self.legacy => self.string_id()?,', '            _ => return Err(self.invalid("unknown value tag")),', "        }", "        Ok(())", "    }", "}"]
     return "\n".join(lines) + "\n"
 
 
 def kotlin_values():
     lines = [HEADER, '@file:Suppress("MagicNumber") // Legacy field widths and the version introducing lists.', "", "package io.johnsonlee.graphite.webgraph", "", "import io.johnsonlee.graphite.core.EnumValueReference",
              "import io.johnsonlee.graphite.core.LegacyValueTags", "import java.io.DataInput", "import java.io.DataOutputStream", "",
-             "internal fun writeGraphValue(dos: DataOutputStream, value: Any?, strings: StringTable) {", "    when (value) {"]
+             "private fun writeGraphValueLeaf(dos: DataOutputStream, value: Any?, strings: StringTable) {", "    when (value) {"]
     reads = []
     for v in VARIANTS:
         ty = v["payload"]
@@ -79,11 +79,32 @@ def kotlin_values():
                     '                "Encountered list value in GraphStore format version $formatVersion. Re-save the graph with a current Graphite build."\n'
                     "            }\n            List(dis.readInt()) { readGraphValue(dis, strings, formatVersion) }\n        }")
             write = ["dos.writeInt(value.size)", "value.forEach { writeGraphValue(dos, it, strings) }"]
-        lines += [f"        {host} -> {{", f"            dos.writeByte({symbol})", *["            "+w for w in write], "        }"]
-        reads.append(f"        {symbol} -> {read}")
+        if ty != "list":
+            lines += [f"        {host} -> {{", f"            dos.writeByte({symbol})", *["            "+w for w in write], "        }"]
+        if ty != "list":
+            reads.append(f"        {symbol} -> {read}")
     lines += ["        else -> {", "            dos.writeByte(LegacyValueTags.VAL_STRING)", "            dos.writeInt(strings.indexOf(value.toString()))",
-              "        }", "    }", "}", "", "internal fun readGraphValue(dis: DataInput, strings: StringTable, formatVersion: Int): Any? =",
-              "    when (dis.readByte().toInt()) {", *reads, "        else -> strings.get(dis.readInt()) // Historical reader fallback.", "    }"]
+              "        }", "    }", "}", "", *kotlin_iterative_writer().splitlines(), "", "private class LegacyValueListFrame(val expected: Int, val values: ArrayList<Any?>)", "",
+              "internal fun readGraphValue(dis: DataInput, strings: StringTable, formatVersion: Int): Any? {",
+              "    var tag = dis.readByte().toInt()",
+              "    if (tag != LegacyValueTags.VAL_LIST) return readGraphValueLeaf(tag, dis, strings)",
+              "    val pending = java.util.ArrayDeque<LegacyValueListFrame>()",
+              "    while (true) {", "        var value: Any?",
+              "        if (tag == LegacyValueTags.VAL_LIST) {",
+              f'            require(formatVersion >= {next(v["since"] for v in VARIANTS if v["payload"] == "list")}) {{',
+              '                "Encountered list value in GraphStore format version $formatVersion. Re-save the graph with a current Graphite build."',
+              "            }", "            val size = dis.readInt()",
+              '            require(size >= 0) { "Illegal Capacity: $size" }',
+              "            val values = ArrayList<Any?>()",
+              "            if (size > 0) {", "                pending.addLast(LegacyValueListFrame(size, values))",
+              "                tag = dis.readByte().toInt()", "                continue", "            }", "            value = values", "        } else {",
+              "            value = readGraphValueLeaf(tag, dis, strings)", "        }",
+              "        while (pending.isNotEmpty()) {", "            val parent = pending.peekLast()",
+              "            parent.values.add(value)", "            if (parent.values.size < parent.expected) break",
+              "            value = pending.removeLast().values", "        }",
+              "        if (pending.isEmpty()) return value", "        tag = dis.readByte().toInt()", "    }", "}", "",
+              "private fun readGraphValueLeaf(tag: Int, dis: DataInput, strings: StringTable): Any? =",
+              "    when (tag) {", *reads, "        else -> strings.get(dis.readInt()) // Historical reader fallback.", "    }"]
     lines += ["", "internal fun LegacyFrameReader.value(depth: Int) {", "    when (val tag = input.readUnsignedByte()) {"]
     for v in VARIANTS:
         ty = v["payload"]
@@ -145,3 +166,60 @@ def value_outputs(root):
         root/"backend/storage/src/node/legacy_values.rs": rust_values(),
         root/"backend/storage/src/node/projection/literal.rs": rust_leaf_projection(),
     }
+
+
+def kotlin_query_value_validator():
+    """Return children for iterative traversal; legacy unknown tags carry a string ID."""
+    lines = ['@Suppress("CyclomaticComplexMethod") // The complete legacy value catalogue.',
+             "internal fun LegacyQueryFrame.checkValueFields(tag: Int): Int =", "    when (tag) {"]
+    for variant in VARIANTS:
+        payload = variant["payload"]
+        symbol = "LegacyValueTags.VAL_" + variant["symbol"]
+        if payload == "list":
+            lines.append(f"        {symbol} -> listSize()")
+            continue
+        if payload == "null":
+            lines.append(f"        {symbol} -> 0")
+            continue
+        if payload in NUMBERS:
+            operation = f"skip({NUMBERS[payload][1]})"
+        elif payload == "string":
+            operation = "stringId()"
+        elif payload == "enum-reference":
+            operation = "stringIds(2)"
+        else:
+            raise ValueError(f"unknown legacy literal payload {payload}")
+        lines += [f"        {symbol} -> {{", f"            {operation}", "            0", "        }"]
+    lines += ["        else -> {", "            stringId() // Historical reader fallback.",
+              "            0", "        }", "    }"]
+    return "\n".join(lines) + "\n"
+
+
+def kotlin_iterative_writer():
+    return """private class LegacyValueWriteFrame(val values: Iterator<*>, val owner: List<*>?)
+
+internal fun writeGraphValue(dos: DataOutputStream, value: Any?, strings: StringTable) {
+    if (value !is List<*>) {
+        writeGraphValueLeaf(dos, value, strings)
+        return
+    }
+    val pending = java.util.ArrayDeque<LegacyValueWriteFrame>()
+    val active = java.util.IdentityHashMap<List<*>, Boolean>()
+    pending.addLast(LegacyValueWriteFrame(listOf(value).iterator(), null))
+    while (pending.isNotEmpty()) {
+        val frame = pending.peekLast()
+        if (!frame.values.hasNext()) {
+            pending.removeLast().owner?.let { active.remove(it) }
+            continue
+        }
+        val current = frame.values.next()
+        if (current is List<*>) {
+            require(active.put(current, true) == null) { "Cyclic legacy list value" }
+            dos.writeByte(LegacyValueTags.VAL_LIST)
+            dos.writeInt(current.size)
+            pending.addLast(LegacyValueWriteFrame(current.iterator(), current))
+        } else {
+            writeGraphValueLeaf(dos, current, strings)
+        }
+    }
+}"""

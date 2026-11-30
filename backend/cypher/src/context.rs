@@ -6,6 +6,12 @@ use crate::value::{EdgeRef, MethodRef, NodeRef, SourceIdx, Value};
 use indexmap::IndexMap;
 
 pub trait GraphContext {
+    /// Check explicit graph references when an expression accesses a bound value.
+    /// Pure scalar values and contexts without persisted references need no work.
+    fn validate_value_access(&self, _value: &Value) -> crate::CypherResult<()> {
+        Ok(())
+    }
+
     fn pattern_rows(
         &self,
         _pattern: &crate::ast::Pattern,

@@ -420,11 +420,11 @@ fn late_bad_callsite_sids_decline_filtered_early_stop_and_keep_eager_first_error
     let bad_first = damaged(0, u32::MAX - 1);
     let bad_late = damaged(1, u32::MAX);
     let payload = |result: std::thread::Result<crate::CypherResult<QueryResult>>| {
-        let panic = result.expect_err("the original complete projection must expose the bad SID");
-        panic
-            .downcast_ref::<String>()
-            .cloned()
-            .unwrap_or_else(|| panic.downcast_ref::<&str>().unwrap().to_string())
+        let error = result
+            .expect("checked malformed access must not panic")
+            .unwrap_err();
+        assert!(matches!(error, CypherError::Integrity { .. }));
+        error
     };
     for first_bad in [false, true] {
         let input = vec![
@@ -463,7 +463,7 @@ fn late_bad_callsite_sids_decline_filtered_early_stop_and_keep_eager_first_error
                 let expected = payload(run(&generic(&query)));
                 assert_eq!(actual, expected, "first_bad={first_bad}: {query}");
                 assert!(
-                    actual.contains(if first_bad {
+                    actual.to_string().contains(if first_bad {
                         "4294967294"
                     } else {
                         "4294967295"
@@ -525,13 +525,11 @@ fn uncertified_field_string_getters_keep_late_bad_sids_on_eager_path() {
             None
         );
         let payload = |query: &str| {
-            let panic =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ex.execute(query, None)))
-                    .expect_err("a later Field.name SID is not total");
-            panic
-                .downcast_ref::<String>()
-                .cloned()
-                .unwrap_or_else(|| panic.downcast_ref::<&str>().unwrap().to_string())
+            let error = ex.execute(query, None).unwrap_err();
+            assert!(
+                matches!(&error, CypherError::Integrity { graph, reason, .. } if graph == "later" && reason.contains("4294967295"))
+            );
+            error
         };
         assert_eq!(payload(&query), payload(&generic(&query)));
         let literal =
@@ -546,9 +544,8 @@ fn uncertified_field_string_getters_keep_late_bad_sids_on_eager_path() {
             validated_projected_filter_limit(&ex, &parse(&id).unwrap(), &[Row::new()]).unwrap(),
             Some(limit)
         );
-        assert_eq!(
-            format!("{:?}", ex.execute(&id, None).unwrap()),
-            format!("{:?}", ex.execute(&generic(&id), None).unwrap())
-        );
+        // Even an id-only/literal projection requires the declared Field domain.
+        assert_eq!(payload(&id), payload(&generic(&id)));
+        assert_eq!(payload(&literal), payload(&generic(&literal)));
     }
 }

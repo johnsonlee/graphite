@@ -143,7 +143,7 @@ pub(super) fn validate_fields(tag: u8, frame: &mut NodeFrame<'_>) -> Result<(), 
             frame.method()?;
             frame.method()?;
             frame.cursor.skip(4)?;
-            frame.cursor.skip(4)?;
+            frame.optional_node()?;
             frame.node_ids()?;
         }
         TAG_ANNOTATION_NODE => {

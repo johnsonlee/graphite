@@ -173,7 +173,7 @@
             "description": "Missing or invalid query"
           },
           "429": {
-            "description": "Cypher concurrency limit exceeded"
+            "description": "Cypher concurrency or integrity validation limit exceeded; integrity exhaustion returns code cypher_integrity_budget_exceeded and maxIntegrityChecks without partial results"
           },
           "504": {
             "description": "Cypher query timeout exceeded"
@@ -224,6 +224,19 @@
             }
           },
           {
+            "in": "query",
+            "name": "maxIntegrityChecks",
+            "required": false,
+            "description": "Positive integrity validation checkpoint limit for the entire request, shared across graphs, UNION and fanout; independent of row work and timeout; cannot exceed the server cap",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100000000,
+              "default": 100000000,
+              "description": "Positive integrity validation checkpoint limit for the entire request, shared across graphs, UNION and fanout; independent of row work and timeout; cannot exceed the server cap"
+            }
+          },
+          {
             "name": "dialect",
             "in": "query",
             "description": "Query compatibility mode. Graphite preserves established formatting and UNWIND rebinding extensions; opencypher-m23 selects M23 contracts. A JSON dialect field takes precedence.",
@@ -248,7 +261,7 @@
             "description": "Missing or invalid query"
           },
           "429": {
-            "description": "Cypher concurrency limit exceeded"
+            "description": "Cypher concurrency or integrity validation limit exceeded; integrity exhaustion returns code cypher_integrity_budget_exceeded and maxIntegrityChecks without partial results"
           },
           "504": {
             "description": "Cypher query timeout exceeded"
@@ -290,6 +303,19 @@
             }
           },
           {
+            "in": "query",
+            "name": "maxIntegrityChecks",
+            "required": false,
+            "description": "Positive integrity validation checkpoint limit for the entire request, shared across graphs, UNION and fanout; independent of row work and timeout; cannot exceed the server cap",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100000000,
+              "default": 100000000,
+              "description": "Positive integrity validation checkpoint limit for the entire request, shared across graphs, UNION and fanout; independent of row work and timeout; cannot exceed the server cap"
+            }
+          },
+          {
             "name": "dialect",
             "in": "query",
             "description": "Query compatibility mode. Graphite preserves established formatting and UNWIND rebinding extensions; opencypher-m23 selects M23 contracts. A JSON dialect field takes precedence.",
@@ -326,6 +352,13 @@
                       "opencypher-m23"
                     ],
                     "default": "graphite"
+                  },
+                  "maxIntegrityChecks": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100000000,
+                    "default": 100000000,
+                    "description": "Positive integrity validation checkpoint limit for the entire request, shared across graphs, UNION and fanout; independent of row work and timeout; cannot exceed the server cap"
                   }
                 },
                 "required": [
@@ -348,7 +381,7 @@
             "description": "Missing or invalid query"
           },
           "429": {
-            "description": "Cypher concurrency limit exceeded"
+            "description": "Cypher concurrency or integrity validation limit exceeded; integrity exhaustion returns code cypher_integrity_budget_exceeded and maxIntegrityChecks without partial results"
           },
           "504": {
             "description": "Cypher query timeout exceeded"
@@ -418,6 +451,19 @@
           },
           {
             "in": "query",
+            "name": "maxIntegrityChecks",
+            "required": false,
+            "description": "Positive integrity validation checkpoint limit for the entire request, shared across graphs, UNION and fanout; independent of row work and timeout; cannot exceed the server cap",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100000000,
+              "default": 100000000,
+              "description": "Positive integrity validation checkpoint limit for the entire request, shared across graphs, UNION and fanout; independent of row work and timeout; cannot exceed the server cap"
+            }
+          },
+          {
+            "in": "query",
             "name": "perGraphLimit",
             "required": false,
             "description": "Optional maximum result rows per graph",
@@ -459,7 +505,7 @@
             "description": "Missing or invalid query"
           },
           "429": {
-            "description": "Cypher concurrency limit exceeded"
+            "description": "Cypher concurrency or integrity validation limit exceeded; integrity exhaustion returns code cypher_integrity_budget_exceeded and maxIntegrityChecks without partial results"
           },
           "504": {
             "description": "Cypher query timeout exceeded"
@@ -489,6 +535,19 @@
             "schema": {
               "type": "integer",
               "minimum": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "maxIntegrityChecks",
+            "required": false,
+            "description": "Positive integrity validation checkpoint limit for the entire request, shared across graphs, UNION and fanout; independent of row work and timeout; cannot exceed the server cap",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100000000,
+              "default": 100000000,
+              "description": "Positive integrity validation checkpoint limit for the entire request, shared across graphs, UNION and fanout; independent of row work and timeout; cannot exceed the server cap"
             }
           },
           {
@@ -573,6 +632,13 @@
                       "opencypher-m23"
                     ],
                     "default": "graphite"
+                  },
+                  "maxIntegrityChecks": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100000000,
+                    "default": 100000000,
+                    "description": "Positive integrity validation checkpoint limit for the entire request, shared across graphs, UNION and fanout; independent of row work and timeout; cannot exceed the server cap"
                   }
                 },
                 "required": [
@@ -818,7 +884,7 @@
             "description": "Missing or invalid query"
           },
           "429": {
-            "description": "Cypher concurrency limit exceeded"
+            "description": "Cypher concurrency or integrity validation limit exceeded; integrity exhaustion returns code cypher_integrity_budget_exceeded and maxIntegrityChecks without partial results"
           },
           "504": {
             "description": "Cypher query timeout exceeded"
@@ -857,6 +923,19 @@
             }
           },
           {
+            "in": "query",
+            "name": "maxIntegrityChecks",
+            "required": false,
+            "description": "Positive integrity validation checkpoint limit for the entire request, shared across graphs, UNION and fanout; independent of row work and timeout; cannot exceed the server cap",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100000000,
+              "default": 100000000,
+              "description": "Positive integrity validation checkpoint limit for the entire request, shared across graphs, UNION and fanout; independent of row work and timeout; cannot exceed the server cap"
+            }
+          },
+          {
             "name": "dialect",
             "in": "query",
             "description": "Query compatibility mode. Graphite preserves established formatting and UNWIND rebinding extensions; opencypher-m23 selects M23 contracts. A JSON dialect field takes precedence.",
@@ -881,7 +960,7 @@
             "description": "Missing or invalid query"
           },
           "429": {
-            "description": "Cypher concurrency limit exceeded"
+            "description": "Cypher concurrency or integrity validation limit exceeded; integrity exhaustion returns code cypher_integrity_budget_exceeded and maxIntegrityChecks without partial results"
           },
           "504": {
             "description": "Cypher query timeout exceeded"
@@ -908,6 +987,19 @@
             "schema": {
               "type": "integer",
               "minimum": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "maxIntegrityChecks",
+            "required": false,
+            "description": "Positive integrity validation checkpoint limit for the entire request, shared across graphs, UNION and fanout; independent of row work and timeout; cannot exceed the server cap",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100000000,
+              "default": 100000000,
+              "description": "Positive integrity validation checkpoint limit for the entire request, shared across graphs, UNION and fanout; independent of row work and timeout; cannot exceed the server cap"
             }
           },
           {
@@ -947,6 +1039,13 @@
                       "opencypher-m23"
                     ],
                     "default": "graphite"
+                  },
+                  "maxIntegrityChecks": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100000000,
+                    "default": 100000000,
+                    "description": "Positive integrity validation checkpoint limit for the entire request, shared across graphs, UNION and fanout; independent of row work and timeout; cannot exceed the server cap"
                   }
                 },
                 "required": [

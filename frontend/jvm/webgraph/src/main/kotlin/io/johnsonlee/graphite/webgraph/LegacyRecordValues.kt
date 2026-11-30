@@ -8,7 +8,7 @@ import io.johnsonlee.graphite.core.LegacyValueTags
 import java.io.DataInput
 import java.io.DataOutputStream
 
-internal fun writeGraphValue(dos: DataOutputStream, value: Any?, strings: StringTable) {
+private fun writeGraphValueLeaf(dos: DataOutputStream, value: Any?, strings: StringTable) {
     when (value) {
         is Int -> {
             dos.writeByte(LegacyValueTags.VAL_INT)
@@ -42,11 +42,6 @@ internal fun writeGraphValue(dos: DataOutputStream, value: Any?, strings: String
             dos.writeInt(strings.indexOf(value.enumClass))
             dos.writeInt(strings.indexOf(value.enumName))
         }
-        is List<*> -> {
-            dos.writeByte(LegacyValueTags.VAL_LIST)
-            dos.writeInt(value.size)
-            value.forEach { writeGraphValue(dos, it, strings) }
-        }
         else -> {
             dos.writeByte(LegacyValueTags.VAL_STRING)
             dos.writeInt(strings.indexOf(value.toString()))
@@ -54,8 +49,71 @@ internal fun writeGraphValue(dos: DataOutputStream, value: Any?, strings: String
     }
 }
 
-internal fun readGraphValue(dis: DataInput, strings: StringTable, formatVersion: Int): Any? =
-    when (dis.readByte().toInt()) {
+private class LegacyValueWriteFrame(val values: Iterator<*>, val owner: List<*>?)
+
+internal fun writeGraphValue(dos: DataOutputStream, value: Any?, strings: StringTable) {
+    if (value !is List<*>) {
+        writeGraphValueLeaf(dos, value, strings)
+        return
+    }
+    val pending = java.util.ArrayDeque<LegacyValueWriteFrame>()
+    val active = java.util.IdentityHashMap<List<*>, Boolean>()
+    pending.addLast(LegacyValueWriteFrame(listOf(value).iterator(), null))
+    while (pending.isNotEmpty()) {
+        val frame = pending.peekLast()
+        if (!frame.values.hasNext()) {
+            pending.removeLast().owner?.let { active.remove(it) }
+            continue
+        }
+        val current = frame.values.next()
+        if (current is List<*>) {
+            require(active.put(current, true) == null) { "Cyclic legacy list value" }
+            dos.writeByte(LegacyValueTags.VAL_LIST)
+            dos.writeInt(current.size)
+            pending.addLast(LegacyValueWriteFrame(current.iterator(), current))
+        } else {
+            writeGraphValueLeaf(dos, current, strings)
+        }
+    }
+}
+
+private class LegacyValueListFrame(val expected: Int, val values: ArrayList<Any?>)
+
+internal fun readGraphValue(dis: DataInput, strings: StringTable, formatVersion: Int): Any? {
+    var tag = dis.readByte().toInt()
+    if (tag != LegacyValueTags.VAL_LIST) return readGraphValueLeaf(tag, dis, strings)
+    val pending = java.util.ArrayDeque<LegacyValueListFrame>()
+    while (true) {
+        var value: Any?
+        if (tag == LegacyValueTags.VAL_LIST) {
+            require(formatVersion >= 2) {
+                "Encountered list value in GraphStore format version $formatVersion. Re-save the graph with a current Graphite build."
+            }
+            val size = dis.readInt()
+            require(size >= 0) { "Illegal Capacity: $size" }
+            val values = ArrayList<Any?>()
+            if (size > 0) {
+                pending.addLast(LegacyValueListFrame(size, values))
+                tag = dis.readByte().toInt()
+                continue
+            }
+            value = values
+        } else {
+            value = readGraphValueLeaf(tag, dis, strings)
+        }
+        while (pending.isNotEmpty()) {
+            val parent = pending.peekLast()
+            parent.values.add(value)
+            if (parent.values.size < parent.expected) break
+            value = pending.removeLast().values
+        }
+        if (pending.isEmpty()) return value
+        tag = dis.readByte().toInt()
+    }
+}
+
+private fun readGraphValueLeaf(tag: Int, dis: DataInput, strings: StringTable): Any? =
+    when (tag) {
         LegacyValueTags.VAL_INT -> dis.readInt()
         LegacyValueTags.VAL_LONG -> dis.readLong()
         LegacyValueTags.VAL_STRING -> strings.get(dis.readInt())
@@ -64,12 +122,6 @@ internal fun readGraphValue(dis: DataInput, strings: StringTable, formatVersion:
         LegacyValueTags.VAL_BOOLEAN -> dis.readBoolean()
         LegacyValueTags.VAL_NULL -> null
         LegacyValueTags.VAL_ENUM_REF -> EnumValueReference(strings.get(dis.readInt()), strings.get(dis.readInt()))
-        LegacyValueTags.VAL_LIST -> {
-            require(formatVersion >= 2) {
-                "Encountered list value in GraphStore format version $formatVersion. Re-save the graph with a current Graphite build."
-            }
-            List(dis.readInt()) { readGraphValue(dis, strings, formatVersion) }
-        }
         else -> strings.get(dis.readInt()) // Historical reader fallback.
     }
 

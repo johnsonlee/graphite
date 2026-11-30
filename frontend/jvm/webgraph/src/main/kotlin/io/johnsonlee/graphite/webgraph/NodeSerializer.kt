@@ -1,8 +1,5 @@
 package io.johnsonlee.graphite.webgraph
 
-import io.johnsonlee.graphite.core.LegacySidecarLayout
-
-import io.johnsonlee.graphite.core.LegacyValueTags
 import io.johnsonlee.graphite.core.BranchComparison
 import io.johnsonlee.graphite.core.BranchScope
 import io.johnsonlee.graphite.core.CallEdge
@@ -11,11 +8,14 @@ import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.ControlFlowKind
 import io.johnsonlee.graphite.core.DataFlowKind
 import io.johnsonlee.graphite.core.Edge
+import io.johnsonlee.graphite.core.LegacySidecarLayout
+import io.johnsonlee.graphite.core.LegacyValueTags
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.core.TypeRelation
+import io.johnsonlee.graphite.graph.UnsupportedGraphEncodingException
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import java.io.DataInput
 import java.io.DataInputStream
@@ -126,7 +126,7 @@ internal object NodeSerializer {
     fun readHeader(dis: DataInput, expectedMagic: Int): Int {
         val h = dis.readInt()
         val prefix = h and HEADER_MAGIC_MASK
-        require(prefix == expectedMagic) {
+        integrity(prefix == expectedMagic) {
             "Invalid file magic: expected 0x${expectedMagic.toString(HEX_RADIX)}, got 0x${prefix.toString(HEX_RADIX)}"
         }
         val version = h and BYTE_MASK
@@ -138,7 +138,7 @@ internal object NodeSerializer {
     fun readHeader(raf: RandomAccessFile, expectedMagic: Int): Int {
         val h = raf.readInt()
         val prefix = h and HEADER_MAGIC_MASK
-        require(prefix == expectedMagic) {
+        integrity(prefix == expectedMagic) {
             "Invalid file magic: expected 0x${expectedMagic.toString(HEX_RADIX)}, got 0x${prefix.toString(HEX_RADIX)}"
         }
         val version = h and BYTE_MASK
@@ -147,9 +147,10 @@ internal object NodeSerializer {
     }
 
     private fun validateVersion(version: Int, expectedMagic: Int) {
-        require(version in LEGACY_FORMAT_VERSION..FORMAT_VERSION) {
-            "Unsupported GraphStore format version $version for 0x${expectedMagic.toString(HEX_RADIX)}. " +
-                "This build supports versions $LEGACY_FORMAT_VERSION to $FORMAT_VERSION."
+        if (version !in LEGACY_FORMAT_VERSION..FORMAT_VERSION) {
+            throw UnsupportedGraphEncodingException(
+                "Unsupported GraphStore format version $version for 0x${expectedMagic.toString(HEX_RADIX)}. " +
+                    "This build supports versions $LEGACY_FORMAT_VERSION to $FORMAT_VERSION.")
         }
     }
 

@@ -231,11 +231,12 @@ fn int_scalar_range_rows_probe_errors_and_cancellation_keep_existing_boundaries(
         id: expected[0].0,
     };
     assert_eq!(cancelled.poll.load(Ordering::Relaxed), 0);
-    // Property reads did not own polling before this optimization, and still do not.
-    assert_eq!(
-        integer(cancelled.node_property(nr, "value")),
-        i64::from(expected[0].1)
-    );
+    assert!(cancelled.node_property(nr, "value").is_null());
+    assert!(matches!(
+        cancelled.check_access_failure(),
+        Err(CypherError::Cancelled)
+    ));
+    // Integrity cancellation does not charge or advance legacy scan polling.
     assert_eq!(cancelled.poll.load(Ordering::Relaxed), 0);
     assert!(matches!(cancelled.tick(), Err(CypherError::Cancelled)));
     assert!(matches!(

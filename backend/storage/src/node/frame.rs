@@ -3,6 +3,12 @@
 use super::{legacy_record, AnyValue, Cursor, MethodDesc, Node, NodeDecodeError, NodeId};
 use crate::facts::{FactControl, FactError};
 
+/// Checks semantic references without materializing a node or portable fact.
+pub(crate) trait FrameReferences {
+    fn string(&self, id: u32) -> Result<(), NodeDecodeError>;
+    fn node(&self, id: u32) -> Result<(), NodeDecodeError>;
+}
+
 impl Node {
     /// Validate the payload of one indexed node. The caller supplies its exact frame boundary.
     pub fn validate_frame(
@@ -52,6 +58,55 @@ impl Node {
         Self::read(frame, 0, version).map_err(error)
     }
 
+    /// Historical decoding policy: preserve negative-as-empty counts, header aliases,
+    /// unknown-literal string fallback and the existing legacy nesting limit.
+    pub(crate) fn validate_legacy_frame(
+        frame: &[u8],
+        version: u8,
+        references: Option<&dyn FrameReferences>,
+        control: &dyn FactControl,
+    ) -> Result<(), NodeDecodeError> {
+        let end = Self::walk_legacy(frame, version, references, control)?;
+        if end != frame.len() {
+            return Err(NodeDecodeError::InvalidFrame {
+                offset: end,
+                reason: "trailing bytes in node record",
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn legacy_frame_prefix_len(
+        data: &[u8],
+        version: u8,
+        control: &dyn FactControl,
+    ) -> Result<usize, NodeDecodeError> {
+        Self::walk_legacy(data, version, None, control)
+    }
+
+    fn walk_legacy(
+        data: &[u8],
+        version: u8,
+        references: Option<&dyn FrameReferences>,
+        control: &dyn FactControl,
+    ) -> Result<usize, NodeDecodeError> {
+        let mut walker = NodeFrame {
+            cursor: Cursor::new(data),
+            version,
+            remaining_elements: None,
+            control,
+            legacy: true,
+            references,
+        };
+        if !(1..=3).contains(&version) {
+            return Err(walker.invalid("unsupported node record version"));
+        }
+        walker.cursor.u32()?;
+        let tag = walker.cursor.u8()?;
+        legacy_record::validate_fields(tag, &mut walker)?;
+        Ok(walker.cursor.position())
+    }
+
     fn check_frame(
         frame: &[u8],
         version: u8,
@@ -97,6 +152,8 @@ impl Node {
             version,
             remaining_elements,
             control,
+            legacy: false,
+            references: None,
         };
         if !(1..=3).contains(&version) {
             return Err(frame.invalid("unsupported node record version"));
@@ -116,6 +173,8 @@ pub(super) struct NodeFrame<'a> {
     control: &'a dyn FactControl,
     pub(super) version: u8,
     remaining_elements: Option<usize>,
+    pub(super) legacy: bool,
+    references: Option<&'a dyn FrameReferences>,
 }
 
 impl NodeFrame<'_> {
@@ -128,7 +187,11 @@ impl NodeFrame<'_> {
 
     fn count(&mut self, min_item_bytes: usize) -> Result<usize, NodeDecodeError> {
         let signed = self.cursor.i32()?;
-        let count = usize::try_from(signed).map_err(|_| self.invalid("negative element count"))?;
+        let count = if self.legacy {
+            signed.max(0) as usize
+        } else {
+            usize::try_from(signed).map_err(|_| self.invalid("negative element count"))?
+        };
         if count > self.cursor.remaining() / min_item_bytes {
             return Err(self.invalid("element count exceeds record boundary"));
         }
@@ -145,7 +208,32 @@ impl NodeFrame<'_> {
     }
 
     pub(super) fn string_ids(&mut self, count: usize) -> Result<(), NodeDecodeError> {
-        self.cursor.skip(count * 4)?;
+        if let Some(references) = self.references {
+            for i in 0..count {
+                if i % 1024 == 0 {
+                    self.poll()?;
+                }
+                references.string(self.cursor.u32()?)?;
+            }
+        } else {
+            self.cursor.skip(count * 4)?;
+        }
+        Ok(())
+    }
+
+    fn poll(&self) -> Result<(), NodeDecodeError> {
+        self.control
+            .checkpoint(1, 0)
+            .map_err(|_| NodeDecodeError::Interrupted)
+    }
+
+    pub(super) fn optional_node(&mut self) -> Result<(), NodeDecodeError> {
+        let raw = self.cursor.i32()?;
+        if raw != -1 {
+            if let Some(references) = self.references {
+                references.node(raw as u32)?;
+            }
+        }
         Ok(())
     }
 
@@ -165,7 +253,16 @@ impl NodeFrame<'_> {
 
     pub(super) fn node_ids(&mut self) -> Result<(), NodeDecodeError> {
         let count = self.count(4)?;
-        self.cursor.skip(count * 4)?;
+        if let Some(references) = self.references {
+            for i in 0..count {
+                if i % 1024 == 0 {
+                    self.poll()?;
+                }
+                references.node(self.cursor.u32()?)?;
+            }
+        } else {
+            self.cursor.skip(count * 4)?;
+        }
         Ok(())
     }
 
@@ -218,6 +315,8 @@ impl MethodDesc {
             control: &(),
             version: 3,
             remaining_elements: Some(graphite_schema::MAX_ELEMENTS),
+            legacy: false,
+            references: None,
         };
         check.method().map_err(primitive_error)?;
         Ok(Self::read(cursor)?)
@@ -245,6 +344,8 @@ impl AnyValue {
             control: &(),
             version,
             remaining_elements: Some(graphite_schema::MAX_ELEMENTS),
+            legacy: false,
+            references: None,
         };
         check.value(0).map_err(primitive_error)?;
         Ok(Self::read(cursor, version)?)

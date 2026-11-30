@@ -22,6 +22,18 @@ pub enum CypherError {
     /// `CypherException` with a verbatim message (e.g. "Unknown function: foo").
     #[error("{0}")]
     Runtime(String),
+    #[error("Graph {graph} node {node:?} integrity failure: {reason}")]
+    Integrity {
+        graph: String,
+        node: Option<u32>,
+        reason: String,
+    },
+    #[error("Graph {graph} node {node:?} uses unsupported data: {reason}")]
+    UnsupportedData {
+        graph: String,
+        node: Option<u32>,
+        reason: String,
+    },
     /// `CypherAggregationException`
     #[error("Aggregation function '{0}' must be used in RETURN or WITH clause")]
     Aggregation(String),
@@ -34,6 +46,8 @@ pub enum CypherError {
     Timeout(u64),
     #[error("Cypher work budget exceeded after {0} graph work units; add a selective label/filter or use a metadata-backed query")]
     BudgetExceeded(u64),
+    #[error("Cypher integrity validation budget exceeded after {0} checkpoints")]
+    IntegrityBudgetExceeded(u64),
     /// Any other JVM exception type (ClassCastException, IndexOutOfBounds, ...), message as-is.
     #[error("{0}")]
     Other(String),

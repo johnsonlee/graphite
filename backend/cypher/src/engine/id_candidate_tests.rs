@@ -485,30 +485,46 @@ fn variant(dir: &Path, lists: &[(u8, Vec<u32>)]) -> (Variant, Arc<Graph>) {
         }
     }
     std::fs::write(variant.0.join("graph.typeindex"), bytes).unwrap();
+    if lists
+        .iter()
+        .flat_map(|(_, ids)| ids)
+        .all(|&id| id != u32::MAX)
+    {
+        let records = lists
+            .iter()
+            .flat_map(|(tag, ids)| {
+                ids.iter().map(move |&id| {
+                    let value = match *tag {
+                        TAG_INT_CONSTANT => serde_json::json!({"kind":"IntConstant", "value":id}),
+                        TAG_BOOLEAN_CONSTANT => {
+                            serde_json::json!({"kind":"BooleanConstant", "value":true})
+                        }
+                        _ => panic!("constant occurrence fixture expected"),
+                    };
+                    (id, value)
+                })
+            })
+            .collect::<Vec<_>>();
+        crate::engine::legacy_fixture::write(&variant.0, &records);
+    }
     let graph = Arc::new(Graph::load(&variant.0).unwrap());
     (variant, graph)
 }
 
 #[test]
-fn id_candidates_preserve_unsorted_duplicates_phantoms_and_omissions() {
+fn id_candidates_preserve_valid_unsorted_occurrences_and_reject_phantoms() {
     let Some((dir, original)) = fixture() else {
         return;
     };
     let wanted = original.ids_by_tag(TAG_CALL_SITE_NODE)[0];
     assert!(wanted < u32::MAX - 2);
     let lists = [
-        (
-            TAG_INT_CONSTANT,
-            vec![wanted + 2, wanted, u32::MAX, wanted, 0],
-        ),
-        (
-            TAG_BOOLEAN_CONSTANT,
-            vec![wanted, wanted + 1, u32::MAX, wanted],
-        ),
+        (TAG_INT_CONSTANT, vec![wanted + 2, wanted, wanted, 0]),
+        (TAG_BOOLEAN_CONSTANT, vec![wanted, wanted + 1, wanted]),
     ];
     let (_copy, graph) = variant(&dir, &lists);
     let ex = multi(graph);
-    for (id, per_graph) in [(wanted, 4), (u32::MAX, 2)] {
+    for (id, per_graph) in [(wanted, 4), (u32::MAX, 0)] {
         let query = format!("MATCH (n) WHERE id(n) = {id} RETURN n");
         let full = compare_generic(&ex, &query, None);
         assert_eq!(full.rows.len(), per_graph * 2);
@@ -516,10 +532,8 @@ fn id_candidates_preserve_unsorted_duplicates_phantoms_and_omissions() {
             compare_generic(&ex, &query, Some(limit));
         }
     }
-    // The property map and `n.id` read the record: a phantom has none, so neither
-    // matches it, planned or walked, and projecting its id gives null either way.
-    // (`MATCH (n {id: k}) RETURN n.id` alone is the scan's compact projection, which
-    // reads the id raw off the type index and is not this plan's.)
+    // A genuinely absent ID is not an indexed phantom: both lookup forms return
+    // no rows while valid repeated occurrences retain their multiplicity.
     for id in [wanted, u32::MAX] {
         compare_map_generic(&ex, &format!("MATCH (n {{id: {id}}}) RETURN n"), None);
         compare_map_generic(
@@ -550,11 +564,19 @@ fn id_candidates_preserve_unsorted_duplicates_phantoms_and_omissions() {
             None,
         )
         .unwrap();
-    assert_eq!(projected.rows.len(), 4);
-    assert!(projected
-        .rows
-        .iter()
-        .all(|row| matches!(row["n.id"], Value::Null)));
+    assert!(projected.rows.is_empty());
+    let (_bad_path, bad) = variant(&dir, &[(TAG_INT_CONSTANT, vec![wanted, u32::MAX])]);
+    let bad = multi(bad);
+    for query in [
+        format!("MATCH(n) WHERE id(n) = {} RETURN n", u32::MAX),
+        format!("MATCH(n {{id: {}}}) RETURN n.id", u32::MAX),
+        "MATCH(n) RETURN count(*)".to_string(),
+    ] {
+        assert!(matches!(
+            bad.execute(&query, None),
+            Err(CypherError::Integrity { .. })
+        ));
+    }
     let omitted = (0..original.node_capacity() as u32)
         .find(|id| original.has_node(*id) && lists.iter().all(|(_, ids)| !ids.contains(id)))
         .unwrap();
@@ -848,13 +870,13 @@ fn id_candidates_search_sorted_lists_and_walk_unsorted_ones() {
         .count() as u64;
     assert!(lists > 1 && original.node_count() as u64 > 100 * lists);
     assert_eq!(probed.poll.load(Ordering::Relaxed), 2 * (lists + 1));
-    // Sorted lists with duplicates and a phantom: the search finds the whole run, so
+    // Sorted lists with duplicates and valid cross-kind occurrences: the search finds the whole run, so
     // the domain is the walk's.
     let (_sorted, graph) = variant(
         &dir,
         &[
-            (TAG_INT_CONSTANT, vec![0, wanted, wanted, u32::MAX]),
-            (TAG_BOOLEAN_CONSTANT, vec![wanted, u32::MAX, u32::MAX]),
+            (TAG_INT_CONSTANT, vec![0, wanted, wanted, wanted + 2]),
+            (TAG_BOOLEAN_CONSTANT, vec![wanted, wanted + 2, wanted + 2]),
         ],
     );
     assert!(graph.ids_by_tag_sorted(TAG_INT_CONSTANT));
@@ -864,7 +886,7 @@ fn id_candidates_search_sorted_lists_and_walk_unsorted_ones() {
         "an empty list is sorted"
     );
     let ex = multi(graph);
-    for (id, per_graph) in [(wanted, 3), (u32::MAX, 3), (0, 1), (wanted + 1, 0)] {
+    for (id, per_graph) in [(wanted, 3), (wanted + 2, 3), (0, 1), (wanted + 1, 0)] {
         let query = format!("MATCH (n) WHERE id(n) = {id} RETURN n");
         assert_eq!(compare_generic(&ex, &query, None).rows.len(), per_graph * 2);
         for limit in [0, 1, per_graph, per_graph + 1] {
@@ -877,7 +899,7 @@ fn id_candidates_search_sorted_lists_and_walk_unsorted_ones() {
         &dir,
         &[
             (TAG_INT_CONSTANT, vec![wanted, 0, wanted]),
-            (TAG_BOOLEAN_CONSTANT, vec![0, wanted, u32::MAX]),
+            (TAG_BOOLEAN_CONSTANT, vec![0, wanted, wanted + 2]),
         ],
     );
     assert!(!graph.ids_by_tag_sorted(TAG_INT_CONSTANT));

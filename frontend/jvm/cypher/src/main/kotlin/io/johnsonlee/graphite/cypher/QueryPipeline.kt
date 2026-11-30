@@ -86,12 +86,22 @@ class QueryPipeline private constructor(
     /**
      * Execute a list of clauses and return the final result.
      */
-    fun execute(clauses: List<CypherClause>): CypherResult = execute(clauses, emptyMap(), null)
+    fun execute(clauses: List<CypherClause>): CypherResult = execute(clauses, null)
+
+    internal fun <T> admitted(clauses: List<CypherClause>, tracker: CypherWorkTracker?, action: () -> T): T {
+        val meter = tracker?.integrity ?: IntegrityMeter()
+        return context.withIntegrity(meter) {
+            validatePersistedDomains(sources, clauses, meter)
+            action()
+        }
+    }
 
     internal fun execute(
         clauses: List<CypherClause>,
         workTracker: CypherWorkTracker?
-    ): CypherResult = execute(clauses, emptyMap(), workTracker)
+    ): CypherResult {
+        return admitted(clauses, workTracker) { execute(clauses, emptyMap(), workTracker) }
+    }
 
     internal fun execute(
         clauses: List<CypherClause>,
@@ -139,8 +149,9 @@ class QueryPipeline private constructor(
 
     private fun executeScopedQuery(clauses: List<CypherClause>, scope: GraphSourcePlanner.GraphSourceScope?): CypherResult? {
         if (scope == null || scope.selectedSources == sources) return null
-        return QueryPipeline(scope.selectedSources, qualified = true, workTrackingEnabled = workTrackingEnabled,
-            graphSourceScopeApplied = true).execute(clauses, context.parameters, context.workTracker)
+        val scoped = QueryPipeline(scope.selectedSources, qualified = true, workTrackingEnabled = workTrackingEnabled,
+            graphSourceScopeApplied = true)
+        return scoped.context.withIntegrity(context.integrity) { scoped.execute(clauses, context.parameters, context.workTracker) }
     }
 
     private fun executeGeneralFallback(clauses: List<CypherClause>): CypherResult {

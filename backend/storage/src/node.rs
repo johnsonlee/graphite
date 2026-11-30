@@ -10,7 +10,9 @@ use std::sync::Arc;
 pub type StrId = u32;
 pub type NodeId = u32;
 
-mod frame;
+pub(crate) mod checked;
+pub(crate) mod frame;
+pub use checked::NodeReadError;
 pub(crate) mod offsets;
 use frame::NodeFrame;
 mod legacy_record;
@@ -312,6 +314,15 @@ fn read_list<T>(
 
 #[derive(Debug, thiserror::Error)]
 pub enum NodeDecodeError {
+    #[error("invalid string ID {0}")]
+    InvalidString(u32),
+    #[error("missing referenced node {0}")]
+    MissingReference(u32),
+    #[error("invalid referenced node {id}: {source}")]
+    Reference {
+        id: u32,
+        source: Box<NodeDecodeError>,
+    },
     #[error("node frame validation interrupted")]
     Interrupted,
     #[error("legacy node exceeds the portable record element limit")]

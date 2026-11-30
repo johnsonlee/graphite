@@ -154,13 +154,14 @@ def rust_frame_validator(nodes, symbol):
     """Use the same ordered fields for an allocation-free walk of an untrusted frame."""
     steps = {
         **dict.fromkeys(("string", "type"), "frame.string_id()?;"),
-        **dict.fromkeys(("i32", "f32", "sentinel-i32", "sentinel-id"), "frame.cursor.skip(4)?;"),
+        **dict.fromkeys(("i32", "f32", "sentinel-i32"), "frame.cursor.skip(4)?;"),
         **dict.fromkeys(("i64", "f64"), "frame.cursor.skip(8)?;"),
         "bool": "frame.cursor.skip(1)?;",
         "field": "frame.string_ids(3)?;",
         "method": "frame.method()?;",
         "optional-string": "frame.optional_string()?;",
         "optional-type": "frame.optional_string()?;",
+        "sentinel-id": "frame.optional_node()?;",
         "ids": "frame.node_ids()?;",
         "value": "frame.value(0)?;",
         "values": "frame.values(0)?;",
@@ -199,3 +200,31 @@ def kotlin_frame_validator(nodes, symbol, header):
             lines += [prefix + "{", *indent(ops, 12), "        }"]
     lines += ['        else -> error("Unknown legacy node tag $tag")', "    }", "}"]
     return "\n".join(lines)+"\n"
+
+
+def kotlin_query_frame_validator(nodes, symbol, header):
+    """The historical query policy uses the same catalogue, with semantic references."""
+    steps = {
+        **dict.fromkeys(("string", "type"), "stringId()"),
+        **dict.fromkeys(("i32", "f32", "sentinel-i32"), "skip(4)"),
+        **dict.fromkeys(("i64", "f64"), "skip(8)"),
+        "bool": "skip(1)", "field": "stringIds(3)", "method": "method()",
+        "optional-string": "optionalString()", "optional-type": "optionalString()",
+        "sentinel-id": "optionalNodeId()", "ids": "nodeIds()", "value": "value()",
+        "values": "enumValues()", "annotation-values": "annotationValues()",
+    }
+    lines = [header, '@file:Suppress("MagicNumber") // Legacy field widths in bytes or string IDs.',
+             "", "package io.johnsonlee.graphite.webgraph", "",
+             "import io.johnsonlee.graphite.core.LegacyNodeTags",
+             "import io.johnsonlee.graphite.core.LegacyValueTags", "",
+             '@Suppress("CyclomaticComplexMethod", "LongMethod") // The complete legacy node catalogue.',
+             "internal fun LegacyQueryFrame.checkNodeFields(tag: Int) {", "    when (tag) {"]
+    for node in nodes:
+        ops = [steps[field["wire"]] for field in node["fields"]]
+        prefix = f"        LegacyNodeTags.{symbol(node)} -> "
+        if len(ops) <= 1:
+            lines.append(prefix + (ops[0] if ops else "Unit"))
+        else:
+            lines += [prefix + "{", *indent(ops, 12), "        }"]
+    lines += ['        else -> unsupportedNode(tag)', "    }", "}"]
+    return "\n".join(lines) + "\n"

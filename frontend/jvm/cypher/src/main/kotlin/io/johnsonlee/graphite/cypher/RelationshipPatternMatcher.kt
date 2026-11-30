@@ -80,7 +80,7 @@ internal class RelationshipPatternMatcher(
         bindings: Map<String, Any?>
     ): Map<String, Any?>? {
         val targetId = graphAccess.resolveTargetId(edge.edge, sourceNode.node.id, rel.direction)
-        val targetNode = graphAccess.trackedNode(sourceNode.source.graph, targetId) ?: return null
+        val targetNode = graphAccess.trackedNode(sourceNode.source.graph, targetId, referenced = true) ?: return null
         val targetValue = graphAccess.nodeValue(sourceNode.source, targetNode)
         return if (matchesRelConstraints(edge.edge, rel, bindings)) {
             nodeMatcher.matchTargetNode(targetPattern, targetValue, bindings)?.toMutableMap()?.apply {
@@ -131,6 +131,7 @@ internal class RelationshipPatternMatcher(
                 maxDepth = rel.maxHops,
                 direction = direction,
                 workTracker = workTracker,
+                integrity = context.integrity,
                 edgePredicate = { edge ->
                     edge !in unavailableRelationships && matchesRelConstraints(edge, rel, bindings)
                 },

@@ -1,6 +1,8 @@
 package io.johnsonlee.graphite.cli
 
 import io.johnsonlee.graphite.cypher.CypherCancellationSignal
+import io.johnsonlee.graphite.cypher.CypherIntegrityBudget
+import io.johnsonlee.graphite.cypher.CypherIntegrityBudgetExceededException
 import io.johnsonlee.graphite.cypher.CypherBudgetExceededException
 import io.johnsonlee.graphite.cypher.CypherExecutionBudget
 import io.johnsonlee.graphite.cypher.CypherExecutionContext
@@ -34,7 +36,8 @@ internal class CypherQueryGuard(
     private val maxConcurrent: Int = DEFAULT_MAX_CONCURRENT_CYPHER,
     maxWorkUnits: Long = DEFAULT_CYPHER_WORK_BUDGET,
     private val performance: CypherPerformanceRecorder = NoOpCypherPerformanceRecorder,
-    private val maxTimeoutMillis: Long = DEFAULT_CYPHER_MAX_TIMEOUT_MILLIS
+    private val maxTimeoutMillis: Long = DEFAULT_CYPHER_MAX_TIMEOUT_MILLIS,
+    private val integrityBudget: CypherIntegrityBudget = CypherIntegrityBudget()
 ) : Closeable {
     private val permits: Semaphore
     private val executionBudget = CypherExecutionBudget(maxWorkUnits)
@@ -70,7 +73,7 @@ internal class CypherQueryGuard(
         val startedAtNanos = performance.start()
         var outcome = CypherQueryOutcome.FAILED
         return try {
-            block(CypherExecutionContext(executionBudget)).also {
+            block(CypherExecutionContext(executionBudget, CypherCancellationSignal(), integrityBudget)).also {
                 outcome = CypherQueryOutcome.SUCCESS
             }
         } catch (error: RuntimeException) {
@@ -86,17 +89,20 @@ internal class CypherQueryGuard(
         cancellationSignal: CypherCancellationSignal,
         clientTimeoutMillis: Long? = null,
         continuation: (Result<T>) -> Unit = {},
+        maxIntegrityChecks: Long? = null,
         block: (CypherExecutionContext) -> T
     ): CypherQueryTask<T> {
         check(!closed.get()) { CYPHER_GUARD_CLOSED }
         require(clientTimeoutMillis == null || clientTimeoutMillis > 0) { "clientTimeoutMillis must be positive" }
+        require(maxIntegrityChecks == null || maxIntegrityChecks in 1..integrityBudget.maxChecks) { "Invalid maxIntegrityChecks" }
+        val requestBudget = maxIntegrityChecks?.let(::CypherIntegrityBudget) ?: integrityBudget
         val effectiveTimeoutMillis = minOf(clientTimeoutMillis ?: maxTimeoutMillis, maxTimeoutMillis)
         if (!permits.tryAcquire()) {
             performance.reject()
             throw CypherConcurrencyLimitException(maxConcurrent)
         }
 
-        val work = CypherQueryWork(cancellationSignal, block, continuation, performance.start())
+        val work = CypherQueryWork(cancellationSignal, block, continuation, performance.start(), requestBudget)
         active.add(work)
         try {
             work.bindTimeout(
@@ -127,7 +133,8 @@ internal class CypherQueryGuard(
         private val cancellationSignal: CypherCancellationSignal,
         private val block: (CypherExecutionContext) -> T,
         private val continuation: (Result<T>) -> Unit,
-        private val startedAtNanos: Long
+        private val startedAtNanos: Long,
+        private val requestBudget: CypherIntegrityBudget
     ) : Runnable {
         val completion = CompletableFuture<T>()
         private val lifecycleLock = Any()
@@ -142,7 +149,7 @@ internal class CypherQueryGuard(
                 if (cancellationSignal.isCancelled) throw cancellationException()
                 // finish checks cancellation under lifecycleLock before calling
                 // the continuation and again before publishing its result.
-                block(CypherExecutionContext(executionBudget, cancellationSignal))
+                block(CypherExecutionContext(executionBudget, cancellationSignal, requestBudget))
             }.fold(
                 onSuccess = { Result.success(it) },
                 onFailure = { error ->
@@ -265,6 +272,6 @@ private fun Throwable?.isCancellationFailure(): Boolean {
 private fun Throwable.toQueryOutcome(): CypherQueryOutcome = when (this) {
     is CypherQueryTimeoutException -> CypherQueryOutcome.TIMEOUT
     is CypherQueryCancelledException -> CypherQueryOutcome.CANCELLED
-    is CypherBudgetExceededException -> CypherQueryOutcome.BUDGET_EXCEEDED
+    is CypherBudgetExceededException, is CypherIntegrityBudgetExceededException -> CypherQueryOutcome.BUDGET_EXCEEDED
     else -> CypherQueryOutcome.FAILED
 }

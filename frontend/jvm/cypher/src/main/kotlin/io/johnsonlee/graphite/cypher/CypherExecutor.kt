@@ -3,7 +3,6 @@ package io.johnsonlee.graphite.cypher
 import io.johnsonlee.graphite.core.Node as GraphiteNode
 import io.johnsonlee.graphite.graph.Graph
 
-
 private fun Map<String, Any?>.withDeclaredProperties(node: GraphiteNode, graph: Graph?): Map<String, Any?> {
     val declared = DeclaredTypeProperties.nodeProperties(node, graph)
     return if (declared.isEmpty()) this else this + declared
@@ -76,6 +75,12 @@ class CypherExecutor internal constructor(
         workTracker: CypherWorkTracker?
     ): CypherResult {
         workTracker?.checkCancelled()
+        return pipeline.admitted(clauses, workTracker) { executeAdmitted(clauses, parameters, maxRows, workTracker) }
+    }
+
+    private fun executeAdmitted(
+        clauses: List<CypherClause>, parameters: Map<String, Any?>, maxRows: Int?, workTracker: CypherWorkTracker?
+    ): CypherResult {
         // Handle UNION by splitting into sub-queries
         val unionIndex = clauses.indexOfFirst { it is CypherClause.Union }
         if (unionIndex >= 0) {

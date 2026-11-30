@@ -10,10 +10,11 @@ import io.johnsonlee.graphite.graph.propertyTextFragment
 import java.util.concurrent.CancellationException
 import java.util.function.IntPredicate
 
-internal fun MappedGraphContext.node(id: NodeId): Node? {
+internal fun MappedGraphContext.node(id: NodeId, check: () -> Unit = {}): Node? {
+    check()
     val nodeId = id.value
     if (nodeId < 0 || nodeId >= nodeOffsets.size) return null
-    return nodeOffsets.offset(nodeId).takeUnless { it == -1L }?.let(::readNodeAt)
+    return nodeOffsets.offset(nodeId).takeUnless { it == -1L }?.let { readNodeAt(it, check) }
 }
 
 @Suppress("UNCHECKED_CAST")
@@ -128,7 +129,8 @@ internal fun MappedGraphContext.rawCallSiteStringPropertyId(nodeId: Int, propert
     }
 }
 
-internal fun MappedGraphContext.readNodeAt(offset: Long): Node {
+internal fun MappedGraphContext.readNodeAt(offset: Long, check: () -> Unit): Node {
+    validateNodeFrame(offset, check)
     val position = offset.toInt()
     // A malformed header still goes through the serializer's EOF/unknown-tag validation.
     val isCallSite =
@@ -137,5 +139,5 @@ internal fun MappedGraphContext.readNodeAt(offset: Long): Node {
             mappedNodeData.get(position + Int.SIZE_BYTES).toInt() == LegacyNodeTags.TAG_CALL_SITE_NODE
     val ordinals = if (isCallSite) callSiteOrdinals.value else CallSiteOrdinals.EMPTY
     val input = ByteBufferDataInput(mappedNodeData, position)
-    return readGraphNode(input, stringTable, nodeDataVersion, ordinals)
+    return readGraphNode(input, stringTable, nodeDataVersion, ordinals).also { check() }
 }

@@ -129,17 +129,20 @@ fn call_site_scalar_qualified_sources_and_executor_epochs_do_not_alias() {
 fn call_site_scalar_preserves_scan_work_late_errors_probe_and_cancellation() {
     let Some(graph) = fixture() else { return };
     let id = graph.ids_by_tag(TAG_CALL_SITE_NODE)[0];
-    let full = graph.node(id).unwrap();
     let cancel = CancelToken::new();
     cancel.cancel();
     let cancelled = Executor::single("fixture", graph.clone()).with_cancel(cancel);
     for key in CALL_SITE_PROPERTY_NAMES {
-        same(
-            cancelled.node_property(NodeRef { source: 0, id }, key),
-            props::node_property(&graph, &full, key),
-        );
+        assert!(cancelled
+            .node_property(NodeRef { source: 0, id }, key)
+            .is_null());
+        assert!(matches!(
+            cancelled.check_access_failure(),
+            Err(CypherError::Cancelled)
+        ));
     }
-    // Property reads own neither scan work nor polling; their caller still does.
+    // Checked accesses now observe cancellation through the publication boundary,
+    // while retaining the independent legacy scan/work counter.
     assert_eq!(cancelled.poll.load(Ordering::Relaxed), 0);
     assert!(matches!(cancelled.tick(), Err(CypherError::Cancelled)));
     assert!(matches!(

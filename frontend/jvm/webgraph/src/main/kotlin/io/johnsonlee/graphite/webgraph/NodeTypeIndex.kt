@@ -80,19 +80,22 @@ internal class MappedNodeTypeIndex private constructor(
 
     companion object {
         fun load(path: Path): MappedNodeTypeIndex {
+            val length = path.toFile().length()
+            integrity(length >= Int.SIZE_BYTES * 2) { "Truncated node type index header" }
             val ranges = HashMap<Class<out Node>, NodeTypeRange>()
             DataInputStream(BufferedInputStream(path.toFile().inputStream())).use { dis ->
                 NodeSerializer.readHeader(dis, NodeSerializer.MAGIC_TYPEINDEX)
                 val entryCount = dis.readInt()
-                require(entryCount >= 0) { "Invalid mapped node type index entry count: $entryCount" }
+                val tableEnd = 2L * Int.SIZE_BYTES + entryCount.toLong() * (1 + Int.SIZE_BYTES + Long.SIZE_BYTES)
+                integrity(entryCount >= 0 && tableEnd <= length) { "Invalid mapped node type index entry count: $entryCount" }
                 repeat(entryCount) {
                     val tag = dis.readUnsignedByte()
                     val count = dis.readInt()
                     val offset = dis.readLong()
-                    require(count >= 0) { "Invalid mapped node type index count: $count" }
-                    require(offset <= Int.MAX_VALUE) { "Mapped node type index offset exceeds Int range: $offset" }
+                    integrity(count >= 0 && offset in tableEnd..length && offset <= Int.MAX_VALUE &&
+                        count.toLong() * Int.SIZE_BYTES <= length - offset) { "Invalid mapped type index range $offset, count $count" }
                     nodeClassForTag(tag)?.let { type ->
-                        ranges[type] = NodeTypeRange(count, offset.toInt())
+                        integrity(ranges.put(type, NodeTypeRange(count, offset.toInt())) == null) { "Duplicate type index tag $tag" }
                     }
                 }
             }

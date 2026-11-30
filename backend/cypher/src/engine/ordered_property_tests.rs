@@ -280,7 +280,7 @@ fn real64_ordered_sources_match_global_generic_sort() {
 }
 
 #[test]
-fn malformed_later_source_falls_back_without_changing_rows_or_provenance() {
+fn reordered_later_source_preserves_rows_but_inconsistent_occurrences_fail() {
     let Some(graph) = fixture() else { return };
     let source = std::path::Path::new(&graph.dir);
     let ids = graph.ids_by_tag(TAG_CALL_SITE_NODE);
@@ -343,24 +343,33 @@ fn malformed_later_source_falls_back_without_changing_rows_or_provenance() {
                 .is_some(),
             empty_domain
         );
-        let actual = ex.execute(query, None).unwrap();
         let mut oracle = clauses;
         oracle.insert(1, Clause::Where(Expr::Literal(Literal::Bool(true))));
-        let expected = ex.execute_clauses(&oracle, None).unwrap();
-        assert_eq!(
-            format!("{:?}", actual.rows),
-            format!("{:?}", expected.rows),
-            "variant {variant}"
-        );
-        assert_eq!(actual.more, expected.more);
-        assert_eq!(actual.rows.len(), 7);
+        if variant == 3 {
+            // Reordering the complete occurrence list is legal legacy input.
+            let actual = ex.execute(query, None).unwrap();
+            let expected = ex.execute_clauses(&oracle, None).unwrap();
+            assert_eq!(format!("{:?}", actual.rows), format!("{:?}", expected.rows));
+            assert_eq!(actual.more, expected.more);
+            assert_eq!(actual.rows.len(), 7);
+        } else {
+            // Added/omitted occurrences and nonexistent IDs contradict the unchanged
+            // physical history. Genuine writer-produced repeats are covered separately.
+            let actual = ex.execute(query, None).unwrap_err();
+            let expected = ex.execute_clauses(&oracle, None).unwrap_err();
+            assert!(
+                matches!(&actual, CypherError::Integrity { graph, .. } if graph == "later-malformed"),
+                "variant {variant}: {actual}"
+            );
+            assert_eq!(actual, expected);
+        }
         drop(ex);
         std::fs::remove_dir_all(directory).unwrap();
     }
 }
 
 #[test]
-fn late_invalid_extra_projection_id_preserves_the_generic_panic() {
+fn late_invalid_extra_projection_id_reports_same_integrity_error_as_generic() {
     let Some(graph) = fixture() else { return };
     let directory = std::env::temp_dir().join(format!(
         "graphite-ordered-invalid-sid-{}",
@@ -401,24 +410,15 @@ fn late_invalid_extra_projection_id_preserves_the_generic_panic() {
         .run(&ex)
         .unwrap()
         .is_none());
-    let actual = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ex.execute(query, None)))
-        .expect_err("late malformed field must not be hidden by LIMIT");
+    let actual = ex.execute(query, None).unwrap_err();
     let mut oracle = clauses;
     oracle.insert(1, Clause::Where(Expr::Literal(Literal::Bool(true))));
-    let expected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        ex.execute_clauses(&oracle, None)
-    }))
-    .expect_err("oracle must encounter the same malformed field");
-    let text = |panic: Box<dyn std::any::Any + Send>| {
-        panic
-            .downcast_ref::<String>()
-            .cloned()
-            .unwrap_or_else(|| panic.downcast_ref::<&str>().unwrap().to_string())
-    };
-    let actual = text(actual);
-    let expected = text(expected);
+    let expected = ex.execute_clauses(&oracle, None).unwrap_err();
     assert_eq!(actual, expected);
-    assert!(actual.contains("4294967295"));
+    assert!(
+        matches!(actual, CypherError::Integrity { graph, node: Some(node), reason }
+        if graph == "later-invalid" && node == id && reason.contains("4294967295"))
+    );
     drop(ex);
     std::fs::remove_dir_all(directory).unwrap();
 }

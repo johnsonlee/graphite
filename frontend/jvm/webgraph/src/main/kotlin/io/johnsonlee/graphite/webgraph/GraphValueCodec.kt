@@ -5,6 +5,7 @@ import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.TypeDescriptor
 import java.io.DataInput
 import java.io.DataOutputStream
+import java.util.IdentityHashMap
 
 internal fun collectGraphMethodStrings(md: MethodDescriptor, dest: MutableSet<String>) {
     dest.add(md.declaringClass.className)
@@ -14,19 +15,36 @@ internal fun collectGraphMethodStrings(md: MethodDescriptor, dest: MutableSet<St
 }
 
 internal fun collectGraphValueStrings(values: List<Any?>, dest: MutableSet<String>) {
-    for (value in values) {
-        collectGraphValueString(value, dest)
+    val parents = ArrayDeque<Pair<List<*>, Iterator<*>>>()
+    val active = IdentityHashMap<List<*>, Boolean>()
+    fun enter(list: List<*>) {
+        require(active.put(list, true) == null) { "Cyclic legacy list" }
+        parents.addLast(list to list.iterator())
+    }
+    enter(values)
+    while (parents.isNotEmpty()) {
+        val (list, children) = parents.last()
+        if (children.hasNext()) {
+            val child = children.next()
+            if (child is List<*>) enter(child) else collectScalarString(child, dest)
+        } else {
+            parents.removeLast()
+            active.remove(list)
+        }
     }
 }
 
 internal fun collectGraphValueString(value: Any?, dest: MutableSet<String>) {
+    if (value is List<*>) collectGraphValueStrings(value, dest) else collectScalarString(value, dest)
+}
+
+private fun collectScalarString(value: Any?, dest: MutableSet<String>) {
     when (value) {
         is String -> dest.add(value)
         is EnumValueReference -> {
             dest.add(value.enumClass)
             dest.add(value.enumName)
         }
-        is List<*> -> value.forEach { collectGraphValueString(it, dest) }
         is Int,
         is Long,
         is Float,

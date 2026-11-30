@@ -78,7 +78,7 @@ internal class SingleHopQueryExecutor(
         val relationship = query.relationship
         if (!relationshipMatcher.matchesRelConstraints(edge.edge, relationship, bindings)) return null
         val targetId = graphAccess.resolveTargetId(edge.edge, source.node.id, relationship.direction)
-        return graphAccess.trackedNode(source.source.graph, targetId)?.let { node ->
+        return graphAccess.trackedNode(source.source.graph, targetId, referenced = true)?.let { node ->
             nodeMatcher.matchTargetNode(query.target, graphAccess.nodeValue(source.source, node), bindings)?.toMutableMap()?.apply {
                 if (relationship.variable != null) {
                     this[relationship.variable] = edge.value

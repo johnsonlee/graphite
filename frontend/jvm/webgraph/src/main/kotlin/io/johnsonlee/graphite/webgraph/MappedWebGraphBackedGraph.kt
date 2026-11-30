@@ -2,6 +2,7 @@ package io.johnsonlee.graphite.webgraph
 
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.Node
+import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.graph.EnumValueIndexSource
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.GraphWorkConsumer
@@ -9,6 +10,7 @@ import io.johnsonlee.graphite.graph.MethodMetadataScanConsumer
 import io.johnsonlee.graphite.graph.MethodPattern
 import io.johnsonlee.graphite.graph.NodeIdCandidateLookup
 import io.johnsonlee.graphite.graph.NodePropertyTextCandidates
+import io.johnsonlee.graphite.graph.PersistedNodeIntegrity
 import io.johnsonlee.graphite.graph.PreparedStringPropertyDisjunctionLookup
 import io.johnsonlee.graphite.graph.ReleasableStringPropertyDisjunctionCache
 import io.johnsonlee.graphite.graph.RetainedStringPropertyDisjunctionLookup
@@ -27,6 +29,7 @@ import java.io.Closeable
 /** A mapped graph facade whose capability processors share one context and cache lifetime. */
 internal class MappedWebGraphBackedGraph private constructor(internal val context: MappedGraphContext) :
     Graph by context.graphCapabilities,
+    PersistedNodeIntegrity,
     EnumValueIndexSource by context.graphCapabilities,
     NodePropertyTextCandidates by context.nodeCapabilities,
     NodeIdCandidateLookup by context.nodeCapabilities,
@@ -50,6 +53,18 @@ internal class MappedWebGraphBackedGraph private constructor(internal val contex
         sidecars: MappedGraphSidecars,
         indexes: MappedIndexFiles
     ) : this(MappedGraphContext(nodes, edges, sidecars, indexes))
+
+    override fun checkedNode(id: NodeId, check: () -> Unit): Node? = context.node(id, check)
+
+    override fun validateNodeRecords(types: Set<Class<out Node>>?, check: () -> Unit) = context.validateNodeRecords(types, check)
+
+    override fun validateRelationshipRecords(sourceType: Class<out Node>, edgeTypes: Set<String>, incoming: Boolean, check: () -> Unit) {
+        validateEdgeTargets(context.nodeTypeIndex.ids(sourceType), edgeTypes, incoming, check) { id ->
+            val offset = context.physicalFrames(check).offset(id.value)
+            integrity(offset >= 0) { "Stored relationship refers to absent node ${id.value}" }
+            context.validateNodeFrame(offset, check)
+        }
+    }
 
     // Keep the concrete graph's non-null capability results visible to same-module callers.
     override fun nodeCount(type: Class<out Node>): Long = context.nodeCount(type)

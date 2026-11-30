@@ -37,7 +37,34 @@ fn generic_rows(ev: &Evaluator, rows: &[Row], items: &[ReturnItem]) -> Vec<Row> 
 
 #[test]
 fn identity_projection_transfers_owned_rows_and_all_typed_values_in_order() {
-    let ex = Executor::new(vec![], false);
+    let directory = std::env::temp_dir().join(format!(
+        "identity-values-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let nodes: Vec<_> = (0..43)
+        .map(|id| serde_json::json!({"id":id,"kind":"IntConstant","value":id}))
+        .collect();
+    let methods: Vec<_> = (0..4).map(|id| serde_json::json!({"declaringClass":"C","name":format!("m{id}"),"parameterTypes":[],"returnType":"void"})).collect();
+    let input = serde_json::json!({"version":1,"methods":methods,"nodes":nodes,"edges":[{"from":2,"to":4,"kind":"ASSIGN"}]});
+    graphite_storage::interchange::import_json(input.to_string().as_bytes(), &directory).unwrap();
+    let graph = Arc::new(graphite_storage::Graph::load(&directory).unwrap());
+    let ex = Executor::new(
+        vec![
+            Source {
+                id: "first".into(),
+                graph: graph.clone(),
+            },
+            Source {
+                id: "second".into(),
+                graph,
+            },
+        ],
+        false,
+    );
     let ev = Evaluator::new(&ex, &ex.params);
     let text: Arc<str> = Arc::from("retained string");
     let values = vec![
@@ -120,6 +147,8 @@ fn identity_projection_transfers_owned_rows_and_all_typed_values_in_order() {
     drop(expected);
     drop(text);
     assert_eq!(actual[5]["c"].as_str(), Some("retained string"));
+    drop(ex);
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]

@@ -2906,12 +2906,10 @@ mod tests {
             assert!(
                 matches!(plan.strategies[0][TAG_LOCAL_VARIABLE as usize], Strategy::Columns(mask) if mask.count_ones()==bits)
             );
-            assert_eq!(
-                ex.execute(query, None).unwrap_err().to_string(),
-                format!(
-                    "Corrupt type index: node 1 of tag {TAG_LOCAL_VARIABLE} has no node record"
-                )
-            );
+            assert!(matches!(
+                ex.execute(query, None),
+                Err(crate::CypherError::Integrity { graph, node: Some(1), .. }) if graph == "a"
+            ));
         }
         drop((ex, graph));
         std::fs::remove_dir_all(dir).unwrap();

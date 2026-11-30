@@ -156,6 +156,16 @@ fn variant(
     broken_index: bool,
     bad_field: Option<usize>,
 ) -> (Variant, Arc<Graph>) {
+    variant_with_history(graph, ids, broken_index, bad_field, true)
+}
+
+fn variant_with_history(
+    graph: &Graph,
+    ids: &[u32],
+    broken_index: bool,
+    bad_field: Option<usize>,
+    consistent: bool,
+) -> (Variant, Arc<Graph>) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = Variant(std::env::temp_dir().join(format!(
         "graphite-bounded-distinct-{}-{}",
@@ -187,7 +197,20 @@ fn variant(
         bytes.extend(id.to_be_bytes());
     }
     std::fs::write(path.0.join("graph.typeindex"), bytes).unwrap();
+    if consistent && bad_field.is_none() {
+        crate::engine::legacy_fixture::call_sites(graph, &path.0, ids);
+    }
     if broken_index {
+        if consistent && ids.is_empty() {
+            // An empty graph can retain a larger dictionary. Keep the deliberately
+            // stale accelerator parseable so this test reaches query proof refusal.
+            std::fs::remove_file(path.0.join("graph.strings")).unwrap();
+            std::fs::copy(
+                graph.dir.join("graph.strings"),
+                path.0.join("graph.strings"),
+            )
+            .unwrap();
+        }
         let mut bytes = std::fs::read(graph.dir.join("graph.callsite-string-index")).unwrap();
         bytes[76..80].copy_from_slice(&u32::MAX.to_be_bytes());
         let call_sites = u32::from_be_bytes(bytes[12..16].try_into().unwrap()) as usize;
@@ -224,7 +247,10 @@ fn valid_subset(graph: &Graph, ids: &mut [u32]) -> (Variant, Arc<Graph>) {
     drop(stale);
     // An absent accelerator is rebuilt from exactly this fixture's selected
     // real node domain; the original directory is never changed.
-    std::fs::remove_file(path.0.join("graph.callsite-string-index")).unwrap();
+    let optional = path.0.join("graph.callsite-string-index");
+    if optional.exists() {
+        std::fs::remove_file(optional).unwrap();
+    }
     let loaded = Arc::new(Graph::load(&path.0).unwrap());
     assert!(loaded
         .validated_ordered_call_site(2, || Ok::<_, ()>(()))
@@ -342,7 +368,7 @@ fn malformed_later_records_and_indexes_decline_before_zero_or_full_prefix() {
         (ids.to_vec(), false, Some(2)),
         (ids.to_vec(), false, Some(3)),
     ] {
-        let (_path, changed) = variant(&graph, &chosen, broken, bad_field);
+        let (_path, changed) = variant_with_history(&graph, &chosen, broken, bad_field, false);
         for earlier in [false, true] {
             let mut input = sources(&graph, &["first", "last"]);
             input[usize::from(!earlier)].graph = changed.clone();
@@ -350,6 +376,12 @@ fn malformed_later_records_and_indexes_decline_before_zero_or_full_prefix() {
             for bound in [0, 1] {
                 let clauses = parse(&query(2, bound)).unwrap();
                 assert!(try_execute(&ex, &clauses).unwrap().is_none());
+                if bad_field.is_some() || chosen.contains(&u32::MAX) || chosen.len() != ids.len() {
+                    assert!(matches!(
+                        ex.execute(&query(2, bound), None),
+                        Err(CypherError::Integrity { .. })
+                    ));
+                }
                 assert_eq!(
                     outcome(|| distinct_string_property(&ex, &clauses)),
                     outcome(|| distinct_string_property_with_ids(
@@ -361,7 +393,7 @@ fn malformed_later_records_and_indexes_decline_before_zero_or_full_prefix() {
             }
         }
     }
-    let (path, changed) = variant(&graph, ids, false, None);
+    let (path, changed) = variant_with_history(&graph, ids, false, None, false);
     drop(changed);
     let last = *ids.last().unwrap();
     let bytes = graph.nodedata()

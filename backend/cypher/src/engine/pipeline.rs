@@ -155,7 +155,11 @@ impl Executor {
             }
             result
         } else {
-            self.execute_clauses_inner(clauses, max_rows)
+            let result = self.execute_clauses_inner(clauses, max_rows);
+            // Drain failures even when another expression aborted evaluation, so
+            // they cannot leak into a later query on the same executor.
+            self.check_access_failure()?;
+            result
         }
     }
 
@@ -257,6 +261,7 @@ impl Executor {
             )?
         };
         let clauses = validated.as_slice();
+        self.validate_node_domains(clauses)?;
         // Split on UNION markers.
         let mut segments: Vec<(Vec<Clause>, bool)> = vec![(Vec::new(), false)];
         for c in clauses {
@@ -355,14 +360,20 @@ impl Executor {
         // declared nothing.
         for row in &res.rows {
             for value in row.values() {
+                self.validate_result_nodes(value)?;
                 self.note_declared_result_value(value);
             }
         }
         // A declared table this query needed and could not read ends the query here: the
         // rows were computed as if the graph declared nothing, which is not an answer.
-        if let Some(message) = self.take_declared_failure() {
-            return Err(crate::error::CypherError::runtime(message));
+        if let Some(compact) = &res.compact {
+            for row in &compact.values {
+                for value in row {
+                    self.validate_result_nodes(value)?;
+                }
+            }
         }
+        self.check_access_failure()?;
         res.more = more;
         // Strip internal keys except provenance.
         for row in &mut res.rows {
@@ -385,6 +396,7 @@ impl Executor {
             && rows[0].is_empty()
             && self.property_graph.is_none()
             && !super::optimizations_disabled()
+            && !self.needs_occurrence_fallback()
         {
             if let Some(result) = grouped_with::try_execute(self, clauses)? {
                 return Ok(result);
@@ -425,7 +437,7 @@ impl Executor {
                     optional,
                     where_clause,
                 } => {
-                    if *optional {
+                    if *optional && !self.needs_occurrence_fallback() {
                         if let Some((cols, projected)) = optional_groups::try_execute(
                             self,
                             &matcher,
@@ -440,6 +452,7 @@ impl Executor {
                         }
                     }
                     if self.property_graph.is_none()
+                        && !self.needs_occurrence_fallback()
                         && !*optional
                         && rows.len() == 1
                         && rows[0].is_empty()
@@ -454,7 +467,10 @@ impl Executor {
                             continue;
                         }
                     }
-                    if self.property_graph.is_none() && !*optional {
+                    if self.property_graph.is_none()
+                        && !*optional
+                        && !self.needs_occurrence_fallback()
+                    {
                         if let Some(plan) =
                             super::with_stream::WithStreamPlan::build(&clauses[i..], &rows)
                         {
@@ -534,9 +550,11 @@ impl Executor {
                     rows = out;
                 }
                 Clause::Unwind { expr, variable } => {
-                    if let Some((cols, grouped)) =
+                    if let Some((cols, grouped)) = if self.needs_occurrence_fallback() {
+                        None
+                    } else {
                         unwind_groups::try_execute(self, &ev, &clauses[i..], &rows)?
-                    {
+                    } {
                         columns = cols;
                         rows = grouped;
                         i += 4;
@@ -1273,6 +1291,9 @@ impl Executor {
             }
             consume(r)
         };
+        if self.needs_occurrence_fallback() {
+            return matcher.match_patterns(row, patterns, &mut emit);
+        }
         // An exact id names the node outright: cheaper than any scan.
         if let Some(plan) = super::id_candidate::IdCandidatePlan::build(patterns, where_clause, row)
         {

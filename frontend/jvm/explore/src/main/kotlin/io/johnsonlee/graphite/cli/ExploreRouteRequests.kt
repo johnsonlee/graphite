@@ -1,8 +1,11 @@
 package io.johnsonlee.graphite.cli
 
+import io.johnsonlee.graphite.cypher.CypherIntegrityBudget
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import io.javalin.http.Context
+import io.johnsonlee.graphite.graph.GraphIntegrityException
+import io.johnsonlee.graphite.graph.UnsupportedGraphEncodingException
 import io.johnsonlee.graphite.webgraph.GraphStore
 import java.nio.file.Path
 
@@ -42,6 +45,22 @@ internal fun ExploreRoutes.parseClientCypherTimeoutMillis(ctx: Context): Long? {
     return timeoutMillis
 }
 
+internal fun parseIntegrityBudget(ctx: Context): Long? {
+    val key = "maxIntegrityChecks"
+    val message = "'maxIntegrityChecks' must be a positive integer at most ${CypherIntegrityBudget.DEFAULT_MAX_CHECKS}"
+    val body = ctx.body().trim()
+    val value = if (body.isEmpty()) null else JsonParser.parseString(body).asJsonObject.get(key)
+    val raw = if (value == null || value.isJsonNull) ctx.queryParam(key) else {
+        require(value.isJsonPrimitive && !value.asJsonPrimitive.isBoolean) { message }
+        value.asString
+    }
+    return raw?.let {
+        val limit = it.toLongOrNull()
+        require(limit != null && limit in 1..CypherIntegrityBudget.DEFAULT_MAX_CHECKS) { message }
+        limit
+    }
+}
+
 internal fun ExploreRoutes.loadGraphFromRequest(ctx: Context, registry: GraphRegistry, topology: TopologyService) {
     val id = ctx.pathParam(API_FIELD_GRAPH_ID)
     runCatching {
@@ -49,7 +68,12 @@ internal fun ExploreRoutes.loadGraphFromRequest(ctx: Context, registry: GraphReg
             val descriptor = registry.load(id, request.path, request.loadMode ?: registry.defaultLoadMode) { topology.rebuild() }
             ctx.json(mapOf("graph" to descriptor.toApiMap()))
         }
-        .onFailure { error -> ctx.status(HTTP_BAD_REQUEST).json(mapOf(API_FIELD_ERROR to error.message)) }
+        .onFailure { error ->
+            when (error) {
+                is GraphIntegrityException, is UnsupportedGraphEncodingException -> respondCypherError(ctx, error)
+                else -> ctx.status(HTTP_BAD_REQUEST).json(mapOf(API_FIELD_ERROR to error.message))
+            }
+        }
 }
 
 internal fun ExploreRoutes.parseGraphLoadRequest(ctx: Context): GraphLoadRequest {

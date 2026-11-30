@@ -235,7 +235,7 @@ fn certified_prefix_crosses_the_source_boundary_in_original_order() {
 }
 
 #[test]
-fn malformed_late_record_keeps_the_original_raw_result_and_refill() {
+fn malformed_late_record_fails_declared_domain_before_raw_or_distinct_scans() {
     let saved = SavedCalls::new(300);
     let offset = {
         let graph = Graph::load(&saved.0).unwrap();
@@ -261,96 +261,44 @@ fn malformed_late_record_keeps_the_original_raw_result_and_refill() {
     )
     .with_compact()
     .with_probe();
-    let query = format!("{QUERY} LIMIT 200");
-    let old = ex.execute(&query, None).unwrap();
     let distinct = "MATCH (n:CallSite) WHERE n.caller_name STARTS WITH '' RETURN DISTINCT n.caller_name, n.callee_name LIMIT 1";
-    let old_distinct = ex.execute(distinct, None).unwrap();
-    let complete_query = distinct.strip_suffix(" LIMIT 1").unwrap();
-    let complete_cold = ex.execute(complete_query, None).unwrap();
+    // P5 admission covers the declared kind before filters, LIMIT, count shortcuts
+    // or compact/DISTINCT planning. None may reinterpret this malformed tail as null.
+    for query in [
+        format!("{QUERY} LIMIT 200"),
+        distinct.into(),
+        distinct.strip_suffix(" LIMIT 1").unwrap().into(),
+        "MATCH (n:CallSite) WHERE id(n) < 299 RETURN n.caller_name LIMIT 1".into(),
+        "MATCH (n:CallSite) RETURN count(*)".into(),
+        "MATCH (n:CallSite) WHERE id(n) = 299 RETURN n".into(),
+        "MATCH (n:CallSite) RETURN n LIMIT 0".into(),
+        "RETURN 1 AS x UNION ALL MATCH (n:CallSite) RETURN n AS x".into(),
+        "RETURN EXISTS { MATCH (n:CallSite) RETURN n } AS present".into(),
+    ] {
+        let (result, access) = observe(|| ex.execute(&query, None));
+        assert!(
+            matches!(result, Err(CypherError::Integrity { .. })),
+            "{query}: {result:?}"
+        );
+        assert!(
+            access.is_empty(),
+            "admission must fail before physical scan: {query}"
+        );
+    }
     assert!(!graph
         .call_site_scalar_records_valid(|| ex.cancel.check())
         .unwrap());
-    let negative = ex.execute(&query, None).unwrap();
-    assert!(old.more && negative.more);
-    let (a, b) = (old.compact.unwrap(), negative.compact.unwrap());
-    assert_eq!(a.graph_ids, b.graph_ids);
-    assert_eq!(a.values.len(), 200);
-    assert_eq!(b.values.len(), 200);
-    assert!(a
-        .values
-        .iter()
-        .chain(&b.values)
-        .all(|row| row.len() == 2 && row.iter().all(|v| v.as_str() == Some("small"))));
-    let (result, access) = observe(|| ex.execute(distinct, None).unwrap());
-    assert_eq!(result.columns, old_distinct.columns);
-    assert_eq!(
-        rows_snapshot(&result.rows),
-        rows_snapshot(&old_distinct.rows)
-    );
-    assert_eq!(result.more, old_distinct.more);
-    let complete_negative = ex.execute(complete_query, None).unwrap();
-    assert_eq!(complete_negative.columns, complete_cold.columns);
-    assert_eq!(
-        rows_snapshot(&complete_negative.rows),
-        rows_snapshot(&complete_cold.rows)
-    );
-    assert!(!complete_negative.more && !complete_cold.more);
-    assert_eq!(complete_cold.rows.len(), 2);
-    assert_eq!(
-        complete_cold.rows[0]["n.caller_name"].as_str(),
-        Some("small")
-    );
-    assert_eq!(
-        complete_cold.rows[0]["n.callee_name"].as_str(),
-        Some("small")
-    );
     assert!(matches!(
-        complete_cold.rows[1]["n.caller_name"],
-        Value::Null
+        ex.execute(distinct, None),
+        Err(CypherError::Integrity { .. })
     ));
+    // Neither a pure expression nor the independent virtual Method inventory
+    // acquires a legacy CallSite domain merely because the same graph is selected.
     assert!(matches!(
-        complete_cold.rows[1]["n.callee_name"],
-        Value::Null
+        ex.execute("RETURN 7 AS value", None).unwrap().rows[0]["value"],
+        Value::Int(7)
     ));
-    for row in &complete_cold.rows {
-        assert_eq!(super::super::pipeline::QueryResult::graph_ids(row), ["bad"]);
-    }
-    assert_eq!(result.rows.len(), 1);
-    // The malformed final node projects nulls in the existing row path,
-    // creating a second distinct tuple even though the raw scalar sweep matches.
-    assert!(result.more);
-    assert!(graph
-        .node(*graph.ids_by_tag(TAG_CALL_SITE_NODE).last().unwrap())
-        .is_none());
-    assert_eq!(result.rows[0]["n.caller_name"].as_str(), Some("small"));
-    assert_eq!(result.rows[0]["n.callee_name"].as_str(), Some("small"));
-    assert_eq!(
-        super::super::pipeline::QueryResult::graph_ids(&result.rows[0]),
-        ["bad"]
-    );
-    assert_eq!(
-        access[0],
-        Access::Stream {
-            source: 0,
-            hinted: true,
-            want: SWEEP_CHUNK
-        }
-    );
-    assert_eq!(
-        access[1],
-        Access::Refill {
-            source: 0,
-            input: 300
-        }
-    );
-    let p = plan();
-    let src = p
-        .prepare_callsite_source(&ex, 0, &p.call_site.as_ref().unwrap().0)
-        .unwrap();
-    assert!(src.dense_indexed_or);
-    let mut stream = CallSiteStream::new(&graph, &src, true).unwrap();
-    assert!(stream.next(&ex).unwrap().is_some());
-    assert_eq!(stream.offset, 300);
+    assert!(ex.execute("MATCH (m:Method) RETURN m.name", None).is_ok());
 }
 
 // Capture only this test thread's actual stream construction and input slices

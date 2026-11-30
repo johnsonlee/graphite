@@ -105,6 +105,9 @@ pub struct DeclaredKeyPartition {
 pub struct Graph {
     pub dir: PathBuf,
     source: GraphSource,
+    checked_frames: std::sync::OnceLock<crate::node::checked::PhysicalFrames>,
+    checked_node_domains: std::sync::atomic::AtomicU32,
+    checked_unique_layouts: std::sync::atomic::AtomicU32,
     node_version: u8,
     strings: StringTable,
     nodedata: Bytes,
@@ -153,6 +156,43 @@ pub struct Graph {
 }
 
 impl Graph {
+    pub(crate) fn proven_node_domains(&self) -> u32 {
+        self.checked_node_domains
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn publish_node_domains(&self, mask: u32) {
+        self.checked_node_domains
+            .fetch_or(mask, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn proven_unique_layouts(&self) -> u32 {
+        self.checked_unique_layouts
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn publish_unique_layouts(&self, mask: u32) {
+        self.checked_unique_layouts
+            .fetch_or(mask, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn checked_offsets(&self) -> &[u8] {
+        &self.node_offsets[8..]
+    }
+
+    pub(crate) fn checked_frames<E>(
+        &self,
+        check: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<&crate::node::checked::PhysicalFrames, crate::node::NodeReadError<E>> {
+        if let Some(frames) = self.checked_frames.get() {
+            return Ok(frames);
+        }
+        let frames = crate::node::checked::PhysicalFrames::build(self, check)?;
+        check().map_err(crate::node::NodeReadError::Control)?;
+        let _ = self.checked_frames.set(frames);
+        Ok(self.checked_frames.get().unwrap())
+    }
+
     /// Load a graph from its directory or from a `.graphite` container file.
     pub fn load(path: &Path) -> Result<Graph, GraphError> {
         Self::load_source(GraphSource::capture(path)?)
@@ -196,7 +236,7 @@ impl Graph {
                         .into());
                     }
                 }
-                crate::node::offsets::recover(
+                crate::node::offsets::recover_legacy(
                     &nodedata,
                     node_version,
                     bv.num_nodes(),
@@ -288,6 +328,9 @@ impl Graph {
             _ => None,
         };
         let mut graph = Graph {
+            checked_frames: std::sync::OnceLock::new(),
+            checked_node_domains: std::sync::atomic::AtomicU32::new(0),
+            checked_unique_layouts: std::sync::atomic::AtomicU32::new(0),
             dir,
             source: src,
             node_version,
@@ -331,7 +374,16 @@ impl Graph {
             let data = &graph.nodedata;
             let mut call_sites = ids.iter().filter_map(|&id| {
                 let off = graph.node_offset(id)?;
-                let s = read_call_site_strings(data, off);
+                // Historical postings can resolve to a replacement of another kind.
+                // This optional accelerator must decline unreadable entries, not panic
+                // before required-domain integrity admission can report the error.
+                let s = read_call_site_scalar_strings(data, off)?;
+                if [s.caller_class, s.caller_name, s.callee_class, s.callee_name]
+                    .iter()
+                    .any(|&sid| sid as usize >= graph.strings.len())
+                {
+                    return None;
+                }
                 Some((
                     id,
                     [s.caller_class, s.caller_name, s.callee_class, s.callee_name],
@@ -2079,3 +2131,7 @@ mod call_site_validity_tests {
 #[cfg(test)]
 #[path = "ordered_callsite_tests.rs"]
 mod ordered_callsite_tests;
+
+#[cfg(test)]
+#[path = "checked_node_tests.rs"]
+mod checked_node_tests;

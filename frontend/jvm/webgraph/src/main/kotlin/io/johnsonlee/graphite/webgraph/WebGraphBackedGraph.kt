@@ -15,6 +15,7 @@ import io.johnsonlee.graphite.graph.DeclaredTypeTable
 import io.johnsonlee.graphite.graph.EnumValueIndexSource
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.MethodPattern
+import io.johnsonlee.graphite.graph.PersistedNodeIntegrity
 
 /**
  * A [Graph] implementation backed by WebGraph's compressed adjacency structure.
@@ -25,7 +26,21 @@ import io.johnsonlee.graphite.graph.MethodPattern
 // The implementation exposes Graph's stable capability contract; private responsibilities remain small.
 @Suppress("TooManyFunctions")
 internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStorage, sidecars: EagerGraphSidecars) :
-    Graph, EnumValueIndexSource, java.io.Closeable {
+    Graph, EnumValueIndexSource, PersistedNodeIntegrity, java.io.Closeable {
+    // Eager loading validates every physical record before publishing this graph.
+    override fun validateNodeRecords(types: Set<Class<out Node>>?, check: () -> Unit) = check()
+
+    override fun validateRelationshipRecords(sourceType: Class<out Node>, edgeTypes: Set<String>, incoming: Boolean, check: () -> Unit) {
+        validateEdgeTargets(nodes(sourceType).map { it.id.value }, edgeTypes, incoming, check) { id ->
+            integrity(nodesById.containsKey(id.value)) { "Stored relationship refers to absent node ${id.value}" }
+        }
+    }
+
+    override fun checkedNode(id: NodeId, check: () -> Unit): Node? {
+        check()
+        return node(id)
+    }
+
     override fun close() = GraphFactSnapshots.release(this)
 
     private val forward = edges.forward

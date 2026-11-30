@@ -66,7 +66,7 @@ class MappedNodeIdCandidateLookupTest {
             ))
             assertEquals(emptyList(), candidates.toList())
             assertEquals(1, work)
-            assertFailsWith<IndexOutOfBoundsException> { graph.node(NodeId(7)) }
+            assertFailsWith<io.johnsonlee.graphite.graph.GraphIntegrityException> { graph.node(NodeId(7)) }
         }
     }
 

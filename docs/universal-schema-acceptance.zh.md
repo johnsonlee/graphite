@@ -565,3 +565,29 @@ a65 和 `26b87f7a` 的私有诊断版本分别在 BASE64 和 HEAD64 上，以并
 ### JVM P5 full-v4：保留未通过的验收结果
 
 首次四模块运行完成 2,849 项测试：core 586 项和 Cypher 1,442 项通过；webgraph 的 549 项中有 12 项失败，Explore 的 272 项中有两项失败。八项定向存储用例和三项定向 HTTP 用例均通过，但不能据此证明兼容性。完整套件暴露了新增准入工作耗尽既有查询预算、以及拒绝合法重复 ID occurrence 语义的问题。另外两项历史损坏字段预期需要显式兼容性评审，不能统一改断言处理。三个模块未通过 Detekt。新生成的覆盖率报告为 core 4,305/4,307、Cypher 6,800/6,841 行；旧的 webgraph 或缺失的 Explore 报告不构成覆盖证据。主代理根据 `/private/tmp/graphite-jvm-node-read-review/full-v4/audit.json` 独立核对了每份 XML 的 hash 及测试/失败总数。原失败运行予以保留；后续源码修正须通过各自检查后才可认定有效。
+
+### JVM v5.1 定向恢复，完整验收仍待完成
+
+冻结的 v5.1 运行通过了 core 1 项、webgraph 42 项和 Explore 13 项用例。主代理逐项将成功结果与 XML 对照，确认 v4 失败的全部 14 个用例名均出现在通过结果中。原有预算、取消、重复 ID 和投影断言保持不变。两项直接 materializer 断言有意仅将异常类型从 `IndexOutOfBoundsException` 改为 `GraphIntegrityException`；周围的 raw projection 与 ID 谓词行为仍通过。这是显式的损坏输入错误分类修正，并未移除检查。新增 Cypher 契约类因四处 nullable 泛型断言而测试编译失败；修正已准备但未运行。因此整次运行仍以失败退出，不构成完整套件或覆盖率验收。证据为 `/private/tmp/graphite-jvm-node-read-review/focus-v5.1/verified.json` 及保留的 XML/日志，绑定清单 SHA-256 `033264380df662bd5e580a447f33e7e62ba4b9003d84a47ddfaed8968b1c2b8c`。后续校验缓存及 OpenAPI 修改不在该快照范围内。
+
+### JVM v6/v6.1 定向契约验证
+
+冻结的 v6 通过 core 1 项、webgraph 44 项和 Explore 14 项用例，包含生成/捕获 OpenAPI 契约比对。唯一失败用例是新增 Cypher 测试，误以为两个候选上的 LIMIT 0 只消耗一个旧工作单位。未修改的 delegate 基线实际恰好消耗两个；修正后的测试明确断言该计数、空结果及完整 diagnostics 相等。v6.1 成功重跑整个七用例 Cypher 类。主代理独立核对保留的 XML：13 个预期类、66 个不同用例均通过且无跳过，并对照源码清单确认 v6→v6.1 唯一修改为该测试文件。这是两个快照的定向证据组合；v6 本身仍保留为失败运行。证据位于 `/private/tmp/graphite-jvm-node-read-review/focus-v6/verified.json` 和 `focus-v6.1/verified.json`。完整四模块测试、Detekt 和完整覆盖率仍须通过。
+
+### JVM full-v6.1：测试通过，静态检查和覆盖率门禁未通过
+
+完整四模块运行的 2,862 项测试全部通过，无失败或跳过：core 587 项、Cypher 1,449 项、webgraph 552 项、Explore 274 项。主代理核对了保留的 291 份测试 XML。core 和 Cypher 达到完整行覆盖（分别为 4,307 和 6,870 行）；webgraph 缺四行，Explore 缺两行。Detekt 仍报告 Cypher 一项、webgraph 两项、Explore 六项问题，因此整次运行以失败退出。后续修正移除未使用的默认实现，测试真实的无效索引及直接节点 HTTP 错误路径，并修复静态检查问题，没有添加抑制或放宽门禁。这些修正的验证独立于本次结果。证据：`/private/tmp/graphite-jvm-node-read-review/full-v6.1/verified.json`。这仅是正确性证据；多图性能验收仍待完成。
+
+### JVM full-v7：完整测试与覆盖率恢复
+
+下一份冻结快照通过全部 2,863 项测试（core 587、Cypher 1,449、webgraph 553、Explore 274），无失败或跳过。四模块行覆盖率均达到 100%：分别为 4,307 / 6,871 / 10,121 / 5,534 行。未变化的 core 覆盖率报告复用既有结果，另外三个重新生成。主代理独立核对测试 XML 总数、全部 294 项归档文件 hash 和三份重新生成的覆盖率计数。三个模块通过 Detekt；Explore 仍有一项 OpenAPI 长行问题，因此原运行整体仍为失败。后续保持表达式不变的拆行修正仍须通过局部静态检查及契约检查。证据：`/private/tmp/graphite-jvm-node-read-review/full-v7/receipt.json`，源码清单 SHA-256 `7325f0b1e45f3ce61c5afafe1efe44be6332932d61a1362bb7548808925b8885`。Rust 完整验证及代表性多图性能验收是独立的待完成要求。
+
+### JVM v7.1：剩余本地静态检查及 API 契约检查通过
+
+相较 full-v7，唯一源码变化是 `OpenApiSpecBuilder.kt` 中保持表达式不变的拆行。Explore Detekt 及精确选中的 OpenAPI 契约测试均通过；后者比对六项共有 Cypher 操作的请求及 429 契约。这是 full-v7 完整测试/覆盖率证据与 v7.1 局部检查的组合，不表示再次运行了完整套件。42 文件源码清单为 `edf8815e2fc71e88da82795b36e372e05ea5551804fb8a22f5942dff82eaa03a`；回执为 `/private/tmp/graphite-jvm-node-read-review/closure-v7.1/receipt.json`。该快照的 JVM 本地正确性、行覆盖率及静态检查门禁现已满足。Rust 正确性、最终提交发布后的 CI 及累计性能验收仍是独立要求。
+
+### Rust P5：修复 occurrence 测试夹具后的本地验证
+
+保留的首次查询运行通过 430 项、失败六项；后续通过结果不会抹除这些失败。修正将有意损坏的原始清单与合法重建子集分开，移除残留 sidecar，并保留精确的顺序、重复次数及图来源归属断言。最终冻结运行通过全部 436 项 Cypher 测试、173 项 Explore 测试、143 项 CLI 单元测试和 37 项实际执行的 CLI 集成测试，以及 storage/Cypher/Explore/CLI 的 all-target Clippy。四个受影响测试模块的 31 项定向用例也通过。未改变的 storage 快照复用 248 项测试及 Clippy 证据。另有一项 CLI 集成测试因未设置 `GRAPHITE_SOOTUP_FACT_FIXTURE` 而提前返回并报告成功；不将其计入实际验证，仍需真实 producer 交接。
+
+主代理核对了最终源码清单、归档和日志 hash，并将全部 78 项代码/测试/生成器变更与 Rust/JVM 组合源码封存清单逐件匹配。Rust 证据为 `/private/tmp/graphite-p5-query-repair6/receipt.json`，源码清单 SHA-256 为 `8f99b7e75ba629a275f1f7213ead47ae7b5d0009dca33948512f0a7ceb06c5a3`，日志 SHA-256 为 `dc62428efb5a5c660d30aa090c2fd00a343b3cd7f3dac5565235e97379c28eb3`。运行前后均核对了 30 项 fixture 封存信息。这些本地门禁不能证明整个产品的跨语言验收、最终提交的 hosted CI 或代表性多图性能恢复。
