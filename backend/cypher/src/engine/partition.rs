@@ -1789,13 +1789,18 @@ fn sweep_edges(
                     continue;
                 }
                 let slot = (tag_a as usize * 256 + label as usize) * TAG_COUNT + tag_b as usize;
-                if counts[slot] == 0 {
-                    met.push(slot);
-                }
+                let first_hit = counts[slot] == 0;
                 counts[slot] += 1;
+                if first_hit {
+                    met.push(slot);
+                } else if rank.is_none() {
+                    // The slot includes tag_a. Its source IDs are strictly ascending
+                    // in this path, and positions increase within each source.
+                    continue;
+                }
                 let node = rank.map_or(id, |r| r[id as usize]);
                 let first = ((node as u64 + 1) << 32) | pos as u64;
-                if firsts[slot] == 0 || first < firsts[slot] {
+                if first_hit || first < firsts[slot] {
                     firsts[slot] = first;
                 }
             }
@@ -2587,31 +2592,41 @@ mod tests {
         let data = br#"{"version":1,"methods":[],"nodes":[
             {"id":0,"kind":"IntConstant","value":0},{"id":1,"kind":"IntConstant","value":1},
             {"id":2,"kind":"StringConstant","value":"left"},{"id":3,"kind":"NullConstant"},
-            {"id":4,"kind":"StringConstant","value":"right"}],"edges":[
+            {"id":4,"kind":"StringConstant","value":"right"},{"id":5,"kind":"IntConstant","value":5}],"edges":[
             {"from":0,"to":1,"kind":"ASSIGN"},{"from":0,"to":2,"kind":"ASSIGN"},
             {"from":0,"to":4,"kind":"ASSIGN"},{"from":1,"to":3,"kind":"ASSIGN"},
-            {"from":3,"to":4,"kind":"RETURN_VALUE"},{"from":4,"to":1,"kind":"ASSIGN"}]}"#;
+            {"from":3,"to":4,"kind":"RETURN_VALUE"},{"from":4,"to":1,"kind":"ASSIGN"},
+            {"from":5,"to":2,"kind":"ASSIGN"},{"from":2,"to":5,"kind":"ASSIGN"}]}"#;
         graphite_storage::interchange::import_json(&data[..], &dir).unwrap();
         let graph = Arc::new(Graph::load(&dir).unwrap());
         let ex = executor(&graph, &["a", "b"]);
         let plain = executor(&graph, &["a", "b"]).without_partitioning();
         let all: Vec<_> = (0..TAG_COUNT as u8).collect();
-        let slots = sweep_edges(
-            &ex,
-            &graph,
-            &all,
-            &[TAG_STRING_CONSTANT],
-            &[],
-            Direction::Outgoing,
-            None,
-        )
-        .unwrap();
-        let mut counts: Vec<_> = slots.into_iter().map(|s| (s.first, s.count)).collect();
-        counts.sort_unstable();
-        // The skipped edge 0→1 still occupies position zero. The matching 0→2
-        // represents two edges in its slot; the null node opens a different slot.
-        assert_eq!(counts, [((0, 1), 2), ((3, 0), 1)]);
-        for (arrow, expected_count) in [("-[r]->", 6), ("<-[r]-", 2)] {
+        let representatives = |rank: Option<&[u32]>| {
+            let slots = sweep_edges(
+                &ex,
+                &graph,
+                &all,
+                &[TAG_STRING_CONSTANT],
+                &[],
+                Direction::Outgoing,
+                rank,
+            )
+            .unwrap();
+            let mut counts: Vec<_> = slots.into_iter().map(|s| (s.first, s.count)).collect();
+            counts.sort_unstable();
+            counts
+        };
+        // 0→1 is filtered but occupies position zero. Both 0→4 and 5→2
+        // share the slot opened by 0→2. The null source opens a different slot.
+        assert_eq!(representatives(None), [((0, 1), 3), ((3, 0), 1)]);
+        // Give source 5 the earliest encounter rank. Its later visit in the
+        // physical sweep must replace the representative originally set by 0.
+        assert_eq!(
+            representatives(Some(&[2, 1, 3, 4, 5, 0])),
+            [((0, 0), 3), ((4, 0), 1)]
+        );
+        for (arrow, expected_count) in [("-[r]->", 8), ("<-[r]-", 4)] {
             let query = format!("MATCH (a){arrow}(b:StringConstant) RETURN count(*) AS n");
             let clauses = crate::parser::parse(&query).unwrap();
             assert!(PartitionPlan::build(&ex, &clauses).is_some());
