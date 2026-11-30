@@ -434,6 +434,18 @@ impl Executor {
         Some(n)
     }
 
+    /// Changing checkpoint counts would change a work budget, including an inherited one.
+    fn has_work_budget(&self) -> bool {
+        let mut token = Some(self.cancel.as_ref());
+        while let Some(current) = token {
+            if current.work.is_some() {
+                return true;
+            }
+            token = current.parent.as_deref();
+        }
+        false
+    }
+
     /// Poll cancellation every 1024 calls.
     #[inline]
     pub fn tick(&self) -> CypherResult<()> {

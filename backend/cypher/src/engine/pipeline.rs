@@ -800,7 +800,7 @@ impl Executor {
             None => false,
         };
         let items = shape.items.as_deref();
-        let scan = super::scan::ScanPlan::build(patterns, shape.where_clause.as_ref());
+        let mut scan = super::scan::ScanPlan::build(patterns, shape.where_clause.as_ref());
         let hop = if scan.is_none() {
             super::hop::HopPlan::build(patterns, shape.where_clause.as_ref())
         } else {
@@ -811,7 +811,7 @@ impl Executor {
         // precedes the MATCH), a pushed-down scan, and a RETURN of the scanned node's
         // own properties. Everything a row would carry is then already in hand.
         if !aggregated && self.compact && shape.order.is_none() && !shape.distinct {
-            if let (Some(plan), Some(items), [seed]) = (&scan, items, rows.as_slice()) {
+            if let (Some(plan), Some(items), [seed]) = (&mut scan, items, rows.as_slice()) {
                 if seed.is_empty() {
                     if let Some(keys) = simple_property_keys(items, plan.variable()) {
                         let columns = item_names(items);
@@ -827,6 +827,7 @@ impl Executor {
                                 more: false,
                             });
                         }
+                        plan.set_compact_bound(self, budget);
                         plan.run_nodes(
                             self,
                             ev,

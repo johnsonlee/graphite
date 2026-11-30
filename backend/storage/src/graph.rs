@@ -675,7 +675,7 @@ impl Graph {
         let mut seen = vec![0u64; self.node_capacity.div_ceil(64)];
         // Reuse only an already completed proof for this immutable graph. Do not
         // start another domain scan merely to make ordered validation cheaper.
-        let scalar_certified = self.call_site_scalar_validity.get() == Some(&true);
+        let scalar_certified = self.call_site_scalars_certified();
         if scalar_certified {
             // The scalar proof covers the type index, not arbitrary CSR postings.
             // In this mode bits mean expected and not yet visited; membership
@@ -850,6 +850,12 @@ impl Graph {
         read_call_site_scalar_strings(&self.nodedata, self.node_offset(id)?)
     }
 
+    /// Whether a completed proof on this graph established valid CallSite framing and
+    /// dictionary bounds for its four scalar strings. Peeking never starts a proof.
+    pub fn call_site_scalars_certified(&self) -> bool {
+        self.call_site_scalar_validity.get() == Some(&true)
+    }
+
     /// Prove the complete CallSite scalar domain before a query omits later rows.
     /// This certificate belongs to an immutable loaded graph, not its path/name.
     /// A malformed record declines the optimization, keeping the eager evaluator's
@@ -867,7 +873,7 @@ impl Graph {
             check()?;
             // Another validator may have completed this immutable domain. Only a
             // positive proof can replace the tail without changing error order.
-            if at & 1023 == 0 && self.call_site_scalar_validity.get() == Some(&true) {
+            if at & 1023 == 0 && self.call_site_scalars_certified() {
                 break;
             }
             let Some(fields) = self.call_site_scalar_strings(id) else {
@@ -1990,9 +1996,10 @@ mod call_site_validity_tests {
 
     #[test]
     fn invalid_ids_phantoms_and_truncated_records_decline_without_panicking() {
-        for kind in 0..3 {
+        for (kind, late) in [(0, false), (1, false), (2, false), (0, true), (2, true)] {
             let Some(mut graph) = fixture() else { return };
-            let id = graph.ids_by_tag(TAG_CALL_SITE_NODE)[0];
+            let ids = graph.ids_by_tag(TAG_CALL_SITE_NODE);
+            let id = if late { *ids.last().unwrap() } else { ids[0] };
             let offset = graph.node_offset(id).unwrap();
             let mut bytes = graph.nodedata.to_vec();
             match kind {
@@ -2001,6 +2008,7 @@ mod call_site_validity_tests {
                 _ => bytes.truncate(offset + 6),
             }
             graph.nodedata = Bytes::owned(bytes);
+            assert!(!graph.call_site_scalars_certified());
             if kind == 0 {
                 let mut checks = 0;
                 assert_eq!(
@@ -2021,6 +2029,7 @@ mod call_site_validity_tests {
                 Ok(false)
             );
             assert_eq!(graph.call_site_scalar_validity.get(), Some(&false));
+            assert!(!graph.call_site_scalars_certified());
             let mut checks = 0;
             assert_eq!(
                 graph.call_site_scalar_records_valid(|| {

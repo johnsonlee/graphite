@@ -44,6 +44,8 @@ use rayon::prelude::*;
 
 mod annotation;
 #[cfg(test)]
+mod dense_prefix_tests;
+#[cfg(test)]
 mod descriptor_tests;
 mod signature;
 
@@ -248,6 +250,8 @@ impl StringBitset {
 
 /// Per-source pushdown state: which string ids satisfy the predicate for each property.
 struct SourcePlan {
+    /// The flat OR exceeded the index posting cost threshold.
+    dense_indexed_or: bool,
     source: SourceIdx,
     /// One entry per conjunct, each indexed like `CALL_SITE_PROPS` with `None` where no
     /// predicate of that conjunct touches the property. A record is a hit when, for
@@ -422,6 +426,7 @@ impl<'a> PostingsMerge<'a> {
 }
 
 pub struct ScanPlan {
+    small_compact_prefix: bool,
     variable: String,
     /// Node tags to sweep when the pushdown does not apply to a source.
     tags: Vec<u8>,
@@ -528,6 +533,7 @@ impl ScanPlan {
             _ => None,
         };
         Some(ScanPlan {
+            small_compact_prefix: false,
             variable,
             tags,
             tree,
@@ -542,6 +548,12 @@ impl ScanPlan {
             },
             relaxed,
         })
+    }
+
+    /// Only the compact projection with a small output bound can stop this sweep early.
+    pub(super) fn set_compact_bound(&mut self, ex: &Executor, bound: Option<usize>) {
+        self.small_compact_prefix =
+            matches!(bound, Some(1..=MERGE_FIRST_CHUNK)) && !self.relaxed && !ex.has_work_budget();
     }
 
     /// Every predicate was planned against the scanned node. A relaxed plan can
@@ -860,6 +872,7 @@ impl ScanPlan {
         let mut memo = signature::DictionaryMemo::new(self.tests);
         let Some(tree) = signature::prune_callsite(tree, graph, &ex.cancel, &mut memo)? else {
             return Ok(SourcePlan {
+                dense_indexed_or: false,
                 source,
                 call_site: Vec::new(),
                 call_site_candidates: Some(Candidates::Nodes(Vec::new())),
@@ -1086,7 +1099,7 @@ impl ScanPlan {
                 }
                 PreparedStream::CallSite => match cs_plan
                     .as_ref()
-                    .and_then(|sp| CallSiteStream::new(graph, sp))
+                    .and_then(|sp| CallSiteStream::new(graph, sp, self.small_compact_prefix))
                 {
                     Some(cs) => TypeStream::CallSite(cs),
                     None => continue,
@@ -1142,7 +1155,7 @@ impl ScanPlan {
         let provenance: Option<Value> = (ex.cross
             && !row.contains_key(super::pipeline::INTERNAL_PROVENANCE_KEY))
         .then(|| Value::list(vec![Value::Str(ex.sources[source as usize].id.clone())]));
-        let Some(mut stream) = CallSiteStream::new(graph, sp) else {
+        let Some(mut stream) = CallSiteStream::new(graph, sp, self.small_compact_prefix) else {
             return Ok(true);
         };
         while let Some(id) = stream.next(ex)? {
@@ -1183,7 +1196,7 @@ struct CallSiteStream<'a> {
 }
 
 impl<'a> CallSiteStream<'a> {
-    fn new(graph: &'a Graph, sp: &'a SourcePlan) -> Option<CallSiteStream<'a>> {
+    fn new(graph: &'a Graph, sp: &'a SourcePlan, small_prefix: bool) -> Option<CallSiteStream<'a>> {
         let indexed = sp.call_site_candidates.as_ref();
         let slice: Option<&'a [u32]> = match indexed {
             Some(Candidates::Nodes(nodes)) => Some(nodes.as_slice()),
@@ -1205,6 +1218,15 @@ impl<'a> CallSiteStream<'a> {
         if slice.is_none() && merge.is_none() {
             return None;
         }
+        // A dense raw sweep normally touches its whole first chunk, including malformed
+        // late records. Only a previously completed proof permits omitting that tail.
+        let want = if merge.is_some()
+            || (small_prefix && sp.dense_indexed_or && graph.call_site_scalars_certified())
+        {
+            MERGE_FIRST_CHUNK
+        } else {
+            SWEEP_CHUNK
+        };
         Some(CallSiteStream {
             graph,
             sp,
@@ -1215,7 +1237,7 @@ impl<'a> CallSiteStream<'a> {
             merged: Vec::new(),
             hit_pos: 0,
             offset: 0,
-            want: MERGE_FIRST_CHUNK,
+            want,
             done: false,
             verified: sp.call_site_exact && !sp.no_prefilter,
         })
@@ -1233,7 +1255,7 @@ impl<'a> CallSiteStream<'a> {
                         self.done = true;
                         return Ok(false);
                     }
-                    let end = (self.offset + SWEEP_CHUNK).min(ids.len());
+                    let end = (self.offset + self.want).min(ids.len());
                     let c = &ids[self.offset..end];
                     self.offset = end;
                     c
@@ -1246,7 +1268,6 @@ impl<'a> CallSiteStream<'a> {
                             return Ok(false);
                         }
                     }
-                    self.want = (self.want * 2).min(SWEEP_CHUNK);
                     if self.merged.is_empty() {
                         self.done = true;
                         return Ok(false);
@@ -1254,6 +1275,7 @@ impl<'a> CallSiteStream<'a> {
                     &self.merged[..]
                 }
             };
+            self.want = (self.want * 2).min(SWEEP_CHUNK);
             ex.cancel.check()?;
             self.hits.clear();
             self.hit_pos = 0;
@@ -1946,6 +1968,7 @@ fn build_source_plan(
     tests: usize,
 ) -> SourcePlan {
     let pruned = |candidates: Candidates, exact: bool| SourcePlan {
+        dense_indexed_or: false,
         source,
         call_site: Vec::new(),
         call_site_candidates: Some(candidates),
@@ -1975,6 +1998,7 @@ fn build_source_plan(
                 Conjunction::Intersect(sides) => return pruned(Candidates::Intersect(sides), true),
                 Conjunction::Sweep(conjuncts) => {
                     return SourcePlan {
+                        dense_indexed_or: false,
                         source,
                         call_site: conjuncts,
                         call_site_candidates: None,
@@ -2002,6 +2026,7 @@ fn build_source_plan(
                     // then a full scan of the dictionary to rediscover the same sets --
                     // over a millisecond per graph on a term like "get".
                     return SourcePlan {
+                        dense_indexed_or: true,
                         source,
                         call_site: vec![sets.bitsets(graph.strings().len())],
                         call_site_candidates: None,
@@ -2026,6 +2051,7 @@ fn build_source_plan(
     // answer therefore gets no pre-filter at all: every record goes to the WHERE clause.
     if !tree.is_flat_or() {
         return SourcePlan {
+            dense_indexed_or: false,
             source,
             call_site: Vec::new(),
             call_site_candidates: None,
@@ -2621,6 +2647,7 @@ fn build_sweep_plan(source: SourceIdx, graph: &Graph, preds: &[StringPredicate])
         .all(|s| s.as_ref().is_none_or(StringBitset::is_empty))
     {
         return SourcePlan {
+            dense_indexed_or: false,
             source,
             call_site: vec![sets],
             call_site_candidates: Some(Candidates::Nodes(Vec::new())),
@@ -2632,6 +2659,7 @@ fn build_sweep_plan(source: SourceIdx, graph: &Graph, preds: &[StringPredicate])
     // property carries a string one of that property's predicates matched. Nothing
     // looser, so its survivors need no WHERE re-check either.
     SourcePlan {
+        dense_indexed_or: false,
         source,
         call_site: vec![sets],
         call_site_candidates: None,
@@ -4782,7 +4810,7 @@ mod tests {
         assert!(ScanPlan::build(&p, w.as_ref()).is_none());
     }
 
-    fn parse_where(q: &str) -> (Vec<crate::ast::Pattern>, Option<Expr>) {
+    pub(super) fn parse_where(q: &str) -> (Vec<crate::ast::Pattern>, Option<Expr>) {
         let clauses = crate::parser::parse(q).unwrap();
         let crate::ast::Clause::Match { patterns, .. } = &clauses[0] else {
             panic!("expected MATCH")
