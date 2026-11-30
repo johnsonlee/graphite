@@ -24120,3 +24120,57 @@ be retained in the [review325 evidence appendix](https://github.com/johnsonlee/g
 This link is pending publication while validation runs; it is not a declaration
 of acceptance. The appendix will retain failures and separate performance/resource
 conclusions rather than replacing historical measurements.
+
+### Attempt326 — buffer private fact-validation slot-table I/O (2026-11-30)
+
+**Problem and hypothesis.** The accepted a65c8cb6 versus dd9b10f4 real64
+construction-through-saved-graph run recorded CPU293.890036s→364.410523s
+(+70.520487s, +23.9955%) and peak process RSS4,312,576,000→4,488,159,232bytes
+(+175,583,232bytes, +4.0714%). CPU exceeds its independent+5% limit; the RSS
+observation leaves little room for added memory. These are the original paired
+construction receipts, not evidence that this attempt improves either metric.
+The current parent f78f924f has the same JVM fact-validation implementation.
+Every exact key-index lookup currently reads a16-byte slot through FileChannel;
+growth replays those small reads and writes. Buffering only this private slot
+table may reduce I/O overhead without changing any validation or published data.
+
+**Single change and bounds.** FactKeySlots uses4KiB pages with an access-ordered
+cache capped at1024 pages per table: at most4MiB of backing byte arrays. Growth
+may retain both the old and new table, at most8MiB of backing arrays plus bounded
+page/map metadata and the existing scratch buffer. Eviction writes a dirty page
+before reusing its buffer; closing a discarded private table releases the cache.
+There is no64KiB random-read page, unbounded record collection, new persistent
+format or memory map. Full key bytes, fingerprint selection, semantic identity,
+forward-reference checks, pending-reference files and final saved-file validation
+remain unchanged. Key and pending-file buffering is deliberately outside this
+attempt so the single hypothesis can be evaluated independently.
+
+**Feedback and declared validation.** First run FactKeysTest, FactDatasetTest
+and FactBuildSessionTest in the existing independent full clone, with core
+Detekt. The new correctness cases force dirty-page eviction including a partial
+last page, and701 fully colliding exact keys with a one-page cache across growth;
+all original duplicates and missing forward targets must still be rejected.
+Then run the affected core module tests/coverage and publication checks before
+freezing a candidate. These small fixtures are correctness only. Reuse unchanged
+input/build evidence where valid; performance measurement, if undertaken, must
+use the same real64 construction-to-usable-output workload,4GiB JVM heap, sealed
+inputs, trusted controller and matched CPU/RSS boundaries. Native loading/query
+acceptance stays separate and has scheduling priority. Do not run a single-graph
+performance experiment or infer a gain from test duration.
+
+**Current result and decision.** The first focused invocation stopped on three
+Detekt style findings (generic exception handling and unnamed constants); the
+log is retained at `/private/tmp/graphite-attempt326-focused.log`. Those findings
+were corrected without altering the cache hypothesis. The focused rerun passed
+all16 tests (FactKeys4, FactDataset8, FactBuildSession4), with zero failures or
+skips, and core Detekt. Evidence is `/private/tmp/graphite-attempt326-focused-final.log`
+and the matching three JUnit XML files in the independent clone. After the
+higher-priority native control completed, the full core module passed586 tests
+with zero failures/skips and100% line coverage (4,305/4,305). The19 selected
+webgraph producer/publication/interchange tests also passed; core and webgraph
+Detekt passed. Their log is `/private/tmp/graphite-attempt326-module.log`; the
+source hashes, XML counts and coverage counters are recorded in
+`/private/tmp/graphite-attempt326-verification.json`. Exact frozen candidate
+revision, construction latency/CPU/RSS and cumulative acceptance remain pending.
+Keep this as an unmeasured candidate for validation; no performance benefit or
+regression recovery is claimed.

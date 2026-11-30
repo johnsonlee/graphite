@@ -9,6 +9,52 @@ import kotlin.test.assertTrue
 
 class FactKeysTest {
     @Test
+    fun dirtySlotPagesSurviveEvictionIncludingThePartialLastPage() {
+        val buffer = java.nio.ByteBuffer.allocate(16)
+        FactKeySlots(1025, 2).use { slots ->
+            val indices = listOf(0L, 256L, 512L, 768L, 1024L)
+            for (index in indices) {
+                slots.read(index, buffer.clear())
+                assertEquals(0L, buffer.long)
+                assertEquals(0L, buffer.long)
+                slots.write(index, buffer.clear().putLong(index + 1).putLong(index + 7).flip())
+            }
+            repeat(2) { pass ->
+                for (index in indices) {
+                    slots.read(index, buffer.clear())
+                    assertEquals(index + 1 + pass, buffer.long)
+                    assertEquals(index + 7, buffer.long)
+                    slots.write(index, buffer.clear().putLong(index + 2 + pass).putLong(index + 7).flip())
+                }
+            }
+            // An untouched slot in a dirty/evicted page must remain empty.
+            slots.read(1, buffer.clear())
+            assertEquals(0L, buffer.long)
+            assertEquals(0L, buffer.long)
+            assertFails { slots.read(1025, buffer.clear()) }
+            assertFails { slots.write(-1, buffer.clear()) }
+        }
+    }
+
+    @Test
+    fun exactKeysAndForwardReferencesSurviveSlotEvictionAndGrowthUnderFullHashCollisions() {
+        FactKeys(slotCachePages = 1) { 1 }.use { keys ->
+            val values = (0..700).map { ("prefix-".repeat(40) + it).toByteArray() }
+            values.reversed().forEach(keys::requireTarget)
+            values.forEach { assertTrue(keys.add(it)) }
+            values.reversed().forEach {
+                assertTrue(keys.contains(it))
+                assertFalse(keys.add(it))
+            }
+            keys.verifyTargets()
+            val missing = "prefix-".repeat(40).plus(701).toByteArray()
+            assertFalse(keys.contains(missing))
+            keys.requireTarget(missing)
+            assertFails { keys.verifyTargets() }
+        }
+    }
+
+    @Test
     fun comparesFullKeysUnderCollisionsAcrossGrowthAndChecksForwardTargets() {
         FactKeys { 1 }.use { keys ->
             for (index in 0..132) {

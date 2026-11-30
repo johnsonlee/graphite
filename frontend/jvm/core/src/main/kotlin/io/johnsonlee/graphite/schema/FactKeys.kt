@@ -112,20 +112,17 @@ private fun FileChannel.get(at: Long, bytes: ByteBuffer) {
 }
 
 /** Exact open-addressed index. Hashes locate candidates, which compare all original key bytes. */
-internal class FactKeys(private val hash: (ByteArray) -> Long = keyHash()) : AutoCloseable {
-    private var slots = temporaryFile()
+internal class FactKeys(
+    private val slotCachePages: Int = FactKeySlots.MAX_PAGES,
+    private val hash: (ByteArray) -> Long = keyHash()
+) : AutoCloseable {
+    private var slots = FactKeySlots(INITIAL_CAPACITY, slotCachePages)
     private val keys = temporaryFile()
     private val pending = temporaryFile()
     private val slot = ByteBuffer.allocate(SLOT_BYTES)
     private val count = ByteBuffer.allocate(Int.SIZE_BYTES)
     private var capacity = INITIAL_CAPACITY
     private var size = 0L
-
-    init { allocate(slots) }
-
-    private fun allocate(file: FileChannel) {
-        file.put(Math.multiplyExact(capacity, SLOT_BYTES.toLong()) - 1, ByteBuffer.wrap(byteArrayOf(0)))
-    }
 
     fun add(key: ByteArray): Boolean {
         if (size >= capacity / 2) grow()
@@ -155,7 +152,7 @@ internal class FactKeys(private val hash: (ByteArray) -> Long = keyHash()) : Aut
     private fun find(digest: Long, key: ByteArray?): Long {
         var i = digest and (capacity - 1)
         while (true) {
-            slots.get(i * SLOT_BYTES, slot.clear())
+            slots.read(i, slot.clear())
             val fingerprint = slot.long
             val address = slot.long
             if (address == 0L) return i
@@ -179,17 +176,16 @@ internal class FactKeys(private val hash: (ByteArray) -> Long = keyHash()) : Aut
     }
 
     private fun writeSlot(index: Long, digest: Long, address: Long) =
-        slots.put(index * SLOT_BYTES, slot.clear().putLong(digest).putLong(address).flip())
+        slots.write(index, slot.clear().putLong(digest).putLong(address).flip())
 
     private fun grow() {
         val oldCapacity = capacity
         val old = slots
-        slots = temporaryFile()
+        slots = FactKeySlots(Math.multiplyExact(capacity, 2), slotCachePages)
         old.use {
             capacity = Math.multiplyExact(capacity, 2)
-            allocate(slots)
             for (i in 0 until oldCapacity) {
-                old.get(i * SLOT_BYTES, slot.clear())
+                old.read(i, slot.clear())
                 val digest = slot.long
                 val address = slot.long
                 if (address != 0L) writeSlot(find(digest, null), digest, address)
