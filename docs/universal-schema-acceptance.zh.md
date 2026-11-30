@@ -659,3 +659,13 @@ Cypher TCK workflow [46464022462](https://github.com/johnsonlee/graphite/actions
 [Benchmark run 46476128022](https://github.com/johnsonlee/graphite/actions/runs/46476128022) 在 `b295f401` 上失败。主代理独立读取了候选四份原始收据及响应体：caller-class 返回完整 HTTP 429 `cypher_integrity_budget_exceeded`，上限为 100,000,000 次检查；其余三个请求状态未知、响应不完整、响应体为零字节。四个对应的 `b372b054` 基线请求均返回 HTTP 200、零行。两臂前端均在 4 GiB 下完成 real64 及三项完整 JAR 正确性用例，OOM 计数未变。审计保留并核对了 4,409 份基线收据及四次候选尝试。候选三项资源窗口均无效，后续候选阶段未执行。这是又一次可用性失败，不是相对已接受基线的性能结果。审计：`/private/tmp/graphite-b295-ci/benchmark/audit.json`，SHA-256 为 `7cdfd08a2997151c740f1c72dfc13b2f948b9fdb184a742e4baed3da9d11fb9f`；原始归档 SHA-256 为 `8071f797cf3b9fadc1351f3aff1381417f1b189197949339081a8c0d0dcbf8a9`。
 
 Attempt 073 暂时纳入，供下一轮 real64 检查。其完全相同的 storage 文件已通过 [Rust CI 46478681024](https://github.com/johnsonlee/graphite/actions/runs/46478681024)，产品提交 `c3ffa390`、仅验证提交 `dce8a4c6`：真实 fixture 的 storage 262 项、Cypher 436 项、全部 26 项 checked-node 用例、专用互操作、Clippy、Windows、HTTP 差异 1,042 项及 MCP 39 项检查。主代理核对了源码字节与原始日志；收据 `/private/tmp/graphite-attempt073-ci/receipt.json` 的 SHA-256 为 `51b390f2a96fc826b33a9c9b65cb4895cb5d925e0f0bfcc1e81b86006e8918c4`。不纳入临时触发器。新 head 的 hosted CI、real64 C4 可用性、独立冷 C1 准入及累计性能验收仍待完成。不从这些正确性检查推断收益或恢复。
+
+### d598 本地 real64 C4 可用性诊断
+
+使用已发布的精确 `d598ca1d` 源码树 `9f4bf6ea` 构建独立 release CLI（SHA-256 `a2c66852fedcbe66d190ac0c6e5b4d11ab374363e8205c551c1099f0f68e4625`）。在原始封存的 64 张图上并发执行四条原始请求，完整性检查预算保持 100,000,000 不变，**四条均返回完整的 HTTP 429 `cypher_integrity_budget_exceeded` 响应**。169 字节响应体的 SHA-256 均为 `1303abc0086b925c885d537c13e60ba2079e728cbcca74a2e5c4271ee95143ab`。这直接证明 Attempt 073 尚未恢复该负载的可用性。
+
+随后执行的纯表达式恢复请求 `RETURN 1 AS ok` 通过。脚本遗漏了 `--metrics`，因此许可观测收到 HTTP 404：记录中的 `permitsReleased: false` 表示无法观测，并不证明许可泄漏。执行前后的源码、二进制身份和全部 3,555 个输入封存校验均通过。此前两次脚本准备失败（图 ID 顺序比较、HTTP 模块名称冲突）均已保留，均未发出查询。没有重跑四条产品请求来替换失败结果。
+
+原始回执、响应体、身份信息及准备失败保存在 `/private/tmp/graphite-d598-availability-evidence/`。宿主存在后台 CPU 活动；这些仅为正确性与可用性证据，不构成性能验收。独立新进程冷请求及预算消耗归因仍待完成。
+
+独立新进程冷 C1 诊断现已完成，使用同一精确二进制和 64 张封存图。唯一的原始四属性查询也返回上述完整的 169 字节 HTTP 429 预算响应。因此，不需要并发校验证明竞争也能复现失败。本次启用 `--metrics`，并在发出任何查询前验证该接口；失败后及纯表达式恢复请求成功后，活动查询数均回到零。执行前后全部 3,555 个封存校验及源码、二进制身份一致性均通过。证据：`/private/tmp/graphite-d598-cold-c1-evidence/`。这里的冷态指进程校验证明状态，而非操作系统缓存状态；仍仅作为可用性证据。下一步是预算消耗归因。
