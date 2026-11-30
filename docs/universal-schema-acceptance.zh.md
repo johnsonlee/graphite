@@ -159,3 +159,13 @@ Linux/arm64 配对 `a65-dd9-b372-20261130-a` 以零退出码完成，七项 fron
 该轮结束后，`8bb27a95` 的 release 二进制使用候选保存的 64 图，通过独立的仅正确性检查。一个已接受的全图事实请求超时，返回 HTTP 504 与 `execution_complete:false`。另一个已接受请求持有共享容量（并发请求收到 HTTP 429）；在响应可读前发送 TCP reset 后，cancelled 计数增加，容量恢复。每次中断后的恢复查询均返回全部 64 个与持久化内容精确一致的 ResolutionContext 记录。指标证明请求已接受并持有 permit，不证明中断前扫描了多少记录。二进制 SHA-256 为 `6e5c0cc32f19e39b6cbe4b4d3b4738048ddd684847b5ded92863b34eddcd18cd`；原始证据与配对归档同目录，名为 `facts-cancellation-8bb.tar.gz`，SHA-256 为 `c7103ea06dc7776f7eb4ce4c10994581d45208d1646e1421645c3f389c6c602d`。
 
 当前提交的 Rust CI 还暴露了一个不确定的存储取消测试：随机 key 索引探测改变了两次运行的 checkpoint 总数，导致测试有时根本没有发出取消。`c79f2a54` 改为定位最终 payload 验证边界，保留回滚、binding 和重试断言。全部七项 federation 测试及定向 Clippy 通过；原始 CI 失败保留在 `/private/tmp/graphite-8bb27a95-rust-failed.log`。该测试修复仍需 hosted 验证。
+
+## Native 内存恢复与剩余资源检查
+
+后续两项改动在保留快照完整性的同时释放临时读取器内存。`f212a640` 通过身份与捕获代一致的临时文件描述符流式计算指纹；`f78f924f` 为解码器提供独立映射，解码器释放后即可释放对应页面。原始代仍被固定，路径替换或 unlink 后保留回退。所有权、替换、截断及取消检查通过。完整测量和限制见[实验记录](cross-graph-cypher-optimization-attempts.md)中的尝试 058–059。
+
+使用一致显式编译目标的 a65/f78 real64 运行通过全部正确性/OOM 检查，并独立验证了 9,218 个完整响应，包括全部 73 组查询/响应及实际 64 图范围。加载、首次使用及压力阶段的 RSS 增量均低于 0.5%。但首次使用 CPU 为 1.32 → 1.81 秒（+0.49 秒）；压力 p50 在 50 个用例中增加，p95 在 39 个用例中增加。内存恢复不证明 CPU 或延迟验收通过。同一二进制的对照也表现出延迟波动，但不豁免候选的限制。
+
+候选 `7e46c069` 另以有界内存缓存 JVM 私有 key 校验索引的槽位表。核心测试、完整行覆盖及选定的生产发布测试通过。其配对 real64 构建和完整 JAR 正确性运行正在进行，尚不声称构建性能收益。在新证据证明改善之前，先前构建 CPU 回归仍未关闭。这些检查继续采用已接受的 `a65c8cb6` 基线及独立的操作/资源边界。
+
+该精确提交的 [JVM workflow](https://github.com/johnsonlee/graphite/actions/runs/46366247355) 和 [Rust workflow](https://github.com/johnsonlee/graphite/actions/runs/46366247339) 均通过。七个 JVM 模块合计覆盖 33,310/33,310 行。artifact 包含覆盖率而非 JUnit 测试总数，不以先前计数替代。Rust 通过全部 1,042 项 HTTP 对比和 39 项 MCP 检查，并实际执行通过最终验证取消/回滚、零上限跨图计数、带 scope 的引用关联及依赖绑定分页测试。这补齐了 `c79f2a54` 的 hosted 验证。日志、artifact 身份及精确测试行记录在 `/private/tmp/graphite-7e-ci-evidence-summary.json`；覆盖率 ZIP 的 SHA-256 为 `f1cb05ee22ec0e2b25923e39aee89d081bb5cf1fade36c5e3f91bf79f0e731dc`。这些正确性结果不关闭剩余资源和延迟要求。

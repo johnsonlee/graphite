@@ -3703,3 +3703,46 @@ Resource acceptance, query p50/p95, end-to-end time and stability remain pending
 attempt 058's first-use CPU and latency findings are not waived. Unchanged JVM
 construction evidence is reusable at its original source identity, and its
 separately observed CPU regression remains unresolved.
+
+**Follow-up controls for attempt 059.** The same-binary/same-input a65 control
+`a65-aa-native-control-20261130-a` passed the fixed suite. Its first-use CPU was
+1.42 → 1.30 seconds; pressure p50 increased in 32 cases and p95 in 34 despite
+identical product binaries and inputs. This demonstrates variability, but does
+not explain or waive the candidate's CPU increase. Archive SHA-256:
+`81a944191d30f3444e44cf551b8f49f8b492e237861bd71bbdd63137a0d8f86a`.
+
+The earlier f78 binary used Cargo's implicit host target. Rebuilding unchanged
+f78 with the baseline's explicit `aarch64-unknown-linux-gnu` target produced
+binary SHA-256
+`320e05dfd80e7f16ee93f03228ec90b8f16d682e427617e61324aff26c1cd3ec`.
+`a65-f78-explicit-native-20261130-a` passed the fixed suite and retained the
+first-use CPU increase: 1.32 → 1.81 seconds (+0.49 seconds, +37.12%). Loading CPU
+was 25.00 → 25.24 seconds and pressure CPU 8.21 → 8.38 seconds. Loading,
+first-use and pressure RSS were respectively 3,960,139,776 → 3,965,341,696,
+5,143,638,016 → 5,148,864,512 and 5,175,721,984 → 5,191,098,368 bytes, all within
+the independent 5% bounds. Pressure p50 increased in 50 cases and p95 in 39;
+relationship-histogram p95 was 105.070 → 106.318 ms (+1.248 ms, rounded).
+Matching the build target did not resolve first-use CPU or establish latency
+acceptance. Archive SHA-256:
+`db2da96986be4a70a8df42d2e46873b25e4cada358bee285c4c1571a8d62662e`.
+
+Independent inspection of each archive verified 9,218 complete-body receipts,
+73 exact query/response pairs and actual 64-graph request scope. Local archives
+and verification records are in `/private/tmp/graphite-a65-aa-native-control/`
+and `/private/tmp/graphite-a65-f78-explicit-native/`. Original samples remain
+unchanged. Cold-proof work counters in isolated diagnostic builds are the next
+investigation; their instrumentation cannot serve as performance acceptance.
+
+That diagnostic subsequently completed with both original 73-case complete
+response sets and all input seals unchanged. Both arms used the same isolated
+counter overlay (SHA-256
+`040a8ec26e0bdbd2892715534a1b65724750c83a1910e3a60bf436d38e25362a`).
+Ordered-property-2 initialization attempts were 128 → 127, with 64 → 63 lost
+publications and 10,103,828 → 10,003,173 postings scanned. Other ordered-property,
+scalar and trigram work counts matched: scalar scanned 5,051,914 records and
+trigram initialization scanned 31,588,503 postings per arm. Dictionary
+initialization had already finished before this window in both arms. These
+observations do not support attributing the regression to additional repeated
+cold initialization. No cache-lock change follows from them. Counter receipts
+are `/private/tmp/graphite-cold-diagnostic/{receipt,counts,validation}.json`;
+uninstrumented performance observations remain separate and unresolved.
