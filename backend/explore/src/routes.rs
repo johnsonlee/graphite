@@ -40,6 +40,8 @@ pub struct AppState {
     // Test-only execution boundary: no hook or tuning surface exists in production.
     #[cfg(test)]
     pub(crate) cypher_before_execute: Option<CypherExecutionHook>,
+    #[cfg(test)]
+    pub(crate) facts_before_execute: Option<Arc<dyn Fn() + Send + Sync>>,
     pub registry: Arc<GraphRegistry>,
     pub guard: Arc<CypherGuard>,
     pub version: String,
@@ -98,6 +100,8 @@ impl AppState {
             fact_cursor_epoch: uuid::Uuid::new_v4().to_string(),
             #[cfg(test)]
             cypher_before_execute: None,
+            #[cfg(test)]
+            facts_before_execute: None,
             registry,
             guard,
             version,
@@ -2275,6 +2279,25 @@ async fn metrics(State(s): St) -> Response {
             "graphite_cypher_query_duration_seconds_max{{outcome=\"{}\"}} {}\n",
             outcome.tag(),
             prometheus_double(max_nanos as f64 / 1e9)
+        ));
+    }
+    let facts = &s.guard.facts_metrics;
+    out.push_str("# HELP graphite_facts_queries_active Accepted facts queries that have not completed\n# TYPE graphite_facts_queries_active gauge\n");
+    out.push_str(&format!(
+        "graphite_facts_queries_active {}\n",
+        facts.active.load(std::sync::atomic::Ordering::Relaxed)
+    ));
+    out.push_str("# HELP graphite_facts_queries_rejected_total Facts queries rejected at admission\n# TYPE graphite_facts_queries_rejected_total counter\n");
+    out.push_str(&format!(
+        "graphite_facts_queries_rejected_total {}\n",
+        facts.rejected.load(std::sync::atomic::Ordering::Relaxed)
+    ));
+    out.push_str("# HELP graphite_facts_queries_completed_total Completed facts queries by outcome\n# TYPE graphite_facts_queries_completed_total counter\n");
+    for (outcome, count, _) in facts.snapshot() {
+        out.push_str(&format!(
+            "graphite_facts_queries_completed_total{{outcome=\"{}\"}} {}\n",
+            outcome.tag(),
+            count
         ));
     }
     // The Kotlin server gets these from Micrometer's JVM and system binders, most of

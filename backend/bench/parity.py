@@ -578,10 +578,11 @@ def check_metrics():
     rf, rser = parse_exposition(rb)
     own = lambda d: {n: v for n, v in d.items() if n.startswith("graphite_")}
     kf, rf = own(kf), own(rf)
-    # Graph-serving gauges the Rust server exports and the Kotlin server never did.
+    # Native graph, facts-admission and MCP metrics have no Kotlin counterpart.
     # They are required of the Rust server and left out of the family comparison; a
     # new graphite_* family on either side that is not listed here still fails it.
-    rust_only = {"graphite_graphs_loaded", "graphite_graph_nodes",
+    rust_only = {"graphite_facts_queries_active", "graphite_facts_queries_rejected_total",
+                 "graphite_facts_queries_completed_total", "graphite_graphs_loaded", "graphite_graph_nodes",
                  "graphite_graph_edges", "graphite_graph_mapped_bytes",
                  "graphite_mcp_requests_total", "graphite_mcp_tool_duration_seconds",
                  "graphite_mcp_tool_duration_seconds_max",

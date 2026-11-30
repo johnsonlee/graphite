@@ -133,6 +133,8 @@ impl GuardMetrics {
 
 pub struct CypherGuard {
     permits: Arc<Semaphore>,
+    facts_lane: Arc<Semaphore>,
+    pub(crate) facts_metrics: Arc<GuardMetrics>,
     pub max_concurrent: usize,
     pub max_timeout_millis: u64,
     pub metrics: Arc<GuardMetrics>,
@@ -152,6 +154,7 @@ impl ConcurrencyLimit {
 
 pub struct QueryPermit {
     _permit: OwnedSemaphorePermit,
+    _facts_lane: Option<OwnedSemaphorePermit>,
     pub cancel: Arc<CancelToken>,
     pub timeout_millis: u64,
     metrics: Arc<GuardMetrics>,
@@ -196,6 +199,8 @@ impl CypherGuard {
         assert!(max_timeout_millis > 0, "maxTimeoutMillis must be positive");
         CypherGuard {
             permits: Arc::new(Semaphore::new(max_concurrent)),
+            facts_lane: Arc::new(Semaphore::new(1)),
+            facts_metrics: Arc::default(),
             max_concurrent,
             max_timeout_millis,
             metrics: Arc::new(GuardMetrics::default()),
@@ -214,21 +219,44 @@ impl CypherGuard {
         &self,
         requested_timeout: Option<u64>,
     ) -> Result<QueryPermit, ConcurrencyLimit> {
+        self.acquire_global(requested_timeout, None, &self.metrics)
+    }
+
+    /// One facts worker may run within the global query limit. Both permits stay with
+    /// the worker until it finishes, even if the request future is dropped.
+    pub(crate) fn try_acquire_facts(
+        &self,
+        requested_timeout: Option<u64>,
+    ) -> Result<QueryPermit, ConcurrencyLimit> {
+        let lane = self.facts_lane.clone().try_acquire_owned().map_err(|_| {
+            self.facts_metrics.rejected.fetch_add(1, Ordering::Relaxed);
+            ConcurrencyLimit(1)
+        })?;
+        self.acquire_global(requested_timeout, Some(lane), &self.facts_metrics)
+    }
+
+    fn acquire_global(
+        &self,
+        requested_timeout: Option<u64>,
+        facts_lane: Option<OwnedSemaphorePermit>,
+        metrics: &Arc<GuardMetrics>,
+    ) -> Result<QueryPermit, ConcurrencyLimit> {
         match self.permits.clone().try_acquire_owned() {
             Ok(permit) => {
                 let timeout_millis = self.effective_timeout(requested_timeout);
-                self.metrics.active.fetch_add(1, Ordering::Relaxed);
+                metrics.active.fetch_add(1, Ordering::Relaxed);
                 Ok(QueryPermit {
                     _permit: permit,
+                    _facts_lane: facts_lane,
                     cancel: CancelToken::with_timeout(timeout_millis),
                     timeout_millis,
-                    metrics: self.metrics.clone(),
+                    metrics: metrics.clone(),
                     started: std::time::Instant::now(),
                     outcome: Outcome::Cancelled,
                 })
             }
             Err(_) => {
-                self.metrics.rejected.fetch_add(1, Ordering::Relaxed);
+                metrics.rejected.fetch_add(1, Ordering::Relaxed);
                 Err(ConcurrencyLimit(self.max_concurrent))
             }
         }

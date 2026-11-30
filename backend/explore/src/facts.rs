@@ -244,7 +244,7 @@ pub(crate) async fn query(State(state): State<Arc<AppState>>, body: axum::body::
                 return Error::Facts(FactError::Invalid(message)).response()
             }
         };
-    let permit = match state.guard.try_acquire(request.timeout_ms) {
+    let permit = match state.guard.try_acquire_facts(request.timeout_ms) {
         Ok(permit) => permit,
         Err(_) => {
             return (
@@ -257,9 +257,15 @@ pub(crate) async fn query(State(state): State<Arc<AppState>>, body: axum::body::
     };
     // The job owns the permit and every lease through full response serialization.
     let epoch = state.fact_cursor_epoch.clone();
+    #[cfg(test)]
+    let before_execute = state.facts_before_execute.clone();
     let result = query_job::run_classified(
         permit,
         move |permit| {
+            #[cfg(test)]
+            if let Some(hook) = before_execute {
+                hook();
+            }
             let control = Control::new(permit);
             let result = execute(&request, &leases, &control, &epoch);
             match control.error.into_inner() {
@@ -932,17 +938,25 @@ mod tests {
         ))
     }
     async fn request(state: Arc<AppState>, body: Value) -> (StatusCode, Value) {
-        let response = router(state)
+        let response = post(state, "/api/facts", body).await;
+        response_json(response).await
+    }
+
+    async fn post(state: Arc<AppState>, path: &str, body: Value) -> Response {
+        router(state)
             .oneshot(
                 HttpRequest::builder()
                     .method("POST")
-                    .uri("/api/facts")
+                    .uri(path)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(body.to_string()))
                     .unwrap(),
             )
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    async fn response_json(response: Response) -> (StatusCode, Value) {
         let status = response.status();
         let bytes = to_bytes(response.into_body(), MAX_RESPONSE_BYTES + 1)
             .await
@@ -1249,6 +1263,134 @@ mod tests {
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
         assert_eq!(body["execution_complete"], false);
         assert!(body.get("records").is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn facts_lane_keeps_cypher_available_until_cancelled_worker_exits() {
+        use std::sync::{atomic::Ordering, mpsc, Mutex};
+        use std::time::Duration;
+        const BOUND: Duration = Duration::from_secs(10);
+        let fixture = Fixture::new();
+        let guard = Arc::new(CypherGuard::new(2, 60_000));
+        let mut state = AppState::new(
+            Arc::new(GraphRegistry::new(fixture.0.clone(), LoadMode::Mapped)),
+            guard.clone(),
+            "test".into(),
+            true,
+        );
+        state
+            .registry
+            .load("one", &fixture.graph("one", Some("s1")), None)
+            .unwrap();
+        let (entered, entry) = tokio::sync::oneshot::channel();
+        let (release, wait) = mpsc::channel();
+        let gate = Mutex::new(Some((entered, wait)));
+        state.facts_before_execute = Some(Arc::new(move || {
+            let first = gate.lock().unwrap().take();
+            if let Some((entered, wait)) = first {
+                entered.send(()).unwrap();
+                // Dropping the sender on a test failure also releases the worker.
+                let _ = wait.recv_timeout(BOUND);
+            }
+        }));
+        let state = Arc::new(state);
+        let selection = select(&["one"], 1);
+        let worker = tokio::spawn(request(state.clone(), selection.clone()));
+        tokio::time::timeout(BOUND, entry).await.unwrap().unwrap();
+
+        async fn assert_facts_busy(state: Arc<AppState>, selection: Value) {
+            let response = post(state, "/api/facts", selection).await;
+            assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+            assert_eq!(
+                response_json(response).await,
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    json!({"code":"facts_concurrency_limit","execution_complete":false})
+                )
+            );
+        }
+        assert_facts_busy(state.clone(), selection.clone()).await;
+        let (status, result) = response_json(
+            post(
+                state.clone(),
+                "/api/cypher",
+                json!({"query":"RETURN 1 AS ok"}),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["columns"], json!(["ok"]));
+        assert_eq!(
+            result["rows"],
+            json!([{"ok":1,"$metadata":{"graphIds":[]}}])
+        );
+        assert_eq!(result["rowCount"], 1);
+        assert_eq!(guard.metrics.rejected.load(Ordering::Relaxed), 0);
+        assert_eq!(guard.facts_metrics.active.load(Ordering::Relaxed), 1);
+        assert_eq!(guard.facts_metrics.rejected.load(Ordering::Relaxed), 1);
+
+        // Together the active facts worker and one Cypher permit fill the global limit.
+        let other = guard.try_acquire(None).ok().unwrap();
+        let response = post(
+            state.clone(),
+            "/api/cypher",
+            json!({"query":"RETURN 1 AS ok"}),
+        )
+        .await;
+        assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+        let (status, error) = response_json(response).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(error["code"], "cypher_concurrency_limit");
+        drop(other);
+
+        worker.abort();
+        assert!(worker.await.unwrap_err().is_cancelled());
+        assert_facts_busy(state.clone(), selection.clone()).await;
+        release.send(()).unwrap();
+        let recovered = tokio::time::timeout(BOUND, async {
+            loop {
+                let (status, body) = request(state.clone(), selection.clone()).await;
+                if status == StatusCode::OK {
+                    break body;
+                }
+                assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+                assert_eq!(body["code"], "facts_concurrency_limit");
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            recovered["records"][0]["record"]["roles"]["name"]["value"],
+            "one"
+        );
+        let metrics = router(state)
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/metrics")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(metrics.status(), StatusCode::OK);
+        let metrics = String::from_utf8(
+            to_bytes(metrics.into_body(), MAX_RESPONSE_BYTES)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        for sample in [
+            "graphite_facts_queries_active 0",
+            "graphite_facts_queries_completed_total{outcome=\"cancelled\"} 1",
+            "graphite_facts_queries_completed_total{outcome=\"success\"} 1",
+            "graphite_cypher_query_duration_seconds_count{outcome=\"success\"} 1",
+            "graphite_cypher_queries_rejected_total 1.0",
+        ] {
+            assert!(metrics.lines().any(|line| line == sample), "{sample}");
+        }
     }
 
     #[tokio::test]
