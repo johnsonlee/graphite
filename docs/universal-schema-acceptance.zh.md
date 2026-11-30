@@ -296,7 +296,7 @@ Linux/arm64 配对 `a65-dd9-b372-20261130-a` 以零退出码完成，七项 fron
 
 启动前检查覆盖整个宿主和 guest，并保留从启动前到终止的 74 份进程快照，最大间隔 10.63 秒。采样未观察到竞争的基准或编译器；宿主仍存在 mediaanalysisd／coreaudiod／autopilot 等日常后台活动。采样不能证明全程独占环境，文件系统缓存状态也未受控。本任务已完成工作的 idle Gradle daemon 经核实后在预检前退出；无关的长期 idle Graphite 服务保持运行。本轮未重启，也未从重试中挑选结果。
 
-运行后检查验证了冻结的干净源码及全部 28 个消费产物。guest 构建的候选 jar SHA-256 为 `90a33059d17b947707222507522b1bb7b54f594cb8797c33490f64695edcf4dd`；宿主构建的准备产物未参与测量。已确认 unit 终止且无残留 Java／frontend 进程。精简证据及独立审计位于 `/private/tmp/graphite-frontend328-run/`；精简归档 SHA-256 为 `6f19f39899468244701bfb36e302a8342d1fe55d989e1603e1a4a491f7069a63`。完整保存图仍保留在原始 guest 运行目录中。
+运行后检查验证了冻结的干净源码及全部 28 个消费产物。guest 构建的候选 jar SHA-256 为 `90a33059d17b947707222507522b1bb7b54f594cb8797c33490f64695edcf4dd`；宿主构建的准备产物未参与测量。已确认 unit 终止且无残留 Java／frontend 进程。精简证据及独立审计位于 `/private/tmp/graphite-frontend328-run/`；精简归档 SHA-256 为 `6f19f39899468244701bfb36e302a8342d1fe55d989e1603e1a4a491f7069a63`。包含完整保存图的整轮产物已迁移到 `/private/tmp/graphite-frontend328-preserved/run/`，以释放 guest 容量。删除 guest 副本前，独立的源／目标清单验证全部 3,579 个文件的长度、SHA-256、权限及修改时间一致，并确认当前 native／前端输入引用均不位于该目录内。迁移及容量收据位于 `/private/tmp/graphite-frontend328-preserved/`。
 
 ### `c0a17eaa` 的 hosted 验证
 

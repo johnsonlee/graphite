@@ -24430,7 +24430,13 @@ an unrelated long-lived idle Graphite service remained untouched. Post-run
 checks confirmed clean frozen source, all 28 consumed artifact seals and no
 remaining Java/frontend workload. Evidence: `/private/tmp/graphite-frontend328-run/analysis.json`;
 compact archive SHA-256 `6f19f39899468244701bfb36e302a8342d1fe55d989e1603e1a4a491f7069a63`.
-Raw saved graphs remain in guest run `a65-c0a17eaa-frontend-20261130-a`.
+The complete run including saved graphs was relocated from guest
+`a65-c0a17eaa-frontend-20261130-a` to
+`/private/tmp/graphite-frontend328-preserved/run/` to recover guest capacity.
+Independent source/destination inventories matched all 3,579 file lengths,
+SHA-256 values, modes and mtimes, and current native/frontend input references
+were verified outside that run before removing only the guest copy.
+Relocation and capacity receipts: `/private/tmp/graphite-frontend328-preserved/`.
 
 ### Attempt329 — buffer framed fact reads within the existing yield boundary (2026-11-30)
 
