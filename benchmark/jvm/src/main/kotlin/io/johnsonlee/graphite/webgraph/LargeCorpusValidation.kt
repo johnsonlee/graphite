@@ -395,25 +395,10 @@ internal class LargeCorpusValidation(private val baseline: CorpusBaseline) {
             val save = GraphStore::class.java.getMethod("saveBuild", Graph::class.java, factory.returnType,
                 Path::class.java, String::class.java)
             invoke(save, GraphStore, graph, active, output, null)
-            verifyFacts(output)
             return true
         }
 
-        private fun verifyFacts(output: Path) {
-            val bytes = Files.readAllBytes(output.resolve("graph.facts.catalog.json"))
-            val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-            check(Files.readString(output.resolve("graph.facts.catalog.sha256")) == "$digest\n")
-            val spec = JsonParser.parseString(bytes.toString(Charsets.UTF_8)).asJsonObject.getAsJsonObject("spec")
-            val counts = spec.getAsJsonArray("families").map { it.asJsonObject }.filter {
-                it.getAsJsonObject("definition").getAsJsonObject("id").get("namespace").asString == "graphite.jvm"
-            }.associate { it.getAsJsonObject("definition").getAsJsonObject("id").get("name").asString to it.get("count").asLong }
-            check(counts.getValue("ResolutionContext") == 1L)
-            for (family in listOf("ResolutionInput", "ClassDeclaration", "MethodDeclaration")) check(counts.getValue(family) > 0)
-            val run = spec.getAsJsonArray("runs").single { it.asJsonObject.get("producer").asString == "graphite-sootup" }.asJsonObject
-            val primary = run.getAsJsonObject("options").get("primary_input_sha256").asString
-            check(primary == inputHash && run.getAsJsonArray("inputs").any { it.asString == "sha256:$primary" })
-            println("PRODUCER_FACTS\t$input\t$digest\t$counts")
-        }
+        fun expectedFacts(output: Path) = SavedFacts(input, inputHash, output, factory != null)
 
         override fun close() { session?.close() }
 
@@ -437,6 +422,30 @@ internal class LargeCorpusValidation(private val baseline: CorpusBaseline) {
             productionSave.invoke(GraphStore, graph, output, 2, true)
             return true
         }
+    }
+
+    /** Original input bytes can be deleted before these harness-only checks execute. */
+    data class SavedFacts(val input: Path, val inputHash: String, val output: Path, val expected: Boolean) {
+        fun verify() {
+            if (!expected) {
+                check(Files.notExists(output.resolve("graph.facts.catalog.json"))) { "Unexpected fact catalog: $output" }
+                return
+            }
+            val bytes = Files.readAllBytes(output.resolve("graph.facts.catalog.json"))
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            check(Files.readString(output.resolve("graph.facts.catalog.sha256")) == "$digest\n")
+            val spec = JsonParser.parseString(bytes.toString(Charsets.UTF_8)).asJsonObject.getAsJsonObject("spec")
+            val counts = spec.getAsJsonArray("families").map { it.asJsonObject }.filter {
+                it.getAsJsonObject("definition").getAsJsonObject("id").get("namespace").asString == "graphite.jvm"
+            }.associate { it.getAsJsonObject("definition").getAsJsonObject("id").get("name").asString to it.get("count").asLong }
+            check(counts.getValue("ResolutionContext") == 1L)
+            for (family in listOf("ResolutionInput", "ClassDeclaration", "MethodDeclaration")) check(counts.getValue(family) > 0)
+            val run = spec.getAsJsonArray("runs").single { it.asJsonObject.get("producer").asString == "graphite-sootup" }.asJsonObject
+            val primary = run.getAsJsonObject("options").get("primary_input_sha256").asString
+            check(primary == inputHash && run.getAsJsonArray("inputs").any { it.asString == "sha256:$primary" })
+            println("PRODUCER_FACTS\t$input\t$digest\t$counts")
+        }
+
     }
 
     fun verify() {
@@ -495,6 +504,7 @@ internal class LargeCorpusValidation(private val baseline: CorpusBaseline) {
             val saveStart = phaseStart()
             val productionIndexPrepared = build.save(sourceGraph, output)
             val saveMillis = elapsedMillis(saveStart)
+            build.expectedFacts(output).verify()
             val callSiteIndex = output.resolve(CALL_SITE_INDEX_FILE)
             val callSiteIndexBytes = if (Files.isRegularFile(callSiteIndex)) Files.size(callSiteIndex) else 0L
             if (productionIndexPrepared) {

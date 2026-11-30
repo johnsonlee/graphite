@@ -21,6 +21,14 @@ impl Forks {
         if !cfg!(target_os = "linux") {
             return account;
         }
+        #[cfg(target_os = "linux")]
+        {
+            let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+            if ticks > 0 {
+                spec.env
+                    .insert("GRAPHITE_PHASE_CLK_TCK".into(), ticks.to_string().into());
+            }
+        }
         let create = (|| -> Result<PathBuf> {
             let parent = if let Some(explicit) =
                 std::env::var_os("GRAPHITE_BENCHMARK_CGROUP_PARENT")
@@ -135,6 +143,7 @@ mod tests {
                 .env("GRAPHITE_PHASE_ROOT", "/sys/fs/cgroup")
                 .env("GRAPHITE_PHASE_LEAF", "/sys/fs/cgroup")
                 .env("GRAPHITE_PHASE_ERROR", "fake-success")
+                .env("GRAPHITE_PHASE_CLK_TCK", "stale-clock")
                 .env("GRAPHITE_PHASE_JAVA_FILE", "/dev/null")
                 .status()
                 .unwrap();
@@ -165,8 +174,12 @@ mod tests {
             .filter(|s| s.starts_with("GRAPHITE_PHASE_"))
             .collect();
         if cfg!(target_os = "linux") {
-            assert_eq!(internal.len(), 1);
-            assert!(internal[0].starts_with("GRAPHITE_PHASE_ERROR=not a cgroup v2 directory"));
+            assert_eq!(internal.len(), 2);
+            assert!(internal.contains(&"GRAPHITE_PHASE_ERROR=not a cgroup v2 directory"));
+            let clock = format!("GRAPHITE_PHASE_CLK_TCK={}", unsafe {
+                libc::sysconf(libc::_SC_CLK_TCK)
+            });
+            assert!(internal.contains(&clock.as_str()));
         } else {
             assert!(internal.is_empty());
         }

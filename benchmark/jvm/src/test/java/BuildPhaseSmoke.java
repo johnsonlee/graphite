@@ -28,6 +28,9 @@ class BuildPhaseSmoke {
         }
         if (!row.get("executionValid").getAsBoolean() || row.get("peakProcessRssBytes").getAsLong() <= 0)
             throw new AssertionError("missing successful fork observation");
+        if (row.get("forkProcessCpuSeconds").getAsDouble() < 0 ||
+                row.getAsJsonObject("rssEndBytes").get("RssFile").getAsLong() < 0)
+            throw new AssertionError("missing fork-only CPU or boundary RSS");
         if (mode.equals("unavailable")) {
             if (!row.get("cpuSeconds").isJsonNull() || !row.getAsJsonObject("issues").has("cpuStart"))
                 throw new AssertionError("missing cgroup reported as CPU");
