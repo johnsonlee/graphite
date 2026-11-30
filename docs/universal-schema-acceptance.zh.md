@@ -595,3 +595,17 @@ a65 和 `26b87f7a` 的私有诊断版本分别在 BASE64 和 HEAD64 上，以并
 ### 实际 JVM producer 到 Rust CLI 交接
 
 此前未实际执行的 producer 集成现已通过，输入为新生成的 JVM 图。`ProducerSchemaBuildTest.nativeAndUnfamiliarFamiliesSurviveActualBuildAndBothBuilders` 在当前封存 JVM 源码上实际运行，覆盖生产 SootUp 建图及扩展 service 加载。随后，既有 Rust 集成测试可执行文件通过真实 CLI 消费其 31 个封存文件，验证陌生的 `VisibleClass`、其 context 引用、类 descriptor 及两个重载方法头。运行前后，31 项 fixture 和 39 项 Rust 源码封存信息全部一致；没有将跳过测试或替代 fixture 算作验证。producer 证据为 `/private/tmp/graphite-jvm-node-read-review/producer-v7.1/receipt.json`；consumer 证据为 `/private/tmp/graphite-p5-jvm-consumer/receipt.json`，日志 SHA-256 为 `1d048de6e8746d77d65ff1712d28b434ff7a1239a3854f1155d844dc329ed3f7`。这关闭了该项提前返回的验证缺口，不代表整个产品或性能验收完成。
+
+### 294f real64：完整性预算导致可用性失败
+
+精确的 `294f301f` release 通过保留的有效/损坏 300-CallSite fixture 上的 14 项 HTTP 检查：有效响应与原 typed JSON 相同，六条普通 Cypher 查询以 `500 cypher_integrity_failed` 拒绝损坏记录，严格 facts 返回 `500 facts_integrity_failed`，没有部分成功结果。release 准备最初因旧脚本假定 Cargo 缓存中只有一份二进制 fingerprint 而停止；失败已保留，随后通过设备/inode 将已构建 ELF 唯一匹配到其带 hash 的产物，再完成封存。修正之前没有进行测量。
+
+随后与 a65 配对的 real64 运行，在候选首组四个并发请求中发生可用性失败。每个请求实际选择同一组 64 张图，在 a65 上均成功返回零行。候选的 `zero/global-wide-four-properties`、`zero/global-wide-name-pair` 和 `zero/global-wide-caller-class` 返回完整 HTTP 429，错误为 `cypher_integrity_budget_exceeded`，触及未改变的 100,000,000 次 checkpoint 上限。`zero/global-wide-class-pair` 在完整响应到达前断开；这是传输失败，不是第四个已观察到的 429。协议随即停止，没有候选 warmup、pressure、isolated 或 capacity 结果。全部 4,609 份基线响应及四次候选请求均已保留。候选资源窗口标为无效，不能据此评定查询延迟或资源恢复。cgroup OOM 计数保持为零。该结果不能成为提高上限或削弱必需域校验的理由。
+
+证据：`/private/tmp/graphite-a65-294f301f-explicit-native/failure-audit.json`；原始归档 SHA-256 为 `73a0ec56249170c67055c864b5e5b0a6efb381c3cd40f7f0e1fa6d0467036a83`。输入清单包含 19,438,099 个物理节点和 5,051,914 个 CallSite。源码检查发现引用目标的重复 framing 可消除，但失败回执没有将 checkpoint 次数归因到具体循环或图位置；不能由该源码检查推导性能因果结论。
+
+### 下游 CI 错误分类与 fixture 选择修正
+
+Hosted `294f301f` 的 TCK 编译及两个 Rust 平台检查因 probe 对 `CypherError` 的穷举匹配漏掉三个新变体而停止。修正后的 probe 明确报告完整性、不支持的数据及完整性预算错误，不伪造标准 TCK 诊断。在冻结的 `294f301f` 上仅加入该文件后，13 项测试及包级 all-target Clippy 通过；主代理核对了源码及 `/private/tmp/graphite-294f-tck-fix/receipt.json` 中八项证据 hash。这不表示官方场景全集已经运行。最初的离线依赖缓存缺失和 hosted 失败日志均予以保留。
+
+Rust workflow 的真实 fixture 阶段现改为一次运行完整 Cypher library，替代十二次分散选择。这会实际执行已修复、但在最初不带 fixture 的单元测试阶段提前返回的模块。既有 storage/CLI/Explore 及前置类型 fixture 检查保留。YAML 和 shell 语法检查通过；同等的完整 library 命令已在本地实际通过全部 436 项测试，但 workflow 修改本身仍待 hosted 执行。
