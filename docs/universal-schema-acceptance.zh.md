@@ -6,7 +6,17 @@
 
 ## 当前验收状态
 
-候选 `26b87f7a` 已通过 native 64 图正确性与容量验证。六项资源限制中五项通过，加载的两项资源限制均通过，首用 CPU 增加 0.18 秒（12.245%）。两种并发度下分组与 WITH 的 p50/p95 均改善，其他逐查询延迟回归仍未解决。Attempt 064 的 29 项带真实 fixture 的分区测试及完整的 414 项 Cypher 库测试均已通过。`691c7734` 原始构建套件因 guest 临时文件系统空间耗尽而失败；随后使用不变产物单独补齐了缺失的三项完整 JAR 正确性检查。原始已完成 real64 阶段的 CPU 和 RSS 观测均超过各自独立的 5% 上限。原始失败套件保持不变，构建回归尚未恢复。各项 hosted 结果仍只适用于各自记录的版本。实现集中在 [#238](https://github.com/johnsonlee/graphite/pull/238)，唯一前置 PR 为 [#239](https://github.com/johnsonlee/graphite/pull/239)。下文提及 #237 和 #240 的段落记录的是后来合并到 #239 的历史工作；两者均已关闭。以下记录保留各原始版本的结果与失败。
+**验收尚未完成。当前直接阻断是完整性预算下合法查询的可用性，优先于延迟/资源验收。** 已发布的 `294f301f` 通过损坏记录 HTTP 复现及本地运行时检查，但 real64 首组四个查询失败。原始请求使用无标签的 `MATCH (n)`，覆盖 64 张图中的所有节点种类：三个返回 100,000,000 次 checkpoint 预算错误，一个在完整响应前断开。候选没有进入 warmup/pressure。这些不是成功的空结果，也不能作为有效性能样本。
+
+| 要求 | 最新证据及待完成工作 |
+| --- | --- |
+| 受检查 legacy 查询的语义与兼容性 | P5 修正通过封存的 JVM/Rust 测试、覆盖率/静态检查及实际 JVM producer → Rust CLI 交接。详细结果及保留的失败见下文。这不能证明 real64 可用性。 |
+| 消除重复校验工作 | 本地候选 `49f88789`（Attempt 071）复用成功的引用目标 framing，不跳过完整语义检查，不改变预算。14 项定向用例、250 项存储测试、436 项 Cypher 测试及 Clippy 通过。原始四请求 real64 诊断已准备，但因另一项 benchmark 占用主机尚未运行。不宣称恢复。 |
+| 下游 CI | Hosted JVM、Apple 和 JavaScript 检查已在 `294f301f` 上通过，benchmark 因同一完整性预算错误而失败。Rust/TCK 因漏掉三个错误变体而编译失败。`cd23ceff` 已在本地修正分类及真实 fixture 测试选择；13 项 probe 测试和包级 Clippy 通过，但官方 TCK 场景全集及更新后的 workflow 仍须 hosted 执行。旧 head 的成功不能验证新候选。 |
+| 原生资源及逐查询延迟约束 | 最近完整结束的 `a65`→`26b87f7a` 配对通过正确性/容量及六项中的五项资源限制，但首用 CPU 增加 0.18 秒（12.245%），逐查询延迟仍有回归。失败的 `294f301f` 候选窗口不能将这些未解决结果替换为通过。 |
+| JVM 构建/保存约束 | `691c7734` 套件的临时文件系统失败予以保留；不变产物的补充运行完成了缺失的三项完整 JAR 正确性检查。其已完成 real64 测量中，CPU 与 RSS 均超出各自独立的 5% 上限。构建恢复仍未证明。 |
+
+实现仍集中在 [#238](https://github.com/johnsonlee/graphite/pull/238)，唯一前置为 [#239](https://github.com/johnsonlee/graphite/pull/239)。#237 和 #240 已关闭并合并到 #239。以下按时间记录证据：各项发现与成功结果仅适用于所列快照，不自动适用于当前候选。
 
 ## 冻结候选：7842236d
 
@@ -609,3 +619,9 @@ a65 和 `26b87f7a` 的私有诊断版本分别在 BASE64 和 HEAD64 上，以并
 Hosted `294f301f` 的 TCK 编译及两个 Rust 平台检查因 probe 对 `CypherError` 的穷举匹配漏掉三个新变体而停止。修正后的 probe 明确报告完整性、不支持的数据及完整性预算错误，不伪造标准 TCK 诊断。在冻结的 `294f301f` 上仅加入该文件后，13 项测试及包级 all-target Clippy 通过；主代理核对了源码及 `/private/tmp/graphite-294f-tck-fix/receipt.json` 中八项证据 hash。这不表示官方场景全集已经运行。最初的离线依赖缓存缺失和 hosted 失败日志均予以保留。
 
 Rust workflow 的真实 fixture 阶段现改为一次运行完整 Cypher library，替代十二次分散选择。这会实际执行已修复、但在最初不带 fixture 的单元测试阶段提前返回的模块。既有 storage/CLI/Explore 及前置类型 fixture 检查保留。YAML 和 shell 语法检查通过；同等的完整 library 命令已在本地实际通过全部 436 项测试，但 workflow 修改本身仍待 hosted 执行。
+
+### 294f hosted 结果及反馈缺口
+
+已发布的 `294f301f` JVM、Apple 和 JavaScript workflow 均成功结束。Rust/TCK 在此前已定位的错误穷举匹配处失败。Hosted benchmark 完成了两臂前端的 real64、Tika/Hive/Kotlin 正确性/读回及 4 GiB 门禁，随后在候选原生执行中失败。针对性检查原始 artifact 确认两份完整响应为 100,000,000 次检查上限下的 `cypher_integrity_budget_exceeded`；另两个请求在运行中止期间断开，后续容量验证没有执行。这与本地观察到的可用性阻断相同，不表示性能恢复。证据：`/private/tmp/graphite-294f-ci/benchmark-failure-summary.json`；原始 artifact SHA-256 为 `3465c3629b56380637ce7e5b1a2162dbb06d2c2adea3311380917fc96d018220`。该针对性失败诊断不是完整原始证据正确性审计。
+
+在 30 分钟反馈节点，job 仍在运行，REST 日志接口返回 404，实时浏览器日志只显示四行构建准备信息。子任务日志被重定向到文件，要到最后上传 artifact 才可见。下一版 workflow 增加有界观察进程，仅跟踪两份固定 JMH stdout 文件，按 arm 转发真实 benchmark/语料阶段标记。不改变可信测量控制器，也不增加探活请求。其少量轮询/IO 开销意味着 hosted 时间数据仍仅供报告。原有运行始终保留。
