@@ -24694,3 +24694,97 @@ Attempts 334 to 336 by the declared four-arm protocol recorded with Attempt336.
 
 **Decision: kept.** It removes a per-node cost #229 added and the counts show nothing else
 moving in the engine.
+
+### Attempt335 — an optional count reads its short rows in order and finishes each group from a row that has the keys (2026-11-30)
+
+**Operation and workload:** Cypher execution of `OPTIONAL MATCH (a)-[:DATAFLOW]->(b) WITH
+a.graphId AS graph, a AS source, count(b) AS degree` over native graphs (the compact path of
+`optional_groups.rs`); `bi-dataflow-optional-sinks` of the harness's `complex` workload, the
+slowest query it has (about 15.5 s over the 64 graphs at concurrency 1), and the one the
+review's comparison had slower.
+
+**Hypothesis.** The source of this path is the base's, byte for byte, and Attempt334 leaves
+its count where the parent's was (+0.28% over the base, which by function is
+`indexmap`'s `insert_unique` no longer inlined into `consume`, libc and the allocator). What
+the path does per CallSite is the same in every arm, and most of it is not counting: 20,000
+instructions a CallSite for the request, of which the fused clause spends 3,676 finishing a
+group and 1,971 counting a row (the parent's figures). Three things in it are work the result
+does not need:
+
+- *Five hashed lookups a seed.* The rows it reads hold the source, the provenance and at
+  most the target, and an `IndexMap` of two or more entries hashes a name (SipHash) before
+  it compares one key: `contains_key(target)`, `contains_key(weight)` and `get(source)` at
+  admission, `get(source)` and `get(target)` at the count. A row this short answers by
+  comparing its keys in order.
+- *A row built from its pairs per group.* `Row::from` of three pairs hashes three names,
+  the provenance is then inserted (a fourth hash, and the table grows for it), and the
+  group's own provenance row is dropped. Every finished row has the same keys in the same
+  order, so a copy of a row that already has them hashes nothing; its values are set by
+  position and the provenance is moved out of the group, not cloned.
+- *A null written into every sink's row.* A seed no edge leaves had the target inserted as
+  null (a `String`, a hash, an insertion) so that the count could read it back as zero.
+
+**Parent:** Attempt334 (`0e65b971…177af696`). **Base:** `70f908c`. **Candidate:**
+`487d1610…263ae1ac` (`cargo build --release --locked -p graphite-cli`, rustc 1.97.0).
+**Method:** Attempt334's (8 graphs, one callgrind process at a time): 652,363 CallSites,
+392,918 of their DATAFLOW edges, 259,445 sinks.
+
+| `bi-dataflow-optional-sinks`, one request, 8 graphs | base | parent | candidate |
+| --- | ---: | ---: | ---: |
+| whole request | 13,031,510,059 | 13,068,528,755 | 10,926,139,460 |
+| the fused clause (`try_execute`, inclusive) | 7,842,067,984 | 7,872,194,668 | 5,748,227,403 |
+| of it, finishing the groups | 2,398,017,607 | 2,398,317,016 | 1,142,539,406 |
+| of it, counting the rows (both callers) | 1,265,767,475 | 1,286,088,113 | 957,851,196 |
+| a sink's null written into its row | 92,881,310 | 92,881,310 | 0 |
+| the seed match before the clause | 1,963,009,543 | 1,960,399,728 | 1,944,659,911 |
+| the projection after it | 3,224,068,361 | 3,233,637,158 | 3,231,644,375 |
+
+| Case, 8 graphs, one request | base | parent | candidate |
+| --- | ---: | ---: | ---: |
+| `bi-caller-dependency-rollup` | 4,229,881,718 | 4,236,816,994 (+0.164%) | 4,235,750,799 (+0.139%) |
+| `bi-global-target-support` | 4,958,795,413 | 4,963,751,204 (+0.100%) | 4,959,377,820 (+0.012%) |
+| `bi-two-hop-dataflow` | 8,375,672,765 | 8,395,803,688 (+0.240%) | 8,340,036,062 (−0.425%) |
+| `bi-dataflow-degree-histogram` | 7,126,333,987 | 7,139,838,776 (+0.190%) | 7,104,781,724 (−0.302%) |
+| `bi-dataflow-optional-sinks` | 13,031,510,059 | 13,068,528,755 (+0.284%) | 10,926,139,460 (−16.156%) |
+| `bi-dependency-co-use` | 3,210,083,715 | 3,215,027,478 (+0.154%) | 3,212,083,074 (+0.062%) |
+
+The request executes 2,105 M fewer instructions than the base, 16.2%: a group is finished in
+1,751 where it took 3,676, a row counted in 1,468 where it took 1,971, and the admission
+lookups (462.5 M in the base and the parent) no longer appear as calls. The two traversal
+cases move by 0.5 to 0.7% against the parent although nothing they execute was edited: with
+this change the compiler inlines the drop of a row into the matcher (`drop_glue` of a row,
+147.7 M of its own in the parent's two-hop request, is gone as a function and the matcher's
+functions hold 107 M more). That is the compiler's doing in either direction and is not
+claimed. What remains over the base in the three roll-ups is inside jemalloc and `memcmp`
+(Attempt334's record).
+
+**Change.** `short_get` (a row of at most four entries is compared key by key, a longer one
+asks the map) replaces the five lookups; `finish` copies one of two template rows (with and
+without the provenance key), sets `graph`, `source` and `degree` by position and moves the
+provenance out of the group with `swap_remove`; an unmatched seed is counted by
+`consume_unmatched` with an increment of zero, without touching its row. The generic path
+(any other projection, a property graph, a work budget) is untouched.
+
+**Correctness and stability.** The path's existing differentials compare it with the
+streaming path and with the original clause boundaries; two tests are added.
+`a_short_row_answers_a_lookup_as_the_map_does` holds `short_get` to the map on every length
+on both sides of the bound, every position and absent keys.
+`compact_counts_read_rows_of_any_width_and_decline_what_the_original_declines` runs seeds of
+one to seven bindings with the source first, in the middle and last, with and without
+provenance, duplicated, matched and sinks, against both references, checks the keys and
+their order in every finished row, and checks that a seed already binding the target or
+carrying a weight is declined wherever that key sits. Six mutations each fail at least two
+tests: a lookup that finds another key, a wide row that answers nothing, the provenance
+dropped, a sink counted as one, two columns exchanged, the provenance placed first. The
+1,106 workspace tests, clippy and rustfmt pass; so do the 991 tests of the four Rust crates
+in release with every fixture variable CI sets, `parity.py` (1,057 checks against the Kotlin
+server), `mcp-smoke.py` (41), the 238-case CLI differential on both fixtures and
+`completeness-e2e.py`. The six responses are byte-identical to the base's.
+
+**Loading.** Not on this path: 44,034,193,401 instructions for four base-built graphs
+(Attempt334 44,034,068,262) and 44,015,402,090 for the v2.15.0-built four (44,015,509,184).
+
+**Query p50/p95, end-to-end time, CPU, RSS.** Measured on the cumulative candidate of
+Attempts 334 to 336 by the declared four-arm protocol recorded with Attempt336.
+
+**Decision: kept.**
