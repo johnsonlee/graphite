@@ -475,8 +475,7 @@ const RULES: &[Rule<'static>] = &[
         head_response_sha256: "e5733b9b2410aa383ad45bac0f4c9886057e59a4caa2b4699f5f66fe7ee7112c",
         reason: "PR #226: Constant rows that read 0 for a class literal now read its JVM descriptor (for example Ljavax/xml/validation/SchemaFactory;)",
     },
-    // PR #229 (head 62e6fa3, base main eb36260; identities as run 46472199526 prepared them, the 73
-    // observations as run 46449878473 on 10c6474, its last commit of product code): each build
+    // PR #229 (head 62e6fa3, base main eb36260), run 46472199526, second attempt: each build
     // numbers its nodes from 1
     // (NodeId.numbered). First bound to e430f25 on main 70f908c (run 46131454116, #230); main then took
     // #231 (docs) and #229 merged it (d7b50af and afb6c33, run 46136817969, #232); 958e69a (run
@@ -497,9 +496,9 @@ const RULES: &[Rule<'static>] = &[
     // and 7a7f4ca (run 46438835793) add their measurements to the documents and no product code.
     // Attempt337 (a row of a few bindings looked up in order wherever a query asks it by name)
     // answers every query with the same bytes and changes no graph (10c6474, run 46449878473);
-    // 62e6fa3 adds its measurements to the documents and no product code (run 46472199526 computed
-    // its identity and then lost the head's JMH build to an HTTP 429 from Maven Central, so it holds
-    // no observations of its own). The same four response
+    // 62e6fa3 adds its measurements to the documents and no product code (the first attempt of run
+    // 46472199526 lost the head's JMH build to an HTTP 429 from Maven Central and holds no
+    // observations; the second attempt completed). The same four response
     // digests on its earlier heads against main 70f908c: c428401 (run
     // 46091056203), 2d1a62b (run 46094928338), 7588730 (run 46122244274), ad68bda (run 46127991835),
     // and on runs 45833728909 and 46001831978.
@@ -869,7 +868,7 @@ mod tests {
 mod pr229_approval {
     use super::*;
 
-    /// main eb36260 and #229 62e6fa3, as run 46472199526 prepared them.
+    /// main eb36260 and #229 62e6fa3, as run 46472199526 computed them.
     const BASE: &str = "21de43110821fcade4b520e46341a8a980e8fc8cb94a48a2b05a82c0c38e705d";
     /// main 70f908c, the base of the earliest heads: not approved with this head.
     const OLD_BASE: &str = "981eeea3494460f75577260a8beb9296aceafa3c64e37ba96f3e055ff1c0ca75";
@@ -902,10 +901,11 @@ mod pr229_approval {
     ];
     const REVIEWED: [&str; 2] = ["shape-id-lookup", "shape-traverse-filtered"];
 
-    /// Every observation of run 46449878473's `results/native/semantic-transitions.json` (runs
+    /// Every observation of the second attempt of run 46472199526's
+    /// `results/native/semantic-transitions.json` (runs
     /// 46094928338's, 46122244274's, 46127991835's, 46131454116's, 46136817969's, 46164101996's,
     /// 46202373344's, 46220570248's, 46250880770's, 46281941164's, 46286030899's, 46366600788's,
-    /// 46433102562's and 46438835793's are the same 73, row for row), in
+    /// 46433102562's, 46438835793's and 46449878473's are the same 73, row for row), in
     /// its order: (case, base query, head query, base response, head response) SHA-256.
     const PR229_OBSERVATIONS: &[(&str, &str, &str, &str, &str)] = &[
         (
