@@ -6,13 +6,13 @@
 
 ## 当前验收状态
 
-**验收尚未完成。当前直接阻断是完整性预算下合法查询的可用性，优先于延迟/资源验收。** 已发布的 `294f301f` 通过损坏记录 HTTP 复现及本地运行时检查，但 real64 首组四个查询失败。原始请求使用无标签的 `MATCH (n)`，覆盖 64 张图中的所有节点种类：三个返回 100,000,000 次 checkpoint 预算错误，一个在完整响应前断开。候选没有进入 warmup/pressure。这些不是成功的空结果，也不能作为有效性能样本。
+**验收尚未完成。当前直接阻断是完整性预算下合法查询的可用性，优先于延迟/资源验收。** 最新 hosted `09836165` 运行的首组四个跨 64 图、覆盖全部节点种类的请求仍然失败：两个完整 HTTP 429 响应报告了不变的 100,000,000 次 checkpoint 上限，另两个连接在完整响应前关闭。对应 hosted 基线 `b372b054` 的四个请求均成功返回零行。候选未执行 warmup/pressure/isolated/capacity。这些不是成功的空结果，也不能作为有效性能样本。此前本地 `a65`→`294f301f` 的失败仍保留在下文。
 
 | 要求 | 最新证据及待完成工作 |
 | --- | --- |
 | 受检查 legacy 查询的语义与兼容性 | P5 修正通过封存的 JVM/Rust 测试、覆盖率/静态检查及实际 JVM producer → Rust CLI 交接。详细结果及保留的失败见下文。这不能证明 real64 可用性。 |
-| 消除重复校验工作 | 本地候选 `49f88789`（Attempt 071）复用成功的引用目标 framing，不跳过完整语义检查，不改变预算。14 项定向用例、250 项存储测试、436 项 Cypher 测试及 Clippy 通过。原始四请求 real64 诊断已准备，但因另一项 benchmark 占用主机尚未运行。不宣称恢复。 |
-| 下游 CI | Hosted JVM、Apple 和 JavaScript 检查已在 `294f301f` 上通过，benchmark 因同一完整性预算错误而失败。Rust/TCK 因漏掉三个错误变体而编译失败。`cd23ceff` 已在本地修正分类及真实 fixture 测试选择；13 项 probe 测试和包级 Clippy 通过，但官方 TCK 场景全集及更新后的 workflow 仍须 hosted 执行。旧 head 的成功不能验证新候选。 |
+| 消除重复校验工作 | 本地候选 `49f88789`（Attempt 071）复用成功的引用目标 framing，不跳过完整语义检查，不改变预算。14 项定向用例、250 项存储测试、436 项 Cypher 测试及 Clippy 通过。原始输入的本地诊断仍已准备，但受另一项 benchmark 占用主机阻断。其 hosted `09836165` 运行现已因同一预算错误而失败。Attempt 072 正在独立进行远程正确性检查，不宣称恢复。 |
+| 下游 CI | Hosted JVM、Apple 和 JavaScript 检查已在 `294f301f` 上通过，benchmark 因同一完整性预算错误而失败。Rust/TCK 因漏掉三个错误变体而编译失败。`cd23ceff` 已修正分类及真实 fixture 测试选择；13 项本地 probe 测试和包级 Clippy 通过，hosted TCK workflow 现已在 `09836165` 上通过。其观察器 smoke/harness job 及完整 Rust、JVM workflow 也已通过；配对 benchmark 已因同一预算错误而失败。旧 head 的成功不能验证新 head 尚未完成的检查。 |
 | 原生资源及逐查询延迟约束 | 最近完整结束的 `a65`→`26b87f7a` 配对通过正确性/容量及六项中的五项资源限制，但首用 CPU 增加 0.18 秒（12.245%），逐查询延迟仍有回归。失败的 `294f301f` 候选窗口不能将这些未解决结果替换为通过。 |
 | JVM 构建/保存约束 | `691c7734` 套件的临时文件系统失败予以保留；不变产物的补充运行完成了缺失的三项完整 JAR 正确性检查。其已完成 real64 测量中，CPU 与 RSS 均超出各自独立的 5% 上限。构建恢复仍未证明。 |
 
@@ -625,3 +625,15 @@ Rust workflow 的真实 fixture 阶段现改为一次运行完整 Cypher library
 已发布的 `294f301f` JVM、Apple 和 JavaScript workflow 均成功结束。Rust/TCK 在此前已定位的错误穷举匹配处失败。Hosted benchmark 完成了两臂前端的 real64、Tika/Hive/Kotlin 正确性/读回及 4 GiB 门禁，随后在候选原生执行中失败。针对性检查原始 artifact 确认两份完整响应为 100,000,000 次检查上限下的 `cypher_integrity_budget_exceeded`；另两个请求在运行中止期间断开，后续容量验证没有执行。这与本地观察到的可用性阻断相同，不表示性能恢复。证据：`/private/tmp/graphite-294f-ci/benchmark-failure-summary.json`；原始 artifact SHA-256 为 `3465c3629b56380637ce7e5b1a2162dbb06d2c2adea3311380917fc96d018220`。该针对性失败诊断不是完整原始证据正确性审计。
 
 在 30 分钟反馈节点，job 仍在运行，REST 日志接口返回 404，实时浏览器日志只显示四行构建准备信息。子任务日志被重定向到文件，要到最后上传 artifact 才可见。下一版 workflow 增加有界观察进程，仅跟踪两份固定 JMH stdout 文件，按 arm 转发真实 benchmark/语料阶段标记。不改变可信测量控制器，也不增加探活请求。其少量轮询/IO 开销意味着 hosted 时间数据仍仅供报告。原有运行始终保留。
+
+### 09836165 hosted TCK 与观察器验证
+
+Cypher TCK workflow [46464022462](https://github.com/johnsonlee/graphite/actions/runs/46464022462) 已在 `09836165` 上成功结束，关闭了该版本此前的 probe 编译阻断。这项 hosted 结果补充了本地 13 项 probe 测试证据，但不证明原生 real64 可用性或性能。新增观察器 smoke 步骤及其完整 harness job [142007647030](https://github.com/johnsonlee/graphite/actions/runs/46464022667/job/142007647030) 也已通过。完整 Rust workflow [46464022574](https://github.com/johnsonlee/graphite/actions/runs/46464022574) 随后通过，包括真实 fixture 的完整 Cypher library 和互操作阶段。JVM workflow [46464022291](https://github.com/johnsonlee/graphite/actions/runs/46464022291) 也已通过。最新检查时，配对 benchmark 仍在运行，不将这项未完成检查视为成功。保留正在执行的 workflow，不因这次证据更新而重新启动。
+
+2026-11-30 16:58 UTC 检查 benchmark job `142008361488` 的实时日志，已显示基线端 real64、完整 Tika 和完整 Hive 的实际 benchmark 标记。这证明观察器在 hosted 运行中确实转发了前端阶段，不仅通过了模拟 workflow smoke。标记只表示进入对应阶段，不代表正确性通过或性能验收；当时尚无可见的候选原生阶段结果。
+
+### 09836165 hosted 可用性失败
+
+已结束的 benchmark [46464022667](https://github.com/johnsonlee/graphite/actions/runs/46464022667) 失败。主代理独立读取了候选四份收据及响应体：两个完整 HTTP 429 响应含 `cypher_integrity_budget_exceeded` 与 `maxIntegrityChecks: 100000000`；另两个 HTTP 状态未知、响应不完整且响应体为零字节。对应基线请求返回 HTTP 200、零行。这里的基线是 `b372b054`，不是已接受的性能基线 `a65`。
+
+保留的 artifact 审计核对了 4,409 份基线收据与四次候选尝试的长度及 SHA-256。两臂前端均在 4 GiB 下完成 real64 和三项完整 JAR 用例，OOM 计数未增加。候选原生三项资源窗口的 `executionValid` 均为 `false`，后续候选阶段未执行。这证明 Attempt 071 后可用性问题仍未解决，不代表它毫无增量收益，也不是对 Attempt 072 的性能结论。证据：`/private/tmp/graphite-09836165-ci/audit.json`；原始 artifact SHA-256 为 `4f6c5b66f02de027fddd7587ec475dd9284e7902052f2a93548b7a5e162a5e44`。
