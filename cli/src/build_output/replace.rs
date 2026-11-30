@@ -564,6 +564,7 @@ mod tests {
                 let locked = File::open(&lock).unwrap();
                 locked.try_lock().unwrap();
                 assert!(!recover(&output), "another recoverer holds the same inode");
+                locked.unlock().unwrap();
                 drop(locked);
 
                 let owner = lock.join("owner.pid");
