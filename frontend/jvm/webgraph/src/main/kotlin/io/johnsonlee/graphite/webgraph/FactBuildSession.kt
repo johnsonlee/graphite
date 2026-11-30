@@ -244,13 +244,7 @@ private const val MAX_OPEN_SPOOLS = 16
 private const val LOCAL_RECORDS = "graphite.session.local-records"
 private const val LOCAL_NODES = "graphite.session.local-nodes"
 
-internal fun canonicalBytes(value: Map<String, Any?>) = FactJson.bytes(canonical(value)!!)
-
-private fun canonical(value: Any?): Any? = when (value) {
-    is Map<*, *> -> value.entries.associate { (k, v) -> k as String to canonical(v) }.toSortedMap()
-    is Iterable<*> -> value.map(::canonical)
-    else -> value
-}
+internal fun canonicalBytes(value: Map<String, Any?>) = FactJson.canonicalBytes(value)
 
 private fun MessageDigest.component(bytes: ByteArray) {
     update(ByteBuffer.allocate(Int.SIZE_BYTES).putInt(bytes.size).array())

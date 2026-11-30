@@ -24299,3 +24299,101 @@ The completed archive SHA-256 is
 `b06682cf4d4bd6c81a532c23fc5561433e5c6b369b99ad8044b93663419f8cd3`;
 the separately retained graph-manifest archive SHA-256 is
 `b067d9629fca3f1d4470ea88a6fa9ab8f5d693bf822f3b14e84b6783c4a97d8a`.
+
+### Attempt328 — write canonical fact JSON without a duplicate object tree (2026-11-30)
+
+**Evidence and hypothesis.** The retained 7e real64 JFR diagnostic observed
+`Submission.append → FactWire.encodeRecord → canonicalBytes → canonical`.
+`canonical` had 102 execution samples and approximately 6.10 GB of inclusive
+allocation-sample weight; `canonicalBytes` had approximately 8.05 GB. These
+weights overlap and are neither retained heap/RSS nor measured savings. There
+is no baseline JFR, and the diagnostic overlapped another compilation during
+part of its run. Attempts326/327 still have unproven incremental benefits.
+This evidence identifies an actual repeated traversal/allocation path, not an
+explanation of the entire construction regression.
+
+The old producer spool path builds a wire Map/List tree, recursively copies
+each Map through `associate(...).toSortedMap()` and each Iterable through
+`map(...)`, then traverses that second tree again in Gson. This candidate
+writes canonical object keys in the same natural UTF-16 order directly to a
+Gson JsonWriter backed by the existing bounded FactJsonWriter. It retains one
+sorted key list per visited object instead of a second complete object tree.
+Iterable order is unchanged. Non-Map/non-Iterable leaves, including arrays,
+use Gson's existing runtime adapters; JSON nulls, disabled HTML escaping,
+number representations and serialization strictness remain the same.
+
+**Compatibility boundary.** Canonical bytes contribute to the reproducible
+producer output identity and must remain byte-for-byte identical. Records are
+still serialized synchronously into the private spool, preserving the frozen
+snapshot independently of later producer mutations. The 4 MiB per-item byte
+bound and strict UTF-8 encoding remain in the existing writer. Spool framing,
+digests, final scope binding, final serialized payloads, and
+`FactDatasetFiles.open(stage).validateAll(supplied)` are unchanged. No persisted
+format, reference/shape validation, corruption check, or qualification check
+is removed. Heap settings remain at or below 4 GiB for the declared JAR build
+workload; allocation estimates cannot substitute for process RSS evidence.
+
+**Prepared correctness coverage.** The new tests use fixed golden UTF-8 bytes
+and an independent copy of the old recursive canonicalizer plus standard Gson
+and a strict UTF-8 OutputStreamWriter. They cover nested Maps/Lists, different
+insertion orders, UTF-16 key order, Boolean/null leaves, empty containers, HTML/control/Unicode
+escaping, integers and decimal/exponent/negative-zero representations,
+non-finite rejection, the old array delegation behavior, mutable-input
+snapshot independence, exact ASCII/multibyte 4 MiB boundaries and overflow,
+and malformed surrogate keys/values. Expected bytes do not come from the new
+writer. Existing producer-session, persisted-fact and transport validation
+coverage remains required. The unchanged core
+`ListTreeTest.encodedRecordsRespectBothRawWireLimits` already exercises real
+`FactWire.encodeRecord` at its nested wire boundary and rejects an over-depth
+reference and an oversized record; this patch does not duplicate that boundary test.
+
+The preparation phase changed only canonical serialization and its tests;
+no build, test or performance workload was run while preparing this patch.
+Review precedes validation. The known isolated full clone at
+`/private/tmp/graphite-worker-align.1iSYLIvO/product` retains the Attempt327
+Gradle cache. Its original uncommitted 327 files were preserved in a stash
+and a separate archive before alignment to `2641f23a` plus this patch.
+The previous cached complete webgraph test/Kover/Detekt pass took 4m49s.
+A focused compatibility pass is estimated at 1–2 minutes and the subsequent
+complete module test/Kover/Detekt pass at 5–7 minutes, subject to actual cache
+reuse. Do not rebuild benchmark artifacts or run performance before the
+correctness and lint results are reviewed.
+
+| Requirement | Current evidence / decision |
+| --- | --- |
+| Exact canonical bytes and frozen snapshots | Independent oracle/golden compatibility tests passed; final focused run 11 tests |
+| Final persisted byte/shape/reference validation | Full webgraph 535 tests passed, zero failures/errors/skips; Detekt passed; Kover 9,750 covered lines, zero missed |
+| Construction through usable save/readback | Representative real64 measurement pending |
+| CPU and peak process RSS | Pending; independent 5% limits against accepted a65 remain |
+| Query p50/p95 and stability | Separate acceptance boundary; no query-path change or gain claimed |
+| Heap ceiling | No setting change; matched JAR workload must retain 4 GiB |
+| Keep/revert | Semantic review and module correctness passed; representative performance pending, no benefit or recovery claimed |
+
+Any performance evaluation must use the unchanged trusted b372 real64
+production build/save/readback protocol and sealed real input JARs against
+accepted `a65c8cb6`, preserving all samples, failures and phase boundaries.
+Whole-JAR tests remain correctness/OOM gates only, and synthetic JSON tests
+supply correctness evidence only. Existing contended326/327 observations are
+retained with their limits, not treated as a favorable baseline or acceptance.
+
+**Correctness execution and retained failures.** The cached offline validation
+used JDK17, two Gradle workers, strict real-fixture flags and 4 GiB JVM limits.
+The first focused run exposed an incorrect test expectation: standard Gson
+wraps the strict UTF-8 error. The test now requires the exact malformed-input
+root cause for both encoders. The next focused pass succeeded. The initial
+full run rejected four already-populated Attempt327 output directories; its
+535-test/four-failure report remains retained. A fresh-output retry passed all
+535 tests, then Detekt rejected one overlong golden JSON literal. Splitting
+that unchanged literal resolved lint; Detekt and Kover generation passed in
+4 seconds using the complete run's coverage data. A final focused 11-test
+pass verified the formatting-only test edit. No production behavior changed
+in response to these validation failures. The full successful test execution
+took 4m15s including the failed lint step; these are feedback-cycle durations,
+not Graphite performance evidence.
+
+Source-byte receipts, all failures, passing XML, full coverage and exact
+launchers are retained at `/private/tmp/graphite-attempt328/`; the original
+327 dirty files are separately archived there. Only generated fixture outputs
+were redirected for the successful full run; original native/index/type input
+fixtures and required-fixture checks remained active. No representative
+construction/query performance run was launched for this attempt.

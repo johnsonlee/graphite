@@ -9,6 +9,7 @@ import com.google.gson.JsonPrimitive
 import com.google.gson.Strictness
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
+import com.google.gson.stream.JsonWriter
 import java.nio.ByteBuffer
 
 internal const val FACT_ITEM_BYTES = 4 * 1024 * 1024
@@ -17,10 +18,41 @@ private const val FACT_JSON_DEPTH = 96
 
 internal object FactJson {
     private val writer = GsonBuilder().serializeNulls().disableHtmlEscaping().create()
+    private val leafWriter = writer.getAdapter(Any::class.java)
 
     fun bytes(value: Any): ByteArray = FactJsonWriter().let { text ->
         writer.toJson(value, text)
         text.bytes()
+    }
+
+    /** Same canonical bytes without building a second, recursively sorted object tree. */
+    fun canonicalBytes(value: Map<String, Any?>): ByteArray = FactJsonWriter().let { text ->
+        writer.newJsonWriter(text).use { output ->
+            // Gson.toJson uses LENIENT for serialization when no explicit strictness is set.
+            // Keep its leaf adapters too: numbers, escaping and nulls retain the same rules.
+            output.strictness = Strictness.LENIENT
+            writeCanonical(value, output)
+        }
+        text.bytes()
+    }
+
+    private fun writeCanonical(value: Any?, output: JsonWriter) {
+        when (value) {
+            is Map<*, *> -> {
+                output.beginObject()
+                for (key in value.keys.map { it as String }.sorted()) {
+                    output.name(key)
+                    writeCanonical(value[key], output)
+                }
+                output.endObject()
+            }
+            is Iterable<*> -> {
+                output.beginArray()
+                for (item in value) writeCanonical(item, output)
+                output.endArray()
+            }
+            else -> leafWriter.write(output, value)
+        }
     }
 
     fun read(bytes: ByteArray): JsonElement {
