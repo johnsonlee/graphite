@@ -3610,3 +3610,63 @@ Unchanged JVM construction evidence remains attached to its original revision;
 its CPU regression is unresolved. Retain this verified large RSS reduction and
 continue composition, without claiming that the cumulative candidate meets the
 resource or latency requirements.
+
+### 2026-11-30 - Attempt 059: release decoded input mappings while retaining the captured inode
+
+Retain attempt 058. Its matched `a65c8cb6` → `f212a640` run removes the dominant
+fingerprint-driven residency but still adds 850,046,976 bytes at readiness,
+856,481,792 at first use and 831,418,368 during pressure. The parsed raw input
+components across those same 64 graphs total 847,713,517 bytes:
+
+| Component | Bytes across 64 graphs |
+|---|---:|
+| `forward.offsets` | 262,292,844 |
+| `graph.metadata` | 156,435,264 |
+| `forward.graph` | 106,019,651 |
+| `graph.strings` | 105,232,898 |
+| `graph.typeindex` | 77,767,052 |
+| `graph.types` | 74,534,176 |
+| comparisons, labels, resources, class overview and forward properties | 65,431,632 |
+
+The loader parses these inputs into owned structures and drops its byte handles.
+However, `DirectorySnapshot::bytes` clones the snapshot's retained mapping, so
+the original raw pages remain resident alongside their decoded representations.
+This is a source-lifetime explanation supported by the saved file inventory,
+not a new single-graph memory measurement. The earlier server had exited before
+inspection, so no live `smaps` attribution is claimed.
+
+Apply the existing identity-checked temporary-open path to byte readers too.
+When the opened file matches the captured device/inode and length, return a new
+caller-owned mapping of that handle. A temporary decoder can then release its
+mapping; long-lived node/index consumers retain theirs normally. The original
+anchor mapping remains alive to pin the generation, but ordinary parsing does
+not touch it. Missing/replaced paths and unsupported identity platforms retain
+the original-mapping fallback. There are no extra persistent descriptors,
+removed integrity checks or cache-advice calls. Fact-specific pinned readers
+and their corruption checks retain their existing path.
+
+The deterministic ownership regression uses `Arc`/`Weak` lifetimes to prove that
+the returned decoder mapping differs from the anchor and is released while the
+anchor survives. It also checks a live reader and the fallback after rename,
+replacement and unlink. Existing fingerprint and exact-byte tests remain;
+truncation and replacement-FIFO cases also exercise byte reads. These are
+correctness checks, with no timing or RSS assertions.
+
+Correctness checks on the final local increment passed 217 storage library
+tests, 25 storage integration checks and 165 Explore library tests, with no
+failures or ignored tests. Optional fixture-dependent checks retain their input
+requirements; this invocation does not replace the sealed production-fixture
+gate. Combined storage/Explore all-target Clippy, formatting and diff checks
+passed. Logs are `/private/tmp/graphite-decoder-map-{storage,explore,clippy}-final.log`.
+The returned mapping length is checked after creation as well as before it;
+this does not promise safety under unsupported concurrent in-place mutation.
+
+**Result pending.** The candidate is the working-tree increment after
+`85ad0d75`, on top of `f212a640`. The frozen source identity and matched
+multi-graph result must be recorded separately from the component checks. Keep
+`a65c8cb6` as the accepted baseline, the same 64 persisted real inputs, the fixed
+73-case complete-response protocol and independent phase CPU/RSS limits.
+Resource acceptance, query p50/p95, end-to-end time and stability remain pending;
+attempt 058's first-use CPU and latency findings are not waived. Unchanged JVM
+construction evidence is reusable at its original source identity, and its
+separately observed CPU regression remains unresolved.

@@ -35,7 +35,32 @@ impl Backing {
     fn bytes(&self) -> io::Result<Bytes> {
         match self {
             Self::Mapped(b) => Ok(b.clone()),
-            Self::MappedFile { bytes, .. } => Ok(bytes.clone()),
+            Self::MappedFile {
+                bytes,
+                path,
+                identity,
+            } => {
+                if let Some(file) = matching_file(path, *identity)? {
+                    if file.metadata()?.len() != bytes.len() as u64 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "captured component length changed",
+                        ));
+                    }
+                    // Keep the anchor cold: callers own this mapping, so a decoder
+                    // can release its raw input while the snapshot still pins the
+                    // original inode for later reads after directory replacement.
+                    let mapped = map_file(&file)?;
+                    if mapped.len() != bytes.len() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "captured component length changed while mapping",
+                        ));
+                    }
+                    return Ok(mapped);
+                }
+                Ok(bytes.clone())
+            }
             Self::File(f) => map_file(f),
         }
     }
@@ -401,7 +426,7 @@ mod tests {
         let mut copied = Vec::new();
         assert_eq!(backing.copy_to(&mut copied).unwrap(), 20);
         assert_eq!(copied, b"original pinned file");
-        assert_eq!(&*backing.bytes().unwrap(), b"different query data");
+        assert_eq!(&*backing.bytes().unwrap(), b"original pinned file");
         std::fs::rename(&path, root.path().join("old-component")).unwrap();
         std::fs::write(&path, b"replacement generation").unwrap();
         copied.clear();
@@ -469,6 +494,10 @@ mod tests {
             snapshot.fingerprint().unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+        assert_eq!(
+            snapshot.bytes("graph.metadata").unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[cfg(unix)]
@@ -534,5 +563,53 @@ mod tests {
             .unwrap()
             .success());
         assert_eq!(snapshot.fingerprint().unwrap(), expected);
+        assert_eq!(
+            &*snapshot.bytes("graph.metadata").unwrap().unwrap(),
+            b"original"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn decoder_mapping_is_released_independently_of_the_snapshot_anchor() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("graph.metadata");
+        std::fs::write(&path, b"original metadata").unwrap();
+        let snapshot = DirectorySnapshot::capture(root.path()).unwrap();
+        let Some(Backing::MappedFile {
+            bytes: Bytes::Mapped { map: anchor, .. },
+            ..
+        }) = snapshot.entry("graph.metadata")
+        else {
+            panic!("expected the captured inode anchor");
+        };
+        let decoded = snapshot.bytes("graph.metadata").unwrap().unwrap();
+        assert_eq!(&*decoded, b"original metadata");
+        let Bytes::Mapped { map, .. } = &decoded else {
+            panic!("expected caller-owned mapping");
+        };
+        assert!(!Arc::ptr_eq(anchor, map));
+        let decoder_lifetime = Arc::downgrade(map);
+        drop(decoded);
+        assert!(
+            decoder_lifetime.upgrade().is_none(),
+            "snapshot must not retain decoder input"
+        );
+        assert_eq!(Arc::strong_count(anchor), 1);
+
+        let live_reader = snapshot.bytes("graph.metadata").unwrap().unwrap();
+        std::fs::rename(&path, root.path().join("retired")).unwrap();
+        std::fs::write(&path, b"replacement bytes").unwrap();
+        std::fs::remove_file(root.path().join("retired")).unwrap();
+        assert_eq!(&*live_reader, b"original metadata");
+        let fallback = snapshot.bytes("graph.metadata").unwrap().unwrap();
+        let Bytes::Mapped {
+            map: fallback_map, ..
+        } = &fallback
+        else {
+            panic!("expected captured fallback");
+        };
+        assert!(Arc::ptr_eq(anchor, fallback_map));
+        assert_eq!(&*fallback, b"original metadata");
     }
 }
