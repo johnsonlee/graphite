@@ -3568,11 +3568,45 @@ All-target storage Clippy and formatting passed. Logs are
 `final2` logs retain the macOS compilation failure from using an unavailable
 `mkfifoat` test helper; the fixture now uses the platform's `mkfifo` executable.
 
-**Result pending.** The source candidate is the working-tree increment after
-`4f981aad` (including the earlier `8bb27a95` fact-response fix). The cumulative multi-graph measurements, source identity, query
-p50/p95, loading and first-use wall boundaries, CPU, RSS, correctness and
-stability must be recorded before acceptance. Reuse unchanged JVM construction
-evidence; this increment changes native directory capture/fingerprint loading.
-Keep the original `a65c8cb6` resource baseline and separate 5% CPU/RSS limits for
-each declared native phase. Do not infer recovery from successful component
-tests or from lower memory implied by the implementation.
+**Retain; cumulative acceptance not achieved.** Candidate `f212a640` includes
+the earlier `8bb27a95` fact-response fix. The native-only pair
+`a65-f212-native-20261130-a` compared it with the original `a65c8cb6` baseline.
+It reused each arm's independently produced real64 graphs after checking the
+original manifest hashes, earlier candidate catalogue seals and a newly recorded
+post-run file inventory. A standalone driver invoked the unchanged `b372b054`
+native suite: 73 cases, four workers, one oracle, two warmups and twenty pressure
+requests per case, plus the original isolated/capacity checks. Integrity hashing
+preceded execution; this is not an OS-cold comparison or saturation test.
+
+All eight native correctness, comparability, capacity/recovery and OOM checks
+passed. Pre/post source, binary and reused-file integrity checks also passed.
+The source-built candidate binary SHA-256 is
+`2095f8a48701011b4f3eaea081192b18d8f8ddf7f876f52b51bf0b2dab8e84ff`.
+
+| Phase | CPU s, baseline → candidate (absolute Δ) | Peak process RSS bytes, baseline → candidate (absolute Δ) |
+|---|---:|---:|
+| loading | 25.18 → 25.03 (-0.15) | 3,964,469,248 → 4,814,516,224 (+850,046,976) |
+| first-use oracle | 1.64 → 1.95 (+0.31) | 5,139,144,704 → 5,995,626,496 (+856,481,792) |
+| pressure | 8.53 → 8.65 (+0.12) | 5,214,859,264 → 6,046,277,632 (+831,418,368) |
+
+Loading RSS is substantially below the previous candidate's 14,371,168,256-byte
+observation, but remains 21.44% above this pair's baseline. First-use and pressure
+RSS remain 16.67% and 15.94% higher. First-use CPU increases 18.90%; loading and
+pressure CPU stay within 5%. These independent limits remain unmet. Registry
+readiness is 24,034.254 → 24,235.706 ms (+201.452 ms); startup through the complete
+first-use pass is 24,850.912 → 25,509.433 ms (+658.520 ms).
+
+Pressure p50 increased in 29 of 73 cases and p95 in 31. For slow cases,
+relationship-histogram p95 is 108.045 → 103.164 ms (-4.881 ms), aggregate p95
+93.288 → 86.709 ms (-6.579 ms), and group-count p95 91.168 → 97.225 ms
+(+6.057 ms). The mixed results from twenty samples per case do not establish
+latency recovery. Host background activity is retained in
+`/private/tmp/graphite-native-f212-host-monitor.log`; source/lock/build records,
+configuration, raw responses and resource receipts are retained in the guest
+`evidence/a65-f212-native-completed.tar.gz`. The local comparison is
+`/private/tmp/graphite-a65-f212-native/comparison.json`.
+
+Unchanged JVM construction evidence remains attached to its original revision;
+its CPU regression is unresolved. Retain this verified large RSS reduction and
+continue composition, without claiming that the cumulative candidate meets the
+resource or latency requirements.
