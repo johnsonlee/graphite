@@ -12,7 +12,7 @@
 | --- | --- |
 | 受检查 legacy 查询的语义与兼容性 | P5 修正通过封存的 JVM/Rust 测试、覆盖率/静态检查及实际 JVM producer → Rust CLI 交接。详细结果及保留的失败见下文。这不能证明 real64 可用性。 |
 | 消除重复校验工作 | 本地候选 `49f88789`（Attempt 071）复用成功的引用目标 framing，不跳过完整语义检查，不改变预算。14 项定向用例、250 项存储测试、436 项 Cypher 测试及 Clippy 通过。原始输入的本地诊断仍已准备，但受另一项 benchmark 占用主机阻断。其 hosted `09836165` 运行现已因同一预算错误而失败。Attempt 072 已在 `15f76cc8` 上通过远程正确性验证，现以相同 storage 源码/测试字节纳入。其 real64 可用性检查仍待完成，不宣称恢复。 |
-| 下游 CI | Hosted JVM、Apple 和 JavaScript 检查已在 `294f301f` 上通过，benchmark 因同一完整性预算错误而失败。Rust/TCK 因漏掉三个错误变体而编译失败。`cd23ceff` 已修正分类及真实 fixture 测试选择；13 项本地 probe 测试和包级 Clippy 通过，hosted TCK workflow 现已在 `09836165` 上通过。其观察器 smoke/harness job 及完整 Rust、JVM workflow 也已通过；配对 benchmark 已因同一预算错误而失败。旧 head 的成功不能验证新 head 尚未完成的检查。 |
+| 下游 CI | 已发布 `b295f401` 通过 JVM、Rust、TCK、Apple 和 JavaScript workflow。Rust 原始 fixture/差异验证及 JVM 测试/覆盖率证据已审计，详见下文。配对 real64 benchmark 仍在运行。此前的编译及可用性失败保留在各版本历史中；常规 CI 成功不能证明可用性或性能验收通过。 |
 | 原生资源及逐查询延迟约束 | 最近完整结束的 `a65`→`26b87f7a` 配对通过正确性/容量及六项中的五项资源限制，但首用 CPU 增加 0.18 秒（12.245%），逐查询延迟仍有回归。失败的 `294f301f` 候选窗口不能将这些未解决结果替换为通过。 |
 | JVM 构建/保存约束 | `691c7734` 套件的临时文件系统失败予以保留；不变产物的补充运行完成了缺失的三项完整 JAR 正确性检查。其已完成 real64 测量中，CPU 与 RSS 均超出各自独立的 5% 上限。构建恢复仍未证明。 |
 
@@ -649,3 +649,7 @@ Cypher TCK workflow [46464022462](https://github.com/johnsonlee/graphite/actions
 [Rust run 46476127987](https://github.com/johnsonlee/graphite/actions/runs/46476127987) 两个平台均通过。实际检出的 PR 合并提交 `214c6eb5` 与 `b295f401` 具有完全相同的源码树 `083b08c7e16fe21751595bee71a11f5f8135ccd7`。实际持久化 fixture 阶段通过全部 256 项 storage 和 436 项 Cypher 测试，无失败、忽略或过滤。全部 20 项 checked-node 用例已逐项与原始日志匹配。专用类型/portable-fact 互操作、Linux Clippy、Windows no-clobber 发布、1,042 项 HTTP 差异用例及 39 项 MCP 检查也通过。主代理核对了收据、六份证据摘要、源码树身份及记录的结果。证据：`/private/tmp/graphite-b295-ci/rust-receipt.json`，SHA-256 为 `c1c23d7c58ea595a16fca40ff1fca170845deebaf431e7242041115e1d86ca28`。
 
 这验证了已发布 Attempt 072 的 Rust 依赖闭包，不验证独立的 Attempt 073 候选或 real64 可用性/性能。本次更新时，JVM CI 与配对 benchmark 仍未结束。另已准备在新进程中对相同 64 图发起单个请求的诊断，用于检查不依赖并发证明共享的冷准入；该诊断尚未执行，也不替代代表性性能协议。
+
+### b295 hosted JVM 验证
+
+[JVM run 46476127985](https://github.com/johnsonlee/graphite/actions/runs/46476127985) 在与 `b295f401` 相同的 PR 合并源码树上通过。原始日志显示 core、Cypher、Explore、IR、query、SootUp 和 webgraph 的测试及 Detekt 任务。覆盖率门禁报告七个模块的行覆盖率均为 100%（依次为 4,307 / 6,871 / 5,536 / 239 / 436 / 6,320 / 10,121 行）。Hive、Kotlin compiler 和 Tika 均在 `-Xmx4g`、correctness-only 模式下报告 `CORRECTNESS_PASS` 及完整 JAR 测试通过。不据此推断 JUnit 总用例数或单图性能结果。主代理核对了原始证据摘要、checkout 身份、模块任务行、覆盖率结果及语料结果行。证据：`/private/tmp/graphite-b295-ci/jvm-receipt.json`，SHA-256 为 `189e75fc86dbaa7c6836236a896d670accc62b7b3e86ce42c06f7ba3ef0aa0f4`。常规 hosted CI 现已完成；配对 real64 benchmark 仍在运行，累计可用性/资源/延迟验收仍未关闭。
