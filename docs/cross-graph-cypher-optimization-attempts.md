@@ -4041,3 +4041,14 @@ The `b372b054` driver paired accepted baseline `a65c8cb6` with candidate `b28e38
 First-use CPU exceeded its independent 5% limit. User CPU rose from 1.23 to 1.64 s, and system CPU rose from 0.08 to 0.11 s. Registry readiness took 24,740.845 → 22,897.491 ms. Startup through consumption of all first-use bodies took 25,250.602 → 23,576.791 ms. Under concurrency, p50 was slower in 41 of 73 cases and p95 in 38. The largest p50 increase was `shape-traverse-filtered`, 15.968 → 23.286 ms (+7.318 ms). The largest p95 increase was `targeted/global-wide-class-pair`, 17.027 → 25.327 ms (+8.300 ms). In isolation, p50 was slower in 41 cases and p95 in 39.
 
 **Decision.** Cumulative native performance acceptance failed. Attempt 061 remains under investigation. Its first-use user CPU excess over a65 was +0.41 s, the same as in the separate `cde07c1b` pair. The two runs used separate baseline observations and do not establish an incremental benefit. Build/save remains a separate acceptance boundary. Raw responses, per-case samples and host activity are retained in `/private/tmp/graphite-a65-b28e38e8-explicit-native/`. Archive SHA-256 is `519c1425fda31641bb1660cd653e7d430cb9e3053479cb3a02a6ff566b4702d0`.
+
+#### Crossed graph directories
+
+A second run exchanged the two original 64-graph manifests. Their paths and hashes traded places, while each binary retained its original SHA-256, source tree and product identity. Combining the two runs gives one first-use CPU observation per cell.
+
+| Binary | Original BASE64 directories | Original HEAD64 directories |
+| --- | ---: | ---: |
+| `a65c8cb6` | 1.31 s | 1.46 s |
+| `b28e38e8` | 1.30 s | 1.75 s |
+
+Both binaries used more CPU on HEAD64. Physical file placement, supplemental fact files, run timing and fixed arm order limit causal attribution. The crossed run verified all 3,537 input seals before and after execution, all 9,218 response receipts and 73 exact query pairs. Each binary’s 73 first-use response hashes also matched its original run. The original performance acceptance failure stands. Evidence is in `/private/tmp/graphite-a65-b28-crossed-inputs/`. Raw archive SHA-256 is `dda4439ab9e0bdfe97bc3ed649c837dcc091f3f9a26f6d0baf10a1d9c0439f9a`.
