@@ -557,3 +557,7 @@ a65 和 `26b87f7a` 的私有诊断版本分别在 BASE64 和 HEAD64 上，以并
 ### 已发布 9f61056d 的 benchmark 正确性核验
 
 [Run 46433352989](https://github.com/johnsonlee/graphite/actions/runs/46433352989) 及其 regression gate 已成功完成。独立核验将 8,978 份完整响应与 receipt 对照，检查了实际覆盖 64 张图的全部 73 对精确 base/head 查询、572 个 nearest-rank 分位数和六个资源窗口。每臂还检查了七份正常退出的 4 GiB heap receipt 和三项相同的 whole-JAR 正确性记录，OOM 计数未变。原始证据 artifact `15389046324` 与 GitHub digest `07f1e005bca939a76be81908c98a47268f7bd5040ded2cc51221e536b65db881` 一致；核验保存在 `/private/tmp/graphite-9f-benchmark-ci/verification.json`。本次核验还独立核对了两臂的 Git 源码树、规范化产品身份、每臂七项可信 overlay 及 fixture 身份。归档不包含实际消费的二进制字节，无法独立重新计算其 hash。hosted 比较使用目标分支基线 `b372b054`，并非已接受的回归前基线 `a65c8cb6`；时间数据仍仅供报告，whole-JAR 运行仅用于正确性。本证据覆盖已发布的 `9f61056d`，不覆盖后续正在进行的 P5 修改。
+
+### JVM P5 定向接入证据
+
+`/private/tmp/graphite-jvm-node-read-review/source-v3.json` 封存的 29 文件 JVM 快照在 4 GiB 下通过七项 webgraph 测试和三项真实 HTTP 测试，无失败或跳过。core、Cypher、webgraph 和 Explore 生产代码编译通过。测试覆盖精确记录边界、别名与缺失查找、过滤/count/LIMIT 之前的损坏记录和悬空关系、500/422 的区分、有效标量值 42，以及取消/重试。手工 wire 测试检查了深层值的迭代解码。实际 2,048 层嵌套值完成保存 → eager 重开 → 重存 → mapped 重开，准确保留叶子类型、兄弟顺序、重复子列表、空字符串及 null。主代理独立检查了两份 XML、全部 29 项快照 hash 和已完成日志 hash `8db3c5e35f75d9af624337a201bc5ae4e6c9b71e576426b6cbfb2e78b5cfd836`；回执为同目录下的 `focused-receipt.json`。这是定向正确性证据，不是完整模块套件或性能验收。随后新增的直接 writer 循环/共享列表测试不在本次运行覆盖范围内，仍待验证。
