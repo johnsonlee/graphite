@@ -24203,3 +24203,55 @@ the separately retained saved-graph manifests archive SHA-256 is
 `05ef24e0da760d900e83332743d93b7f210013c16a97e55e9ae17a77a87c5f9c`.
 Host process snapshots began after launch, not at the beginning of the run;
 background activity is retained without claiming full-run environmental control.
+
+### Attempt327 — encode fact JSON tokens through a bounded character buffer (2026-11-30)
+
+**Evidence and single hypothesis.** A JFR profile of the unchanged 7e real64
+production build/save/readback found substantial fact JSON allocation alongside
+existing graph-reader work. Its allocation samples attributed about 11.32 GB
+of inclusive weight to `FactJson.bytes`. This is an overlapping sample estimate,
+not retained heap, RSS or a measured regression attribution. There is no matched
+baseline JFR. The diagnostic retained all real64 assertions under 4 GiB G1;
+07:04:08–07:07:20 UTC overlapped a separate single-worker native build/test.
+Before/overlap sample summaries and that limitation are retained in
+`/private/tmp/graphite-7e-jfr/`. Original evidence archive SHA-256:
+`4b4d32118108d3aeb89e2dfb828e3da6702d2738f59bb35b74f3851da5928461`.
+Its elapsed time is not performance acceptance evidence.
+
+`FactJson.bytes` previously constructed an OutputStreamWriter/encoder per
+record and sent each Gson token through it. A bounded character Writer can
+collect those same tokens and invoke the standard strict UTF-8 encoder once,
+avoiding per-token encoder wrappers/temporary arrays and the fixed stream
+encoder buffer for small records. The Gson configuration, serialized fields,
+JSON reader, reference checks and final publication validation remain unchanged.
+This is not a handwritten JSON serializer or a shared/thread-local buffer pool.
+
+The character buffer starts at 256 UTF-16 units and grows only as needed, with
+at most 4 Mi units. Valid UTF-8 cannot use fewer bytes than UTF-16 code units;
+this early cap cannot reject an otherwise valid in-limit record. The byte buffer
+is capped at 4 MiB, and encoder overflow or malformed UTF-16 fails explicitly.
+There is no Unicode replacement or truncation. Worst-case live encoding buffers
+are bounded at approximately 16 MiB including a compact output copy; ordinary
+small records allocate according to their length. No per-thread buffer survives
+the call. The larger-record bound remains a resource risk to measure, not an
+assumed RSS improvement.
+
+**Declared validation and feedback.** Independent literal JSON/UTF-8 bytes and
+the previous writer are compared for Unicode, escaping and nulls. Tests cover
+exact 4 MiB ASCII and multibyte boundaries, one-byte overflow, invalid and split
+surrogates, slices and empty output. The first focused run passed all 22 tests
+(Writer 4, FactGraphStore 11, FactWireReader 3, FactBuildSession 4), plus Detekt;
+log `/private/tmp/graphite-attempt327-focused.log`. The complete webgraph module
+then passed all 528 tests with no failures, errors or skips, 9,735/9,735 covered
+lines and Detekt. The three changed implementation/test files matched the
+independent clone byte for byte. Source hashes and results are recorded in
+`/private/tmp/graphite-attempt327-verification.json`; the complete module log is
+`/private/tmp/graphite-attempt327-module.log`. No single-graph performance
+measurements are used.
+
+After correctness, freeze the source and use the same a65 accepted baseline,
+b372 controller, sealed four-corpus real64 inputs, 4 GiB G1 and complete
+construction-through-usable-save/readback boundary. Keep whole-JAR checks as
+correctness/OOM gates only. CPU and peak process RSS retain independent 5%
+limits; query acceptance remains separate. No allocation or performance gain
+is claimed until the changed path is measured on the real multi-graph workload.

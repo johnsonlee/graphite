@@ -9,8 +9,6 @@ import com.google.gson.JsonPrimitive
 import com.google.gson.Strictness
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
-import java.io.ByteArrayOutputStream
-import java.io.OutputStreamWriter
 import java.nio.ByteBuffer
 
 internal const val FACT_ITEM_BYTES = 4 * 1024 * 1024
@@ -20,15 +18,9 @@ private const val FACT_JSON_DEPTH = 96
 internal object FactJson {
     private val writer = GsonBuilder().serializeNulls().disableHtmlEscaping().create()
 
-    fun bytes(value: Any): ByteArray {
-        val output = object : ByteArrayOutputStream() {
-            override fun write(bytes: ByteArray, offset: Int, length: Int) {
-                require(length <= FACT_ITEM_BYTES - size()) { "Oversized fact JSON item" }
-                super.write(bytes, offset, length)
-            }
-        }
-        OutputStreamWriter(output, Charsets.UTF_8.newEncoder()).use { text -> writer.toJson(value, text) }
-        return output.toByteArray()
+    fun bytes(value: Any): ByteArray = FactJsonWriter().let { text ->
+        writer.toJson(value, text)
+        text.bytes()
     }
 
     fun read(bytes: ByteArray): JsonElement {
