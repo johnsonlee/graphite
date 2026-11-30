@@ -6,7 +6,7 @@
 
 ## 当前验收状态
 
-候选 `b28e38e8` 已通过下文记录的本地 native 正确性检查，但 native 性能验收未通过，其 hosted CI 尚未完成。此前 JVM/Rust CI 结果仍只适用于各自记录的版本。后续访问器注释及属性位置修复目前仅通过格式检查。构建 CPU/RSS、native 首次查询 CPU 及查询 p50/p95 验收仍未完成；受竞争影响的构建配对不能证明性能恢复。实现集中在 [#238](https://github.com/johnsonlee/graphite/pull/238)，唯一前置 PR 为 [#239](https://github.com/johnsonlee/graphite/pull/239)。下文提及 #237 和 #240 的段落记录的是后来合并到 #239 的历史工作；两者均已关闭。以下记录保留各原始版本的结果与失败。
+候选 `b28e38e8` 已通过下文记录的本地 native 正确性检查，但 native 性能验收未通过，其 JVM/Rust hosted CI 已通过，benchmark 仍在运行。此前 JVM/Rust CI 结果仍只适用于各自记录的版本。后续访问器注释及属性位置修复目前仅通过格式检查。构建 CPU/RSS、native 首次查询 CPU 及查询 p50/p95 验收仍未完成；受竞争影响的构建配对不能证明性能恢复。实现集中在 [#238](https://github.com/johnsonlee/graphite/pull/238)，唯一前置 PR 为 [#239](https://github.com/johnsonlee/graphite/pull/239)。下文提及 #237 和 #240 的段落记录的是后来合并到 #239 的历史工作；两者均已关闭。以下记录保留各原始版本的结果与失败。
 
 ## 冻结候选：7842236d
 
@@ -231,3 +231,15 @@ Linux/arm64 配对 `a65-dd9-b372-20261130-a` 以零退出码完成，七项 fron
 | `b28e38e8` | 1.30 秒 | 1.75 秒 |
 
 两个二进制读取 HEAD64 时均使用了更多 CPU。物理文件位置、附加事实文件、运行时段及固定的两端执行顺序限制了因果归因。交叉运行前后全部 3,537 项输入封存检查通过，9,218 份响应收据及 73 组查询结果均精确匹配。两个二进制各自的 73 份首次查询响应也与原运行的哈希逐项相同。原性能验收未通过的结论保持不变。证据保存在 `/private/tmp/graphite-a65-b28-crossed-inputs/`。原始归档 SHA-256 为 `dda4439ab9e0bdfe97bc3ed649c837dcc091f3f9a26f6d0baf10a1d9c0439f9a`。
+
+### 同一二进制读取字节完全相同的图文件
+
+封存的 `b28e38e8` 二进制先读取原始 HEAD64 目录，再读取 64 个独立目录。每个独立目录通过硬链接引用 BASE64 的 23 个旧格式文件和 HEAD64 的 9 个事实文件。全部 2,048 个文件的长度和 SHA-256 均与 HEAD64 对应文件一致。首次查询 CPU 从 1.63 秒降至 1.41 秒（用户态减少 0.22 秒，系统态持平），加载 CPU 从 22.88 秒升至 24.00 秒，压力查询 CPU 从 8.49 秒降至 8.31 秒。固定顺序的一次配对无法区分文件位置、运行顺序和缓存状态的影响。Attempt 061 的性能收益仍未得到验证，累积候选仍未通过性能验收。
+
+运行前后全部 5,587 项输入封存校验通过。9,218 份完整响应收据均通过校验，两端的 73 项查询均覆盖全部 64 图，结果逐一匹配正式运行。创建硬链接使 2,048 个原始文件的链接计数各增加一，`ctime` 随之变化。准备阶段归档的 SHA-256 为 `d41a2a4237558a8dda0b185b5cd79c379a1af573b31ef4dad7b2633703167b6b`，运行证据归档的 SHA-256 为 `0989f10c7cb1a44fe2ed7505dd815e8ff08e4f324a537b6b3a756fa173dc9343`。
+
+### b28 hosted 正确性与 fixture 执行缺口
+
+`b28e38e8` 的 [JVM 工作流](https://github.com/johnsonlee/graphite/actions/runs/46389386813)和 [Rust 工作流](https://github.com/johnsonlee/graphite/actions/runs/46389386843)均通过，实际 merge checkout 的源码树与候选一致。七个 JVM 模块实际执行测试和 Detekt，覆盖 33,331/33,331 行；完整 Tika/Hive/Kotlin 正确性检查也实际执行。Rust 日志确认 1,042 项 HTTP 对比、39 项 MCP 检查、两项 Handler 回归及真实 JVM/Rust portable-facts 互通通过。证据为 `/private/tmp/graphite-b28-ci-evidence-summary.json`。
+
+新增 ordered-certificate 测试只出现在普通单元测试阶段，缺少 fixture 时会提前返回，后续持久化图阶段的命令没有运行它们。因此，这次 hosted 通过不能替代此前本地绑定真实图的验证。后续工作流修正会在检查真实图文件存在后运行全部八项 ordered-validation 测试。Actionlint 已通过，新 CI 命令的实际执行仍待验证。现有 CI 图有 48,846 个节点，但日志未打印 CallSite 数量，测试所需的 CallSite 超过 1,024 个这一前提仍待在该图上验证。Hosted benchmark 仍在运行；native 和构建性能验收仍未完成。

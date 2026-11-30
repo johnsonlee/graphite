@@ -4052,3 +4052,9 @@ A second run exchanged the two original 64-graph manifests. Their paths and hash
 | `b28e38e8` | 1.30 s | 1.75 s |
 
 Both binaries used more CPU on HEAD64. Physical file placement, supplemental fact files, run timing and fixed arm order limit causal attribution. The crossed run verified all 3,537 input seals before and after execution, all 9,218 response receipts and 73 exact query pairs. Each binary’s 73 first-use response hashes also matched its original run. The original performance acceptance failure stands. Evidence is in `/private/tmp/graphite-a65-b28-crossed-inputs/`. Raw archive SHA-256 is `dda4439ab9e0bdfe97bc3ed649c837dcc091f3f9a26f6d0baf10a1d9c0439f9a`.
+
+### Same binary with byte-identical graph files
+
+The sealed `b28e38e8` binary read the original HEAD64 directories first, then 64 private directories. Each private directory hardlinked 23 legacy files from BASE64 and nine fact files from HEAD64. All 2,048 files matched their HEAD64 counterparts in length and SHA-256. First-use CPU went from 1.63 to 1.41 s (0.22 s less user CPU, system CPU unchanged), load CPU from 22.88 to 24.00 s, and pressure CPU from 8.49 to 8.31 s. This single fixed-order pair cannot isolate the effect of file placement from run order or cache state. Attempt 061 still has no verified performance gain, and cumulative performance acceptance remains open.
+
+All 5,587 input seals passed before and after execution. All 9,218 complete-response receipts passed, and both arms matched the 73 formal query results across all 64 graphs. Creating the hardlinks increased the link count by one and changed `ctime` on 2,048 original files. The preparation archive SHA-256 is `d41a2a4237558a8dda0b185b5cd79c379a1af573b31ef4dad7b2633703167b6b`. The completed evidence archive SHA-256 is `0989f10c7cb1a44fe2ed7505dd815e8ff08e4f324a537b6b3a756fa173dc9343`.
