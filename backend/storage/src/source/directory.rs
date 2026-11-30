@@ -6,10 +6,13 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::File,
-    io::{self, Read, Write},
+    io::{self, BufReader, Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+// Match the existing directory fingerprint reader's bounded streaming batch.
+const COPY_BUFFER_BYTES: usize = 1 << 20;
 
 pub struct DirectorySnapshot {
     pub(super) path: PathBuf,
@@ -87,11 +90,14 @@ impl Backing {
                         ));
                     }
                     let copied = io::copy(
-                        &mut Positioned {
-                            file: &file,
-                            pos: 0,
-                        }
-                        .take(length),
+                        &mut BufReader::with_capacity(
+                            COPY_BUFFER_BYTES,
+                            Positioned {
+                                file: &file,
+                                pos: 0,
+                            }
+                            .take(length),
+                        ),
                         &mut output,
                     )?;
                     if copied != length || file.metadata()?.len() != length {
@@ -105,7 +111,10 @@ impl Backing {
                 output.write_all(bytes)?;
                 Ok(bytes.len() as u64)
             }
-            Self::File(file) => io::copy(&mut Positioned { file, pos: 0 }, &mut output),
+            Self::File(file) => io::copy(
+                &mut BufReader::with_capacity(COPY_BUFFER_BYTES, Positioned { file, pos: 0 }),
+                &mut output,
+            ),
         }
     }
 }
@@ -408,6 +417,51 @@ fn changed() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn fingerprints_and_copies_preserve_large_components_and_unknown_facts_across_refills() {
+        let root = tempfile::tempdir().unwrap();
+        let graph = root.path().join("graph");
+        std::fs::create_dir(&graph).unwrap();
+        // Multiple full buffers plus a short final refill; distinct byte patterns
+        // expose skipped, repeated or mixed fragments without timing assertions.
+        let component: Vec<u8> = (0..2 * COPY_BUFFER_BYTES + 37)
+            .map(|i| ((i * 17 + i / 251) % 256) as u8)
+            .collect();
+        let unknown: Vec<u8> = component.iter().rev().map(|b| b ^ 0xa5).collect();
+        std::fs::write(graph.join("graph.metadata"), &component).unwrap();
+        std::fs::write(graph.join("graph.facts.future-extension"), &unknown).unwrap();
+        let expected = crate::container::fingerprint_of(&graph).unwrap();
+        let snapshot = DirectorySnapshot::capture(&graph).unwrap();
+        let Some(Backing::File(file)) = snapshot.entry("graph.facts.future-extension") else {
+            panic!("unknown fact component must retain its captured descriptor");
+        };
+        use std::io::{Seek, SeekFrom};
+        let mut shared = &**file;
+        shared.seek(SeekFrom::Start(19)).unwrap();
+        assert_eq!(snapshot.fingerprint().unwrap(), expected);
+        assert_eq!(snapshot.fingerprint().unwrap(), expected);
+        assert_eq!(shared.stream_position().unwrap(), 19);
+        let copied = root.path().join("copied");
+        snapshot.copy_to(&copied).unwrap();
+        assert_eq!(
+            std::fs::read(copied.join("graph.metadata")).unwrap(),
+            component
+        );
+        assert_eq!(
+            std::fs::read(copied.join("graph.facts.future-extension")).unwrap(),
+            unknown
+        );
+        assert_eq!(crate::container::fingerprint_of(&copied).unwrap(), expected);
+        // Both backing kinds retain the original publication after replacement.
+        std::fs::rename(&graph, root.path().join("retired")).unwrap();
+        std::fs::create_dir(&graph).unwrap();
+        std::fs::write(graph.join("graph.metadata"), b"replacement").unwrap();
+        std::fs::write(graph.join("graph.facts.future-extension"), b"replacement").unwrap();
+        assert_eq!(snapshot.fingerprint().unwrap(), expected);
+        assert_eq!(shared.stream_position().unwrap(), 19);
+    }
 
     #[cfg(unix)]
     #[test]
