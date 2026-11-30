@@ -142,3 +142,20 @@ Further inspection found that delegated projection, evidence, coverage and quali
 A deterministic regression exercises seven operation paths over two selected graphs and injects cancellation at the response publication checkpoint. Restoring the original checkpoint placement makes the projection case fail by publishing the cancelled response; restoring the fix passes all 22 fact tests and all 165 Explore library tests. Package library Clippy and formatting checks pass. The initial test's work-count assumption varied with caches and indexing; those failed attempts are retained separately. Final evidence is `/private/tmp/graphite-facts-final-cancellation-{mutation,final,lib,clippy}.log`.
 
 This proves the common publication boundary, not real64 transport cancellation or performance acceptance. The ongoing paired run uses frozen product `dd9b10f4`, before this fix. A separate real64 HTTP timeout/disconnect and capacity-recovery probe is prepared but has not run; its results must not be inferred from these unit tests.
+
+## Completed local pair and real64 cancellation
+
+The Linux/arm64 pair `a65-dd9-b372-20261130-a` completed with exit zero, seven frontend checks and eight native checks passing. Its identities remain baseline `a65c8cb6`, candidate `dd9b10f4` and harness `b372b054`. Both arms built fresh real64 graphs and completed whole-JAR correctness under 4 GiB. All 73 query texts and complete response hashes matched; the capacity/recovery and OOM checks passed. This does not establish performance acceptance.
+
+| Phase | CPU seconds, base → candidate | Peak process RSS bytes, base → candidate |
+| --- | --- | --- |
+| Real64 build/save | 293.890036 → 364.410523 | 4,312,576,000 → 4,488,159,232 |
+| Registry-ready loading | 24.07 → 24.11 | 3,958,075,392 → 14,371,168,256 |
+| First-use oracle window | 1.51 → 1.55 | 5,136,424,960 → 14,421,762,048 |
+| Four-worker pressure | 8.30 → 8.29 | 5,199,253,504 → 14,450,245,632 |
+
+Build CPU exceeds the 5% allowance by an observed increase of 70.520487 seconds (24.0%); native RSS exceeds its allowance in every phase. Thirty of 73 pressure p50 values and 33 p95 values increased. For example, relationship-histogram p95 rose from 89.661 to 108.174 ms (+18.514 ms). These are one fixed A→B observation, with host background load recorded and no disk-cold claim. Neither correctness PASS nor improvements elsewhere waive the remaining resource/latency requirements. The completed report and native raw evidence archive is `/private/tmp/graphite-a65-dd9-phase-observations/completed-evidence.tar.gz`, SHA-256 `e43ba27c1215c63fa47e52079fecc3f17e85aaa82038c002ae1dc71086c118cf`.
+
+After that run ended, the release binary from `8bb27a95` passed a separate correctness-only probe on its 64 saved candidate graphs. An accepted all-graph fact request timed out with HTTP 504 and `execution_complete:false`. Another accepted request held shared capacity (a concurrent request received HTTP 429); TCP reset before a readable response caused the cancelled outcome counter to increase and capacity to return. After each interruption, recovery returned all 64 exact persisted ResolutionContext records. Metrics establish accepted permit-owned work, not how many records had been scanned before interruption. The binary SHA-256 is `6e5c0cc32f19e39b6cbe4b4d3b4738048ddd684847b5ded92863b34eddcd18cd`; raw evidence is `facts-cancellation-8bb.tar.gz` alongside the paired archive, SHA-256 `c7103ea06dc7776f7eb4ce4c10994581d45208d1646e1421645c3f389c6c602d`.
+
+Current-head Rust CI also exposed a nondeterministic storage cancellation test: randomized key-index probes changed its cross-run checkpoint count, so it sometimes never issued cancellation. `c79f2a54` targets the final payload-validation boundary instead and preserves rollback, binding and retry assertions. All seven federation tests and targeted Clippy passed; the original CI failure remains in `/private/tmp/graphite-8bb27a95-rust-failed.log`. This test repair still requires hosted validation.

@@ -142,3 +142,20 @@ worker 修复、生产写入适配器和分阶段计量收敛到以 main 为目�
 确定性回归通过两个选定图执行七种操作路径，在响应发布检查点注入取消。恢复原来的检查位置后，projection 用例因发布已取消的响应而失败；恢复修复后，全部 22 项事实测试和 165 项 Explore 库测试通过。包级库 Clippy 与格式检查通过。初版测试对工作检查次数的假设受缓存和索引影响，失败尝试另行保留。最终证据为 `/private/tmp/graphite-facts-final-cancellation-{mutation,final,lib,clippy}.log`。
 
 这些检查证明共同的响应发布边界，不证明真实 64 图的传输层取消或性能验收。正在运行的配对测量使用修复前的冻结产品 `dd9b10f4`。独立的真实 64 图 HTTP 超时／断连与容量恢复检查已准备但尚未运行，不能从这些单元测试推断其结果。
+
+## 本地配对完成与真实 64 图取消
+
+Linux/arm64 配对 `a65-dd9-b372-20261130-a` 以零退出码完成，七项 frontend 和八项 native 检查通过。身份仍为基线 `a65c8cb6`、候选 `dd9b10f4`、测试框架 `b372b054`。两端都重新构建真实 64 图，并在 4 GiB 内完成整包正确性检查。全部 73 条查询文本及完整响应哈希一致，容量恢复和 OOM 检查通过。这不构成性能验收通过。
+
+| 阶段 | CPU 秒，基线 → 候选 | 进程峰值 RSS 字节，基线 → 候选 |
+| --- | --- | --- |
+| 真实 64 图构建／保存 | 293.890036 → 364.410523 | 4,312,576,000 → 4,488,159,232 |
+| 加载至 registry 就绪 | 24.07 → 24.11 | 3,958,075,392 → 14,371,168,256 |
+| 首次 oracle 窗口 | 1.51 → 1.55 | 5,136,424,960 → 14,421,762,048 |
+| 四 worker pressure | 8.30 → 8.29 | 5,199,253,504 → 14,450,245,632 |
+
+构建 CPU 观测增加 70.520487 秒（24.0%），超过 5% 限额；native 各阶段 RSS 均超过限额。73 项 pressure p50 中有 30 项上升，p95 中有 33 项上升。例如 relationship-histogram p95 从 89.661 增至 108.174 ms（+18.514 ms）。这是一次固定 A→B 观测，宿主后台负载已记录，不声称磁盘冷缓存。正确性 PASS 或其他指标的改善均不豁免剩余资源／延迟要求。完整报告与 native 原始证据归档为 `/private/tmp/graphite-a65-dd9-phase-observations/completed-evidence.tar.gz`，SHA-256 为 `e43ba27c1215c63fa47e52079fecc3f17e85aaa82038c002ae1dc71086c118cf`。
+
+该轮结束后，`8bb27a95` 的 release 二进制使用候选保存的 64 图，通过独立的仅正确性检查。一个已接受的全图事实请求超时，返回 HTTP 504 与 `execution_complete:false`。另一个已接受请求持有共享容量（并发请求收到 HTTP 429）；在响应可读前发送 TCP reset 后，cancelled 计数增加，容量恢复。每次中断后的恢复查询均返回全部 64 个与持久化内容精确一致的 ResolutionContext 记录。指标证明请求已接受并持有 permit，不证明中断前扫描了多少记录。二进制 SHA-256 为 `6e5c0cc32f19e39b6cbe4b4d3b4738048ddd684847b5ded92863b34eddcd18cd`；原始证据与配对归档同目录，名为 `facts-cancellation-8bb.tar.gz`，SHA-256 为 `c7103ea06dc7776f7eb4ce4c10994581d45208d1646e1421645c3f389c6c602d`。
+
+当前提交的 Rust CI 还暴露了一个不确定的存储取消测试：随机 key 索引探测改变了两次运行的 checkpoint 总数，导致测试有时根本没有发出取消。`c79f2a54` 改为定位最终 payload 验证边界，保留回滚、binding 和重试断言。全部七项 federation 测试及定向 Clippy 通过；原始 CI 失败保留在 `/private/tmp/graphite-8bb27a95-rust-failed.log`。该测试修复仍需 hosted 验证。
