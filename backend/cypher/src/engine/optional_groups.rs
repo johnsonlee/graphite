@@ -7,24 +7,11 @@
 use super::aggregate_state::DeferredCount;
 use super::*;
 use crate::ast::Direction;
+use crate::semantics::short_get;
+#[cfg(test)]
+use crate::semantics::SHORT_ROW;
 use crate::value::NodeRef;
 use std::collections::HashSet;
-
-/// The rows this path reads hold the source, its provenance and at most the target. An
-/// `IndexMap` of two or more entries hashes a name before it compares one key (SipHash, some
-/// 230 instructions a lookup, five lookups a seed); a row this short answers by comparing its
-/// keys in order. Keys are unique, so the first match is the map's own answer (Attempt335).
-const SHORT_ROW: usize = 4;
-
-#[inline]
-fn short_get<'r>(row: &'r Row, key: &str) -> Option<&'r Value> {
-    if row.len() > SHORT_ROW {
-        return row.get(key);
-    }
-    row.iter()
-        .find(|(name, _)| name.as_str() == key)
-        .map(|(_, value)| value)
-}
 
 struct Plan<'a> {
     patterns: &'a [Pattern],

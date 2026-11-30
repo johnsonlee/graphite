@@ -24874,3 +24874,69 @@ of the runs above shows it, and none of them is that run.
 
 **Decision: kept.** The rehash and the faults are gone, and under concurrency the path is
 about 11% faster than the base with nothing else slower beyond the tolerance on this host.
+
+### Attempt337 — a row of a few bindings is looked up in order wherever a query asks it by name (2026-11-30)
+
+**Operation and workload:** Cypher execution, every lookup of a variable in a binding row: the
+evaluator, the matcher, the provenance of a row, the two fused count paths and the
+projection. The six `complex` cases of the harness, each over every loaded graph.
+
+**Hypothesis.** The review's measurement of `649ab7f` on its host has
+`bi-caller-dependency-rollup`, `bi-global-target-support` and `bi-two-hop-dataflow` slower
+than the base at concurrency 4 over 64 graphs, which no run on this host shows and no count
+explains: at `649ab7f` those three execute the base's instructions to within 0.2%. Whatever
+that is, they execute a great deal that is not their answer: a binding row is an
+`IndexMap<String, Value>`, which hashes a name with SipHash before comparing a key once the
+row holds two entries, and every stage asks a row for its variables by name. By function, in
+one two-hop request over 8 graphs: 4.9 M `get` calls from the fused path and the provenance
+(3.5 M of them hashing), 1.2 M from the matcher, about 1.3 B of 8.4 B instructions in those
+lookups, for names of one to twenty bytes in rows of three or four entries. Attempt335 answered that for the optional count with
+a lookup that compares a short row's keys in order; the same lookup belongs wherever a row
+is asked by name.
+
+**Parent:** Attempt336 (`835b0055…7cbe8a18`, `649ab7f`; the two commits of documents after it
+change no code). **Base:** `70f908c`. **Candidate:** `9d2df4e5…f8c867c1`. **Method:**
+Attempt334's (8 graphs, one request a case, one callgrind process on the host at a time).
+
+| Case, 8 graphs, one request | base | parent | candidate |
+| --- | ---: | ---: | ---: |
+| `bi-caller-dependency-rollup` | 4,229,881,718 | 4,233,033,380 (+0.075%) | 3,854,147,145 (−8.883%) |
+| `bi-global-target-support` | 4,958,795,413 | 4,959,140,517 (+0.007%) | 4,557,476,793 (−8.093%) |
+| `bi-two-hop-dataflow` | 8,375,672,765 | 8,358,768,055 (−0.202%) | 7,355,039,505 (−12.186%) |
+| `bi-dataflow-degree-histogram` | 7,126,333,987 | 7,109,772,224 (−0.232%) | 6,398,399,880 (−10.215%) |
+| `bi-dataflow-optional-sinks` | 13,031,510,059 | 10,877,420,833 (−16.530%) | 9,507,877,525 (−27.039%) |
+| `bi-dependency-co-use` | 3,210,083,715 | 3,203,190,398 (−0.215%) | 3,042,957,217 (−5.206%) |
+
+In the two-hop request the candidate executes 1,003.7 M fewer instructions than the parent:
+SipHash's `write` falls from 854.4 M to 440.0 M and `IndexMap::get::<str>` and its
+`hash_one` (636.8 M together) are gone, against 111.5 M in `short_get`. What is left of the
+hashing is the insertion of a binding and the group tables, which this does not touch.
+
+**Change.** `short_get` and `short_get_mut` move from the optional path to
+`semantics.rs`, beside the row type, with the bound raised from four bindings to eight (a
+row of more asks the map, as before). They replace `get`/`get_mut` at: the evaluator's
+variable lookup and its two null checks of a pattern's variables; the matcher's three "is
+this variable already bound" checks; `add_provenance_id` and `merge_provenance`; the start
+and destination of the two-hop count; the source of the degree count; the provenance of a
+finished group; the projected columns a `WITH … WHERE` reads back. Nothing is inserted,
+removed or reordered through them.
+
+**Correctness and stability.** A row's keys are unique, so the first key equal to the name is
+the map's own answer; `a_short_row_answers_both_lookups_as_the_map_does` holds both lookups to
+the map for every length up to three past the bound, every position, and absent, prefix and
+other-case keys, and checks that the mutable one reaches the entry the map does and adds
+nothing. Five mutations of the two functions fail between 1 and 74 of the engine's 417 unit
+tests each: a lookup that finds another key (74), one that stops at the first entry (48), the
+mutable one finding another key (15), a wide row answering nothing (3), the mutable one
+answering nothing for a wide row (1, the test above). The 1,107 workspace tests, clippy and
+rustfmt pass; so do the 992 tests of the four Rust crates in release with every fixture
+variable CI sets, `parity.py` (1,057 checks against the Kotlin server), `mcp-smoke.py` (41),
+the 238-case CLI differential on both fixtures and `completeness-e2e.py`. The six responses
+are byte-identical to the base's.
+
+**Query p50/p95, end-to-end time, CPU, RSS.** Not measured yet for this binary: the 73-case
+count and a four-arm concurrency-4 protocol (base, its copy, the parent, this binary; a
+different request order per block) are run after this commit and recorded in
+`docs/pr-229-acceptance.md`, section 6. Until then the decision rests on the counts.
+
+**Decision: kept**, on the counts; the latency evidence is to follow.

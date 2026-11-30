@@ -300,7 +300,7 @@ impl<'a> Evaluator<'a> {
                 map,
             } => {
                 for variable in pattern.nodes.iter().filter_map(|n| n.variable.as_ref()) {
-                    if row.get(variable).is_some_and(Value::is_null) {
+                    if crate::semantics::short_get(row, variable).is_some_and(Value::is_null) {
                         return Ok(Value::Null);
                     }
                 }
@@ -328,14 +328,16 @@ impl<'a> Evaluator<'a> {
                     .filter_map(|n| n.variable.as_ref())
                     .chain(pattern.rels.iter().filter_map(|r| r.variable.as_ref()))
                 {
-                    if row.get(variable).is_some_and(Value::is_null) {
+                    if crate::semantics::short_get(row, variable).is_some_and(Value::is_null) {
                         return Ok(Value::Null);
                     }
                 }
                 Ok(Value::Bool(self.ctx.pattern_exists(pattern, row)?))
             }
             Expr::Literal(l) => Ok(literal_value(l)),
-            Expr::Variable(name) => Ok(row.get(name).cloned().unwrap_or(Value::Null)),
+            Expr::Variable(name) => Ok(crate::semantics::short_get(row, name)
+                .cloned()
+                .unwrap_or(Value::Null)),
             Expr::Parameter(name) => Ok(self.params.get(name).cloned().unwrap_or(Value::Null)),
             Expr::Property { expr, key } => {
                 let base = self.eval(expr, row)?;

@@ -120,9 +120,10 @@ impl<'a> TwoHopGroups<'a> {
     }
 
     pub(super) fn consume(&mut self, ev: &Evaluator, mut row: Row) -> CypherResult<bool> {
-        let (Some(Value::Node(start)), Some(Value::Node(destination))) =
-            (row.get(self.start), row.get(self.destination))
-        else {
+        let (Some(Value::Node(start)), Some(Value::Node(destination))) = (
+            crate::semantics::short_get(&row, self.start),
+            crate::semantics::short_get(&row, self.destination),
+        ) else {
             unreachable!("admitted native two-hop match binds physical endpoints")
         };
         let (start, destination) = (*start, *destination);

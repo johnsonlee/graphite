@@ -107,7 +107,7 @@ pub fn add_provenance(row: &mut Row, ex: &Executor, v: &Value) {
 pub fn add_provenance_id(row: &mut Row, gid: Arc<str>) {
     // The list is kept sorted by id, so a new id goes in at its sorted position,
     // in place when the row owns the list.
-    if let Some(Value::List(ids)) = row.get_mut(INTERNAL_PROVENANCE_KEY) {
+    if let Some(Value::List(ids)) = crate::semantics::short_get_mut(row, INTERNAL_PROVENANCE_KEY) {
         let at = ids.partition_point(|x| x.as_str() < Some(&gid));
         if ids.get(at).and_then(|x| x.as_str()) == Some(&gid) {
             return;
@@ -122,7 +122,7 @@ pub fn add_provenance_id(row: &mut Row, gid: Arc<str>) {
 }
 
 pub(crate) fn merge_provenance(into: &mut Row, from: &Row) {
-    if let Some(Value::List(l)) = from.get(INTERNAL_PROVENANCE_KEY) {
+    if let Some(Value::List(l)) = crate::semantics::short_get(from, INTERNAL_PROVENANCE_KEY) {
         for v in l.iter() {
             if let Value::Str(s) = v {
                 add_provenance_id(into, s.clone());
@@ -2855,7 +2855,7 @@ fn finalize_groups(
             };
             row.insert(columns[idx].clone(), v);
         }
-        if let Some(p) = acc.first_row.get(INTERNAL_PROVENANCE_KEY) {
+        if let Some(p) = crate::semantics::short_get(&acc.first_row, INTERNAL_PROVENANCE_KEY) {
             row.insert(INTERNAL_PROVENANCE_KEY.to_string(), p.clone());
         }
         tmp.extend(row.iter().map(|(key, value)| (key.clone(), value.clone())));
@@ -3012,8 +3012,7 @@ fn project_filtered(
             if let Some(predicate) = predicate {
                 let mut scope = row;
                 scope.extend(columns.iter().filter_map(|name| {
-                    projected
-                        .get(name)
+                    crate::semantics::short_get(&projected, name)
                         .map(|value| (name.clone(), value.clone()))
                 }));
                 if ev.eval(predicate, &scope)?.as_bool() != Some(true) {

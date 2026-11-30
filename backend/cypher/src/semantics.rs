@@ -12,6 +12,35 @@ use std::sync::Arc;
 /// One result / binding row: variable name -> value, insertion ordered.
 pub type Row = IndexMap<String, Value>;
 
+/// A row of at most this many bindings answers a lookup by comparing its keys in order.
+pub const SHORT_ROW: usize = 8;
+
+/// `row.get(key)` for the rows a query binds, which hold a handful of variables: an `IndexMap`
+/// of two or more entries hashes the name (SipHash, some 170 instructions) before it compares
+/// one key, and the matcher, the evaluator and the provenance each ask several times a row.
+/// Keys are unique, so the first key equal to `key` is the map's own answer; a longer row
+/// asks the map (Attempts 335 and 337).
+#[inline]
+pub fn short_get<'r>(row: &'r Row, key: &str) -> Option<&'r Value> {
+    if row.len() > SHORT_ROW {
+        return row.get(key);
+    }
+    row.iter()
+        .find(|(name, _)| name.as_str() == key)
+        .map(|(_, value)| value)
+}
+
+/// `row.get_mut(key)`, as [`short_get`].
+#[inline]
+pub fn short_get_mut<'r>(row: &'r mut Row, key: &str) -> Option<&'r mut Value> {
+    if row.len() > SHORT_ROW {
+        return row.get_mut(key);
+    }
+    row.iter_mut()
+        .find(|(name, _)| name.as_str() == key)
+        .map(|(_, value)| value)
+}
+
 // ============================================================================
 // Number helpers
 // ============================================================================
@@ -980,6 +1009,39 @@ pub fn is_truthy(value: &Value) -> bool {
 #[allow(clippy::approx_constant)]
 mod tests {
     use super::*;
+
+    /// Every length on both sides of the bound, every position of the key, and keys that are
+    /// absent, a prefix of a present one or spelled in another case: both lookups answer as
+    /// the map does, and the mutable one reaches the same entry.
+    #[test]
+    fn a_short_row_answers_both_lookups_as_the_map_does() {
+        for len in 0..=SHORT_ROW + 3 {
+            let mut row: Row = (0..len)
+                .map(|at| (format!("k{at}"), Value::Int(at as i64)))
+                .collect();
+            for at in 0..len {
+                let key = format!("k{at}");
+                assert!(matches!(short_get(&row, &key), Some(Value::Int(n)) if *n == at as i64));
+                assert!(matches!(row.get(&key), Some(Value::Int(n)) if *n == at as i64));
+                *short_get_mut(&mut row, &key).unwrap() = Value::Int(100 + at as i64);
+                assert!(matches!(row.get(&key), Some(Value::Int(n)) if *n == 100 + at as i64));
+                assert_eq!(row.len(), len, "a lookup adds nothing");
+            }
+            for absent in ["", "k", "K0", "k00", "\u{0}weight", &format!("k{len}")] {
+                assert!(row.get(absent).is_none(), "{len} {absent:?}");
+                assert!(short_get(&row, absent).is_none(), "{len} {absent:?}");
+                assert!(
+                    short_get_mut(&mut row, absent).is_none(),
+                    "{len} {absent:?}"
+                );
+            }
+            let order: Vec<_> = row.keys().cloned().collect();
+            assert_eq!(
+                order,
+                (0..len).map(|at| format!("k{at}")).collect::<Vec<_>>()
+            );
+        }
+    }
 
     fn f(v: f64) -> Value {
         Value::Float(v)
