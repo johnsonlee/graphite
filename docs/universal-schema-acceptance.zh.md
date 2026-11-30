@@ -591,3 +591,7 @@ a65 和 `26b87f7a` 的私有诊断版本分别在 BASE64 和 HEAD64 上，以并
 保留的首次查询运行通过 430 项、失败六项；后续通过结果不会抹除这些失败。修正将有意损坏的原始清单与合法重建子集分开，移除残留 sidecar，并保留精确的顺序、重复次数及图来源归属断言。最终冻结运行通过全部 436 项 Cypher 测试、173 项 Explore 测试、143 项 CLI 单元测试和 37 项实际执行的 CLI 集成测试，以及 storage/Cypher/Explore/CLI 的 all-target Clippy。四个受影响测试模块的 31 项定向用例也通过。未改变的 storage 快照复用 248 项测试及 Clippy 证据。另有一项 CLI 集成测试因未设置 `GRAPHITE_SOOTUP_FACT_FIXTURE` 而提前返回并报告成功；不将其计入实际验证，仍需真实 producer 交接。
 
 主代理核对了最终源码清单、归档和日志 hash，并将全部 78 项代码/测试/生成器变更与 Rust/JVM 组合源码封存清单逐件匹配。Rust 证据为 `/private/tmp/graphite-p5-query-repair6/receipt.json`，源码清单 SHA-256 为 `8f99b7e75ba629a275f1f7213ead47ae7b5d0009dca33948512f0a7ceb06c5a3`，日志 SHA-256 为 `dc62428efb5a5c660d30aa090c2fd00a343b3cd7f3dac5565235e97379c28eb3`。运行前后均核对了 30 项 fixture 封存信息。这些本地门禁不能证明整个产品的跨语言验收、最终提交的 hosted CI 或代表性多图性能恢复。
+
+### 实际 JVM producer 到 Rust CLI 交接
+
+此前未实际执行的 producer 集成现已通过，输入为新生成的 JVM 图。`ProducerSchemaBuildTest.nativeAndUnfamiliarFamiliesSurviveActualBuildAndBothBuilders` 在当前封存 JVM 源码上实际运行，覆盖生产 SootUp 建图及扩展 service 加载。随后，既有 Rust 集成测试可执行文件通过真实 CLI 消费其 31 个封存文件，验证陌生的 `VisibleClass`、其 context 引用、类 descriptor 及两个重载方法头。运行前后，31 项 fixture 和 39 项 Rust 源码封存信息全部一致；没有将跳过测试或替代 fixture 算作验证。producer 证据为 `/private/tmp/graphite-jvm-node-read-review/producer-v7.1/receipt.json`；consumer 证据为 `/private/tmp/graphite-p5-jvm-consumer/receipt.json`，日志 SHA-256 为 `1d048de6e8746d77d65ff1712d28b434ff7a1239a3854f1155d844dc329ed3f7`。这关闭了该项提前返回的验证缺口，不代表整个产品或性能验收完成。
