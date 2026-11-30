@@ -24969,3 +24969,80 @@ host, where the parent had three cases slower than the base and this binary has 
 measured.
 
 **Decision: kept.**
+
+### Attempt338 — a group's output row is filled from a row that has the keys, and reads its first row only when an item does (2026-11-30)
+
+**Operation and workload:** Cypher execution, the output of every aggregation that goes
+through the general grouping (`project_filtered` and the four fused paths that end in
+`finalize_groups`). The six `complex` cases of the harness, each over every loaded graph.
+
+**Hypothesis.** The review's measurement of `10c6474` on its host has
+`bi-global-target-support` p95 above the base in all four blocks at concurrency 4 over 64
+graphs, with every p50 below it; its own position analysis could not separate the binary
+from the company its requests keep, and no run on this host reproduces it. What the case
+itself spends is known: by function, on the parent, one request over 8 graphs is 4,557 M
+instructions, of which `finalize_groups` is 2,082 M for 164,648 groups, about 12,300
+instructions a group. The query is `WITH graph, caller, target, count(*) AS calls RETURN
+target, count(DISTINCT graph), count(*), sum(calls)`: every item is a group key or a bare
+aggregate. For each group the code cloned the group's first row, formatted a name for each
+aggregate and inserted its value under it, evaluated each aggregate item by looking that
+name up again, built the output row by inserting each column (one growth of the table and
+one SipHash per key), and then copied the whole output row back into the clone, key by key,
+for an ORDER BY stash that this query does not have. The copy alone was 517 M. The grouping
+loop before it cloned every row that opened a group (164,648 of 252,056 rows) and then
+merged that row's provenance into its own copy.
+
+**Parent:** Attempt337 (`9d2df4e5…f8c867c1`, `10c6474`; the two commits after it change no
+code). **Base:** `70f908c`. **Candidate:** `713acc6c…259d0baf`. **Method:** Attempt334's
+(8 graphs, one request a case, one callgrind process on the host at a time).
+
+| Case, 8 graphs, one request | base | parent | candidate | candidate against parent |
+| --- | ---: | ---: | ---: | ---: |
+| `bi-caller-dependency-rollup` | 4,229,881,718 | 3,854,147,145 (-8.883%) | 2,402,461,801 (-43.203%) | -37.67% |
+| `bi-global-target-support` | 4,958,795,413 | 4,557,476,793 (-8.093%) | 2,794,374,608 (-43.648%) | -38.69% |
+| `bi-two-hop-dataflow` | 8,375,672,765 | 7,355,039,505 (-12.186%) | 7,288,451,545 (-12.981%) | -0.91% |
+| `bi-dataflow-degree-histogram` | 7,126,333,987 | 6,398,399,880 (-10.215%) | 6,377,276,676 (-10.511%) | -0.33% |
+| `bi-dataflow-optional-sinks` | 13,031,510,059 | 9,507,877,525 (-27.039%) | 9,486,426,329 (-27.204%) | -0.23% |
+| `bi-dependency-co-use` | 3,210,083,715 | 3,042,957,217 (-5.206%) | 2,897,143,376 (-9.749%) | -4.79% |
+
+The three that group many rows fall by 37.7%, 38.7% and 4.8% against the parent; the other
+three end in the same code with far fewer groups and fall by 0.2% to 0.9%.
+
+**Change.** `GroupOutput` works out once per aggregation what every group shares: the output
+row with its keys and null values (once without and once with the provenance key), the
+position of each item's column in it, which items are a bare aggregate, and whether anything
+reads the group's scope at all (an expression around an aggregate, or an ORDER BY key that is
+not an output column). A group then clones the row that has the keys and writes its values by
+position; a bare aggregate takes its finished value; the first row is cloned and given the
+aggregates only when something reads it, and the output row is copied into it only for an
+ORDER BY key that needs it. In `project_filtered` a row that opens a group is kept as the
+group's first row instead of copied, when merging its provenance into a copy of itself would
+change nothing (`provenance_in_order`: absent, not a list, or ids in strictly ascending
+order, which is what `add_provenance_id` maintains); any other row takes the path it took.
+
+**Correctness and stability.** `group_output_tests.rs` keeps the replaced implementation word
+for word as a reference and compares the engine with it over 16 RETURN clauses (keys and
+bare aggregates, expressions around aggregates, ORDER BY on columns, on a variable that is
+no column, on an expression and on an aggregate, percentiles, a column named twice, two
+that fail) × 9 inputs (no rows, no provenance, one graph, several, weighted rows, a
+provenance list out of order, one naming a graph twice, one holding something that is no id,
+one that is no list) × both dialects: 288 comparisons of the complete rows, internal keys
+and their order included, more than 150 distinct answers, errors among them. A second test
+reads the shape off the plan (what needs the scope, what is stashed, which slots a column
+named twice gets), a third holds `provenance_in_order` to the merge it stands for.
+Fourteen mutations each fail between 1 and 24 of the engine's 420 unit tests: a bare
+aggregate taking another's value (10), the scope never built (1), the scope without the
+aggregates (1), the stash skipped (1), the stash scope without the output row (1), the
+provenance dropped (14), an untraced group given the key (6), a column named twice given two
+slots (23), every first row kept whatever its provenance (2), a later row's provenance not
+merged (10), the first row not aggregated (24), `provenance_in_order` accepting a repeated id
+(1) or a list of anything (1), group keys read in reverse (12). The first run of the
+ninth mutation failed only a test of another module: the comparison's out-of-order input put
+the odd list on a group whose later rows merged over it. The inputs now put it on the group
+of one row, and the comparison fails that mutation itself. The 1,110 workspace tests, clippy
+and rustfmt pass; the six responses are byte-identical to the base's. The release suites
+with CI's fixture variables, the Kotlin parity suite, the CLI differential, the 73-case
+count and the measurement under concurrency are run on the cumulative candidate and recorded
+with Attempt339.
+
+**Decision: kept.**

@@ -121,6 +121,20 @@ pub fn add_provenance_id(row: &mut Row, gid: Arc<str>) {
     );
 }
 
+/// Whether a row's provenance is a list of ids in strictly ascending order, or absent:
+/// the state in which merging the row's provenance into a copy of the row changes nothing.
+fn provenance_in_order(row: &Row) -> bool {
+    match crate::semantics::short_get(row, INTERNAL_PROVENANCE_KEY) {
+        Some(Value::List(ids)) => {
+            ids.iter().all(|id| matches!(id, Value::Str(_)))
+                && ids
+                    .windows(2)
+                    .all(|pair| pair[0].as_str() < pair[1].as_str())
+        }
+        _ => true,
+    }
+}
+
 pub(crate) fn merge_provenance(into: &mut Row, from: &Row) {
     if let Some(Value::List(l)) = crate::semantics::short_get(from, INTERNAL_PROVENANCE_KEY) {
         for v in l.iter() {
@@ -2831,56 +2845,149 @@ fn finalize_groups(
     groups: IndexMap<Vec<Key>, GroupAcc>,
 ) -> CypherResult<Vec<Row>> {
     let columns: Vec<String> = items.iter().map(|it| it.column_name()).collect();
+    let output = GroupOutput::new(plan, items, &columns);
     let mut out = Vec::with_capacity(groups.len());
-    let compute = |acc: GroupAcc| -> CypherResult<Row> {
-        let mut tmp = acc.first_row.clone();
-        for (ai, (agg, state)) in plan.aggs.iter().zip(acc.agg_states).enumerate() {
-            let percentile = agg
-                .percentile
-                .as_ref()
-                .map(|expr| ev.eval(expr, &acc.first_row))
-                .transpose()?;
-            let value = state.finish(agg, percentile.as_ref())?;
-            tmp.insert(format!("{AGG_PLACEHOLDER_PREFIX}{ai}"), value);
-        }
-        let mut row = Row::new();
-        let mut gi = 0;
-        for (idx, it) in items.iter().enumerate() {
-            let v = if aggregation_in_mode(&it.expr, plan.dialect) {
-                ev.eval(&plan.rewritten[idx], &tmp)?
-            } else {
-                let v = acc.group_values[gi].clone();
-                gi += 1;
-                v
-            };
-            row.insert(columns[idx].clone(), v);
-        }
-        if let Some(p) = crate::semantics::short_get(&acc.first_row, INTERNAL_PROVENANCE_KEY) {
-            row.insert(INTERNAL_PROVENANCE_KEY.to_string(), p.clone());
-        }
-        tmp.extend(row.iter().map(|(key, value)| (key.clone(), value.clone())));
-        stash_order_values(
-            ev,
-            &tmp,
-            &mut row,
-            plan.rewritten_order.as_deref(),
-            &columns,
-        )?;
-        Ok(row)
-    };
     if groups.is_empty() && plan.group_exprs.is_empty() {
         let acc = GroupAcc {
             first_row: Row::new(),
             group_values: vec![],
             agg_states: plan.states(),
         };
-        out.push(compute(acc)?);
+        out.push(output.row(ev, acc)?);
         return Ok(out);
     }
     for (_, acc) in groups {
-        out.push(compute(acc)?);
+        out.push(output.row(ev, acc)?);
     }
     Ok(out)
+}
+
+/// What every group of one aggregation has in common, worked out once: the output row's
+/// keys, which items are nothing but one aggregate, and whether anything is evaluated
+/// against the group's first row at all.
+struct GroupOutput<'a> {
+    plan: &'a AggPlan,
+    columns: &'a [String],
+    /// Per item: whether it holds an aggregate.
+    aggregated: Vec<bool>,
+    /// Per item: the aggregate it is, when it is that aggregate and nothing around it.
+    direct: Vec<Option<usize>>,
+    /// The name each aggregate's value has in the scope other expressions read.
+    placeholders: Vec<String>,
+    /// The ORDER BY keys, when one of them is not an output column and so has to be
+    /// evaluated while the group's scope still exists.
+    stash_order: Option<&'a [OrderItem]>,
+    /// Whether any expression reads the scope (the first row and the aggregates' values).
+    needs_scope: bool,
+    /// The output row with every value null, without and with the provenance key.
+    plain: Row,
+    traced: Row,
+    /// Per item: where its column is in the output row.
+    slots: Vec<usize>,
+    provenance_slot: usize,
+}
+
+impl<'a> GroupOutput<'a> {
+    fn new(plan: &'a AggPlan, items: &[ReturnItem], columns: &'a [String]) -> Self {
+        let aggregated: Vec<bool> = items
+            .iter()
+            .map(|it| aggregation_in_mode(&it.expr, plan.dialect))
+            .collect();
+        let placeholders: Vec<String> = (0..plan.aggs.len())
+            .map(|ai| format!("{AGG_PLACEHOLDER_PREFIX}{ai}"))
+            .collect();
+        let direct: Vec<Option<usize>> = plan
+            .rewritten
+            .iter()
+            .zip(&aggregated)
+            .map(|(expr, &aggregated)| match expr {
+                Expr::Variable(name) if aggregated => placeholders.iter().position(|p| p == name),
+                _ => None,
+            })
+            .collect();
+        let stash_order = plan.rewritten_order.as_deref().filter(|order| {
+            order.iter().any(
+                |item| !matches!(&item.expr, Expr::Variable(v) if columns.iter().any(|c| c == v)),
+            )
+        });
+        let needs_scope = stash_order.is_some()
+            || aggregated
+                .iter()
+                .zip(&direct)
+                .any(|(&aggregated, direct)| aggregated && direct.is_none());
+        // A column named twice is one key, as it is when the row is filled by insertion.
+        let mut plain = Row::with_capacity(columns.len());
+        let slots = columns
+            .iter()
+            .map(|column| plain.insert_full(column.clone(), Value::Null).0)
+            .collect();
+        let mut traced = plain.clone();
+        let provenance_slot = traced
+            .insert_full(INTERNAL_PROVENANCE_KEY.to_string(), Value::Null)
+            .0;
+        Self {
+            plan,
+            columns,
+            aggregated,
+            direct,
+            placeholders,
+            stash_order,
+            needs_scope,
+            plain,
+            traced,
+            slots,
+            provenance_slot,
+        }
+    }
+
+    /// One group's output row.
+    fn row(&self, ev: &Evaluator, acc: GroupAcc) -> CypherResult<Row> {
+        let plan = self.plan;
+        let mut finished = Vec::with_capacity(plan.aggs.len());
+        for (agg, state) in plan.aggs.iter().zip(acc.agg_states) {
+            let percentile = agg
+                .percentile
+                .as_ref()
+                .map(|expr| ev.eval(expr, &acc.first_row))
+                .transpose()?;
+            finished.push(state.finish(agg, percentile.as_ref())?);
+        }
+        // Only an expression around an aggregate, or an ORDER BY key that is not a
+        // column, reads the first row: a group whose items are its keys and bare
+        // aggregates copies nothing of it.
+        let mut scope = Row::new();
+        if self.needs_scope {
+            scope = acc.first_row.clone();
+            scope.extend(
+                self.placeholders
+                    .iter()
+                    .cloned()
+                    .zip(finished.iter().cloned()),
+            );
+        }
+        let provenance =
+            crate::semantics::short_get(&acc.first_row, INTERNAL_PROVENANCE_KEY).cloned();
+        let mut row = match provenance {
+            Some(_) => self.traced.clone(),
+            None => self.plain.clone(),
+        };
+        let mut group_values = acc.group_values.into_iter();
+        for (idx, &slot) in self.slots.iter().enumerate() {
+            row[slot] = match (self.aggregated[idx], self.direct[idx]) {
+                (true, Some(ai)) => finished[ai].clone(),
+                (true, None) => ev.eval(&plan.rewritten[idx], &scope)?,
+                (false, _) => group_values.next().unwrap_or(Value::Null),
+            };
+        }
+        if let Some(provenance) = provenance {
+            row[self.provenance_slot] = provenance;
+        }
+        if let Some(order) = self.stash_order {
+            scope.extend(row.iter().map(|(key, value)| (key.clone(), value.clone())));
+            stash_order_values(ev, &scope, &mut row, Some(order), self.columns)?;
+        }
+        Ok(row)
+    }
 }
 
 /// An explicit single-variable projection can transfer rows already in output order.
@@ -2977,20 +3084,45 @@ fn project_filtered(
                 keyv.push(value_key(&v));
                 vals.push(v);
             }
-            let acc = groups.entry(keyv).or_insert_with(|| GroupAcc {
-                first_row: row.clone(),
-                group_values: vals,
-                agg_states: plan.states(),
-            });
             let weight = row_weight(&row);
-            for (ai, agg) in plan.aggs.iter().enumerate() {
-                let v = match &agg.arg {
-                    Some(e) => ev.eval(e, &row)?,
-                    None => star_input(agg, &row),
-                };
-                acc.agg_states[ai].push(v, weight);
+            let push = |states: &mut [AggregateState]| -> CypherResult<()> {
+                for (ai, agg) in plan.aggs.iter().enumerate() {
+                    let v = match &agg.arg {
+                        Some(e) => ev.eval(e, &row)?,
+                        None => star_input(agg, &row),
+                    };
+                    states[ai].push(v, weight);
+                }
+                Ok(())
+            };
+            match groups.entry(keyv) {
+                indexmap::map::Entry::Occupied(entry) => {
+                    let acc = entry.into_mut();
+                    push(&mut acc.agg_states)?;
+                    merge_provenance(&mut acc.first_row, &row);
+                }
+                // A group's first row is the row that opens it. Merging its provenance
+                // into a copy of itself changes nothing while the list is in order, so
+                // the row is kept as it is, not copied.
+                indexmap::map::Entry::Vacant(entry) if provenance_in_order(&row) => {
+                    let mut agg_states = plan.states();
+                    push(&mut agg_states)?;
+                    entry.insert(GroupAcc {
+                        first_row: row,
+                        group_values: vals,
+                        agg_states,
+                    });
+                }
+                indexmap::map::Entry::Vacant(entry) => {
+                    let acc = entry.insert(GroupAcc {
+                        first_row: row.clone(),
+                        group_values: vals,
+                        agg_states: plan.states(),
+                    });
+                    push(&mut acc.agg_states)?;
+                    merge_provenance(&mut acc.first_row, &row);
+                }
             }
-            merge_provenance(&mut acc.first_row, &row);
         }
         out = finalize_groups(ev, &plan, items, groups)?;
     } else {
@@ -4436,6 +4568,10 @@ mod identity_projection_tests;
 #[cfg(test)]
 #[path = "owned_projection_tests.rs"]
 mod owned_projection_tests;
+
+#[cfg(test)]
+#[path = "group_output_tests.rs"]
+mod group_output_tests;
 
 #[cfg(test)]
 #[path = "pipeline_with_filter_tests.rs"]
