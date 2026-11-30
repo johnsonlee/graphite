@@ -6,7 +6,7 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 
 ## Current acceptance status
 
-**Acceptance is incomplete.** Published `0f4937bf` passed the hosted correctness and OOM gates against `d33f6c7f`. The hosted server used 3.28 s of CPU on first use for the baseline and 56.37 s for the candidate. Formal performance and resource acceptance remains open. The declared-domain admission policy remains under review against P5’s required-record contract.
+**Acceptance is incomplete.** The next candidate includes JVM storage changes `cbec2af1`, Rust directory capture `05144a4d` and prerequisite recovery change `5a70adb7`. Their first hosted compilation and tests are pending. Published `0f4937bf` passed the hosted correctness and OOM gates against `d33f6c7f`. The hosted server used 3.28 s of CPU on first use for the baseline and 56.37 s for the candidate. Formal performance and resource acceptance remains open. The declared-domain admission policy remains under review against P5’s required-record contract.
 
 | Requirement | Latest evidence and remaining work |
 | --- | --- |
@@ -16,13 +16,17 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 | Native resources and query latency | Attempt077 first-use CPU: 1.50→32.59 s; first-use RSS: 5,134,708,736→5,486,104,576 bytes (+6.84%); wrapped-DISTINCT C4 p95: 6.791→43.993 ms. Retained improvements do not establish cumulative recovery; these are report-only observations. |
 | JVM build/save | Historical real64 CPU/RSS exceeded their independent 5% limits. The corrected hosted collector reported fork-only CPU and peak process RSS for both arms. Total construction CPU was unavailable because the runner denied cgroup creation. Formal paired validation is still required. |
 | Prerequisite correctness | The JVM and benchmark workflows passed at `d33f6c7f`; its Rust publication-recovery test failed. That test passed on `0f4937bf`. The prerequisite failure remains recorded below. |
-| Reopened storage and admission review | Current source still ties fact preservation to the original Graph object, so a delegating wrapper saved to a fresh target loses facts. Writable-mount loading still requires hard links and a writable lease location. The local facts admission fix now caps facts at one global slot and passes deterministic mixed HTTP checks; new-head CI is pending. Wrapper preservation and loading portability remain unresolved, independently of P5 admission scope. |
+| Reopened storage and admission review | The candidate addresses delegated-graph preservation and portable reader capture. Independent mixed HTTP checks passed locally for the one-slot facts admission change; hosted verification of that change remains pending. |
 
 Implementation remains in [#238](https://github.com/johnsonlee/graphite/pull/238), with [#239](https://github.com/johnsonlee/graphite/pull/239) as the sole prerequisite. #237 and #240 are closed and consolidated into #239. The following entries are a chronological evidence record: their findings and successes apply to the named snapshots, not automatically to the current candidate.
 
 ## Open storage review
 
-These findings are still open at published `0f4937bf`; prepared private candidates are not completed fixes.
+The table records the findings at the last hosted product head, `0f4937bf`. In the next candidate, `cbec2af1` adds delegated-graph preservation and a verified reader snapshot copy when linking is unavailable. It moves previous-generation verification to the output filesystem; that verification still copies the old graph. Crash cleanup covers marked leases on local Linux and macOS filesystems. Windows replacement of an existing directory remains open. A local binary-compatibility check using a client compiled against the old core and representative multi-graph performance validation are pending.
+
+Windows change `36b7efdb` retains the source directory handle for same-source fact preservation. A dedicated Windows CI job must execute the actual identity and preservation cases without skips. This does not implement replacement of an existing directory.
+
+Rust change `05144a4d` retains component errors during partial query capture and keeps fingerprint and copy operations strict. Prerequisite change `5a70adb7` releases publication-recovery locks at operation completion. The earlier recovery failure remains unresolved until the new candidate passes its recovery checks.
 
 | Path | Remaining issue and preservation constraint |
 | --- | --- |

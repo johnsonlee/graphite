@@ -22,6 +22,51 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  windows-source-preservation:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-java@v5
+      with:
+        distribution: 'adopt'
+        java-version: '17'
+    - uses: gradle/actions/setup-gradle@v6
+    - name: Exercise Windows source identity and same-directory preservation
+      run: >-
+        .\gradlew.bat :webgraph:test
+        --tests "*WindowsFileIdentityTest"
+        --tests "*BuildGraphPublicationTest.sameSourceFactSaveIsIdempotentAndRejectsUnrelatedChangesOrDifferentTargets"
+        --no-daemon --max-workers=2
+        "-Dorg.gradle.jvmargs=-Xmx4g -XX:+ExitOnOutOfMemoryError"
+    - name: Require actual Windows test execution
+      shell: pwsh
+      run: |
+        $cases = @(Get-ChildItem frontend/jvm/webgraph/build/test-results/test/TEST-*.xml | ForEach-Object {
+          ([xml](Get-Content $_.FullName -Raw)).testsuite.testcase
+        })
+        $required = @(
+          'acquiredHandleIsReleasedOnceEvenWhenIdentificationFails',
+          'sameSourceQualifiedSaveChecksTheDirectoryObjectEvenWhenAllFilesAreHardLinks',
+          'sameSourceFactSaveIsIdempotentAndRejectsUnrelatedChangesOrDifferentTargets'
+        )
+        foreach ($name in $required) {
+          $matching = @($cases | Where-Object { $_.name -eq $name })
+          if ($matching.Count -ne 1 -or $matching[0].skipped -ne $null -or $matching[0].failure -ne $null -or $matching[0].error -ne $null) {
+            throw "Required Windows test did not pass: $name"
+          }
+          Write-Output "Executed and passed: $name"
+        }
+    - name: Retain Windows test evidence
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: windows-source-preservation
+        path: frontend/jvm/webgraph/build/test-results/**/*.xml
+        if-no-files-found: warn
+        retention-days: 7
+
   run-unit-test:
     runs-on: ubuntu-latest
 
