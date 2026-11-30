@@ -493,6 +493,17 @@ fn request_at_timeout(
     path: &Path,
     timeout_ms: u64,
 ) -> Result<(Vec<u8>, f64)> {
+    observed_request(client, url, query, path, timeout_ms, None)
+}
+
+fn observed_request(
+    client: &Client,
+    url: &str,
+    query: &str,
+    path: &Path,
+    timeout_ms: u64,
+    observer: Option<&crate::phase_resources::Bodies>,
+) -> Result<(Vec<u8>, f64)> {
     let started = Instant::now();
     let mut bytes = Vec::new();
     let mut status = None;
@@ -530,6 +541,9 @@ fn request_at_timeout(
         Ok(())
     })();
     let ms = started.elapsed().as_secs_f64() * 1000.0;
+    if let Some(observer) = observer.filter(|_| complete_body) {
+        observer.complete();
+    }
     fs::write(path, &bytes)?;
     fs::write(
         path.with_extension("receipt.json"),
@@ -645,6 +659,8 @@ fn stage_with_timeout(
     };
     let directory = output.join(name);
     fs::create_dir_all(&directory)?;
+    let bodies = (!capture_resources && matches!(name, "first-use-oracle" | "pressure"))
+        .then(|| crate::phase_resources::Bodies::new(server.id(), tasks.len()));
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
     let ready = Barrier::new(concurrency);
@@ -658,6 +674,7 @@ fn stage_with_timeout(
             let next = &next;
             let stop = &stop;
             let ready = &ready;
+            let bodies = bodies.as_ref();
             let directory = &directory;
             scope.spawn(move || {
                 ready.wait();
@@ -671,7 +688,7 @@ fn stage_with_timeout(
                     let mut wire_ms = None;
                     let result = (|| -> Result<Value> {
                         ensure!(started.elapsed() < SUITE_TIMEOUT, "Native suite work budget exhausted");
-                        let (bytes, ms) = request_at_timeout(client, &format!("http://127.0.0.1:{PORT}/api/cypher"), &case.query, &path, timeout_ms)?;
+                        let (bytes, ms) = observed_request(client, &format!("http://127.0.0.1:{PORT}/api/cypher"), &case.query, &path, timeout_ms, bodies)?;
                         wire_ms = Some(ms);
                         let body = response(&bytes, ids)?;
                         validate_semantics(case, &body, node_count)?;
@@ -739,6 +756,13 @@ fn stage_with_timeout(
         }
     });
     let actual = samples.iter().filter(|r| r["stage"] == name).count();
+    if let Some(observer) = bodies {
+        observer.save(
+            directory.join("phase-resources.json"),
+            name,
+            failures.is_empty() && actual == tasks.len(),
+        );
+    }
     fs::write(
         directory.join("stage.json"),
         serde_json::to_vec_pretty(&json!({
@@ -810,6 +834,8 @@ fn run_revision(
     };
     let started = Instant::now();
     let mut server = ManagedProcess::spawn(&spec)?;
+    let mut load_resources =
+        crate::phase_resources::Load::begin(server.id(), output.join("load-resources.json"));
     let ids: BTreeSet<_> = m.graphs.iter().map(|g| g.id.clone()).collect();
     let startup = Instant::now();
     let node_count = loop {
@@ -829,6 +855,7 @@ fn run_revision(
                 let bytes = reply.bytes()?;
                 let count = registry(&bytes, &ids)?;
                 arm.load_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+                load_resources.finish(true);
                 fs::write(output.join("registry.json"), &bytes)?;
                 break count;
             }
@@ -1194,9 +1221,24 @@ pub fn run(args: &NativeArgs) -> Result<Value> {
         args.output.join("base"),
         args.output.join("head"),
     ];
+    let mut resources = Vec::new();
+    for (i, arm) in ["base", "head"].into_iter().enumerate() {
+        for (stage, path) in [
+            ("load", "load-resources.json"),
+            ("first-use-oracle", "first-use-oracle/phase-resources.json"),
+            ("pressure", "pressure/phase-resources.json"),
+        ] {
+            resources.push(crate::phase_resources::report(
+                arm,
+                stage,
+                args.output.join(arm).join(path),
+                arms[i].error.is_none() && oom_passed,
+            ));
+        }
+    }
     let identity = |binary: &Path, manifest: &Path| json!({"binaryPath":binary,"binarySha256":fs::read(binary).ok().map(|b|sha(&b)),"productIdentity":product_identity(binary),"sourceTree":binary.parent().and_then(|p|fs::read_to_string(p.join("source-tree.txt")).ok()).map(|s|s.trim().to_owned()),"manifestPath":manifest,"manifestSha256":fs::read(manifest).ok().map(|b|sha(&b))});
     Ok(
-        json!({"schema":"graphite-benchmark-suite-v1","suite":"native-real64","baseSha":args.base_sha,"headSha":args.head_sha,
+        json!({"phaseResources":resources,"schema":"graphite-benchmark-suite-v1","suite":"native-real64","baseSha":args.base_sha,"headSha":args.head_sha,
         "baseStatus":if arms[0].error.is_none(){"AVAILABLE"}else{"UNAVAILABLE"},"headStatus":if arms[1].error.is_none(){"AVAILABLE"}else{"UNAVAILABLE"},
         "baseUnavailableReason":arms[0].error,"headUnavailableReason":arms[1].error,
         "inputs":{"base":identity(&args.base,&args.base_manifest),"head":identity(&args.head,&args.head_manifest)},
@@ -1599,7 +1641,14 @@ mod tests {
             20
         );
         assert!(seen_peak.load(Ordering::SeqCst) > 1 && seen_peak.load(Ordering::SeqCst) <= 4);
-        assert_eq!(fs::read_dir(output.join("pressure")).unwrap().count(), 61);
+        assert_eq!(fs::read_dir(output.join("pressure")).unwrap().count(), 62);
+        let phase: Value = serde_json::from_slice(
+            &fs::read(output.join("pressure/phase-resources.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(phase["consumed"], 20);
+        assert_eq!(phase["executionValid"], true);
+        assert_eq!(phase["sample"]["pid"], process.id());
         fs::remove_dir_all(output).unwrap();
     }
 }

@@ -348,6 +348,25 @@ fn write_summary(output: &Path, suites: &[Value], errors: &[String], passed: boo
                 ));
             }
         }
+        if let Some(rows) = suite["phaseResources"].as_array() {
+            text.push_str("\nStage resources (report only; full receipts in suite.json)\n\n| Arm | Stage | CPU seconds | Peak process RSS (bytes) |\n| --- | --- | ---: | ---: |\n");
+            for row in rows {
+                let metric = |key: &str| {
+                    if row[key].is_number() {
+                        row[key].to_string()
+                    } else {
+                        "UNAVAILABLE".into()
+                    }
+                };
+                text.push_str(&format!(
+                    "| {} | {} | {} | {} |\n",
+                    cell(row["arm"].as_str().unwrap_or("?")),
+                    cell(row["stage"].as_str().unwrap_or("?")),
+                    metric("cpuSeconds"),
+                    metric("peakProcessRssBytes")
+                ));
+            }
+        }
         text.push_str("\n| Case | Stage | Measurement | N base/head | Base ms | Head ms | Delta ms | Delta % |\n| --- | --- | --- | --- | ---: | ---: | ---: | ---: |\n");
         if let Some(timings) = suite["timings"].as_array() {
             for timing in timings {

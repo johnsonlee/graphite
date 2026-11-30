@@ -12,6 +12,17 @@ import java.nio.file.StandardOpenOption;
  */
 public final class HeapGuard {
     public static void premain(String args, Instrumentation ignored) throws Exception {
+        // JMH's default fork executable is the current VM's java.home/bin/java.
+        // Discover it in the launcher itself, including when PATH entries are shims.
+        String identity = System.getenv("GRAPHITE_PHASE_JAVA_FILE");
+        if (identity != null && System.getProperty("sun.java.command", "").startsWith("org.openjdk.jmh.Main ")) {
+            try {
+                Path runtime = Path.of(System.getProperty("java.home"), "bin", "java").toRealPath();
+                Files.writeString(Path.of(identity), runtime + "\n", StandardOpenOption.CREATE_NEW);
+            } catch (Exception error) {
+                System.err.println("Could not retain JMH launcher Java identity: " + error);
+            }
+        }
         String[] fields = args.split(",", 2);
         long limit = switch (fields[0]) {
             case "jar" -> 4L * 1024 * 1024 * 1024;

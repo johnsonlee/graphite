@@ -66,6 +66,11 @@ tasks.processTestResources {
     }
 }
 
+// Test the compiled fork hook under the ordinary test worker and coverage agent.
+kotlin.target.compilations.named("test") {
+    associateWith(kotlin.target.compilations.getByName("jmh"))
+}
+
 val androidIntegrationFixture: Configuration by configurations.creating
 androidIntegrationFixture.isTransitive = false
 val androidDeclaredTypesFixture: Configuration by configurations.creating
@@ -83,6 +88,8 @@ val graphOverrideProperties = listOf(
 dependencies {
     add("jmhImplementation", kotlin("test"))
     testImplementation("com.google.jimfs:jimfs:1.3.0")
+    add("jmhImplementation", libs.gson)
+    testImplementation(libs.gson)
     api(project(":core"))
     implementation(libs.webgraph)
     implementation(libs.guava)

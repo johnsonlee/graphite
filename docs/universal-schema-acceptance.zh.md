@@ -126,3 +126,11 @@ Rust 工作流随后通过 fixture 互通和索引等价检查，但 1,039 项�
 导致 #237 失败的既有 worker 计数竞态独立于 schema。[前置修复 #240](https://github.com/johnsonlee/graphite/pull/240) 将此前 #216 的修复带入 main。提交 `0528d1ef` 将本实现对齐为同样由任务自身管理计数，并加入确定性取消测试，避免两条分支合并后重复计数。全部 519 项 webgraph 测试通过且无跳过，其中 worker 测试八项；Detekt 通过，行覆盖率为 9,645/9,645。首轮 fixture 设置复用了已生成的输出目录，导致两项测试失败；保留该失败后，使用全新输出完整重跑通过。源码相同的提交 `aee54293` 的证据：`/private/tmp/graphite-worker-align.1iSYLIvO/final/`。这两个增量的累计托管验证仍待完成。
 
 专用 Linux/arm64 环境已通过基线 `a65c8cb6` 与候选 `4ff908af` 的生产 writer 交接、真实 fork 资源采集检查及控制器测试。工具链和产物保留在已停止的 `graphite-schema-acceptance` VM 中。这些检查使用尚未合入的 harness `33a55039`，没有执行代表性性能负载，仅完成环境准备；正式验收仍须使用经审查的可信目标分支和匹配的多图测量。记录：`/private/tmp/graphite-schema-acceptance-preparation/`、`/private/tmp/graphite-linux-writer-handoff.XMA5RWjk/` 和 `/private/tmp/graphite-linux-controller-handoff.yqyUnCzi/`。
+
+## 已完成的 CI 与收敛后的前置修改
+
+产品提交 `6311b0d0` 的全部适用 CI 已通过。JVM job 验证七个模块行覆盖率为 33,194/33,194，原始覆盖率归档已独立核对。Rust 成功执行全部 1,042 项 HTTP 对照与 39 项 stdio／HTTP MCP 检查。配对 benchmark 通过七项 frontend、八项 native-real64 检查，没有 OOM。其基线与可信测试框架仍为 `a65c8cb6`，`performanceAcceptance` 为 false。证据：`/private/tmp/graphite-6311-jvm-coverage.a8V76e4P/`、`/private/tmp/graphite-6311-rust-job.log` 和 `/private/tmp/graphite-ci-6311b0d0.ZgCdDNsP/archives/`。
+
+更新后的前置提交 `5a3fa902` 与 `4d68fb8c` 也已通过全部适用 CI。报告与原始归档已核对 GitHub 哈希、长度、ZIP CRC 和实际准备的源码树。每轮均通过七项 frontend、八项 native-real64 检查，没有 OOM。前者使用可信框架 `a65c8cb6`，后者使用 `5a3fa902`，均不提供分阶段资源验收。证据：`/private/tmp/graphite-237-5a3fa902-final/` 和 `/private/tmp/graphite-239-4d68fb8c-final/`。
+
+worker 修复、生产写入适配器和分阶段计量收敛到以 main 为目标的 #239。#237 与 #240 保留为历史记录，不再是独立前置 PR。产品 #238 纳入这一合并后的分支及最新 main；集成检查须覆盖解决冲突后的测试配置和更完整的保存事实断言。审核依赖由此缩减为一个前置 PR 和一个产品 PR，但不豁免可信测试框架的独立审核，也不替代尚未完成的匹配多图性能／资源验收。

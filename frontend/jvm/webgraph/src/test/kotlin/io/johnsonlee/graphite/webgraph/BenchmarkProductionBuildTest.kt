@@ -1,5 +1,7 @@
 package io.johnsonlee.graphite.webgraph
 
+import com.google.gson.JsonParser
+import io.johnsonlee.graphite.graph.MethodPattern
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -23,10 +25,30 @@ class BenchmarkProductionBuildTest {
                 try { assertTrue(build.save(graph, output)) } finally { (graph as? AutoCloseable)?.close() }
             }
             assertTrue(Files.size(output.resolve("graph.callsite-string-index")) > 0)
-            // This same source is overlaid explicitly for the compatibility check against an unmodified, pre-schema product.
-            val expected = System.getenv("GRAPHITE_EXPECT_HARNESS_FACTS")?.toBooleanStrict() ?: true
-            assertEquals(expected, Files.exists(output.resolve("graph.facts.catalog.json")))
+            val reopened = GraphStore.loadMapped(output)
+            try {
+                val names = reopened.methods(MethodPattern(declaringClass = "Sample")).map { it.name }.toSet()
+                assertEquals(setOf("<init>", "id"), names)
+            } finally { (reopened as? AutoCloseable)?.close() }
+            // Matched pre-schema and fact-enabled product checks can pin their expectation independently.
+            val expected = System.getenv("GRAPHITE_EXPECT_HARNESS_FACTS")?.toBooleanStrict()
+                ?: (javaClass.classLoader.getResource("io/johnsonlee/graphite/schema/FactEmitter.class") != null)
+            val catalog = output.resolve("graph.facts.catalog.json")
+            assertEquals(expected, Files.exists(catalog))
+            if (expected) verifySampleFamilies(catalog)
         } finally { dir.toFile().deleteRecursively() }
+    }
+
+    private fun verifySampleFamilies(catalog: Path) {
+        val spec = JsonParser.parseString(Files.readString(catalog)).asJsonObject.getAsJsonObject("spec")
+        val counts = spec.getAsJsonArray("families").map { it.asJsonObject }.associate {
+            val id = it.getAsJsonObject("definition").getAsJsonObject("id")
+            listOf(id["namespace"].asString, id["name"].asString, id["version"].asString) to it["count"].asLong
+        }
+        for ((name, expected) in mapOf("ClassDeclaration" to 1L, "MethodDeclaration" to 2L,
+            "ResolutionContext" to 1L, "ResolutionInput" to 1L)) {
+            assertEquals(expected, counts[listOf("graphite.jvm", name, "1")], name)
+        }
     }
 
     private fun sampleJar(dir: Path): Path {
