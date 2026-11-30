@@ -11,6 +11,9 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Uses a pipe for readiness. The holder only exits after a command or an actual forced process termination. */
@@ -59,6 +62,25 @@ class GraphLeaseRecoveryTest {
     private fun scan(parent: Path) {
         val root = GraphLeaseRoots.create(parent)
         GraphLeaseRoots.remove(root)
+    }
+
+    @Test fun nativeLockRefusesSymlinksAndRemainsExclusiveUntilReleased() {
+        assumeTrue(Platform.isLinux() || Platform.isMac())
+        assumeTrue(Platform.is64Bit() && (Platform.isARM() || Platform.isIntel()))
+        val parent = Files.createTempDirectory("graphite-lock-test-")
+        try {
+            val file = Files.createFile(parent.resolve("owner"))
+            val alias = Files.createSymbolicLink(parent.resolve("alias"), file)
+            assertFailsWith<java.io.IOException> { LeaseFileLock.tryAcquire(alias)?.close() }
+            assertNotNull(LeaseFileLock.tryAcquire(file)).use {
+                assertNull(LeaseFileLock.tryAcquire(file)?.use { true })
+                // Closing the unsuccessful descriptor must leave the first lock held.
+                assertNull(LeaseFileLock.tryAcquire(file)?.use { true })
+            }
+            assertNotNull(LeaseFileLock.tryAcquire(file)).close()
+        } finally {
+            deleteFactDirectory(parent)
+        }
     }
 
     @Test fun otherJvmCannotTakeLiveLockAndReclaimsAfterForcedExit() = withParent { parent ->

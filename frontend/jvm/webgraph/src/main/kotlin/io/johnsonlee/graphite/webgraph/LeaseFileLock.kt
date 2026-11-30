@@ -25,7 +25,8 @@ internal class LeaseFileLock private constructor(private var fd: Int) : AutoClos
         private const val DARWIN_O_CLOEXEC = 0x01000000
         private const val DARWIN_O_NOFOLLOW = 0x0100
         private const val LINUX_O_CLOEXEC = 0x00080000
-        private const val LINUX_O_NOFOLLOW = 0x20000
+        private const val LINUX_X86_O_NOFOLLOW = 0x20000
+        private const val LINUX_ARM_O_NOFOLLOW = 0x8000
         private const val DARWIN_EWOULDBLOCK = 35
         private const val LINUX_EWOULDBLOCK = 11
         private val libc by lazy { NativeLibrary.getInstance("c") }
@@ -36,7 +37,8 @@ internal class LeaseFileLock private constructor(private var fd: Int) : AutoClos
             val flags = if (Platform.isMac()) {
                 DARWIN_O_CLOEXEC or DARWIN_O_NOFOLLOW
             } else {
-                LINUX_O_CLOEXEC or LINUX_O_NOFOLLOW
+                val noFollow = if (Platform.isARM()) LINUX_ARM_O_NOFOLLOW else LINUX_X86_O_NOFOLLOW
+                LINUX_O_CLOEXEC or noFollow
             }
             val fd = libc.getFunction("open").invokeInt(arrayOf(path.toString(), flags or O_RDWR))
             if (fd < 0) throw IOException("Cannot open lease lock $path (errno ${Native.getLastError()})")
