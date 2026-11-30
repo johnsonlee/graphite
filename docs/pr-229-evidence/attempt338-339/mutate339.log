@@ -1,0 +1,7 @@
+bytes decide every pair: exit 101; failed tests 5; first: engine::pipeline::bounded_order_tests::string_heap_matches_utf16_stable_sort_with_nulls_ti
+the exception starts above 0xEE: exit 101; failed tests 4; first: engine::pipeline::bounded_order_tests::string_heap_matches_utf16_stable_sort_with_nulls_ti
+the exception starts above 0xF0: exit 101; failed tests 5; first: engine::pipeline::bounded_order_tests::string_heap_matches_utf16_stable_sort_with_nulls_ti
+a prefix equals the longer string: exit 101; failed tests 1; first: semantics::tests::strings_compare_by_utf16_code_units_wherever_the_first_difference_is ...
+the differing bytes compare the other way: exit 101; failed tests 10; first: engine::pipeline::bounded_order_tests::string_heap_matches_utf16_stable_sort_with_nulls_ti
+a stashed order key is not read: exit 101; failed tests 3; first: engine::pipeline::bounded_order_tests::heap_matches_complete_stable_sort_with_stashes_null
+the stash names are off by one: exit 101; failed tests 4; first: engine::pipeline::bounded_order_tests::heap_matches_complete_stable_sort_with_stashes_null
