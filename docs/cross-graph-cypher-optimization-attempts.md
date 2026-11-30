@@ -4058,3 +4058,76 @@ Both binaries used more CPU on HEAD64. Physical file placement, supplemental fac
 The sealed `b28e38e8` binary read the original HEAD64 directories first, then 64 private directories. Each private directory hardlinked 23 legacy files from BASE64 and nine fact files from HEAD64. All 2,048 files matched their HEAD64 counterparts in length and SHA-256. First-use CPU went from 1.63 to 1.41 s (0.22 s less user CPU, system CPU unchanged), load CPU from 22.88 to 24.00 s, and pressure CPU from 8.49 to 8.31 s. This single fixed-order pair cannot isolate the effect of file placement from run order or cache state. Attempt 061 still has no verified performance gain, and cumulative performance acceptance remains open.
 
 All 5,587 input seals passed before and after execution. All 9,218 complete-response receipts passed, and both arms matched the 73 formal query results across all 64 graphs. Creating the hardlinks increased the link count by one and changed `ctime` on 2,048 original files. The preparation archive SHA-256 is `d41a2a4237558a8dda0b185b5cd79c379a1af573b31ef4dad7b2633703167b6b`. The completed evidence archive SHA-256 is `0989f10c7cb1a44fe2ed7505dd815e8ff08e4f324a537b6b3a756fa173dc9343`.
+
+### Attempt062 — publish scalar validity from a completed ordered proof (2026-11-30)
+
+**Hypothesis and scope.** Attempt061 consumes an existing scalar certificate but
+ordered validation does not publish one, even after proving the same record
+framing and string-ID facts over the exact CallSite domain. Publish a positive
+scalar certificate at that existing completion boundary so later scalar and
+ordered requests can reuse the proof. This removes potentially repeated work;
+it does not explain the whole first-use regression or guarantee a gain when
+concurrent proofs finish before they can observe one another's publication.
+
+The candidate starts from `22b48f7f`, retaining Attempt061 and the hosted fixture
+coverage correction. Accepted performance baseline remains `a65c8cb6`; `b28e38e8`
+is the preceding measured candidate, not a substitute acceptance baseline.
+After the original final cancellation check, a successful ordered proof that
+did not already consume a scalar certificate publishes scalar `true` before
+its ordered slot. Exact domain coverage, complete framing and all four valid
+string IDs imply the scalar contract. A failed CSR never implies scalar
+`false`; malformed nodes still decline the optimization and leave encounter-
+ordered errors to the existing evaluator. Cancellation adds no publication.
+There is no new scan, allocation, waiting lock, loading work or readiness delay.
+
+The earlier cold-count diagnostic recorded 128 attempts and 64 lost publications
+for ordered property 2, not for scalar validity. Scalar validity had 64 attempts
+and 64 publications without duplication. This attempt may reduce repeated
+framing checks but does not eliminate concurrent duplicate CSR proofs. It is
+not a cache-locking change.
+
+**Rejected alternative.** An eager scalar scan in server registry preparation,
+after fingerprinting and before publication, would explicitly charge the work
+to loading but also touch previously cold permanent mappings. The retained
+page-state diagnostic observed candidate readiness RSS of 3,817,324,544 bytes;
+the matching baseline loading peak of 3,959,185,408 bytes leaves approximately
+339,820,134 bytes under its 5% ceiling. Across first use, candidate nodedata RSS
+increased from 4,096 to 784,912 KiB, with offsets also growing. Those observations
+include other queries and do not measure a scalar-only scan, so they do not
+prove an eager candidate would violate the limit. They provide no basis to
+assume that scan fits the loading headroom. Registry preparation also has no
+cancellation token; another full scan would extend its uncancellable work.
+The eager alternative was not implemented or measured. Reusing the existing
+successful proof avoids introducing either cost.
+
+**Correctness and acceptance plan.** Added tests cover cold ordered success and
+concrete results, scalar cache reuse and hot cancellation, cancellation at every
+cold proof checkpoint with neither certificate published and successful retry,
+bad CSR with independently valid scalar records, and malformed records or
+invalid unselected string IDs that must not certify. Tests use the existing
+fixture shell and honor its CI fixture requirement; an optional-fixture early
+return is not execution evidence. Independent review passed, followed by 12/12
+fixture-backed ordered tests, 225/225 storage library tests and all-target
+Clippy with warnings denied. Host and private guest source hashes matched
+before and after verification. Other optional external fixtures were not
+configured and are not claimed covered. Evidence is
+`/private/tmp/graphite-reciprocal-proof/receipt.json`; log SHA-256 is
+`d5e0f7f533ab3a5a9c8336fba6c3431d4ce1ed78e2c329ab1179f4edf844cd88`.
+
+| Boundary or requirement | Evidence / decision |
+| --- | --- |
+| Correctness and cancellation | Independent review, 12 fixture-backed ordered tests, 225 library tests and Clippy passed; production stability measurement pending |
+| Loading CPU and peak RSS | No new loading work by design; representative measurement pending |
+| First-use CPU and peak RSS | Pending; each retains its independent 5% limit against a65 |
+| Multi-graph query p50/p95 | Pending; no latency gain claimed |
+| Startup through complete first-use bodies | Pending; cannot hide work moved between phases |
+| Construction/save | Separate boundary; no construction/save changes in this attempt |
+| Keep/revert | Correctness-validated candidate awaiting measurement; no recovery or acceptance claim |
+
+Performance validation follows correctness checks using the unchanged
+trusted b372 real64 protocol with the original persisted 64-graph manifests:
+73 cases, actual 64-graph request scope, four concurrent requests, complete body
+consumption, original warmup/pressure/isolated stages and all input seals. Keep
+all samples and failures; compare per-case p50/p95 and each operation's CPU/RSS
+independently. The crossed-input and hybrid diagnostics do not replace these
+acceptance inputs or limits.

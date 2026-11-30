@@ -757,6 +757,12 @@ impl Graph {
             }
         }
         poll()?;
+        if valid && !scalar_certified {
+            // Exact domain coverage plus complete framing and all four in-range
+            // string IDs also proves scalar validity. Publish only after the
+            // final cancellation check; a bad CSR says nothing about that proof.
+            let _ = self.call_site_scalar_validity.set(true);
+        }
         let _ = slot.set(valid);
         Ok(valid.then_some(index))
     }

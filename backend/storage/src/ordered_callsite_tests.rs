@@ -310,3 +310,158 @@ fn ordered_proof_without_scalar_certificate_keeps_complete_tail_validation() {
         .is_none());
     assert_eq!(graph.call_site_scalar_validity.get(), Some(&false));
 }
+
+#[test]
+fn cold_ordered_success_certifies_scalar_reads_and_keeps_hot_cancellation() {
+    let Some(graph) = certificate_fixture(&[(1, [0, 1, 2, 3]), (3, [0, 1, 2, 3])]) else {
+        return;
+    };
+    assert!(graph.call_site_scalar_validity.get().is_none());
+    let index = graph
+        .validated_ordered_call_site(0, || Ok::<_, ()>(()))
+        .unwrap()
+        .unwrap();
+    let groups: Vec<_> = index
+        .property_values(0, false)
+        .unwrap()
+        .map(|(sid, nodes)| (sid, nodes.collect::<Vec<_>>()))
+        .collect();
+    assert_eq!(groups, [(0, vec![1, 3])]);
+    assert_eq!(graph.ordered_call_site_valid[0].get(), Some(&true));
+    assert_eq!(graph.call_site_scalar_validity.get(), Some(&true));
+    let mut polls = 0;
+    assert!(graph
+        .call_site_scalar_records_valid(|| {
+            polls += 1;
+            assert_eq!(
+                polls, 1,
+                "a completed ordered proof must avoid another scalar scan"
+            );
+            Ok::<_, ()>(())
+        })
+        .unwrap());
+    assert_eq!(polls, 1);
+    assert_eq!(
+        graph.call_site_scalar_records_valid(|| Err("cancelled scalar hit")),
+        Err("cancelled scalar hit")
+    );
+    assert!(matches!(
+        graph.validated_ordered_call_site(0, || Err("cancelled ordered hit")),
+        Err("cancelled ordered hit")
+    ));
+    assert_eq!(graph.call_site_scalar_validity.get(), Some(&true));
+    assert_eq!(graph.ordered_call_site_valid[0].get(), Some(&true));
+    // Another property can consume the shared proof without changing its result.
+    let index = graph
+        .validated_ordered_call_site(3, || Ok::<_, ()>(()))
+        .unwrap()
+        .unwrap();
+    let groups: Vec<_> = index
+        .property_values(3, false)
+        .unwrap()
+        .map(|(sid, nodes)| (sid, nodes.collect::<Vec<_>>()))
+        .collect();
+    assert_eq!(groups, [(3, vec![1, 3])]);
+}
+
+#[test]
+fn cold_ordered_cancellation_never_publishes_either_certificate_and_retries() {
+    let postings = [(1, [0, 1, 2, 3]), (3, [0, 1, 2, 3])];
+    let Some(graph) = certificate_fixture(&postings) else {
+        return;
+    };
+    let mut checkpoints = 0;
+    assert!(graph
+        .validated_ordered_call_site(0, || {
+            checkpoints += 1;
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .is_some());
+    for cancel_at in 1..=checkpoints {
+        let graph = certificate_fixture(&postings).unwrap();
+        let mut at = 0;
+        assert!(matches!(
+            graph.validated_ordered_call_site(0, || {
+                at += 1;
+                if at == cancel_at {
+                    Err("cancelled cold proof")
+                } else {
+                    Ok(())
+                }
+            }),
+            Err("cancelled cold proof")
+        ));
+        assert!(
+            graph.ordered_call_site_valid[0].get().is_none(),
+            "checkpoint {cancel_at}"
+        );
+        assert!(
+            graph.call_site_scalar_validity.get().is_none(),
+            "checkpoint {cancel_at}"
+        );
+        assert!(graph
+            .validated_ordered_call_site(0, || Ok::<_, ()>(()))
+            .unwrap()
+            .is_some());
+        assert_eq!(graph.ordered_call_site_valid[0].get(), Some(&true));
+        assert_eq!(graph.call_site_scalar_validity.get(), Some(&true));
+    }
+}
+
+#[test]
+fn bad_ordered_csr_does_not_decide_independent_scalar_validity() {
+    for postings in [
+        vec![(1, [0, 1, 2, 3])],                    // missing member
+        vec![(1, [0, 1, 2, 3]), (1, [0, 1, 2, 3])], // duplicate member
+        vec![(1, [0, 1, 2, 3]), (5, [0, 1, 2, 3])], // truncated nonmember
+        vec![(1, [0, 1, 2, 3]), (3, [1, 1, 2, 3])], // wrong posting field
+    ] {
+        let Some(graph) = certificate_fixture(&postings) else {
+            return;
+        };
+        assert!(graph
+            .validated_ordered_call_site(0, || Ok::<_, ()>(()))
+            .unwrap()
+            .is_none());
+        assert_eq!(graph.ordered_call_site_valid[0].get(), Some(&false));
+        assert!(graph.call_site_scalar_validity.get().is_none());
+        // The valid type-index domain remains usable even though this CSR is bad.
+        assert!(graph
+            .call_site_scalar_records_valid(|| Ok::<_, ()>(()))
+            .unwrap());
+        assert_eq!(graph.call_site_scalar_validity.get(), Some(&true));
+        assert!(graph
+            .validated_ordered_call_site(0, || Ok::<_, ()>(()))
+            .unwrap()
+            .is_none());
+    }
+}
+
+#[test]
+fn cold_ordered_proof_does_not_certify_malformed_records_or_other_scalar_fields() {
+    for corruption in 0..3 {
+        let Some(mut graph) = certificate_fixture(&[(1, [0, 1, 2, 3]), (3, [0, 1, 2, 3])]) else {
+            return;
+        };
+        let offset = graph.node_offset(3).unwrap();
+        let mut bytes = graph.nodedata.to_vec();
+        match corruption {
+            0 => bytes.truncate(graph.node_offset(5).unwrap() - 1),
+            1 => bytes[offset + NODE_HEADER_BYTES + 4..offset + NODE_HEADER_BYTES + 8]
+                .copy_from_slice(&u32::MAX.to_be_bytes()), // caller name, not sort key
+            _ => bytes[offset + 4] = 0xff, // wrong/unknown node kind
+        }
+        graph.nodedata = Bytes::owned(bytes);
+        assert!(graph
+            .validated_ordered_call_site(0, || Ok::<_, ()>(()))
+            .unwrap()
+            .is_none());
+        assert_eq!(graph.ordered_call_site_valid[0].get(), Some(&false));
+        assert!(graph.call_site_scalar_validity.get().is_none());
+        assert!(!graph
+            .call_site_scalar_records_valid(|| Ok::<_, ()>(()))
+            .unwrap());
+        assert_eq!(graph.call_site_scalar_validity.get(), Some(&false));
+    }
+}
