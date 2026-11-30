@@ -446,6 +446,9 @@ jobs:
       env:
         GRAPHITE_INDEX_FIXTURE: ${{ runner.temp }}/fixture-graph
       run: |
+        # These proofs need a loaded graph; the earlier unit-test pass has no fixture.
+        test -s "${GRAPHITE_INDEX_FIXTURE}/graph.nodedata"
+        cargo test --release --locked -p graphite-storage --lib ordered_callsite_tests -- --nocapture
         cargo test --release --locked -p graphite-storage in_memory_build_reproduces_a_real_persisted_index -- --nocapture
         cargo test --release --locked -p graphite-storage a_packed_graph_is_the_same_graph_as_its_directory -- --nocapture
         cargo test --release --locked -p graphite-cypher a_relaxed_plan_still_applies_the_dropped_conjunct -- --nocapture
