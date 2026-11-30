@@ -593,21 +593,15 @@ fn controlled_write_cancels_during_final_validation_and_rolls_back_for_retry() {
         if dependent {
             specification.dependencies.push(source.snapshot());
         }
-        let checkpoints = Cell::new(0);
         FactWriter::write_with_dependencies_controlled(
             &measured,
             specification.clone(),
             [Ok(record.clone())],
             &dependencies,
-            &|_, _| {
-                checkpoints.set(checkpoints.get() + 1);
-                Ok(())
-            },
+            &(),
         )
         .unwrap();
-        let total = checkpoints.get();
-        assert!(total > 10);
-        checkpoints.set(0);
+        let validation_started = Cell::new(false);
         let binding =
             FactStore::base_binding(&GraphSource::capture(&interrupted).unwrap()).unwrap();
         let error = FactWriter::write_with_dependencies_controlled(
@@ -615,9 +609,19 @@ fn controlled_write_cancels_during_final_validation_and_rolls_back_for_retry() {
             specification.clone(),
             [Ok(record.clone())],
             &dependencies,
-            &|_, _| {
-                checkpoints.set(checkpoints.get() + 1);
-                if checkpoints.get() == total {
+            &|work, bytes| {
+                // The four-byte frame-prefix read belongs to final payload validation,
+                // after the catalogue and seal have been written. Do not calibrate a
+                // checkpoint ordinal across runs: randomized key-index collisions and
+                // dependency caches legitimately change the amount of work performed.
+                if work == 1 && bytes == 4 {
+                    assert!(interrupted
+                        .join(graphite_storage::facts::CATALOG_NAME)
+                        .is_file());
+                    assert!(interrupted
+                        .join(graphite_storage::facts::SEAL_NAME)
+                        .is_file());
+                    validation_started.set(true);
                     Err(FactError::Interrupted)
                 } else {
                     Ok(())
@@ -626,7 +630,7 @@ fn controlled_write_cancels_during_final_validation_and_rolls_back_for_retry() {
         )
         .unwrap_err();
         assert!(matches!(error, FactError::Interrupted));
-        assert_eq!(checkpoints.get(), total);
+        assert!(validation_started.get());
         assert!(!std::fs::read_dir(&interrupted).unwrap().any(|entry| entry
             .unwrap()
             .file_name()
