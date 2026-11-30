@@ -24299,6 +24299,12 @@ The completed archive SHA-256 is
 `b06682cf4d4bd6c81a532c23fc5561433e5c6b369b99ad8044b93663419f8cd3`;
 the separately retained graph-manifest archive SHA-256 is
 `b067d9629fca3f1d4470ea88a6fa9ab8f5d693bf822f3b14e84b6783c4a97d8a`.
+The full completed run and saved graphs were subsequently preserved at
+`/private/tmp/graphite-frontend327-preserved/run/`. All 3,579 file lengths,
+SHA-256 values, modes and mtimes matched independent source/destination
+inventories, and current native/frontend input references were absent before
+removing only the guest copy. Relocation/capacity receipts are retained in
+`/private/tmp/graphite-frontend327-preserved/`.
 
 ### Attempt328 — write canonical fact JSON without a duplicate object tree (2026-11-30)
 
@@ -24473,4 +24479,48 @@ retain separate 5% limits; whole JAR runs remain correctness checks only.
 
 The a65/`691c7734` pair completed the baseline's real64 and all three whole-JAR checks, then the candidate's real64 stage. Candidate Tika failed during save with `java.io.IOException: No space left on device`; candidate Hive and Kotlin did not start. The guest root filesystem, used by `Files.createTempDirectory`, had only 389 MiB available. Preparation checked the data volume but omitted this actual temporary-filesystem requirement. This is a preparation failure, not evidence of a product regression. The original suite remains failed, with candidate CPU/RSS unavailable at suite level. The completed phase's raw receipts are retained but do not independently close acceptance.
 
-Source identity and all 28 consumed artifact seals matched after the run. There were 15 baseline and 13 candidate 4 GiB G1 JVM receipts. Evidence is retained under `/private/tmp/graphite-frontend329-run/`; compact archive SHA-256 is `e0d657497baadf9d81eecb08cd78e4d7ae8cc6e52173446dd441e982d87ca44c`. Recovery reuses completed stages and runs only the three missing candidate whole-JAR correctness cases with the unchanged sealed JAR and a fresh data-volume temporary directory. It must produce a separate completion receipt, not rewrite the failed suite or repeat performance samples.
+Source identity and all 28 consumed artifact seals matched after the run. There were 15 baseline and 13 candidate 4 GiB G1 JVM receipts. Evidence is retained under `/private/tmp/graphite-frontend329-run/`; compact archive SHA-256 is `e0d657497baadf9d81eecb08cd78e4d7ae8cc6e52173446dd441e982d87ca44c`. Recovery subsequently reused completed stages and ran only the three missing candidate whole-JAR correctness cases with the unchanged sealed JAR and a fresh data-volume temporary directory. The separate completion receipt does not rewrite the failed suite or repeat performance samples.
+
+**Correctness supplement completed; construction limits still fail.** The
+unchanged 691 jar completed Tika, Hive and Kotlin production save/readback,
+including all original golden counts, properties/relationships/index queries,
+branch definitions and synthetic identities. JMH reported exactly these three
+cases with successful process exit. All six actual JVM heap receipts had the
+fixed 4 GiB limit and normal shutdown; OOM counters did not increase. Source
+and all 28 consumed artifacts matched before/after, and the original failed
+suite SHA-256 remained unchanged. No baseline or real64 work was repeated.
+The temporary filesystem changed to a fresh private data-volume directory
+for this correctness-only supplement; no single-graph timing is performance
+evidence. Space was recovered by independently inventorying and preserving
+the complete 327 run on the host before removing its approved guest copy.
+The 732 historical `/tmp/graphite-mmap` directories were not deleted because
+ownership was not proven.
+
+The two original real64 raw phase receipts are independently `finished`,
+`executionValid:true`, with no issues. They cover setup through completed
+usable save and mapped verification; CPU includes fork descendants and RSS
+is the fork process peak. Recomputed CPU matches cgroup counters. Their
+retained matched observations are:
+
+| Original real64 resource | a65 | 691 | Change / independent limit |
+| --- | --- | --- | --- |
+| CPU seconds | 310.541382 | 355.790643 | +45.249261 s (+14.57%): fails |
+| Peak process RSS bytes | 3,996,315,648 | 4,373,872,640 | +377,556,992 B (+9.45%): fails |
+
+Raw phase wall duration was 239,706.877 → 279,710.818 ms, one observation
+per arm. Both resource limits fail; no incremental benefit over a previous
+candidate or construction recovery is established. Query p50/p95 remains
+separate. The original suite is still failed and its candidate suite-level
+resource fields remain unavailable; supplementary correctness does not turn
+it into a successful original run or a performance pass.
+
+Audit: `/private/tmp/graphite-frontend329-completion/verification.json`;
+supplement archive SHA-256
+`0a171d14dc5dc5f25d2fdb09c7b8e024fa9574e1b1f7a99b82372ed67f3a09d4`.
+A reused host preflight helper overwrote original host preflight/disk-summary
+timestamps with supplemental checks and appended one snapshot. The retained
+`preflight-note.txt` explicitly distinguishes them; original guest failure
+logs, failed suite, compact archive and prior process snapshots are unchanged.
+Filesystem cache and ordinary background activity remain uncontrolled. This
+receipt correction and temporary-filesystem change do not support performance
+attribution.

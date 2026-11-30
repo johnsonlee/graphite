@@ -6,7 +6,7 @@
 
 ## 当前验收状态
 
-候选 `691c7734` 已通过 native 64 图正确性检查，六项 native CPU/RSS 指标均在各自限制内。逐查询 p50/p95 验收仍未通过。Attempt 064 的 29 项带真实 fixture 的分区测试及完整的 414 项 Cypher 库测试均已通过。下文最近一次已完成的构建与保存配对对应 `c0a17eaa`，其 CPU 超过独立上限。各项 hosted 结果仍只适用于各自记录的版本。实现集中在 [#238](https://github.com/johnsonlee/graphite/pull/238)，唯一前置 PR 为 [#239](https://github.com/johnsonlee/graphite/pull/239)。下文提及 #237 和 #240 的段落记录的是后来合并到 #239 的历史工作；两者均已关闭。以下记录保留各原始版本的结果与失败。
+候选 `691c7734` 已通过 native 64 图正确性检查，六项 native CPU/RSS 指标均在各自限制内。逐查询 p50/p95 验收仍未通过。Attempt 064 的 29 项带真实 fixture 的分区测试及完整的 414 项 Cypher 库测试均已通过。`691c7734` 原始构建套件因 guest 临时文件系统空间耗尽而失败；随后使用不变产物单独补齐了缺失的三项完整 JAR 正确性检查。原始已完成 real64 阶段的 CPU 和 RSS 观测均超过各自独立的 5% 上限。原始失败套件保持不变，构建回归尚未恢复。各项 hosted 结果仍只适用于各自记录的版本。实现集中在 [#238](https://github.com/johnsonlee/graphite/pull/238)，唯一前置 PR 为 [#239](https://github.com/johnsonlee/graphite/pull/239)。下文提及 #237 和 #240 的段落记录的是后来合并到 #239 的历史工作；两者均已关闭。以下记录保留各原始版本的结果与失败。
 
 ## 冻结候选：7842236d
 
@@ -190,7 +190,7 @@ Linux/arm64 配对 `a65-dd9-b372-20261130-a` 以零退出码完成，七项 fron
 
 两份资源收据均为 `executionValid:true`，但该配对不构成正式性能／资源验收。宿主上的外部 PR229 基准进程（PID 87584，16:23:02 KST 启动）生命周期与本轮重叠；保留的快照记录了 95.5% CPU、10,682,272 KiB RSS 及宿主内存压缩压力。这不证明每秒竞争程度相同，不能归因全部基线增量，也不能据此认定此前运行受影响。两项负载均未被停止。观测中的 CPU 与 RSS 比值各自超过 5%，竞争环境也使其无法用于归因 Attempt327 的收益。其增量收益仍未证实，不声称恢复或放宽限额。后续测量前须检查整个宿主及 guest 的竞争负载。Native 查询验收仍独立进行。
 
-运行后检查确认全部消费产物哈希、已提交源码及产品身份匹配，并确认候选 jar 包含且调用新 writer。证据位于 `/private/tmp/graphite-a65-35660326-frontend/`，包含宿主快照与限制说明。完整归档 SHA-256 为 `b06682cf4d4bd6c81a532c23fc5561433e5c6b369b99ad8044b93663419f8cd3`；图清单归档 SHA-256 为 `b067d9629fca3f1d4470ea88a6fa9ab8f5d693bf822f3b14e84b6783c4a97d8a`。假设、本地验证及保留决定见[优化记录](webgraph-optimization-attempts.md)的 Attempt327。
+运行后检查确认全部消费产物哈希、已提交源码及产品身份匹配，并确认候选 jar 包含且调用新 writer。证据位于 `/private/tmp/graphite-a65-35660326-frontend/`，包含宿主快照与限制说明。完整归档 SHA-256 为 `b06682cf4d4bd6c81a532c23fc5561433e5c6b369b99ad8044b93663419f8cd3`；图清单归档 SHA-256 为 `b067d9629fca3f1d4470ea88a6fa9ab8f5d693bf822f3b14e84b6783c4a97d8a`。包含完整保存图的整轮产物现保留在 `/private/tmp/graphite-frontend327-preserved/run/`。删除唯一获准的 guest 副本前，独立源／目标清单验证全部 3,579 个文件的长度、SHA-256、权限及修改时间一致，并确认当前 native／前端输入引用为零。迁移及容量收据位于 `/private/tmp/graphite-frontend327-preserved/`。假设、本地验证及保留决定见[优化记录](webgraph-optimization-attempts.md)的 Attempt327。
 
 
 另已独立检查当前候选的 hosted 正确性。[JVM 运行](https://github.com/johnsonlee/graphite/actions/runs/46373394849)与 [Rust 运行](https://github.com/johnsonlee/graphite/actions/runs/46373394698)检出合并提交 `7e65ad96`，其 Git tree 与 `35660326` 完全一致。七个 JVM 模块均执行测试，覆盖 33,331/33,331 行；成功的 CI 日志不提供逐项 JUnit 计数。Rust release workspace 报告 1,229 项通过、零失败，一项需要单独配置生产服务与持久图的容量测试被忽略。Schema 契约、投影、资格、系统推导、federation 及六项原生输入测试均通过，真实 JVM/Rust 互读、1,042 项 HTTP 对比及跨三图的 39 项 MCP 检查也通过。这些证据不替代单独要求的生产容量或多图性能检查。证据与哈希保存在 `/private/tmp/graphite-356-ci-evidence-summary.json`；覆盖率 artifact SHA-256 为 `321e130bf33efa8b17eb0f85355f8430c26eb8127b455c4b633e671a6e5fe08d`。
@@ -329,3 +329,20 @@ Linux/arm64 配对 `a65-dd9-b372-20261130-a` 以零退出码完成，七项 fron
 证据位于 `/private/tmp/graphite-691-benchmark-ci/verification.json` 和 `quantile-verification.json`；证据 artifact 的 SHA-256 为 `bf8eb5dea1cf39593a9a4360885e931e23b503833911a8b78b844abae608af43`。由于 cgroup 访问被拒绝，hosted 构建 CPU 仍不可用。Hosted 耗时仅作报告，完整 JAR 运行仅证明正确性，b372 也不是已接受的 a65 性能基线。本次成功不能关闭上文记录的 a65 查询延迟或构建验收失败，也不代表后续候选通过验收。检查时，691 有 13 项检查成功、两项跳过，GitHub 状态为 CLEAN/MERGEABLE。
 
 针对后续 Attempt 065，工作流变更 `ed04353d` 在持久化 fixture 阶段明确选择 `scan::dense_prefix_tests` 和 `call_site_validity_tests`。这些新命令仍待 hosted 实际执行；上述 691 结果不覆盖它们。
+
+### `691c7734` 的构建正确性补齐（Attempt329）
+
+原始 a65／691 前端配对完成了基线 real64 和三项完整 JAR 检查，以及候选 real64。候选 Tika 在保存时因 `No space left on device` 失败，Hive 和 Kotlin 尚未启动。完整 JAR 辅助程序在 guest 根文件系统创建临时文件，失败后该文件系统仅剩 389 MiB。预检只检查了数据卷，遗漏了实际需要的临时文件系统容量。这是准备错误，不能据此判定产品缺陷。原始套件保持失败，候选 CPU／RSS 在套件层仍不可用；源码及全部 28 项消费产物的封存检查仍匹配。
+
+独立的正确性补齐复用了完全相同的已封存 691 jar、guest JDK 17.0.21.1+2、原 heap guard 和 4 GiB G1。保存并迁移已完成的 327 运行后，补齐仅执行 Tika、Hive、Kotlin，使用数据卷中新的私有临时目录。三项均完成生产保存／读回及原有的 golden 计数、属性／关系／索引查询、分支定义和合成身份校验。六份实际 4 GiB JVM 正常退出收据有效，OOM 计数未增加；前后源码及全部 28 项产物检查通过，原始失败套件哈希保持不变。未重复基线或 real64，单图耗时不作为性能证据。
+
+两份原始 real64 阶段收据分别报告 `executionValid:true`、`finished` 且无问题，边界覆盖 setup 至可用图保存及映射校验完成。独立审计从 cgroup 计数重算了 CPU。这些是保留的匹配阶段观测，不能替代一个成功套件：
+
+| 原始 real64 阶段资源 | a65 | 691 | 变化 |
+| --- | --- | --- | --- |
+| CPU 秒 | 310.541382 | 355.790643 | +45.249261 秒（+14.57%）：超过 5% |
+| 峰值进程 RSS 字节 | 3,996,315,648 | 4,373,872,640 | +377,556,992 字节（+9.45%）：超过 5% |
+
+两项独立资源限制均未通过，正确性补齐不能将其变为性能通过。原始阶段墙钟时长为 239,706.877 → 279,710.818 毫秒，每端仅一次观测。这些分别对 a65 的比较不能证明相对前一候选的增量收益。Native 查询验收仍单独进行。
+
+失败证据位于 `/private/tmp/graphite-frontend329-run/`，精简归档 SHA-256 为 `e0d657497baadf9d81eecb08cd78e4d7ae8cc6e52173446dd441e982d87ca44c`；补齐审计位于 `/private/tmp/graphite-frontend329-completion/verification.json`，归档 SHA-256 为 `0a171d14dc5dc5f25d2fdb09c7b8e024fa9574e1b1f7a99b82372ed67f3a09d4`。复用宿主预检程序时，原宿主预检／磁盘摘要的时间戳被补齐检查覆盖，并追加了一份进程快照；限制记录在 `/private/tmp/graphite-frontend329-completion/preflight-note.txt`。原始 guest 日志、失败套件、精简归档及此前进程快照均未改变。文件系统缓存及日常后台活动仍未受控；这次收据修正和临时文件系统改变均不支持性能归因。
