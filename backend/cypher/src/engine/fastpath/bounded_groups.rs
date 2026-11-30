@@ -176,6 +176,7 @@ pub(in crate::engine) fn bounded_call_site_groups(
 
 /// One current header per source. Java's UTF-16 order differs from UTF-8 order
 /// for supplementary characters, so only two ASCII strings use byte ordering.
+#[derive(Clone, Copy)]
 struct Header<'a> {
     value: &'a str,
     ascii: bool,
@@ -229,24 +230,26 @@ fn merge_groups<'a>(
             Some(values)
         };
         cursors.push(cursor);
-        if !advance_header(ex, number, &mut cursors[number], &mut heads)? {
+        if !advance_header(ex, number, &mut cursors[number], |header| {
+            heads.push(header)
+        })? {
             return Ok(None);
         }
     }
-    while let Some(header) = heads.pop() {
+    while let Some(header) = heads.peek().copied() {
         let value = header.value;
         let mut group = header.group;
-        if !advance_header(ex, header.source, &mut cursors[header.source], &mut heads)? {
+        if !consume_min(ex, &mut cursors[header.source], &mut heads)? {
             return Ok(None);
         }
         while heads.peek().is_some_and(|next| next.value == value) {
-            let next = heads.pop().unwrap();
+            let next = *heads.peek().unwrap();
             let Some(count) = group.count.checked_add(next.group.count) else {
                 return Ok(None);
             };
             group.count = count;
             group.first = group.first.min(next.group.first);
-            if !advance_header(ex, next.source, &mut cursors[next.source], &mut heads)? {
+            if !consume_min(ex, &mut cursors[next.source], &mut heads)? {
                 return Ok(None);
             }
         }
@@ -256,11 +259,36 @@ fn merge_groups<'a>(
     Ok(Some(()))
 }
 
+/// Advance the current source with one heap repair. The caller consumes its
+/// header (including checked aggregation) before requesting the next one.
+fn consume_min<'a>(
+    ex: &'a Executor,
+    cursor: &mut Option<graphite_storage::callsite_index::PropertyValues<'a>>,
+    heads: &mut BinaryHeap<Header<'a>>,
+) -> CypherResult<bool> {
+    let mut head = heads.peek_mut().expect("caller has a current header");
+    let source = head.source;
+    let mut has_next = false;
+    if !advance_header(ex, source, cursor, |next| {
+        *head = next;
+        has_next = true;
+    })? {
+        return Ok(false);
+    }
+    if has_next {
+        // Restore heap order before the caller compares the next text.
+        drop(head);
+    } else {
+        std::collections::binary_heap::PeekMut::pop(head);
+    }
+    Ok(true)
+}
+
 fn advance_header<'a>(
     ex: &'a Executor,
     source: usize,
     cursor: &mut Option<graphite_storage::callsite_index::PropertyValues<'a>>,
-    heads: &mut BinaryHeap<Header<'a>>,
+    accept: impl FnOnce(Header<'a>),
 ) -> CypherResult<bool> {
     let Some((sid, nodes)) = cursor.as_mut().and_then(Iterator::next) else {
         return Ok(true);
@@ -273,7 +301,7 @@ fn advance_header<'a>(
         return Ok(false);
     };
     let value = ex.sources[source].graph.str(sid);
-    heads.push(Header {
+    accept(Header {
         value,
         ascii: value.is_ascii(),
         source,
