@@ -6,7 +6,7 @@
 
 ## 当前验收状态
 
-候选 `c0a17eaa` 已通过本地带真实 fixture 的 15 项有序索引校验测试、228 项存储库测试、全部 target 的 Clippy 及原始 64 图 native 正确性检查。本次配对的六项 native CPU/RSS 指标均在各自的限制内。逐查询 p50/p95 验收仍未通过。独立的构建与保存配对通过正确性及 RSS 限制，但 CPU 增加 64.075602 秒（+21.19%），超过独立的 5% 上限。构建回归仍未关闭，该版本的 hosted benchmark 仍待给出结果。[Rust CI](https://github.com/johnsonlee/graphite/actions/runs/46400193534) 和 [JVM CI](https://github.com/johnsonlee/graphite/actions/runs/46400193595) 已通过；Rust 日志确认 15 项有序索引测试均使用真实持久化 fixture 执行，JVM 覆盖率门禁报告 webgraph 的 9,750/9,750 行被覆盖。实现集中在 [#238](https://github.com/johnsonlee/graphite/pull/238)，唯一前置 PR 为 [#239](https://github.com/johnsonlee/graphite/pull/239)。下文提及 #237 和 #240 的段落记录的是后来合并到 #239 的历史工作；两者均已关闭。以下记录保留各原始版本的结果与失败。
+候选 `c0a17eaa` 已通过本地带真实 fixture 的 15 项有序索引校验测试、228 项存储库测试、全部 target 的 Clippy 及原始 64 图 native 正确性检查。本次配对的六项 native CPU/RSS 指标均在各自的限制内。逐查询 p50/p95 验收仍未通过。独立的构建与保存配对通过正确性及 RSS 限制，但 CPU 增加 64.075602 秒（+21.19%），超过独立的 5% 上限。构建回归仍未关闭，该版本的 hosted benchmark 已通过正确性及 OOM 门禁。[Rust CI](https://github.com/johnsonlee/graphite/actions/runs/46400193534) 和 [JVM CI](https://github.com/johnsonlee/graphite/actions/runs/46400193595) 已通过；Rust 日志确认 15 项有序索引测试均使用真实持久化 fixture 执行，JVM 覆盖率门禁报告 webgraph 的 9,750/9,750 行被覆盖。实现集中在 [#238](https://github.com/johnsonlee/graphite/pull/238)，唯一前置 PR 为 [#239](https://github.com/johnsonlee/graphite/pull/239)。下文提及 #237 和 #240 的段落记录的是后来合并到 #239 的历史工作；两者均已关闭。以下记录保留各原始版本的结果与失败。
 
 ## 冻结候选：7842236d
 
@@ -297,3 +297,9 @@ Linux/arm64 配对 `a65-dd9-b372-20261130-a` 以零退出码完成，七项 fron
 启动前检查覆盖整个宿主和 guest，并保留从启动前到终止的 74 份进程快照，最大间隔 10.63 秒。采样未观察到竞争的基准或编译器；宿主仍存在 mediaanalysisd／coreaudiod／autopilot 等日常后台活动。采样不能证明全程独占环境，文件系统缓存状态也未受控。本任务已完成工作的 idle Gradle daemon 经核实后在预检前退出；无关的长期 idle Graphite 服务保持运行。本轮未重启，也未从重试中挑选结果。
 
 运行后检查验证了冻结的干净源码及全部 28 个消费产物。guest 构建的候选 jar SHA-256 为 `90a33059d17b947707222507522b1bb7b54f594cb8797c33490f64695edcf4dd`；宿主构建的准备产物未参与测量。已确认 unit 终止且无残留 Java／frontend 进程。精简证据及独立审计位于 `/private/tmp/graphite-frontend328-run/`；精简归档 SHA-256 为 `6f19f39899468244701bfb36e302a8342d1fe55d989e1603e1a4a491f7069a63`。完整保存图仍保留在原始 guest 运行目录中。
+
+### `c0a17eaa` 的 hosted 验证
+
+[已完成的 benchmark](https://github.com/johnsonlee/graphite/actions/runs/46400193530) 比较了可信 b372 与 c0。独立产物核验检查了 8,898 份完整响应体及收据、全部 73 对带类型的结果和查询身份、实际 64 图范围、568 个逐查询 nearest-rank 分位数以及六个资源窗口。七项 frontend 与八项 native 检查全部通过，包括三个完整 JAR 正确性用例和每端七份 4 GiB 正常退出收据；OOM 计数未变。源码树、规范化产品身份及七项可信覆盖文件均与记录的版本匹配。
+
+证据产物 SHA-256 为 `2318eec0c350c4beb33fca822ac89f258d12c44a9fc38defc7f6fb1728f13cf7`；独立核验收据位于 `/private/tmp/graphite-c0-benchmark-ci/`。由于 cgroup 访问被拒，hosted 构建 CPU 不可用。Hosted 耗时仍仅供报告，不能替代上述以 a65 为基线的资源及延迟验收。检查时，c0 有 13 项成功、两项跳过，GitHub 状态为 CLEAN/MERGEABLE；这不代表最终性能验收通过，也不覆盖后续候选。
