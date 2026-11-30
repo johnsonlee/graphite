@@ -6,7 +6,7 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 
 ## Current acceptance status
 
-Candidate `c0a17eaa` passed the local 15 fixture-backed ordered tests, 228 storage library tests, all-target Clippy and original 64-graph native correctness checks. All six native CPU/RSS measurements met their independent limits in this pair. Per-case query p50/p95 acceptance remains unresolved. The separate construction/save pair passed correctness and its RSS limit, but CPU increased by 64.075602 s (+21.19%), exceeding its independent 5% limit. Construction recovery remains open; the hosted benchmark for this revision passed its correctness/OOM gate. The [Rust CI](https://github.com/johnsonlee/graphite/actions/runs/46400193534) and [JVM CI](https://github.com/johnsonlee/graphite/actions/runs/46400193595) passed; the Rust log confirms all 15 ordered tests executed with the real persisted fixture, and the JVM coverage gate reports 9,750/9,750 webgraph lines covered. The implementation is tracked in [#238](https://github.com/johnsonlee/graphite/pull/238), with [#239](https://github.com/johnsonlee/graphite/pull/239) as its sole prerequisite. References below to #237 and #240 describe earlier work subsequently consolidated into #239; both PRs are closed. The following entries retain the original revision-specific results and failures.
+Candidate `691c7734` passed native 64-graph correctness and all six native CPU/RSS limits. Per-case query p50/p95 acceptance remains unresolved. Attempt 064 passed all 29 fixture-backed partition tests and the 414-test Cypher library suite. The latest completed construction/save result recorded below is for `c0a17eaa`, where CPU exceeded its independent limit. Hosted results below apply to their respective revisions. The implementation is tracked in [#238](https://github.com/johnsonlee/graphite/pull/238), with [#239](https://github.com/johnsonlee/graphite/pull/239) as its sole prerequisite. References below to #237 and #240 describe earlier work subsequently consolidated into #239; both PRs are closed. The following entries retain the original revision-specific results and failures.
 
 ## Frozen candidate: 7842236d
 
@@ -300,6 +300,22 @@ Post-run checks verified the frozen clean source and all 28 consumed artifacts. 
 
 ### Hosted verification at `c0a17eaa`
 
+The [Rust CI](https://github.com/johnsonlee/graphite/actions/runs/46400193534) and [JVM CI](https://github.com/johnsonlee/graphite/actions/runs/46400193595) passed for this revision. All 15 ordered-index tests ran with the persisted fixture. JVM coverage included all 9,750 webgraph lines.
+
 The [completed benchmark](https://github.com/johnsonlee/graphite/actions/runs/46400193530) compared trusted b372 with c0. Independent artifact verification checked 8,898 complete response bodies and receipts, all 73 paired typed results and query identities, actual 64-graph scope, 568 per-case nearest-rank percentiles and six resource windows. All seven frontend and eight native checks passed, including three whole-JAR correctness cases and seven 4 GiB normal-shutdown receipts per arm; OOM counters were unchanged. Source trees, canonical product identities and seven trusted overlays matched the recorded revisions.
 
 The evidence artifact SHA-256 is `2318eec0c350c4beb33fca822ac89f258d12c44a9fc38defc7f6fb1728f13cf7`; independent receipts are in `/private/tmp/graphite-c0-benchmark-ci/`. Hosted construction CPU is unavailable because cgroup access was denied. Hosted timings remain report-only and do not replace the a65 resource/latency acceptance above. At inspection, c0 had 13 successful checks, two skipped checks and GitHub CLEAN/MERGEABLE status; this does not establish final performance acceptance or cover later candidates.
+
+### Original 64-graph native pair for `691c7734`
+
+The frozen release CLI and a65 used the original HEAD64 and BASE64 directories and trusted b372 driver. All 73 paired query results matched across their actual 64-graph scope. All 9,218 complete-body receipts, 3,543 pre/post input seals, capacity and OOM checks passed. Independent verification reproduced 584 per-case percentiles and all six CPU/RSS measurements.
+
+| Stage | CPU seconds, a65 → candidate | Peak process RSS bytes, a65 → candidate |
+| --- | --- | --- |
+| Registry readiness | 24.40 → 22.44 (−1.96 s, −8.03%) | 3,970,670,592 → 3,979,632,640 (+8,962,048 B, +0.226%) |
+| First use | 1.50 → 1.56 (+0.06 s, +4.00%) | 5,146,394,624 → 5,148,614,656 (+2,220,032 B, +0.043%) |
+| Pressure | 8.29 → 8.26 (−0.03 s, −0.36%) | 5,189,738,496 → 5,194,092,544 (+4,354,048 B, +0.084%) |
+
+**All six resource measurements met their independent limits. Query latency acceptance failed.** Registry readiness took 23,409.19 → 21,673.23 ms, and startup through complete first-use bodies took 24,103.68 → 22,373.61 ms. Under four-way pressure, 34 cases were faster and 39 slower at each of p50 and p95. In isolated repeats, 17 were faster and 56 slower at p50, and 20 were faster and 53 slower at p95. The relationship histogram pressure p95 was 102.696 → 101.403 ms and group count was 101.128 → 101.150 ms. Isolated group-count p95 rose from 50.871 to 54.302 ms.
+
+Two cases illustrate the remaining tails. For the broad four-property query, four-way p95 was 2.948 → 48.551 ms (+45.603 ms). One baseline request and two candidate requests exceeded 40 ms out of 20 repeats per arm. The second-slowest repeat determines p95 here. The maximum was 46.850 → 48.602 ms and isolated p95 was 0.757 → 0.756 ms. For WITH aggregation, four-way p95 was 86.682 → 98.052 ms (+11.370 ms) and isolated p95 was 65.628 → 65.638 ms. Response bodies were identical across all repeats in both arms for each case (42,038 and 45,026 bytes respectively). Other queries were in flight during the slow responses. Client receipts do not separate dispatch waits, engine work and serialization. The host recorded background activity and filesystem cache state was uncontrolled. This cumulative comparison cannot establish an incremental latency gain from Attempt 064. Complete evidence archive SHA-256 is `1ff44b6ffc4bf3b46568ac71c4ce0b3798ae43d096a6039b6d874590fe7b5fc2`.
