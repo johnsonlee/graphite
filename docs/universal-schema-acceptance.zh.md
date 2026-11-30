@@ -774,3 +774,9 @@ Attempt 073 暂时纳入，供下一轮 real64 检查。其完全相同的 stora
 | 压力，服务进程 | 21.08 | 16.67 | 5,196,181,504 | 5,416,435,712 |
 
 本次 hosted 配对的首用 CPU 增加了 53.09 秒。fork 自身的构建 CPU 不包含后代进程，无法据此判断总 CPU 是否满足限额。前置版本原始证据归档 SHA-256 为 `c2e7253eba7fe3af557e88b777b439aedb8e8f0b73e57b38fd0ecf20a39160d3`，产品版本为 `214be9e68be18b0bf0f1cb79eb9801b50b37c675fe15bddb51fa986b9f19f399`。
+
+### d176 的 hosted 失败与 5a70 恢复验证
+
+`d176a71e` 的首轮 hosted JVM 检查失败。Linux 保留的 XML 记录 3,218 项已执行测试，无失败或跳过，随后因 webgraph 的 27 项 Detekt 违规停止；这不代表 webgraph 全部测试或覆盖率通过。Windows 实际执行三项选定测试，均未跳过：句柄生命周期单元测试通过，两个生产保存用例均在首次发布到不存在的目标时遇到 Win32 错误 5，尚未执行同目录保存断言。两个暂存索引写入器的可写映射会在通道关闭后继续存在，这是需要验证的具体机制，不能仅凭错误码确定为唯一原因。本地 `f53c5fd7` 针对 lint 违规重构清理逻辑，`9bf90e9f` 在 Windows 使用可确定关闭的定位索引写入，验证仍待完成。原始 XML 和日志保存在 `/private/tmp/graphite-d176a71e-ci/`。
+
+[5a70 Rust 工作流](https://github.com/johnsonlee/graphite/actions/runs/46526488871) 已通过。主代理独立核对了 Linux 原始日志摘要，以及两个克隆描述符用例、原 killed-publisher 恢复用例和全部 140 项 CLI 测试的实际成功执行。原 d33 失败仍保留为历史证据；当前候选通过不能证明继承描述符是该历史失败的唯一原因。Linux 日志 SHA-256：`8621cfc9728244f3073f951dbd676c2f6e9d363dd569377db20848df3454e91a`。
