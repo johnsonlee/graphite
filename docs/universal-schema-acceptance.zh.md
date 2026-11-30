@@ -6,7 +6,7 @@
 
 ## 当前验收状态
 
-**验收尚未完成。Attempt 074 在不变的完整性上限下，已在本地恢复原始四条 real64 并发查询和独立单条冷请求。** 所有响应均与原始 oracle 匹配，许可恢复及输入、源码封存检查通过。这不代表完整负载、hosted CI 或累计资源/延迟验收通过。最近已发布的 `d598ca1d` hosted 运行失败；该失败及更早运行仍保留在下方时间记录中。
+**验收尚未完成。Attempt 074 在不变的完整性上限下，已在本地恢复原始四条 real64 并发查询和独立单条冷请求。** 所有响应均与原始 oracle 匹配，许可恢复及输入、源码封存检查通过。随后完整本地协议在候选 49 条请求成功后，于关系直方图准入失败；完整可用性、hosted CI 和累计资源/延迟验收仍未完成。最近已结束的 `d598ca1d` hosted 运行失败；该失败及更早运行仍保留在下方时间记录中。
 
 | 要求 | 最新证据及待完成工作 |
 | --- | --- |
@@ -681,3 +681,9 @@ Attempt 073 暂时纳入，供下一轮 real64 检查。其完全相同的 stora
 由 `b2e9b663` 加封存补丁 `900764af0027db29af1c3f935978d44a6a284585dcf2ab24ebf38df578082723` 构建的未插桩 release CLI，在相同封存的 64 张图和不变的 100,000,000-checkpoint 上限下，通过了原始四条并发查询。四条均为完整 HTTP 200，且与保留的带类型零结果 oracle 精确匹配。许可释放和纯表达式恢复请求通过。执行前后全部 3,555 个输入封存检查及源码、二进制身份检查通过。Root 独立核对了每份响应的长度、哈希，并将解析后的响应体与原始 oracle 直接比较。二进制 SHA-256：`6b3aa8c5b4e98000f8184b898ed02537f2912369b36097e2b3c52c4eb86e5483`；证据：`/private/tmp/graphite-attempt074-c4-evidence/`。这证明这四条请求的本地可用性得到改善；独立冷 C1、完整 hosted 门禁及累计代表性性能验收仍待完成。
 
 独立新进程冷 C1 请求也使用同一精确未插桩二进制通过：完整 HTTP 200、原始 oracle 匹配、许可释放、纯表达式恢复请求成功，且执行前后身份及全部 3,555 个输入封存检查一致。Root 核对了原始响应及原始 oracle；响应体 SHA-256 为 `768eda6917c61c94622bb0bbedfc966ef424a1f0db23ffe4b97f7245eec125c0`。证据：`/private/tmp/graphite-attempt074-cold-c1-evidence/`。此前一次端口绑定准备失败没有发出查询，独立保留。该成功不依赖并发证明共享。保留 Attempt 074；完整 hosted 及累计性能验收仍未完成。
+
+### 85a 完整 native 协议：关系准入仍失败
+
+未改动的可信 b372 driver 完成已接受的 a65 基线端后，在精确 `85a453d8` 候选的首次访问阶段停止。基线完成 73 次 first-use、146 次 warmup、1,460 次 pressure、2,920 次 isolated 请求及容量检查。候选保留 53 份 first-use 回执：49 份完整成功响应，`schema-relationship-histogram` 的一份完整 HTTP 429 `cypher_integrity_budget_exceeded`，以及控制器停止服务后的三份零字节不完整响应。候选未执行 warmup、pressure 和容量检查。全部 3,557 个实际消费的输入/sidecar 封存前后检查通过；`executionValid: true` 不改变 `suitePassed: false`。Root 独立核对了全部保留的 first-use 响应长度及哈希。完整归档 SHA-256：`faa623a9d53a33c8c486f3690c6a55c6e1662efd88628185808ca0df72c52ca8`；证据：`/private/tmp/graphite-a65-85a453d8-correctness-evidence/`。宿主后台活动使计时观测仅供报告。
+
+失败查询为 `MATCH (a)-[r]->(b) RETURN labels(a) AS a, type(r) AS t, labels(b) AS b, count(*) AS c ORDER BY c DESC LIMIT 40`。源码检查确定了这些有效布局的准入下界：两次节点索引遍历，以及两个 CSR 方向每条访问弧各三次检查。registry 中有 19,438,099 个节点、21,081,153 条边，因此即使节点证明已热，查询执行前也至少需要 `2N + 6E = 165,363,116` 次 checkpoint。该算式仅针对已核实的清单，不假设任意历史别名或损坏 CSR 布局具有相同计数。保留 Attempt 074 原始 C4/冷 C1 的改善，但完整可用性仍未解决。
