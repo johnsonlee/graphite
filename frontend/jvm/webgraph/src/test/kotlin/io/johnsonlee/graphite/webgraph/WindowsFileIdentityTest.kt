@@ -39,6 +39,25 @@ class WindowsFileIdentityTest {
     }
 
     @Test
+    fun failedIdentificationRetainsItsCauseWhenCleanupAlsoFails() {
+        val identification = IOException("identity unavailable")
+        val cleanup = IOException("close failed")
+        var closes = 0
+        val calls = object : WindowsIdentityCalls {
+            override fun open(path: Path) = Pointer.createConstant(17L)
+            override fun identify(handle: Pointer, directory: Boolean): WindowsFileId = throw identification
+            override fun close(handle: Pointer) {
+                closes++
+                throw cleanup
+            }
+        }
+        val failure = assertFailsWith<IOException> { WindowsIdentity.pin(Path.of("test"), true, calls) }
+        assertEquals(identification, failure)
+        assertEquals(listOf(cleanup), failure.suppressed.toList())
+        assertEquals(1, closes)
+    }
+
+    @Test
     fun sameSourceQualifiedSaveChecksTheDirectoryObjectEvenWhenAllFilesAreHardLinks() {
         assumeTrue("Requires the Windows kernel file-identity API", Platform.isWindows())
         val root = Files.createTempDirectory("windows-source-identity")

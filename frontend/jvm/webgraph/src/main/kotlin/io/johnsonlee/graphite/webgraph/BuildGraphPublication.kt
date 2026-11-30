@@ -139,7 +139,8 @@ private data class BuildGeneration(val directory: Any, val files: Map<String, Bu
         }
     }
 
-    fun requireAt(path: Path, nativeKey: Boolean = false) = require(read(path, nativeKey) == this) { "Graph output generation changed: $path" }
+    fun requireAt(path: Path, nativeKey: Boolean = false) =
+        require(read(path, nativeKey) == this) { "Graph output generation changed: $path" }
 
     fun remove(path: Path) {
         requireAt(path)

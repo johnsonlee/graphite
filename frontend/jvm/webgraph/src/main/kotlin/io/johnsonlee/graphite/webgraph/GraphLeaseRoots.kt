@@ -32,8 +32,9 @@ internal object GraphLeaseRoots {
     // Serializes this JVM's first-open scan and reference counts. Other processes only contend on their session locks.
     @Synchronized fun create(parent: Path): Path {
         val plain = { Files.createTempDirectory(parent, ".graphite-lease-") }
-        if ((!Platform.isLinux() && !Platform.isMac()) || !Platform.is64Bit() ||
-            (!Platform.isIntel() && !Platform.isARM()) || parent.fileSystem != FileSystems.getDefault()) {
+        val supportedOs = Platform.isLinux() || Platform.isMac()
+        val supportedCpu = Platform.is64Bit() && (Platform.isIntel() || Platform.isARM())
+        if (!supportedOs || !supportedCpu || parent.fileSystem != FileSystems.getDefault()) {
             reportOnce("Lease crash recovery unavailable on this platform or provider")
             return plain()
         }
@@ -94,51 +95,50 @@ internal object GraphLeaseRoots {
     }
 
     private fun newSession(arena: Path, uid: Int): Session {
-        if (Files.notExists(arena, NOFOLLOW_LINKS)) {
-            // Two JVMs may initialize simultaneously. The kernel only publishes one complete arena.
-            val stage = Files.createTempDirectory(arena.parent, ".graphite-arena-init-", privateDir)
-            try {
-                writeMarker(stage, "arena", uid)
-                try { ExclusiveGraphRename.current().move(stage, arena) }
-                catch (error: IOException) { if (Files.notExists(arena, NOFOLLOW_LINKS)) throw error }
-            } finally {
-                // Only our still-private initialization directory may be removed.
-                if (Files.exists(stage, NOFOLLOW_LINKS)) deleteFactDirectory(stage)
-            }
-        }
+        if (Files.notExists(arena, NOFOLLOW_LINKS)) initializeArena(arena, uid)
         if (!validMarker(arena, "arena", uid)) throw IOException("Unrecognized lease arena $arena")
         Files.newDirectoryStream(arena).use { children ->
-            for (child in children) {
-                sessionId(child)?.let { id ->
-                    try { reclaim(child, id, uid) }
-                    catch (error: IOException) { reportOnce("Kept lease session: $child (${error.message})") }
-                    catch (error: UncheckedIOException) { reportOnce("Kept lease session: $child (${error.message})") }
-                }
-            }
+            for (child in children) reclaimSessionIfRecognized(child, uid)
         }
+        return publishSession(arena, uid)
+    }
+
+    private fun initializeArena(arena: Path, uid: Int) {
+        // Two JVMs may initialize simultaneously. The kernel only publishes one complete arena.
+        val stage = Files.createTempDirectory(arena.parent, ".graphite-arena-init-", privateDir)
+        try {
+            writeMarker(stage, "arena", uid)
+            try { ExclusiveGraphRename.current().move(stage, arena) }
+            catch (error: IOException) { if (Files.notExists(arena, NOFOLLOW_LINKS)) throw error }
+        } finally {
+            if (Files.exists(stage, NOFOLLOW_LINKS)) deleteFactDirectory(stage)
+        }
+    }
+
+    private fun reclaimSessionIfRecognized(child: Path, uid: Int) {
+        val id = sessionId(child) ?: return
+        try { reclaim(child, id, uid) }
+        catch (error: IOException) { reportOnce("Kept lease session: $child (${error.message})") }
+        catch (error: UncheckedIOException) { reportOnce("Kept lease session: $child (${error.message})") }
+    }
+
+    private fun publishSession(arena: Path, uid: Int): Session {
         val id = UUID.randomUUID().toString()
         val stage = Files.createTempDirectory(arena, ".init-", privateDir)
         val target = arena.resolve("session-$id")
         try {
             writeMarker(stage, id, uid)
             val lock = LeaseFileLock.tryAcquire(stage.resolve(MARKER)) ?: throw IOException("New lease lock is busy")
+            var transferred = false
             try {
                 ExclusiveGraphRename.current().move(stage, target)
-                return Session(target, id, lock)
-            } catch (failure: Throwable) {
-                lock.close()
-                throw failure
+                return Session(target, id, lock).also { transferred = true }
+            } finally {
+                if (!transferred) lock.close()
             }
         } finally {
             if (Files.exists(stage, NOFOLLOW_LINKS)) deleteFactDirectory(stage)
         }
-    }
-
-    private fun sessionId(path: Path): String? {
-        val name = path.fileName.toString()
-        if (!name.startsWith("session-") && !name.startsWith("retired-")) return null
-        val id = name.substringAfter('-')
-        return runCatching { UUID.fromString(id).toString() }.getOrNull()?.takeIf { it == id }
     }
 
     private fun reclaim(path: Path, id: String, uid: Int) {
@@ -155,50 +155,52 @@ internal object GraphLeaseRoots {
         val original = identity(path)
         val retired = path.resolveSibling("retired-$id")
         if (path != retired) ExclusiveGraphRename.current().move(path, retired)
-        if (!validMarker(retired, id, uid) || identity(retired) != original) return
-        val nestedMount by lazy { Platform.isLinux() && hasNestedLeaseMount(retired) }
-        var residue = false
+        if (validMarker(retired, id, uid) && identity(retired) == original && retireAllocations(retired, id, uid)) {
+            // A kill after this unlink can leave an empty retired directory, never graph bytes.
+            Files.delete(retired.resolve(MARKER))
+            Files.delete(retired)
+        }
+    }
+
+    private fun retireAllocations(retired: Path, id: String, uid: Int): Boolean =
         Files.newDirectoryStream(retired).use { files ->
-            for (child in files) {
-                if (child.fileName.toString() == MARKER) continue
-                if (nestedMount) {
-                    reportOnce("Kept a lease with a nested or unverifiable mount: $retired")
-                    return
+            val children = files.asSequence().filter { it.fileName.toString() != MARKER }.iterator()
+            val inspectMounts = children.hasNext() && Platform.isLinux()
+            if (inspectMounts && hasNestedLeaseMount(retired)) {
+                reportOnce("Kept a lease with a nested or unverifiable mount: $retired")
+                false
+            } else {
+                var complete = true
+                for (child in children) {
+                    if (!retireAllocation(child, id, uid)) complete = false
                 }
-                if (validAllocation(child, id, uid)) {
-                    Files.newDirectoryStream(child).use { entries ->
-                        entries.filter { it.fileName.toString() != MARKER }.forEach(::deleteFactDirectory)
-                    }
-                    Files.delete(child.resolve(MARKER))
-                    Files.delete(child)
-                } else {
-                    residue = true
-                    reportOnce("Kept unrecognized lease entry: $child")
-                }
+                complete
             }
         }
-        if (residue) return
-        // A kill after this unlink can leave an empty retired directory, never graph bytes.
-        Files.delete(retired.resolve(MARKER))
-        Files.delete(retired)
+
+    private fun retireAllocation(path: Path, id: String, uid: Int): Boolean {
+        if (!validAllocation(path, id, uid)) {
+            reportOnce("Kept unrecognized lease entry: $path")
+            return false
+        }
+        Files.newDirectoryStream(path).use { entries ->
+            entries.filter { it.fileName.toString() != MARKER }.forEach(::deleteFactDirectory)
+        }
+        Files.delete(path.resolve(MARKER))
+        Files.delete(path)
+        return true
     }
 
     private fun validAllocation(path: Path, session: String, uid: Int): Boolean {
         val name = path.fileName.toString()
-        if (!name.startsWith("lease-")) return false
         val id = name.removePrefix("lease-")
-        if (runCatching { UUID.fromString(id).toString() }.getOrNull() != id || !validMarker(path, "$session/$id", uid)) return false
-        if (!Files.newDirectoryStream(path).use { entries -> entries.all {
-                it.fileName.toString() in setOf(MARKER, "generation", "query")
-            } }) return false
-        val device = attrs(path).getValue("dev")
-        return Files.walk(path).use { entries ->
-            entries.allMatch { entry ->
-                val a = attrs(entry)
-                a["dev"] == device && (Files.isRegularFile(entry, NOFOLLOW_LINKS) ||
-                    Files.isDirectory(entry, NOFOLLOW_LINKS) && a["uid"] == uid)
-            }
+        val registered = name != id && runCatching { UUID.fromString(id).toString() }.getOrNull() == id &&
+            validMarker(path, "$session/$id", uid)
+        if (!registered) return false
+        val recognizedEntries = Files.newDirectoryStream(path).use { entries ->
+            entries.all { it.fileName.toString() in setOf(MARKER, "generation", "query") }
         }
+        return recognizedEntries && sameDeviceAllocation(path, uid)
     }
 
     private fun trustedParent(path: Path, uid: Int): Boolean = generateSequence(path) { it.parent }.all {
@@ -207,9 +209,6 @@ internal object GraphLeaseRoots {
         Files.isDirectory(it, NOFOLLOW_LINKS) && (a["uid"] == uid || a["uid"] == 0) &&
             (mode and GROUP_OTHER_WRITE == 0 || mode and STICKY != 0)
     }
-
-    private fun attrs(path: Path) = Files.readAttributes(path, "unix:uid,dev,ino,mode,nlink", NOFOLLOW_LINKS)
-    private fun identity(path: Path) = attrs(path).let { "${it["dev"]}:${it["ino"]}" }
 
     private fun privateEntry(path: Path, uid: Int, directory: Boolean): Boolean {
         val expectedType = if (directory) Files.isDirectory(path, NOFOLLOW_LINKS) else Files.isRegularFile(path, NOFOLLOW_LINKS)
@@ -241,17 +240,39 @@ internal object GraphLeaseRoots {
     }
 }
 
+private fun sessionId(path: Path): String? {
+    val name = path.fileName.toString()
+    if (!name.startsWith("session-") && !name.startsWith("retired-")) return null
+    val id = name.substringAfter('-')
+    return runCatching { UUID.fromString(id).toString() }.getOrNull()?.takeIf { it == id }
+}
+
+private fun sameDeviceAllocation(path: Path, uid: Int): Boolean {
+    val device = attrs(path).getValue("dev")
+    return Files.walk(path).use { entries ->
+        entries.allMatch { entry ->
+            val a = attrs(entry)
+            a["dev"] == device && (Files.isRegularFile(entry, NOFOLLOW_LINKS) ||
+                Files.isDirectory(entry, NOFOLLOW_LINKS) && a["uid"] == uid)
+        }
+    }
+}
+
+private fun attrs(path: Path) = Files.readAttributes(path, "unix:uid,dev,ino,mode,nlink", NOFOLLOW_LINKS)
+private fun identity(path: Path) = attrs(path).let { "${it["dev"]}:${it["ino"]}" }
+
+private const val MAX_MOUNTINFO_BYTES = 4_194_304
+private const val MOUNTINFO_PREFIX_FIELDS = 6
+
 /** Covers existing bind mounts on Linux. Concurrent mount changes by the owner or an administrator are outside the lease contract. */
 internal fun hasNestedLeaseMount(root: Path, mountInfo: Path = Path.of("/proc/self/mountinfo")): Boolean {
-    val limit = 4 * 1024 * 1024
-    val bytes = Files.newInputStream(mountInfo).use { it.readNBytes(limit + 1) }
-    if (bytes.size > limit || bytes.isEmpty()) return true
+    val bytes = Files.newInputStream(mountInfo).use { it.readNBytes(MAX_MOUNTINFO_BYTES + 1) }
     // Compare the mountinfo field in its own encoding rather than parsing paths supplied by other mounts.
     val path = root.toString()
-    if ('\uFFFD' in path) return true
+    if (bytes.size > MAX_MOUNTINFO_BYTES || bytes.isEmpty() || '\uFFFD' in path) return true
     val escaped = path.replace("\\", "\\134").replace(" ", "\\040").replace("\t", "\\011").replace("\n", "\\012")
     return bytes.toString(Charsets.UTF_8).lineSequence().filter(String::isNotEmpty).any { line ->
-        val mount = line.split(' ', limit = 6).getOrNull(4)
+        val mount = line.split(' ', limit = MOUNTINFO_PREFIX_FIELDS).getOrNull(4)
         mount == null || mount == escaped || mount.startsWith("$escaped/")
     }
 }

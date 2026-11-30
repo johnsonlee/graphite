@@ -31,22 +31,19 @@ internal object WindowsIdentity {
 
     fun pin(path: Path, directory: Boolean, calls: WindowsIdentityCalls = KernelFileIdentity): WindowsIdentityHandle {
         val handle = calls.open(path)
-        try {
+        val ownership = object : Closeable {
+            var held = true
+            override fun close() { if (held) calls.close(handle) }
+        }
+        return ownership.use {
             val actual = calls.identify(handle, directory)
-            return object : WindowsIdentityHandle {
+            object : WindowsIdentityHandle {
                 private val closed = AtomicBoolean()
                 override val id = actual
                 override fun close() {
                     if (closed.compareAndSet(false, true)) calls.close(handle)
                 }
-            }
-        } catch (failure: Throwable) {
-            try {
-                calls.close(handle)
-            } catch (closeFailure: IOException) {
-                failure.addSuppressed(closeFailure)
-            }
-            throw failure
+            }.also { ownership.held = false }
         }
     }
 }

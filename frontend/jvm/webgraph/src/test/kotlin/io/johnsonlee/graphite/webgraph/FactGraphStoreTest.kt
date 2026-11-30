@@ -92,29 +92,33 @@ class FactGraphStoreTest {
         val root = Files.createTempDirectory("delegated-preservation")
         try {
             for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
-                val source = root.resolve(mode.name)
-                val resources = wrapperSource(source)
-                GraphStore.openDataset(source, mode).use { loaded ->
-                    val inner = object : Graph by loaded.graph {}
-                    val wrapped = object : Graph by inner {}
-                    assertNotNull(wrapped.preservation())
-                    val snapshot = loaded.snapshot
-                    Files.move(source, root.resolve("retired-${mode.name}"))
-                    GraphStore.save(DefaultGraph.Builder().apply { addNode(IntConstant(NodeId(0), 99)) }.build(), source)
-                    val output = root.resolve("copy-${mode.name}")
-                    GraphStore.save(wrapped, output)
-                    assertInventory(output, mode)
-                    kotlin.test.assertContentEquals(resources, Files.readAllBytes(output.resolve("graph.resources")))
-                    assertEquals("retained report", Files.readString(output.resolve(FOLD_REPORT_FILE)))
-                    GraphStore.openDataset(output, mode).use { saved ->
-                        assertEquals(snapshot, saved.snapshot)
-                        assertEquals(listOf("kept"), saved.graph.enumValues("OnlyDeclaration", "A"))
-                        assertEquals(listOf(DataFlowEdge(NodeId(0), NodeId(0), DataFlowKind.ASSIGN)),
-                            saved.graph.outgoing(NodeId(0)).toList())
-                    }
-                }
+                assertDelegatedGeneration(root, mode)
             }
         } finally { root.toFile().deleteRecursively() }
+    }
+
+    private fun assertDelegatedGeneration(root: Path, mode: GraphStore.LoadMode) {
+        val source = root.resolve(mode.name)
+        val resources = wrapperSource(source)
+        GraphStore.openDataset(source, mode).use { loaded ->
+            val inner = object : Graph by loaded.graph {}
+            val wrapped = object : Graph by inner {}
+            assertNotNull(wrapped.preservation())
+            val snapshot = loaded.snapshot
+            Files.move(source, root.resolve("retired-${mode.name}"))
+            GraphStore.save(DefaultGraph.Builder().apply { addNode(IntConstant(NodeId(0), 99)) }.build(), source)
+            val output = root.resolve("copy-${mode.name}")
+            GraphStore.save(wrapped, output)
+            assertInventory(output, mode)
+            kotlin.test.assertContentEquals(resources, Files.readAllBytes(output.resolve("graph.resources")))
+            assertEquals("retained report", Files.readString(output.resolve(FOLD_REPORT_FILE)))
+            GraphStore.openDataset(output, mode).use { saved ->
+                assertEquals(snapshot, saved.snapshot)
+                assertEquals(listOf("kept"), saved.graph.enumValues("OnlyDeclaration", "A"))
+                assertEquals(listOf(DataFlowEdge(NodeId(0), NodeId(0), DataFlowKind.ASSIGN)),
+                    saved.graph.outgoing(NodeId(0)).toList())
+            }
+        }
     }
 
     @Test

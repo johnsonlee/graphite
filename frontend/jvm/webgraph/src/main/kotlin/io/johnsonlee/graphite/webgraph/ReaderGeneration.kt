@@ -36,15 +36,17 @@ internal class ReaderGeneration private constructor(
             return captureAt(source, key, temporary, parent.takeUnless { store.isReadOnly })
         }
 
+        // Catch only to attach the original link error to any copy failure, then rethrow that same failure.
+        @Suppress("TooGenericExceptionCaught")
         internal fun captureAt(source: Path, key: Any?, temporary: Path, linkParent: Path?): ReaderGeneration {
             val failure = if (linkParent == null) null else try {
                 return linked(source, key, linkParent)
             } catch (error: CannotCreateLeaseLink) {
                 error
             }
-            try {
+            return try {
                 require(!temporary.toRealPath().startsWith(source.toRealPath())) { "Lease directory is inside graph source" }
-                return privateRoot(temporary) { root ->
+                privateRoot(temporary) { root ->
                     val generation = Files.createDirectory(root.resolve("generation"))
                     verifiedGenerationCopy(source, generation)
                     key?.let { GraphFactSnapshots.requireGeneration(source, it) }
@@ -82,12 +84,9 @@ internal class ReaderGeneration private constructor(
         private inline fun privateRoot(parent: Path, linked: Boolean = false, build: (Path) -> ReaderGeneration): ReaderGeneration {
             val root = if (linked) leaseLink { GraphLeaseRoots.create(parent) }
                 else GraphLeaseRoots.create(parent)
-            try {
-                return build(root)
-            } catch (error: Throwable) {
-                try { GraphLeaseRoots.remove(root) } catch (cleanup: IOException) { error.addSuppressed(cleanup) }
-                throw error
-            }
+            var transferred = false
+            val cleanup = AutoCloseable { if (!transferred) GraphLeaseRoots.remove(root) }
+            return cleanup.use { build(root).also { transferred = true } }
         }
     }
 

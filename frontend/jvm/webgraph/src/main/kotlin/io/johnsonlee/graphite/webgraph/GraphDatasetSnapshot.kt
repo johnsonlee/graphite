@@ -4,6 +4,7 @@ import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.schema.DefinitionId
 import io.johnsonlee.graphite.schema.projection.ProjectionId
 import io.johnsonlee.graphite.schema.FactDataset
+import java.io.Closeable
 import java.io.IOException
 import java.lang.ref.Cleaner
 import java.nio.file.Files
@@ -112,15 +113,12 @@ internal object GraphFactSnapshots {
                 null
             }
         } else null
-        val retained = try {
-            ReaderGeneration.capture(source, key, temporary)
-        } catch (failure: Throwable) {
-            try {
-                owner?.close()
-            } catch (closeFailure: IOException) {
-                failure.addSuppressed(closeFailure)
-            }
-            throw failure
+        val ownership = object : Closeable {
+            var held = owner
+            override fun close() { held?.close() }
+        }
+        val retained = ownership.use {
+            ReaderGeneration.capture(source, key, temporary).also { ownership.held = null }
         }
         return loadCaptured(source, key, retained, owner, loader)
     }
@@ -148,11 +146,12 @@ internal object GraphFactSnapshots {
         }
     }
 
-    private fun retainedLease(graph: Graph): Lease? {
-        synchronized(snapshots) { snapshots[graph] }?.let { return it }
-        val source = (graph.preservation() as? RetainedGraphPreservation)?.source ?: return null
-        require(graph.resources === source.resources) { "Changed resource access cannot preserve the source generation" }
-        return synchronized(snapshots) { snapshots[source] }
+    private fun retainedLease(graph: Graph): Lease? = synchronized(snapshots) { snapshots[graph] } ?: run {
+        val source = (graph.preservation() as? RetainedGraphPreservation)?.source
+        source?.let {
+            require(graph.resources === it.resources) { "Changed resource access cannot preserve the source generation" }
+            synchronized(snapshots) { snapshots[it] }
+        }
     }
 
     /** A new analysis owns its report. Reserializing a loaded graph keeps the report from that exact source generation. */

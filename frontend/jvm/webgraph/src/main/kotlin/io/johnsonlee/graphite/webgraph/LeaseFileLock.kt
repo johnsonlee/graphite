@@ -13,28 +13,38 @@ internal class LeaseFileLock private constructor(private var fd: Int) : AutoClos
         val owned = fd
         fd = -1
         // Explicit unlock also releases an inherited copy of the same open file description.
-        try { libc.getFunction("flock").invokeInt(arrayOf(owned, 8)) } // LOCK_UN
+        try { libc.getFunction("flock").invokeInt(arrayOf(owned, LOCK_UN)) }
         finally { libc.getFunction("close").invokeInt(arrayOf(owned)) }
     }
 
     companion object {
+        private const val LOCK_UN = 8
+        private const val LOCK_EX = 2
+        private const val LOCK_NB = 4
+        private const val O_RDWR = 2
+        private const val DARWIN_O_CLOEXEC = 0x01000000
+        private const val DARWIN_O_NOFOLLOW = 0x0100
+        private const val LINUX_O_CLOEXEC = 0x00080000
+        private const val LINUX_O_NOFOLLOW = 0x20000
+        private const val DARWIN_EWOULDBLOCK = 35
+        private const val LINUX_EWOULDBLOCK = 11
         private val libc by lazy { NativeLibrary.getInstance("c") }
 
         fun effectiveUid(): Int = libc.getFunction("geteuid").invokeInt(emptyArray())
 
         fun tryAcquire(path: Path): LeaseFileLock? {
             val flags = if (Platform.isMac()) {
-                0x01000000 or 0x0100 // O_CLOEXEC | O_NOFOLLOW (Darwin)
+                DARWIN_O_CLOEXEC or DARWIN_O_NOFOLLOW
             } else {
-                0x00080000 or 0x20000 // O_CLOEXEC | O_NOFOLLOW (Linux)
+                LINUX_O_CLOEXEC or LINUX_O_NOFOLLOW
             }
-            val fd = libc.getFunction("open").invokeInt(arrayOf(path.toString(), flags or 2)) // O_RDWR
+            val fd = libc.getFunction("open").invokeInt(arrayOf(path.toString(), flags or O_RDWR))
             if (fd < 0) throw IOException("Cannot open lease lock $path (errno ${Native.getLastError()})")
             val lock = LeaseFileLock(fd)
-            if (libc.getFunction("flock").invokeInt(arrayOf(fd, 2 or 4)) == 0) return lock // LOCK_EX | LOCK_NB
+            if (libc.getFunction("flock").invokeInt(arrayOf(fd, LOCK_EX or LOCK_NB)) == 0) return lock
             val errno = Native.getLastError()
             libc.getFunction("close").invokeInt(arrayOf(fd)) // This descriptor never acquired the lock.
-            if (errno == (if (Platform.isMac()) 35 else 11)) return null // EWOULDBLOCK
+            if (errno == (if (Platform.isMac()) DARWIN_EWOULDBLOCK else LINUX_EWOULDBLOCK)) return null // EWOULDBLOCK
             throw IOException("Cannot lock $path (errno $errno)")
         }
     }
