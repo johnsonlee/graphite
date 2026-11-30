@@ -428,3 +428,11 @@ Linux/arm64 配对 `a65-dd9-b372-20261130-a` 以零退出码完成，七项 fron
 C4 的 p50 有 58 项变快、15 项变慢，p95 有 50 项变快、23 项变慢。C4 p95 增幅最大的查询是 `dense/global-wide-wrapped-case-insensitive-distinct`，52.883 → 59.227 毫秒（+6.345 毫秒）。C1 的 p50 有 39 项变快、34 项变慢，p95 有 36 项变快、37 项变慢。C1 p50 增幅最大的两项是 group count 和 WITH（+4.308 和 +3.882 毫秒），WITH 的 C1 p95 也增加了 0.279 毫秒。C1 p95 增幅最大的是 `dense/global-wide-callee-class`，0.678 → 1.999 毫秒（+1.321 毫秒）。
 
 保留本轮观测到的并发分组查询和压力 CPU 收益。逐查询延迟及两项 CPU 限制仍未通过。单次累计配对无法分离 Attempt 066 的贡献。文件系统缓存状态未受控，预检时已核实的常驻 supervisor 占用宿主 CPU 81.2%，系统媒体服务占用 71.5%。构建不在本次配对范围。全部样本、原始计数和独立审计位于 `/private/tmp/graphite-a65-78c2364a-explicit-native/`。原始归档 SHA-256 为 `991cc9e4ddaf2b9d0ba3a0f33f75e826092568bfed168a980b513b5ee73a895c`。
+
+### 已完成的 d5 hosted benchmark 审计
+
+[Benchmark 运行 46412757237](https://github.com/johnsonlee/graphite/actions/runs/46412757237) 随后成功完成。独立检查验证了 8,898 份完整响应正文及收据（每端 4,449 份）、全部 73 项完全一致的配对带类型结果及查询身份，以及实际 64 图请求范围。每端有 69 个用例进入各 40 次的单独重复执行，共产生 2,760 份此类收据。审计从原始样本和进程计数器重算了 568 个逐查询最近秩分位数及六个 CPU/RSS 窗口。
+
+全部七项 frontend 和八项 native 检查通过。每端完成重新执行的真实 64 图构建／保存／读回、三个完整 JAR 正确性用例，并留下七份 4 GiB 正常退出收据；OOM 计数未变。产品源码树、规范身份及全部七个可信 overlay 均与准备记录匹配：基线和 harness 为 `b372b054913f93a752481f2a2806d4464a2d5b0d`，候选为 `d5db8258583f09e123618a132d74a36157f2cbe3`，候选源码树为 `cff595f8f2e1a2b158a7aa660b6bf556224c04ad`。
+
+独立证据位于 `/private/tmp/graphite-d5-benchmark-ci/verification.json` 和 `quantile-verification.json`；证据 artifact 的 SHA-256 为 `a7aaabf7462147fa8f56b9588bff664373a62d83961f61a09850c321f2445122`。由于 cgroup 访问被拒绝，hosted 构建 CPU 仍不可用，并非零。耗时仅作报告，完整 JAR 运行仅提供正确性证据。这些 d5 结果不覆盖后续 `78c2364a` 候选，也不替代另行要求的 a65 性能验收。
