@@ -827,7 +827,7 @@ impl Executor {
                                 more: false,
                             });
                         }
-                        plan.set_compact_bound(self, budget);
+                        plan.set_bounded_prefix(self, budget);
                         plan.run_nodes(
                             self,
                             ev,
@@ -852,6 +852,30 @@ impl Executor {
                             more: false,
                         });
                     }
+                }
+            }
+        }
+
+        // A bounded DISTINCT of safe CallSite scalar properties may stop its first
+        // pass after enough unique tuples. Cross-graph provenance still uses the
+        // existing full second pass, whose newly built scan has no prefix hint.
+        if shape.distinct
+            && !aggregated
+            && shape.order.is_none()
+            && matches!(rows.as_slice(), [seed] if seed.is_empty())
+            && (!self.cross || provenance_property(items).is_some())
+        {
+            if let (Some(plan), Some(items)) = (&mut scan, items) {
+                if simple_property_keys(items, plan.variable()).is_some_and(|keys| {
+                    !keys.is_empty()
+                        && keys.iter().all(|key| {
+                            matches!(
+                                key.as_str(),
+                                "caller_class" | "caller_name" | "callee_class" | "callee_name"
+                            )
+                        })
+                }) {
+                    plan.set_bounded_prefix(self, budget);
                 }
             }
         }

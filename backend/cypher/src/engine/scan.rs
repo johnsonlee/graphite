@@ -426,7 +426,7 @@ impl<'a> PostingsMerge<'a> {
 }
 
 pub struct ScanPlan {
-    small_compact_prefix: bool,
+    small_bounded_prefix: bool,
     variable: String,
     /// Node tags to sweep when the pushdown does not apply to a source.
     tags: Vec<u8>,
@@ -533,7 +533,7 @@ impl ScanPlan {
             _ => None,
         };
         Some(ScanPlan {
-            small_compact_prefix: false,
+            small_bounded_prefix: false,
             variable,
             tags,
             tree,
@@ -550,9 +550,10 @@ impl ScanPlan {
         })
     }
 
-    /// Only the compact projection with a small output bound can stop this sweep early.
-    pub(super) fn set_compact_bound(&mut self, ex: &Executor, bound: Option<usize>) {
-        self.small_compact_prefix =
+    /// Opt in only when the caller preserves bounded first-pass consumption.
+    /// Dense sweeps still require a completed scalar proof for each graph.
+    pub(super) fn set_bounded_prefix(&mut self, ex: &Executor, bound: Option<usize>) {
+        self.small_bounded_prefix =
             matches!(bound, Some(1..=MERGE_FIRST_CHUNK)) && !self.relaxed && !ex.has_work_budget();
     }
 
@@ -1099,7 +1100,7 @@ impl ScanPlan {
                 }
                 PreparedStream::CallSite => match cs_plan
                     .as_ref()
-                    .and_then(|sp| CallSiteStream::new(graph, sp, self.small_compact_prefix))
+                    .and_then(|sp| CallSiteStream::new(graph, sp, self.small_bounded_prefix))
                 {
                     Some(cs) => TypeStream::CallSite(cs),
                     None => continue,
@@ -1155,7 +1156,7 @@ impl ScanPlan {
         let provenance: Option<Value> = (ex.cross
             && !row.contains_key(super::pipeline::INTERNAL_PROVENANCE_KEY))
         .then(|| Value::list(vec![Value::Str(ex.sources[source as usize].id.clone())]));
-        let Some(mut stream) = CallSiteStream::new(graph, sp, self.small_compact_prefix) else {
+        let Some(mut stream) = CallSiteStream::new(graph, sp, self.small_bounded_prefix) else {
             return Ok(true);
         };
         while let Some(id) = stream.next(ex)? {
@@ -1227,6 +1228,8 @@ impl<'a> CallSiteStream<'a> {
         } else {
             SWEEP_CHUNK
         };
+        #[cfg(test)]
+        dense_prefix_tests::observe_stream(sp.source, small_prefix, want);
         Some(CallSiteStream {
             graph,
             sp,
@@ -1277,6 +1280,8 @@ impl<'a> CallSiteStream<'a> {
             };
             self.want = (self.want * 2).min(SWEEP_CHUNK);
             ex.cancel.check()?;
+            #[cfg(test)]
+            dense_prefix_tests::observe_refill(self.sp.source, chunk.len());
             self.hits.clear();
             self.hit_pos = 0;
             if self.indexed || self.sp.no_prefilter {
