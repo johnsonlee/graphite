@@ -24934,9 +24934,38 @@ variable CI sets, `parity.py` (1,057 checks against the Kotlin server), `mcp-smo
 the 238-case CLI differential on both fixtures and `completeness-e2e.py`. The six responses
 are byte-identical to the base's.
 
-**Query p50/p95, end-to-end time, CPU, RSS.** Not measured yet for this binary: the 73-case
-count and a four-arm concurrency-4 protocol (base, its copy, the parent, this binary; a
-different request order per block) are run after this commit and recorded in
-`docs/pr-229-acceptance.md`, section 6. Until then the decision rests on the counts.
+**The 73 cases, counted.** Every case below the base (median −6.74%, from −42.45% to −0.12%),
+all responses identical. Against the parent 32 cases fall by more than 1% and four rise by
+more than 1%: `shape-count-traversal` and `schema-relationship-histogram` by 1.69% each
+(36.8 M of 2,174 M instructions; both still 0.97% and 0.96% below the base) and two zero-hit
+cases by 1.2% (about 4,000 instructions). By function the two traversals' increase is the
+closure of `PartitionPlan::rows` (2,142.0 M → 2,180.9 M), which this attempt does not edit:
+the compiler laid its loop out differently. It is recorded, not chased; Attempt331 is what
+chasing one of these looked like. Loading is unchanged (44,034,271,883 instructions for four
+graphs; the parent 44,034,068,262 at Attempt334).
 
-**Decision: kept**, on the counts; the latency evidence is to follow.
+**Query p50/p95, end-to-end time, CPU, RSS.** A four-arm protocol declared before its first
+run (`docs/pr-229-acceptance.md`, section 6): base A, its byte-identical copy A', the parent
+D, this binary E; the six cases at concurrency 4 over every fourth graph of the v2.15.0-built
+corpus; four blocks in Latin-square order with a request order per block; 400 samples per
+case and arm; no failed request.
+
+| Pooled, ms | A p50 / p95 | D | E | E against A, p50 | blocks E above A at p50 |
+| --- | --- | --- | --- | --- | ---: |
+| `bi-caller-dependency-rollup` | 1594 / 1920 | 1593 / 1892 | 1468 / 1769 | −126 ms (−7.90%) | 0/4 |
+| `bi-global-target-support` | 2017 / 2386 | 2022 / 2379 | 1851 / 2154 | −166 ms (−8.23%) | 0/4 |
+| `bi-two-hop-dataflow` | 1631 / 2006 | 1606 / 1952 | 1370 / 1750 | −261 ms (−15.99%) | 0/4 |
+| `bi-dataflow-degree-histogram` | 2488 / 2924 | 2486 / 2883 | 2264 / 2626 | −224 ms (−9.01%) | 0/4 |
+| `bi-dataflow-optional-sinks` | 5007 / 5604 | 4402 / 4918 | 3972 / 4521 | −1035 ms (−20.68%) | 0/4 |
+| `bi-dependency-co-use` | 1712 / 2038 | 1721 / 2029 | 1662 / 1984 | −50 ms (−2.91%) | 0/4 |
+
+E against A is PASS at p50 for all six and at p95 for five (`bi-dependency-co-use` p95
+INDETERMINATE, −54 ms). Pressure-stage server CPU −14.62% to −11.42% per block (PASS at 5%),
+wall −14.66% to −11.31%, minor faults −9.64% to −7.24%. Highest RssAnon −5.29% to +3.28%
+(INDETERMINATE at 5%, PASS at 10%; the control −0.94% to +3.31%).
+
+Not established: 64 graphs with all six cases, which this host cannot hold, and the review's
+host, where the parent had three cases slower than the base and this binary has not been
+measured.
+
+**Decision: kept.**

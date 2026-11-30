@@ -794,7 +794,7 @@ built them, the harness's six `complex` queries, 100 requests a case at concurre
 `bi-dataflow-optional-sinks` slower in both orders (p50 +505 and +1,146 ms, p95 +1,025 and
 +591 ms) and the query stage's peak RSS 5.7% and 2.5% higher; its single construction pair
 had peak RSS 7.03% higher. Those six queries were outside every count and protocol above.
-Three attempts followed (`docs/webgraph-optimization-attempts.md`, Attempts 334 to 336), and
+Four attempts followed (`docs/webgraph-optimization-attempts.md`, Attempts 334 to 337), and
 the measurements below, whose protocols, drivers, analysis scripts and every recorded request
 are in this PR's history under `docs/pr-229-evidence/` at commit `ea4ac4c`, removed
 from the tree by the commit after it. Arms: A the base `70f908c`, A' a byte-identical copy of it, B
@@ -911,6 +911,57 @@ fewer instructions than B. The slowdown the review measured for three of these c
 appear here. This is not its measurement: the two heaviest queries are absent, and with them
 whatever they do to the requests beside them, and it is another host.
 
+*Attempt337, on `10c6474` (`9d2df4e5…f8c867c1`).* The review's three slower cases have no
+cause here, in the counts or in the runs above, so the fourth attempt does not chase one: it
+removes work those cases share. A binding row hashes a variable's name before it compares a
+key, and every stage asks its rows by name; a row of up to eight bindings is now compared
+key by key at those sites. Its raw records are in this PR's history under
+`docs/pr-229-evidence/attempt337/` at commit `50b2f5a`, removed from the tree by the
+commit after it.
+
+| Case, 8 graphs, one request, instructions | base | `649ab7f` | `10c6474` |
+| --- | ---: | ---: | ---: |
+| `bi-caller-dependency-rollup` | 4,229,881,718 | 4,233,033,380 (+0.075%) | 3,854,147,145 (−8.883%) |
+| `bi-global-target-support` | 4,958,795,413 | 4,959,140,517 (+0.007%) | 4,557,476,793 (−8.093%) |
+| `bi-two-hop-dataflow` | 8,375,672,765 | 8,358,768,055 (−0.202%) | 7,355,039,505 (−12.186%) |
+| `bi-dataflow-degree-histogram` | 7,126,333,987 | 7,109,772,224 (−0.232%) | 6,398,399,880 (−10.215%) |
+| `bi-dataflow-optional-sinks` | 13,031,510,059 | 10,877,420,833 (−16.530%) | 9,507,877,525 (−27.039%) |
+| `bi-dependency-co-use` | 3,210,083,715 | 3,203,190,398 (−0.215%) | 3,042,957,217 (−5.206%) |
+
+The six responses are byte-identical. The 73 cases on the same binary: every one below the
+base (median −6.74%, from −42.45% to −0.12%; sum of the medians 5,481.2 M against 5,541.9 M),
+all responses identical in every repeat. Against `649ab7f`, 32 cases fall by more than 1% (to
+−20.70%) and four rise by more than 1%: `shape-count-traversal` and
+`schema-relationship-histogram` by 1.69% each (2,173.9 M → 2,210.8 M; 0.97% and 0.96% below
+the base), all of it in the closure of `PartitionPlan::rows`, a function this attempt does
+not edit and the compiler laid out differently, and two zero-hit cases of a third of a
+million instructions by 1.2%. The hosted gate's 73 responses for `10c6474` (run 46449878473)
+are the same digests as for every earlier head.
+
+Concurrency 4 over 16 graphs, all six cases, as above but with a request order per block
+(four blocks in Latin-square order, the four arms of a block serving the same order): base A,
+its copy A', `649ab7f` D, `10c6474` E; 400 samples per case and arm, no failed request, every
+body hash equal.
+
+| Pooled, ms | A p50 / p95 | A' | D | E | E against A, p50 and p95 | blocks E above A, p50 / p95 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `bi-caller-dependency-rollup` | 1594 / 1920 | 1601 / 1905 | 1593 / 1892 | 1468 / 1769 | −126 ms (−7.90%), −151 ms (−7.86%) | 0/4, 0/4 |
+| `bi-global-target-support` | 2017 / 2386 | 2027 / 2369 | 2022 / 2379 | 1851 / 2154 | −166 ms (−8.23%), −232 ms (−9.73%) | 0/4, 0/4 |
+| `bi-two-hop-dataflow` | 1631 / 2006 | 1640 / 1980 | 1606 / 1952 | 1370 / 1750 | −261 ms (−15.99%), −257 ms (−12.79%) | 0/4, 0/4 |
+| `bi-dataflow-degree-histogram` | 2488 / 2924 | 2467 / 2880 | 2486 / 2883 | 2264 / 2626 | −224 ms (−9.01%), −298 ms (−10.18%) | 0/4, 0/4 |
+| `bi-dataflow-optional-sinks` | 5007 / 5604 | 4955 / 5518 | 4402 / 4918 | 3972 / 4521 | −1035 ms (−20.68%), −1083 ms (−19.32%) | 0/4, 0/4 |
+| `bi-dependency-co-use` | 1712 / 2038 | 1718 / 2024 | 1721 / 2029 | 1662 / 1984 | −50 ms (−2.91%), −54 ms (−2.66%) | 0/4, 1/4 |
+
+E against A is PASS at p50 for all six and at p95 for five (`bi-dependency-co-use` p95 is
+INDETERMINATE, as A' against A is for it). The pressure stage of a run, E against A per
+block: wall −11.31%, −13.76%, −14.66%, −11.36%; server CPU −11.42%, −13.78%, −14.62%, −11.44%
+(PASS at 5%); minor faults −8.38%, −9.64%, −8.36%, −7.24%. Highest RssAnon: −4.30%, −5.29%,
++3.28%, +2.97% (INDETERMINATE at 5%, PASS at 10%; A' against A +2.21%, −0.94%, +0.53%,
++3.31%, INDETERMINATE at both), and D against A, which had been above it in all four blocks
+of the one-order protocol, −4.69%, +1.34%, −2.57%, −3.64% here. This is 16 graphs on this
+host; the review's repeat on its own, with a control arm and rotated positions, is the
+measurement of the frozen protocol.
+
 *Earlier on `2e68eda`, before the attempts* (the 73-case workload and loading, on the 64
 base-built graphs, arms A, A' and B): loading to readiness in 24 rotated blocks, CPU of B
 against A per block from −3.82% to +3.75% (median +0.40%; A' against A −5.39% to +3.27%), none
@@ -944,13 +995,15 @@ wall −15.32% by the medians, PASS at 5%. The review's +7.03% pair lies inside 
 spread.
 
 What this evidence is and is not: as above, author-run on a saturated 4-vCPU container. It
-establishes on this host that `649ab7f` executes fewer instructions than the base for 77 of
-the 79 query cases and within 0.08% of it for the other two, with identical answers; that the
-optional count is about 11% faster under concurrency; and that no complex case is slower than
-the base beyond the tolerance in the two four-arm protocols, nor by more than 59 ms pooled
-under the four other request orders.
+establishes on this host that `10c6474` executes fewer instructions than the base for all 79
+query cases, with identical answers (`649ab7f`: for 77, and within 0.08% for the other two);
+that under concurrency over 16 graphs all six complex cases are faster than the base at p50
+in every block, the optional count by about 20%; and that at `649ab7f` no complex case was
+slower than the base beyond the tolerance in the two four-arm protocols, nor by more than
+59 ms pooled under the four other request orders.
 It does not establish the review's 64-graph, six-case result on its own host, where three
-cases were slower; that measurement stands until it is repeated there with a control.
+cases were slower at `649ab7f`; that measurement stands until it is repeated there with a
+control, and `10c6474` has not been measured there at all.
 
 **The measurement of `78762ca`, kept as it was made.** The 73-case multi-graph pressure protocol
 (`graphite-benchmark local-query --workload regression --mode measure`: every request spans
