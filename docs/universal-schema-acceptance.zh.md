@@ -545,3 +545,7 @@ a65 和 `26b87f7a` 的私有诊断版本分别在 BASE64 和 HEAD64 上，以并
 [运行 46424407811](https://github.com/johnsonlee/graphite/actions/runs/46424407811) 已成功完成，历史 head 为 `9a0ef380b67d6cd3db4e276fb2443c5e6fd727d6`，tree 为 `60c87e7f64ee1bc90a2a26dc28effd7c5566c142`，基线与可信 harness 均为 `b372b054913f93a752481f2a2806d4464a2d5b0d`。独立核验确认 canonical identity 和全部七项 overlay 匹配，检查了 8,858 个完整响应 receipt、实际 64 图 scope 上的 73 对精确结果，重算了 566 项 nearest-rank 分位数，并核验六个资源窗口。isolated 采样覆盖基线 68 个、候选 69 个 case，每个 40 次；两臂各保留 73 个 first-use、146 个 warmup、1,460 个 pressure 和十个 capacity receipt。
 
 七项 frontend 与八项 native 检查全部通过。每臂保留七个正常结束的 4 GiB heap receipt 和三项相同的 whole-JAR 正确性结果；OOM 计数未变。证据位于 `/private/tmp/graphite-9a-benchmark-ci/verification.json` 和 `quantile-verification.json`。原始 artifact SHA-256 为 `9e7cb3e1b19dd29514cabe3df1efce15cd671cf43e56ae540085a80138823d07`；workflow 日志 SHA-256 为 `99b0f0856425bea12d1902dd03d0e68d4f7011f14ed6234d9e9a0f025f7eda84`。hosted 构建 CPU 仍不可用，不是零。时间数据仅 report-only；whole-JAR 观察仅用于正确性。本历史结果不覆盖后续 `9f61056d` head（本次更新时其 CI 仍在运行），不建立 a65 性能验收，也不关闭另行记录的 P5 损坏数据缺陷。
+
+### 9f61056d 的 hosted Apple 引导验证
+
+[Run 46433352996](https://github.com/johnsonlee/graphite/actions/runs/46433352996) 在 `9f61056d162c21d67abe7f5711f14068449400db` 上成功完成，包含 Linux Apple、macOS Apple 和下游 Xcode graph job。原始日志确认从官方 Ubuntu HTTPS 地址获取软件包、成功编译产品，以及 AcmeApp 导入/查询消费端执行。这验证了 `65536f49` 离线检查无法证明的信任与网络路径；此前两次失败仍保留为历史失败。日志保存在 `/private/tmp/graphite-9f-ci-evidence/apple.log`，SHA-256 为 `1cb0887f5e091092fd5ff53c56a0abde11b6a587ef7dfcbea24b30191042cc5d`。此结果不覆盖后续尚未提交的 P5 修正，也不构成性能验收。
