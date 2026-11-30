@@ -643,3 +643,9 @@ Cypher TCK workflow [46464022462](https://github.com/johnsonlee/graphite/actions
 语义证明复用候选在临时提交 `15f76cc8` 上通过 [Rust CI 46470860250](https://github.com/johnsonlee/graphite/actions/runs/46470860250)：真实 fixture 的 storage 256 项和 Cypher 436 项，其中全部 20 项 checked-node 用例均执行；Linux Clippy、互操作及 Kotlin/Rust 差异验证；Windows Check/no-clobber。主代理核对了源码文件，并将提取的测试行与完整日志逐一匹配。主 PR 纳入完全相同的产品文件和已测试的完整 storage 命令，不纳入临时 push 触发器。此前两次测试失败仍保留在 Attempt 072 历史中。证据：`/private/tmp/graphite-attempt072-push-15f7/receipt.json`，SHA-256 为 `cf3a0efe665916c1c2fe5aa34d30b958051275bd340cf665c35a7c5865a6b32b`。
 
 这证明候选的正确性覆盖，不证明 real64 可用性或资源/延迟验收。下一轮 benchmark 必须执行新 head。协议的 C4 首次访问阶段和已预热 C1 阶段不能证明独立冷请求的可用性。此前的失败及所有未解决性能约束仍保持开放。
+
+### b295 hosted Rust 验证
+
+[Rust run 46476127987](https://github.com/johnsonlee/graphite/actions/runs/46476127987) 两个平台均通过。实际检出的 PR 合并提交 `214c6eb5` 与 `b295f401` 具有完全相同的源码树 `083b08c7e16fe21751595bee71a11f5f8135ccd7`。实际持久化 fixture 阶段通过全部 256 项 storage 和 436 项 Cypher 测试，无失败、忽略或过滤。全部 20 项 checked-node 用例已逐项与原始日志匹配。专用类型/portable-fact 互操作、Linux Clippy、Windows no-clobber 发布、1,042 项 HTTP 差异用例及 39 项 MCP 检查也通过。主代理核对了收据、六份证据摘要、源码树身份及记录的结果。证据：`/private/tmp/graphite-b295-ci/rust-receipt.json`，SHA-256 为 `c1c23d7c58ea595a16fca40ff1fca170845deebaf431e7242041115e1d86ca28`。
+
+这验证了已发布 Attempt 072 的 Rust 依赖闭包，不验证独立的 Attempt 073 候选或 real64 可用性/性能。本次更新时，JVM CI 与配对 benchmark 仍未结束。另已准备在新进程中对相同 64 图发起单个请求的诊断，用于检查不依赖并发证明共享的冷准入；该诊断尚未执行，也不替代代表性性能协议。
