@@ -475,7 +475,7 @@ const RULES: &[Rule<'static>] = &[
         head_response_sha256: "e5733b9b2410aa383ad45bac0f4c9886057e59a4caa2b4699f5f66fe7ee7112c",
         reason: "PR #226: Constant rows that read 0 for a class literal now read its JVM descriptor (for example Ljavax/xml/validation/SchemaFactory;)",
     },
-    // PR #229 (head 828ee26, base main a65c8cb), run 46286030899: each build numbers its nodes from 1
+    // PR #229 (head 55c1525, base main eb36260), run 46433102562: each build numbers its nodes from 1
     // (NodeId.numbered). First bound to e430f25 on main 70f908c (run 46131454116, #230); main then took
     // #231 (docs) and #229 merged it (d7b50af and afb6c33, run 46136817969, #232); 958e69a (run
     // 46164101996), 46ea9b9 (run 46202373344) and d0a5c2f (run 46220570248, #235) hold the mappings of
@@ -488,13 +488,17 @@ const RULES: &[Rule<'static>] = &[
     // the query path: the node offset bound as one inlined comparison, the router cloned per
     // connection, the request body parsed once, a branch's clauses moved into its one read) answer
     // every query with the same bytes and change no graph (c3c7432, run 46281941164); 828ee26 adds a
-    // fixture and a check for the INCOMPLETE status and no product code. The same four response
+    // fixture and a check for the INCOMPLETE status and no product code (run 46286030899, #236), and
+    // 2e68eda merges main. Attempts 334 to 336 (the node data's length kept beside it, the optional
+    // count's short-row lookups and template rows, its group table sized once) answer every query
+    // with the same bytes and change no graph (649ab7f, run 46366600788); 55c1525 adds their
+    // measurements to the documents and no product code. The same four response
     // digests on its earlier heads against main 70f908c: c428401 (run
     // 46091056203), 2d1a62b (run 46094928338), 7588730 (run 46122244274), ad68bda (run 46127991835),
     // and on runs 45833728909 and 46001831978.
     Rule {
         base_product_identity: "21de43110821fcade4b520e46341a8a980e8fc8cb94a48a2b05a82c0c38e705d",
-        head_product_identity: "0d61a95f28aa7ff302bc7201de016ce9bdee0bd5abdd27909378c8db6f782081",
+        head_product_identity: "6c0ea202a12748ab96af2170e62f15ab5cdff7df77d2238880db3c3026f0e6df",
         case_id: "shape-id-lookup",
         base_query_sha256: "169f3d9eab075cdc2f38aecaa86a06cc37422b307cd16ad20247ec1a86a870a7",
         head_query_sha256: "169f3d9eab075cdc2f38aecaa86a06cc37422b307cd16ad20247ec1a86a870a7",
@@ -504,7 +508,7 @@ const RULES: &[Rule<'static>] = &[
     },
     Rule {
         base_product_identity: "21de43110821fcade4b520e46341a8a980e8fc8cb94a48a2b05a82c0c38e705d",
-        head_product_identity: "0d61a95f28aa7ff302bc7201de016ce9bdee0bd5abdd27909378c8db6f782081",
+        head_product_identity: "6c0ea202a12748ab96af2170e62f15ab5cdff7df77d2238880db3c3026f0e6df",
         case_id: "shape-traverse-filtered",
         base_query_sha256: "115eee701b50832840734f1d17e85159c34e2915ffa3c9af247908157496598d",
         head_query_sha256: "115eee701b50832840734f1d17e85159c34e2915ffa3c9af247908157496598d",
@@ -858,17 +862,18 @@ mod tests {
 mod pr229_approval {
     use super::*;
 
-    /// main a65c8cb and #229 828ee26, as run 46286030899 computed them.
+    /// main eb36260 and #229 55c1525, as run 46433102562 computed them.
     const BASE: &str = "21de43110821fcade4b520e46341a8a980e8fc8cb94a48a2b05a82c0c38e705d";
     /// main 70f908c, the base of the earliest heads: not approved with this head.
     const OLD_BASE: &str = "981eeea3494460f75577260a8beb9296aceafa3c64e37ba96f3e055ff1c0ca75";
-    const HEAD: &str = "0d61a95f28aa7ff302bc7201de016ce9bdee0bd5abdd27909378c8db6f782081";
+    const HEAD: &str = "6c0ea202a12748ab96af2170e62f15ab5cdff7df77d2238880db3c3026f0e6df";
     /// #229's earlier heads c428401 (run 46091056203), db80380, 2d1a62b (run 46094928338, the pair
     /// this approval was first bound to), 7588730 (run 46122244274), ad68bda (run 46127991835),
     /// e430f25 (run 46131454116), d7b50af/afb6c33 (run 46136817969), 958e69a (run 46164101996),
-    /// 46ea9b9 (run 46202373344), d0a5c2f/f255810 (run 46220570248), 78762ca (run 46250880770) and
-    /// c3c7432 (run 46281941164): the same observations, not approved.
-    const OLD_HEADS: [&str; 12] = [
+    /// 46ea9b9 (run 46202373344), d0a5c2f/f255810 (run 46220570248), 78762ca (run 46250880770),
+    /// c3c7432 (run 46281941164), 828ee26 (run 46286030899; 2e68eda, which merges main, has its
+    /// identity) and 649ab7f (run 46366600788): the same observations, not approved.
+    const OLD_HEADS: [&str; 14] = [
         "05205f46e2eeddf814b656e017ae92796339e088179e9857505300cdca43bf07",
         "5f4a0a23dc8c0247784894ac07c1e23ca51e3dd9c46e96d6db94de2d70eb4a8a",
         "eba350a9a104a1ea4597428d76b6e1f34c3d30b6909f9bc9225845136546c51c",
@@ -881,12 +886,15 @@ mod pr229_approval {
         "01286bd36920b4ac2efd726eafa04119975fe846c4781e1abb1a59d02a02b537",
         "3a5bc04426388951d222ace5013986b886277426a209c625a268d56bccd6aab9",
         "f241559bab0f204908c965ee1b75168a6af46fb66e4bb9c523e085605c9ff53d",
+        "0d61a95f28aa7ff302bc7201de016ce9bdee0bd5abdd27909378c8db6f782081",
+        "2340de3bf461cec1d5a237fd2b2ecdcbb53922e1dfd7a1749089e38a22564f99",
     ];
     const REVIEWED: [&str; 2] = ["shape-id-lookup", "shape-traverse-filtered"];
 
-    /// Every observation of run 46286030899's `results/native/semantic-transitions.json` (runs
+    /// Every observation of run 46433102562's `results/native/semantic-transitions.json` (runs
     /// 46094928338's, 46122244274's, 46127991835's, 46131454116's, 46136817969's, 46164101996's,
-    /// 46202373344's, 46220570248's, 46250880770's and 46281941164's are the same 73, row for row), in
+    /// 46202373344's, 46220570248's, 46250880770's, 46281941164's, 46286030899's and 46366600788's
+    /// are the same 73, row for row), in
     /// its order: (case, base query, head query, base response, head response) SHA-256.
     const PR229_OBSERVATIONS: &[(&str, &str, &str, &str, &str)] = &[
         (
