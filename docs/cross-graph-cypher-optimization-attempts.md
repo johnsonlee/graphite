@@ -3510,3 +3510,69 @@ The run seal is
 `b106f030611c857828ebb4aadfdd6dd09290a4d0dd2917004bf12a5eec6689ee`.
 The full result is
 `000613784af999ed7149446c343dbb8a1c7b35ff1695a1d8d545170668110f54`.
+
+### 2026-11-30 - Attempt 058: stream directory fingerprints without populating retained query mappings
+
+The universal-schema candidate pins directory publications so lazy readers retain
+one graph generation after replacement. On `dd9b10f4` this captures every legacy
+component as a persistent mapping, then computes the registry fingerprint by
+hashing those mappings. This faults all mapped bytes into the server's RSS,
+including sparse node-offset and label-prefix files that query loading does not
+otherwise fully touch. The accepted `a65c8cb6` baseline fingerprints by streaming
+files into a small buffer instead.
+
+The existing Linux/arm64 run `a65-dd9-b372-20261130-a` used the same 64 real graph
+inputs in both arms, the independently pinned `b372b054` controller, concurrency
+four and complete HTTP responses. Both arms completed all seven frontend and
+eight native checks. Its resource observations expose an unresolved regression:
+
+| Phase | CPU s, baseline → dd9 (absolute Δ) | Peak process RSS bytes, baseline → dd9 (absolute Δ) |
+|---|---:|---:|
+| loading | 24.07 → 24.11 (+0.04) | 3,958,075,392 → 14,371,168,256 (+10,413,092,864) |
+| first-use oracle | 1.51 → 1.55 (+0.04) | 5,136,424,960 → 14,421,762,048 (+9,285,337,088) |
+| pressure | 8.30 → 8.29 (-0.01) | 5,199,253,504 → 14,450,245,632 (+9,250,992,128) |
+
+A read-only inventory of those saved fixtures finds exactly 10,604,676,420 bytes
+of legacy components in each arm, including 5,436,672,816 node-offset bytes and
+2,718,336,408 label-prefix bytes. The candidate adds 989,234,137 fact bytes; those
+already use pinned file handles rather than persistent mappings. This points to
+fingerprinting the retained legacy mappings as the dominant RSS cause. The file
+sizes explain the hypothesis; they are not an additional performance run.
+
+The first local implementation retained a file descriptor beside each mapping
+and streamed that descriptor. Its 213 storage library tests passed, but it was
+rejected before workload execution: another 23 descriptors per graph would
+exceed the same guest's soft descriptor limit of 1,024 across 64 graphs. Raising
+the limit would hide an availability regression. A cached content fingerprint
+was also rejected because repeated calls must continue to observe in-place
+content changes rather than return a stale digest.
+
+The replacement keeps the original mapping and its inode identity. On Unix it
+opens the path without blocking on a replacement FIFO, checks the opened
+handle's device/inode against the captured identity, and streams through that
+same handle. No persistent descriptor is added. A missing or replaced path falls
+back to the original captured mapping; unsupported identity platforms keep the
+same fallback. A matching inode with a changed length fails explicitly before
+reading a potentially truncated mapping. The code neither changes cache advice
+nor drops live query mappings. Exact fingerprint/copy semantics, rename/unlink
+pinning, in-place rewrites, and replacement after handle validation have
+deterministic correctness tests; no single-graph timing or RSS test is used.
+
+Correctness verification passed 216 storage library tests and 25 integration
+checks with no failures or ignored tests, including the bounded FIFO child
+check. Fixture-dependent integration checks retain their own input requirements;
+this local invocation does not replace the sealed production-fixture gate.
+All-target storage Clippy and formatting passed. Logs are
+`/private/tmp/graphite-snapshot-stream-storage-final3.log` and
+`/private/tmp/graphite-snapshot-stream-clippy-final3.log`. The preceding
+`final2` logs retain the macOS compilation failure from using an unavailable
+`mkfifoat` test helper; the fixture now uses the platform's `mkfifo` executable.
+
+**Result pending.** The source candidate is the working-tree increment after
+`4f981aad` (including the earlier `8bb27a95` fact-response fix). The cumulative multi-graph measurements, source identity, query
+p50/p95, loading and first-use wall boundaries, CPU, RSS, correctness and
+stability must be recorded before acceptance. Reuse unchanged JVM construction
+evidence; this increment changes native directory capture/fingerprint loading.
+Keep the original `a65c8cb6` resource baseline and separate 5% CPU/RSS limits for
+each declared native phase. Do not infer recovery from successful component
+tests or from lower memory implied by the implementation.

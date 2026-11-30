@@ -24,12 +24,18 @@ struct Entry {
 }
 pub(crate) enum Backing {
     Mapped(Bytes),
+    MappedFile {
+        bytes: Bytes,
+        path: PathBuf,
+        identity: Option<(u64, u64)>,
+    },
     File(Arc<File>),
 }
 impl Backing {
     fn bytes(&self) -> io::Result<Bytes> {
         match self {
             Self::Mapped(b) => Ok(b.clone()),
+            Self::MappedFile { bytes, .. } => Ok(bytes.clone()),
             Self::File(f) => map_file(f),
         }
     }
@@ -39,10 +45,78 @@ impl Backing {
                 output.write_all(b)?;
                 Ok(b.len() as u64)
             }
+            Self::MappedFile {
+                bytes,
+                path,
+                identity,
+            } => {
+                // The mapping pins the old inode. Reopen only as an optimization:
+                // verify the opened handle itself before reading, so replacement
+                // cannot substitute another publication or require a retained FD.
+                if let Some(file) = matching_file(path, *identity)? {
+                    let length = bytes.len() as u64;
+                    if file.metadata()?.len() != length {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "captured component length changed",
+                        ));
+                    }
+                    let copied = io::copy(
+                        &mut Positioned {
+                            file: &file,
+                            pos: 0,
+                        }
+                        .take(length),
+                        &mut output,
+                    )?;
+                    if copied != length || file.metadata()?.len() != length {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "captured component changed while copying",
+                        ));
+                    }
+                    return Ok(copied);
+                }
+                output.write_all(bytes)?;
+                Ok(bytes.len() as u64)
+            }
             Self::File(file) => io::copy(&mut Positioned { file, pos: 0 }, &mut output),
         }
     }
 }
+#[cfg(unix)]
+fn file_identity(file: &File) -> io::Result<Option<(u64, u64)>> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata()?;
+    Ok(Some((metadata.dev(), metadata.ino())))
+}
+#[cfg(not(unix))]
+fn file_identity(_file: &File) -> io::Result<Option<(u64, u64)>> {
+    Ok(None)
+}
+
+#[cfg(unix)]
+fn matching_file(path: &Path, identity: Option<(u64, u64)>) -> io::Result<Option<File>> {
+    use rustix::fs::{open, Mode, OFlags};
+    let Some(identity) = identity else {
+        return Ok(None);
+    };
+    // A replacement FIFO must not block this optimization before identity checking.
+    let file = match open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    ) {
+        Ok(fd) => File::from(fd),
+        Err(_) => return Ok(None),
+    };
+    Ok((file_identity(&file)? == Some(identity)).then_some(file))
+}
+#[cfg(not(unix))]
+fn matching_file(_path: &Path, _identity: Option<(u64, u64)>) -> io::Result<Option<File>> {
+    Ok(None)
+}
+
 struct Positioned<'a> {
     file: &'a File,
     pos: u64,
@@ -203,7 +277,11 @@ impl DirectorySnapshot {
                 Backing::File(Arc::new(file))
             }
         } else {
-            Backing::Mapped(map_file(&file)?)
+            Backing::MappedFile {
+                bytes: map_file(&file)?,
+                path: self.path.join(&name),
+                identity: file_identity(&file)?,
+            }
         };
         if self
             .entries
@@ -300,4 +378,161 @@ fn changed() -> io::Error {
         io::ErrorKind::Interrupted,
         "graph directory changed during capture",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn mapped_copy_streams_only_a_matching_opened_file_without_reading_query_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("component");
+        std::fs::write(&path, b"original pinned file").unwrap();
+        // Deliberately different query bytes make the chosen read path observable
+        // without using timing, page-cache state or RSS as a test assertion.
+        let file = File::open(&path).unwrap();
+        let backing = Backing::MappedFile {
+            bytes: Bytes::owned(b"different query data".to_vec()),
+            path: path.clone(),
+            identity: file_identity(&file).unwrap(),
+        };
+        let mut copied = Vec::new();
+        assert_eq!(backing.copy_to(&mut copied).unwrap(), 20);
+        assert_eq!(copied, b"original pinned file");
+        assert_eq!(&*backing.bytes().unwrap(), b"different query data");
+        std::fs::rename(&path, root.path().join("old-component")).unwrap();
+        std::fs::write(&path, b"replacement generation").unwrap();
+        copied.clear();
+        backing.copy_to(&mut copied).unwrap();
+        assert_eq!(
+            copied, b"different query data",
+            "a different inode must use captured bytes"
+        );
+        std::fs::remove_file(&path).unwrap();
+        copied.clear();
+        backing.copy_to(&mut copied).unwrap();
+        assert_eq!(
+            copied, b"different query data",
+            "a missing path must use captured bytes"
+        );
+    }
+
+    #[test]
+    fn captured_fingerprint_and_copy_keep_the_original_directory_generation() {
+        let root = tempfile::tempdir().unwrap();
+        let graph = root.path().join("graph");
+        std::fs::create_dir(&graph).unwrap();
+        std::fs::write(graph.join("graph.nodeoffsets"), b"original offsets").unwrap();
+        std::fs::write(graph.join("graph.metadata"), b"original metadata").unwrap();
+        let expected = crate::container::fingerprint_of(&graph).unwrap();
+        let snapshot = DirectorySnapshot::capture(&graph).unwrap();
+        std::fs::rename(&graph, root.path().join("retired")).unwrap();
+        std::fs::create_dir(&graph).unwrap();
+        std::fs::write(graph.join("graph.nodeoffsets"), b"new offsets").unwrap();
+        std::fs::write(graph.join("graph.metadata"), b"new metadata").unwrap();
+        std::fs::remove_dir_all(root.path().join("retired")).unwrap();
+        assert_eq!(snapshot.fingerprint().unwrap(), expected);
+        assert_ne!(crate::container::fingerprint_of(&graph).unwrap(), expected);
+        assert_eq!(
+            &*snapshot.bytes("graph.nodeoffsets").unwrap().unwrap(),
+            b"original offsets"
+        );
+        let copied = root.path().join("copied");
+        snapshot.copy_to(&copied).unwrap();
+        assert_eq!(crate::container::fingerprint_of(&copied).unwrap(), expected);
+        // Repeated reads use positioned I/O, not an advancing shared file cursor.
+        assert_eq!(snapshot.fingerprint().unwrap(), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repeated_fingerprints_observe_in_place_bytes_and_reject_truncation() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("graph.metadata");
+        std::fs::write(&path, b"original").unwrap();
+        let snapshot = DirectorySnapshot::capture(root.path()).unwrap();
+        let original = snapshot.fingerprint().unwrap();
+        std::fs::write(&path, b"modified").unwrap();
+        let modified = snapshot.fingerprint().unwrap();
+        assert_ne!(
+            modified, original,
+            "fingerprints cannot cache stale contents"
+        );
+        assert_eq!(
+            modified,
+            crate::container::fingerprint_of(root.path()).unwrap()
+        );
+        std::fs::write(&path, b"short").unwrap();
+        assert_eq!(
+            snapshot.fingerprint().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_the_path_after_identity_check_cannot_replace_the_opened_input() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("component");
+        std::fs::write(&path, b"original").unwrap();
+        let captured = File::open(&path).unwrap();
+        let opened = matching_file(&path, file_identity(&captured).unwrap())
+            .unwrap()
+            .unwrap();
+        std::fs::rename(&path, root.path().join("retired")).unwrap();
+        std::fs::write(&path, b"replaced").unwrap();
+        let mut actual = Vec::new();
+        io::copy(
+            &mut Positioned {
+                file: &opened,
+                pos: 0,
+            },
+            &mut actual,
+        )
+        .unwrap();
+        assert_eq!(actual, b"original");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_fifo_cannot_block_fingerprint_open() {
+        const CHILD: &str = "GRAPHITE_FIFO_FINGERPRINT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "source::directory::tests::replacement_fifo_cannot_block_fingerprint_open",
+                ])
+                .env(CHILD, "1")
+                .spawn()
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    assert!(status.success());
+                    return;
+                }
+                if std::time::Instant::now() >= deadline {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    panic!("replacement FIFO blocked the fingerprint reader");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("graph.metadata");
+        std::fs::write(&path, b"original").unwrap();
+        let snapshot = DirectorySnapshot::capture(root.path()).unwrap();
+        let expected = snapshot.fingerprint().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(snapshot.fingerprint().unwrap(), expected);
+    }
 }

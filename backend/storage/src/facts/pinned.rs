@@ -19,7 +19,8 @@ impl Pinned {
     pub fn open(src: &GraphSource, name: &str) -> Result<Option<Self>, FactError> {
         match src {
             GraphSource::CapturedDirectory(d) => Ok(d.fact_entry(name)?.map(|entry| match entry {
-                crate::source::Backing::Mapped(bytes) => Self::Archive(bytes.clone()),
+                crate::source::Backing::Mapped(bytes)
+                | crate::source::Backing::MappedFile { bytes, .. } => Self::Archive(bytes.clone()),
                 crate::source::Backing::File(file) => Self::File(file.clone()),
             })),
             GraphSource::Container(c) => {
