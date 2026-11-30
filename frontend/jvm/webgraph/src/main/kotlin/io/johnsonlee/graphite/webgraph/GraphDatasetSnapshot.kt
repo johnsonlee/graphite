@@ -54,7 +54,7 @@ internal fun deleteFactDirectory(directory: Path) {
 }
 
 /**
- * Acquire a private directory of hard links to immutable generation entries. Lazy legacy loads and
+ * Retain immutable generation entries for each loaded graph. Lazy legacy loads and
  * lazy fact reads use the same directory. Publication never truncates files in a fact generation.
  */
 internal object GraphFactSnapshots {
@@ -63,9 +63,12 @@ internal object GraphFactSnapshots {
     private val snapshots = WeakHashMap<Graph, Lease>()
 
     private class Lease(
-        val dir: Path, val sourceKey: Any?, val cleanable: Cleaner.Cleanable, val factBearing: Boolean,
-        private val seal: ByteArray?, val readerView: Path
+        val retained: ReaderGeneration, val sourceKey: Any?, val cleanable: Cleaner.Cleanable, private val seal: ByteArray?
     ) {
+        val dir get() = retained.generation
+        val readerView get() = retained.view
+        val factBearing get() = retained.factBearing
+
         // Record presence while the private view is complete; a later unlink must fail a copy.
         val resourceFile = readerView.resolve(PersistedResourceStore.FILE_NAME).takeUnless { Files.notExists(it) }
         val foldReport = readerView.resolve(FOLD_REPORT_FILE).takeUnless { Files.notExists(it) }
@@ -100,26 +103,19 @@ internal object GraphFactSnapshots {
 
     internal fun loadPinned(source: Path, key: Any?, loader: (Path) -> Graph): Graph {
         val temporary = Path.of(System.getProperty("java.io.tmpdir")).toRealPath()
-        val store = Files.getFileStore(source)
-        val readOnlyMount = store.isReadOnly
-        val sharedTemp = !temporary.startsWith(source.toRealPath()) && Files.getFileStore(temporary) == store
-        val leaseParent = if (sharedTemp || readOnlyMount) temporary else source.parent
-        val pinned = Files.createTempDirectory(leaseParent, ".graphite-lease-")
-        val view = pinned.resolve("query")
+        return loadCaptured(source, key, ReaderGeneration.capture(source, key, temporary), loader)
+    }
+
+    internal fun loadCaptured(source: Path, key: Any?, retained: ReaderGeneration, loader: (Path) -> Graph): Graph {
+        val pinned = retained.root
+        val view = retained.view
         var transferred = false
         try {
-            val factBearing = hasFactMarker(source)
-            val generation = if (!readOnlyMount && (factBearing || key == null)) {
-                Files.createDirectory(pinned.resolve("generation")).also { copyEntries(source, it, link = true) }
-            } else source.toRealPath()
-            Files.createDirectory(view)
-            pinReaderFiles(generation, view, readOnlyMount)
-            if (key != null) requireGeneration(source, key) else verifyPinnedEntries(source, generation)
-            val seal = if (factBearing) readSeal(generation) else null
-            GraphReaderCaches.register(view, source, key, factBearing)
+            val seal = if (retained.factBearing) readSeal(retained.generation) else null
+            GraphReaderCaches.register(view, source, if (retained.copied) null else key, retained.factBearing)
             val graph = loader(view)
             val cleanup = cleaner.register(graph, Runnable { closeView(pinned, view) })
-            val lease = Lease(generation, key, cleanup, factBearing, seal, view)
+            val lease = Lease(retained, key, cleanup, seal)
             synchronized(snapshots) { snapshots[graph] = lease }
             transferred = true
             return graph
@@ -128,27 +124,22 @@ internal object GraphFactSnapshots {
         }
     }
 
-    /** A mounted read-only volume cannot be replaced by a Graphite publisher and needs no writable sibling. */
-    internal fun pinReaderFiles(generation: Path, view: Path, readOnlyMount: Boolean) {
-        Files.list(generation).use { files ->
-            files.filter { it.fileName.toString() in graphFiles && !it.fileName.toString().startsWith(FACT_PREFIX) }
-                .filter(Files::isRegularFile).forEach { path ->
-                    val target = view.resolve(path.fileName)
-                    val original = path.toRealPath()
-                    if (readOnlyMount) Files.createSymbolicLink(target, original) else Files.createLink(target, original)
-                }
-        }
+    private fun retainedLease(graph: Graph): Lease? {
+        synchronized(snapshots) { snapshots[graph] }?.let { return it }
+        val source = (graph.preservation() as? RetainedGraphPreservation)?.source ?: return null
+        require(graph.resources === source.resources) { "Changed resource access cannot preserve the source generation" }
+        return synchronized(snapshots) { snapshots[source] }
     }
 
     /** A new analysis owns its report. Reserializing a loaded graph keeps the report from that exact source generation. */
     fun copyFoldReport(graph: Graph, stage: Path) {
-        val report = synchronized(snapshots) { snapshots[graph] }?.foldReport ?: return
+        val report = retainedLease(graph)?.foldReport ?: return
         Files.copy(report, stage.resolve(FOLD_REPORT_FILE))
     }
 
     /** Copy from this graph's retained reader view, including its original component presence. */
     fun copyRecordedResources(graph: Graph, stage: Path): Boolean {
-        val lease = synchronized(snapshots) { snapshots[graph] } ?: return false
+        val lease = retainedLease(graph) ?: return false
         require(Files.isDirectory(lease.readerView)) { "Graph generation has been released" }
         lease.resourceFile?.let { source ->
             Files.copy(source, stage.resolve(PersistedResourceStore.FILE_NAME))
@@ -159,7 +150,7 @@ internal object GraphFactSnapshots {
 
     private fun closeView(root: Path, view: Path) {
         GraphReaderCaches.forget(view)
-        deleteFactDirectory(root)
+        GraphLeaseRoots.remove(root)
     }
 
     /** Providers without directory file keys can still compare every source inode with the retained hard link. */
@@ -182,7 +173,10 @@ internal object GraphFactSnapshots {
         }
     }
 
-    fun facts(graph: Graph): FactDatasetFiles? = synchronized(snapshots) { snapshots[graph] }?.takeIf { it.factBearing }?.dataset
+    fun preservation(graph: Graph): io.johnsonlee.graphite.graph.GraphPreservation? =
+        synchronized(snapshots) { snapshots[graph] }?.let { RetainedGraphPreservation(graph, it.readerView) }
+
+    fun facts(graph: Graph): FactDatasetFiles? = retainedLease(graph)?.takeIf { it.factBearing }?.dataset
 
     fun project(graph: Graph, id: ProjectionId) = synchronized(snapshots) {
         val lease = requireNotNull(snapshots[graph]?.takeIf { it.factBearing }) { "Missing retained fact snapshot" }
@@ -210,13 +204,13 @@ internal object GraphFactSnapshots {
         val lease = synchronized(snapshots) { snapshots[graph] }?.takeIf { it.factBearing } ?: return false
         if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
             keepFactGeneration(target, lease.sourceKey) {
-                verifyPinnedEntries(target, lease.dir, ignoreDerived = true)
+                lease.retained.verifySource(target)
                 lease.checkedDataset(target).validateAll(lease.supplied)
                 PersistedResourceStore.validateIfPresent(target)
             }
         } else {
             publishFactGraph(target) { stage ->
-                copyEntries(lease.dir, stage, link = false)
+                copyGraphEntries(lease.dir, stage)
                 lease.checkedDataset(stage).validateAll(lease.supplied)
                 PersistedResourceStore.validateIfPresent(stage)
             }
@@ -224,22 +218,6 @@ internal object GraphFactSnapshots {
         return true
     }
 
-    private fun copyEntries(source: Path, target: Path, link: Boolean) {
-        Files.walk(source).use { paths ->
-            paths.skip(1).forEach { path ->
-                copyEntry(path, target.resolve(source.relativize(path)), link)
-            }
-        }
-    }
-
-    private fun copyEntry(path: Path, target: Path, link: Boolean) {
-        if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
-            Files.createDirectory(target)
-        } else {
-            require(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) { "Unexpected non-file in graph directory: $path" }
-            if (link) Files.createLink(target, path) else Files.copy(path, target)
-        }
-    }
 }
 
 internal fun dependencyStores(dependencies: Collection<GraphDatasetSnapshot>) = dependencies.map {

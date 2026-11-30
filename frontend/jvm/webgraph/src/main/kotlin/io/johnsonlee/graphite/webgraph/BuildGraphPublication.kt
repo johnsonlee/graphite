@@ -113,18 +113,25 @@ private data class BuildEntry(val key: Any, val seal: FactSeal) {
 private const val MANIFEST_DIRECTORY = "META-INF"
 private const val MANIFEST_FILE = "META-INF/graphite.manifest"
 
+/** Full private byte copy on the output volume; validation may rewrite derived indexes. */
+internal fun withBuildVerificationCopy(path: Path, names: Set<String>, hasManifest: Boolean, verify: (Path) -> Unit) {
+    val view = Files.createTempDirectory(path.toAbsolutePath().parent, ".graphite-verify-build-")
+    try {
+        if (hasManifest) Files.createDirectory(view.resolve(MANIFEST_DIRECTORY))
+        names.forEach { Files.copy(path.resolve(it), view.resolve(it)) }
+        verify(view)
+    } finally {
+        deleteFactDirectory(view)
+    }
+}
+
 private data class BuildGeneration(val directory: Any, val files: Map<String, BuildEntry>, val manifestDirectory: Any?) {
     fun verifyGraph(path: Path) {
         if (files.isEmpty() && manifestDirectory == null) return
         // Readers may rebuild indexes. A private byte copy keeps inspection independent of the previous generation.
-        val view = Files.createTempDirectory("graphite-verify-build-")
-        try {
-            if (manifestDirectory != null) Files.createDirectory(view.resolve(MANIFEST_DIRECTORY))
-            files.keys.forEach { Files.copy(path.resolve(it), view.resolve(it)) }
+        withBuildVerificationCopy(path, files.keys, manifestDirectory != null) { view ->
             if (hasFactMarker(view)) FactDatasetFiles.open(view).validateAll()
             GraphDatasetSnapshot(GraphStore.loadGeneration(view, GraphStore.LoadMode.MAPPED), null).close()
-        } finally {
-            deleteFactDirectory(view)
         }
     }
 

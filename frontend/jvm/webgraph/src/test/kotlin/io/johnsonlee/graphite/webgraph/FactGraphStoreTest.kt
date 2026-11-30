@@ -1,9 +1,13 @@
 package io.johnsonlee.graphite.webgraph
 
+import io.johnsonlee.graphite.core.DataFlowEdge
+import io.johnsonlee.graphite.core.DataFlowKind
+import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.core.IntConstant
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.graph.DefaultGraph
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.EnumValueIndexSource
 import io.johnsonlee.graphite.schema.CoverageClaim
 import io.johnsonlee.graphite.schema.DefinitionId
 import io.johnsonlee.graphite.schema.FactCoverage
@@ -52,6 +56,114 @@ class FactGraphStoreTest {
             FactRecord(RecordRef(scope, family, "r"), mapOf("data" to FactValue.ListTree(listOf(
                 TreeToken.BeginList, TreeToken.Leaf("node", FactValue.NodeRef(domain, 0u)), TreeToken.EndList))))
         )
+    }
+
+    private fun wrapperSource(path: Path): ByteArray {
+        val declarations = DefaultGraph.Builder().apply {
+            addNode(IntConstant(NodeId(0), 17))
+            addEnumValues("OnlyDeclaration", "A", listOf("kept"))
+            addEdge(DataFlowEdge(NodeId(0), NodeId(0), DataFlowKind.ASSIGN))
+        }.build()
+        GraphStore.save(declarations, path)
+        val resources = java.io.ByteArrayOutputStream().also { bytes ->
+            java.io.DataOutputStream(bytes).use { out ->
+                out.writeInt(0x47525201)
+                out.writeInt(3)
+                for ((name, source, content) in listOf(
+                    Triple("model.bin", "binary", byteArrayOf(0, -1, 4)),
+                    Triple("same.txt", "first", byteArrayOf(1)),
+                    Triple("same.txt", "second", byteArrayOf(2))
+                ) ) {
+                    for (field in listOf(name.toByteArray(), source.toByteArray(), content)) {
+                        out.writeInt(field.size)
+                        out.write(field)
+                    }
+                }
+            }
+        }.toByteArray()
+        Files.write(path.resolve("graph.resources"), resources)
+        Files.writeString(path.resolve(FOLD_REPORT_FILE), "retained report")
+        writeFactDataset(path, sample(), producer)
+        return resources
+    }
+
+    @Test
+    fun graphDelegationPreservesFactsResourcesReportAndOriginalGeneration() {
+        val root = Files.createTempDirectory("delegated-preservation")
+        try {
+            for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
+                val source = root.resolve(mode.name)
+                val resources = wrapperSource(source)
+                GraphStore.openDataset(source, mode).use { loaded ->
+                    val inner = object : Graph by loaded.graph {}
+                    val wrapped = object : Graph by inner {}
+                    assertNotNull(wrapped.preservation())
+                    val snapshot = loaded.snapshot
+                    Files.move(source, root.resolve("retired-${mode.name}"))
+                    GraphStore.save(DefaultGraph.Builder().apply { addNode(IntConstant(NodeId(0), 99)) }.build(), source)
+                    val output = root.resolve("copy-${mode.name}")
+                    GraphStore.save(wrapped, output)
+                    assertInventory(output, mode)
+                    kotlin.test.assertContentEquals(resources, Files.readAllBytes(output.resolve("graph.resources")))
+                    assertEquals("retained report", Files.readString(output.resolve(FOLD_REPORT_FILE)))
+                    GraphStore.openDataset(output, mode).use { saved ->
+                        assertEquals(snapshot, saved.snapshot)
+                        assertEquals(listOf("kept"), saved.graph.enumValues("OnlyDeclaration", "A"))
+                        assertEquals(listOf(DataFlowEdge(NodeId(0), NodeId(0), DataFlowKind.ASSIGN)),
+                            saved.graph.outgoing(NodeId(0)).toList())
+                    }
+                }
+            }
+        } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test
+    fun transformedOrClosedDelegatingGraphsCannotPublishStrippedOrStaleDatasets() {
+        val root = Files.createTempDirectory("delegated-refusal")
+        try {
+            val source = root.resolve("source")
+            wrapperSource(source)
+            val loaded = GraphStore.openDataset(source, GraphStore.LoadMode.EAGER)
+            val unchanged = object : Graph by loaded.graph {}
+            try {
+                val changed = object : Graph by loaded.graph {
+                    override fun <T : io.johnsonlee.graphite.core.Node> nodes(type: Class<T>): Sequence<T> = emptySequence()
+                }
+                val changedResource = object : Graph by loaded.graph {
+                    override val resources = graph.resources
+                }
+                val changedEnum = object : Graph by loaded.graph {
+                    override fun enumValues(enumClass: String, enumName: String): List<Any?>? = emptyList()
+                }
+                val changedEdges = object : Graph by loaded.graph {
+                    override fun outgoing(id: NodeId): Sequence<Edge> = emptySequence()
+                }
+                val addedEnum = object : Graph by loaded.graph, EnumValueIndexSource {
+                    override fun enumValueIndex() = mapOf(
+                        "OnlyDeclaration#A" to listOf("kept"), "NewDeclaration#B" to listOf("new"))
+                }
+                for ((index, view) in listOf(changed, changedResource, changedEnum, changedEdges, addedEnum).withIndex()) {
+                    val output = root.resolve("refused-$index")
+                    assertFails { GraphStore.save(view, output) }
+                    assertTrue(Files.notExists(output))
+                }
+                // Explicit producer save must not replace the inherited dataset either.
+                val replaced = root.resolve("replaced")
+                assertFails { GraphStore.save(unchanged, sample(), replaced, producerNodeScope = producer) }
+                assertTrue(Files.notExists(replaced))
+                assertInventory(source)
+            } finally { loaded.close() }
+            val closed = root.resolve("closed")
+            assertFails { GraphStore.save(unchanged, closed) }
+            assertTrue(Files.notExists(closed))
+            val fresh = root.resolve("fresh")
+            assertEquals(null, graph.preservation())
+            GraphStore.save(graph, fresh)
+            GraphStore.openDataset(fresh).use {
+                assertEquals(null, it.facts)
+                assertEquals(17, (it.graph.node(NodeId(0)) as IntConstant).value)
+            }
+        } finally { root.toFile().deleteRecursively() }
     }
 
     private fun assertInventory(dir: Path, mode: GraphStore.LoadMode = GraphStore.LoadMode.AUTO) {

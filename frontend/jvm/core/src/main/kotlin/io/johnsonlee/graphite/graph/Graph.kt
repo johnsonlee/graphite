@@ -339,6 +339,13 @@ interface GraphOwnedResources {
 // One graph exposes the stable node, edge, metadata and query capabilities consumed by all frontends.
 @Suppress("TooManyFunctions")
 interface Graph {
+    /**
+     * Retained dataset capability, forwarded by recompiled Kotlin Graph delegation.
+     * Fresh graphs have no source; old binary wrappers and manual proxies need explicit forwarding.
+     * See [GraphPreservation] for the complete persistence inventory required of a view.
+     */
+    fun preservation(): GraphPreservation? = null
+
     /** Declared generic types; old graphs have no declaration metadata. */
     fun declaredTypes(): DeclaredTypeTable = DeclaredTypeTable.EMPTY
 

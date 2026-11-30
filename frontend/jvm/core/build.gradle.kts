@@ -40,3 +40,9 @@ tasks.processResources {
         into("io/johnsonlee/graphite/schema/projection")
     }
 }
+
+// Preserve DefaultImpls entry points for existing binaries while new Graph capabilities
+// use JVM defaults and remain forwardable by recompiled Kotlin Graph delegation.
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    compilerOptions.freeCompilerArgs.add("-Xjvm-default=all-compatibility")
+}

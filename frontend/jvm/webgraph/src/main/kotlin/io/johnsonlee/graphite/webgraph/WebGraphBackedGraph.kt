@@ -41,6 +41,8 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
         return node(id)
     }
 
+    override fun preservation() = GraphFactSnapshots.preservation(this)
+
     override fun close() = GraphFactSnapshots.release(this)
 
     private val forward = edges.forward

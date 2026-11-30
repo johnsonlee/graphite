@@ -245,6 +245,8 @@ tasks.test {
     exclude("**/*CorpusPerformanceGateTest.class")
     inputs.files(androidDeclaredTypesFixture).withPropertyName("androidDeclaredTypesFixture")
     doFirst {
+        // The Gradle test worker's java.class.path may contain only the worker bootstrap JAR.
+        systemProperty("graphite.lease.test.classpath", classpath.asPath)
         systemProperty(
             "android.declared.types.fixture",
             androidDeclaredTypesFixture.singleFile.absolutePath

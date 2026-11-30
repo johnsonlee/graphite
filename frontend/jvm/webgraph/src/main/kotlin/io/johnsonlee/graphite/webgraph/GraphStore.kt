@@ -529,10 +529,11 @@ object GraphStore {
     }
 
     fun save(graph: Graph, dir: Path, compressionThreads: Int = 2, prepareCallSiteStringIndex: Boolean) {
-        if (GraphFactSnapshots.preserve(graph, dir)) return
+        val retained = graph.preservation()?.preservedGraph(graph) ?: graph
+        if (GraphFactSnapshots.preserve(retained, dir)) return
         publishBuildGraph(dir, ExclusiveGraphRename.current()::exchange, allowExistingFacts = false) { stage ->
-            saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION)
-            GraphFactSnapshots.copyFoldReport(graph, stage)
+            saveGraphFiles(retained, stage, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION)
+            GraphFactSnapshots.copyFoldReport(retained, stage)
         }
     }
 
