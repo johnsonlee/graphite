@@ -561,3 +561,7 @@ a65 和 `26b87f7a` 的私有诊断版本分别在 BASE64 和 HEAD64 上，以并
 ### JVM P5 定向接入证据
 
 `/private/tmp/graphite-jvm-node-read-review/source-v3.json` 封存的 29 文件 JVM 快照在 4 GiB 下通过七项 webgraph 测试和三项真实 HTTP 测试，无失败或跳过。core、Cypher、webgraph 和 Explore 生产代码编译通过。测试覆盖精确记录边界、别名与缺失查找、过滤/count/LIMIT 之前的损坏记录和悬空关系、500/422 的区分、有效标量值 42，以及取消/重试。手工 wire 测试检查了深层值的迭代解码。实际 2,048 层嵌套值完成保存 → eager 重开 → 重存 → mapped 重开，准确保留叶子类型、兄弟顺序、重复子列表、空字符串及 null。主代理独立检查了两份 XML、全部 29 项快照 hash 和已完成日志 hash `8db3c5e35f75d9af624337a201bc5ae4e6c9b71e576426b6cbfb2e78b5cfd836`；回执为同目录下的 `focused-receipt.json`。这是定向正确性证据，不是完整模块套件或性能验收。随后新增的直接 writer 循环/共享列表测试不在本次运行覆盖范围内，仍待验证。
+
+### JVM P5 full-v4：保留未通过的验收结果
+
+首次四模块运行完成 2,849 项测试：core 586 项和 Cypher 1,442 项通过；webgraph 的 549 项中有 12 项失败，Explore 的 272 项中有两项失败。八项定向存储用例和三项定向 HTTP 用例均通过，但不能据此证明兼容性。完整套件暴露了新增准入工作耗尽既有查询预算、以及拒绝合法重复 ID occurrence 语义的问题。另外两项历史损坏字段预期需要显式兼容性评审，不能统一改断言处理。三个模块未通过 Detekt。新生成的覆盖率报告为 core 4,305/4,307、Cypher 6,800/6,841 行；旧的 webgraph 或缺失的 Explore 报告不构成覆盖证据。主代理根据 `/private/tmp/graphite-jvm-node-read-review/full-v4/audit.json` 独立核对了每份 XML 的 hash 及测试/失败总数。原失败运行予以保留；后续源码修正须通过各自检查后才可认定有效。

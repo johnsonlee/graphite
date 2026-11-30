@@ -283,4 +283,8 @@ IR v3 要求 `graphite.dataset/2`。导入器保留提交的事实清单、投�
 
 Legacy 校验保留合法输入的既有解释，不套用严格的 portable fact 策略。重复的物理 offset 别名及既有 header ID 行为继续受支持。未知 literal tag 保留 legacy 的 string ID 回退，同时检查字符串边界；必需的未知 node tag 属于不支持。负数 collection count 保留各运行时逐字段的既有行为，包括 JVM 中原有 list 构造器会拒绝负数的字段。精确的物理记录边界阻止一条记录的 count 消耗下一条记录。严格 generic reader 保留原有更严格的策略。
 
+Legacy 物理 occurrence 与当前 ID 查找是不同的概念。已有 writer 追加每个节点 occurrence 和 type-index posting，复用 ID 时则覆盖 ID 到 offset 的槽位。因此，同类型重复 ID 保留 occurrence 次数，旧类型 posting 也可能解析到另一类型的当前记录。这些是已有受支持行为，不能单凭它们判定数据损坏。精确帧边界必须来自物理 occurrence 清单，不能仅由最终保留的查找 offset 推导。缺失 offset 缓存时，重建必须保留最后写入生效的查找语义，不能因为 occurrence 数超过 ID 槽位数而拒绝。必需域校验仍须检查其依赖的当前替换记录。
+
+完整性准入使用独立的请求级限额，不能消耗既有查询工作单位或改变其含义。提议的服务端默认上限为 100,000,000 个完整性 checkpoint；客户端 `maxIntegrityChecks` 必须为正数，且只能收紧该上限。一个单位表示有界的 reader/domain checkpoint，不代表一行、字节数或 CPU 时间估计。计费前检查取消和请求 deadline；来源图、UNION 和 fanout 共享同一个计数器。耗尽后整体失败，返回 HTTP 429、`cypher_integrity_budget_exceeded` 及 `maxIntegrityChecks` 上限。既有工作诊断和成功响应形状保持不变；完整性诊断独立提供。这显式约束准入工作，不能将校验变成未计量或无限制的工作。默认值及冷/热路径实际成本仍需代表性验收；独立计量不豁免资源和延迟测量。
+
 实现仍在进行，尚未通过验收。共享证明必须绑定已加载的图及必需域，仅在校验成功后发布，并支持安全的取消与重试。这个策略不要求每个带标签查询都 eager 校验全图。校验成本归入实际执行它的操作，适用时包括加载；把工作移到加载或查询的另一端不能证明性能改善。正确性和稳定性通过后，才进行代表性多图性能验收。
