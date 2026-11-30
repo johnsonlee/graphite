@@ -28,6 +28,7 @@ private const val SPEC_FIELD = "spec"
 private const val CATALOG_VERSION = "version"
 private const val RECORD_BATCH_BYTES = 256 * 1024
 private const val RECORD_BATCH_COUNT = 128
+private const val FRAME_BUFFER_BYTES = 64 * 1024
 private const val SHA_HEX_LENGTH = 64
 private const val PAYLOAD_ORDINAL_WIDTH = 8
 private const val PAYLOADS = "payloads"
@@ -250,13 +251,18 @@ internal fun <T> framedItems(path: Path, expected: ULong, seal: FactSeal, decode
     val digest = factDigest()
     while (count < expected) {
         val batch = ArrayList<T>()
-        java.io.RandomAccessFile(path.toFile(), "r").use { file ->
-            file.seek(offset)
-            while (count < expected && batch.size < RECORD_BATCH_COUNT && file.filePointer - offset < RECORD_BATCH_BYTES) {
-                batch.add(decode(readFrame(file, digest)))
+        java.io.FileInputStream(path.toFile()).use { file ->
+            file.channel.position(offset)
+            val input = java.io.DataInputStream(java.io.BufferedInputStream(file, FRAME_BUFFER_BYTES))
+            val start = offset
+            while (count < expected && batch.size < RECORD_BATCH_COUNT && offset - start < RECORD_BATCH_BYTES) {
+                val bytes = readFrame(input, file.channel, offset, digest)
+                offset += Int.SIZE_BYTES + bytes.size
+                batch.add(decode(bytes))
                 count++
             }
-            offset = file.filePointer
+            // Discard read-ahead before yielding. The next batch reopens at the
+            // consumed offset, so no buffered bytes survive a consumer pause.
         }
         yieldAll(batch)
     }
@@ -265,11 +271,14 @@ internal fun <T> framedItems(path: Path, expected: ULong, seal: FactSeal, decode
     }
 }
 
-private fun readFrame(file: java.io.RandomAccessFile, digest: java.security.MessageDigest): ByteArray {
-    val prefix = ByteArray(Int.SIZE_BYTES).also(file::readFully)
+private fun readFrame(
+    input: java.io.DataInputStream, channel: java.nio.channels.FileChannel, offset: Long,
+    digest: java.security.MessageDigest
+): ByteArray {
+    val prefix = ByteArray(Int.SIZE_BYTES).also(input::readFully)
     val length = java.nio.ByteBuffer.wrap(prefix).int
-    require(length in 1..FACT_ITEM_BYTES && length <= file.length() - file.filePointer) { "Invalid fact frame length" }
-    val bytes = ByteArray(length).also(file::readFully)
+    require(length in 1..FACT_ITEM_BYTES && length <= channel.size() - offset - Int.SIZE_BYTES) { "Invalid fact frame length" }
+    val bytes = ByteArray(length).also(input::readFully)
     digest.update(prefix)
     digest.update(bytes)
     return bytes

@@ -24431,3 +24431,34 @@ checks confirmed clean frozen source, all 28 consumed artifact seals and no
 remaining Java/frontend workload. Evidence: `/private/tmp/graphite-frontend328-run/analysis.json`;
 compact archive SHA-256 `6f19f39899468244701bfb36e302a8342d1fe55d989e1603e1a4a491f7069a63`.
 Raw saved graphs remain in guest run `a65-c0a17eaa-frontend-20261130-a`.
+
+### Attempt329 — buffer framed fact reads within the existing yield boundary (2026-11-30)
+
+**Hypothesis.** `framedItems` previously issued separate unbuffered reads for
+both the length prefix and body of every record, and repeatedly queried the
+file position. The retained 7e JFR summary recorded 126 native-method samples
+in `readFrame`; that candidate-only diagnostic identifies work to investigate,
+not the cause of the current cumulative construction CPU regression.
+
+The candidate adds a fixed 64 KiB input buffer for each existing batch and
+tracks the consumed logical offset. Each frame still checks its declared size
+against the live channel length and the 4 MiB limit, hashes its original prefix
+and body, and runs the same decoder. The 128-record/256 KiB batch boundaries
+are unchanged. The descriptor closes and read-ahead is discarded before any
+row is yielded; the next batch reopens at the consumed offset. Count, final
+length, digest, shape, key/reference and post-save validation remain required.
+No storage format or public API changes.
+
+Six new tests cover buffer crossings and a maximum-sized frame, discarded
+read-ahead after the count boundary, exact byte-boundary reopening, invalid
+and truncated frames, exact inventories and seals including empty families,
+and decoder failure/retry. Independent source review passed. Focused tests
+and Detekt passed (24 focused tests). The complete webgraph module then passed
+541 tests with no failures, errors or skips; Kover covered 9,753 lines with
+none missed. Original required real fixtures and fresh output directories
+were retained under 4 GiB. Both source hashes matched before and after
+verification. Evidence: `/private/tmp/graphite-attempt329/verification.json`.
+No performance result is claimed. Acceptance must use the original trusted
+b372 real64 build/save/readback protocol against accepted a65, with matching
+4 GiB G1, compiler, input and resource boundaries. CPU and peak process RSS
+retain separate 5% limits; whole JAR runs remain correctness checks only.
