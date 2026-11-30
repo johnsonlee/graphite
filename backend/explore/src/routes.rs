@@ -889,6 +889,7 @@ fn schema_payload(
         }],
         false,
     )
+    .with_checked_adjacency(vec![l.adjacency.clone()])
     .with_cancel(cancel.clone());
     let run = |query: &str| -> Result<Vec<Vec<J>>, CypherError> {
         let r = ex.execute(query, None)?;
@@ -1740,7 +1741,7 @@ async fn cypher_all(State(s): St, Query(q): Query<Params>, body: String) -> Resp
         Err(response) => return response,
     };
     let sources = s.registry.acquire_all_sources();
-    let count = sources.len();
+    let count = sources.0.len();
     let limit = bounded_row_limit(q.get("limit").map(|s| s.as_str()));
     run_cypher(
         s,
@@ -1945,7 +1946,7 @@ fn default_per_graph_limit(graph_count: usize, limit: i64) -> i64 {
 /// constructing their sources after acquiring a permit, as before.
 enum CypherSources {
     Leases(Vec<GraphLease>),
-    Shared(Vec<Source>),
+    Shared(RegisteredSources),
 }
 
 /// Run a query on the blocking pool under a guard permit.
@@ -1984,17 +1985,23 @@ async fn run_cypher(
             }
             cancel
         };
-        let sources = match sources {
+        let (sources, owners) = match sources {
             CypherSources::Shared(sources) => sources,
             CypherSources::Leases(leases) => leases
                 .into_iter()
-                .map(|lease| Source {
-                    id: Arc::from(lease.id.as_str()),
-                    graph: lease.graph,
+                .map(|lease| {
+                    (
+                        Source {
+                            id: Arc::from(lease.id.as_str()),
+                            graph: lease.graph,
+                        },
+                        lease.adjacency,
+                    )
                 })
-                .collect(),
+                .unzip(),
         };
         let executor = Executor::new(sources, cross)
+            .with_checked_adjacency(owners)
             .with_dialect(dialect)
             .with_cancel(cancel)
             .with_compact()
@@ -2082,6 +2089,7 @@ async fn run_fanout(
                 break;
             }
             let ex = Executor::single(l.id.as_str(), l.graph.clone())
+                .with_checked_adjacency(vec![l.adjacency.clone()])
                 .with_dialect(dialect)
                 .with_cancel(permit.cancel.clone())
                 .with_probe();

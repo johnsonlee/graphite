@@ -9,6 +9,32 @@ use crate::{CypherError, CypherResult};
 use graphite_storage::node::{NodeEndpointLookup, NodeReadError};
 use std::collections::BTreeSet;
 
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
+
+/// Positive proofs of all physical relationship labels for one loaded graph.
+/// Holding this owner pins the exact graph allocation, including its CSR buffers.
+/// This concrete generation capability can only be constructed empty. Callers can
+/// share it but cannot implement an alternative positive proof or publish bits;
+/// only the engine's successfully completed validation can do that.
+pub struct CheckedAdjacency {
+    graph: Arc<graphite_storage::Graph>,
+    complete: AtomicU64,
+}
+
+impl CheckedAdjacency {
+    pub fn new(graph: Arc<graphite_storage::Graph>) -> Self {
+        Self {
+            graph,
+            complete: AtomicU64::new(0),
+        }
+    }
+}
+
+const _: () = assert!(graphite_storage::node::TAG_COUNT * 2 <= 64);
+
 #[derive(Default)]
 struct Domain {
     all: bool,
@@ -316,6 +342,17 @@ impl Executor {
 
     fn validate_edge_domain(&self, source: u32, domain: &EdgeDomain) -> CypherResult<()> {
         let graph = self.graph(source);
+        let owner = self
+            .adjacency
+            .get(source as usize)
+            .filter(|owner| Arc::ptr_eq(&owner.graph, &self.sources[source as usize].graph));
+        let complete = owner.map_or(0, |owner| owner.complete.load(Ordering::Acquire));
+        let mut requested = 0;
+        let directions: u64 = match domain.direction {
+            Direction::Outgoing => 1,
+            Direction::Incoming => 2,
+            Direction::Both => 3,
+        };
         let proven = graph.proven_node_endpoints();
         // Count empty rows and filtered arcs as well as matching arcs. The index lookup on
         // an all-node proof is constant-size; uncovered endpoint checks keep their own control.
@@ -329,11 +366,15 @@ impl Executor {
             Ok::<(), CypherError>(())
         };
         for &tag in &domain.tags {
+            let shift = 2 * tag;
+            requested |= directions << shift;
+            let missing = directions & !(complete >> shift);
+            if missing == 0 {
+                continue;
+            }
             for &id in graph.ids_by_tag(tag) {
                 for incoming in [false, true] {
-                    if (incoming && domain.direction == Direction::Outgoing)
-                        || (!incoming && domain.direction == Direction::Incoming)
-                    {
+                    if missing & (1 << u8::from(incoming)) == 0 {
                         continue;
                     }
                     step()?;
@@ -385,8 +426,12 @@ impl Executor {
                 }
             }
         }
-        if proven.is_some() {
+        let publish = owner.filter(|_| domain.types.is_empty() && requested & !complete != 0);
+        if proven.is_some() || complete & requested != 0 || publish.is_some() {
             self.cancel.integrity_checkpoint()?;
+        }
+        if let Some(owner) = publish {
+            owner.complete.fetch_or(requested, Ordering::Release);
         }
         Ok(())
     }
@@ -794,6 +839,154 @@ mod tests {
                 ));
             }
         }
+    }
+
+    fn adjacency_fixture() -> Saved {
+        let (saved, original) = empty();
+        drop(original);
+        std::fs::remove_dir_all(&saved.0).unwrap();
+        let input = br#"{"version":1,"methods":[],"nodes":[{"id":0,"kind":"IntConstant","value":0},{"id":1,"kind":"StringConstant","value":"x"}],"edges":[{"from":0,"to":1,"kind":"ASSIGN"}]}"#;
+        graphite_storage::interchange::import_json(&input[..], &saved.0).unwrap();
+        saved
+    }
+
+    fn registered(graph: graphite_storage::Graph) -> Executor {
+        let graph = Arc::new(graph);
+        graph
+            .validate_node_records(None, || Ok::<_, ()>(()))
+            .unwrap();
+        Executor::single("same-id", graph.clone())
+            .with_checked_adjacency(vec![Arc::new(CheckedAdjacency::new(graph))])
+    }
+
+    fn outgoing_int(types: &[&str]) -> EdgeDomain {
+        EdgeDomain {
+            direction: Direction::Outgoing,
+            tags: vec![graphite_storage::node::TAG_INT_CONSTANT],
+            types: types.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn completed_adjacency_requires_final_control_and_hits_remain_controlled() {
+        use crate::engine::CancelToken;
+        let saved = adjacency_fixture();
+        let mut ex = registered(graphite_storage::Graph::load(&saved.0).unwrap());
+        let domain = outgoing_int(&[]);
+        // One row and one arc fit in a single batch. Exhausting the budget at the
+        // final checkpoint must leave the next request with the original cold work.
+        for _ in 0..2 {
+            ex.cancel = CancelToken::with_integrity_limit(CancelToken::new(), 1).unwrap();
+            assert!(matches!(
+                ex.validate_edge_domain(0, &domain),
+                Err(CypherError::IntegrityBudgetExceeded(1))
+            ));
+        }
+        ex.cancel = CancelToken::with_integrity_limit(CancelToken::new(), 2).unwrap();
+        ex.validate_edge_domain(0, &domain).unwrap();
+        let owner = ex.adjacency[0].clone();
+        let mut next = Executor::new(ex.sources.clone(), false).with_checked_adjacency(vec![owner]);
+        next.cancel = CancelToken::with_integrity_limit(CancelToken::new(), 1).unwrap();
+        next.validate_edge_domain(0, &outgoing_int(&["DATAFLOW"]))
+            .unwrap();
+        assert!(matches!(
+            next.validate_edge_domain(0, &domain),
+            Err(CypherError::IntegrityBudgetExceeded(1))
+        ));
+        next.cancel = CancelToken::new();
+        next.cancel.cancel();
+        assert!(matches!(
+            next.validate_edge_domain(0, &domain),
+            Err(CypherError::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn adjacency_proofs_do_not_cross_directions_types_or_graph_allocations() {
+        let saved = adjacency_fixture();
+        let mut graph = graphite_storage::Graph::load(&saved.0).unwrap();
+        graph.backward.targets[0] = 99;
+        let mut ex = registered(graph);
+        let outgoing = outgoing_int(&[]);
+        ex.validate_edge_domain(0, &outgoing).unwrap();
+        let mut incoming = EdgeDomain {
+            tags: vec![
+                graphite_storage::node::TAG_INT_CONSTANT,
+                graphite_storage::node::TAG_STRING_CONSTANT,
+            ],
+            direction: Direction::Incoming,
+            types: vec!["CALL".into()],
+        };
+        // The broken backwards arc is a data-flow arc, outside the declared CALL domain.
+        ex.validate_edge_domain(0, &incoming).unwrap();
+        incoming.types.clear();
+        assert!(matches!(
+            ex.validate_edge_domain(0, &incoming),
+            Err(CypherError::Integrity { node: Some(99), .. })
+        ));
+        // Keep the original owner installed and replace a publicly mutable Source
+        // with a different allocation under the same string ID.
+        let mut replacement = graphite_storage::Graph::load(&saved.0).unwrap();
+        replacement.forward.targets[0] = 88;
+        ex.sources[0].graph = Arc::new(replacement);
+        ex.sources[0]
+            .graph
+            .validate_node_records(None, || Ok::<_, ()>(()))
+            .unwrap();
+        assert!(matches!(
+            ex.validate_edge_domain(0, &outgoing),
+            Err(CypherError::Integrity { node: Some(88), .. })
+        ));
+    }
+
+    #[test]
+    fn tag_specific_adjacency_proofs_do_not_hide_other_rows_of_the_same_direction() {
+        let saved = adjacency_fixture();
+        let mut graph = graphite_storage::Graph::load(&saved.0).unwrap();
+        // Both tags own an outgoing row. The StringConstant's extra arc is dangling.
+        graph.forward.offsets = vec![0, 1, 2];
+        graph.forward.targets = vec![1, 77];
+        graph.forward.labels = vec![0, 0];
+        let ex = registered(graph);
+        let mut domain = outgoing_int(&[]);
+        ex.validate_edge_domain(0, &domain).unwrap();
+        domain
+            .tags
+            .push(graphite_storage::node::TAG_STRING_CONSTANT);
+        assert!(matches!(
+            ex.validate_edge_domain(0, &domain),
+            Err(CypherError::Integrity { node: Some(77), .. })
+        ));
+    }
+
+    #[test]
+    fn independently_completed_adjacency_components_compose_across_requests() {
+        use crate::engine::CancelToken;
+        let saved = adjacency_fixture();
+        let mut ex = registered(graphite_storage::Graph::load(&saved.0).unwrap());
+        let mut incoming = outgoing_int(&[]);
+        incoming.tags = vec![graphite_storage::node::TAG_STRING_CONSTANT];
+        incoming.direction = Direction::Incoming;
+        let domains = [outgoing_int(&[]), incoming];
+        let start = std::sync::Barrier::new(domains.len());
+        let owner = &ex.adjacency[0];
+        let sources = &ex.sources;
+        std::thread::scope(|threads| {
+            for domain in &domains {
+                let start = &start;
+                threads.spawn(move || {
+                    let worker = Executor::new(sources.clone(), false)
+                        .with_checked_adjacency(vec![owner.clone()]);
+                    start.wait();
+                    worker.validate_edge_domain(0, domain).unwrap();
+                });
+            }
+        });
+        ex.cancel = CancelToken::with_integrity_limit(CancelToken::new(), 2).unwrap();
+        for domain in &domains {
+            ex.validate_edge_domain(0, domain).unwrap();
+        }
+        assert_eq!(ex.cancel.integrity_checks_consumed(), 2);
     }
 
     #[test]

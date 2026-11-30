@@ -34,6 +34,81 @@ fn malformed_app() -> (Fixture, Arc<AppState>) {
 }
 
 #[tokio::test]
+async fn registered_adjacency_is_shared_by_implicit_and_explicit_routes_only_until_reload() {
+    let path =
+        Fixture(std::env::temp_dir().join(format!("graphite-adjacency-{}", uuid::Uuid::new_v4())));
+    let nodes: Vec<_> = (0..1025)
+        .map(|id| json!({"id":id,"kind":"IntConstant","value":0}))
+        .collect();
+    let input = json!({"version":1,"methods":[],"nodes":nodes,"edges":[]});
+    graphite_storage::interchange::import_json(input.to_string().as_bytes(), &path.0).unwrap();
+    let state = Arc::new(AppState::new(
+        Arc::new(GraphRegistry::new(path.0.clone(), LoadMode::Mapped)),
+        Arc::new(CypherGuard::new(2, 60000)),
+        "test".into(),
+        false,
+    ));
+    let load = || {
+        let served = state.registry.load("g", &path.0, None).unwrap();
+        // Isolate the adjacency proof: both generations already have a full node proof.
+        served
+            .graph
+            .validate_node_records(None, || Ok::<_, ()>(()))
+            .unwrap();
+    };
+    let check = |route: &'static str, limit, expected| {
+        let state = state.clone();
+        async move {
+            let mut body = json!({"query":"MATCH (a)-->(b) RETURN count(*) AS n LIMIT 0", "maxIntegrityChecks":limit});
+            if route == "/api/cypher/graphs" {
+                body["graphs"] = json!(["g"]);
+            }
+            let response = router(state)
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri(route)
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let body: J =
+                serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
+                    .unwrap();
+            assert_eq!(status, expected, "{route}: {body}");
+            if expected == StatusCode::OK {
+                assert_eq!(body["columns"], json!(["n"]));
+                assert_eq!(body["rows"], json!([]));
+                assert_eq!(body["rowCount"], json!(0));
+                assert_eq!(body["graphCount"], json!(1));
+                assert!(
+                    body.get("error").is_none() && body.get("code").is_none(),
+                    "{body}"
+                );
+            } else {
+                assert_eq!(body["code"], "cypher_integrity_budget_exceeded");
+                assert_eq!(body["maxIntegrityChecks"], json!(limit));
+                assert!(
+                    body.get("rows").is_none() && body.get("rowCount").is_none(),
+                    "{body}"
+                );
+            }
+        }
+    };
+    // A warm request needs two node-proof checkpoints and one for each edge domain.
+    load();
+    check("/api/cypher/graphs", 4, StatusCode::TOO_MANY_REQUESTS).await;
+    check("/api/cypher", 100, StatusCode::OK).await;
+    check("/api/cypher/graphs", 4, StatusCode::OK).await;
+    load();
+    check("/api/cypher", 4, StatusCode::TOO_MANY_REQUESTS).await;
+    check("/api/cypher/graphs", 100, StatusCode::OK).await;
+    check("/api/cypher", 4, StatusCode::OK).await;
+}
+
+#[tokio::test]
 async fn malformed_declared_domain_returns_integrity_error_without_rows_on_public_query_routes() {
     let (_fixture, state) = malformed_app();
     for (route, selection) in [
