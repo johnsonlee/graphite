@@ -642,6 +642,28 @@ impl Graph {
     pub fn validated_ordered_call_site<E>(
         &self,
         property: usize,
+        poll: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<&crate::callsite_index::CallSiteStringIndex>, E> {
+        self.validate_ordered_call_site::<false, E>(property, poll)
+    }
+
+    /// Like [`Self::validated_ordered_call_site`], but a cold CSR scan may
+    /// finish early when another reader proves this graph and property valid.
+    /// During that handoff the existing CSR checkpoint runs before observing
+    /// the proof, and the final poll runs before returning the index.
+    /// Use the original entry point when the number of polls is observable,
+    /// for example when each poll charges a work budget.
+    pub fn validated_ordered_call_site_reusing_positive<E>(
+        &self,
+        property: usize,
+        poll: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<&crate::callsite_index::CallSiteStringIndex>, E> {
+        self.validate_ordered_call_site::<true, E>(property, poll)
+    }
+
+    fn validate_ordered_call_site<const REUSE: bool, E>(
+        &self,
+        property: usize,
         mut poll: impl FnMut() -> Result<(), E>,
     ) -> Result<Option<&crate::callsite_index::CallSiteStringIndex>, E> {
         poll()?;
@@ -693,9 +715,14 @@ impl Graph {
             }
         }
         let mut visited = 0usize;
+        let mut reused = false;
         let mut valid = index.validate_property(property, |id, sid| {
             if visited & 1023 == 0 {
                 poll()?;
+                if REUSE && slot.get() == Some(&true) {
+                    reused = true;
+                    return Ok(false);
+                }
             }
             visited += 1;
             if id as usize >= self.node_capacity {
@@ -740,6 +767,12 @@ impl Graph {
             }
             Ok(true)
         })?;
+        if REUSE && reused {
+            // The visitor stopped on an independently completed proof. Its
+            // partial bitmap and visit count must never decide validity.
+            poll()?;
+            return Ok(Some(index));
+        }
         if scalar_certified {
             // Distinct expected members plus this cardinality prove exact coverage.
             valid &= visited == ids.len();

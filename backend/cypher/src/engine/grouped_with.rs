@@ -127,9 +127,8 @@ impl<'a> GroupedWithPlan<'a> {
             if source.graph.count_by_tag(TAG_CALL_SITE_NODE) == 0 {
                 continue;
             }
-            if source
-                .graph
-                .validated_ordered_call_site(self.property, || ex.cancel.check())?
+            if ex
+                .validated_ordered_call_site(&source.graph, self.property, || ex.cancel.check())?
                 .is_none()
             {
                 return Ok(None);

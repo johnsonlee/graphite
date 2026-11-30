@@ -434,6 +434,19 @@ impl Executor {
         Some(n)
     }
 
+    fn validated_ordered_call_site<'g>(
+        &self,
+        graph: &'g Graph,
+        property: usize,
+        poll: impl FnMut() -> CypherResult<()>,
+    ) -> CypherResult<Option<&'g graphite_storage::callsite_index::CallSiteStringIndex>> {
+        if self.has_work_budget() {
+            graph.validated_ordered_call_site(property, poll)
+        } else {
+            graph.validated_ordered_call_site_reusing_positive(property, poll)
+        }
+    }
+
     /// Changing checkpoint counts would change a work budget, including an inherited one.
     fn has_work_budget(&self) -> bool {
         let mut token = Some(self.cancel.as_ref());

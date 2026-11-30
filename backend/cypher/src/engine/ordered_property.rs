@@ -140,9 +140,8 @@ impl OrderedPropertyPlan {
             if entry.graph.count_by_tag(TAG_CALL_SITE_NODE) == 0 {
                 continue;
             }
-            let Some(index) = entry
-                .graph
-                .validated_ordered_call_site(self.property, || ex.cancel.check())?
+            let Some(index) =
+                ex.validated_ordered_call_site(&entry.graph, self.property, || ex.cancel.check())?
             else {
                 return Ok(None);
             };

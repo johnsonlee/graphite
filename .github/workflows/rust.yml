@@ -449,6 +449,7 @@ jobs:
         # These proofs need a loaded graph; the earlier unit-test pass has no fixture.
         test -s "${GRAPHITE_INDEX_FIXTURE}/graph.nodedata"
         cargo test --release --locked -p graphite-storage --lib ordered_callsite_tests -- --nocapture
+        cargo test --release --locked -p graphite-cypher --lib ordered_handoff_preserves_direct_and_inherited_work_budget_checkpoints -- --nocapture
         cargo test --release --locked -p graphite-storage --lib call_site_validity_tests -- --nocapture
         cargo test --release --locked -p graphite-cypher --lib scan::dense_prefix_tests -- --nocapture
         cargo test --release --locked -p graphite-cypher --lib fastpath::bounded_groups::tests -- --nocapture

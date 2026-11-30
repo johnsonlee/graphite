@@ -422,3 +422,52 @@ fn late_invalid_extra_projection_id_preserves_the_generic_panic() {
     drop(ex);
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn ordered_handoff_preserves_direct_and_inherited_work_budget_checkpoints() {
+    for mode in ["unbudgeted", "direct", "inherited"] {
+        let Some(graph) = fixture() else { return };
+        assert!(graph.strings().canonical_dictionary());
+        let n = graph.count_by_tag(TAG_CALL_SITE_NODE);
+        assert!(n > 1024);
+        let checkpoint = 3 + (n - 1).div_ceil(1024);
+        let limit = (checkpoint + 1) as u64;
+        let budget = CancelToken::child_with_limits(CancelToken::new(), 60_000, limit);
+        let token = match mode {
+            "direct" => budget.clone(),
+            "inherited" => Arc::new(CancelToken {
+                parent: Some(budget.clone()),
+                ..CancelToken::default()
+            }),
+            _ => CancelToken::new(),
+        };
+        let ex = Executor::new(
+            vec![Source {
+                id: Arc::from("fixture"),
+                graph: graph.clone(),
+            }],
+            true,
+        )
+        .with_cancel(token);
+        let mut polls = 0;
+        let poll = || {
+            polls += 1;
+            ex.cancel.check()?;
+            if polls == checkpoint {
+                graph
+                    .validated_ordered_call_site(2, || Ok::<_, ()>(()))
+                    .unwrap()
+                    .unwrap();
+            }
+            Ok(())
+        };
+        let result = ex.validated_ordered_call_site(&graph, 2, poll);
+        if mode == "unbudgeted" {
+            assert!(result.unwrap().is_some());
+            assert_eq!(polls, checkpoint + 1);
+        } else {
+            assert!(matches!(result, Err(CypherError::BudgetExceeded(n)) if n == limit));
+            assert_eq!(polls, checkpoint + 2);
+        }
+    }
+}

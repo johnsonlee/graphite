@@ -77,9 +77,8 @@ impl Plan {
         for source in &ex.sources {
             ex.cancel.check()?;
             if source.graph.count_by_tag(TAG_CALL_SITE_NODE) != 0
-                && source
-                    .graph
-                    .validated_ordered_call_site(self.field, || ex.cancel.check())?
+                && ex
+                    .validated_ordered_call_site(&source.graph, self.field, || ex.cancel.check())?
                     .is_none()
             {
                 return Ok(None);

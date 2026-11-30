@@ -472,17 +472,21 @@ const HANDOFF_ROWS: usize = 1_100;
 const HANDOFF_POLL: usize = 1 + 1_024 + 1; // entry, 1024 rows, next row's check
 
 fn scalar_handoff_fixture() -> Option<Graph> {
+    handoff_fixture_with_rows(HANDOFF_ROWS)
+}
+
+fn handoff_fixture_with_rows(rows: usize) -> Option<Graph> {
     let mut graph = fixture()?;
     graph.strings = super::call_site_scalar_tests::strings(&["a", "b", "c", "d", "e"]);
     let record = super::call_site_scalar_tests::record([0, 0, 0]);
     let mut offsets = vec![0; 8];
-    for i in 0..HANDOFF_ROWS {
+    for i in 0..rows {
         offsets.extend((1 + (i * record.len()) as i64).to_be_bytes());
     }
-    graph.nodedata = Bytes::owned(record.repeat(HANDOFF_ROWS));
+    graph.nodedata = Bytes::owned(record.repeat(rows));
     graph.node_offsets = Bytes::owned(offsets);
-    graph.node_capacity = HANDOFF_ROWS;
-    let ids: Vec<_> = (0..HANDOFF_ROWS as u32).collect();
+    graph.node_capacity = rows;
+    let ids: Vec<_> = (0..rows as u32).collect();
     graph.call_site_index = Some(
         crate::callsite_index::CallSiteStringIndex::build(
             graph.strings.len(),
@@ -569,4 +573,200 @@ fn scalar_scan_keeps_its_original_error_order_when_another_scan_publishes_false(
     assert_eq!(result, Err("cancelled after malformed row"));
     assert_eq!(polls, bad_id + 3);
     assert_eq!(graph.call_site_scalar_validity.get(), Some(&false));
+}
+
+fn ordered_handoff_checkpoint(graph: &Graph, scalar: bool) -> usize {
+    assert!(graph.strings.canonical_dictionary());
+    if scalar {
+        assert!(graph
+            .call_site_scalar_records_valid(|| Ok::<_, ()>(()))
+            .unwrap());
+    }
+    let n = graph.count_by_tag(TAG_CALL_SITE_NODE);
+    // Entry, cached dictionary, sorted pairs, optional expected-member bitmap,
+    // then the first CSR checkpoint before reading any posting.
+    3 + (n - 1).div_ceil(1024) + if scalar { n.div_ceil(1024) } else { 0 }
+}
+
+#[test]
+fn ordered_handoff_checks_before_reuse_and_before_return_in_both_reader_modes() {
+    const ROWS: usize = 3_100;
+    for scalar in [false, true] {
+        let Some(reference) = handoff_fixture_with_rows(ROWS) else {
+            return;
+        };
+        let first = ordered_handoff_checkpoint(&reference, scalar);
+        let mut full = 0;
+        reference
+            .validated_ordered_call_site(0, || {
+                full += 1;
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .unwrap();
+        // The second CSR checkpoint follows 1,024 successful postings.
+        for offset in [0, 1] {
+            for stop in [None, Some(0), Some(1)] {
+                let Some(graph) = handoff_fixture_with_rows(ROWS) else {
+                    return;
+                };
+                assert_eq!(ordered_handoff_checkpoint(&graph, scalar), first);
+                let checkpoint = first + offset;
+                let mut polls = 0;
+                let result = graph.validated_ordered_call_site_reusing_positive(0, || {
+                    polls += 1;
+                    if polls == checkpoint {
+                        assert!(graph
+                            .validated_ordered_call_site(0, || Ok::<_, ()>(()))
+                            .unwrap()
+                            .is_some());
+                    }
+                    if stop.is_some_and(|delta| polls == checkpoint + delta) {
+                        Err("cancelled")
+                    } else {
+                        Ok(())
+                    }
+                });
+                assert_eq!(polls, checkpoint + stop.unwrap_or(1));
+                assert!(polls < full);
+                if stop.is_some() {
+                    assert!(matches!(result, Err("cancelled")));
+                } else {
+                    assert!(std::ptr::eq(
+                        result.unwrap().unwrap(),
+                        graph.call_site_index().unwrap()
+                    ));
+                }
+                assert_eq!(graph.ordered_call_site_valid[0].get(), Some(&true));
+                assert_eq!(graph.call_site_scalar_validity.get(), Some(&true));
+            }
+        }
+    }
+}
+
+#[test]
+fn ordered_handoff_requires_this_graph_and_property_and_a_finished_positive_proof() {
+    let Some(reference) = scalar_handoff_fixture() else {
+        return;
+    };
+    let checkpoint = ordered_handoff_checkpoint(&reference, false);
+    let mut full = 0;
+    reference
+        .validated_ordered_call_site(0, || {
+            full += 1;
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .unwrap();
+    assert!(full > checkpoint + 1);
+    for source in [
+        "other graph",
+        "other property",
+        "scalar only",
+        "cancelled publisher",
+        "same field via original API",
+    ] {
+        let Some(graph) = scalar_handoff_fixture() else {
+            return;
+        };
+        let Some(other) = scalar_handoff_fixture() else {
+            return;
+        };
+        assert_eq!(ordered_handoff_checkpoint(&graph, false), checkpoint);
+        let mut polls = 0;
+        let poll = || {
+            polls += 1;
+            if polls == checkpoint {
+                match source {
+                    "other graph" => {
+                        other
+                            .validated_ordered_call_site(0, || Ok::<_, ()>(()))
+                            .unwrap()
+                            .unwrap();
+                    }
+                    "other property" => {
+                        graph
+                            .validated_ordered_call_site(2, || Ok::<_, ()>(()))
+                            .unwrap()
+                            .unwrap();
+                    }
+                    "scalar only" => {
+                        assert!(graph
+                            .call_site_scalar_records_valid(|| Ok::<_, ()>(()))
+                            .unwrap());
+                    }
+                    "cancelled publisher" => {
+                        let mut publisher = 0;
+                        let cancelled = graph.validated_ordered_call_site(0, || {
+                            publisher += 1;
+                            if publisher == checkpoint {
+                                Err("publisher cancelled")
+                            } else {
+                                Ok(())
+                            }
+                        });
+                        assert!(matches!(cancelled, Err("publisher cancelled")));
+                    }
+                    "same field via original API" => {
+                        graph
+                            .validated_ordered_call_site(0, || Ok::<_, ()>(()))
+                            .unwrap()
+                            .unwrap();
+                    }
+                    _ => unreachable!(),
+                }
+                assert_eq!(
+                    graph.ordered_call_site_valid[0].get().is_some(),
+                    source == "same field via original API"
+                );
+            }
+            Ok::<_, ()>(())
+        };
+        let result = if source == "same field via original API" {
+            graph.validated_ordered_call_site(0, poll)
+        } else {
+            graph.validated_ordered_call_site_reusing_positive(0, poll)
+        };
+        result.unwrap().unwrap();
+        assert_eq!(polls, full);
+        assert!(graph
+            .validated_ordered_call_site(0, || Ok::<_, ()>(()))
+            .unwrap()
+            .is_some());
+    }
+}
+
+#[test]
+fn ordered_handoff_ignores_a_negative_published_during_the_csr_scan() {
+    // The second posting's field does not match its node. Both validators
+    // must reach that posting and their original final cancellation check.
+    for stop in [false, true] {
+        let Some(graph) = certificate_fixture(&[(1, [0, 1, 2, 3]), (3, [1, 1, 2, 3])]) else {
+            return;
+        };
+        let checkpoint = ordered_handoff_checkpoint(&graph, false);
+        let mut polls = 0;
+        let result = graph.validated_ordered_call_site_reusing_positive(0, || {
+            polls += 1;
+            if polls == checkpoint {
+                assert!(graph
+                    .validated_ordered_call_site(0, || Ok::<_, ()>(()))
+                    .unwrap()
+                    .is_none());
+                assert_eq!(graph.ordered_call_site_valid[0].get(), Some(&false));
+            }
+            if stop && polls == checkpoint + 1 {
+                Err("final")
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(polls, checkpoint + 1);
+        if stop {
+            assert!(matches!(result, Err("final")));
+        } else {
+            assert!(result.unwrap().is_none());
+        }
+        assert!(graph.call_site_scalar_validity.get().is_none());
+    }
 }
