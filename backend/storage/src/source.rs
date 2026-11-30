@@ -113,6 +113,17 @@ impl GraphSource {
         }
     }
 
+    /// Temporary scan access may fall back to the captured mapping on resource
+    /// exhaustion. Ordinary byte access and container backing are unchanged.
+    pub(crate) fn scan_bytes(&self, name: &str) -> Result<Option<Bytes>, IoAt> {
+        match self {
+            Self::CapturedDirectory(directory) => directory
+                .scan_bytes(name)
+                .map_err(|error| (self.describe(name), error)),
+            _ => self.bytes(name),
+        }
+    }
+
     /// The file's bytes; an absent file is a not-found error naming it.
     pub fn require(&self, name: &str) -> Result<Bytes, IoAt> {
         self.bytes(name)?.ok_or_else(|| {

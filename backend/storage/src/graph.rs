@@ -180,6 +180,36 @@ impl Graph {
         &self.node_offsets[8..]
     }
 
+    /// A full scan may use a temporary mapping of the captured offset component.
+    /// Point lookups retain their original mapping; recovered/owned offsets and
+    /// captured-source fallbacks retain their existing backing and semantics.
+    pub(crate) fn offset_scan_bytes(&self) -> std::io::Result<Bytes> {
+        let bytes = if matches!(self.node_offsets, Bytes::Owned(_)) {
+            self.node_offsets.clone()
+        } else {
+            self.source
+                .scan_bytes("graph.nodeoffsets")
+                .map_err(|(_, error)| error)?
+                .unwrap_or_else(|| self.node_offsets.clone())
+        };
+        if bytes.len() != self.node_offsets.len()
+            || bytes.len() < 8
+            || check_header(read_i32_at(&bytes, 0), MAGIC_NODEOFFSETS).is_none()
+            || bytes[..8] != self.node_offsets[..8]
+            || self
+                .node_capacity
+                .checked_mul(8)
+                .and_then(|n| n.checked_add(8))
+                != Some(bytes.len())
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "captured offset component disagrees with loaded graph",
+            ));
+        }
+        Ok(bytes)
+    }
+
     pub(crate) fn checked_frames<E>(
         &self,
         check: &mut impl FnMut() -> Result<(), E>,

@@ -259,13 +259,10 @@ impl PhysicalFrames {
             }
             latest.insert(id, pos);
         }
-        for (id, raw) in graph
-            .checked_offsets()
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .enumerate()
-        {
+        let offsets = graph
+            .offset_scan_bytes()
+            .map_err(|error| invalid(None, format!("offset scan: {error}")))?;
+        for (id, raw) in offsets[8..].as_chunks::<8>().0.iter().enumerate() {
             if id % 1024 == 0 {
                 check().map_err(NodeReadError::Control)?;
             }
@@ -740,7 +737,10 @@ impl Graph {
         }
         // A positive actual-kind certificate also covers alias targets that do not
         // themselves add occurrences to the type index.
-        for (id, raw) in self.checked_offsets().as_chunks::<8>().0.iter().enumerate() {
+        let offsets = self
+            .offset_scan_bytes()
+            .map_err(|error| invalid(None, format!("offset scan: {error}")))?;
+        for (id, raw) in offsets[8..].as_chunks::<8>().0.iter().enumerate() {
             if id % 1024 == 0 {
                 check().map_err(NodeReadError::Control)?;
             }
@@ -753,6 +753,7 @@ impl Graph {
                 targets.insert(pos);
             }
         }
+        drop(offsets);
         for (i, &pos) in frames.starts.iter().enumerate() {
             check().map_err(NodeReadError::Control)?;
             if !targets.contains(&pos) {

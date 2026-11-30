@@ -1267,3 +1267,166 @@ fn canonical_known_kind_bits_never_imply_all_or_cross_graph_inventory() {
         Err(NodeReadError::Invalid { .. })
     ));
 }
+
+// Keep the generated occurrence inventory and owned records, but exercise the
+// production captured-file offset path, including sparse holes and aliases.
+fn mapped_offset_fixture() -> (tempfile::TempDir, Graph) {
+    let (dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[
+            (0, record(0, TAG_INT_CONSTANT, &[11])),
+            (0, record(0, TAG_INT_CONSTANT, &[42])),
+            (2048, record(2048, TAG_INT_CONSTANT, &[73])),
+        ],
+        &[(1024, 0)],
+    );
+    std::fs::write(graph.dir.join("graph.nodeoffsets"), &*graph.node_offsets).unwrap();
+    graph.source = GraphSource::capture(&graph.dir).unwrap();
+    graph.node_offsets = graph.source.require("graph.nodeoffsets").unwrap();
+    (dir, graph)
+}
+
+#[cfg(unix)]
+#[test]
+fn offset_scan_mapping_is_temporary_and_generation_bound() {
+    let (dir, graph) = mapped_offset_fixture();
+    let temporary = graph.offset_scan_bytes().unwrap();
+    assert_eq!(&*temporary, &*graph.node_offsets);
+    let Bytes::Mapped { map, .. } = &temporary else {
+        panic!("captured file scan must be mapped");
+    };
+    let Bytes::Mapped { map: lookup, .. } = &graph.node_offsets else {
+        panic!("point lookup must be mapped");
+    };
+    assert!(!std::sync::Arc::ptr_eq(map, lookup));
+    let weak = std::sync::Arc::downgrade(map);
+    drop(temporary);
+    assert!(
+        weak.upgrade().is_none(),
+        "scan mapping is not retained by Graph"
+    );
+
+    std::fs::rename(&graph.dir, dir.path().join("retired")).unwrap();
+    std::fs::create_dir(&graph.dir).unwrap();
+    std::fs::write(graph.dir.join("graph.nodeoffsets"), b"replacement").unwrap();
+    assert_eq!(&*graph.offset_scan_bytes().unwrap(), &*graph.node_offsets);
+    std::fs::remove_file(graph.dir.join("graph.nodeoffsets")).unwrap();
+    assert_eq!(&*graph.offset_scan_bytes().unwrap(), &*graph.node_offsets);
+    graph.validate_node_records(None, ok).unwrap();
+    assert!(matches!(
+        graph.checked_node(1024, ok).unwrap().unwrap().kind,
+        crate::NodeKind::IntConstant(42)
+    ));
+}
+
+#[test]
+fn offset_scan_preserves_sparse_aliases_fallback_and_cancelled_retry() {
+    let (_dir, graph) = mapped_offset_fixture();
+    let mut checkpoints = 0;
+    graph
+        .validate_node_records(None, || {
+            checkpoints += 1;
+            ok()
+        })
+        .unwrap();
+    assert!(!graph.type_index_layout_is_current_unique(None));
+    assert!(graph.checked_node(1023, ok).unwrap().is_none());
+    for (id, value) in [(0, 42), (1024, 42), (2048, 73)] {
+        assert!(matches!(graph.checked_node(id, ok).unwrap().unwrap().kind,
+            crate::NodeKind::IntConstant(actual) if actual == value));
+    }
+
+    let (_retry_dir, retry) = mapped_offset_fixture();
+    let mut seen = 0;
+    assert!(matches!(
+        retry.validate_node_records(None, || {
+            seen += 1;
+            if seen == checkpoints {
+                Err("stop before publication")
+            } else {
+                ok()
+            }
+        }),
+        Err(NodeReadError::Control("stop before publication"))
+    ));
+    assert_eq!(retry.proven_node_domains(), 0);
+    retry.validate_node_records(None, ok).unwrap();
+    assert!(matches!(
+        retry.checked_node(1024, ok).unwrap().unwrap().kind,
+        crate::NodeKind::IntConstant(42)
+    ));
+}
+
+#[test]
+fn offset_scan_rejects_invalid_alias_in_an_otherwise_empty_slot() {
+    let (_dir, mut graph) = mapped_offset_fixture();
+    // Replace the component before recapturing it; never truncate a live mapping.
+    let mut bytes = graph.node_offsets.to_vec();
+    bytes[8 + 1023 * 8..16 + 1023 * 8].copy_from_slice(&10u64.to_be_bytes());
+    let staged = graph.dir.join("offsets.new");
+    std::fs::write(&staged, bytes).unwrap();
+    std::fs::rename(staged, graph.dir.join("graph.nodeoffsets")).unwrap();
+    graph.source = GraphSource::capture(&graph.dir).unwrap();
+    graph.node_offsets = graph.source.require("graph.nodeoffsets").unwrap();
+    assert!(matches!(
+        graph.validate_node_records(None, ok),
+        Err(NodeReadError::Invalid {
+            node: Some(1023),
+            ..
+        })
+    ));
+    assert_eq!(graph.proven_node_domains(), 0);
+}
+
+#[test]
+fn offset_scan_refuses_short_or_mismatched_captured_components() {
+    for header_only in [false, true] {
+        let (_dir, mut graph) = mapped_offset_fixture();
+        let mut bytes = graph.node_offsets.to_vec();
+        if header_only {
+            bytes[4..8].copy_from_slice(&1i32.to_be_bytes());
+        } else {
+            bytes.pop();
+        }
+        let staged = graph.dir.join("offsets.new");
+        std::fs::write(&staged, bytes).unwrap();
+        std::fs::rename(staged, graph.dir.join("graph.nodeoffsets")).unwrap();
+        // Deliberately mismatched test generations exercise the helper's explicit
+        // length/header guard without modifying the still-valid point-lookup map.
+        graph.source = GraphSource::capture(&graph.dir).unwrap();
+        assert!(matches!(
+            graph.validate_node_records(None, ok),
+            Err(NodeReadError::Invalid { .. })
+        ));
+        assert_eq!(graph.proven_node_domains(), 0);
+    }
+}
+
+#[test]
+fn offset_scan_preserves_container_and_recovered_offset_backings() {
+    let (dir, graph) = fixture();
+    let archive = dir.path().join("fixture.graphite");
+    crate::container::pack(&graph.dir, &archive).unwrap();
+    let contained = Graph::load(&archive).unwrap();
+    assert_eq!(
+        &*contained.offset_scan_bytes().unwrap(),
+        &*contained.node_offsets
+    );
+    contained.validate_node_records(None, ok).unwrap();
+    assert!(matches!(
+        contained.checked_node(0, ok).unwrap().unwrap().kind,
+        crate::NodeKind::StringConstant(_)
+    ));
+    std::fs::remove_file(graph.dir.join("graph.nodeoffsets")).unwrap();
+    let recovered = Graph::load(&graph.dir).unwrap();
+    assert_eq!(
+        &*recovered.offset_scan_bytes().unwrap(),
+        &*recovered.node_offsets
+    );
+    recovered.validate_node_records(None, ok).unwrap();
+    assert_eq!(
+        format!("{:?}", contained.checked_node(0, ok).unwrap()),
+        format!("{:?}", recovered.checked_node(0, ok).unwrap())
+    );
+}

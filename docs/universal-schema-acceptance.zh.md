@@ -715,3 +715,9 @@ Attempt 073 暂时纳入，供下一轮 real64 检查。其完全相同的 stora
 ### e8d2 线上 fixture 覆盖修正已执行
 
 [e8d2 Rust 运行](https://github.com/johnsonlee/graphite/actions/runs/46503622776)通过，完整库步骤实际设置了原索引fixture、全部五种类型wire fixture、继承／类常量fixture及四项严格标志。此前提前返回的七项storage测试均实际执行，同时执行两项075回归、全部27项checked-node及六项SID测试；storage269/Cypher437、HTTP对照1042及MCP39通过。Root独立核对原始日志哈希、fixture环境及精确测试名称。合并树 `bc32e3257d8ec51cca08c24936eb834b2349cc4b` 与e8d2一致。Linux日志SHA-256：`b6d35a6d88e65cd982a8b3846b51886d21bb438fd6f78b9fe37abf2b4afc3f29`；审计 `/private/tmp/graphite-e8d2-ci/rust-audit.json`。这证明工作流修正在075上已实际执行，不能提高本地可选fixture报告数量的证据强度，也不能认证后续076/077版本。e8d2所有常规工作流通过；其基准单独跟踪。
+
+### Attempt077 完整协议及保留的驻留内存改善
+
+累计076+077补丁 `22729d86c470e78cf169316d05869de218865753315f3783efdcecf0e4bf90a1` 通过全部32项checked-node、映射资源失败注入测试、storage报告275项/Cypher441项及两包Clippy。原始日志和哈希已独立核对；本地七项可选fixture提前返回仍明确披露，e8d2线上实际执行证据独立保留。验证：`/private/tmp/graphite-attempt077-validation-evidence/`。原accepted-a65/native双端完整协议随后八项检查均通过。每端完整消费73次首次访问、146次预热、1460次C4压力及2920次独立请求，73个带类型首次结果完全一致，原作用域、独立冷启动64图恢复/OOM及3557项前后封存通过。Root独立核对全部146个原始首次响应的正文/状态与证据哈希。源码身份为8d2加已审补丁，二进制 `18fcdcc10e102b1f58180ddf05cfa8da5f7123d3e73d41b3a5efc587a03d3ad6`；归档SHA `45d230554b9519e66c325bd98a1139a003efdbcd4042d671e9cd5ed65a49928b`；证据 `/private/tmp/graphite-a65-attempt077-correctness-evidence/`。
+
+保留目录映射路径的改善。首次访问峰值RSS从076的10,682,179,584降至5,486,104,576字节；本轮a65为5,134,708,736字节，仍增加6.84%，超过5%上限。压力RSS为5,414,490,112，对应a65为5,188,091,904字节。首次访问CPU仍为32.59秒，对应1.50秒；压力为7.28，对应8.39秒；加载为23.71，对应22.75秒。C4 wrapped-DISTINCT p95为43.993，对应6.791毫秒；前一轮076为44.726，对应41.179毫秒，因此保留全部样本，不能从这些顺序运行的报告观察推断环境成因或正式恢复。冷CPU、首次访问RSS、剩余逐用例延迟约束及构建验收仍未完成。此结果不证明共享容器或旧世代锚点回退路径有同等RSS收益。既有恢复探测不能证明饱和或确定性截止时间到期行为。

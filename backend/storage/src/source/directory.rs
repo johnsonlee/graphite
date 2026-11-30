@@ -67,6 +67,45 @@ impl Backing {
             Self::File(f) => map_file(f),
         }
     }
+    // A scan is an optional fresh mapping, not a prerequisite for access to the
+    // retained generation. Resource exhaustion must not turn valid data into an
+    // integrity failure. Length and identity checks remain authoritative.
+    fn scan_bytes_with(&self, map: impl FnOnce(&File) -> io::Result<Bytes>) -> io::Result<Bytes> {
+        let Self::MappedFile {
+            bytes,
+            path,
+            identity,
+        } = self
+        else {
+            return self.bytes();
+        };
+        let Some(file) = matching_file(path, *identity)? else {
+            return Ok(bytes.clone());
+        };
+        let check_length = || {
+            if file.metadata()?.len() != bytes.len() as u64 {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "captured component length changed during scan mapping",
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        check_length()?;
+        let mapped = map(&file);
+        check_length()?;
+        match mapped {
+            Ok(mapped) if mapped.len() == bytes.len() => Ok(mapped),
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "captured component mapping length changed",
+            )),
+            Err(error) if scan_mapping_resource_error(&error) => Ok(bytes.clone()),
+            Err(error) => Err(error),
+        }
+    }
+
     fn copy_to(&self, mut output: impl Write) -> io::Result<u64> {
         match self {
             Self::Mapped(b) => {
@@ -118,6 +157,28 @@ impl Backing {
         }
     }
 }
+fn scan_mapping_resource_error(error: &io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::OutOfMemory | io::ErrorKind::WouldBlock
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    if [
+        rustix::io::Errno::NOMEM,
+        rustix::io::Errno::AGAIN,
+        rustix::io::Errno::MFILE,
+        rustix::io::Errno::NFILE,
+    ]
+    .iter()
+    .any(|code| error.raw_os_error() == Some(code.raw_os_error()))
+    {
+        return true;
+    }
+    false
+}
+
 #[cfg(unix)]
 fn file_identity(file: &File) -> io::Result<Option<(u64, u64)>> {
     use std::os::unix::fs::MetadataExt;
@@ -353,6 +414,11 @@ impl DirectorySnapshot {
     pub(super) fn bytes(&self, name: &str) -> io::Result<Option<Bytes>> {
         self.entry(name).map(Backing::bytes).transpose()
     }
+    pub(super) fn scan_bytes(&self, name: &str) -> io::Result<Option<Bytes>> {
+        self.entry(name)
+            .map(|entry| entry.scan_bytes_with(map_file))
+            .transpose()
+    }
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
         self.entries.keys().map(String::as_str)
     }
@@ -461,6 +527,79 @@ mod tests {
         std::fs::write(graph.join("graph.facts.future-extension"), b"replacement").unwrap();
         assert_eq!(snapshot.fingerprint().unwrap(), expected);
         assert_eq!(shared.stream_position().unwrap(), 19);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_mapping_resource_failure_retains_bytes_but_never_hides_corruption() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("component");
+        let original = b"original captured bytes";
+        std::fs::write(&path, original).unwrap();
+        let file = File::open(&path).unwrap();
+        // Owned retained bytes permit deterministic length mutation without ever
+        // truncating a live mmap. The production remap branch is otherwise exact.
+        let retained = Bytes::owned(original.to_vec());
+        let backing = Backing::MappedFile {
+            bytes: retained.clone(),
+            path: path.clone(),
+            identity: file_identity(&file).unwrap(),
+        };
+        let fallback = backing
+            .scan_bytes_with(|_| Err(io::Error::from(io::ErrorKind::OutOfMemory)))
+            .unwrap();
+        assert_eq!(&*fallback, original);
+        let (Bytes::Owned(actual), Bytes::Owned(expected)) = (&fallback, &retained) else {
+            panic!("resource fallback must retain the original allocation");
+        };
+        assert!(Arc::ptr_eq(actual, expected));
+        assert_eq!(
+            backing
+                .scan_bytes_with(|_| { Err(io::Error::from(io::ErrorKind::InvalidData)) })
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            backing
+                .scan_bytes_with(|_| Ok(Bytes::owned(vec![0])))
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let invoked = std::cell::Cell::new(false);
+        std::fs::write(&path, b"x").unwrap();
+        assert_eq!(
+            backing
+                .scan_bytes_with(|_| {
+                    invoked.set(true);
+                    Err(io::Error::from(io::ErrorKind::OutOfMemory))
+                })
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(
+            !invoked.get(),
+            "observed short component fails before remapping"
+        );
+        std::fs::write(&path, original).unwrap();
+        assert_eq!(
+            backing
+                .scan_bytes_with(|_| {
+                    std::fs::write(&path, b"short").unwrap();
+                    Err(io::Error::from(io::ErrorKind::OutOfMemory))
+                })
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::InvalidData,
+            "length change during failed remap must not fall back"
+        );
     }
 
     #[cfg(unix)]
