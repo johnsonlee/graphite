@@ -266,3 +266,13 @@ IR v3 要求 `graphite.dataset/2`。导入器保留提交的事实清单、投�
 对于选中的 Swift 源文件，v3 另存原生索引记录名（`CompilerRecord`）、每个编译单元对记录的依赖（`CompilerUnitRecord`），以及从该记录直接读取的声明、调用和基类型关系（`CompilerRecordOccurrence`）。编译器提供目标三元组或输出路径时，依赖记录保留其原值。两个编译单元可以共享同一条记录及其观察。原生名称的作用域是本次索引快照。这项索引关联未提供源文件摘要或 Xcode target 名。只有按原始记录组织的事实可区分上述编译上下文。历史调用和声明投影仍按原语义合并。含索引观察的选中路径缺少 Swift 编译单元依赖时（包括 Objective-C 路径），源路径归属覆盖为 partial。观察覆盖只针对已枚举 Swift 记录中所列角色。
 
 快照可发布 `projection_applicability`，按投影版本及精确数据集 scope 标识。声明覆盖全部绑定：`applicable`、附理由的 `inapplicable` 或附理由的 `unknown`。该声明不改变不可变投影。只能省略显式不适用的绑定；仅仅缺少源事实族不能证明不适用。未知绑定阻止返回完整结果。没有适用性声明时，仍严格要求支持全部绑定。因此公共投影可跨不同输入 profile 执行，无须伪造其他 profile 的空清单。发现接口公开每个绑定的状态。执行前校验投影计划中已持久化类型化引用的授权和实际存在性。
+
+## 待完成的 P5 修正：普通查询中的损坏 legacy 节点
+
+普通 Cypher 的 P5 错误传播尚未完成，应与已经交付的严格 generic fact reader 分开记录。使用封存的 `26b87f7a` 二进制进行公开 HTTP 复现时，在包含 300 个 CallSite 的 fixture 中，仅把节点 299 尾部的 argument count 从零改为 `i32::MAX`。compact 投影以 HTTP 200 返回相同的前 200 行标量字符串；无 LIMIT 的投影和 `SKIP 299 LIMIT 1` 也返回了损坏节点的标量字符串。无 LIMIT 的 DISTINCT 以 HTTP 200 返回额外一行，其中只有 `$metadata`：JSON 缺少投影属性键，并不是显式 JSON null。内部节点解码失败后回退为 `Value::Null`。对节点 299 执行 `RETURN n`，HTTP 200 返回仅有 ID、类型和图身份的节点摘要。对应的 legacy `/api/facts` selection 返回 HTTP 500、`facts_integrity_failed`、`execution_complete:false`，且没有部分结果行。完整查询、响应和四字节变更保存在 `/private/tmp/graphite-26b-malformed-http/mutation.json` 与 `raw.tar.gz`。这是正确性复现，不是性能证据。
+
+本 PR review 的修正应在答案依赖损坏记录数据时，以明确的完整性错误替代成功返回的部分值、null 回退和节点摘要。合法 legacy 输入及其答案保持不变，包括已有的负数 count 和 header ID 解释；4 MiB、`MAX_ELEMENTS` 等 portable fact 输出限制不会成为普通 Cypher 的新限制。真正不存在的 ID，必须与索引或引用声称存在、但字节无效的记录区分。只有答案所需的底层记录有效时，才可重建或绕过加速索引。兼容性 review 覆盖这些明确的损坏输入前后预期；这是 P5 范围内的修正，不是新产品目标或另一个 PR。
+
+实现方向是共享的受检查 storage 契约，区分缺失、不支持的数据和无效记录，并由生成的、无分配的布局校验支撑。完整解码与标量/raw 访问必须共享规则，不构造 generic fact record。raw scan、compact 投影、索引访问、partition 和 count 快捷路径必须依赖范围适当的共享证明，不能绕过完整性检查。查询错误必须经 getter 和最终响应渲染边界传播，包括嵌套返回的节点值，在发布任何成功响应之前失败。已有 generic fact 完整性检查保持不变。
+
+证明范围与放置位置仍是待完成调用方/域分析后决定的实现问题。当前 `Graph::node` 丢弃解码错误，而严格 generic reader 掌握精确记录边界；把文件剩余部分当作一条记录，并不提供等价检查。修正必须定义答案需要哪些记录，包括 provenance 补全，不能由扫描 chunk 大小等实现细节决定有效性。本节不要求 eager 全图校验，不承诺检查没有成本，也不允许把工作移到加载阶段而不计入成本。此项修正尚未实现或完成验收。
