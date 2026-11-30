@@ -6,19 +6,33 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 
 ## Current acceptance status
 
-**Acceptance is incomplete.** At published `0f4937bf`, the last completed hosted candidate (`e8d2b9fc`) passed correctness and OOM gates, and cumulative local Attempts076/077 completed the original real64 protocol. Performance/resource constraints remain unmet. New-head CI is running; success at an earlier revision does not establish its acceptance. The declared-domain admission policy remains under review against P5's required-record contract.
+**Acceptance is incomplete.** Published `0f4937bf` passed the hosted correctness and OOM gates against `d33f6c7f`. The hosted server used 3.28 s of CPU on first use for the baseline and 56.37 s for the candidate. Formal performance and resource acceptance remains open. The declared-domain admission policy remains under review against P5’s required-record contract.
 
 | Requirement | Latest evidence and remaining work |
 | --- | --- |
 | Legacy-query semantics and compatibility | Existing malformed-record reproduction must remain fixed. Whether unrelated damaged records should block filtered or limited queries is unresolved; the merged model does not require declaration-wide admission. |
 | Native correctness and availability | Attempts076/077 each completed 73 first-use, 146 warmup, 1,460 C4 pressure and 2,920 isolated responses per arm. All 73 typed results and 3,557 seals match. Separate recovery probes passed; they do not establish saturation or deterministic timeout behavior. |
-| Downstream CI | `e8d2b9fc` completed all hosted gates, including actual strict type-fixture execution. New `0f4937bf` uses prerequisite `d33f6c7f`; its CI is pending. |
+| Downstream CI | On `0f4937bf`, the Rust real-fixture stage passed 275 storage and 441 Cypher tests, including all seven previously skipped type-fixture cases. JVM line coverage was 100% in each of seven modules, and all three whole-JAR checks passed. The hosted benchmark passed all seven frontend and eight native checks. |
 | Native resources and query latency | Attempt077 first-use CPU: 1.50→32.59 s; first-use RSS: 5,134,708,736→5,486,104,576 bytes (+6.84%); wrapped-DISTINCT C4 p95: 6.791→43.993 ms. Retained improvements do not establish cumulative recovery; these are report-only observations. |
-| JVM build/save | Historical real64 CPU/RSS exceed the independent 5% limits. Prerequisite `d33f6c7f` corrects the harness measurement boundary and adds scoped CPU/RSS observations; fresh matched construction evidence is required. Historical measurements are not rewritten. |
-| Prerequisite correctness | Rust 78 tests plus the explicit subprocess test, Clippy, both JVM production-writer paths (nine tests each), JMH builds and actual fork smoke passed locally. New hosted CI is pending. |
+| JVM build/save | Historical real64 CPU/RSS exceeded their independent 5% limits. The corrected hosted collector reported fork-only CPU and peak process RSS for both arms. Total construction CPU was unavailable because the runner denied cgroup creation. Formal paired validation is still required. |
+| Prerequisite correctness | The JVM and benchmark workflows passed at `d33f6c7f`; its Rust publication-recovery test failed. That test passed on `0f4937bf`. The prerequisite failure remains recorded below. |
 | Reopened storage and admission review | Current source still ties fact preservation to the original Graph object, so a delegating wrapper saved to a fresh target loses facts. Writable-mount loading still requires hard links and a writable lease location. The local facts admission fix now caps facts at one global slot and passes deterministic mixed HTTP checks; new-head CI is pending. Wrapper preservation and loading portability remain unresolved, independently of P5 admission scope. |
 
 Implementation remains in [#238](https://github.com/johnsonlee/graphite/pull/238), with [#239](https://github.com/johnsonlee/graphite/pull/239) as the sole prerequisite. #237 and #240 are closed and consolidated into #239. The following entries are a chronological evidence record: their findings and successes apply to the named snapshots, not automatically to the current candidate.
+
+## Open storage review
+
+These findings are still open at published `0f4937bf`; prepared private candidates are not completed fixes.
+
+| Path | Remaining issue and preservation constraint |
+| --- | --- |
+| JVM delegated graph save | Facts, resources and fold-report preservation depend on the original object. The candidate must preserve a transparent view and refuse incompatible transformations without breaking existing compiled implementations. |
+| JVM reader leases | Writable mounts still require a writable lease location and hard links. Abnormal process exit can leave leases retaining old file storage. Fallbacks must preserve one source generation; cleanup must prove ownership and inactivity before deleting anything. |
+| Replacement validation | Replacing a nonempty graph copies the previous graph to `java.io.tmpdir` before validation. A small system temporary filesystem can fail even when the destination has space. Moving that copy alone would not eliminate its build/save cost. |
+| Existing output compatibility | Publication intentionally refuses unrelated entries and invalid previous graphs to avoid deleting user data. Windows supports fresh publication but lacks the existing-directory exchange path. These differences from historical direct writes need explicit resolution; writing to a new destination is a workaround, not proof of restored replacement support. |
+| Rust directory queries | Unrelated entry errors can prevent a valid graph from loading. A partial query capture must retain required-component errors and refuse complete fingerprint/copy claims. Invalid reserved fact entries must never become an absent inventory. |
+
+The [original review](https://github.com/johnsonlee/graphite/pull/238#issuecomment-7266460409) and current `GraphDatasetSnapshot`, `BuildGraphPublication` and `source/directory` implementations establish these separate paths. The deferred P5 admission-scope decision does not block fixing them.
 
 ## Frozen candidate: 7842236d
 
@@ -739,3 +753,20 @@ The first feature validation preparation incorrectly overlaid the older Gradle b
 ### d33 prerequisite CI recovery failure
 
 The [d33 Rust run](https://github.com/johnsonlee/graphite/actions/runs/46515572094) failed `only_one_recoverer_repairs_a_killed_publishers_exact_files`: both final recovery calls returned false in the before-publication window with an existing sidecar (137 other CLI tests passed). This recovery code is unchanged from `b372b054`; its inherited status does not waive the failed gate. A private test-only diagnostic patch on exact `d33f6c7f` retained refusal stages and failure fixtures without retries or changed decisions. The targeted Linux test passed, followed by all 138 CLI tests in the ordinary parallel suite. The original CI failure was not reproduced and remains unresolved. A separate synchronized fork probe established that an inherited descriptor can prolong a file lock; it does not identify the cause of this CI failure. Raw source, logs and seals: `/private/tmp/graphite-d33-recovery-review/evidence/`.
+
+### Hosted checks for the prerequisite and the product
+
+The prerequisite benchmark compared `eb362600` with `d33f6c7f` using the trusted `eb362600` controller. The product benchmark compared `d33f6c7f` with `0f4937bf` using the same trusted `d33f6c7f` controller on both arms. Each run passed seven frontend and eight native checks. Each arm had seven JVM heap receipts at or below 4 GiB with normal shutdown. The product head logged 67 producer-fact postchecks covering 64 shards and three whole JARs. The `0f4937bf` Rust run also passed 1,042 HTTP differential checks and 39 MCP assertions. The publication-recovery test failed on the prerequisite and passed once on the product. These runs predate subsequent local fixes. [Prerequisite benchmark](https://github.com/johnsonlee/graphite/actions/runs/46515571984) · [Product benchmark](https://github.com/johnsonlee/graphite/actions/runs/46515571315) · [Product Rust CI](https://github.com/johnsonlee/graphite/actions/runs/46515572071)
+
+In **each** benchmark, all 73 query cases selected 64 distinct graphs and produced exactly matching complete typed responses. Each arm supplied 73 first-use, 146 warmup, 1,460 pressure, 2,760 isolated and 10 capacity response receipts. All 8,898 bodies per benchmark were independently checked against their recorded byte lengths and SHA-256 digests. The three OOM counters stayed at zero. On the prerequisite runner the separate socket-throttling counter rose from 0 to 183. Both hosted reports set `performanceAcceptance=false`.
+
+Only the product benchmark exercised the corrected collector in the matched run. Both construction receipts completed. The runner denied dedicated cgroup creation for both arms, leaving total fork-and-descendant CPU unavailable. The following CPU and memory observations retain their reported scopes. Start/end anonymous, file-backed and shared RSS are point samples in the raw receipts. Peak RSS is measured separately.
+
+| Stage and CPU scope | Baseline CPU (s) | Candidate CPU (s) | Baseline peak process RSS (bytes) | Candidate peak process RSS (bytes) |
+| --- | ---: | ---: | ---: | ---: |
+| Build/save, JVM fork only | 512.82 | 604.15 | 4,573,691,904 | 5,576,638,464 |
+| Load, server process | 39.58 | 39.65 | 4,007,837,696 | 3,977,060,352 |
+| First use, server process | 3.28 | 56.37 | 5,156,741,120 | 5,487,816,704 |
+| Pressure, server process | 21.08 | 16.67 | 5,196,181,504 | 5,416,435,712 |
+
+First-use CPU increased by 53.09 s in this hosted pair. Fork-only construction CPU excludes descendants and cannot establish compliance with the total CPU limit. The raw evidence archive SHA-256 digests are `c2e7253eba7fe3af557e88b777b439aedb8e8f0b73e57b38fd0ecf20a39160d3` for the prerequisite and `214be9e68be18b0bf0f1cb79eb9801b50b37c675fe15bddb51fa986b9f19f399` for the product.
