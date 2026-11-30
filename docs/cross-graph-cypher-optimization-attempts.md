@@ -4237,3 +4237,24 @@ The a65 baseline and `7c5ac178` candidate used the original BASE64 and HEAD64 in
 For the broad four-property query, four-way p50/p95 were 1.421/2.541 → 0.895/1.677 ms, and isolated p50/p95 were 0.675/0.703 → 0.549/0.594 ms. The largest four-way p95 increases were group count, 85.632 → 92.490 ms (+6.859 ms), and Cartesian product, 2.684 → 8.863 ms (+6.179 ms). Group-count four-way p50 was 63.357 → 65.402 ms and isolated p95 was 41.776 → 41.467 ms. Four-way p95 for WITH aggregation was 88.123 → 84.611 ms and for the relationship histogram it was 104.751 → 99.226 ms. Across all 73 cases, faster/slower counts were 44/29 at four-way p50 and 38/35 at p95, and 30/43 at isolated p50 and 26/47 at p95.
 
 This single cumulative pair cannot attribute those changes to Attempt 065. Filesystem cache state was uncontrolled and the host preflight recorded the identified long-running supervisor at 58.3% CPU. Construction was outside this pair. Raw evidence archive SHA-256 is `187218abce8df7f23b81cafacb81ba189af8135d7c3e97529b954c7676ac3e69`; the independent checks are in `/private/tmp/graphite-a65-7c5ac178-explicit-native/`.
+
+### Post-065 group-count callchain diagnostic (no product change)
+
+A separate diagnostic used the same sealed a65 and `7c5ac178` release binaries, original BASE64/HEAD64 inputs and all 3,545 input seals. It retained the original 73 first-use and 146 warmup requests per arm, then issued a predeclared 256 `shape-group-count` requests at concurrency four, each querying all 64 graphs. All 475 complete bodies per arm matched typed oracles; the 73 initial raw-body hashes also matched the corresponding formal run. Source, binary and input checks passed before and after. The private driver exited zero and its processes were reaped. No product was rebuilt or changed.
+
+Only the 256-request pressure window was sampled, using `cpu-clock:u` at 199 Hz with DWARF stacks (16,384 bytes). Enable ACK preceded the first send by 0.270/0.618 ms (base/head); disable ACK followed the final complete body by 1.284/0.789 ms. All 2,085/2,092 samples were inside that window. Both recorded ELF build IDs matched the sealed server binaries. Lost-sample, throttle and unthrottle records were zero. There were 5/7 unknown leaf symbols and zero empty or single-frame stacks. Every stack contained an unknown bottom frame; this is not evidence that every unwind failed. Only 1/0 stacks contained an unknown frame before the observed bounded-grouping caller. Raw stacks, per-thread counts and period weights remain available.
+
+| Disjoint leaf classification | a65 samples | 7c samples |
+|---|---:|---:|
+| SipHash write | 886 | 928 |
+| HashMap entry | 344 | 365 |
+| hash_one | 309 | 281 |
+| PropertyValues next | 150 | 158 |
+| bounded groups body | 108 | 98 |
+| memcmp | 86 | 62 |
+| HashMap reserve/rehash | 63 | 57 |
+| Other (including unknown leaves) | 139 | 143 |
+
+The actual stacks connect hashing and map operations through `bounded_call_site_groups`, `grouped_call_site_property`, the executor and `query_job`; attribution does not rely on thread names or overlapping execution. The bounded-grouping caller appeared in 2,076/2,084 samples. Inclusive rehash counts (568/575) overlap other classifications and must not be added to the leaf table. Period sums correspond to **sampling estimates** of 10.477/10.513 user CPU seconds, not exact process CPU measurements. Both arms spend similar sampled work in the same grouping/hash path. This does not identify the cause of the formal regression.
+
+The homogeneous 256-request sequence changes competition from the original mixed workload and sampling adds overhead. It neither replaces mixed-workload p50/p95 acceptance nor establishes first-use, CPU, RSS, construction or stability recovery. No optimization was selected from these sample differences. The first non-root archive attempt failed because raw perf files were root-owned; its partial archive was retained. A read-only privileged archive succeeded without rerunning the measurement. Evidence is under `/private/tmp/graphite-group-count-7c/`, including `summary.json`, raw stacks and `raw.tar.gz` (SHA-256 `f0a2af2d3c303ef5d005c42694172dd3a0732d5939b27f1f1da81df367c6d4ab`). The reviewed private harness patch SHA-256 is `fdca3df3dc942e2e9ea75b0b1b26f5d8cfbd856b7f5c3b4bef3097d5cab065c6`.
