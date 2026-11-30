@@ -383,3 +383,11 @@ Linux/arm64 配对 `a65-dd9-b372-20261130-a` 以零退出码完成，七项 fron
 实际调用栈将哈希及 map 操作连接到 `bounded_call_site_groups`、`grouped_call_site_property`、执行器和 `query_job`；归属依据不是线程名或执行时间重叠。2,076/2,084 个样本包含 bounded-grouping 调用者。包含 rehash 的栈计数（568/575）与其他分类重叠，不能与叶帧表相加。period 总和对应用户 CPU 的**采样估计** 10.477/10.513 秒，不是精确的进程 CPU 测量。两侧在同一分组和哈希路径上的采样工作量相近，不能据此确定正式回归的原因。
 
 这组同质的 256 次请求改变了原始混合负载的竞争关系，采样本身也有开销。它不能替代混合负载 p50/p95 验收，也不能证明首用、CPU、RSS、构建或稳定性回归已恢复。没有依据这些样本差异选择优化。首次非 root 归档因原始 perf 文件归 root 所有而失败，部分归档已保留；随后只读的提权归档成功，没有重跑测量。证据位于 `/private/tmp/graphite-group-count-7c/`，包括 `summary.json`、原始栈和 `raw.tar.gz`（SHA-256 `f0a2af2d3c303ef5d005c42694172dd3a0732d5939b27f1f1da81df367c6d4ab`）。已审阅的私有 harness 补丁 SHA-256 为 `fdca3df3dc942e2e9ea75b0b1b26f5d8cfbd856b7f5c3b4bef3097d5cab065c6`。
+
+### `d5db8258` 的 hosted Rust/JVM 验证
+
+[Rust CI](https://github.com/johnsonlee/graphite/actions/runs/46412757185) 和 [JVM CI](https://github.com/johnsonlee/graphite/actions/runs/46412756795) 均已成功完成。两者实际检出合并版本 `9727a0558dc7f974d6ceea37bf4f218465b26586`，源码树 `cff595f8f2e1a2b158a7aa660b6bf556224c04ad` 与 `d5db8258583f09e123618a132d74a36157f2cbe3` 完全一致。
+
+后置的持久化 fixture 阶段明确提供了 `GRAPHITE_INDEX_FIXTURE`，实际执行全部五项 dense-prefix、两项 scalar-validity 和 15 项有序校验测试。这关闭了上文待确认的 hosted fixture 执行缺口；仅凭早期单元测试结果无法证明这些覆盖。Cypher 库报告 419 项测试通过，HTTP 一致性和 MCP 检查分别报告 1,042 项及 39 项通过。JVM 七个模块覆盖率合计 33,349/33,349 行，其中 webgraph 为 9,753/9,753 行。七个模块的 test/Detekt 任务和三个完整 JAR 正确性用例均完成。不从本地运行推断 hosted 模块测试数量，完整 JAR 耗时仍仅作为正确性证据。
+
+日志、源码核对及哈希记录于 `/private/tmp/graphite-d5-ci-evidence-summary.json`。本次更新时，[benchmark 运行 46412757237](https://github.com/johnsonlee/graphite/actions/runs/46412757237) 仍在进行，尚未确认其成功或核验原始证据。Rust/JVM 成功不能证明 benchmark 完成，也不能关闭另行记录的 a65 性能验收失败。
