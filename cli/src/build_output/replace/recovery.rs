@@ -80,6 +80,23 @@ pub(in crate::build_output) fn recover(output: &Path) -> bool {
     attempt(output).unwrap_or(false)
 }
 
+// The operation owns the lock, not the lifetime of every cloned/inherited fd.
+struct RecoveryLock<'a>(&'a File);
+
+impl Drop for RecoveryLock<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            eprintln!("Warning: could not release recovery lock: {error}");
+        }
+    }
+}
+
+fn with_recovery_lock<T>(file: &File, operation: impl FnOnce() -> T) -> Option<T> {
+    file.try_lock().ok()?;
+    let _lock = RecoveryLock(file);
+    Some(operation())
+}
+
 fn attempt(output: &Path) -> Option<bool> {
     let dir = output.with_added_extension("lock");
     let fd = open(
@@ -93,7 +110,11 @@ fn attempt(output: &Path) -> Option<bool> {
     if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o077 != 0 {
         return None;
     }
-    id.as_file().try_lock().ok()?;
+    with_recovery_lock(id.as_file(), || attempt_locked(output, &id, &meta))?
+}
+
+fn attempt_locked(output: &Path, id: &Handle, meta: &fs::Metadata) -> Option<bool> {
+    let dir = output.with_added_extension("lock");
     let still_dir = || {
         fs::symlink_metadata(&dir)
             .is_ok_and(|m| m.is_dir() && m.dev() == meta.dev() && m.ino() == meta.ino())
@@ -257,4 +278,69 @@ fn action_for(
         return Some(Action::RemoveNew);
     }
     (old && digest.is_none() || next && matching).then_some(Action::Keep)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_operation_releases_inherited_reference(valid_owner: bool) {
+        let tmp = tempfile::tempdir().unwrap();
+        let graph = tmp.path().join("graph");
+        graphite_storage::interchange::import_json(
+            br#"{"version":1,"methods":[],"nodes":[],"edges":[]}"#.as_slice(),
+            &graph,
+        )
+        .unwrap();
+        let output = tmp.path().join("app.graphite");
+        graphite_storage::container::pack(&graph, &output).unwrap();
+        let claim = Claim::new(&output).unwrap();
+        let owner = claim.dir.join("owner.pid");
+        if valid_owner {
+            // A reaped real child supplies a dead local PID without guessing.
+            let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+            let pid = child.id();
+            assert!(child.wait().unwrap().success());
+            let marker = fs::read_to_string(&owner).unwrap();
+            let (_, scope) = marker.split_once('\n').unwrap();
+            fs::write(&owner, format!("{pid}\n{scope}")).unwrap();
+        } else {
+            fs::remove_file(&owner).unwrap();
+        }
+        let pinned = Handle::from_file(File::open(&claim.dir).unwrap()).unwrap();
+        let meta = pinned.as_file().metadata().unwrap();
+        // Same open-file description, as inherited across fork. Kept alive
+        // through the post-operation assertion, not just through acquisition.
+        let inherited = pinned.as_file().try_clone().unwrap();
+        let competitor = File::open(&claim.dir).unwrap();
+        let result = with_recovery_lock(pinned.as_file(), || {
+            assert!(competitor.try_lock().is_err());
+            // A failed acquisition must not construct a guard and unlock us.
+            assert!(
+                with_recovery_lock(&competitor, || panic!("lock unexpectedly acquired")).is_none()
+            );
+            assert!(competitor.try_lock().is_err());
+            attempt_locked(&output, &pinned, &meta)
+        });
+        assert_eq!(result, Some(valid_owner.then_some(true)));
+        assert_eq!(claim.dir.exists(), !valid_owner);
+        competitor.try_lock().unwrap();
+        competitor.unlock().unwrap();
+        assert!(graphite_storage::Container::open(&output)
+            .unwrap()
+            .verify()
+            .unwrap()
+            .ok());
+        drop(inherited);
+    }
+
+    #[test]
+    fn early_refusal_unlocks_even_with_a_cloned_descriptor() {
+        assert_operation_releases_inherited_reference(false);
+    }
+
+    #[test]
+    fn completed_recovery_unlocks_even_with_a_cloned_descriptor() {
+        assert_operation_releases_inherited_reference(true);
+    }
 }
