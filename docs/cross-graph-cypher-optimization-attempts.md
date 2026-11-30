@@ -3977,3 +3977,53 @@ this is not an isolated-run performance claim. No trial was discarded or rerun,
 no delay is introduced into the product, and formal acceptance remains failed.
 Evidence: `/private/tmp/graphite-ready-delay-diagnostic/result.json` and raw
 archive SHA-256 `6c52e86c5e118a76135e15dc8c828ac59f6615843570f6970e427786eb255114`.
+
+
+### Attempt061 — reuse completed scalar framing proof during ordered validation (2026-11-30)
+
+**Hypothesis and scope.** The sampled cold query path spends substantial work
+in `validate_property → bounded_call_site_groups → read_call_site_scalar_strings`.
+A loaded immutable Graph may already have a completed true scalar-domain
+certificate from an earlier query. Ordered validation nevertheless repeats the
+complete variable-length framing and four string-ID bounds checks for each
+posting. Reusing that existing proof can remove redundant decoding without
+changing persisted facts or bypassing CSR-to-graph correspondence. This is a
+specific reduction of already-proven work, not an established explanation of
+the entire cde CPU regression. A cold ordered query that arrives before the
+certificate is available receives no such shortcut.
+
+The candidate observes only an already-published true certificate; it does
+not initiate or wait for another full scan. In that mode the existing local
+bitmap represents expected/unvisited type-index members. Every posting must
+pass range and membership checks before the existing fast scalar reader is
+used. Strictly ordered unique expected IDs, one consumed bit per valid posting,
+CSR structural/order checks, matching property value and exact cardinality
+prove complete correspondence. There is no additional maximum-ID allocation.
+Without a true certificate, the original complete reader and string-ID checks
+remain. Cancellation before completion publishes neither true nor false;
+final publication still follows the final checkpoint. Negative counts and
+lookup/header-ID differences retain their existing semantics.
+
+**Validation plan and decision.** Independent semantic review found no blocking
+issue under the existing immutable-loaded-Graph contract. New correctness
+cases cover true-certificate nonmember/truncated/absent/duplicate/missing/wrong
+SID postings, negative counts, header IDs, cancellation at every proof checkpoint
+with retry, and unchanged complete validation without a true certificate.
+Tests must bind an actual `GRAPHITE_INDEX_FIXTURE`; their optional-fixture early
+return is not evidence. Focused and complete storage library checks plus lint
+ran in an isolated checkout with a private cached target. The eight ordered
+tests (including four new groups) passed with the original real64 Android-00
+fixture explicitly supplied; 221 storage library tests passed and all-target
+storage Clippy passed with warnings denied. Optional GTY fixture variants were
+not configured, so those integration paths are not claimed covered. The three
+tested source files match the working tree byte-for-byte. Evidence is
+`/private/tmp/graphite-certified-reader/receipt.json`; source patch SHA-256 is
+`a524d70c96a669a961748adfd7ca342d3ea714bfa3be68264c0c22073c9fc0ce`.
+
+Before any performance claim, freeze the candidate and use the unchanged
+trusted b372 real64 protocol against accepted a65: all 73 queries actually
+span 64 graphs, complete bodies and correctness must pass, per-stage CPU and
+peak process RSS retain independent 5% limits, and per-case p50/p95 remain
+separate requirements. Preserve every sample and failure. No additional
+single-graph timing or altered readiness delay is permitted as evidence.
+No performance gain or final acceptance is claimed at this point.

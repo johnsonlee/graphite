@@ -673,6 +673,25 @@ impl Graph {
             }
         }
         let mut seen = vec![0u64; self.node_capacity.div_ceil(64)];
+        // Reuse only an already completed proof for this immutable graph. Do not
+        // start another domain scan merely to make ordered validation cheaper.
+        let scalar_certified = self.call_site_scalar_validity.get() == Some(&true);
+        if scalar_certified {
+            // The scalar proof covers the type index, not arbitrary CSR postings.
+            // In this mode bits mean expected and not yet visited; membership
+            // must be established before using the unchecked framing reader.
+            for (at, &id) in ids.iter().enumerate() {
+                if at & 1023 == 0 {
+                    poll()?;
+                }
+                if id as usize >= self.node_capacity {
+                    poll()?;
+                    let _ = slot.set(false);
+                    return Ok(None);
+                }
+                seen[id as usize / 64] |= 1u64 << (id % 64);
+            }
+        }
         let mut visited = 0usize;
         let mut valid = index.validate_property(property, |id, sid| {
             if visited & 1023 == 0 {
@@ -684,10 +703,15 @@ impl Graph {
             }
             let word = &mut seen[id as usize / 64];
             let bit = 1u64 << (id % 64);
-            if *word & bit != 0 {
+            if (*word & bit != 0) != scalar_certified {
                 return Ok(false);
             }
-            let Some(fields) = self.call_site_scalar_strings(id) else {
+            let fields = if scalar_certified {
+                self.call_site_strings(id)
+            } else {
+                self.call_site_scalar_strings(id)
+            };
+            let Some(fields) = fields else {
                 return Ok(false);
             };
             // Ordered reads skip losing rows, including their other safe scalar
@@ -701,17 +725,25 @@ impl Graph {
                 fields.callee_class,
                 fields.callee_name,
             ];
-            if fields
-                .iter()
-                .any(|field| *field as usize >= self.strings.len())
+            if (!scalar_certified
+                && fields
+                    .iter()
+                    .any(|field| *field as usize >= self.strings.len()))
                 || fields[property] != sid
             {
                 return Ok(false);
             }
-            *word |= bit;
+            if scalar_certified {
+                *word &= !bit;
+            } else {
+                *word |= bit;
+            }
             Ok(true)
         })?;
-        if valid {
+        if scalar_certified {
+            // Distinct expected members plus this cardinality prove exact coverage.
+            valid &= visited == ids.len();
+        } else if valid {
             for (at, &id) in ids.iter().enumerate() {
                 if at & 1023 == 0 {
                     poll()?;

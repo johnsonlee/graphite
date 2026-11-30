@@ -114,3 +114,199 @@ fn empty_callsite_domain_does_not_validate_or_read_an_unrelated_index() {
         .unwrap()
         .is_none());
 }
+
+// Reuse the loaded graph shell, with tiny controlled records/CSR for correctness.
+// Node 5 is deliberately outside the certified domain and has only a header:
+// reading its fast string fields would panic, so membership must precede decoding.
+fn certificate_fixture(postings: &[(u32, [u32; 4])]) -> Option<Graph> {
+    let mut graph = fixture()?;
+    graph.strings = super::call_site_scalar_tests::strings(&["a", "b", "c", "d", "e"]);
+    let record = super::call_site_scalar_tests::record([-1, -7, -2]);
+    let mut data = record.clone();
+    data.extend(&record);
+    data.extend(55u32.to_be_bytes());
+    data.push(TAG_CALL_SITE_NODE);
+    let mut offsets = vec![0; 8];
+    for stored in [
+        0,
+        1,
+        0,
+        record.len() as i64 + 1,
+        0,
+        record.len() as i64 * 2 + 1,
+    ] {
+        offsets.extend(i64::to_be_bytes(stored));
+    }
+    graph.nodedata = Bytes::owned(data);
+    graph.node_offsets = Bytes::owned(offsets);
+    graph.node_capacity = 6;
+    graph.type_index[TAG_CALL_SITE_NODE as usize] = vec![1, 3];
+    graph.call_site_index = Some(
+        crate::callsite_index::CallSiteStringIndex::build(
+            graph.strings.len(),
+            &|id| graph.str(id as u32).to_owned(),
+            &mut postings.iter().copied(),
+        )
+        .unwrap(),
+    );
+    Some(graph)
+}
+
+#[test]
+fn certified_ordered_proof_preserves_negative_counts_and_lookup_ids() {
+    let Some(graph) = certificate_fixture(&[(1, [0, 1, 2, 3]), (3, [0, 1, 2, 3])]) else {
+        return;
+    };
+    assert!(graph
+        .call_site_scalar_records_valid(|| Ok::<_, ()>(()))
+        .unwrap());
+    assert_eq!(graph.call_site_scalar_validity.get(), Some(&true));
+    for id in [1, 3] {
+        assert_eq!(
+            graph.node(id).unwrap().id,
+            99,
+            "header ID need not match lookup ID"
+        );
+        assert_eq!(
+            graph.call_site_strings(id),
+            graph.call_site_scalar_strings(id)
+        );
+    }
+    for property in 0..4 {
+        let index = graph
+            .validated_ordered_call_site(property, || Ok::<_, ()>(()))
+            .unwrap()
+            .unwrap();
+        let groups: Vec<_> = index
+            .property_values(property, false)
+            .unwrap()
+            .map(|(sid, nodes)| (sid, nodes.collect::<Vec<_>>()))
+            .collect();
+        assert_eq!(groups, [(property as u32, vec![1, 3])]);
+    }
+}
+
+#[test]
+fn certified_ordered_proof_rejects_bad_csr_without_reading_nonmembers() {
+    for postings in [
+        vec![(1, [0, 1, 2, 3]), (5, [0, 1, 2, 3])], // truncated nonmember
+        vec![(1, [0, 1, 2, 3]), (2, [0, 1, 2, 3])], // absent node
+        vec![(1, [0, 1, 2, 3]), (u32::MAX, [0, 1, 2, 3])],
+        vec![(1, [0, 1, 2, 3]), (1, [0, 1, 2, 3])], // duplicate within group
+        vec![(1, [0, 1, 2, 3]), (1, [1, 1, 2, 3])], // duplicate across groups
+        vec![(1, [0, 1, 2, 3])],                    // omission
+        vec![(1, [0, 1, 2, 3]), (3, [1, 1, 2, 3])], // wrong field/SID
+        vec![],                                     // empty CSR for nonempty domain
+    ] {
+        let Some(graph) = certificate_fixture(&postings) else {
+            return;
+        };
+        assert!(graph
+            .call_site_scalar_records_valid(|| Ok::<_, ()>(()))
+            .unwrap());
+        assert!(
+            graph
+                .validated_ordered_call_site(0, || Ok::<_, ()>(()))
+                .unwrap()
+                .is_none(),
+            "{postings:?}"
+        );
+        assert_eq!(graph.ordered_call_site_valid[0].get(), Some(&false));
+        // Declining the accelerator leaves the original domain and scalar reads intact.
+        assert_eq!(graph.ids_by_tag(TAG_CALL_SITE_NODE), [1, 3]);
+        assert!(graph.call_site_scalar_strings(1).is_some());
+        assert!(graph.call_site_scalar_strings(3).is_some());
+    }
+    let Some(mut graph) = certificate_fixture(&[(1, [0, 1, 2, 3]), (3, [0, 1, 2, 3])]) else {
+        return;
+    };
+    assert!(graph
+        .call_site_scalar_records_valid(|| Ok::<_, ()>(()))
+        .unwrap());
+    graph.call_site_index = None;
+    assert!(graph
+        .validated_ordered_call_site(0, || Ok::<_, ()>(()))
+        .unwrap()
+        .is_none());
+    assert!(graph.ordered_call_site_valid[0].get().is_none());
+}
+
+#[test]
+fn certified_ordered_proof_cancellation_at_each_checkpoint_never_publishes() {
+    let Some(mut graph) = certificate_fixture(&[(1, [0, 1, 2, 3]), (3, [0, 1, 2, 3])]) else {
+        return;
+    };
+    assert!(graph
+        .call_site_scalar_records_valid(|| Ok::<_, ()>(()))
+        .unwrap());
+    assert!(graph
+        .strings
+        .try_canonical_dictionary(|| Ok::<_, ()>(()))
+        .unwrap());
+    let mut checkpoints = 0;
+    assert!(graph
+        .validated_ordered_call_site(0, || {
+            checkpoints += 1;
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .is_some());
+    for cancel_at in 1..=checkpoints {
+        graph.ordered_call_site_valid[0] = std::sync::OnceLock::new();
+        let mut at = 0;
+        assert!(matches!(
+            graph.validated_ordered_call_site(0, || {
+                at += 1;
+                if at == cancel_at {
+                    Err("cancel")
+                } else {
+                    Ok(())
+                }
+            }),
+            Err("cancel")
+        ));
+        assert!(
+            graph.ordered_call_site_valid[0].get().is_none(),
+            "checkpoint {cancel_at}"
+        );
+        assert_eq!(graph.call_site_scalar_validity.get(), Some(&true));
+        assert!(graph
+            .validated_ordered_call_site(0, || Ok::<_, ()>(()))
+            .unwrap()
+            .is_some());
+    }
+}
+
+#[test]
+fn ordered_proof_without_scalar_certificate_keeps_complete_tail_validation() {
+    let Some(mut graph) = certificate_fixture(&[(1, [0, 1, 2, 3]), (3, [0, 1, 2, 3])]) else {
+        return;
+    };
+    let end = graph.node_offset(5).unwrap() - 1;
+    graph.nodedata = Bytes::owned(graph.nodedata[..end].to_vec());
+    assert!(
+        graph.call_site_strings(3).is_some(),
+        "selected prefix is present"
+    );
+    assert!(
+        graph.call_site_scalar_strings(3).is_none(),
+        "argument-count tail is truncated"
+    );
+    assert!(graph
+        .validated_ordered_call_site(0, || Ok::<_, ()>(()))
+        .unwrap()
+        .is_none());
+    assert!(
+        graph.call_site_scalar_validity.get().is_none(),
+        "ordered proof must not start scalar certification"
+    );
+    assert!(!graph
+        .call_site_scalar_records_valid(|| Ok::<_, ()>(()))
+        .unwrap());
+    graph.ordered_call_site_valid[0] = std::sync::OnceLock::new();
+    assert!(graph
+        .validated_ordered_call_site(0, || Ok::<_, ()>(()))
+        .unwrap()
+        .is_none());
+    assert_eq!(graph.call_site_scalar_validity.get(), Some(&false));
+}

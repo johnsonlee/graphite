@@ -1,7 +1,7 @@
 use super::*;
 use crate::node::NodeKind;
 
-fn record(counts: [i32; 3]) -> Vec<u8> {
+pub(super) fn record(counts: [i32; 3]) -> Vec<u8> {
     let mut data = 99u32.to_be_bytes().to_vec();
     data.push(TAG_CALL_SITE_NODE);
     for (class, name, count) in [(0u32, 1u32, counts[0]), (2, 3, counts[1])] {
@@ -117,7 +117,7 @@ fn descriptor(out: &mut Vec<u8>, name: &str, fields: &[(u8, &str)]) {
     }
     out.extend([0x78, 0x70]);
 }
-fn strings(values: &[&str]) -> StringTable {
+pub(super) fn strings(values: &[&str]) -> StringTable {
     let units: Vec<Vec<u16>> = values
         .iter()
         .map(|value| value.encode_utf16().collect())
