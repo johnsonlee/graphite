@@ -24857,8 +24857,8 @@ over 64 graphs).
   5%), minor faults −6.68% to −6.22%.
 - *Peak anonymous RSS of that stage.* Above the base in all four blocks (+1.80% to +13.05%),
   under the one request order all 16 runs shared; under four other orders, above it in one of
-  four (−6.76% to +4.76%, median −4.82%; INDETERMINATE at 5%, PASS at 10%). The first figure
-  measured the order.
+  four (−6.76% to +4.76%, median −4.82%; INDETERMINATE at 5%, PASS at 10%). The excess does
+  not recur under other orders; why it occurred under the first is not shown.
 - *Concurrency 4, all 64 graphs, the four cases that fit four at a time, 240 samples per case
   and arm, a different order per block.* D is below the base at the pooled p50 and p95 of all
   four (p50 −237 to −63 ms, p95 −588 to −119 ms), PASS at p50, PASS or INDETERMINATE at p95;

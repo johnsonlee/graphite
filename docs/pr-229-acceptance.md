@@ -862,7 +862,8 @@ The highest anonymous RSS of that stage was above A's in all four blocks for D (
 +1.80%, +10.34%, +5.21%; A' +5.28%, +1.24%, +4.74%, −2.30%), and D's lowest run (5.36 GiB) was
 above every run of the other three arms. All 16 runs had shuffled their requests with one
 seed, so an arm whose requests take a different time met a different set of coincidences, the
-same ones in each of its runs: a defect of the protocol, found in its own result. A second
+same ones in each of its runs: a defect of the protocol, which leaves its memory figures
+unable to tell the binary from the order. A second
 part, declared before it ran with what would count either way, gave A and D four other
 orders:
 
@@ -873,10 +874,14 @@ orders:
 | 13 | 5.62 → 5.44 (−3.22%) | −6.38% | −7.35% |
 | 14 | 5.27 → 4.91 (−6.76%) | −2.66% | −5.96% |
 
-D is above A in one order of four (median −4.82%; INDETERMINATE at 5%, PASS at 10%), which by
-the declared criterion is the order and not the binary. With identical overlap (four identical
-requests started together, one server per arm) a case's increase over the server's idle level
-is the same for D as for A or below it. Pooled over the four orders `bi-dataflow-optional-sinks`
+D is above A in one order of four (median −4.82%; INDETERMINATE at 5%, PASS at 10%). The
+criterion declared for this part reads that as the order and not the binary; what it shows is
+narrower: the excess of the first part does not recur under four other orders. It does not
+show why D was above A under the first one, whose four blocks (two of them more than 5% above
+A in VmHWM, +12.40% and +10.83%) stand as measured. With identical overlap (four identical
+requests started together, one server per arm, three rounds a case) a case's increase over
+the server's idle level is the same for D as for A or below it, and D's idle level was
+0.13 GiB higher in that one process. Pooled over the four orders `bi-dataflow-optional-sinks`
 is 4903 → 4303 ms at p50 and 5535 → 4901 at p95; the largest increases among the others are
 `bi-caller-dependency-rollup` at p50 (+36 ms) and `bi-global-target-support` at p95 (+59 ms).
 

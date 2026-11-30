@@ -1147,8 +1147,9 @@ more, from two causes nobody was looking at.
 - One shuffle seed for every run makes every run serve the same order, and an arm whose
   requests take a different time then meets the same different coincidences each time: the
   candidate's peak RSS was above the base's in four blocks of four, and above it in one of
-  four once each block had its own order. Give each block its own order and every arm of a
-  block the same one.
+  four under four other orders, which shows the excess does not recur and not why it
+  occurred. Give each block its own order and every arm of a block the same one, so the
+  question does not arise.
 - Three rounds of a measurement that moves by 10% between rounds are an impression. "Slower
   under concurrency in both heads" was reported from three, and twelve rounds showed nothing
   for one case and overlapping ranges for the other. Say what the sample can carry, or wait.
