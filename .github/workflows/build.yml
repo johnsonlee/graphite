@@ -51,6 +51,9 @@ jobs:
           'acquiredHandleIsReleasedOnceEvenWhenIdentificationFails',
           'failedIdentificationRetainsItsCauseWhenCleanupAlsoFails',
           'positionalIndexesKeepWireBytesForHolesDuplicatesAndInterleavedTags',
+          'invalidSizePreservesExistingIndexBeforeOpeningIt',
+          'headerFailurePropagatesTheOriginalErrorAndReleasesTheChannel',
+          'rejectedWritesKeepEveryByteInsideTheDeclaredExtent',
           'sameSourceQualifiedSaveChecksTheDirectoryObjectEvenWhenAllFilesAreHardLinks',
           'sameSourceFactSaveIsIdempotentAndRejectsUnrelatedChangesOrDifferentTargets'
         )

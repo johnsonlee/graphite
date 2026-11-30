@@ -7,6 +7,7 @@ import java.nio.MappedByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
+import java.util.Objects
 
 internal interface IndexOutput : Closeable {
     fun put(position: Int, value: Byte)
@@ -18,22 +19,22 @@ internal interface IndexOutput : Closeable {
 internal fun openIndexOutput(
     path: Path, size: Long, positional: Boolean, header: IndexOutput.() -> Unit
 ): IndexOutput {
+    require(size in 1L..Int.MAX_VALUE.toLong()) { "Invalid fixed graph index size: $size" }
     val channel = FileChannel.open(
         path, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.READ, StandardOpenOption.WRITE)
-    var initialized = false
-    try {
+    var transferred = false
+    val cleanup = Closeable { if (!transferred) channel.close() }
+    return cleanup.use {
         val output = if (positional) {
             zeroIndex(channel, size)
-            PositionalIndexOutput(channel)
+            PositionalIndexOutput(channel, size.toInt())
         } else {
             channel.write(ByteBuffer.wrap(byteArrayOf(0)), size - 1)
             MappedIndexOutput(channel, channel.map(FileChannel.MapMode.READ_WRITE, 0, size))
         }
         output.header()
-        initialized = true
-        return output
-    } finally {
-        if (!initialized) channel.close()
+        transferred = true
+        output
     }
 }
 
@@ -46,19 +47,23 @@ private class MappedIndexOutput(private val channel: FileChannel, private val by
     }
 }
 
-private class PositionalIndexOutput(private val channel: FileChannel) : IndexOutput {
+private class PositionalIndexOutput(private val channel: FileChannel, private val size: Int) : IndexOutput {
     private val scratch = ByteBuffer.allocate(Long.SIZE_BYTES)
 
     override fun put(position: Int, value: Byte) {
         scratch.clear().put(value).flip()
-        writeFully(channel, position.toLong(), scratch)
+        writeAt(position)
     }
     override fun putInt(position: Int, value: Int) {
         scratch.clear().putInt(value).flip()
-        writeFully(channel, position.toLong(), scratch)
+        writeAt(position)
     }
     override fun putLong(position: Int, value: Long) {
         scratch.clear().putLong(value).flip()
+        writeAt(position)
+    }
+    private fun writeAt(position: Int) {
+        Objects.checkFromIndexSize(position, scratch.remaining(), size)
         writeFully(channel, position.toLong(), scratch)
     }
     override fun close() = channel.use { it.force(false) }
