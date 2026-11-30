@@ -28,13 +28,13 @@ class BuildPhaseResourcesTest {
         Files.createDirectories(boot.parent)
         Files.writeString(boot, "boot-fixture\n")
         stat(19)
-        Files.writeString(proc.resolve("status"), "Name: java\nVmHWM: 8 kB\n")
+        Files.writeString(proc.resolve("status"), "Name: java\nVmHWM: 8 kB\nVmRSS: 7 kB\nRssAnon: 3 kB\nRssFile: 4 kB\nRssShmem: 0 kB\n")
         Files.writeString(leaf.resolve("cgroup.procs"), "$pid\n")
         cpu(110, 210)
     }
 
-    private fun stat(start: Long) {
-        Files.writeString(proc.resolve("stat"), "$pid (some ) name) S " + "0 ".repeat(18) + "$start 0")
+    private fun stat(start: Long, user: Long = 0, system: Long = 0) {
+        Files.writeString(proc.resolve("stat"), "$pid (some ) name) S " + "0 ".repeat(10) + "$user $system " + "0 ".repeat(6) + "$start 0")
     }
 
     private fun cpu(user: Long, system: Long) =
@@ -43,7 +43,7 @@ class BuildPhaseResourcesTest {
     private fun environment() = mapOf("GRAPHITE_PHASE_LEAF" to leaf.toString(), "GRAPHITE_PHASE_ROOT" to root.toString())
 
     private fun phase(env: Map<String, String> = environment(), fsType: ((Path) -> String)? = { "cgroup2" }) =
-        BuildPhaseResources(receipt, root, env, fsType)
+        BuildPhaseResources(receipt, root, mapOf("GRAPHITE_PHASE_CLK_TCK" to "100") + env, fsType)
 
     private fun read(): JsonObject = JsonParser.parseString(Files.readString(receipt)).asJsonObject
 
@@ -84,6 +84,8 @@ class BuildPhaseResourcesTest {
         assertTrue(row["peakProcessRssBytes"].isJsonNull)
         assertEquals("No matching VmHWM reset", row["issues"].asJsonObject["rssEnd"].asString)
         assertEquals(0.2, row["cpuSeconds"].asDouble)
+        assertTrue(row["forkProcessCpuSeconds"].isJsonNull)
+        assertTrue(row["rssEndBytes"].isJsonNull)
     }
 
     @Test
@@ -107,6 +109,41 @@ class BuildPhaseResourcesTest {
         reject(environment(), { "cgroup2" }, "Missing fork or shared launcher cgroup")
         Files.writeString(leaf.resolve("cgroup.procs"), "$pid\n${ProcessHandle.current().parent().orElseThrow().pid()}\n")
         reject(environment(), { "cgroup2" }, "Missing fork or shared launcher cgroup")
+    }
+
+    @Test
+    fun forkOnlyCpuAndBoundaryRssSurviveMissingDelegationWithoutReplacingTotalOrPeak() {
+        setup()
+        val phase = phase(emptyMap())
+        stat(19, 22, 10)
+        phase.begin()
+        stat(19, 35, 17)
+        Files.writeString(proc.resolve("status"), "VmHWM: 13 kB\nVmRSS: 4 kB\nRssAnon: 1 kB\nRssFile: 2 kB\nRssShmem: 1 kB\n")
+        phase.finish(true)
+        val row = read()
+        assertTrue(row["cpuSeconds"].isJsonNull)
+        assertEquals(0.2, row["forkProcessCpuSeconds"].asDouble)
+        assertEquals(3072, row["rssBeginBytes"].asJsonObject["RssAnon"].asInt)
+        assertEquals(2048, row["rssEndBytes"].asJsonObject["RssFile"].asInt)
+        assertEquals(1024, row["rssEndBytes"].asJsonObject["RssShmem"].asInt)
+        assertEquals(13312, row["peakProcessRssBytes"].asInt)
+    }
+
+    @Test
+    fun outputCheckRunsAfterPhaseSamplesAndInvalidatesTheArmOnFailure() {
+        setup()
+        val phase = phase()
+        phase.begin()
+        cpu(400_110, 500_210)
+        kotlin.test.assertFailsWith<IllegalStateException> {
+            phase.finish(true) {
+                cpu(900_110, 900_210)
+                error("bad saved fact inventory")
+            }
+        }
+        val row = read()
+        assertFalse(row["executionValid"].asBoolean)
+        assertEquals(0.9, row["cpuSeconds"].asDouble)
     }
 
     @Test

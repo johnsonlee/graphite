@@ -29,7 +29,7 @@ internal object Fixture64GraphPreparation {
     fun main(args: Array<String>) {
         when {
             args.size == 1 && args[0] == ORDER_FINGERPRINT_SELF_TEST -> verifyOrderSensitiveFingerprint()
-            args.size == 1 -> prepare(Path.of(args.single()))
+            args.size == 1 -> prepare(Path.of(args.single())).forEach { it.verify() }
             args.size == 3 && args[0] == VERIFY_COMMAND -> verifyPreparedCorpus(
                 Path.of(args[1]),
                 Path.of(args[2])
@@ -42,7 +42,8 @@ internal object Fixture64GraphPreparation {
         }
     }
 
-    private fun prepare(outputArgument: Path) {
+    fun prepare(outputArgument: Path): List<LargeCorpusValidation.SavedFacts> {
+        val factChecks = mutableListOf<LargeCorpusValidation.SavedFacts>()
         val output = outputArgument.toAbsolutePath().normalize()
         require(Files.notExists(output)) { "Fixture64 output already exists: $output" }
         output.createDirectories()
@@ -55,7 +56,7 @@ internal object Fixture64GraphPreparation {
         )
         val graphFingerprints = mutableSetOf<String>()
         BenchmarkCorpusKind.entries.forEach { kind ->
-            prepareCorpus(kind, output, manifest, provenance, graphFingerprints)
+            prepareCorpus(kind, output, manifest, provenance, graphFingerprints, factChecks)
         }
         check(manifest.size == FIXTURE_GRAPH_COUNT + 1)
         check(provenance.size == FIXTURE_GRAPH_COUNT + 1)
@@ -67,6 +68,8 @@ internal object Fixture64GraphPreparation {
         Files.write(output.resolve(MANIFEST_FILE), manifest)
         Files.write(output.resolve(PROVENANCE_FILE), provenance)
         verifyPreparedCorpus(output.resolve(MANIFEST_FILE), output.resolve(PROVENANCE_FILE))
+        check(factChecks.size == FIXTURE_GRAPH_COUNT)
+        return factChecks
     }
 
     private fun prepareCorpus(
@@ -74,7 +77,8 @@ internal object Fixture64GraphPreparation {
         output: Path,
         manifest: MutableList<String>,
         provenance: MutableList<String>,
-        graphFingerprints: MutableSet<String>
+        graphFingerprints: MutableSet<String>,
+        factChecks: MutableList<LargeCorpusValidation.SavedFacts>
     ) {
         val sourceJar = BenchmarkCorpus.resolveJar(kind).toRealPath()
         val sourceHash = sha256(sourceJar)
@@ -105,6 +109,7 @@ internal object Fixture64GraphPreparation {
                         sourceResources
                     )
                     check(build.save(graph, graphPath)) { "Missing production call-site-index writer" }
+                    factChecks += build.expectedFacts(graphPath)
                     val callSiteIndex = graphPath.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)
                     require(Files.isRegularFile(callSiteIndex)) {
                         "$graphId did not persist its CallSite query index during fixture construction"

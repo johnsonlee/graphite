@@ -8,6 +8,8 @@ out=$(realpath "$3")
 bench=$(cd "$(dirname "$0")/.." && pwd)
 root=$(mktemp -d "$parent/graphite-handshake-XXXXXX")
 trap 'for leaf in "$root"/fork-*; do [ ! -d "$leaf" ] || rmdir "$leaf"; done; rmdir "$root"' EXIT
+GRAPHITE_PHASE_CLK_TCK=$(getconf CLK_TCK)
+export GRAPHITE_PHASE_CLK_TCK
 export GRAPHITE_PHASE_ROOT="$root"
 cp "$bench/jvm/fork-resource-launcher.sh" "$out/java-wrapper"
 chmod 700 "$out/java-wrapper"

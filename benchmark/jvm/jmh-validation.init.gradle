@@ -10,8 +10,10 @@ gradle.projectsEvaluated {
         'src/benchmark/kotlin/io/johnsonlee/graphite/webgraph/LargeCorpusValidation.kt').canonicalFile
     jmhSources.exclude { details -> details.file.canonicalFile == legacyPolicy }
     jmhSources.srcDir(gradle.rootProject.file('benchmark/jvm/src/main/kotlin'))
+    def gson = webgraph.extensions.getByType(org.gradle.api.artifacts.VersionCatalogsExtension)
+        .named('libs').findLibrary('gson').get()
     ['testImplementation', 'jmhImplementation'].each { conf ->
-        webgraph.dependencies.add(conf, 'com.google.code.gson:gson:2.11.0')
+        webgraph.dependencies.add(conf, gson)
     }
     webgraph.dependencies.add('jmhImplementation',
         "org.jetbrains.kotlin:kotlin-test:${kotlin.coreLibrariesVersion}")

@@ -20,9 +20,10 @@ class BenchmarkProductionBuildTest {
             val jar = sampleJar(dir)
             val digest = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(jar)).joinToString("") { "%02x".format(it) }
             val output = dir.resolve("graph")
-            LargeCorpusValidation.ProductionBuild(jar, digest).use { build ->
+            val factCheck = LargeCorpusValidation.ProductionBuild(jar, digest).use { build ->
                 val graph = build.load()
                 try { assertTrue(build.save(graph, output)) } finally { (graph as? AutoCloseable)?.close() }
+                build.expectedFacts(output)
             }
             assertTrue(Files.size(output.resolve("graph.callsite-string-index")) > 0)
             val reopened = GraphStore.loadMapped(output)
@@ -35,7 +36,33 @@ class BenchmarkProductionBuildTest {
                 ?: (javaClass.classLoader.getResource("io/johnsonlee/graphite/schema/FactEmitter.class") != null)
             val catalog = output.resolve("graph.facts.catalog.json")
             assertEquals(expected, Files.exists(catalog))
-            if (expected) verifySampleFamilies(catalog)
+            Files.delete(jar)
+            factCheck.verify()
+            if (expected) {
+                verifySampleFamilies(catalog)
+                kotlin.test.assertFailsWith<IllegalStateException> { factCheck.copy(inputHash = "wrong").verify() }
+            }
+        } finally { dir.toFile().deleteRecursively() }
+    }
+
+    @Test
+    fun factChecksRequireTheOriginalShardAndEveryPromisedOutputEvenAfterDeletion() {
+        val dir = Files.createTempDirectory("trusted-post-save-facts")
+        try {
+            val expected = LargeCorpusValidation.SavedFacts(dir.resolve("removed.jar"), "original", dir, true)
+            kotlin.test.assertFailsWith<java.nio.file.NoSuchFileException> { expected.verify() }
+            val families = listOf("ResolutionContext", "ResolutionInput", "ClassDeclaration", "MethodDeclaration")
+                .joinToString(",") { """{"definition":{"id":{"namespace":"graphite.jvm","name":"$it"}},"count":1}""" }
+            val run = """{"producer":"graphite-sootup","options":{"primary_input_sha256":"original"},"inputs":["sha256:original"]}"""
+            val bytes = """{"spec":{"families":[$families],"runs":[$run]}}""".toByteArray()
+            val seal = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            Files.write(dir.resolve("graph.facts.catalog.json"), bytes)
+            Files.writeString(dir.resolve("graph.facts.catalog.sha256"), "$seal\n")
+            expected.verify()
+            kotlin.test.assertFailsWith<IllegalStateException> { expected.copy(inputHash = "other").verify() }
+            kotlin.test.assertFailsWith<IllegalStateException> { expected.copy(expected = false).verify() }
+            Files.writeString(dir.resolve("graph.facts.catalog.sha256"), "wrong\n")
+            kotlin.test.assertFailsWith<IllegalStateException> { expected.verify() }
         } finally { dir.toFile().deleteRecursively() }
     }
 

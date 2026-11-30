@@ -42,25 +42,33 @@ fn cpu(pid: u32) -> Result<Cpu> {
         ticks_per_second: ticks as u64,
     })
 }
-fn peak(pid: u32) -> Result<u64> {
-    let status = fs::read_to_string(format!("/proc/{pid}/status"))?;
+fn status_bytes(status: &str, key: &str) -> Result<u64> {
     let mut fields = status
         .lines()
-        .find_map(|v| v.strip_prefix("VmHWM:"))
-        .context("missing VmHWM")?
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
+        .with_context(|| format!("missing {key}"))?
         .split_whitespace();
-    let kib = fields.next().context("missing peak")?.parse::<u64>()?;
+    let kib = fields.next().context("missing RSS value")?.parse::<u64>()?;
     ensure!(
         fields.next() == Some("kB") && fields.next().is_none(),
-        "unknown VmHWM units"
+        "unknown RSS units"
     );
-    kib.checked_mul(1024).context("peak overflow")
+    kib.checked_mul(1024).context("RSS overflow")
+}
+
+fn rss_snapshot(status: &str) -> Result<Value> {
+    let mut result = serde_json::Map::new();
+    for key in ["VmRSS", "RssAnon", "RssFile", "RssShmem"] {
+        result.insert(key.into(), Value::from(status_bytes(status, key)?));
+    }
+    Ok(Value::Object(result))
 }
 pub(crate) struct Window {
     pid: u32,
     boot_id: Option<String>,
     launch: bool,
     before: Result<Cpu>,
+    rss_begin: Result<Value>,
     reset: Result<()>,
     start: Instant,
 }
@@ -68,6 +76,9 @@ impl Window {
     pub fn begin(pid: u32, launch: bool) -> Self {
         let start = Instant::now();
         let before = cpu(pid);
+        let rss_begin = fs::read_to_string(format!("/proc/{pid}/status"))
+            .map_err(anyhow::Error::from)
+            .and_then(|status| rss_snapshot(&status));
         let reset = if !launch && before.is_ok() {
             fs::write(format!("/proc/{pid}/clear_refs"), b"5").context("reset VmHWM")
         } else {
@@ -80,6 +91,7 @@ impl Window {
                 .map(|v| v.trim().to_string()),
             launch,
             before,
+            rss_begin,
             reset,
             start,
         }
@@ -98,17 +110,22 @@ impl Window {
                 .system_ticks
                 .checked_sub(if self.launch { 0 } else { a.system_ticks })
                 .context("system CPU regressed")?;
+            let status = fs::read_to_string(format!("/proc/{}/status", self.pid));
+            let checked_status = || status.as_deref().map_err(|e| anyhow::anyhow!("{e:#}"));
+            let rss_end = checked_status().and_then(rss_snapshot);
             let rss = self
                 .reset
                 .as_ref()
                 .map_err(|e| anyhow::anyhow!("{e:#}"))
-                .and_then(|()| peak(self.pid));
+                .and_then(|()| status_bytes(checked_status()?, "VmHWM"));
             ensure!(
                 cpu(self.pid)?.start_ticks == a.start_ticks,
                 "PID changed while reading peak"
             );
             Ok(
-                json!({"cpuBefore":a,"cpuAfter":b,"cpuSeconds":(user as f64+system as f64)/a.ticks_per_second as f64,"peakProcessRssBytes":rss.as_ref().ok(),"peakError":rss.err().map(|e|format!("{e:#}"))}),
+                json!({"cpuBefore":a,"cpuAfter":b,"cpuSeconds":(user as f64+system as f64)/a.ticks_per_second as f64,"peakProcessRssBytes":rss.as_ref().ok(),"peakError":rss.err().map(|e|format!("{e:#}")),
+                    "rssBeginBytes":self.rss_begin.as_ref().ok(),"rssBeginError":self.rss_begin.as_ref().err().map(ToString::to_string),
+                    "rssEndBytes":rss_end.as_ref().ok(),"rssEndError":rss_end.err().map(|e|format!("{e:#}"))}),
             )
         })();
         json!({"pid":self.pid,"pidStartTicks":self.before.as_ref().ok().map(|a|a.start_ticks),"bootId":self.boot_id,"observerElapsedNs":self.start.elapsed().as_nanos(),"fromLaunch":self.launch,
@@ -210,8 +227,17 @@ pub(crate) fn report(arm: &str, stage: &str, path: PathBuf, arm_valid: bool) -> 
             Value::Null
         }
     };
+    let boundary_rss = |key: &str| {
+        if valid && payload[key].is_object() {
+            payload[key].clone()
+        } else {
+            Value::Null
+        }
+    };
     json!({"arm":arm,"stage":stage,"executionValid":valid,"receipt":path,
-        "cpuSeconds":metric("cpuSeconds"),"peakProcessRssBytes":metric("peakProcessRssBytes"),
+        "cpuSeconds":metric("cpuSeconds"),"cpuScope":if stage == "build-save-real64" {"fork and descendants"} else {"server process"},
+        "forkProcessCpuSeconds":metric("forkProcessCpuSeconds"),"peakProcessRssBytes":metric("peakProcessRssBytes"),
+        "rssBeginBytes":boundary_rss("rssBeginBytes"),"rssEndBytes":boundary_rss("rssEndBytes"),
         "error":reason,"raw":raw,"performanceAcceptance":false})
 }
 
@@ -222,6 +248,27 @@ mod tests {
         std::env::temp_dir().join(format!("graphite-phase-{}-{name}.json", std::process::id()))
     }
 
+    #[test]
+    fn rss_boundaries_and_fork_only_cpu_remain_separate_from_peak_and_total() {
+        let status = "VmHWM: 50 kB\nVmRSS: 20 kB\nRssFile: 7 kB\nRssAnon: 10 kB\nRssShmem: 3 kB\n";
+        let end = rss_snapshot(status).unwrap();
+        assert_eq!(end["RssFile"], 7168);
+        assert_eq!(status_bytes(status, "VmHWM").unwrap(), 51200);
+        assert!(rss_snapshot(&status.replace("RssFile:", "Unused:")).is_err());
+        let path = output("fork-scope");
+        write_receipt(
+            &path,
+            &json!({"executionValid":true,"forkProcessCpuSeconds":0.75,"peakProcessRssBytes":51200,"rssEndBytes":end}),
+        );
+        let result = report("head", "build-save-real64", path.clone(), true);
+        assert!(result["cpuSeconds"].is_null());
+        assert_eq!(result["forkProcessCpuSeconds"], 0.75);
+        assert_eq!(result["rssEndBytes"]["RssAnon"], 10240);
+        assert_eq!(result["peakProcessRssBytes"], 51200);
+        let failed = report("head", "build-save-real64", path.clone(), false);
+        assert!(failed["forkProcessCpuSeconds"].is_null() && failed["rssEndBytes"].is_null());
+        fs::remove_file(path).unwrap();
+    }
     #[test]
     fn missing_receipt_and_invalid_stage_do_not_report_zero_resources() {
         let path = output("missing");
