@@ -4285,4 +4285,27 @@ Root source review and final-source verification passed. All ten bounded-group t
 
 Evidence: `/private/tmp/graphite-attempt066/receipt.json`, SHA-256 `0e7349221ed3a2e1c3fc3a8ea872f6cd24e0f01835a9e85c82b0eec2c4c76bfa`; final full-library/lint log SHA-256 `0cefc5f414477cf38b168330cf638a87c445a00f845766ce74cbfa7ad64e7500`. Verification used checkout `b043eba2` plus the two source files, equivalent product sources to the current parent. The persisted-fixture CI stage now explicitly selects this ten-test module; hosted execution is pending. Workflow validation without ShellCheck passed; the two previously verified pre-existing ShellCheck warnings remain outside this change.
 
-Retain this candidate for the original a65/real64 matched acceptance protocol: 73 queries each addressing all 64 graphs, complete responses, original first-use/warmup/four-way pressure/isolated stages, all original seals, per-case p50/p95 and separate CPU/RSS limits for loading, first use and pressure. No performance result exists for Attempt 066 yet. The cumulative first-use CPU, query latency and separate construction failures remain open.
+Retain this candidate for the original a65/real64 matched acceptance protocol: 73 queries each addressing all 64 graphs, complete responses, original first-use/warmup/four-way pressure/isolated stages, all original seals, per-case p50/p95 and separate CPU/RSS limits for loading, first use and pressure. The paired results follow below. The separate construction failures remain open.
+
+### Original 64-graph native pair for `78c2364a`
+
+The trusted b372 driver ran a65/BASE64 and `78c2364a`/HEAD64 using the original manifests. All 73 typed results matched across their actual 64-graph scope. Independent checks verified 9,218 complete response receipts, all 584 nearest-rank percentiles, all six resource measurements, capacity and unchanged OOM counters. All 3,547 input seals passed before and after. Each arm kept 73 first-use requests, 146 warmups, 20 pressure rounds at concurrency four and 40 isolated rounds. The candidate CLI SHA-256 is `c80679997ddf44f07b27a42bc908f684d3c50eb3a05a47ebfac5c49be6a6040b`.
+
+| Phase | CPU seconds, a65 → candidate | Peak process RSS in bytes, a65 → candidate |
+| --- | ---: | ---: |
+| Load | 22.49 → 25.15 (+11.827%) | 3,957,907,456 → 3,973,033,984 (+0.382%) |
+| First use | 1.30 → 1.37 (+5.385%) | 5,135,650,816 → 5,137,293,312 (+0.032%) |
+| Pressure | 8.21 → 7.38 (-10.110%) | 5,183,373,312 → 5,139,726,336 (-0.842%) |
+
+Four of six resource limits passed. Load CPU rose by 2.66 seconds and first-use CPU by 0.07 seconds, both above their independent 5% limits. Pressure CPU fell by 0.83 seconds. Registry readiness went from 21,343.121 to 24,117.416 ms.
+
+| Query and concurrency | Complete-body p50 in ms, a65 → candidate | Complete-body p95 in ms, a65 → candidate |
+| --- | ---: | ---: |
+| `shape-group-count`, C4 | 65.555 → 56.732 | 87.801 → 80.305 |
+| `shape-group-count`, C1 | 39.520 → 43.828 | 52.217 → 46.865 |
+| `shape-with-aggregate`, C4 | 77.585 → 64.247 | 88.225 → 74.425 |
+| `shape-with-aggregate`, C1 | 40.875 → 44.757 | 45.715 → 45.994 |
+
+At C4, 58 cases improved and 15 slowed at p50. At p95, 50 improved and 23 slowed. The largest C4 p95 increase was `dense/global-wide-wrapped-case-insensitive-distinct`, 52.883 → 59.227 ms (+6.345 ms). At C1, 39 improved and 34 slowed at p50, and 36 improved and 37 slowed at p95. Group count and WITH had the largest C1 p50 increases (+4.308 and +3.882 ms). WITH also slowed at C1 p95 (+0.279 ms). The largest C1 p95 increase was `dense/global-wide-callee-class`, 0.678 → 1.999 ms (+1.321 ms).
+
+Retain the observed concurrent grouping and pressure CPU improvements. Per-case latency and the two CPU limits remain unresolved. This single cumulative comparison cannot isolate Attempt 066's contribution. Filesystem cache state was uncontrolled. Host preflight recorded the known supervisor at 81.2% CPU and the system media service at 71.5%. Construction was outside this pair. All samples, raw counters and independent audits are under `/private/tmp/graphite-a65-78c2364a-explicit-native/`. Raw archive SHA-256 is `991cc9e4ddaf2b9d0ba3a0f33f75e826092568bfed168a980b513b5ee73a895c`.

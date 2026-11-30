@@ -6,7 +6,7 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 
 ## Current acceptance status
 
-Candidate `7c5ac178` passed native 64-graph correctness and capacity checks. Five of six resource limits passed. First-use CPU increased by 0.41 s (29.50%) and per-case query p50/p95 acceptance remains unresolved. Attempt 064 passed all 29 fixture-backed partition tests and the 414-test Cypher library suite. The original `691c7734` construction suite failed when the guest temporary filesystem filled; a separate unchanged-artifact run completed its three missing whole-JAR correctness cases. The original completed real64 CPU and RSS observations both exceed their independent 5% limits. The failed original suite remains unchanged; construction recovery is not established. Hosted results below apply to their respective revisions. The implementation is tracked in [#238](https://github.com/johnsonlee/graphite/pull/238), with [#239](https://github.com/johnsonlee/graphite/pull/239) as its sole prerequisite. References below to #237 and #240 describe earlier work subsequently consolidated into #239; both PRs are closed. The following entries retain the original revision-specific results and failures.
+Candidate `78c2364a` passed native 64-graph correctness and capacity checks. Four of six resource limits passed. Load CPU increased by 2.66 s (11.827%) and first-use CPU by 0.07 s (5.385%). Concurrent group-count and WITH p50/p95 improved, with other per-case latency regressions still open. Attempt 064 passed all 29 fixture-backed partition tests and the 414-test Cypher library suite. The original `691c7734` construction suite failed when the guest temporary filesystem filled; a separate unchanged-artifact run completed its three missing whole-JAR correctness cases. The original completed real64 CPU and RSS observations both exceed their independent 5% limits. The failed original suite remains unchanged; construction recovery is not established. Hosted results below apply to their respective revisions. The implementation is tracked in [#238](https://github.com/johnsonlee/graphite/pull/238), with [#239](https://github.com/johnsonlee/graphite/pull/239) as its sole prerequisite. References below to #237 and #240 describe earlier work subsequently consolidated into #239; both PRs are closed. The following entries retain the original revision-specific results and failures.
 
 ## Frozen candidate: 7842236d
 
@@ -405,3 +405,26 @@ A private diagnostic replayed the original 73 first-use queries at concurrency f
 The `caller_class` and `callee_name` proofs each ran 64 times per arm with zero lost publications. On a65, five graphs had remaining reads when the positive proof was observed. On 7c, 24 observations on 23 graphs had **811,738 remaining reads** in total. Another 17 observations came during final membership or cancellation checks, after all reader calls. Of 63 cold scalar scans on 7c, 49 took the existing handoff, skipping 1,204,688 decodes. The actual decoder ran 3,746,571 times. All 64 a65 scalar scans ran to completion, totaling 5,051,914 decodes.
 
 All 146 complete typed responses matched the corresponding formal oracles. All 3,545 input seals and source/binary identities passed before and after. An independent parser reconciled events with per-graph counts without overflow or missing events. The private patches added local counters and a bounded event buffer, with one metrics request after each arm's last body. This fixed-order execution shows an opportunity to reuse a completed ordered proof. The observations can change scheduling and cannot attribute the formal 0.41 s first-use CPU increase or establish a latency gain. Patches, protocol, `independent-audit.json` and raw evidence are in `/private/tmp/graphite-proof-opportunity-7c/`. The raw archive SHA-256 is `1801fe52912f48b89cd353d6a4a7affd9f22f2b6cc95f3af552b21fac6d05057`.
+
+### Original 64-graph native pair for `78c2364a`
+
+The trusted b372 driver ran a65/BASE64 and `78c2364a`/HEAD64 using the original manifests. All 73 typed results matched across their actual 64-graph scope. Independent checks verified 9,218 complete response receipts, all 584 nearest-rank percentiles, all six resource measurements, capacity and unchanged OOM counters. All 3,547 input seals passed before and after. Each arm kept 73 first-use requests, 146 warmups, 20 pressure rounds at concurrency four and 40 isolated rounds. The candidate CLI SHA-256 is `c80679997ddf44f07b27a42bc908f684d3c50eb3a05a47ebfac5c49be6a6040b`.
+
+| Phase | CPU seconds, a65 → candidate | Peak process RSS in bytes, a65 → candidate |
+| --- | ---: | ---: |
+| Load | 22.49 → 25.15 (+11.827%) | 3,957,907,456 → 3,973,033,984 (+0.382%) |
+| First use | 1.30 → 1.37 (+5.385%) | 5,135,650,816 → 5,137,293,312 (+0.032%) |
+| Pressure | 8.21 → 7.38 (-10.110%) | 5,183,373,312 → 5,139,726,336 (-0.842%) |
+
+Four of six resource limits passed. Load CPU rose by 2.66 seconds and first-use CPU by 0.07 seconds, both above their independent 5% limits. Pressure CPU fell by 0.83 seconds. Registry readiness went from 21,343.121 to 24,117.416 ms.
+
+| Query and concurrency | Complete-body p50 in ms, a65 → candidate | Complete-body p95 in ms, a65 → candidate |
+| --- | ---: | ---: |
+| `shape-group-count`, C4 | 65.555 → 56.732 | 87.801 → 80.305 |
+| `shape-group-count`, C1 | 39.520 → 43.828 | 52.217 → 46.865 |
+| `shape-with-aggregate`, C4 | 77.585 → 64.247 | 88.225 → 74.425 |
+| `shape-with-aggregate`, C1 | 40.875 → 44.757 | 45.715 → 45.994 |
+
+At C4, 58 cases improved and 15 slowed at p50. At p95, 50 improved and 23 slowed. The largest C4 p95 increase was `dense/global-wide-wrapped-case-insensitive-distinct`, 52.883 → 59.227 ms (+6.345 ms). At C1, 39 improved and 34 slowed at p50, and 36 improved and 37 slowed at p95. Group count and WITH had the largest C1 p50 increases (+4.308 and +3.882 ms). WITH also slowed at C1 p95 (+0.279 ms). The largest C1 p95 increase was `dense/global-wide-callee-class`, 0.678 → 1.999 ms (+1.321 ms).
+
+Retain the observed concurrent grouping and pressure CPU improvements. Per-case latency and the two CPU limits remain unresolved. This single cumulative comparison cannot isolate Attempt 066's contribution. Filesystem cache state was uncontrolled. Host preflight recorded the known supervisor at 81.2% CPU and the system media service at 71.5%. Construction was outside this pair. All samples, raw counters and independent audits are under `/private/tmp/graphite-a65-78c2364a-explicit-native/`. Raw archive SHA-256 is `991cc9e4ddaf2b9d0ba3a0f33f75e826092568bfed168a980b513b5ee73a895c`.
