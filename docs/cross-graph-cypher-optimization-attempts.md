@@ -4792,3 +4792,12 @@ Based on `b2a7e812`, try that ordinal after the existing checked offset conversi
 Check the nonzero, sparse and aliased fixture plus existing earlier-occurrence, invalid-offset, recovery and cancellation cases, then all fixture-backed Storage, Cypher and Explore tests and strict all-target/all-feature Clippy. After correctness review, compare the parent and candidate using the original case 36, all 64 graphs at C4, fresh server first use and immediate repeat, with complete original a65 oracle bodies, seals, permit release and recovery. Record absolute request milliseconds, CPU per round and lifetime peak RSS. This diagnostic is separate from cumulative a65 acceptance.
 
 Correctness completed before measurement (session 2513, exit 0): 11 selected-frame tests, all 459 Cypher, 172 Explore and 326 Storage library tests passed with zero failures or ignored tests; strict all-target/all-feature Clippy passed for all three packages. Root independently matched the tested three-file patch against the integrated candidate. Evidence: `/private/tmp/graphite-ordinal-086-gate/{candidate.patch,receipt.json,run.sh,run.log}`. Performance remains unmeasured.
+
+The exact `623043f75cc66d3f7bb1b96cd75c1da290acf711` → `66153ae086a3328ae4e412349482b7012d1eb2e0` case-36 real64 C4 pair completed (candidate build 51865 and workload 72282, exit 0). The unchanged 623 baseline ELF was reused with its true source identity; only the candidate was rebuilt. Root independently reran the strict saved-response audit: all 16 complete original typed-oracle responses, actual 64-graph scopes, source/binary identities, 3,557 before/after seals per arm, permits and recovery passed.
+
+| Window | Parent request latency | Candidate request latency | Parent → candidate process CPU |
+| --- | --- | --- | --- |
+| First use, four concurrent requests | 4910.664–5217.389 ms | 2882.832–2884.944 ms | 20.54 → 11.25 s (−9.29 s) |
+| Immediate repeat | 1250.964–1253.311 ms | 573.776–575.306 ms | 4.98 → 2.29 s (−2.69 s) |
+
+Lifetime peak RSS decreased 4,927,488 bytes (5,447,012,352 → 5,442,084,864). Retain the verified first-use and repeat-request improvement. Preserve every request including the parent first-use spread; no favorable rerun was selected. These fixed-order parent observations do not establish cumulative recovery against a65, p50/p95 acceptance across the original query catalogue, or construction performance. Evidence: `/private/tmp/graphite-histogram-086-pair/{PLAN.md,paired-summary.json,root-audit.json,completed-evidence-seals.json}` and both raw archives.
