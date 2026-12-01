@@ -4,19 +4,6 @@ import io.johnsonlee.graphite.graph.Graph
 
 /** Per-pipeline execution state; nested calls restore the caller's parameters and budget. */
 internal class PipelineExecutionContext(graph: Graph?, val workTrackingEnabled: Boolean) {
-    private val activeIntegrity = ThreadLocal<IntegrityMeter>()
-    val integrity: IntegrityMeter get() = checkNotNull(activeIntegrity.get()) { "Missing active integrity budget" }
-
-    fun <T> withIntegrity(meter: IntegrityMeter, block: () -> T): T {
-        val previous = activeIntegrity.get()
-        activeIntegrity.set(meter)
-        return try {
-            block()
-        } finally {
-            if (previous == null) activeIntegrity.remove() else activeIntegrity.set(previous)
-        }
-    }
-
     private val activeWorkTracker = ThreadLocal<CypherWorkTracker?>()
     private val activeParameters = ThreadLocal<Map<String, Any?>>()
     val workTracker: CypherWorkTracker? get() = activeWorkTracker.get()

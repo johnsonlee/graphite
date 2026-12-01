@@ -131,7 +131,6 @@ internal class RelationshipPatternMatcher(
                 maxDepth = rel.maxHops,
                 direction = direction,
                 workTracker = workTracker,
-                integrity = context.integrity,
                 edgePredicate = { edge ->
                     edge !in unavailableRelationships && matchesRelConstraints(edge, rel, bindings)
                 },

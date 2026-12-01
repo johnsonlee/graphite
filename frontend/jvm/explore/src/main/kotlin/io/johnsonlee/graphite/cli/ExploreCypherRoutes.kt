@@ -3,7 +3,6 @@ package io.johnsonlee.graphite.cli
 import io.javalin.Javalin
 import io.javalin.http.Context
 import io.johnsonlee.graphite.cypher.CrossGraphCypherExecutor
-import io.johnsonlee.graphite.cypher.CypherIntegrityBudgetExceededException
 import io.johnsonlee.graphite.cypher.CypherBudgetExceededException
 import io.johnsonlee.graphite.cypher.CypherCancellationSignal
 import io.johnsonlee.graphite.cypher.CypherExecutionContext
@@ -52,9 +51,9 @@ internal fun <T : Any> ExploreRoutes.createCypherFuture(
     execute: (List<GraphLease>, CypherExecutionContext) -> T,
     respond: (T, CypherCancellationSignal) -> Unit
 ): CompletableFuture<Unit> {
-    val (clientTimeoutMillis, integrityLimit) =
+    val clientTimeoutMillis =
         try {
-            parseClientCypherTimeoutMillis(ctx) to parseIntegrityBudget(ctx)
+            parseClientCypherTimeoutMillis(ctx)
         } catch (error: IllegalArgumentException) {
             respondCypherError(ctx, error)
             return CompletableFuture.completedFuture(Unit)
@@ -75,7 +74,6 @@ internal fun <T : Any> ExploreRoutes.createCypherFuture(
             cypherGuard.submit(
                 cancellationSignal,
                 clientTimeoutMillis = clientTimeoutMillis,
-                maxIntegrityChecks = integrityLimit,
                 continuation = { outcome ->
                     try {
                         val error = unwrapCompletionFailure(outcome.exceptionOrNull())
@@ -153,7 +151,6 @@ internal fun ExploreRoutes.respondCypherError(ctx: Context, error: Throwable) {
         is GraphIntegrityException -> "cypher_integrity_failed" to HTTP_INTERNAL_SERVER_ERROR
         is UnsupportedGraphEncodingException -> "cypher_unsupported" to HTTP_UNPROCESSABLE_ENTITY
         is CypherConcurrencyLimitException -> "cypher_concurrency_limit" to HTTP_TOO_MANY_REQUESTS
-        is CypherIntegrityBudgetExceededException -> "cypher_integrity_budget_exceeded" to HTTP_TOO_MANY_REQUESTS
         is CypherBudgetExceededException -> "cypher_work_budget_exceeded" to HTTP_TOO_MANY_REQUESTS
         is CypherQueryTimeoutException -> "cypher_query_timeout" to HTTP_GATEWAY_TIMEOUT
         is CypherQueryCancelledException -> "cypher_query_cancelled" to HTTP_SERVICE_UNAVAILABLE
@@ -165,7 +162,6 @@ internal fun ExploreRoutes.respondCypherError(ctx: Context, error: Throwable) {
             buildMap<String, Any?> {
                 put(API_FIELD_ERROR, error.message ?: "Query execution failed")
                 put("code", code)
-                if (error is CypherIntegrityBudgetExceededException) put("maxIntegrityChecks", error.maxChecks)
                 if (error is CypherQueryTimeoutException) put(API_PARAM_TIMEOUT_MILLIS, error.timeoutMillis)
             })
 }

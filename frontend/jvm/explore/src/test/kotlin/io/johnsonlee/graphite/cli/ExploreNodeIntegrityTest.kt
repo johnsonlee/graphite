@@ -102,38 +102,6 @@ internal class ExploreNodeIntegrityTest : ExploreCommandTestSupport() {
     }
 
     @Test
-    fun `fanout shares the integrity cap and rejects an exhausted request without partial rows`() {
-        val root = Files.createTempDirectory("integrity-cap")
-        try {
-            saveConstantGraph(root, "one", 11)
-            saveConstantGraph(root, "two", 22)
-            val registry = GraphRegistry(root, GraphStore.LoadMode.EAGER)
-            withRegistryApp(registry) { port ->
-                registry.load("one", java.nio.file.Path.of("one"))
-                registry.load("two", java.nio.file.Path.of("two"))
-                val query = "MATCH (n:IntConstant) RETURN n.value"
-                val body = """{"allGraphs":true,"mode":"fanout","query":"$query"}"""
-                val limited = post(port, "/api/cypher/graphs?maxIntegrityChecks=1", body)
-                assertEquals(429, limited.first, limited.second)
-                val error = JsonParser.parseString(limited.second).asJsonObject
-                assertEquals("cypher_integrity_budget_exceeded", error["code"].asString)
-                assertEquals(1, error["maxIntegrityChecks"].asInt)
-                assertFalse(error.has("rows"))
-                val success = post(port, "/api/cypher/graphs?maxIntegrityChecks=1", body.dropLast(1) + ""","maxIntegrityChecks":100}""")
-                assertEquals(200, success.first, success.second)
-                val rows = JsonParser.parseString(success.second).asJsonObject["rows"].asJsonArray
-                assertEquals(setOf(11, 22), rows.map { it.asJsonObject["n.value"].asInt }.toSet())
-                for (bad in listOf("0", "100000001", "false", "[]")) {
-                    val response = post(port, "/api/cypher/graphs", body.dropLast(1) + ""","maxIntegrityChecks":$bad}""")
-                    assertEquals(400, response.first, response.second)
-                }
-            }
-        } finally {
-            root.toFile().deleteRecursively()
-        }
-    }
-
-    @Test
     fun `unsupported encoding of a selected node yields a typed response`() {
         val dir = Files.createTempDirectory("explore-unsupported-node")
         try {

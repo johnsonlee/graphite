@@ -19,11 +19,13 @@ class PersistedQueryAdmissionTest : QueryPipelineTestFixture() {
     private class Reader(val backing: Graph) : Graph by backing, PersistedNodeIntegrity {
         val nodes = mutableListOf<Set<Class<out Node>>?>()
         val steps = mutableListOf<Step>()
+        var beforeLookup: () -> Unit = {}
         var lookedUp = 0
         var beforeValidation: () -> Unit = {}
 
         override fun checkedNode(id: NodeId, check: () -> Unit): Node? {
             lookedUp++
+            beforeLookup()
             check()
             return backing.node(id)
         }
@@ -43,7 +45,7 @@ class PersistedQueryAdmissionTest : QueryPipelineTestFixture() {
     }
 
     private fun domain(pattern: String): Reader = Reader(graph).also {
-        validatePersistedDomains(listOf(CypherGraph("test", it)), CypherDslAdapter.parse("MATCH $pattern RETURN 1"), IntegrityMeter())
+        validatePersistedDomains(listOf(CypherGraph("test", it)), CypherDslAdapter.parse("MATCH $pattern RETURN 1")) {}
     }
 
     @Test
@@ -95,7 +97,7 @@ class PersistedQueryAdmissionTest : QueryPipelineTestFixture() {
     }
 
     @Test
-    fun `a logical request shares integrity checkpoints across executions independently of graph work`() {
+    fun `reader checkpoints preserve the graph work budget across executions`() {
         val reader = Reader(graph)
         val query = "MATCH (n:IntConstant) RETURN n.value LIMIT 0"
         val control = CypherExecutionContext(CypherExecutionBudget(100))
@@ -103,19 +105,13 @@ class PersistedQueryAdmissionTest : QueryPipelineTestFixture() {
         assertEquals(emptyList(), expected.rows)
         val exactWork = control.diagnostics.workUnitsConsumed
         assertEquals(2L, exactWork, "the stored fixture has two integer candidates")
-        val context = CypherExecutionContext(CypherExecutionBudget(exactWork), CypherCancellationSignal(), CypherIntegrityBudget(1))
+        val context = CypherExecutionContext(CypherExecutionBudget(exactWork))
         assertEquals(expected.rows, CypherExecutor(reader, context).execute(query).rows)
         val original = context.diagnostics
         assertEquals(control.diagnostics, original)
-        assertEquals(1L, context.integrityChecksConsumed)
-        val exceeded = assertFailsWith<CypherIntegrityBudgetExceededException> { CypherExecutor(reader, context).execute(query) }
-        assertEquals(1L, exceeded.maxChecks)
-        assertEquals(original, context.diagnostics)
-        assertEquals(1L, context.integrityChecksConsumed)
-        val reason = CypherQueryCancelledException("cancel before charging a cached reader")
-        context.cancellationSignal.cancel(reason)
-        assertSame(reason, assertFailsWith<CypherQueryCancelledException> { context.workTracker.integrity.check() })
-        assertFailsWith<IllegalArgumentException> { CypherIntegrityBudget(0) }
+        val exceeded = assertFailsWith<CypherBudgetExceededException> { CypherExecutor(reader, context).execute(query) }
+        assertEquals(exactWork, exceeded.maxWorkUnits)
+        assertEquals(exactWork, context.diagnostics.workUnitsConsumed)
     }
 
     @Test
@@ -129,19 +125,33 @@ class PersistedQueryAdmissionTest : QueryPipelineTestFixture() {
         assertEquals(listOf(42), untracked.rows.map { it["value"] })
         kotlin.test.assertTrue(selected.lookedUp > 0)
         assertEquals(0, other.lookedUp)
+        val firstLookups = selected.lookedUp
         val context = CypherExecutionContext(CypherExecutionBudget(1000))
         val tracked = CrossGraphCypherExecutor(sources, context).execute(query)
         assertEquals(untracked.rows, tracked.rows)
-        kotlin.test.assertTrue(context.integrityChecksConsumed > selected.lookedUp / 2)
+        kotlin.test.assertTrue(selected.lookedUp > firstLookups)
+        assertEquals(0, other.lookedUp)
+    }
+
+    @Test
+    fun `deadline during a scoped path read preserves the original timeout`() {
+        val reader = Reader(graph)
+        val context = CypherExecutionContext(CypherExecutionBudget(1000))
+        val timeout = CypherQueryTimeoutException(50)
+        reader.beforeLookup = { context.cancellationSignal.cancel(timeout) }
+        val sources = listOf(CypherGraph("one", reader), CypherGraph("two", Reader(graph)))
+        val query = "MATCH (n:IntConstant)-[:DATA_FLOW*1..2]->(p:ParameterNode) WHERE graphId(n) = 'one' " +
+            "RETURN n.value AS value"
+        assertSame(timeout, assertFailsWith<CypherQueryTimeoutException> { CrossGraphCypherExecutor(sources, context).execute(query) })
     }
 
     @Test
     fun `only an absent persisted relationship endpoint is an integrity error`() {
         val reader = Reader(graph)
         val missing = NodeId(Int.MAX_VALUE)
-        assertNull(readQueryNode(reader, missing, referenced = false, meter = IntegrityMeter()))
-        assertEquals(graph.node(intConst42), readQueryNode(reader, intConst42, referenced = true, meter = IntegrityMeter()))
-        val error = assertFailsWith<GraphIntegrityException> { readQueryNode(reader, missing, referenced = true, meter = IntegrityMeter()) }
+        assertNull(readQueryNode(reader, missing, referenced = false, check = {}))
+        assertEquals(graph.node(intConst42), readQueryNode(reader, intConst42, referenced = true, check = {}))
+        val error = assertFailsWith<GraphIntegrityException> { readQueryNode(reader, missing, referenced = true, check = {}) }
         assertEquals("Stored relationship refers to absent node ${missing.value}", error.message)
     }
 }

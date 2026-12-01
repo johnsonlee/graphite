@@ -172,7 +172,15 @@ internal class ExploreRegistryQueryTest : ExploreCommandTestSupport() {
                         "/api/cypher/graphs",
                         """{"query":"$query","allGraphs":true,"mode":"fanout","limit":2,"perGraphLimit":1}""")
                 assertEquals(429, exceededCode, exceededBody)
-                assertTrue(exceededBody.contains("cypher_work_budget_exceeded"), exceededBody)
+                val error: Map<String, Any?> = parseJson(exceededBody)
+                assertEquals("cypher_work_budget_exceeded", error["code"])
+                assertTrue("rows" !in error)
+                val (retryCode, retryBody) = post(
+                    targetPort, "/api/cypher/graphs",
+                    """{"query":"$query","allGraphs":true,"mode":"fanout","limit":1,"perGraphLimit":1}"""
+                )
+                assertEquals(200, retryCode, retryBody)
+                assertEquals(1.0, parseJson<Map<String, Any?>>(retryBody)[API_FIELD_ROW_COUNT])
             }
         } finally {
             root.toFile().deleteRecursively()

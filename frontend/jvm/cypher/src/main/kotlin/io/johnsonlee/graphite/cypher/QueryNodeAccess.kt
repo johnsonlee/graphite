@@ -8,16 +8,16 @@ import io.johnsonlee.graphite.graph.GraphIntegrityException
 import io.johnsonlee.graphite.graph.PersistedNodeIntegrity
 
 /** A user-supplied lookup can miss. A stored edge that names a missing endpoint is corrupt. */
-internal fun readQueryNode(graph: Graph, id: NodeId, referenced: Boolean, meter: IntegrityMeter): Node? {
+internal fun readQueryNode(graph: Graph, id: NodeId, referenced: Boolean, check: () -> Unit): Node? {
     if (graph !is PersistedNodeIntegrity) return graph.node(id)
-    val node = graph.checkedNode(id, meter::check)
+    val node = graph.checkedNode(id, check)
     if (node == null && referenced) throw GraphIntegrityException("Stored relationship refers to absent node ${id.value}")
     return node
 }
 
 private data class RelationshipRead(val source: Class<out Node>, val types: Set<String>, val incoming: Boolean)
 
-internal fun validatePersistedDomains(sources: List<CypherGraph>, clauses: List<CypherClause>, meter: IntegrityMeter) {
+internal fun validatePersistedDomains(sources: List<CypherGraph>, clauses: List<CypherClause>, check: () -> Unit) {
     val readers = sources.mapNotNull { it.graph as? PersistedNodeIntegrity }
     if (readers.isEmpty()) return
     val domain = PersistedReadDomain()
@@ -29,7 +29,6 @@ internal fun validatePersistedDomains(sources: List<CypherGraph>, clauses: List<
         }
         patterns.forEach(domain::include)
     }
-    val check = meter::check
     for (reader in readers) domain.validate(reader, check)
 }
 

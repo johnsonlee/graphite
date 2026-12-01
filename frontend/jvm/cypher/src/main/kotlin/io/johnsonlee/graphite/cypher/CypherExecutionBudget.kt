@@ -27,17 +27,11 @@ data class CypherExecutionBudget(val maxWorkUnits: Long) {
  */
 class CypherExecutionContext(
     val executionBudget: CypherExecutionBudget,
-    val cancellationSignal: CypherCancellationSignal,
-    integrityBudget: CypherIntegrityBudget
+    val cancellationSignal: CypherCancellationSignal
 ) {
-    constructor(executionBudget: CypherExecutionBudget, cancellationSignal: CypherCancellationSignal) :
-        this(executionBudget, cancellationSignal, CypherIntegrityBudget())
-
     constructor(executionBudget: CypherExecutionBudget) : this(executionBudget, CypherCancellationSignal())
 
-    internal val workTracker = CypherWorkTracker(executionBudget, cancellationSignal, IntegrityMeter(integrityBudget, cancellationSignal))
-
-    val integrityChecksConsumed: Long get() = workTracker.integrity.checksConsumed
+    internal val workTracker = CypherWorkTracker(executionBudget, cancellationSignal)
 
     /**
      * Return cumulative planner and work counters for the executions sharing this context.
@@ -101,8 +95,7 @@ class CypherBudgetExceededException(
 
 internal class CypherWorkTracker(
     private val budget: CypherExecutionBudget,
-    private val cancellationSignal: CypherCancellationSignal = CypherCancellationSignal(),
-    val integrity: IntegrityMeter = IntegrityMeter(signal = cancellationSignal)
+    private val cancellationSignal: CypherCancellationSignal = CypherCancellationSignal()
 ) : GraphWorkBatchConsumer {
     private val remaining = AtomicLong(budget.maxWorkUnits)
     private val graphIdSourceSelections = AtomicLong()

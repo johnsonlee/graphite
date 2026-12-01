@@ -213,8 +213,9 @@ internal class PipelineGraphAccess(
     }
 
     fun trackedNode(graph: Graph, nodeId: NodeId, referenced: Boolean = false): Node? {
-        if (context.workTrackingEnabled) context.workTracker?.consume()
-        return readQueryNode(graph, nodeId, referenced, context.integrity)
+        val tracker = context.workTracker
+        if (context.workTrackingEnabled) tracker?.consume()
+        return readQueryNode(graph, nodeId, referenced) { tracker?.checkCancelled() }
     }
 
     fun <T : Node> stringPropertyCandidates(

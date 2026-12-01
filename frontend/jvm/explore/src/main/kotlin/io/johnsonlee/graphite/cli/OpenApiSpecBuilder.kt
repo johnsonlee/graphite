@@ -1,7 +1,5 @@
 package io.johnsonlee.graphite.cli
 
-import io.johnsonlee.graphite.cypher.CypherIntegrityBudget
-
 internal class OpenApiSpecBuilder {
     internal fun build(): Map<String, Any?> {
         val paths =
@@ -81,7 +79,7 @@ internal class OpenApiSpecBuilder {
                                     pathParameter(API_FIELD_GRAPH_ID, TYPE_STRING, TEXT_UNIQUE_GRAPH_ID),
                                     queryParameter(API_PARAM_QUERY, TYPE_STRING, true, TEXT_CYPHER_QUERY_TEXT),
                                     queryParameter(API_PARAM_LIMIT, TYPE_INTEGER, false, TEXT_SERVER_SIDE_MAXIMUM_RESULT_ROWS),
-                                    cypherTimeoutParameter(), cypherIntegrityParameter()),
+                                    cypherTimeoutParameter()),
                             responses =
                                 mapOf(
                                     "200" to response(TEXT_CYPHER_RESULT),
@@ -97,7 +95,7 @@ internal class OpenApiSpecBuilder {
                                 listOf(
                                     pathParameter(API_FIELD_GRAPH_ID, TYPE_STRING, TEXT_UNIQUE_GRAPH_ID),
                                     queryParameter(API_PARAM_LIMIT, TYPE_INTEGER, false, TEXT_SERVER_SIDE_MAXIMUM_RESULT_ROWS),
-                                    cypherTimeoutParameter(), cypherIntegrityParameter()),
+                                    cypherTimeoutParameter()),
                             requestBody = cypherRequestBody(),
                             responses =
                                 mapOf(
@@ -127,7 +125,7 @@ internal class OpenApiSpecBuilder {
                                     queryParameter(API_PARAM_MODE, TYPE_STRING, false, "cross-graph (default) or fanout"),
                                     queryParameter(
                                         API_PARAM_LIMIT, TYPE_INTEGER, false, TEXT_MAXIMUM_TOTAL_RESULT_ROWS_ACROSS_QUERIED_GRAPHS),
-                                    cypherTimeoutParameter(), cypherIntegrityParameter(),
+                                    cypherTimeoutParameter(),
                                     queryParameter(
                                         API_PARAM_PER_GRAPH_LIMIT, TYPE_INTEGER, false, TEXT_OPTIONAL_MAXIMUM_RESULT_ROWS_PER_GRAPH),
                                     queryParameter(
@@ -150,7 +148,7 @@ internal class OpenApiSpecBuilder {
                                 listOf(
                                     queryParameter(
                                         API_PARAM_LIMIT, TYPE_INTEGER, false, TEXT_MAXIMUM_TOTAL_RESULT_ROWS_ACROSS_QUERIED_GRAPHS),
-                                    cypherTimeoutParameter(), cypherIntegrityParameter(),
+                                    cypherTimeoutParameter(),
                                     queryParameter(
                                         API_PARAM_PER_GRAPH_LIMIT, TYPE_INTEGER, false, TEXT_OPTIONAL_MAXIMUM_RESULT_ROWS_PER_GRAPH),
                                     queryParameter(
@@ -294,7 +292,7 @@ internal class OpenApiSpecBuilder {
                                 listOf(
                                     queryParameter(API_PARAM_QUERY, TYPE_STRING, true, TEXT_CYPHER_QUERY_TEXT),
                                     queryParameter(API_PARAM_LIMIT, TYPE_INTEGER, false, TEXT_SERVER_SIDE_MAXIMUM_RESULT_ROWS),
-                                    cypherTimeoutParameter(), cypherIntegrityParameter()),
+                                    cypherTimeoutParameter()),
                             responses =
                                 mapOf(
                                     "200" to response(TEXT_CYPHER_RESULT),
@@ -308,7 +306,7 @@ internal class OpenApiSpecBuilder {
                             parameters =
                                 listOf(
                                     queryParameter(API_PARAM_LIMIT, TYPE_INTEGER, false, TEXT_SERVER_SIDE_MAXIMUM_RESULT_ROWS),
-                                    cypherTimeoutParameter(), cypherIntegrityParameter()),
+                                    cypherTimeoutParameter()),
                             requestBody = cypherRequestBody(),
                             responses =
                                 mapOf(
@@ -377,8 +375,7 @@ internal class OpenApiSpecBuilder {
             mapOf(
                 API_PARAM_QUERY to mapOf(API_FIELD_TYPE to TYPE_STRING, FIELD_DESCRIPTION to TEXT_CYPHER_QUERY_TEXT),
                 API_PARAM_TIMEOUT_MILLIS to
-                    mapOf(API_FIELD_TYPE to TYPE_INTEGER, FIELD_DESCRIPTION to CYPHER_TIMEOUT_DESCRIPTION, TEXT_MINIMUM to 1),
-                PARAM_MAX_INTEGRITY_CHECKS to cypherIntegritySchema()),
+                    mapOf(API_FIELD_TYPE to TYPE_INTEGER, FIELD_DESCRIPTION to CYPHER_TIMEOUT_DESCRIPTION, TEXT_MINIMUM to 1)),
             listOf(API_PARAM_QUERY))
 
     private fun graphLoadRequestBody(): Map<String, Any?> =
@@ -411,8 +408,7 @@ internal class OpenApiSpecBuilder {
                         API_FIELD_TYPE to TYPE_BOOLEAN,
                         FIELD_DESCRIPTION to TEXT_INCLUDE_DUPLICATE_PER_GRAPH_ROW_ARRAYS_IN_GRAPH_SUMMARIES),
                 API_PARAM_TIMEOUT_MILLIS to
-                    mapOf(API_FIELD_TYPE to TYPE_INTEGER, FIELD_DESCRIPTION to CYPHER_TIMEOUT_DESCRIPTION, TEXT_MINIMUM to 1),
-                PARAM_MAX_INTEGRITY_CHECKS to cypherIntegritySchema()),
+                    mapOf(API_FIELD_TYPE to TYPE_INTEGER, FIELD_DESCRIPTION to CYPHER_TIMEOUT_DESCRIPTION, TEXT_MINIMUM to 1)),
             listOf(API_PARAM_QUERY))
 
     private fun objectRequestBody(properties: Map<String, Any?>, required: List<String>): Map<String, Any?> =
@@ -421,20 +417,10 @@ internal class OpenApiSpecBuilder {
             "content" to
                 mapOf(
                     "application/json" to
-                        mapOf(
-                            FIELD_SCHEMA to
-                                mapOf(API_FIELD_TYPE to TYPE_OBJECT, "properties" to properties, FIELD_REQUIRED to required))))
+                        mapOf("schema" to mapOf(API_FIELD_TYPE to TYPE_OBJECT, "properties" to properties, FIELD_REQUIRED to required))))
 
     private fun cypherTimeoutParameter(): Map<String, Any?> =
         queryParameter(API_PARAM_TIMEOUT_MILLIS, TYPE_INTEGER, false, CYPHER_TIMEOUT_DESCRIPTION, minimum = 1)
-
-    private fun cypherIntegritySchema(): Map<String, Any?> = mapOf(
-        API_FIELD_TYPE to TYPE_INTEGER, TEXT_MINIMUM to 1, "maximum" to CypherIntegrityBudget.DEFAULT_MAX_CHECKS,
-        "default" to CypherIntegrityBudget.DEFAULT_MAX_CHECKS, FIELD_DESCRIPTION to CYPHER_INTEGRITY_DESCRIPTION)
-
-    private fun cypherIntegrityParameter(): Map<String, Any?> = mapOf(
-        "in" to "query", API_FIELD_NAME to PARAM_MAX_INTEGRITY_CHECKS, FIELD_REQUIRED to false,
-        FIELD_DESCRIPTION to CYPHER_INTEGRITY_DESCRIPTION, FIELD_SCHEMA to cypherIntegritySchema())
 
     private fun queryParameter(
         name: String,
@@ -460,7 +446,7 @@ internal class OpenApiSpecBuilder {
             API_FIELD_NAME to name,
             FIELD_REQUIRED to required,
             FIELD_DESCRIPTION to description,
-            FIELD_SCHEMA to
+            "schema" to
                 if (minimum == null) {
                     mapOf(API_FIELD_TYPE to type)
                 } else {
@@ -476,9 +462,7 @@ internal class OpenApiSpecBuilder {
         private const val TEXT_SERVER_SIDE_MAXIMUM_RESULT_ROWS = "Server-side maximum result rows"
         private const val TEXT_CYPHER_RESULT = "Cypher result"
         private const val TEXT_MISSING_OR_INVALID_QUERY = "Missing or invalid query"
-        private const val TEXT_CYPHER_CONCURRENCY_LIMIT_EXCEEDED =
-            "Cypher concurrency or integrity validation limit exceeded; integrity exhaustion returns code " +
-                "cypher_integrity_budget_exceeded and maxIntegrityChecks without partial results"
+        private const val TEXT_CYPHER_CONCURRENCY_LIMIT_EXCEEDED = "Cypher concurrency or query work budget exceeded"
         private const val TEXT_CYPHER_QUERY_TIMEOUT_EXCEEDED = "Cypher query timeout exceeded"
         private const val TEXT_CYPHER_CANCELLED_WHILE_THE_CLIENT_REMAINED_CONNECTED = "Cypher cancelled while the client remained connected"
         private const val TEXT_MAXIMUM_TOTAL_RESULT_ROWS_ACROSS_QUERIED_GRAPHS = "Maximum total result rows across queried graphs"
@@ -498,16 +482,11 @@ internal class OpenApiSpecBuilder {
         private const val TEXT_PARAMETERS = "parameters"
         private const val TEXT_MINIMUM = "minimum"
         private const val FIELD_DESCRIPTION = "description"
-        private const val FIELD_SCHEMA = "schema"
-        private const val PARAM_MAX_INTEGRITY_CHECKS = "maxIntegrityChecks"
         private const val FIELD_REQUIRED = "required"
         private const val TYPE_BOOLEAN = "boolean"
         private const val TYPE_INTEGER = "integer"
         private const val TYPE_OBJECT = "object"
         private const val TYPE_STRING = "string"
-        private const val CYPHER_INTEGRITY_DESCRIPTION =
-            "Positive integrity validation checkpoint limit for the entire request, shared across graphs, UNION and fanout; " +
-                "independent of row work and timeout; cannot exceed the server cap"
         private const val CYPHER_TIMEOUT_DESCRIPTION = "Positive client timeout in milliseconds, capped by the server maximum"
         private val GRAPH_LOCAL_ID_PATHS = listOf(PATH_API_NODE_ID, PATH_API_NODE_ID_OUTGOING, PATH_API_NODE_ID_INCOMING, PATH_API_SUBGRAPH)
     }

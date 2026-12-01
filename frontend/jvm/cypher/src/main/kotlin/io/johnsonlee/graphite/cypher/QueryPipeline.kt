@@ -89,11 +89,8 @@ class QueryPipeline private constructor(
     fun execute(clauses: List<CypherClause>): CypherResult = execute(clauses, null)
 
     internal fun <T> admitted(clauses: List<CypherClause>, tracker: CypherWorkTracker?, action: () -> T): T {
-        val meter = tracker?.integrity ?: IntegrityMeter()
-        return context.withIntegrity(meter) {
-            validatePersistedDomains(sources, clauses, meter)
-            action()
-        }
+        validatePersistedDomains(sources, clauses) { tracker?.checkCancelled() }
+        return action()
     }
 
     internal fun execute(
@@ -151,7 +148,7 @@ class QueryPipeline private constructor(
         if (scope == null || scope.selectedSources == sources) return null
         val scoped = QueryPipeline(scope.selectedSources, qualified = true, workTrackingEnabled = workTrackingEnabled,
             graphSourceScopeApplied = true)
-        return scoped.context.withIntegrity(context.integrity) { scoped.execute(clauses, context.parameters, context.workTracker) }
+        return scoped.execute(clauses, context.parameters, context.workTracker)
     }
 
     private fun executeGeneralFallback(clauses: List<CypherClause>): CypherResult {

@@ -20,8 +20,7 @@ object PathFinder {
         val direction: Direction,
         val workTracker: CypherWorkTracker? = null,
         val edgePredicate: ((Edge) -> Boolean)? = null,
-        val nodePredicate: ((Node) -> Boolean)? = null,
-        val integrity: IntegrityMeter = workTracker?.integrity ?: IntegrityMeter()
+        val nodePredicate: ((Node) -> Boolean)? = null
     )
 
     internal class SearchState(
@@ -270,7 +269,7 @@ object PathFinder {
 
     private fun loadNode(graph: Graph, nodeId: NodeId, options: SearchOptions, referenced: Boolean = false): Node? {
         options.workTracker?.consume()
-        return readQueryNode(graph, nodeId, referenced, options.integrity)
+        return readQueryNode(graph, nodeId, referenced) { options.workTracker?.checkCancelled() }
     }
 
     private fun filteredEdges(
