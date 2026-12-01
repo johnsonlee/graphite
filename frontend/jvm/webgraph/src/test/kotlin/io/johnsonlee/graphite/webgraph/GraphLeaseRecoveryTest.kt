@@ -2,6 +2,8 @@ package io.johnsonlee.graphite.webgraph
 
 import com.sun.jna.Platform
 import org.junit.Assume.assumeTrue
+import java.io.UncheckedIOException
+import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -99,6 +101,47 @@ class GraphLeaseRecoveryTest {
         scan(parent)
         assertTrue(Files.notExists(session, NOFOLLOW_LINKS))
         assertTrue(Files.notExists(retired, NOFOLLOW_LINKS))
+    }
+
+    @Test fun unreadablePayloadSurvivesCloseAndScavengingUntilPermissionsRecover() = withParent { parent ->
+        assumeTrue("Permission denial requires an unprivileged owner", LeaseFileLock.effectiveUid() != 0)
+        val root = GraphLeaseRoots.create(parent)
+        val session = root.parent
+        assertTrue(session.fileName.toString().startsWith("session-"))
+        val retired = session.resolveSibling(session.fileName.toString().replaceFirst("session-", "retired-"))
+        val query = Files.createDirectory(root.resolve("query"))
+        val retainedQuery = retired.resolve(root.fileName).resolve("query")
+        Files.writeString(query.resolve("payload"), "must survive failed cleanup")
+        val readable = PosixFilePermissions.fromString("rwx------")
+        try {
+            Files.setPosixFilePermissions(query, PosixFilePermissions.fromString("---------"))
+            val failure = assertFailsWith<UncheckedIOException> { GraphLeaseRoots.remove(root) }
+            assertTrue(failure.cause is AccessDeniedException, failure.toString())
+            assertTrue(Files.isDirectory(retired, NOFOLLOW_LINKS))
+            assertNotNull(LeaseFileLock.tryAcquire(retired.resolve(".owner-v1"))).close()
+
+            // A subsequent scan must still provide a usable lease, without deleting
+            // the inaccessible retired generation or retaining its session lock.
+            val usable = GraphLeaseRoots.create(parent)
+            try {
+                Files.writeString(usable.resolve("payload"), "new lease works")
+                assertEquals("new lease works", Files.readString(usable.resolve("payload")))
+                assertTrue(Files.isDirectory(retired, NOFOLLOW_LINKS))
+                assertNotNull(LeaseFileLock.tryAcquire(retired.resolve(".owner-v1"))).close()
+            } finally {
+                GraphLeaseRoots.remove(usable)
+            }
+
+            Files.setPosixFilePermissions(retainedQuery, readable)
+            assertEquals("must survive failed cleanup", Files.readString(retainedQuery.resolve("payload")))
+            scan(parent)
+            assertTrue(Files.notExists(retired, NOFOLLOW_LINKS))
+        } finally {
+            // Restore access even if an assertion fails, so the fixture cannot poison later tests.
+            listOf(query, retainedQuery).filter { Files.exists(it, NOFOLLOW_LINKS) }.forEach {
+                Files.setPosixFilePermissions(it, readable)
+            }
+        }
     }
 
     @Test fun nativeLockRefusesSymlinksAndRemainsExclusiveUntilReleased() {

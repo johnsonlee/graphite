@@ -15,6 +15,7 @@ WINDOWS_TESTS = (
     'failedIdentificationRetainsItsCauseWhenCleanupAlsoFails',
     'missingPathReportsCreateFileFailureWithPathAndWin32Code',
     'fileRejectedAsDirectoryRetainsContentsAndCanBePinnedAsFile',
+    'nativeDeviceWithoutFileInformationIsRejectedWithoutBreakingRegularFileIdentity',
     'positionalIndexesKeepWireBytesForHolesDuplicatesAndInterleavedTags',
     'invalidSizePreservesExistingIndexBeforeOpeningIt',
     'headerFailurePropagatesTheOriginalErrorAndReleasesTheChannel',

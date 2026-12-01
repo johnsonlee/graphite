@@ -95,6 +95,26 @@ class WindowsFileIdentityTest {
         }
     }
 
+    @Test
+    fun nativeDeviceWithoutFileInformationIsRejectedWithoutBreakingRegularFileIdentity() {
+        assumeTrue("Requires the Windows kernel file-identity API", Platform.isWindows())
+        val file = Files.createTempFile("windows-identity-after-device", ".txt")
+        try {
+            Files.writeString(file, "preserve regular file")
+            val before = WindowsIdentity.pin(file, false).use { it.id }
+            // The real NT Null device can be opened but does not implement ordinary
+            // file attribute/identity queries. Do not substitute mocked identify calls.
+            val device = Path.of("""\\?\GLOBALROOT\Device\Null""")
+            val failure = assertFailsWith<IOException> { WindowsIdentity.pin(device, false).use { it.id } }
+            val prefix = Regex.escape("GetFileInformationByHandleEx failed (Win32 error ")
+            assertTrue(Regex("${prefix}[1-9][0-9]*\\)").matches(failure.message.orEmpty()), failure.message)
+            assertEquals(before, WindowsIdentity.pin(file, false).use { it.id })
+            assertEquals("preserve regular file", Files.readString(file))
+        } finally {
+            Files.delete(file)
+        }
+    }
+
     private fun saveGeneration(path: Path, value: Int) {
         val graph = DefaultGraph.Builder().apply { addNode(IntConstant(NodeId(0), value)) }.build()
         val source = V3Fixture.dataset()
