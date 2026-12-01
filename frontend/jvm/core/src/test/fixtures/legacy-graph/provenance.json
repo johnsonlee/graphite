@@ -1,0 +1,28 @@
+{
+  "contract": {
+    "path": "contract/old-core.jar",
+    "sha256": "a9e258a69093f4664afe04229b971129fce0b23ff35ba647fe0294a2c97a62ff",
+    "originalPath": "/private/tmp/graphite-worker-align.1iSYLIvO/product/frontend/jvm/core/build/libs/core-1.0.0-SNAPSHOT.jar",
+    "sourceCommit": "not independently bound; do not infer from current worktree",
+    "api": "Graph has no preservation method; legacy Kotlin abstract defaults and Graph$DefaultImpls present"
+  },
+  "historicalClient": {
+    "compiler": "Kotlin 2.0.21; default JVM-default disabled mode; default target1.8; JDK17 Java helper",
+    "classes": {
+      "classes/META-INF/main.kotlin_module": "cd37f0ff11ed517453c87cde2e22d2717f2c3597a42fbaa2b286278f7d569e08",
+      "classes/preservation/abi/OldClientGraph.class": "7ad15bb6e21cd5e65e0c05b052ba74c459601b043f792b7aeb3cb55700ea5546",
+      "classes/preservation/abi/OldClientKt.class": "d7ed3d8dce4e1ff78441f849028e117bfbd28c9da1c5caf94805ba1367f3e42f",
+      "classes/preservation/abi/OldDefaultCalls.class": "e89590984c303ebd8019902cde14708a209c6262971c598e48931b2f75690b6e"
+    },
+    "sources": {
+      "source/OldClient.kt": "ac3f176c739c38857c667c6d915e09f1b07310e64b4dd77fa10894bccd6fadc6",
+      "source/OldDefaultCalls.java": "ae0ce38eb8bea960313ec7354c53d4144664d1c208150d8ef28e9b985d0ee6fa"
+    },
+    "status": "pre-existing compiled bytes copied unchanged; not rebuilt in this task"
+  },
+  "supplementaryClient": {
+    "source": "source/LegacyDefaults.kt",
+    "status": "Compiled against the sealed old contract; five LegacyGraphAbiTest cases passed on JDK 17 with the current core runtime (2026-12-01). This is supplementary source, not historical bytecode.",
+    "purpose": "Generate ordinary old-contract default forwarding methods; runtime uses current core, never the contract jar"
+  }
+}

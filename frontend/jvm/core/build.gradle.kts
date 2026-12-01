@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 description = "Graphite Core - A graph-based static analysis framework"
 
 plugins {
@@ -45,4 +47,37 @@ tasks.processResources {
 // use JVM defaults and remain forwardable by recompiled Kotlin Graph delegation.
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     compilerOptions.freeCompilerArgs.add("-Xjvm-default=all-compatibility")
+}
+
+// Compile the supplementary client against the frozen OLD contract, never this project's main output.
+// Keep the historical client bytecode separately: its sources are documentation, not compilation inputs.
+val legacyGraphFixture = kotlin.target.compilations.create("legacyGraphFixture") {
+    val contract = layout.projectDirectory.file("src/test/fixtures/legacy-graph/contract/old-core.jar")
+    defaultSourceSet.kotlin.apply {
+        setSrcDirs(listOf("src/test/fixtures/legacy-graph/source"))
+        setIncludes(setOf("LegacyDefaults.kt"))
+    }
+    // Do not associate this compilation with main/test: only the old contract and external dependencies are visible.
+    compileDependencyFiles = files(contract, project.configurations.getByName("compileClasspath"))
+    compileTaskProvider.configure {
+        val options = compilerOptions as org.jetbrains.kotlin.gradle.dsl.KotlinJvmCompilerOptions
+        options.freeCompilerArgs.set(listOf("-Xjvm-default=disable"))
+        options.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        options.moduleName.set("legacy_graph_default_client")
+        doFirst {
+            val hash = MessageDigest.getInstance("SHA-256").digest(contract.asFile.readBytes())
+                .joinToString("") { "%02x".format(it) }
+            check(hash == "a9e258a69093f4664afe04229b971129fce0b23ff35ba647fe0294a2c97a62ff") {
+                "Legacy Graph contract changed"
+            }
+            check(compilerOptions.freeCompilerArgs.get() == listOf("-Xjvm-default=disable")) {
+                "Legacy fixture must retain the old compiler mode"
+            }
+        }
+    }
+}
+
+dependencies {
+    testImplementation(files("src/test/fixtures/legacy-graph/classes"))
+    testImplementation(files(legacyGraphFixture.output.classesDirs))
 }
