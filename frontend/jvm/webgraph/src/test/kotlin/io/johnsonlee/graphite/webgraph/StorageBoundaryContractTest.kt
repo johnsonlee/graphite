@@ -29,13 +29,13 @@ class StorageBoundaryContractTest {
         val double = DoubleConstant(NodeId(1), Math.PI)
         try {
             GraphStore.save(DefaultGraph.Builder().addNode(long).addNode(double).build(), root)
-            Files.delete(root.resolve("graph.nodeindex"))
-            ensureGraphNodeIndex(root)
+            Files.delete(root.graphFile("graph.nodeindex"))
+            ensureGraphNodeIndex(root.graphFiles())
             (GraphStore.loadMapped(root) as MappedWebGraphBackedGraph).use { graph ->
                 assertEquals(long, graph.node(long.id))
                 assertEquals(double, graph.node(double.id))
             }
-            assertTrue(Files.isRegularFile(root.resolve("graph.nodeindex")))
+            assertTrue(Files.isRegularFile(root.graphFile("graph.nodeindex")))
         } finally { root.toFile().deleteRecursively() }
     }
 
@@ -98,7 +98,7 @@ class StorageBoundaryContractTest {
                     state.stringTable.size(), 2, state.callSiteStringIndexContentIdentity(null),
                     state.stringTable, state.nodeOffsets.size
                 ) { state.nodeOffsets.offset(it) }
-                action(root.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE), context)
+                action(root.graphFile(GraphStore.CALL_SITE_STRING_INDEX_FILE), context)
             }
         } finally { root.toFile().deleteRecursively() }
     }

@@ -175,7 +175,7 @@ class GraphStructureRoundTripTest : GraphStoreTestFixture() {
         try {
             GraphStore.save(graph, dir)
 
-            assertTrue(Files.isRegularFile(dir.resolve("graph.resources")))
+            assertTrue(Files.isRegularFile(dir.graphFile("graph.resources")))
             assertEquals(emptyList(), GraphStore.load(dir).resources.list("**").toList())
         } finally {
             dir.toFile().deleteRecursively()
@@ -202,7 +202,7 @@ class GraphStructureRoundTripTest : GraphStoreTestFixture() {
         val dir = Files.createTempDirectory("webgraph-missing-resources-test")
         try {
             GraphStore.save(DefaultGraph.Builder().build(), dir)
-            Files.delete(dir.resolve("graph.resources"))
+            Files.delete(dir.graphFile("graph.resources"))
 
             val loaded = GraphStore.load(dir)
             assertTrue(loaded.resources.unavailableReason.orEmpty().contains("rebuild this graph"))
@@ -236,13 +236,13 @@ class GraphStructureRoundTripTest : GraphStoreTestFixture() {
         val source = root.resolve(mode.name)
         val copy = root.resolve("${mode.name}-copy")
         GraphStore.save(DefaultGraph.Builder().build(), source)
-        Files.delete(source.resolve("graph.resources"))
+        Files.delete(source.graphFile("graph.resources"))
         GraphStore.openDataset(source, mode).use { snapshot ->
             GraphStore.save(snapshot.graph, copy)
             GraphStore.save(snapshot.graph, source)
         }
         for (saved in listOf(source, copy)) {
-            assertTrue(Files.notExists(saved.resolve("graph.resources")), saved.toString())
+            assertTrue(Files.notExists(saved.graphFile("graph.resources")), saved.toString())
             GraphStore.openDataset(saved, mode).use { snapshot ->
                 assertTrue(snapshot.graph.resources.unavailableReason.orEmpty().contains("graph.resources"))
             }

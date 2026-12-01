@@ -6,6 +6,7 @@ allprojects {
     tasks.withType(Test).configureEach {
         if (project.name == 'webgraph' && name == 'test') {
             include '**/WindowsFileIdentityTest.class',
+                    '**/DirectoryGenerationTest.class',
                     '**/IndexOutputContractTest.class',
                     '**/BuildGraphPublicationTest.class',
                     '**/GraphLeaseRecoveryTest.class'

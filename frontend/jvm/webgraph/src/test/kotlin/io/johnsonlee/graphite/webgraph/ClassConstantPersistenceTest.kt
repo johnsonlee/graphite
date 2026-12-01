@@ -210,7 +210,7 @@ class ClassConstantPersistenceTest {
         val expected = listOf("Lfixture/Setup\$Payload;", "[Lfixture/Setup\$Payload;", "[[I")
         try {
             assertEquals(expected, graph.nodes(ClassConstant::class.java).map { it.value }.sorted().toList())
-            Files.createDirectories(directory)
+            Files.createDirectories(directory.toAbsolutePath().parent)
             GraphStore.save(graph, directory)
         } finally {
             (graph as? AutoCloseable)?.close()

@@ -108,7 +108,7 @@ class GraphHeaderCodecTest : GraphStoreTestFixture() {
         try {
             GraphStore.save(graph, dir)
             // Corrupt the metadata file
-            val metadataFile = dir.resolve("graph.metadata").toFile()
+            val metadataFile = dir.graphFile("graph.metadata").toFile()
             val bytes = metadataFile.readBytes()
             bytes[0] = 0x00 // corrupt magic
             metadataFile.writeBytes(bytes)

@@ -462,6 +462,8 @@ abstract class GraphStoreTestFixture {
 
     internal fun createLegacyV1GraphDir(): LegacyV1Fixture {
         val dir = Files.createTempDirectory("legacy-v1-graph")
+        // This oracle rewrites a deliberately flat legacy directory in the original wire format.
+        Files.delete(dir)
         val method = MethodDescriptor(TypeDescriptor("com.example.Foo"), "bar", emptyList(), TypeDescriptor("void"))
         val returnNode = ReturnNode(NodeId(1), method)
         val annotationNode = AnnotationNode(NodeId(2), "javax.annotation.Nullable", "com.example.Foo", "bar", mapOf("value" to "hello"))
@@ -619,3 +621,8 @@ internal fun rewriteCallSiteStringIndexChecksum(bytes: ByteArray) {
     check(input.position() == bytes.size - Long.SIZE_BYTES)
     input.putLong(checksum.value)
 }
+
+/** Physical codec assertions follow the generation selected at the time of access. */
+internal fun Path.graphFiles(): Path = DirectoryGeneration.read(this)?.let { resolve(it.child) } ?: this
+
+internal fun Path.graphFile(name: String): Path = graphFiles().resolve(name)

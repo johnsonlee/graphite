@@ -265,13 +265,13 @@ impl FactStore {
         }
     }
     pub fn base_binding(src: &GraphSource) -> Result<String, FactError> {
-        Ok(BoundBase::open(src)?.binding)
+        src.with_flat_source(|flat| Ok(BoundBase::open(flat)?.binding))
     }
     pub fn base_binding_controlled(
         src: &GraphSource,
         control: &dyn FactControl,
     ) -> Result<String, FactError> {
-        Ok(BoundBase::open_mode(src, false, control)?.binding)
+        src.with_flat_source(|flat| Ok(BoundBase::open_mode(flat, false, control)?.binding))
     }
     pub fn open(src: &GraphSource) -> Result<Option<Self>, FactError> {
         Self::open_controlled(src, &())
@@ -280,6 +280,9 @@ impl FactStore {
         src: &GraphSource,
         control: &dyn FactControl,
     ) -> Result<Option<Self>, FactError> {
+        src.with_flat_source(|flat| Self::open_flat(flat, control))
+    }
+    fn open_flat(src: &GraphSource, control: &dyn FactControl) -> Result<Option<Self>, FactError> {
         control.checkpoint(0, 0)?;
         let names = fact_names(src, control)?;
         let physical = match src {

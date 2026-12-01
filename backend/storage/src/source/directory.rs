@@ -232,7 +232,29 @@ impl Read for Positioned<'_> {
 }
 impl DirectorySnapshot {
     pub(super) fn capture(path: &Path) -> io::Result<Self> {
-        let root = Handle::from_path(path)?;
+        Self::capture_selected(path, false)
+    }
+    pub(super) fn capture_selected(path: &Path, for_query: bool) -> io::Result<Self> {
+        super::carrier::with_selected(path, |selected, anchor| {
+            let strict = match anchor {
+                Some(root) => Self::capture_tree(selected, root),
+                None => Self::capture_tree(selected, &Handle::from_path(selected)?),
+            };
+            #[cfg(unix)]
+            let strict = match strict {
+                Err(e) if for_query && Self::query_fallback_allowed(&e) => {
+                    Self::capture_for_query(selected, e)
+                }
+                result => result,
+            };
+            #[cfg(not(unix))]
+            let _ = for_query;
+            let mut snapshot = strict?;
+            snapshot.path = path.to_owned();
+            Ok(snapshot)
+        })
+    }
+    fn capture_tree(path: &Path, root: &Handle) -> io::Result<Self> {
         let mut snapshot = Self {
             query: None,
             fact_inventory_error: None,
@@ -249,7 +271,7 @@ impl DirectorySnapshot {
         snapshot.walk(path, "", &mut handles, &windows::Capture::new(path)?)?;
         #[cfg(not(any(unix, windows)))]
         snapshot.walk(path, "", &mut handles)?;
-        if root != Handle::from_path(path)? {
+        if *root != Handle::from_path(path)? {
             return Err(changed());
         }
         Ok(snapshot)

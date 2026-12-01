@@ -19,6 +19,8 @@ import kotlin.test.assertFails
 import kotlin.test.assertTrue
 
 class BuildGraphPublicationTest {
+    private fun physical(path: Path): Path = DirectoryGeneration.read(path)?.locate(path) ?: path
+
     private fun atTarget(block: (Path) -> Unit) {
         val temp = Files.createTempDirectory("test-build-generation")
         try { block(temp.resolve("graph")) } finally { temp.toFile().deleteRecursively() }
@@ -35,7 +37,7 @@ class BuildGraphPublicationTest {
             Files.writeString(path.resolve("META-INF/graphite.manifest"), "manifest")
             var observed: Path? = null
             val failure = assertFails {
-                withBuildVerificationCopy(path, setOf("graph.nodedata", "META-INF/graphite.manifest"), true) { view ->
+                withBuildVerificationCopy(path, setOf("graph.nodedata", "META-INF/graphite.manifest"), setOf("META-INF")) { view ->
                     observed = view
                     assertEquals(path.fileSystem, view.fileSystem)
                     assertEquals(path.parent, view.parent)
@@ -56,7 +58,7 @@ class BuildGraphPublicationTest {
     @Test
     fun failedPreviousGenerationValidationPreservesEveryOriginalByte() = atTarget { path ->
         GraphStore.newFactSession().use { GraphStore.saveBuild(graph(1), it, path, null) }
-        Files.writeString(path.resolve("graph.facts.catalog.sha256"), "wrong digest")
+        Files.writeString(physical(path).resolve("graph.facts.catalog.sha256"), "wrong digest")
         val before = Files.walk(path).use { entries -> entries.filter(Files::isRegularFile).toList() }
             .associate { path.relativize(it) to Files.readAllBytes(it) }
         val siblings = Files.list(path.parent).use { it.toList().toSet() }
@@ -167,8 +169,8 @@ class BuildGraphPublicationTest {
         GraphStore.openDataset(path).use { prior ->
             GraphStore.newFactSession().use { GraphStore.saveBuild(graph(2), it, path, null) }
             assertEquals(1, (prior.graph.node(NodeId(0)) as IntConstant).value)
-            assertTrue(Files.notExists(path.resolve("graph.folds.json")))
-            assertTrue(Files.notExists(manifest))
+            assertTrue(Files.notExists(physical(path).resolve("graph.folds.json")))
+            assertTrue(Files.notExists(physical(path).resolve("META-INF/graphite.manifest")))
             GraphStore.openDataset(path).use { assertEquals(2, (it.graph.node(NodeId(0)) as IntConstant).value) }
         }
     }
@@ -188,9 +190,9 @@ class BuildGraphPublicationTest {
         assertEquals("keep", Files.readString(path.resolve("graph.labels")))
         Files.delete(path.resolve("graph.labels"))
         GraphStore.newFactSession().use { GraphStore.saveBuild(graph(1), it, path, null) }
-        Files.writeString(path.resolve("graph.facts.catalog.sha256"), "wrong digest")
+        Files.writeString(physical(path).resolve("graph.facts.catalog.sha256"), "wrong digest")
         assertFails { GraphStore.newFactSession().use { GraphStore.saveBuild(graph(2), it, path, null) } }
-        assertEquals("wrong digest", Files.readString(path.resolve("graph.facts.catalog.sha256")))
+        assertEquals("wrong digest", Files.readString(physical(path).resolve("graph.facts.catalog.sha256")))
         assertFails { publishBuildGraph(Path.of(".")) { error("unexpected") } }
     }
 
@@ -206,7 +208,7 @@ class BuildGraphPublicationTest {
             lateinit var pinned: Path
             val reader = GraphFactSnapshots.load(path) { view -> pinned = view; GraphStore.loadGeneration(view, mode) }
             try {
-                assertTrue(Files.isSameFile(path.resolve("forward.graph"), pinned.resolve("forward.graph")))
+                assertTrue(Files.isSameFile(physical(path).resolve("forward.graph"), pinned.resolve("forward.graph")))
                 GraphStore.save(graph(9), path)
                 GraphStore.openDataset(path, mode).use { current ->
                     assertTrue(current.graph.incoming(NodeId(0)).none())
@@ -227,21 +229,21 @@ class BuildGraphPublicationTest {
         val expected = """{"version":1,"folds":[],"statementsRemoved":0,"methods":[]}"""
         for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
             GraphStore.save(graph(1), path)
-            Files.writeString(path.resolve(FOLD_REPORT_FILE), expected)
+            Files.writeString(physical(path).resolve(FOLD_REPORT_FILE), expected)
             GraphStore.openDataset(path, mode).use { old ->
                 val copy = path.resolveSibling("copy-$mode")
                 GraphStore.save(old.graph, path)
-                assertEquals(expected, Files.readString(path.resolve(FOLD_REPORT_FILE)))
+                assertEquals(expected, Files.readString(physical(path).resolve(FOLD_REPORT_FILE)))
                 GraphStore.save(graph(2), path)
-                assertTrue(Files.notExists(path.resolve(FOLD_REPORT_FILE)))
-                Files.writeString(path.resolve(FOLD_REPORT_FILE), "report from another generation")
+                assertTrue(Files.notExists(physical(path).resolve(FOLD_REPORT_FILE)))
+                Files.writeString(physical(path).resolve(FOLD_REPORT_FILE), "report from another generation")
                 GraphStore.save(old.graph, copy)
-                assertEquals(expected, Files.readString(copy.resolve(FOLD_REPORT_FILE)))
-                Files.writeString(copy.resolve(FOLD_REPORT_FILE), "unrelated destination report")
+                assertEquals(expected, Files.readString(physical(copy).resolve(FOLD_REPORT_FILE)))
+                Files.writeString(physical(copy).resolve(FOLD_REPORT_FILE), "unrelated destination report")
                 GraphStore.save(old.graph, copy)
-                assertEquals(expected, Files.readString(copy.resolve(FOLD_REPORT_FILE)))
+                assertEquals(expected, Files.readString(physical(copy).resolve(FOLD_REPORT_FILE)))
                 GraphStore.newFactSession().use { GraphStore.saveBuild(graph(3), it, copy, null) }
-                assertTrue(Files.notExists(copy.resolve(FOLD_REPORT_FILE)))
+                assertTrue(Files.notExists(physical(copy).resolve(FOLD_REPORT_FILE)))
             }
         }
     }
@@ -291,30 +293,22 @@ class BuildGraphPublicationTest {
     }
 
     @Test
-    fun lateUnrelatedEntriesAreRestoredOrRetainedDependingOnPublicGenerationOwnership() {
-        for (interferes in listOf(false, true)) atTarget { path ->
-            Files.createDirectory(path)
-            var first = true
-            var backup: Path? = null
-            val failure = assertFails {
-                publishBuildGraph(path, { stage, target ->
-                    ExclusiveGraphRename.current().exchange(stage, target)
-                    if (first) {
-                        first = false
-                        backup = stage
-                        Files.writeString(stage.resolve("late-note"), "original")
-                        if (interferes) Files.writeString(target.resolve("another-writer"), "new")
-                    }
-                }) { }
+    fun lateUserFilesAndAChangedPublicSlotSurviveFailedPublication() {
+        for (changeSlot in listOf(false, true)) atTarget { path ->
+            GraphStore.save(graph(1), path)
+            val staged = path.resolveSibling("source")
+            GraphStore.save(graph(2), staged)
+            val original = Files.readAllBytes(path.resolve(GraphStore.NODE_DATA_FILE))
+            val changed = original.clone().apply { this[lastIndex] = (last() + 1).toByte() }
+            assertFails {
+                publishBuildGraph(path) { next ->
+                    copyGraphEntries(staged, next)
+                    if (changeSlot) Files.write(path.resolve(GraphStore.NODE_DATA_FILE), changed)
+                    else Files.writeString(path.resolve("late-note"), "retain")
+                }
             }
-            if (interferes) {
-                assertEquals("original", Files.readString(requireNotNull(backup).resolve("late-note")))
-                assertEquals("new", Files.readString(path.resolve("another-writer")))
-                assertTrue(failure.message.orEmpty().contains(requireNotNull(backup).toString()))
-            } else {
-                assertEquals("original", Files.readString(path.resolve("late-note")))
-                assertTrue(Files.notExists(requireNotNull(backup)))
-            }
+            assertContentEquals(if (changeSlot) changed else original, Files.readAllBytes(path.resolve(GraphStore.NODE_DATA_FILE)))
+            if (!changeSlot) assertEquals("retain", Files.readString(path.resolve("late-note")))
         }
     }
 }

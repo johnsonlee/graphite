@@ -148,9 +148,9 @@ class BranchDefinitionPersistenceTest {
         assertEquals(emptyList(), loaded.localDefinitionsFor(fixture.localId))
     }
 
-    private fun sidecar(dir: Path): Path = dir.resolve(GraphStore.BRANCH_DEFINITIONS_FILE)
+    private fun sidecar(dir: Path): Path = dir.graphFile(GraphStore.BRANCH_DEFINITIONS_FILE)
 
-    private fun metadata(dir: Path): Path = dir.resolve("graph.metadata")
+    private fun metadata(dir: Path): Path = dir.graphFile("graph.metadata")
 
     private val preamble = NodeSerializer.BRANCH_DEFINITIONS_PREAMBLE_BYTES
 
@@ -393,9 +393,11 @@ class BranchDefinitionPersistenceTest {
 
     /** Every persisted file is byte-identical except the two that carry the side attribution. */
     private fun assertOnlyAttributionDiffers(dir: Path, other: Path) {
-        val names = Files.list(dir).use { files -> files.filter { Files.isRegularFile(it) }.map { it.fileName.toString() }.toList() }
+        val names = Files.list(dir.graphFiles()).use { files ->
+            files.filter { Files.isRegularFile(it) }.map { it.fileName.toString() }.toList()
+        }
         for (name in names) {
-            val identical = Files.readAllBytes(dir.resolve(name)).contentEquals(Files.readAllBytes(other.resolve(name)))
+            val identical = Files.readAllBytes(dir.graphFile(name)).contentEquals(Files.readAllBytes(other.graphFile(name)))
             if (name == GraphStore.BRANCH_DEFINITIONS_FILE || name == "graph.metadata") {
                 assertFalse(identical, "$name must differ: it carries the side attribution")
             } else {

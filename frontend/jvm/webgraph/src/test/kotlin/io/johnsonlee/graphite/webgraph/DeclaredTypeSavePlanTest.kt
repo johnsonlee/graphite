@@ -103,8 +103,8 @@ class DeclaredTypeSavePlanTest {
                     assertEquals(table, restored.declaredTypes())
                     GraphStore.save(restored, dir)
                     assertEquals(HEADER_BASE + 5, header(dir))
-                    assertEquals(table, DeclaredTypeStore.load(dir))
-                    assertEquals(-1, StringTable.load(dir).findId(descriptor))
+                    assertEquals(table, DeclaredTypeStore.load(dir.graphFiles()))
+                    assertEquals(-1, StringTable.load(dir.graphFiles()).findId(descriptor))
                 } finally { (restored as? AutoCloseable)?.close() }
             }
         }
@@ -147,13 +147,13 @@ class DeclaredTypeSavePlanTest {
 
     private fun saveVersion(graph: Graph, dir: Path, version: Int) {
         when (version) {
-            3 -> GraphStore.saveLegacyDeclaredTypesV3(graph, dir)
-            4 -> GraphStore.saveLegacyDeclaredTypesV4(graph, dir)
+            3 -> GraphStore.saveLegacyDeclaredTypesV3(graph, dir.graphFiles())
+            4 -> GraphStore.saveLegacyDeclaredTypesV4(graph, dir.graphFiles())
             else -> GraphStore.save(graph, dir)
         }
     }
 
-    private fun header(dir: Path): Int = ByteBuffer.wrap(Files.readAllBytes(dir.resolve("graph.types"))).int
+    private fun header(dir: Path): Int = ByteBuffer.wrap(Files.readAllBytes(dir.graphFile("graph.types"))).int
 
     private fun directory(block: (Path) -> Unit) {
         val dir = Files.createTempDirectory("declared-type-save-plan")

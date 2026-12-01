@@ -163,8 +163,8 @@ class MappedIndexContractTest : GraphStoreTestFixture() {
         val dir = Files.createTempDirectory("method-index-contract")
         try {
             GraphStore.save(DefaultGraph.Builder().addMethod(method).build(), dir)
-            val strings = StringTable.load(dir)
-            val bytes = ByteBuffer.wrap(Files.readAllBytes(dir.resolve("graph.metadata")))
+            val strings = StringTable.load(dir.graphFiles())
+            val bytes = ByteBuffer.wrap(Files.readAllBytes(dir.graphFile("graph.metadata")))
             val index = MappedMethodIndex.build(bytes, strings, 1)
             assertEquals(listOf(method), index.methods(MethodPattern()).toList())
             assertEquals(emptyList(), index.methods(MethodPattern(parameterTypes = List(40) { "java.*" })).toList())

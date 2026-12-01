@@ -46,8 +46,8 @@ class CallSiteOrdinalPersistenceTest {
             assertEquals(0, graph.typedCallSiteScans, "ordinal persistence reuses the node-data pass")
             val sidecar =
                 CallSiteOrdinals.load(
-                    dir.resolve(GraphStore.CALL_SITE_ORDINALS_FILE),
-                    readCallSiteOrdinalBinding(dir.resolve("graph.metadata")))
+                    dir.graphFile(GraphStore.CALL_SITE_ORDINALS_FILE),
+                    readCallSiteOrdinalBinding(dir.graphFile("graph.metadata")))
             assertEquals(565, sidecar.size)
             // Entries 255/256 and 511/512 sit on opposite sides of sidecar blocks.
             for (id in listOf(1027, 1030, 2138, 2141)) assertEquals(allCalls.single { it.id.value == id }.ordinal, sidecar[id])
@@ -78,8 +78,8 @@ class CallSiteOrdinalPersistenceTest {
             val calls = listOf(call(0, null), call(7, null, NodeId(0)))
             val graph = EncounterGraph(calls)
             GraphStore.save(graph, dir)
-            assertFalse(Files.exists(dir.resolve(GraphStore.CALL_SITE_ORDINALS_FILE)))
-            assertNull(readCallSiteOrdinalBinding(dir.resolve("graph.metadata")))
+            assertFalse(Files.exists(dir.graphFile(GraphStore.CALL_SITE_ORDINALS_FILE)))
+            assertNull(readCallSiteOrdinalBinding(dir.graphFile("graph.metadata")))
             assertRoundTrip(dir, calls)
             assertEquals(0, graph.typedCallSiteScans)
         }
@@ -160,10 +160,10 @@ class CallSiteOrdinalPersistenceTest {
                 IntArray(sites.size) { sites[it].id.value },
                 IntArray(sites.size) { checkNotNull(sites[it].ordinal) },
                 IntArray(sites.size) { sites[it].origin?.value ?: NO_ORIGIN })
-        assertContentEquals(reference.bytes, Files.readAllBytes(dir.resolve(GraphStore.CALL_SITE_ORDINALS_FILE)))
-        val binding = readCallSiteOrdinalBinding(dir.resolve("graph.metadata"))
+        assertContentEquals(reference.bytes, Files.readAllBytes(dir.graphFile(GraphStore.CALL_SITE_ORDINALS_FILE)))
+        val binding = readCallSiteOrdinalBinding(dir.graphFile("graph.metadata"))
         assertContentEquals(reference.digest, binding)
-        val sidecar = CallSiteOrdinals.load(dir.resolve(GraphStore.CALL_SITE_ORDINALS_FILE), binding)
+        val sidecar = CallSiteOrdinals.load(dir.graphFile(GraphStore.CALL_SITE_ORDINALS_FILE), binding)
         for (site in sites) {
             assertEquals(site.ordinal, sidecar[site.id.value])
             assertEquals(site.origin, sidecar.origin(site.id.value))

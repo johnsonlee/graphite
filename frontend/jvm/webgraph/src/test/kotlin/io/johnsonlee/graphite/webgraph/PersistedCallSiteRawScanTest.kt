@@ -72,7 +72,7 @@ class PersistedCallSiteRawScanTest : GraphStoreTestFixture() {
         try {
             System.clearProperty(GraphStore.MAPPED_CALL_SITE_INDEX_PREPARATION_PROPERTY)
             GraphStore.save(graph, dir, prepareCallSiteStringIndex = true)
-            val indexFile = dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)
+            val indexFile = dir.graphFile(GraphStore.CALL_SITE_STRING_INDEX_FILE)
             assertTrue(Files.isRegularFile(indexFile))
 
             (GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph).use { loaded ->
@@ -397,7 +397,7 @@ class PersistedCallSiteRawScanTest : GraphStoreTestFixture() {
         val dir = Files.createTempDirectory("webgraph-split-raw-index")
         try {
             GraphStore.save(graph, dir, prepareCallSiteStringIndex = true)
-            assertTrue(Files.isRegularFile(dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)))
+            assertTrue(Files.isRegularFile(dir.graphFile(GraphStore.CALL_SITE_STRING_INDEX_FILE)))
             System.clearProperty(GraphStore.MAPPED_CALL_SITE_INDEX_PREPARATION_PROPERTY)
             (GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph).use { loaded ->
                 assertFalse(loaded.isCallSiteStringIndexInitialized())

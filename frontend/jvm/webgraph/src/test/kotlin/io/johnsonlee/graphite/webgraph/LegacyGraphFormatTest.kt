@@ -73,7 +73,7 @@ class LegacyGraphFormatTest : GraphStoreTestFixture() {
             assertEquals("hello", loadedNode.values["value"])
             assertEquals("hello", loaded.memberAnnotations("com.example.Foo", "bar")["javax.annotation.Nullable"]!!["value"])
 
-            Files.deleteIfExists(fixture.dir.resolve("graph.nodeindex"))
+            Files.deleteIfExists(fixture.dir.graphFile("graph.nodeindex"))
             val mapped = GraphStore.load(fixture.dir, GraphStore.LoadMode.MAPPED)
             try {
                 val mappedNode = mapped.node(fixture.annotationNode.id) as AnnotationNode
@@ -86,10 +86,10 @@ class LegacyGraphFormatTest : GraphStoreTestFixture() {
             try {
                 GraphStore.save(loaded, migratedDir)
 
-                DataInputStream(migratedDir.resolve("graph.nodedata").toFile().inputStream()).use { dis ->
+                DataInputStream(migratedDir.graphFile("graph.nodedata").toFile().inputStream()).use { dis ->
                     assertEquals(NodeSerializer.FORMAT_VERSION, NodeSerializer.readHeader(dis, NodeSerializer.MAGIC_NODEDATA))
                 }
-                DataInputStream(migratedDir.resolve("graph.metadata").toFile().inputStream()).use { dis ->
+                DataInputStream(migratedDir.graphFile("graph.metadata").toFile().inputStream()).use { dis ->
                     assertEquals(NodeSerializer.FORMAT_VERSION, NodeSerializer.readHeader(dis, NodeSerializer.MAGIC_METADATA))
                 }
 

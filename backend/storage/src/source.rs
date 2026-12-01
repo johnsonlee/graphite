@@ -7,6 +7,7 @@ use memmap2::Mmap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod carrier;
 mod directory;
 pub(crate) use directory::Backing;
 pub use directory::DirectorySnapshot;
@@ -33,7 +34,14 @@ impl GraphSource {
         let meta =
             std::fs::metadata(path).map_err(|e| SourceError::Io(path.display().to_string(), e))?;
         if meta.is_dir() {
-            Ok(GraphSource::Dir(path.to_path_buf()))
+            let source = GraphSource::Dir(path.to_path_buf());
+            if carrier::is_carrier(path)
+                .map_err(|e| SourceError::Io(path.display().to_string(), e))?
+            {
+                source.into_query_source()
+            } else {
+                Ok(source)
+            }
         } else {
             Ok(GraphSource::Container(Container::open(path)?))
         }
@@ -41,7 +49,11 @@ impl GraphSource {
 
     /// Capture the immutable publication's file objects before loading or leasing it.
     pub fn capture(path: &Path) -> Result<Self, SourceError> {
-        Self::open(path)?.into_captured()
+        if path.is_dir() {
+            Self::Dir(path.to_owned()).into_captured()
+        } else {
+            Self::open(path)?.into_captured()
+        }
     }
     pub(crate) fn into_captured(self) -> Result<Self, SourceError> {
         match self {
@@ -64,21 +76,33 @@ impl GraphSource {
     /// A query can use a stable subset even if an unrelated directory entry is
     /// unreadable. Physical copies and fingerprints still require a full capture.
     pub(crate) fn into_query_source(self) -> Result<Self, SourceError> {
-        #[cfg(unix)]
         if let Self::Dir(path) = self {
-            let strict = Self::Dir(path.clone()).into_captured();
-            return match strict {
-                Err(SourceError::Io(_, error))
-                    if DirectorySnapshot::query_fallback_allowed(&error) =>
-                {
-                    DirectorySnapshot::capture_for_query(&path, error)
-                        .map(Self::CapturedDirectory)
-                        .map_err(|e| SourceError::Io(path.display().to_string(), e))
-                }
+            let take = || DirectorySnapshot::capture_selected(&path, true);
+            let result = match take() {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => take(),
                 result => result,
             };
+            return result
+                .map(Self::CapturedDirectory)
+                .map_err(|e| SourceError::Io(path.display().to_string(), e));
         }
         self.into_captured()
+    }
+
+    /// Keep raw-directory callers on one selected physical graph while their
+    /// operation acquires its own backing files. A captured source already owns them.
+    pub(crate) fn with_flat_source<T>(
+        &self,
+        mut read: impl FnMut(&Self) -> Result<T, crate::facts::FactError>,
+    ) -> Result<T, crate::facts::FactError> {
+        if let Self::Dir(logical) = self {
+            return carrier::with_retry(
+                logical,
+                |error| matches!(error, crate::facts::FactError::Io(e) if e.kind() == std::io::ErrorKind::NotFound),
+                |selected, _| read(&Self::Dir(selected.to_owned())),
+            );
+        }
+        read(self)
     }
 
     pub fn fingerprint(&self) -> Result<String, ContainerError> {
@@ -120,15 +144,17 @@ impl GraphSource {
                 d.bytes(name).map_err(|e| (self.describe(name), e))
             }
             GraphSource::Dir(d) => {
-                let path = d.join(name);
-                let file = match File::open(&path) {
-                    Ok(f) => f,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                    Err(e) => return Err((path.display().to_string(), e)),
-                };
-                map_file(&file)
-                    .map(Some)
-                    .map_err(|e| (path.display().to_string(), e))
+                let shown = d.join(name).display().to_string();
+                carrier::with_selected(d, |selected, _| {
+                    let path = selected.join(name);
+                    let file = match File::open(&path) {
+                        Ok(f) => f,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                        Err(e) => return Err(e),
+                    };
+                    map_file(&file).map(Some)
+                })
+                .map_err(|e| (shown, e))
             }
         }
     }

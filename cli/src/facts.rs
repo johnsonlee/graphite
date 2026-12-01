@@ -562,28 +562,10 @@ fn copy_graph(source: &GraphSource, output: &Path) -> Result<(), Box<dyn std::er
             }
             container.unpack(output)?;
         }
-        GraphSource::Dir(directory) => copy_directory(directory, output)?,
-        GraphSource::CapturedDirectory(snapshot) => snapshot.copy_to(output)?,
-    }
-    Ok(())
-}
-
-fn copy_directory(source: &Path, output: &Path) -> std::io::Result<()> {
-    std::fs::create_dir(output)?;
-    for entry in std::fs::read_dir(source)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        let destination = output.join(entry.file_name());
-        if kind.is_dir() {
-            copy_directory(&entry.path(), &destination)?;
-        } else if kind.is_file() {
-            std::fs::copy(entry.path(), destination)?;
-        } else {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "graph copy refuses symlinks and special files",
-            ));
+        GraphSource::Dir(directory) => {
+            return copy_graph(&GraphSource::capture(directory)?, output)
         }
+        GraphSource::CapturedDirectory(snapshot) => snapshot.copy_to(output)?,
     }
     Ok(())
 }
@@ -642,7 +624,7 @@ mod tests {
         std::fs::create_dir_all(source.join("extension")).unwrap();
         std::fs::write(source.join("extension/unknown"), b"opaque\0payload").unwrap();
         let output = root.path().join("output");
-        copy_directory(&source, &output).unwrap();
+        copy_graph(&GraphSource::Dir(source.clone()), &output).unwrap();
         assert_eq!(
             std::fs::read(output.join("extension/unknown")).unwrap(),
             b"opaque\0payload"

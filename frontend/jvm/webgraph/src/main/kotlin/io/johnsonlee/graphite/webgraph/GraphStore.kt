@@ -473,7 +473,7 @@ object GraphStore {
     fun save(graph: Graph, dir: Path, compressionThreads: Int = 2, prepareCallSiteStringIndex: Boolean) {
         val retained = graph.preservation()?.preservedGraph(graph) ?: graph
         if (GraphFactSnapshots.preserve(retained, dir)) return
-        publishBuildGraph(dir, ExclusiveGraphRename.current()::exchange, allowExistingFacts = false) { stage ->
+        publishBuildGraph(dir, allowExistingFacts = false) { stage ->
             saveGraphFiles(retained, stage, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION)
             GraphFactSnapshots.copyFoldReport(retained, stage)
         }
@@ -515,7 +515,7 @@ object GraphStore {
 
     /** Publish a CLI rebuild and its fold report as one directory generation. */
     fun saveBuild(graph: Graph, session: FactBuildSession, dir: Path, foldReport: String?) {
-        buildWithSession(graph, session, 2, true, foldReport) { publishBuildGraph(dir, it) }
+        buildWithSession(graph, session, 2, true, foldReport) { publishBuildGraph(dir, write = it) }
     }
 
     private fun buildWithSession(
@@ -662,7 +662,7 @@ object GraphStore {
 
     internal fun collectMetadata(graph: Graph): GraphMetadata = GraphMetadataCollector(graph).collect()
 
-    fun ensureNodeIndex(dir: Path) = ensureGraphNodeIndex(dir)
+    fun ensureNodeIndex(dir: Path) = DirectoryGeneration.capture(dir, ::ensureGraphNodeIndex)
 
     internal fun buildNodeIndex(nodeDataPath: Path, nodeIndexPath: Path, stringTable: StringTable) =
         buildGraphNodeIndex(nodeDataPath, nodeIndexPath, stringTable)

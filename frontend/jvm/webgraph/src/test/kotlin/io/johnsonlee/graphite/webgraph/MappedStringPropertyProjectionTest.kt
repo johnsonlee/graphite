@@ -46,7 +46,7 @@ class MappedStringPropertyProjectionTest {
                         assertFalse(mapped.isMappedCallSiteStringIndexViewInitialized())
                         assertEquals(0L, mapped.callSiteStringIndexLookupCount())
                         assertEquals(0, mapped.rawProjectionMatchCount())
-                        assertEquals(prepared, Files.exists(dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)))
+                        assertEquals(prepared, Files.exists(dir.graphFile(GraphStore.CALL_SITE_STRING_INDEX_FILE)))
                     }
                 }
             }
@@ -77,8 +77,8 @@ class MappedStringPropertyProjectionTest {
             }
             // Deliberately invalidate only an irrelevant field, after saving all valid indexes.
             // Full node decoding must fail; raw class/name projection must never consult this id.
-            val offset = MappedNodeOffsetIndex.load(dir.resolve("graph.nodeoffsets")).offset(0)
-            RandomAccessFile(dir.resolve("graph.nodedata").toFile(), "rw").use { data ->
+            val offset = MappedNodeOffsetIndex.load(dir.graphFile("graph.nodeoffsets")).offset(0)
+            RandomAccessFile(dir.graphFile("graph.nodedata").toFile(), "rw").use { data ->
                 val nodeHeader = Int.SIZE_BYTES + Byte.SIZE_BYTES
                 val callerReturnIndex = 3 + calls.first().caller.parameterTypes.size
                 data.seek(offset + nodeHeader + callerReturnIndex * Int.SIZE_BYTES)

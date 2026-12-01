@@ -70,13 +70,13 @@ class GraphNodeIndexStoreTest : GraphStoreTestFixture() {
         try {
             val built = StringTable.build(listOf("beta", "alpha"), dir)
             assertEquals(0, built.indexOf("alpha"))
-            val loaded = StringTable.load(dir)
+            val loaded = StringTable.load(dir.graphFiles())
             assertEquals("alpha", loaded.get(0))
             assertEquals(-1, loaded.indexOf("alpha"))
             assertContentEquals(built.contentIdentity(), loaded.contentIdentity())
 
-            Files.delete(dir.resolve(StringTable.CONTENT_IDENTITY_FILE_NAME))
-            val legacyLoaded = StringTable.load(dir)
+            Files.delete(dir.graphFile(StringTable.CONTENT_IDENTITY_FILE_NAME))
+            val legacyLoaded = StringTable.load(dir.graphFiles())
             assertContentEquals(built.contentIdentity(), legacyLoaded.contentIdentity())
         } finally {
             dir.toFile().deleteRecursively()
@@ -167,13 +167,13 @@ class GraphNodeIndexStoreTest : GraphStoreTestFixture() {
         try {
             GraphStore.save(builder.build(), dir)
 
-            val offsets = MappedNodeOffsetIndex.load(dir.resolve("graph.nodeoffsets"))
+            val offsets = MappedNodeOffsetIndex.load(dir.graphFile("graph.nodeoffsets"))
             assertEquals(4, offsets.size)
             assertTrue(offsets.offset(first.id.value) >= 0L)
             assertEquals(-1L, offsets.offset(1))
             assertTrue(offsets.offset(second.id.value) > offsets.offset(first.id.value))
 
-            val typeIndex = MappedNodeTypeIndex.load(dir.resolve("graph.typeindex"))
+            val typeIndex = MappedNodeTypeIndex.load(dir.graphFile("graph.typeindex"))
             assertEquals(2L, typeIndex.count(IntConstant::class.java))
             val intIds = typeIndex.ids(IntConstant::class.java)
             assertEquals(listOf(0, 2), intIds.toList().sorted())
@@ -234,7 +234,7 @@ class GraphNodeIndexStoreTest : GraphStoreTestFixture() {
         try {
             GraphStore.save(graph, dir)
 
-            val prefix = BinIO.loadInts(dir.resolve("graph.labelprefix").toString())
+            val prefix = BinIO.loadInts(dir.graphFile("graph.labelprefix").toString())
             val maxNodeId = graph.nodes(Node::class.java).maxOf { it.id.value }
             assertEquals(maxNodeId + 2, prefix.size)
             assertEquals(graph.edgeCount(), prefix.last().toLong())
@@ -246,7 +246,7 @@ class GraphNodeIndexStoreTest : GraphStoreTestFixture() {
                 (loaded as Closeable).close()
             }
 
-            Files.delete(dir.resolve("graph.labelprefix"))
+            Files.delete(dir.graphFile("graph.labelprefix"))
             val loadedWithoutPrefix = GraphStore.loadMapped(dir)
             try {
                 assertGraphOperations(graph, loadedWithoutPrefix)
@@ -264,13 +264,13 @@ class GraphNodeIndexStoreTest : GraphStoreTestFixture() {
         val dir = Files.createTempDirectory("webgraph-rebuild-mapped-index-test")
         try {
             GraphStore.save(graph, dir)
-            Files.delete(dir.resolve("graph.nodeoffsets"))
-            Files.delete(dir.resolve("graph.typeindex"))
+            Files.delete(dir.graphFile("graph.nodeoffsets"))
+            Files.delete(dir.graphFile("graph.typeindex"))
 
             val loaded = GraphStore.loadMapped(dir)
             try {
-                assertTrue(Files.exists(dir.resolve("graph.nodeoffsets")))
-                assertTrue(Files.exists(dir.resolve("graph.typeindex")))
+                assertTrue(Files.exists(dir.graphFile("graph.nodeoffsets")))
+                assertTrue(Files.exists(dir.graphFile("graph.typeindex")))
                 assertGraphOperations(graph, loaded)
             } finally {
                 (loaded as Closeable).close()
@@ -284,14 +284,14 @@ class GraphNodeIndexStoreTest : GraphStoreTestFixture() {
     fun `mapped node indexes reject invalid headers and ranges`() {
         val dir = Files.createTempDirectory("webgraph-invalid-mapped-index-test")
         try {
-            val offsetIndex = dir.resolve("graph.nodeoffsets")
+            val offsetIndex = dir.graphFile("graph.nodeoffsets")
             DataOutputStream(offsetIndex.toFile().outputStream()).use { dos ->
                 NodeSerializer.writeHeader(dos, NodeSerializer.MAGIC_NODEOFFSETS)
                 dos.writeInt(-1)
             }
             assertFailsWith<IllegalArgumentException> { MappedNodeOffsetIndex.load(offsetIndex) }
 
-            val typeIndex = dir.resolve("graph.typeindex")
+            val typeIndex = dir.graphFile("graph.typeindex")
             DataOutputStream(typeIndex.toFile().outputStream()).use { dos ->
                 NodeSerializer.writeHeader(dos, NodeSerializer.MAGIC_TYPEINDEX)
                 dos.writeInt(-1)

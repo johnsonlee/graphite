@@ -38,7 +38,7 @@ class MappedNodeOccurrenceTest {
             }
             GraphStore.save(nodes.build(), dir)
             val starts = mutableListOf<Long>()
-            RandomAccessFile(dir.resolve(NODE_INDEX_FILE).toFile(), "rw").use { index ->
+            RandomAccessFile(dir.graphFile(NODE_INDEX_FILE).toFile(), "rw").use { index ->
                 index.seek(Int.SIZE_BYTES.toLong())
                 assertEquals(owners.size, index.readInt())
                 for (owner in owners) {
@@ -47,14 +47,14 @@ class MappedNodeOccurrenceTest {
                     starts.add(index.readLong())
                 }
             }
-            RandomAccessFile(dir.resolve(NODE_OFFSETS_FILE).toFile(), "rw").use { offsets ->
+            RandomAccessFile(dir.graphFile(NODE_OFFSETS_FILE).toFile(), "rw").use { offsets ->
                 offsets.seek(Int.SIZE_BYTES.toLong())
                 val slots = targets.keys.max() + 1
                 offsets.writeInt(slots)
                 repeat(slots) { id -> offsets.writeLong(targets[id]?.let { starts[it] + 1 } ?: 0L) }
                 offsets.setLength(offsets.filePointer)
             }
-            RandomAccessFile(dir.resolve(TYPE_INDEX_FILE).toFile(), "rw").use { index ->
+            RandomAccessFile(dir.graphFile(TYPE_INDEX_FILE).toFile(), "rw").use { index ->
                 index.seek(Int.SIZE_BYTES.toLong())
                 repeat(index.readInt()) {
                     val entryTag = index.readUnsignedByte()
@@ -124,7 +124,7 @@ class MappedNodeOccurrenceTest {
             }
             GraphStore.save(ordered, dir)
             // The second half starts with an absent current lookup but retains all its historical postings.
-            RandomAccessFile(dir.resolve(NODE_OFFSETS_FILE).toFile(), "rw").use { offsets ->
+            RandomAccessFile(dir.graphFile(NODE_OFFSETS_FILE).toFile(), "rw").use { offsets ->
                 offsets.seek(NODE_OFFSET_DATA_START + count.toLong() / 2 * Long.SIZE_BYTES)
                 offsets.writeLong(0)
             }
@@ -169,21 +169,21 @@ class MappedNodeOccurrenceTest {
                 override fun <T : Node> nodes(type: Class<T>): Sequence<T> = graph.nodes(type).sortedBy { it.id.value }
             }
             GraphStore.save(ordered, dir)
-            RandomAccessFile(dir.resolve(NODE_INDEX_FILE).toFile(), "rw").use { index ->
+            RandomAccessFile(dir.graphFile(NODE_INDEX_FILE).toFile(), "rw").use { index ->
                 index.seek(NODE_OFFSET_DATA_START.toLong() + Int.SIZE_BYTES + 1 + Long.SIZE_BYTES)
                 assertEquals(1, index.readInt())
                 assertEquals(LegacyNodeTags.TAG_INT_CONSTANT, index.readUnsignedByte())
                 index.seek(index.filePointer - Int.SIZE_BYTES - 1)
                 index.writeInt(0)
             }
-            RandomAccessFile(dir.resolve(NODE_OFFSETS_FILE).toFile(), "rw").use { offsets ->
+            RandomAccessFile(dir.graphFile(NODE_OFFSETS_FILE).toFile(), "rw").use { offsets ->
                 offsets.seek(NODE_OFFSET_DATA_START.toLong() + Long.SIZE_BYTES)
                 val current = offsets.readLong()
                 offsets.seek(NODE_OFFSET_DATA_START.toLong())
                 offsets.writeLong(current)
                 offsets.writeLong(0)
             }
-            RandomAccessFile(dir.resolve(TYPE_INDEX_FILE).toFile(), "rw").use { index ->
+            RandomAccessFile(dir.graphFile(TYPE_INDEX_FILE).toFile(), "rw").use { index ->
                 index.seek(Int.SIZE_BYTES.toLong())
                 repeat(index.readInt()) {
                     val tag = index.readUnsignedByte()

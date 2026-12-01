@@ -220,6 +220,9 @@ pub(crate) fn valid_name(name: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+const ARCHIVED_CARRIER: &str =
+    "directory generation carrier inside archive; unpack it and open the resulting directory";
+
 impl Container {
     pub fn open(path: &Path) -> Result<Container, ContainerError> {
         let shown = path.display().to_string();
@@ -376,7 +379,23 @@ impl Container {
         }
         Ok(buf)
     }
+    // A legacy recursive packer can store a directory carrier and its children
+    // verbatim. Physical verify/unpack remain valid, but flat semantic lookup
+    // cannot select the nested generation inside that archive.
+    fn contains_directory_carrier(&self) -> Result<bool, ContainerError> {
+        match self.entry("graph.nodedata") {
+            Some(entry) => Ok(self.entry_prefix(entry, 4)? == b"GRN\xff"),
+            None => Ok(false),
+        }
+    }
     pub(crate) fn pin_fact_seal(&mut self) -> Result<(), ContainerError> {
+        if self.contains_directory_carrier()? {
+            return Err(ContainerError::Entry(
+                self.shown(),
+                "graph.nodedata".into(),
+                ARCHIVED_CARRIER.into(),
+            ));
+        }
         if self.captured_fact_seal.is_none() {
             if let Some(entry) = self.entry(crate::facts::SEAL_NAME) {
                 self.captured_fact_seal = Some(Bytes::owned(self.entry_prefix(entry, 66)?));
@@ -394,6 +413,13 @@ impl Container {
         control: &dyn crate::facts::FactControl,
     ) -> Result<Option<Manifest>, crate::facts::FactError> {
         use crate::facts::FactError;
+        control.checkpoint(0, 0)?;
+        if self
+            .contains_directory_carrier()
+            .map_err(|e| FactError::Integrity(e.to_string()))?
+        {
+            return Err(FactError::Unsupported(ARCHIVED_CARRIER.into()));
+        }
         let Some(entry) = self.entry(MANIFEST_NAME) else {
             return Ok(None);
         };
@@ -751,6 +777,11 @@ pub fn fingerprint_of(path: &Path) -> Result<String, ContainerError> {
             .fingerprint()
             .unwrap_or_else(|| container.file_sha256()));
     }
+    crate::source::carrier::with_selected(path, |flat, _| Ok(fingerprint_flat(flat)))
+        .map_err(|e| ContainerError::Io(path.display().to_string(), e))?
+}
+
+fn fingerprint_flat(path: &Path) -> Result<String, ContainerError> {
     let mut manifest = Manifest::default();
     for (name, file) in walk(path)? {
         if name == MANIFEST_NAME {
@@ -1013,19 +1044,32 @@ impl<W: Write> Writer<W> {
 /// Pack every file under `dir` into the container `out`, written to a sibling
 /// temporary file and renamed into place, so `out` is complete or absent.
 pub fn pack(dir: &Path, out: &Path) -> Result<PackReport, ContainerError> {
-    let files = walk(dir)?;
-    if files.is_empty() {
-        return Err(ContainerError::Format(
-            dir.display().to_string(),
-            "directory has no files to pack".into(),
-        ));
-    }
-    pack_files(&files, out)
+    let staged = crate::source::carrier::with_selected(dir, |selected, _| {
+        Ok(walk(selected).and_then(|files| {
+            if files.is_empty() {
+                return Err(ContainerError::Format(
+                    dir.display().to_string(),
+                    "directory has no files to pack".into(),
+                ));
+            }
+            prepare_graph_pack(&files, out)
+        }))
+    })
+    .map_err(|e| ContainerError::Io(dir.display().to_string(), e))??;
+    publish_pack(staged, out)
 }
 
 /// Pack the named files (archive name, path) into the container `out`; see [`pack`].
 /// The set must carry every [`REQUIRED_ENTRIES`] name: a container is a graph.
 pub fn pack_files(files: &[(String, PathBuf)], out: &Path) -> Result<PackReport, ContainerError> {
+    let staged = prepare_graph_pack(files, out)?;
+    publish_pack(staged, out)
+}
+
+fn prepare_graph_pack(
+    files: &[(String, PathBuf)],
+    out: &Path,
+) -> Result<StagedPack, ContainerError> {
     let missing = missing_required(files.iter().map(|(name, _)| name.as_str()));
     if !missing.is_empty() {
         return Err(ContainerError::Format(
@@ -1033,14 +1077,24 @@ pub fn pack_files(files: &[(String, PathBuf)], out: &Path) -> Result<PackReport,
             format!("not a graph: missing {}", missing.join(", ")),
         ));
     }
-    pack_files_unchecked(files, out)
+    stage_pack(files, out)
 }
 
 /// [`pack_files`] without the required-entry check, for archives that are not graphs.
+#[cfg(test)]
 fn pack_files_unchecked(
     files: &[(String, PathBuf)],
     out: &Path,
 ) -> Result<PackReport, ContainerError> {
+    publish_pack(stage_pack(files, out)?, out)
+}
+
+struct StagedPack {
+    container: tempfile::TempPath,
+    report: PackReport,
+}
+
+fn stage_pack(files: &[(String, PathBuf)], out: &Path) -> Result<StagedPack, ContainerError> {
     let shown = out.display().to_string();
     if files.is_empty() {
         return Err(ContainerError::Format(shown, "nothing to pack".into()));
@@ -1105,14 +1159,13 @@ fn pack_files_unchecked(
         },
     );
 
-    let tmp = out.with_file_name(format!(
-        "{}.tmp-{}",
-        out.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id()
-    ));
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let temp = pack_temporary(parent).map_err(|e| ContainerError::Io(shown.clone(), e))?;
+    let (file, tmp) = temp.into_parts();
     let result = (|| -> Result<(u64, String), ContainerError> {
-        let file =
-            File::create(&tmp).map_err(|e| ContainerError::Io(tmp.display().to_string(), e))?;
         let io = |e| ContainerError::Io(tmp.display().to_string(), e);
         let mut w = Writer {
             out: BufWriter::with_capacity(1 << 20, file),
@@ -1160,38 +1213,51 @@ fn pack_files_unchecked(
         w.out.get_ref().sync_all().map_err(io)?;
         Ok((w.pos, hex(&w.sha.finalize())))
     })();
-    let (bytes, file_sha256) = match result {
-        Ok(done) => done,
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
-    };
-    if let Err(e) = std::fs::rename(&tmp, out) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(ContainerError::Io(shown, e));
-    }
-    // The digest file names the container without a directory, as `sha256sum` does
-    // when run beside it, and lands atomically like the container itself.
-    let digest_file = digest_path(out);
-    let digest_tmp = digest_path(&tmp);
-    let line = format!(
-        "{file_sha256}  {}\n",
-        out.file_name().unwrap_or_default().to_string_lossy()
-    );
-    std::fs::write(&digest_tmp, line)
-        .and_then(|()| std::fs::rename(&digest_tmp, &digest_file))
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&digest_tmp);
-            ContainerError::Io(digest_file.display().to_string(), e)
-        })?;
-    Ok(PackReport {
-        entries: planned.len(),
-        bytes,
-        fingerprint,
-        file_sha256,
-        digest_file,
+    let (bytes, file_sha256) = result?;
+    Ok(StagedPack {
+        container: tmp,
+        report: PackReport {
+            entries: planned.len(),
+            bytes,
+            fingerprint,
+            file_sha256,
+            digest_file: digest_path(out),
+        },
     })
+}
+
+fn pack_temporary(parent: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    builder.prefix(".graphite-pack-").tempfile_in(parent)
+}
+
+fn publish_pack(staged: StagedPack, out: &Path) -> Result<PackReport, ContainerError> {
+    let StagedPack { container, report } = staged;
+    let parent = container
+        .parent()
+        .expect("sibling temporary path has parent")
+        .to_owned();
+    container
+        .persist(out)
+        .map_err(|e| ContainerError::Io(out.display().to_string(), e.error))?;
+    let write_digest = || -> std::io::Result<()> {
+        let mut temp = pack_temporary(&parent)?;
+        writeln!(
+            temp,
+            "{}  {}",
+            report.file_sha256,
+            out.file_name().unwrap_or_default().to_string_lossy()
+        )?;
+        temp.persist(&report.digest_file).map_err(|e| e.error)?;
+        Ok(())
+    };
+    write_digest().map_err(|e| ContainerError::Io(report.digest_file.display().to_string(), e))?;
+    Ok(report)
 }
 
 #[cfg(test)]

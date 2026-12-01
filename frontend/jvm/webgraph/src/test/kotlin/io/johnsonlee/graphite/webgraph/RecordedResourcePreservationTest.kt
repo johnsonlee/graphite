@@ -16,7 +16,7 @@ import org.junit.rules.TemporaryFolder
 class RecordedResourcePreservationTest {
     @get:Rule val temporary = TemporaryFolder()
 
-    private fun file(dir: Path) = dir.resolve("graph.resources")
+    private fun file(dir: Path) = dir.graphFile("graph.resources")
 
     private fun encoded(vararg entries: Triple<String, String, ByteArray>): ByteArray = ByteArrayOutputStream().also { buffer ->
         DataOutputStream(buffer).use { out ->

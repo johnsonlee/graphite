@@ -59,7 +59,7 @@ class PersistedCallSiteValidationTest : GraphStoreTestFixture() {
         try {
             System.clearProperty(GraphStore.MAPPED_CALL_SITE_INDEX_PREPARATION_PROPERTY)
             GraphStore.save(graph, dir, prepareCallSiteStringIndex = true)
-            val indexFile = dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)
+            val indexFile = dir.graphFile(GraphStore.CALL_SITE_STRING_INDEX_FILE)
             val bytes = Files.readAllBytes(indexFile)
             val mapped = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
             val callerUniqueCount = mapped.getInt(4 * Int.SIZE_BYTES + CALL_SITE_STRING_INDEX_CONTENT_IDENTITY_BYTES)
@@ -294,7 +294,7 @@ class PersistedCallSiteValidationTest : GraphStoreTestFixture() {
             assertEquals(expected, prefixIds.toSet())
             assertEquals(matchCount, prefixIds.size)
 
-            val indexFile = dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)
+            val indexFile = dir.graphFile(GraphStore.CALL_SITE_STRING_INDEX_FILE)
             val corruptIndex = Files.readAllBytes(indexFile)
             val header = ByteBuffer.wrap(corruptIndex).order(ByteOrder.BIG_ENDIAN)
             val callerUniqueCount = header.getInt(4 * Int.SIZE_BYTES + CALL_SITE_STRING_INDEX_CONTENT_IDENTITY_BYTES)

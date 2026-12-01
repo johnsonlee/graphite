@@ -141,7 +141,7 @@ class DeclaredTypeTextSummaryTest {
             val table = DeclaredTypeTable(listOf(DeclaredType("class", "DeclarationOnly")),
                 mapOf(MemberTypeKey("Owner", "field", "Ljava/lang/Object;") to 0), emptyMap(), emptyMap())
             GraphStore.save(DefaultGraph.Builder().apply { setDeclaredTypes(table) }.build(), directory)
-            block(DeclaredTypeStore.load(directory))
+            block(DeclaredTypeStore.load(directory.graphFiles()))
         } finally {
             directory.toFile().deleteRecursively()
         }

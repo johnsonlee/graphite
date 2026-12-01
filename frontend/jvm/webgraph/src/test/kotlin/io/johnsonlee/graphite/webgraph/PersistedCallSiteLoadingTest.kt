@@ -53,7 +53,7 @@ class PersistedCallSiteLoadingTest : GraphStoreTestFixture() {
         try {
             System.clearProperty(property)
             GraphStore.save(graph, dir, prepareCallSiteStringIndex = true)
-            val indexFile = dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)
+            val indexFile = dir.graphFile(GraphStore.CALL_SITE_STRING_INDEX_FILE)
             assertTrue(Files.isRegularFile(indexFile))
             val persistedModificationTime = Files.getLastModifiedTime(indexFile)
             val projectionRestored = GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph

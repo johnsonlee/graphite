@@ -66,14 +66,14 @@ class LegacyQueryFrameTest {
             assertFailsWith<GraphIntegrityException> { reader.validateNodeRecords(setOf(CallSiteNode::class.java)) {} }
         }
         assertFailsWith<GraphIntegrityException> { GraphStore.load(dir, GraphStore.LoadMode.EAGER) }
-        Files.delete(dir.resolve(NODE_INDEX_FILE))
-        assertFailsWith<GraphIntegrityException> { ensureGraphNodeIndex(dir) }
-        assertFalse(Files.exists(dir.resolve(NODE_INDEX_FILE)))
+        Files.delete(dir.graphFile(NODE_INDEX_FILE))
+        assertFailsWith<GraphIntegrityException> { ensureGraphNodeIndex(dir.graphFiles()) }
+        assertFalse(Files.exists(dir.graphFile(NODE_INDEX_FILE)))
     }
 
     @Test
     fun `checked access distinguishes aliases holes and embedded dangling or malformed references`() = saved { dir ->
-        val offsets = dir.resolve(NODE_OFFSETS_FILE)
+        val offsets = dir.graphFile(NODE_OFFSETS_FILE)
         RandomAccessFile(offsets.toFile(), "rw").use { file ->
             file.seek(NODE_OFFSET_DATA_START + 3L * Long.SIZE_BYTES)
             val original = file.readLong()
@@ -109,12 +109,12 @@ class LegacyQueryFrameTest {
             builder.addNode(IntConstant(id, 42))
             val stored = dir.resolve("stored")
             (builder.build() as io.johnsonlee.graphite.graph.MmapGraph).use { GraphStore.save(it, stored) }
-            val index = stored.resolve(NODE_INDEX_FILE)
+            val index = stored.graphFile(NODE_INDEX_FILE)
             val original = Files.readAllBytes(index)
             Files.delete(index)
-            ensureGraphNodeIndex(stored)
+            ensureGraphNodeIndex(stored.graphFiles())
             kotlin.test.assertContentEquals(original, Files.readAllBytes(index))
-            RandomAccessFile(stored.resolve(GraphStore.NODE_DATA_FILE).toFile(), "rw").use {
+            RandomAccessFile(stored.graphFile(GraphStore.NODE_DATA_FILE).toFile(), "rw").use {
                 it.seek(NODE_OFFSET_DATA_START + Int.SIZE_BYTES.toLong())
                 assertEquals(LegacyNodeTags.TAG_CALL_SITE_NODE, it.readUnsignedByte())
                 it.seek(NODE_OFFSET_DATA_START + 45L)
@@ -163,7 +163,7 @@ class LegacyQueryFrameTest {
 
     @Test
     fun `an out of order occurrence index keeps IDs and tags attached to physical starts`() = saved { dir ->
-        val path = dir.resolve(NODE_INDEX_FILE)
+        val path = dir.graphFile(NODE_INDEX_FILE)
         val bytes = Files.readAllBytes(path)
         val header = NODE_OFFSET_DATA_START
         val width = Int.SIZE_BYTES + 1 + Long.SIZE_BYTES
@@ -183,7 +183,7 @@ class LegacyQueryFrameTest {
 
     @Test
     fun `index rebuild rejects an impossible occurrence count and checked reads reject an offset before the data header`() = saved { dir ->
-        val index = dir.resolve(NODE_INDEX_FILE)
+        val index = dir.graphFile(NODE_INDEX_FILE)
         val original = Files.readAllBytes(index)
         RandomAccessFile(index.toFile(), "rw").use {
             it.seek(Int.SIZE_BYTES.toLong())
@@ -334,9 +334,9 @@ class LegacyQueryFrameTest {
     }
 
     private fun changeCall(dir: Path, field: Int, value: Int) {
-        val offsets = ByteBuffer.wrap(Files.readAllBytes(dir.resolve(NODE_OFFSETS_FILE)))
+        val offsets = ByteBuffer.wrap(Files.readAllBytes(dir.graphFile(NODE_OFFSETS_FILE)))
         val offset = offsets.getLong(NODE_OFFSET_DATA_START + 3 * Long.SIZE_BYTES) - 1
-        RandomAccessFile(dir.resolve(GraphStore.NODE_DATA_FILE).toFile(), "rw").use { file ->
+        RandomAccessFile(dir.graphFile(GraphStore.NODE_DATA_FILE).toFile(), "rw").use { file ->
             file.seek(offset + field)
             file.writeInt(value)
         }

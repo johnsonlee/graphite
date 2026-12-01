@@ -16,6 +16,7 @@ import java.nio.file.Path
 import javax.tools.ToolProvider
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -121,7 +122,7 @@ class BuildFoldCommandTest {
     }
 
     @Test
-    fun `a build without rules removes the report an earlier build left in the output directory`() {
+    fun `a build without rules does not retain the earlier build report in the selected generation`() {
         compileFixture()
         val folds = root.resolve("folds.json").also {
             Files.writeString(
@@ -132,12 +133,23 @@ class BuildFoldCommandTest {
         }
         assertEquals(0, run("--fold", folds.toString()).third)
         assertTrue(Files.exists(output.resolve(FoldConfig.REPORT_FILE)))
+        val expectedReport = Files.readAllBytes(output.resolve(FoldConfig.REPORT_FILE))
+        GraphStore.openDataset(output).use { folded ->
+            val saved = root.resolve("folded-generation")
+            GraphStore.save(folded.graph, saved)
+            assertContentEquals(expectedReport, Files.readAllBytes(saved.resolve(FoldConfig.REPORT_FILE)))
+        }
         val (_, err, code) = run()
         assertEquals(0, code, err)
-        assertFalse(Files.exists(output.resolve(FoldConfig.REPORT_FILE)), "a report describes the build that wrote it")
-        val callees = GraphStore.load(output).nodes<CallSiteNode>()
-            .filter { it.caller.name == "run" }.map { it.callee.name }.sorted().toList()
-        assertEquals(listOf("always", "on", "treatment"), callees, "the graph is the unfolded one")
+        GraphStore.openDataset(output).use { current ->
+            // Save the selected generation through the public preservation path, not the retained old root files.
+            val saved = root.resolve("current-generation")
+            GraphStore.save(current.graph, saved)
+            assertFalse(Files.exists(saved.resolve(FoldConfig.REPORT_FILE)), "a report describes the build that wrote it")
+            val callees = current.graph.nodes<CallSiteNode>()
+                .filter { it.caller.name == "run" }.map { it.callee.name }.sorted().toList()
+            assertEquals(listOf("always", "on", "treatment"), callees, "the graph is the unfolded one")
+        }
     }
 
     @Test

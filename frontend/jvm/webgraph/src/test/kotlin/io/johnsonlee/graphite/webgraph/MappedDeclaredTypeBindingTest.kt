@@ -38,7 +38,9 @@ class MappedDeclaredTypeBindingTest {
         val binding = assertNotNull(graph.declaredTypeBinding())
         val expected = binding.memberTypeId(returned)
         val countAt = mapped.context.nodeOffsets.offset(returned.id.value) + Int.SIZE_BYTES + 1 + 2 * Int.SIZE_BYTES
-        java.nio.channels.FileChannel.open(dir.resolve(GraphStore.NODE_DATA_FILE), java.nio.file.StandardOpenOption.WRITE).use { channel ->
+        java.nio.channels.FileChannel.open(
+            dir.graphFile(GraphStore.NODE_DATA_FILE), java.nio.file.StandardOpenOption.WRITE
+        ).use { channel ->
             val original = mapped.context.mappedNodeData.getInt(countAt.toInt())
             try {
                 for (count in listOf(-1, 100_000, Int.MAX_VALUE)) {
@@ -126,7 +128,7 @@ class MappedDeclaredTypeBindingTest {
 
         // The table-side lookup by string IDs: an unbound member, a string that names no type, an array type.
         val ids = assertNotNull((table.types as MappedDeclaredTypeIds).binding())
-        val strings = StringTable.load(dir)
+        val strings = StringTable.load(dir.graphFiles())
         val holder = strings.findId("fixture.ids.Holder")
         assertTrue(holder >= 0 && strings.findId("items") >= 0 && strings.findId("java.util.List") >= 0)
         assertEquals(
@@ -190,9 +192,10 @@ class MappedDeclaredTypeBindingTest {
         for (method in graph.methods(MethodPattern())) {
             val handle = method.declarationHandle
             val fromIds = ids.methodShape(
-                StringTable.load(dir).findId(method.declaringClass.className), StringTable.load(dir).findId(method.name),
-                method.parameterTypes.map { StringTable.load(dir).findId(it.className) }.toIntArray(),
-                StringTable.load(dir).findId(method.returnType.className)
+                StringTable.load(dir.graphFiles()).findId(method.declaringClass.className),
+                StringTable.load(dir.graphFiles()).findId(method.name),
+                method.parameterTypes.map { StringTable.load(dir.graphFiles()).findId(it.className) }.toIntArray(),
+                StringTable.load(dir.graphFiles()).findId(method.returnType.className)
             )
             assertEquals(fromIds, presence.methodShape(handle), method.signature)
             assertEquals(fromIds, binding.methodShape(method), method.signature)
@@ -212,7 +215,7 @@ class MappedDeclaredTypeBindingTest {
 
     @Test
     fun `a presence sidecar of another table reads as absent and a corrupted one refuses`() = fixture { dir, graph ->
-        val file = dir.resolve(DeclaredPresence.FILE_NAME)
+        val file = dir.graphFile(DeclaredPresence.FILE_NAME)
         val original = Files.readAllBytes(file)
         Files.write(file, byteArrayOf(0, 1, 2))
         assertNull(presence(dir, graph), "a truncated header cannot carry a declaration presence answer")
@@ -238,13 +241,13 @@ class MappedDeclaredTypeBindingTest {
         Files.write(file, original)
         val nodeBits = nodeBits(graph)
         val methods = methodCount(graph)
-        assertFailsWith<IllegalStateException> { DeclaredPresence.load(dir, nodeBits + 1, methods) }
-        assertFailsWith<IllegalStateException> { DeclaredPresence.load(dir, nodeBits, methods + 1) }
+        assertFailsWith<IllegalStateException> { DeclaredPresence.load(dir.graphFiles(), nodeBits + 1, methods) }
+        assertFailsWith<IllegalStateException> { DeclaredPresence.load(dir.graphFiles(), nodeBits, methods + 1) }
         // Without the layout binding no sidecar is accepted, however well it hashes.
-        val properties = Files.readString(dir.resolve(ForwardProperties.FILE_NAME))
-        ForwardProperties.write(dir, mapOf(ForwardProperties.NODE_LAYOUT_KEY to null))
+        val properties = Files.readString(dir.graphFile(ForwardProperties.FILE_NAME))
+        ForwardProperties.write(dir.graphFiles(), mapOf(ForwardProperties.NODE_LAYOUT_KEY to null))
         assertNull(presence(dir, graph))
-        Files.writeString(dir.resolve(ForwardProperties.FILE_NAME), properties)
+        Files.writeString(dir.graphFile(ForwardProperties.FILE_NAME), properties)
         assertNotNull(presence(dir, graph))
         // Without the file, the binding has no per-node answer and the lookups decide.
         Files.delete(file)
@@ -281,7 +284,7 @@ class MappedDeclaredTypeBindingTest {
     }
 
     /** The sidecar as the mapped loader reads it: covering the graph's node id capacity and its methods. */
-    private fun presence(dir: Path, graph: Graph) = DeclaredPresence.load(dir, nodeBits(graph), methodCount(graph))
+    private fun presence(dir: Path, graph: Graph) = DeclaredPresence.load(dir.graphFiles(), nodeBits(graph), methodCount(graph))
 
     private fun nodeBits(graph: Graph) = graph.nodes(Node::class.java).maxOf { it.id.value } + 1
 

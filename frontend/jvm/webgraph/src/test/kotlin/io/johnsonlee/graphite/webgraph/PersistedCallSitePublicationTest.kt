@@ -44,7 +44,7 @@ class PersistedCallSitePublicationTest : GraphStoreTestFixture() {
         try {
             System.clearProperty(property)
             GraphStore.save(graph, dir)
-            assertFalse(Files.exists(dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)))
+            assertFalse(Files.exists(dir.graphFile(GraphStore.CALL_SITE_STRING_INDEX_FILE)))
             val loaded = GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph
             try {
                 assertFalse(loaded.persistPreparedCallSiteStringIndex())
@@ -73,12 +73,12 @@ class PersistedCallSitePublicationTest : GraphStoreTestFixture() {
                 .build()
         val predicate = StringPropertyPredicate("caller_class", StringValueTransform.LOWERCASE, StringMatchMode.CONTAINS, "target")
         val dir = Files.createTempDirectory("webgraph-lazy-callsite-index-migration")
-        val indexFile = dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)
         val property = GraphStore.MAPPED_CALL_SITE_INDEX_PREPARATION_PROPERTY
         val previous = System.getProperty(property)
         try {
             System.clearProperty(property)
             GraphStore.save(graph, dir)
+            val indexFile = dir.graphFile(GraphStore.CALL_SITE_STRING_INDEX_FILE)
             assertFalse(Files.exists(indexFile))
 
             val migrated = GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph
@@ -221,7 +221,7 @@ class PersistedCallSitePublicationTest : GraphStoreTestFixture() {
                 assertTrue(retainedAfterFirstQuery > retainedBefore)
                 val structuralBytes = loadedGraphs.map { loaded -> loaded.callSiteStringIndexBytes() }
                 assertTrue(structuralBytes.all { bytes -> bytes > 1024L * 1024L })
-                assertFalse(Files.exists(dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)))
+                assertFalse(Files.exists(dir.graphFile(GraphStore.CALL_SITE_STRING_INDEX_FILE)))
 
                 repeat(3) {
                     assertTrue(executor.execute(query).rows.isEmpty())
@@ -231,7 +231,7 @@ class PersistedCallSitePublicationTest : GraphStoreTestFixture() {
             } finally {
                 loadedGraphs.forEach(MappedWebGraphBackedGraph::close)
             }
-            assertTrue(Files.isRegularFile(dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)))
+            assertTrue(Files.isRegularFile(dir.graphFile(GraphStore.CALL_SITE_STRING_INDEX_FILE)))
             assertEquals(retainedBefore, MappedCallSiteStringIndexMemoryBudget.retainedBytes())
 
             (GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph).use { repaired ->
@@ -270,7 +270,7 @@ class PersistedCallSitePublicationTest : GraphStoreTestFixture() {
             GraphStore.save(graph, dir)
             (GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph).use { loaded ->
                 assertTrue(loaded.prepareCallSiteStringIndex())
-                assertFalse(Files.exists(dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)))
+                assertFalse(Files.exists(dir.graphFile(GraphStore.CALL_SITE_STRING_INDEX_FILE)))
                 Thread.currentThread().interrupt()
                 try {
                     assertFailsWith<CancellationException> { loaded.releaseStringPropertyDisjunctionCache() }
@@ -279,7 +279,7 @@ class PersistedCallSitePublicationTest : GraphStoreTestFixture() {
                     Thread.interrupted()
                 }
                 assertFalse(loaded.isCallSiteStringIndexInitialized())
-                assertFalse(Files.exists(dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)))
+                assertFalse(Files.exists(dir.graphFile(GraphStore.CALL_SITE_STRING_INDEX_FILE)))
             }
             assertEquals(retainedBefore, MappedCallSiteStringIndexMemoryBudget.retainedBytes())
         } finally {

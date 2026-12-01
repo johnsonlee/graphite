@@ -37,6 +37,7 @@ jobs:
       run: >-
         .\gradlew.bat -I .github/scripts/platform-tests.gradle :webgraph:test
         --tests "*WindowsFileIdentityTest"
+        --tests "*DirectoryGenerationTest"
         --tests "*IndexOutputContractTest"
         --tests "*BuildGraphPublicationTest.sameSourceFactSaveIsIdempotentAndRejectsUnrelatedChangesOrDifferentTargets"
         :webgraph:koverBinaryReport :webgraph:koverXmlReport
@@ -60,6 +61,13 @@ jobs:
           'rejectedWritesKeepEveryByteInsideTheDeclaredExtent',
           'sameSourceQualifiedSaveChecksTheDirectoryObjectEvenWhenAllFilesAreHardLinks',
           'retainedDatasetReadsItsGenerationAfterTwoExclusiveDirectoryRenames',
+          'physicalCopyAndSealPreserveInterprocessWriterExclusion',
+          'carrierSelectsTheOneDeclaredFlatGeneration',
+          'flatPreparationKeepsAReadableAndCommittedUpdatesSelectExactlyOneGeneration',
+          'cancelledPreparationPreservesFlatDataAndUnrecognizedControls',
+          'flatGraphWithAbandonedPreparationAndAttachmentsCanBeResavedAndRebuilt',
+          'captureReselectsOnlyAfterObservedCarrierSwitch',
+          'missingNestedAndMalformedCarriersNeverFallBackToLegacyFiles',
           'atomicCarrierReplacementKeepsEagerFactSnapshot',
           'atomicCarrierReplacementKeepsMappedFactSnapshot',
           'ordinaryOpenStreamReadsOriginalBytesAcrossCarrierReplacementOrExplicitDenial',

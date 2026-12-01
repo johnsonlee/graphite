@@ -99,8 +99,10 @@ internal object GraphFactSnapshots {
     fun load(dir: Path, loader: (Path) -> Graph): Graph {
         if (!Files.isDirectory(dir)) return loader(dir)
         val source = dir.toAbsolutePath().normalize()
-        val key = Files.readAttributes(source, BasicFileAttributes::class.java).fileKey()
-        return loadPinned(source, key, loader)
+        return DirectoryGeneration.capture(source) { physical ->
+            val key = Files.readAttributes(physical, BasicFileAttributes::class.java).fileKey()
+            loadPinned(physical, key, loader)
+        }
     }
 
     internal fun loadPinned(source: Path, key: Any?, loader: (Path) -> Graph): Graph {
@@ -124,7 +126,8 @@ internal object GraphFactSnapshots {
     }
 
     internal fun loadCaptured(
-        source: Path, key: Any?, retained: ReaderGeneration, owner: WindowsIdentityHandle? = null, loader: (Path) -> Graph
+        source: Path, key: Any?, retained: ReaderGeneration, owner: WindowsIdentityHandle? = null,
+        loader: (Path) -> Graph
     ): Graph {
         val pinned = retained.root
         val view = retained.view
@@ -234,11 +237,14 @@ internal object GraphFactSnapshots {
     fun preserve(graph: Graph, target: Path): Boolean {
         val lease = synchronized(snapshots) { snapshots[graph] }?.takeIf { it.factBearing } ?: return false
         if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-            keepFactGeneration(target, lease.sourceKey) {
-                lease.retained.verifySource(target)
-                lease.checkedDataset(target).validateAll(lease.supplied)
-                PersistedResourceStore.validateIfPresent(target)
+            val selection = DirectoryGeneration.read(target)
+            val selected = selection?.locate(target) ?: target
+            keepFactGeneration(selected, lease.sourceKey) {
+                lease.retained.verifySource(selected)
+                lease.checkedDataset(selected).validateAll(lease.supplied)
+                PersistedResourceStore.validateIfPresent(selected)
             }
+            require(DirectoryGeneration.read(target)?.child == selection?.child) { "Graph generation changed during save" }
         } else {
             publishFactGraph(target) { stage ->
                 copyGraphEntries(lease.dir, stage)

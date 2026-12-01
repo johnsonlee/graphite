@@ -388,13 +388,13 @@ class DeclaredTypePersistenceTest {
             assertEquals(listOf(first), method.parameterTypes)
             assertEquals(first, method.returnType)
             val output = System.getenv("GRAPHITE_TYPES_FIXTURE")?.let(Path::of) ?: dir.resolve("graph")
-            Files.createDirectories(output)
+            Files.createDirectories(output.toAbsolutePath().parent)
             GraphStore.save(graph, output)
-            assertEquals(0x47545905, ByteBuffer.wrap(Files.readAllBytes(output.resolve("graph.types"))).int)
+            assertEquals(0x47545905, ByteBuffer.wrap(Files.readAllBytes(output.graphFile("graph.types"))).int)
             // The key summary beside the table is what the native reader would compute from it.
-            val keys = DecodedDeclaredKeys.decode(Files.readAllBytes(output.resolve(DeclaredKeySummaryBuilder.FILE_NAME)))
+            val keys = DecodedDeclaredKeys.decode(Files.readAllBytes(output.graphFile(DeclaredKeySummaryBuilder.FILE_NAME)))
             assertContentEquals(
-                MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(output.resolve("graph.types"))), keys.typesDigest
+                MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(output.graphFile("graph.types"))), keys.typesDigest
             )
             assertEquals(types.fields.size.toLong(), keys.fieldCount)
             assertEquals(types.methods.size.toLong(), keys.methodCount)
@@ -402,7 +402,7 @@ class DeclaredTypePersistenceTest {
             assertTrue(keys.partitions.all { it != null && it[1].count > 0 }, "the compiled fixture binds every kind")
             val legacy = System.getenv("GRAPHITE_TYPES_V1_FIXTURE")?.let(Path::of) ?: dir.resolve("legacy")
             Files.createDirectories(legacy)
-            Files.list(output).use { files ->
+            Files.list(output.graphFiles()).use { files ->
                 files.filter(Files::isRegularFile).forEach { path ->
                     Files.copy(path, legacy.resolve(path.fileName), StandardCopyOption.REPLACE_EXISTING)
                 }
@@ -410,7 +410,7 @@ class DeclaredTypePersistenceTest {
             DeclaredTypeWireFixture.write(legacy, types, 1)
             val version2 = System.getenv("GRAPHITE_TYPES_V2_FIXTURE")?.let(Path::of) ?: dir.resolve("version2")
             Files.createDirectories(version2)
-            Files.list(output).use { files ->
+            Files.list(output.graphFiles()).use { files ->
                 files.filter(Files::isRegularFile).forEach { path ->
                     Files.copy(path, version2.resolve(path.fileName), StandardCopyOption.REPLACE_EXISTING)
                 }
@@ -472,7 +472,7 @@ class DeclaredTypePersistenceTest {
     @Test
     fun `legacy persisted graph exposes null declared types`() = inDirectory { dir ->
         GraphStore.save(DefaultGraph.Builder().build(), dir)
-        assertFalse(Files.exists(dir.resolve(DeclaredTypeStore.FILE_NAME)))
+        assertFalse(Files.exists(dir.graphFile(DeclaredTypeStore.FILE_NAME)))
         val loaded = GraphStore.loadMapped(dir)
         try {
             assertEquals(DeclaredTypeTable.EMPTY, loaded.declaredTypes())

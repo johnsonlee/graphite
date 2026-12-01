@@ -40,6 +40,9 @@ impl LegacyFactStore {
         src: &GraphSource,
         control: &dyn FactControl,
     ) -> Result<Self, FactError> {
+        src.with_flat_source(|flat| Self::open_flat(flat, control))
+    }
+    fn open_flat(src: &GraphSource, control: &dyn FactControl) -> Result<Self, FactError> {
         let mut base = BoundBase::open_mode(src, true, control)?;
         let nodes = base.node_domain(control)?;
         let node_digest = base.node_digest();

@@ -1559,3 +1559,146 @@ fn specialized_sidecar_definitions_preserve_the_published_revisions() {
         "217dcb992b35c47ff30d1d17ee1a632df997a1afa184dbc89968e660934996ff"
     );
 }
+
+#[test]
+fn interrupted_preparation_preserves_flat_unknowns_and_commit_selects_the_new_fact_inventory() {
+    use crate::container::{fingerprint_of, pack, Container};
+    let temp = tempfile::tempdir().unwrap();
+    let logical = temp.path().join("graph");
+    base(&logical);
+    text(&logical, "flat");
+    let token = [0xab; 16];
+    let name = format!(".graphite-gen-{}", "ab".repeat(16));
+    let generation = logical.join(&name);
+    base(&generation);
+    text(&generation, "new");
+    let foreign = ".graphite-gen-00000000000000000000000000000000";
+    fs::create_dir(logical.join(foreign)).unwrap();
+    fs::write(logical.join(foreign).join("foreign"), b"retain").unwrap();
+    let raw = src(&logical);
+    let old = FactStore::open(&raw).unwrap().unwrap();
+    assert_eq!(text_values(&old), [Value::String("flat".into())]);
+    let before = temp.path().join("interrupted.graphite");
+    assert_eq!(
+        pack(&logical, &before).unwrap().fingerprint,
+        fingerprint_of(&logical).unwrap()
+    );
+    let archive = Container::open(&before).unwrap();
+    assert_eq!(
+        &*archive.bytes(&format!("{foreign}/foreign")).unwrap(),
+        b"retain"
+    );
+    assert!(archive.entry(&format!("{name}/graph.nodedata")).is_some());
+    assert!(archive.verify().unwrap().ok());
+
+    let staged = temp.path().join("next");
+    fs::write(&staged, [b"GRN\xffGDIR\x01".as_slice(), &token].concat()).unwrap();
+    // The publisher's atomic replacement primitive is tested independently.
+    drop(archive);
+    fs::remove_file(logical.join("graph.nodedata")).unwrap();
+    fs::rename(staged, logical.join("graph.nodedata")).unwrap();
+    let current = FactStore::open(&raw).unwrap().unwrap();
+    assert_eq!(text_values(&current), [Value::String("new".into())]);
+    assert_eq!(text_values(&old), [Value::String("flat".into())]);
+    assert_eq!(
+        FactStore::base_binding(&raw).unwrap(),
+        FactStore::base_binding(&src(&generation)).unwrap()
+    );
+    let final_pack = temp.path().join("new.graphite");
+    pack(&logical, &final_pack).unwrap();
+    let packed = GraphSource::open(&final_pack).unwrap();
+    assert_eq!(
+        text_values(&FactStore::open(&packed).unwrap().unwrap()),
+        [Value::String("new".into())]
+    );
+    assert!(packed
+        .bytes(&format!("{foreign}/foreign"))
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn publication_at_a_failing_control_checkpoint_keeps_the_interruption() {
+    let temp = tempfile::tempdir().unwrap();
+    let logical = temp.path().join("graph");
+    base(&logical);
+    let token = [0x12; 16];
+    let selected = logical.join(format!(".graphite-gen-{}", "12".repeat(16)));
+    base(&selected);
+    let polls = std::cell::Cell::new(0);
+    let control = |_, _| {
+        polls.set(polls.get() + 1);
+        if polls.get() == 1 {
+            fs::write(
+                logical.join("graph.nodedata"),
+                [b"GRN\xffGDIR\x01".as_slice(), &token].concat(),
+            )
+            .unwrap();
+            Err(FactError::Interrupted)
+        } else {
+            Ok(())
+        }
+    };
+    assert!(matches!(
+        FactStore::open_controlled(&src(&logical), &control),
+        Err(FactError::Interrupted)
+    ));
+    assert_eq!(polls.get(), 1);
+    assert!(FactStore::open(&src(&logical)).unwrap().is_none());
+}
+
+#[test]
+fn recursive_archive_requires_unpack_for_semantic_access_and_preserves_the_selected_facts() {
+    use crate::container::{pack_files, Container};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("graph");
+    base(&root);
+    let name = format!(".graphite-gen-{}", "34".repeat(16));
+    let generation = root.join(&name);
+    base(&generation);
+    text(&generation, "nested");
+    fs::write(
+        root.join("graph.nodedata"),
+        [b"GRN\xffGDIR\x01".as_slice(), &[0x34; 16]].concat(),
+    )
+    .unwrap();
+    let mut files = Vec::new();
+    for dir in [&root, &generation] {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                let name = path
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .components()
+                    .map(|c| c.as_os_str().to_str().unwrap())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                files.push((name, path));
+            }
+        }
+    }
+    let archive = tmp.path().join("recursive.graphite");
+    pack_files(&files, &archive).unwrap();
+    let physical = Container::open(&archive).unwrap();
+    assert!(physical.verify().unwrap().ok());
+    let restored = tmp.path().join("restored");
+    physical.unpack(&restored).unwrap();
+    let src = GraphSource::Container(physical);
+    assert!(matches!(
+        FactStore::open_controlled(&src, &|_, _| Err(FactError::Interrupted)),
+        Err(FactError::Interrupted)
+    ));
+    assert!(
+        matches!(FactStore::open(&src), Err(FactError::Unsupported(reason)) if reason.contains("unpack"))
+    );
+    assert!(GraphSource::capture(&archive)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("unpack"));
+    let store = FactStore::open(&GraphSource::capture(&restored).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(text_values(&store), [Value::String("nested".into())]);
+}
