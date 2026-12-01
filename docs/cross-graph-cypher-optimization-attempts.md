@@ -4877,3 +4877,19 @@ Lifetime peak RSS decreased 6,373,376 bytes (5,384,388,608 → 5,378,015,232 byt
 The exact 4716 full original 73-query real64 protocol completed: unit `graphite-schema-native-4716c1e4` exited 0, monitor 15746 and harvest 7993 completed, and root independently reran the audit. All 8,998 complete typed responses, exact cross-arm answers, 64-graph scope, input/source identity, capacity/OOM/recovery passed. C1 eligibility remained 73 base/68 head (2,920/2,720 samples); each arm retains 73 first-use, 146 warmup and 1,460 pressure responses. No missing comparison was synthesized.
 
 Loading CPU is 24.58 → 24.32 s and RSS 3,962,015,744 → 3,978,215,424 bytes; first-use CPU 1.55 → 28.55 s and RSS 5,133,615,104 → 5,325,877,248 bytes (+3.745%); pressure CPU 8.17 → 25.83 s and RSS 5,177,438,208 → 5,335,142,400 bytes (+3.046%). All RSS windows are within 5% in this pair, but first-use/pressure CPU remains over limit. Histogram C4 p50/p95 is 52.910/104.497 → 333.032/340.031 ms; traversal count 55.250/59.478 → 210.086/219.189 ms. Registry readiness is 23,649.257 → 23,388.859 ms; startup through first use 24,473.654 → 30,908.632 ms. Preserve the substantial zero/four-properties query regression (p50 0.204 → 140.997, p95 1.110 → 147.245 ms) without assigning a cause from client timings. No cumulative performance or construction acceptance. Evidence: `/private/tmp/graphite-4716c1e4-a65-full-plan/{PLAN.md,audit-summary.json,root-audit.txt,resource-comparison.json,native-evidence.tar.gz}`.
+
+### Attempt 089 — Separate endpoint identity from unused property values
+
+`6ba50447f0e729c7ae2458178183c018da4e376f` corrects the dependency boundary without changing established predicate evaluation. Counts, labels, IDs and edge-only projections validate required endpoint identity/framing rather than unused strings; actual property and whole-node reads remain checked. The exploratory full-pattern predicate schedule was rejected after an existing work-budget regression and authority review; its failure receipts remain in `/private/tmp/graphite-edge-jvm-gate/full-r4c-depth/`. Rust passed 962 module tests, strict Clippy and 120 HTTP checks. JVM final query/HTTP tests and exact changed-file coverage passed locally; remaining platform branches require CI aggregation.
+
+Exact source tree `e93b2044c07b59e89a3903198c96db502f0fc5f6`, Linux ELF `fd86a8cad4c3a7fe128924d1aba0b894b255c7090b3af0c1c6fb205e1a811647`. Build 86035, original full unit `graphite-schema-native-6ba50447`/monitor 3597 and audit 33950 ended successfully. The unchanged 73-query real64 protocol checked 8,958 complete responses: 73 first-use/146 warmup/1,460 pressure per arm and 2,920 baseline/2,680 candidate C1 samples. All typed oracles, scope, exact cross-arm, source/input seals, OOM and declared recovery checks passed.
+
+| Boundary | a65 | 6ba |
+| --- | --- | --- |
+| Load CPU / peak RSS bytes | 26.46 s / 3,963,727,872 | 25.06 s / 3,972,087,808 |
+| First-use CPU / peak RSS bytes | 1.84 s / 5,136,248,832 | 29.59 s / 5,330,866,176 |
+| Pressure CPU / peak RSS bytes | 8.34 s / 5,180,850,176 | 70.58 s / 5,335,117,824 |
+| Histogram C4 p50 / p95 | 49.899 / 107.665 ms | 893.974 / 1338.983 ms |
+| Traversal count C4 p50 / p95 | 55.711 / 60.766 ms | 846.448 / 1355.226 ms |
+
+Registry readiness 25,314.044 → 24,272.257 ms; startup through first use 26,012.219 → 31,923.443 ms. RSS independently remains within 5%, but first-use/pressure CPU and query latency fail. Retain the semantic correction, not its added cost; no performance recovery or construction/save acceptance is claimed. The per-origin `candidate_kind` callback is a new exact-checkpoint path compared with 4716's bounded traversal callback; profile the actual candidate before changing it. Evidence: `/private/tmp/graphite-endpoint-identity-a65-full-plan/{audit-summary.json,resource-comparison.json,completed-evidence-seals.json,native-evidence.tar.gz}`. No favorable rerun.
