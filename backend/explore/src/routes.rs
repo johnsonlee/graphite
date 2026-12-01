@@ -882,7 +882,7 @@ async fn graph_resources(
 /// one Cypher aggregation the engine answers per type rather than per node, so the
 /// whole description costs milliseconds on any graph.
 fn schema_payload(
-    l: &GraphLease,
+    l: &RegisteredGraph,
     patterns: i64,
     cancel: &Arc<CancelToken>,
 ) -> Result<J, CypherError> {
@@ -893,6 +893,7 @@ fn schema_payload(
         }],
         false,
     )
+    .with_checked_adjacency(vec![l.adjacency.clone()])
     .with_cancel(cancel.clone());
     let run = |query: &str| -> Result<Vec<Vec<J>>, CypherError> {
         let r = ex.execute(query, None)?;
@@ -991,15 +992,16 @@ async fn graph_schema(
     AxPath(gid): AxPath<String>,
     Query(q): Query<Params>,
 ) -> Response {
-    let l = match lease(&s, &gid) {
-        Ok(l) => l,
-        Err(r) => return r,
+    let l = match s.registry.query_graph(&gid) {
+        Ok(Some(l)) => l,
+        Ok(None) => return error_json(StatusCode::NOT_FOUND, &format!("Graph not loaded: {gid}")),
+        Err(e) => return error_json(StatusCode::BAD_REQUEST, &e),
     };
     schema_response(s, vec![l], &q, false).await
 }
 
 async fn all_schema(State(s): St, Query(q): Query<Params>) -> Response {
-    let leases = s.registry.acquire_all();
+    let leases = s.registry.query_graphs();
     schema_response(s, leases, &q, true).await
 }
 
@@ -1010,7 +1012,7 @@ async fn all_schema(State(s): St, Query(q): Query<Params>) -> Response {
 /// bounds the whole request and cancels it on timeout.
 async fn schema_response(
     s: Arc<AppState>,
-    leases: Vec<GraphLease>,
+    leases: Vec<RegisteredGraph>,
     q: &Params,
     grouped_output: bool,
 ) -> Response {
@@ -1650,7 +1652,7 @@ async fn cypher_one(
         Ok(d) => d,
         Err(r) => return r,
     };
-    let l = match s.registry.acquire(&gid) {
+    let l = match s.registry.query_graph(&gid) {
         Ok(Some(l)) => l,
         Ok(None) => return error_json(StatusCode::NOT_FOUND, "Graph not loaded"),
         Err(e) => return error_json(StatusCode::BAD_REQUEST, &e),
@@ -1691,7 +1693,7 @@ async fn cypher_all(State(s): St, Query(q): Query<Params>, body: String) -> Resp
         Err(r) => return r,
     };
     let sources = s.registry.acquire_all_sources();
-    let count = sources.len();
+    let count = sources.0.len();
     let limit = bounded_row_limit(q.get("limit").map(|s| s.as_str()));
     run_cypher(
         s,
@@ -1757,9 +1759,9 @@ async fn cypher_graphs(State(s): St, Query(q): Query<Params>, body: String) -> R
         );
     }
     let leases = if all_graphs {
-        s.registry.acquire_all()
+        s.registry.query_graphs()
     } else {
-        match s.registry.acquire_ids(&ids) {
+        match s.registry.query_ids(&ids) {
             Ok(l) => l,
             Err(GraphAcquireError::NotLoaded(id)) => {
                 return error_json(StatusCode::NOT_FOUND, &format!("Graph not loaded: {id}"))
@@ -1888,8 +1890,8 @@ fn default_per_graph_limit(graph_count: usize, limit: i64) -> i64 {
 /// Only the all-graphs route already owns its query sources. Other routes keep
 /// constructing their sources after acquiring a permit, as before.
 enum CypherSources {
-    Leases(Vec<GraphLease>),
-    Shared(Vec<Source>),
+    Leases(Vec<RegisteredGraph>),
+    Shared(RegisteredSources),
 }
 
 /// Run a query on the blocking pool under a guard permit.
@@ -1921,17 +1923,23 @@ async fn run_cypher(
             }
             cancel
         };
-        let sources = match sources {
+        let (sources, owners) = match sources {
             CypherSources::Shared(sources) => sources,
             CypherSources::Leases(leases) => leases
                 .into_iter()
-                .map(|lease| Source {
-                    id: Arc::from(lease.id.as_str()),
-                    graph: lease.graph,
+                .map(|lease| {
+                    (
+                        Source {
+                            id: Arc::from(lease.id.as_str()),
+                            graph: lease.graph.clone(),
+                        },
+                        lease.adjacency,
+                    )
                 })
-                .collect(),
+                .unzip(),
         };
         let executor = Executor::new(sources, cross)
+            .with_checked_adjacency(owners)
             .with_dialect(dialect)
             .with_cancel(cancel)
             .with_compact()
@@ -1971,7 +1979,7 @@ pub fn total_json(returned: usize, more: bool) -> J {
 #[allow(clippy::too_many_arguments)]
 async fn run_fanout(
     s: Arc<AppState>,
-    leases: Vec<GraphLease>,
+    leases: Vec<RegisteredGraph>,
     query: String,
     dialect: CypherDialect,
     limit: i64,
@@ -2012,6 +2020,7 @@ async fn run_fanout(
                 break;
             }
             let ex = Executor::single(l.id.as_str(), l.graph.clone())
+                .with_checked_adjacency(vec![l.adjacency.clone()])
                 .with_dialect(dialect)
                 .with_cancel(permit.cancel.clone())
                 .with_probe();
@@ -2496,7 +2505,7 @@ mod tests {
             .load("a", std::path::Path::new(&dir), None)
             .unwrap();
         let query = "MATCH (n) RETURN 1 AS value LIMIT 2";
-        let leases = state.registry.acquire_all();
+        let leases = state.registry.query_graphs();
         assert!(
             leases[0].stats.nodes >= 2,
             "Fixture needs at least two nodes"

@@ -1792,6 +1792,72 @@ impl TargetTags {
     }
 }
 
+struct RowSweep<'a> {
+    ex: &'a Executor,
+    source: SourceIdx,
+    incoming: bool,
+    types: &'a [String],
+    type_ok: [u8; 256],
+    polled: u32,
+}
+
+impl RowSweep<'_> {
+    fn visit<const CHECK: bool>(
+        &mut self,
+        tag: u8,
+        fixed: &mut impl FnMut() -> CypherResult<()>,
+        mut visit: impl FnMut(u32, usize, u32, u8),
+    ) -> CypherResult<()> {
+        let ex = self.ex;
+        let source = self.source;
+        let src = &ex.sources[source as usize];
+        let graph = &src.graph;
+        let v2 = graph.node_version() < 3;
+        for &id in graph.ids_by_tag(tag) {
+            self.polled = self.polled.wrapping_add(1);
+            if self.polled & 1023 == 0 {
+                ex.cancel.check()?;
+            }
+            let origin = NodeRef { source, id };
+            if CHECK {
+                ex.traversal_candidate_kind(origin, &mut *fixed)?;
+            }
+            let mut checked_origin = false;
+            fixed()?;
+            let (targets, labels) = src.neighbor_slices(id, self.incoming)?;
+            for (pos, (&other, &label)) in targets.iter().zip(labels).enumerate() {
+                fixed()?;
+                let ok = &mut self.type_ok[label as usize];
+                if *ok == 0 {
+                    let probe = Edge {
+                        from: id,
+                        to: other,
+                        label,
+                        v2,
+                    };
+                    *ok = if rel_type_matches(self.types, &probe) {
+                        1
+                    } else {
+                        2
+                    };
+                }
+                if *ok == 2 {
+                    continue;
+                }
+                if CHECK && !checked_origin {
+                    ex.endpoint_kind(origin, &mut *fixed)?;
+                    checked_origin = true;
+                }
+                if CHECK {
+                    ex.endpoint_kind(NodeRef { source, id: other }, &mut *fixed)?;
+                }
+                visit(id, pos, other, label);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Count one graph's edges by (source tag, label byte, target tag) in a flat table
 /// of 16 x 256 x 16 slots, keeping each slot's earliest (node, position) so the
 /// partitions can be met in the order the pipeline meets them. Whether a label
@@ -1812,9 +1878,7 @@ fn sweep_edges(
 ) -> CypherResult<Vec<EdgeSlot>> {
     let src = &ex.sources[source as usize];
     let graph = &src.graph;
-    let v2 = graph.node_version() < 3;
     ex.cancel.integrity_checkpoint()?;
-    let mut type_ok: [u8; 256] = [0; 256];
     // The slot table is two zero-initialised arrays, which the allocator hands out
     // as untouched pages, and the list of slots met: a graph pays for the slots it
     // has, not for the 65,536 it could have. A slot's first edge is packed as
@@ -1829,65 +1893,54 @@ fn sweep_edges(
             .iter()
             .map(|&tag| (tag, graph.ids_by_tag(tag), graph.ids_by_tag_sorted(tag))),
     );
-    let mut polled = 0u32;
+    let incoming = direction != Direction::Outgoing;
+    let owner = ex.adjacency_owner(source);
+    let complete = owner.map_or(0, |o| o.observed());
+    let mut checked = 0;
+    let mut sweep = RowSweep {
+        ex,
+        source,
+        incoming,
+        types,
+        type_ok: [0; 256],
+        polled: 0,
+    };
     for &tag_a in tags_a {
-        for &id in graph.ids_by_tag(tag_a) {
-            polled = polled.wrapping_add(1);
-            if polled & 1023 == 0 {
-                ex.cancel.check()?;
+        let record = |id, pos, other, label| {
+            let tag_b = tag_of.get(other);
+            if tag_b == NO_TAG {
+                return;
             }
-            let origin = NodeRef { source, id };
-            ex.traversal_candidate_kind(origin, &mut fixed)?;
-            let mut checked_origin = false;
-            fixed()?;
-            let (targets, labels) = src.neighbor_slices(id, direction != Direction::Outgoing)?;
-            for (pos, (&other, &label)) in targets.iter().zip(labels).enumerate() {
-                fixed()?;
-                let ok = &mut type_ok[label as usize];
-                if *ok == 0 {
-                    let probe = Edge {
-                        from: id,
-                        to: other,
-                        label,
-                        v2,
-                    };
-                    *ok = if rel_type_matches(types, &probe) {
-                        1
-                    } else {
-                        2
-                    };
-                }
-                if *ok == 2 {
-                    continue;
-                }
-                if !checked_origin {
-                    ex.endpoint_kind(origin, &mut fixed)?;
-                    checked_origin = true;
-                }
-                ex.endpoint_kind(NodeRef { source, id: other }, &mut fixed)?;
-                let tag_b = tag_of.get(other);
-                if tag_b == NO_TAG {
-                    continue;
-                }
-                let slot = (tag_a as usize * 256 + label as usize) * TAG_COUNT + tag_b as usize;
-                let first_hit = counts[slot] == 0;
-                counts[slot] += 1;
-                if first_hit {
-                    met.push(slot);
-                } else if rank.is_none() {
-                    // The slot includes tag_a. Its source IDs are strictly ascending
-                    // in this path, and positions increase within each source.
-                    continue;
-                }
-                let node = rank.map_or(id, |r| r[id as usize]);
-                let first = ((node as u64 + 1) << 32) | pos as u64;
-                if first_hit || first < firsts[slot] {
-                    firsts[slot] = first;
-                }
+            let slot = (tag_a as usize * 256 + label as usize) * TAG_COUNT + tag_b as usize;
+            let first_hit = counts[slot] == 0;
+            counts[slot] += 1;
+            if first_hit {
+                met.push(slot);
+            } else if rank.is_none() {
+                // The slot includes tag_a. Its source IDs are strictly ascending
+                // in this path, and positions increase within each source.
+                return;
             }
+            let node = rank.map_or(id, |r| r[id as usize]);
+            let first = ((node as u64 + 1) << 32) | pos as u64;
+            if first_hit || first < firsts[slot] {
+                firsts[slot] = first;
+            }
+        };
+        let bit = 1u64 << (u32::from(tag_a) * 2 + u32::from(incoming));
+        if complete & bit != 0 {
+            sweep.visit::<false>(tag_a, &mut fixed, record)?;
+        } else {
+            sweep.visit::<true>(tag_a, &mut fixed, record)?;
+            checked |= bit;
         }
     }
     ex.cancel.integrity_checkpoint()?;
+    if types.is_empty() && checked != 0 {
+        if let Some(owner) = owner {
+            owner.publish(checked);
+        }
+    }
     Ok(met
         .into_iter()
         .map(|slot| EdgeSlot {
@@ -1905,6 +1958,93 @@ mod tests {
     use crate::engine::{QueryResult, Source};
     use graphite_storage::node::{TAG_CALL_SITE_NODE, TAG_LOCAL_VARIABLE};
     use std::sync::Arc;
+
+    fn endpoint_fixture(name: &str) -> Arc<Graph> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../explore/tests/fixtures/endpoint-dependencies")
+            .join(format!("{name}.graphite"));
+        Arc::new(Graph::load(&path).unwrap())
+    }
+
+    #[test]
+    fn completed_sweep_reuses_only_the_same_generation_tag_and_direction() {
+        use crate::engine::CheckedAdjacency;
+        use graphite_storage::node::{TAG_INT_CONSTANT, TAG_STRING_CONSTANT};
+        let graph = endpoint_fixture("sid");
+        let owner = Arc::new(CheckedAdjacency::new(graph.clone()));
+        let ex = Executor::single("same", graph).with_checked_adjacency(vec![owner.clone()]);
+        let domains = (&[TAG_INT_CONSTANT][..], &[TAG_STRING_CONSTANT][..]);
+        let data = ["DATA_FLOW".to_string()];
+        let rows = |ex: &Executor, direction, types: &[String]| {
+            sweep_edges(ex, 0, domains, types, direction, None, || Ok(())).map(|slots| {
+                slots
+                    .into_iter()
+                    .map(|s| (s.slot, s.count, s.first))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let filtered = rows(&ex, Direction::Outgoing, &data).unwrap();
+        // The saved labels are 0 (ASSIGN) and 1 (CALL), in that order in row 0.
+        let assign_slot =
+            usize::from(TAG_STRING_CONSTANT) + usize::from(TAG_INT_CONSTANT) * 256 * TAG_COUNT;
+        let call_slot = assign_slot + TAG_COUNT;
+        assert_eq!(filtered, [(assign_slot, 1, (0, 0))]);
+        assert_eq!(owner.observed(), 0, "filtered arcs do not cover a wildcard");
+        let all = rows(&ex, Direction::Outgoing, &[]).unwrap();
+        assert_eq!(all, [(assign_slot, 1, (0, 0)), (call_slot, 1, (0, 1))]);
+        assert_eq!(owner.observed(), 1 << (2 * TAG_INT_CONSTANT));
+        assert_eq!(rows(&ex, Direction::Outgoing, &data).unwrap(), filtered);
+        assert_eq!(rows(&ex, Direction::Outgoing, &[]).unwrap(), all);
+        assert!(rows(&ex, Direction::Incoming, &[]).unwrap().is_empty());
+        assert_eq!(owner.observed(), 3 << (2 * TAG_INT_CONSTANT));
+        let missing = endpoint_fixture("missing");
+        let foreign =
+            Executor::single("same", missing.clone()).with_checked_adjacency(vec![owner.clone()]);
+        let failed = |ex: &Executor| {
+            matches!(
+                rows(ex, Direction::Outgoing, &[]),
+                Err(crate::CypherError::Integrity { node: Some(2), .. })
+            )
+        };
+        assert!(
+            failed(&foreign),
+            "an unrelated owner's completion cannot authorize this source"
+        );
+        let own = Arc::new(CheckedAdjacency::new(missing.clone()));
+        let fresh = Executor::single("same", missing).with_checked_adjacency(vec![own.clone()]);
+        assert!(failed(&fresh));
+        assert_eq!(
+            own.observed(),
+            0,
+            "first valid arc must not publish a partial sweep"
+        );
+    }
+
+    #[test]
+    fn completed_sweep_needs_the_final_checkpoint_and_preserves_warm_row_polls() {
+        use crate::engine::CheckedAdjacency;
+        use graphite_storage::node::TAG_INT_CONSTANT;
+        let graph = endpoint_fixture("good");
+        let owner = Arc::new(CheckedAdjacency::new(graph.clone()));
+        graph.checked_candidate_kind(0, || Ok::<_, ()>(())).unwrap();
+        let ex = Executor::single("g", graph.clone()).with_checked_adjacency(vec![owner.clone()]);
+        let domains = (&[TAG_INT_CONSTANT][..], &[TAG_INT_CONSTANT][..]);
+        // The only origin is node 0. It has an empty incoming row. Let all fixed
+        // checks pass to exercise the exact checkpoint after its last row.
+        let result = sweep_edges(&ex, 0, domains, &[], Direction::Incoming, None, || {
+            ex.cancel.cancel();
+            Ok(())
+        });
+        assert!(matches!(result, Err(crate::CypherError::Cancelled)));
+        assert_eq!(owner.observed(), 0);
+        let warm = Executor::single("g", graph).with_checked_adjacency(vec![owner.clone()]);
+        sweep_edges(&warm, 0, domains, &[], Direction::Incoming, None, || Ok(())).unwrap();
+        assert_ne!(owner.observed(), 0);
+        let result = sweep_edges(&warm, 0, domains, &[], Direction::Incoming, None, || {
+            Err(crate::CypherError::Cancelled)
+        });
+        assert!(matches!(result, Err(crate::CypherError::Cancelled)));
+    }
 
     #[test]
     fn traversal_cadence_checks_deadlines_on_first_step_and_every_1024_fixed_steps() {

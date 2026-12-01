@@ -66,7 +66,7 @@ async fn reloading_a_dangling_relationship_validates_the_new_generation_and_keep
         false,
     ));
     state.registry.load("g", &original, None).unwrap();
-    let old = state.registry.acquire("g").unwrap().unwrap();
+    let old = state.registry.query_graph("g").unwrap().unwrap();
     let query = "MATCH (a:IntConstant)-[:DATA_FLOW]->(b) RETURN b.value AS value";
     let check = |route: &'static str, valid: bool| {
         let state = state.clone();

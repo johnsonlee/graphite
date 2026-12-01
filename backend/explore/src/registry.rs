@@ -4,7 +4,7 @@
 //! their lease and run to completion against the old snapshot, while new requests see
 //! the replacement. The old graph is released when its last lease closes.
 
-use graphite_cypher::engine::Source;
+use graphite_cypher::engine::{CheckedAdjacency, Source};
 use graphite_storage::Graph;
 use parking_lot::Mutex;
 use serde_json::{json, Value as J};
@@ -119,10 +119,44 @@ impl GraphLease {
     }
 }
 
+/// The registry and its query handles pin the proof with the same served graph.
+#[derive(Clone)]
+pub(crate) struct RegisteredGraph {
+    served: Arc<ServedGraph>,
+    pub(crate) adjacency: Arc<CheckedAdjacency>,
+}
+
+impl RegisteredGraph {
+    fn new(served: Arc<ServedGraph>) -> Self {
+        Self {
+            adjacency: Arc::new(CheckedAdjacency::new(served.graph.clone())),
+            served,
+        }
+    }
+
+    fn lease(&self) -> GraphLease {
+        GraphLease {
+            id: self.id.clone(),
+            graph: self.graph.clone(),
+            stats: self.stats,
+            generation: self.generation,
+        }
+    }
+}
+
+impl std::ops::Deref for RegisteredGraph {
+    type Target = ServedGraph;
+    fn deref(&self) -> &ServedGraph {
+        &self.served
+    }
+}
+
+pub(crate) type RegisteredSources = (Vec<Source>, Vec<Arc<CheckedAdjacency>>);
+
 pub struct GraphRegistry {
     data_dir: PathBuf,
     default_mode: LoadMode,
-    graphs: Mutex<BTreeMap<String, Arc<ServedGraph>>>,
+    graphs: Mutex<BTreeMap<String, RegisteredGraph>>,
     next_generation: AtomicU64,
 }
 
@@ -178,7 +212,7 @@ impl GraphRegistry {
         mode: Option<LoadMode>,
     ) -> Result<Arc<ServedGraph>, String> {
         let served = self.prepare(id, path, mode)?;
-        self.graphs.lock().insert(served.id.clone(), served.clone());
+        self.restore(served.clone());
         Ok(served)
     }
 
@@ -227,21 +261,35 @@ impl GraphRegistry {
     /// the removal fails.
     pub fn take(&self, id: &str) -> Result<Option<Arc<ServedGraph>>, String> {
         let id = validate_graph_id(id)?;
-        Ok(self.graphs.lock().remove(id.as_str()))
+        Ok(self
+            .graphs
+            .lock()
+            .remove(id.as_str())
+            .map(|entry| entry.served))
     }
 
     /// Put a removed graph back under its id, keeping its generation.
     pub fn restore(&self, served: Arc<ServedGraph>) {
-        self.graphs.lock().insert(served.id.clone(), served);
+        self.graphs
+            .lock()
+            .insert(served.id.clone(), RegisteredGraph::new(served));
     }
 
     pub fn describe(&self, id: &str) -> Result<Option<Arc<ServedGraph>>, String> {
         let id = validate_graph_id(id)?;
-        Ok(self.graphs.lock().get(id.as_str()).cloned())
+        Ok(self
+            .graphs
+            .lock()
+            .get(id.as_str())
+            .map(|s| s.served.clone()))
     }
 
     pub fn list(&self) -> Vec<Arc<ServedGraph>> {
-        self.graphs.lock().values().cloned().collect()
+        self.graphs
+            .lock()
+            .values()
+            .map(|s| s.served.clone())
+            .collect()
     }
 
     pub fn ids(&self) -> Vec<String> {
@@ -255,12 +303,11 @@ impl GraphRegistry {
     /// Lease one graph by id. `Ok(None)` means the id is valid but not loaded.
     pub fn acquire(&self, id: &str) -> Result<Option<GraphLease>, String> {
         let id = validate_graph_id(id)?;
-        Ok(self.graphs.lock().get(id.as_str()).map(|s| GraphLease {
-            id: s.id.clone(),
-            graph: s.graph.clone(),
-            stats: s.stats,
-            generation: s.generation,
-        }))
+        Ok(self
+            .graphs
+            .lock()
+            .get(id.as_str())
+            .map(RegisteredGraph::lease))
     }
 
     /// Lease every loaded graph, in sorted id order.
@@ -268,31 +315,55 @@ impl GraphRegistry {
         self.graphs
             .lock()
             .values()
-            .map(|s| GraphLease {
-                id: s.id.clone(),
-                graph: s.graph.clone(),
-                stats: s.stats,
-                generation: s.generation,
-            })
+            .map(RegisteredGraph::lease)
             .collect()
+    }
+
+    pub(crate) fn query_graph(&self, id: &str) -> Result<Option<RegisteredGraph>, String> {
+        let id = validate_graph_id(id)?;
+        Ok(self.graphs.lock().get(id.as_str()).cloned())
+    }
+
+    pub(crate) fn query_graphs(&self) -> Vec<RegisteredGraph> {
+        self.graphs.lock().values().cloned().collect()
     }
 
     /// Snapshot all query sources in sorted id order, with request-local ID Arcs.
     /// The graph Arc keeps a removed or replaced snapshot alive just like a lease.
     /// Public leases retain their String ids for API compatibility.
-    pub(crate) fn acquire_all_sources(&self) -> Vec<Source> {
+    pub(crate) fn acquire_all_sources(&self) -> RegisteredSources {
         self.graphs
             .lock()
             .iter()
-            .map(|(id, served)| Source {
-                id: Arc::from(id.as_str()),
-                graph: served.graph.clone(),
+            .map(|(id, served)| {
+                (
+                    Source {
+                        id: Arc::from(id.as_str()),
+                        graph: served.graph.clone(),
+                    },
+                    served.adjacency.clone(),
+                )
             })
-            .collect()
+            .unzip()
     }
 
     /// Lease the named graphs, preserving caller order and dropping duplicates.
     pub fn acquire_ids(&self, ids: &[String]) -> Result<Vec<GraphLease>, GraphAcquireError> {
+        self.select_ids(ids, RegisteredGraph::lease)
+    }
+
+    pub(crate) fn query_ids(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<RegisteredGraph>, GraphAcquireError> {
+        self.select_ids(ids, Clone::clone)
+    }
+
+    fn select_ids<T>(
+        &self,
+        ids: &[String],
+        select: impl Fn(&RegisteredGraph) -> T,
+    ) -> Result<Vec<T>, GraphAcquireError> {
         let map = self.graphs.lock();
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::with_capacity(ids.len());
@@ -302,12 +373,7 @@ impl GraphRegistry {
                 continue;
             }
             match map.get(id.as_str()) {
-                Some(s) => out.push(GraphLease {
-                    id: s.id.clone(),
-                    graph: s.graph.clone(),
-                    stats: s.stats,
-                    generation: s.generation,
-                }),
+                Some(s) => out.push(select(s)),
                 None => return Err(GraphAcquireError::NotLoaded(id)),
             }
         }
@@ -322,7 +388,11 @@ impl GraphRegistry {
     }
 
     pub(crate) fn snapshot(&self) -> BTreeMap<String, Arc<ServedGraph>> {
-        self.graphs.lock().clone()
+        self.graphs
+            .lock()
+            .iter()
+            .map(|(id, entry)| (id.clone(), entry.served.clone()))
+            .collect()
     }
 
     /// Publish the topology and catalog under one catalog lock, only if all generations
@@ -344,6 +414,16 @@ impl GraphRegistry {
             return Err("Graph catalog changed while preparing update; retry the request".into());
         }
         let result = publish()?;
+        let next = next
+            .into_iter()
+            .map(|(id, served)| {
+                let entry = match graphs.get(&id) {
+                    Some(entry) if Arc::ptr_eq(&entry.served, &served) => entry.clone(),
+                    _ => RegisteredGraph::new(served),
+                };
+                (id, entry)
+            })
+            .collect();
         let retired = std::mem::replace(&mut *graphs, next);
         drop(graphs);
         drop(retired);
@@ -352,7 +432,7 @@ impl GraphRegistry {
 
     pub(crate) fn read_catalog<T>(
         &self,
-        read: impl FnOnce(&BTreeMap<String, Arc<ServedGraph>>) -> T,
+        read: impl FnOnce(&BTreeMap<String, RegisteredGraph>) -> T,
     ) -> T {
         read(&self.graphs.lock())
     }
@@ -428,11 +508,11 @@ mod tests {
         let Some((registry, path)) = fixture_registry() else {
             return;
         };
-        assert!(registry.acquire_all_sources().is_empty());
+        assert!(registry.acquire_all_sources().0.is_empty());
         registry.load("z", &path, None).unwrap();
         registry.load(" a ", &path, None).unwrap();
-        let first = registry.acquire_all_sources();
-        let second = registry.acquire_all_sources();
+        let (first, _) = registry.acquire_all_sources();
+        let (second, _) = registry.acquire_all_sources();
         assert_eq!(
             first.iter().map(|s| s.id.as_ref()).collect::<Vec<_>>(),
             vec!["a", "z"]
@@ -490,8 +570,8 @@ mod tests {
             served.stats.call_sites >= 3,
             "Fixture needs three CallSites"
         );
-        let first = registry.acquire_all_sources();
-        let second = registry.acquire_all_sources();
+        let (first, _) = registry.acquire_all_sources();
+        let (second, _) = registry.acquire_all_sources();
         assert!(Arc::ptr_eq(&first[0].graph, &second[0].graph));
         assert!(!Arc::ptr_eq(&first[0].id, &second[0].id));
         let mut retained_ids = Vec::new();
@@ -540,8 +620,8 @@ mod tests {
         let initial = registry.load("g", &path, None).unwrap();
         let generation = initial.generation;
         let old_graph = Arc::downgrade(&initial.graph);
-        let old_lease = registry.acquire("g").unwrap().unwrap();
-        let sources = registry.acquire_all_sources();
+        let old_lease = registry.query_graph("g").unwrap().unwrap();
+        let (sources, old_owners) = registry.acquire_all_sources();
         drop(initial);
         let replacement = registry.load("g", &path, None).unwrap();
         assert!(replacement.generation > generation);
@@ -552,7 +632,9 @@ mod tests {
             registry.catalog_version().get("g"),
             Some(&replacement.generation)
         );
-        let fresh = registry.acquire_all_sources();
+        let (fresh, fresh_owners) = registry.acquire_all_sources();
+        assert!(!Arc::ptr_eq(&fresh_owners[0], &old_owners[0]));
+        assert!(Arc::ptr_eq(&old_lease.adjacency, &old_owners[0]));
         assert!(Arc::ptr_eq(&fresh[0].graph, &replacement.graph));
         assert_eq!(fresh[0].id.as_ref(), "g");
         assert_eq!(sources[0].id.as_ref(), "g");
@@ -562,16 +644,21 @@ mod tests {
             "Source holds the retired graph"
         );
         drop(sources);
+        drop(old_owners);
         assert!(
             old_graph.upgrade().is_none(),
             "Retired graph releases with last source"
         );
         let removed = registry.take("g").unwrap().unwrap();
-        assert!(registry.acquire_all_sources().is_empty());
+        assert!(registry.acquire_all_sources().0.is_empty());
         assert!(registry.acquire("g").unwrap().is_none());
         assert!(Arc::ptr_eq(&fresh[0].graph, &removed.graph));
         registry.restore(removed);
-        let restored = registry.acquire_all_sources();
+        let (restored, restored_owners) = registry.acquire_all_sources();
+        assert!(
+            !Arc::ptr_eq(&restored_owners[0], &fresh_owners[0]),
+            "restoring a public handle starts an empty proof"
+        );
         assert_eq!(restored[0].id.as_ref(), "g");
         assert!(Arc::ptr_eq(&restored[0].graph, &fresh[0].graph));
         assert_eq!(

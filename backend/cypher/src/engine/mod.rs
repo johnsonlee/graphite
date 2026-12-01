@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+pub use node_integrity::CheckedAdjacency;
 pub use pipeline::{QueryResult, Row, INTERNAL_PROVENANCE_KEY};
 
 /// When set, index fast paths and scan pushdown are skipped and every query runs
@@ -220,6 +221,7 @@ pub struct Executor {
     pub property_graph: Option<Arc<crate::property_graph::PropertyGraph>>,
     temporal_clock: chrono::DateTime<chrono::Utc>,
     pub sources: Vec<Source>,
+    adjacency: Vec<Arc<CheckedAdjacency>>,
     /// Cross-graph (qualified) mode.
     pub cross: bool,
     pub params: IndexMap<String, Value>,
@@ -279,6 +281,7 @@ impl Executor {
             temporal_clock: chrono::Utc::now(),
             procedures: None,
             sources,
+            adjacency: Vec::new(),
             cross,
             params: IndexMap::new(),
             cancel: CancelToken::new(),
@@ -384,6 +387,13 @@ impl Executor {
 
     pub fn with_params(mut self, params: IndexMap<String, Value>) -> Self {
         self.params = params;
+        self
+    }
+
+    /// Attach registered generation owners in source order. Mismatches leave a
+    /// source on the ordinary checked path.
+    pub fn with_checked_adjacency(mut self, owners: Vec<Arc<CheckedAdjacency>>) -> Self {
+        self.adjacency = owners;
         self
     }
 

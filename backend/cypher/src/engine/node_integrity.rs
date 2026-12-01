@@ -4,6 +4,36 @@ use crate::value::{NodeRef, SourceIdx, Value};
 use crate::{CypherError, CypherResult};
 use graphite_storage::node::NodeReadError;
 
+/// Completed endpoint headers and frames for decoded CSR rows of one registered
+/// generation. Only a wildcard partition sweep can publish completion. The owner
+/// pins the graph allocation, including its public forward and reverse buffers.
+/// Callers may construct and share this opaque generation token. They cannot
+/// supply their own validation behavior, set completion or bind it to another graph.
+pub struct CheckedAdjacency {
+    graph: std::sync::Arc<graphite_storage::Graph>,
+    complete: std::sync::atomic::AtomicU64,
+}
+
+const _: () = assert!(graphite_storage::node::TAG_COUNT * 2 <= u64::BITS as usize);
+
+impl CheckedAdjacency {
+    pub fn new(graph: std::sync::Arc<graphite_storage::Graph>) -> Self {
+        Self {
+            graph,
+            complete: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    pub(super) fn observed(&self) -> u64 {
+        self.complete.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(super) fn publish(&self, mask: u64) {
+        self.complete
+            .fetch_or(mask, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// One clock cadence per source worker. These checkpoints never charge query work.
 #[derive(Default)]
 pub(super) struct TraversalPoll {
@@ -135,6 +165,15 @@ impl super::Source {
 }
 
 impl Executor {
+    pub(super) fn adjacency_owner(&self, source: SourceIdx) -> Option<&CheckedAdjacency> {
+        self.adjacency
+            .get(source as usize)
+            .filter(|owner| {
+                std::sync::Arc::ptr_eq(&owner.graph, &self.sources[source as usize].graph)
+            })
+            .map(AsRef::as_ref)
+    }
+
     fn source_for_node(&self, node: NodeRef) -> CypherResult<&super::Source> {
         self.sources
             .get(node.source as usize)
