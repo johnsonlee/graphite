@@ -524,3 +524,7 @@ JVM 与 Rust 实现现共用上述载体。JVM 完整 WebGraph/query 运行涵�
 ### 载体覆盖率补充
 
 `ba26a410` 的三个 JVM 生产任务均通过，但原生汇总在 WebGraph 10,770/10,788 行处失败，其余六模块仍为 100%（[job 142506259320](https://github.com/johnsonlee/graphite/actions/runs/46605343827/job/142506259320)）。后续移除已无调用的目录交换操作和四个未使用的私有默认参数桥。行为回归覆盖生产者文件拒绝、已密封且归本次写入所有的 manifest 清理、无效代目标、写锁冲突及既存外来锁标记保全。安装仍使用同一原子不覆盖操作，现可对固定控制文件名直接测试。macOS 全部九项代测试及 WebGraph lint 通过；两条 Windows 锁冲突路径及新的覆盖率汇总仍待验证。未增加排除或修改阈值。证据：`/private/tmp/graphite-ba26-coverage-audit/{coverage-before.json,receipt.json}`。
+
+### 载体覆盖率结果
+
+在 `c7715b9ad962064acaf3e7c9373cb2bfd74b5881`，JVM 工作流 46609378160 的 Linux、macOS 和 Windows 任务均成功完成。聚合任务 142519813707 报告七个模块的行覆盖率均为 100%，其中 WebGraph 为 10,780/10,780。此前载体覆盖率缺口已经关闭，没有增加排除项或降低门槛。Rust 工作流 46609378136 的两个任务也均通过。这些证据适用于该版本，不代表累计性能验收通过，也不代表后续候选版本的 CI 已完成。
