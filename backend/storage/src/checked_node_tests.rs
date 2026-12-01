@@ -1933,3 +1933,142 @@ fn selected_frame_inventory_boundary_publication_requires_final_checkpoint_and_i
     assert!(warm_empty < cold);
     assert!(graph.proven_node_endpoints().is_none());
 }
+
+#[test]
+fn posting_membership_defers_an_absent_direct_target_but_rejects_omitted_occurrences() {
+    let (_dir, mut graph) = fixture();
+    let records = [
+        (1, record(1, TAG_INT_CONSTANT, &[17])),
+        (2, record(2, TAG_INT_CONSTANT, &[29])),
+    ];
+    install(&mut graph, &records, &[]);
+    let mut offsets = graph.node_offsets.to_vec();
+    offsets[24..32].fill(0);
+    graph.node_offsets = Bytes::owned(offsets);
+    let domain = Some(&[TAG_INT_CONSTANT][..]);
+    graph.validate_occurrence_membership(domain, ok).unwrap();
+    assert!(matches!(
+        graph.checked_node(1, ok).unwrap().unwrap().kind,
+        crate::NodeKind::IntConstant(17)
+    ));
+    assert!(graph.checked_node(2, ok).unwrap().is_none());
+    assert!(matches!(
+        graph.validate_occurrence_inventory(domain, ok),
+        Err(NodeReadError::Invalid { node: Some(2), .. })
+    ));
+    install(&mut graph, &records, &[]);
+    graph.type_index[TAG_INT_CONSTANT as usize].remove(0);
+    assert!(
+        matches!(graph.validate_occurrence_membership(domain,ok),Err(NodeReadError::Invalid{reason,..}) if reason=="physical occurrence missing from type index")
+    );
+}
+
+#[test]
+fn posting_membership_accepts_reordered_duplicates_and_cross_kind_replacements() {
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[
+            (2, call(90)),
+            (1, call(91)),
+            (2, call(92)),
+            (2, record(93, TAG_INT_CONSTANT, &[29])),
+        ],
+        &[],
+    );
+    graph.type_index[TAG_CALL_SITE_NODE as usize] = vec![2, 2, 1];
+    graph.validate_occurrence_membership(None, ok).unwrap();
+    assert_eq!(graph.ids_by_tag(TAG_CALL_SITE_NODE), &[2, 2, 1]);
+    assert!(matches!(
+        graph.checked_node(2, ok).unwrap().unwrap().kind,
+        crate::NodeKind::IntConstant(29)
+    ));
+    assert_eq!(graph.proven_node_domains(), 0);
+    assert_eq!(graph.proven_unique_layouts(), 0);
+    assert!(matches!(
+        graph.validate_occurrence_membership(Some(&[255]), ok),
+        Err(NodeReadError::Unsupported { .. })
+    ));
+    assert!(matches!(
+        graph.validate_occurrence_membership(None, || Err(41)),
+        Err(NodeReadError::Control(41))
+    ));
+}
+
+#[test]
+fn posting_membership_reconciles_aliases_independently_of_posting_order() {
+    for ids in [vec![3, 1], vec![1, 3]] {
+        let (_dir, mut graph) = fixture();
+        install(
+            &mut graph,
+            &[
+                (1, record(91, TAG_INT_CONSTANT, &[17])),
+                (2, record(92, TAG_INT_CONSTANT, &[29])),
+            ],
+            &[(3, 1)],
+        );
+        let pos = graph.node_offset(2).unwrap();
+        set_lookup(&mut graph, 1, pos);
+        graph.type_index[TAG_INT_CONSTANT as usize] = ids;
+        graph.validate_occurrence_membership(None, ok).unwrap();
+        assert_eq!(graph.checked_node(1, ok).unwrap().unwrap().id, 92);
+        assert_eq!(graph.checked_node(3, ok).unwrap().unwrap().id, 91);
+    }
+    let (_dir, mut graph) = fixture();
+    install(&mut graph, &[(1, record(1, TAG_INT_CONSTANT, &[11]))], &[]);
+    graph.type_index[TAG_INT_CONSTANT as usize] = vec![8];
+    assert!(matches!(
+        graph.validate_occurrence_membership(None, ok),
+        Err(NodeReadError::Invalid { node: Some(8), .. })
+    ));
+}
+
+#[test]
+fn posting_membership_rechecks_boundaries_before_accepting_an_empty_kind() {
+    use crate::node::TAG_STRING_CONSTANT;
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[
+            (0, record(0, TAG_INT_CONSTANT, &[41])),
+            (1, record(1, TAG_STRING_CONSTANT, &[0])),
+            (2, record(2, TAG_INT_CONSTANT, &[43])),
+        ],
+        &[],
+    );
+    shift_index_start(&mut graph, 1, 18);
+    graph.type_index[TAG_STRING_CONSTANT as usize].clear();
+    assert!(
+        matches!(graph.validate_occurrence_membership(Some(&[TAG_STRING_CONSTANT]),ok),Err(NodeReadError::Invalid{reason,..}) if reason=="physical occurrence missing from type index")
+    );
+}
+
+#[test]
+fn posting_membership_displaces_each_duplicate_once_and_rejects_a_closed_alias_cycle() {
+    let (_dir, mut graph) = fixture();
+    let repeated = [
+        (1, record(1, TAG_INT_CONSTANT, &[1])),
+        (1, record(1, TAG_INT_CONSTANT, &[2])),
+        (2, record(2, TAG_INT_CONSTANT, &[3])),
+        (2, record(2, TAG_INT_CONSTANT, &[4])),
+    ];
+    install(&mut graph, &repeated, &[(3, 1)]);
+    let pos = graph.node_offset(2).unwrap();
+    set_lookup(&mut graph, 1, pos);
+    graph.type_index[TAG_INT_CONSTANT as usize] = vec![3, 1, 3, 1];
+    graph.validate_occurrence_membership(None, ok).unwrap();
+    let records = [
+        (1, record(1, TAG_INT_CONSTANT, &[1])),
+        (2, record(2, TAG_INT_CONSTANT, &[2])),
+        (4, record(4, TAG_INT_CONSTANT, &[4])),
+    ];
+    install(&mut graph, &records, &[(3, 1)]);
+    let (one, two) = (graph.node_offset(1).unwrap(), graph.node_offset(2).unwrap());
+    set_lookup(&mut graph, 1, two);
+    set_lookup(&mut graph, 2, one);
+    graph.type_index[TAG_INT_CONSTANT as usize] = vec![1, 2, 3];
+    // The surplus at 3 reaches the 1→2→1 cycle but cannot account for 4.
+    assert!(
+        matches!(graph.validate_occurrence_membership(None,ok),Err(NodeReadError::Invalid{reason,..}) if reason=="type-index occurrence missing from physical history")
+    );
+}

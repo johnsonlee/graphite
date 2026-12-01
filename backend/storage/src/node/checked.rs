@@ -292,6 +292,17 @@ impl PhysicalFrames {
         tags: Option<&[u8]>,
         check: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<bool, NodeReadError<E>> {
+        self.inventory_in_physical_order::<true, E>(graph, tags, check)
+    }
+
+    // Identical per-kind posting order proves membership directly. Only the
+    // stronger form checks lookup identity and may publish a layout proof.
+    fn inventory_in_physical_order<const CHECK_LAYOUT: bool, E>(
+        &self,
+        graph: &Graph,
+        tags: Option<&[u8]>,
+        check: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, NodeReadError<E>> {
         check().map_err(NodeReadError::Control)?;
         let requested = match tags {
             None => ALL_NODE_DOMAINS | KNOWN_NODE_DOMAINS,
@@ -318,13 +329,15 @@ impl PhysicalFrames {
                 return Ok(false);
             }
             check().map_err(NodeReadError::Control)?;
-            let offset = (id as usize)
-                .checked_mul(8)
-                .and_then(|at| graph.checked_offsets().get(at..))
-                .and_then(|tail| tail.get(..8))
-                .map(|raw| u64::from_be_bytes(raw.try_into().unwrap()));
-            if offset != Some(self.starts[ordinal] as u64 + 1) {
-                return Ok(false);
+            if CHECK_LAYOUT {
+                let offset = (id as usize)
+                    .checked_mul(8)
+                    .and_then(|at| graph.checked_offsets().get(at..))
+                    .and_then(|tail| tail.get(..8))
+                    .map(|raw| u64::from_be_bytes(raw.try_into().unwrap()));
+                if offset != Some(self.starts[ordinal] as u64 + 1) {
+                    return Ok(false);
+                }
             }
             let cursor = &mut cursors[usize::from(tag)];
             if graph.ids_by_tag(tag).get(*cursor) != Some(&id) {
@@ -340,8 +353,34 @@ impl PhysicalFrames {
             }
         }
         check().map_err(NodeReadError::Control)?;
-        self.canonical.fetch_or(requested, Ordering::Release);
+        if CHECK_LAYOUT {
+            self.canonical.fetch_or(requested, Ordering::Release);
+        }
         Ok(true)
+    }
+
+    fn occurrence_counts<E>(
+        &self,
+        tags: Option<&[u8]>,
+        check: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<OccurrenceCounts, NodeReadError<E>> {
+        let mut remaining = OccurrenceCounts::new();
+        for (i, (&id, &tag)) in self.ids.iter().zip(&self.tags).enumerate() {
+            if i % 1024 == 0 {
+                check().map_err(NodeReadError::Control)?;
+            }
+            if tags.is_some_and(|tags| !tags.contains(&tag)) {
+                continue;
+            }
+            if usize::from(tag) >= super::TAG_COUNT {
+                return Err(NodeReadError::Unsupported {
+                    node: Some(id),
+                    reason: format!("node tag {tag}"),
+                });
+            }
+            *remaining.entry((tag, id)).or_default() += 1;
+        }
+        Ok(remaining)
     }
 
     fn framing_proven(&self, ordinal: usize) -> bool {
@@ -352,6 +391,23 @@ impl PhysicalFrames {
         self.framed[ordinal / 64].fetch_or(1u64 << (ordinal % 64), Ordering::Release);
     }
 }
+type OccurrenceCounts = std::collections::HashMap<(u8, NodeId), usize>;
+
+fn finish_occurrence_counts<E>(
+    remaining: &OccurrenceCounts,
+    check: &mut impl FnMut() -> Result<(), E>,
+) -> Result<(), NodeReadError<E>> {
+    for (i, count) in remaining.values().enumerate() {
+        if i % 1024 == 0 {
+            check().map_err(NodeReadError::Control)?;
+        }
+        if *count != 0 {
+            return Err(invalid(None, "physical occurrence missing from type index"));
+        }
+    }
+    Ok(())
+}
+
 /// Boundary evidence and retry signal are local to this operation. Proven frame
 /// bits belong to its selected table; a reconstruction never replaces the cache.
 struct FrameAttempt<'a> {
@@ -748,6 +804,89 @@ impl Graph {
         Ok(())
     }
 
+    /// Verify the multiset of historical occurrences in the requested type lists.
+    /// A direct occurrence can be accounted for even if its current lookup is
+    /// absent. Consumers must check the current target of each consumed posting.
+    /// This operation proves neither its present kind, its value, nor uniqueness.
+    pub fn validate_occurrence_membership<E>(
+        &self,
+        tags: Option<&[u8]>,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<(), NodeReadError<E>> {
+        check().map_err(NodeReadError::Control)?;
+        if tags.is_some_and(<[u8]>::is_empty) {
+            return Ok(());
+        }
+        if let Some(&tag) = tags
+            .into_iter()
+            .flatten()
+            .find(|&&tag| usize::from(tag) >= super::TAG_COUNT)
+        {
+            return Err(NodeReadError::Unsupported {
+                node: None,
+                reason: format!("node tag {tag}"),
+            });
+        }
+        self.with_required_frames(&mut check, |attempt, check| {
+            self.require_lookup_boundaries(attempt, check)?;
+            if attempt.inventory_in_physical_order::<false, E>(self, tags, check)? {
+                return Ok(());
+            }
+            let mut remaining = attempt.occurrence_counts(tags, check)?;
+            // First reserve every direct match, independent of serialization
+            // order. Only excess postings require evidence from an alias slot.
+            let mut aliases = Vec::new();
+            let mut direct = OccurrenceCounts::new();
+            for tag in 0..super::TAG_COUNT as u8 {
+                if tags.is_some_and(|tags| !tags.contains(&tag)) {
+                    continue;
+                }
+                for &id in self.ids_by_tag(tag) {
+                    check().map_err(NodeReadError::Control)?;
+                    if let Some(count) = remaining.get_mut(&(tag, id)).filter(|count| **count > 0) {
+                        *count -= 1;
+                        *direct.entry((tag, id)).or_default() += 1;
+                    } else {
+                        aliases.push((tag, id));
+                    }
+                }
+            }
+            while let Some((tag, id)) = aliases.pop() {
+                check().map_err(NodeReadError::Control)?;
+                let frame = attempt
+                    .frame(self, id)
+                    .map_err(|e| decode_error(Some(id), e))?
+                    .ok_or_else(|| invalid(Some(id), "type index names an absent node"))?;
+                let pos = frame.as_ptr() as usize - self.nodedata().as_ptr() as usize;
+                let ordinal = attempt
+                    .starts
+                    .binary_search(&pos)
+                    .expect("frame start resolved above");
+                let owner = (tag, attempt.ids[ordinal]);
+                if attempt.tags[ordinal] == tag {
+                    if let Some(count) = remaining.get_mut(&owner).filter(|count| **count > 0) {
+                        *count -= 1;
+                        continue;
+                    }
+                    // A direct posting for this occurrence can itself be an
+                    // alias. Move that posting to its lookup target. Each such
+                    // move consumes one direct reservation, including in cycles.
+                    if let Some(count) = direct.get_mut(&owner).filter(|count| **count > 0) {
+                        *count -= 1;
+                        aliases.push(owner);
+                        continue;
+                    }
+                }
+                return Err(invalid(
+                    Some(id),
+                    "type-index occurrence missing from physical history",
+                ));
+            }
+            finish_occurrence_counts(&remaining, check)?;
+            check().map_err(NodeReadError::Control)
+        })
+    }
+
     /// Verify type-list membership, multiplicity and the current lookup targets without
     /// validating property values. No node-value proof is published. A legacy file without
     /// usable occurrence offsets can still require structural parsing to recover its frames.
@@ -816,14 +955,7 @@ impl Graph {
             return Ok(InventoryFrames::Empty);
         }
         let frames: &PhysicalFrames = attempt.frames;
-        // A stale occurrence directory can hide a selected kind, even when no
-        // posting names its true offset. Check all occupied lookups, including
-        // aliases, before deriving a positive or negative inventory answer.
-        if !frames.lookup_boundaries_complete() {
-            self.visit_lookup_targets(attempt, check, |_, _| {})?;
-            check().map_err(NodeReadError::Control)?;
-            frames.lookup_boundaries.store(true, Ordering::Release);
-        }
+        self.require_lookup_boundaries(attempt, check)?;
         if frames.canonical_inventory(self, tags, check)? {
             return Ok(InventoryFrames::Canonical(frames));
         }
@@ -831,22 +963,7 @@ impl Graph {
         // The index lists occurrences, including duplicates and old kinds. Its
         // IDs resolve through the final lookup; neither list multiplicity nor a
         // cross-kind replacement is corruption.
-        let mut remaining = std::collections::HashMap::<(u8, NodeId), usize>::new();
-        for (i, (&id, &tag)) in frames.ids.iter().zip(&frames.tags).enumerate() {
-            if i % 1024 == 0 {
-                check().map_err(NodeReadError::Control)?;
-            }
-            if tags.is_some_and(|tags| !tags.contains(&tag)) {
-                continue;
-            }
-            if usize::from(tag) >= super::TAG_COUNT {
-                return Err(NodeReadError::Unsupported {
-                    node: Some(id),
-                    reason: format!("node tag {tag}"),
-                });
-            }
-            *remaining.entry((tag, id)).or_default() += 1;
-        }
+        let mut remaining = frames.occurrence_counts(tags, check)?;
         let mut compatible = 0u32;
         for tag in 0..super::TAG_COUNT as u8 {
             if tags.is_some_and(|tags| !tags.contains(&tag)) {
@@ -886,18 +1003,28 @@ impl Graph {
                 compatible |= 1 << tag;
             }
         }
-        for (i, count) in remaining.values().enumerate() {
-            if i % 1024 == 0 {
-                check().map_err(NodeReadError::Control)?;
-            }
-            if *count != 0 {
-                return Err(invalid(None, "physical occurrence missing from type index"));
-            }
-        }
+        finish_occurrence_counts(&remaining, check)?;
         Ok(InventoryFrames::Historical {
             frames,
             unique_layouts: compatible,
         })
+    }
+
+    fn require_lookup_boundaries<E>(
+        &self,
+        attempt: &FrameAttempt<'_>,
+        check: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<(), NodeReadError<E>> {
+        let frames = attempt.frames;
+        // A stale occurrence directory can hide a selected kind, even when no
+        // posting names its true offset. Check all occupied lookups, including
+        // aliases, before deriving a positive or negative inventory answer.
+        if !frames.lookup_boundaries_complete() {
+            self.visit_lookup_targets(attempt, check, |_, _| {})?;
+            check().map_err(NodeReadError::Control)?;
+            frames.lookup_boundaries.store(true, Ordering::Release);
+        }
+        Ok(())
     }
 
     fn validate_uncached_node_records<E>(
