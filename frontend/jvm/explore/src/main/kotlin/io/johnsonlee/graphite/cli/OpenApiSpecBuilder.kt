@@ -462,7 +462,7 @@ internal class OpenApiSpecBuilder {
         private const val TEXT_SERVER_SIDE_MAXIMUM_RESULT_ROWS = "Server-side maximum result rows"
         private const val TEXT_CYPHER_RESULT = "Cypher result"
         private const val TEXT_MISSING_OR_INVALID_QUERY = "Missing or invalid query"
-        private const val TEXT_CYPHER_CONCURRENCY_LIMIT_EXCEEDED = "Cypher concurrency or query work budget exceeded"
+        private const val TEXT_CYPHER_CONCURRENCY_LIMIT_EXCEEDED = "Cypher concurrency limit exceeded"
         private const val TEXT_CYPHER_QUERY_TIMEOUT_EXCEEDED = "Cypher query timeout exceeded"
         private const val TEXT_CYPHER_CANCELLED_WHILE_THE_CLIENT_REMAINED_CONNECTED = "Cypher cancelled while the client remained connected"
         private const val TEXT_MAXIMUM_TOTAL_RESULT_ROWS_ACROSS_QUERIED_GRAPHS = "Maximum total result rows across queried graphs"

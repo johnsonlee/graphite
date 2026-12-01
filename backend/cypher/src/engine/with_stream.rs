@@ -220,12 +220,16 @@ impl<'a> WithStreamPlan<'a> {
             row = projection.project(ev, &row)?;
             if let Some(predicate) = projection.predicate {
                 ex.tick()?;
-                if ev.eval(predicate, &row)?.as_bool() != Some(true) {
+                let keep = ev.eval(predicate, &row)?.as_bool() == Some(true);
+                ex.check_access_failure()?;
+                if !keep {
                     return Ok(None);
                 }
             }
         }
-        Ok(Some(self.output.project(ev, &row)?))
+        let projected = self.output.project(ev, &row)?;
+        ex.check_access_failure()?;
+        Ok(Some(projected))
     }
 }
 

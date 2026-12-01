@@ -195,7 +195,6 @@ fn error_kind(error: &CypherError) -> &'static str {
         CypherError::Cancelled => "cancelled",
         CypherError::Timeout(_) => "timeout",
         CypherError::BudgetExceeded(_) => "budget_exceeded",
-        CypherError::IntegrityBudgetExceeded(_) => "integrity_budget_exceeded",
         CypherError::Other(_) => "other",
     }
 }
@@ -525,10 +524,6 @@ mod tests {
                     reason: "unknown node tag".into(),
                 },
                 "unsupported_data",
-            ),
-            (
-                CypherError::IntegrityBudgetExceeded(12),
-                "integrity_budget_exceeded",
             ),
         ];
         for (error, kind) in failures {

@@ -313,7 +313,6 @@ fn reordered_later_source_preserves_rows_but_inconsistent_occurrences_fail() {
         bytes.push(TAG_CALL_SITE_NODE);
         bytes.extend((changed.len() as i32).to_be_bytes());
         bytes.extend(21i64.to_be_bytes());
-        let empty_domain = changed.is_empty();
         for id in changed {
             bytes.extend(id.to_be_bytes());
         }
@@ -335,14 +334,14 @@ fn reordered_later_source_preserves_rows_but_inconsistent_occurrences_fail() {
         .with_probe();
         let query = "MATCH (n:CallSite) RETURN n.caller_class AS value, n.id AS id, n.graphId AS graph ORDER BY value LIMIT 7";
         let clauses = parse(query).unwrap();
-        assert_eq!(
-            OrderedPropertyPlan::build(&clauses)
-                .unwrap()
-                .run(&ex)
-                .unwrap()
-                .is_some(),
-            empty_domain
-        );
+        let ordered = OrderedPropertyPlan::build(&clauses).unwrap().run(&ex);
+        if variant == 3 {
+            assert!(ordered.unwrap().is_none());
+        } else {
+            assert!(
+                matches!(ordered, Err(CypherError::Integrity { graph, .. }) if graph == "later-malformed")
+            );
+        }
         let mut oracle = clauses;
         oracle.insert(1, Clause::Where(Expr::Literal(Literal::Bool(true))));
         if variant == 3 {

@@ -804,6 +804,46 @@ impl Graph {
         Ok(())
     }
 
+    /// Maximum number of postings for one exact ID and historical kind that the
+    /// physical inventory can support, without consulting any type posting list.
+    /// Counting scans the occurrence directory and requires its existing lookup-boundary proof.
+    /// This bound is for a single ID; two aliases can draw on the same occurrences.
+    /// A positive count does not validate the current target or its properties.
+    pub fn occurrence_support<E>(
+        &self,
+        tag: u8,
+        id: NodeId,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<usize, NodeReadError<E>> {
+        check().map_err(NodeReadError::Control)?;
+        if usize::from(tag) >= super::TAG_COUNT {
+            return Err(NodeReadError::Unsupported {
+                node: Some(id),
+                reason: format!("node tag {tag}"),
+            });
+        }
+        self.with_required_frames(&mut check, |attempt, check| {
+            self.require_lookup_boundaries(attempt, check)?;
+            let alias_owner = attempt
+                .frame_with_ordinal(self, id)
+                .map_err(|error| decode_error(Some(id), error))?
+                .and_then(|(ordinal, _)| {
+                    (attempt.tags[ordinal] == tag).then_some(attempt.ids[ordinal])
+                });
+            let mut count = 0;
+            for (index, (&owner, &kind)) in attempt.ids.iter().zip(&attempt.tags).enumerate() {
+                if index % 1024 == 0 {
+                    check().map_err(NodeReadError::Control)?;
+                }
+                if kind == tag && (owner == id || Some(owner) == alias_owner) {
+                    count += 1;
+                }
+            }
+            check().map_err(NodeReadError::Control)?;
+            Ok(count)
+        })
+    }
+
     /// Verify the multiset of historical occurrences in the requested type lists.
     /// A direct occurrence can be accounted for even if its current lookup is
     /// absent. Consumers must check the current target of each consumed posting.

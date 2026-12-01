@@ -774,6 +774,42 @@ impl ScanPlan {
         where_clause: Option<&Expr>,
         emit: &mut Emit<'_>,
     ) -> CypherResult<bool> {
+        // A plan may prepare later graphs, but an unused graph must not enlarge
+        // the prefix's integrity obligations. Reuse batch pushdown only when its
+        // premises already hold. Otherwise prove each source when it is reached.
+        let domain =
+            (self.tags.len() != graphite_storage::node::TAG_COUNT).then_some(self.tags.as_slice());
+        if !ex
+            .sources
+            .iter()
+            .all(|s| s.graph.type_index_layout_is_current_unique(domain))
+            || self.call_site.is_some()
+        {
+            let prepare = |index: SourceIdx| {
+                ex.sources[index as usize].membership(ex, domain)?;
+                self.prepare_checked_source(ex, index)
+            };
+            let sources: Vec<_> = (0..ex.sources.len() as SourceIdx).collect();
+            for batch in batch_schedule(&sources) {
+                if batch.len() == 1 || ex.has_work_budget() {
+                    for &source in batch {
+                        if !self.sweep_prepared(ex, row, prepare(source)?, emit)? {
+                            return Ok(false);
+                        }
+                    }
+                } else {
+                    // Keep plan errors with their source. A prefix satisfied by
+                    // an earlier source never consumes a later source's error.
+                    let plans: Vec<_> = batch.par_iter().map(|&source| prepare(source)).collect();
+                    for plan in plans {
+                        if !self.sweep_prepared(ex, row, plan?, emit)? {
+                            return Ok(false);
+                        }
+                    }
+                }
+            }
+            return Ok(true);
+        }
         // The clause itself is `emit`'s business; the scan only needs to know it exists
         // to decide whether an inexact plan's survivors are still worth producing.
         let _ = (ev, where_clause);
@@ -895,6 +931,108 @@ impl ScanPlan {
             &predicates,
             self.tests,
         ))
+    }
+
+    /// Index membership and property values may replace evaluating the predicate
+    /// only for the fields they cover. Unproved predicates use original postings
+    /// in encounter order and the ordinary WHERE on the current checked record.
+    fn prepare_checked_source(&self, ex: &Executor, source: SourceIdx) -> CypherResult<Prepared> {
+        let graph = ex.graph(source);
+        let mut streams = Vec::new();
+        let mut cs_plan = None;
+        for &tag in &self.tags {
+            if graph.ids_by_tag(tag).is_empty() {
+                continue;
+            }
+            let plan = &self.tag_plans[tag as usize];
+            let current_unique = graph.type_index_layout_is_current_unique(Some(&[tag]));
+            if current_unique && matches!(plan, TagPlan::Skip) {
+                continue;
+            }
+            if let TagPlan::CallSite(tree) = plan {
+                let mut predicates = Vec::new();
+                tree.leaves(&mut predicates);
+                let mut fields = [false; 4];
+                let mut certified = !self.has_synthetic
+                    && (!self.small_bounded_prefix || graph.call_site_scalars_certified());
+                for predicate in &predicates {
+                    if let Some(field) = CALL_SITE_PROPS
+                        .iter()
+                        .position(|key| *key == predicate.prop())
+                    {
+                        fields[field] = true;
+                    } else {
+                        certified = false;
+                    }
+                }
+                if certified {
+                    for (field, used) in fields.into_iter().enumerate() {
+                        if used
+                            && ex
+                                .validated_ordered_call_site(graph, field, || {
+                                    ex.cancel.integrity_checkpoint()
+                                })?
+                                .is_none()
+                        {
+                            certified = false;
+                            break;
+                        }
+                    }
+                }
+                cs_plan = Some(if certified {
+                    build_source_plan(
+                        source,
+                        graph,
+                        &ex.sources[source as usize].id,
+                        tree,
+                        &predicates,
+                        self.tests,
+                    )
+                } else {
+                    SourcePlan {
+                        dense_indexed_or: false,
+                        source,
+                        call_site: Vec::new(),
+                        call_site_candidates: None,
+                        call_site_exact: false,
+                        no_prefilter: true,
+                    }
+                });
+                streams.push(PreparedStream::CallSite);
+            } else if current_unique && graph.ids_by_tag_sorted(tag) && !self.has_synthetic {
+                if let TagPlan::Column(tree) = plan {
+                    let mut memos = 0;
+                    if let Some(tree) = ColumnTree::resolve(
+                        graph,
+                        &ex.sources[source as usize].id,
+                        tree,
+                        tag,
+                        &mut memos,
+                    ) {
+                        streams.push(PreparedStream::Column {
+                            tag,
+                            tree: Box::new(tree),
+                            memos,
+                        });
+                    }
+                } else {
+                    streams.push(PreparedStream::Whole {
+                        tag,
+                        verified: matches!(plan, TagPlan::All),
+                    });
+                }
+            } else {
+                streams.push(PreparedStream::Whole {
+                    tag,
+                    verified: current_unique && matches!(plan, TagPlan::All),
+                });
+            }
+        }
+        Ok(Prepared {
+            source,
+            cs_plan,
+            streams,
+        })
     }
 
     /// Every type of one graph, in tag order, each by its own plan.
@@ -1141,6 +1279,7 @@ impl ScanPlan {
                 other => Some(other.verified()),
             };
             if let Some(verified) = verified {
+                ex.validate_node_reference(NodeRef { source, id })?;
                 ex.tick()?;
                 let value = Value::Node(NodeRef { source, id });
                 if !emit(value, provenance.as_ref(), self.verified(verified))? {
@@ -1334,6 +1473,10 @@ impl<'a> CallSiteStream<'a> {
     // scan, a higher head may never be consumed. Validate only the selected ID.
     fn check_candidate(&self, ex: &Executor, id: u32) -> CypherResult<Option<bool>> {
         if !self.check_at_consumption {
+            #[cfg(test)]
+            if self.sp.no_prefilter {
+                dense_prefix_tests::observe_raw_candidate(self.sp.source, id);
+            }
             return Ok(Some(self.verified));
         }
         #[cfg(test)]

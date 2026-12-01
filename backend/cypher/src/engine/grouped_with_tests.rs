@@ -328,7 +328,17 @@ fn any_unproved_source_declines_entire_plan_preserving_original_malformed_and_li
             let ex = Executor::new(input, true);
             for keep in [0, 1] {
                 let query = format!("MATCH(n:CallSite) WITH n.caller_class AS c,count(*) AS k WHERE k > 5 RETURN c,k LIMIT {keep}");
-                assert!(try_execute(&ex, &parse(&query).unwrap()).unwrap().is_none());
+                let recognized = try_execute(&ex, &parse(&query).unwrap());
+                if ids.contains(&u32::MAX)
+                    || ids.len() != graph.ids_by_tag(TAG_CALL_SITE_NODE).len()
+                {
+                    assert!(matches!(
+                        recognized,
+                        Err(crate::CypherError::Integrity { .. })
+                    ));
+                } else {
+                    assert!(recognized.unwrap().is_none());
+                }
                 if matches!(damage, Damage::BadSid(_) | Damage::Truncated(_))
                     || ids.contains(&u32::MAX)
                     || ids.len() != graph.ids_by_tag(TAG_CALL_SITE_NODE).len()

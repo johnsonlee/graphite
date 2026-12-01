@@ -739,6 +739,21 @@ impl PartitionPlan {
             .iter()
             .any(|it| crate::eval::contains_aggregation(&it.expr));
 
+        // A partition materializes its aggregate. A DISTINCT prefix can stop
+        // sooner; leave it to the streaming projector so the unused suffix is
+        // not made a dependency by choosing this physical plan.
+        let labels_only = matches!(&shape, Shape::Node { variable, .. }
+            if where_clause.is_none() && steps.is_empty() && final_items.iter().all(|item|
+                matches!(&item.expr, Expr::FunctionCall { name, args, .. }
+                    if name.eq_ignore_ascii_case("labels") && matches!(args.as_slice(), [Expr::Variable(v)] if v == variable))));
+        let bounded_distinct = !final_aggregated
+            && clauses[j + 1..]
+                .iter()
+                .any(|c| matches!(c, Clause::Limit(_)));
+        if bounded_distinct && !labels_only {
+            return None;
+        }
+
         let plan_deps = |scope: &mut Scope| -> Dep {
             let mut total = where_clause
                 .as_ref()
@@ -835,7 +850,14 @@ impl PartitionPlan {
                     consumed,
                 ))
             }
-            Shape::Hop { a, r, b, .. } => {
+            Shape::Hop {
+                a,
+                r,
+                b,
+                tags_a,
+                tags_b,
+                ..
+            } => {
                 let end = TagCtx {
                     tag: None,
                     keys: &[],
@@ -859,6 +881,22 @@ impl PartitionPlan {
                 if d.level > Level::Tag {
                     return None;
                 }
+                // The target bitmap and rank tables classify lookup IDs by historical
+                // posting tags. A replacement or duplicate must use the ordinary walk.
+                for src in &ex.sources {
+                    for tags in [tags_a, tags_b] {
+                        if !src.graph.type_index_layout_is_current_unique(Some(tags)) {
+                            match src.inventory(ex, Some(tags)) {
+                                Ok(layout) if layout.current_unique => {}
+                                Ok(_) => return None,
+                                Err(error) => {
+                                    ex.note_access_failure(error);
+                                    return None;
+                                }
+                            }
+                        }
+                    }
+                }
                 Some((
                     PartitionPlan {
                         shape,
@@ -871,6 +909,33 @@ impl PartitionPlan {
                 ))
             }
             Shape::Node { variable, tags } => {
+                if super::id_candidate::IdCandidatePlan::build(
+                    patterns,
+                    where_clause.as_ref(),
+                    &Row::new(),
+                )
+                .is_some()
+                {
+                    return None;
+                }
+                // A weighted partition claims the full input population. The shape
+                // is known before its representative or any property column is read.
+                for source in &ex.sources {
+                    match source.inventory(
+                        ex,
+                        (!p.nodes[0].labels.is_empty()).then_some(tags.as_slice()),
+                    ) {
+                        Ok(layout) if layout.current_unique => {}
+                        Ok(_) => return None,
+                        Err(crate::CypherError::Integrity { .. }) if bounded_distinct => {
+                            return None
+                        }
+                        Err(error) => {
+                            ex.note_access_failure(error);
+                            return None;
+                        }
+                    }
+                }
                 let scan = ScanPlan::build(patterns, where_clause.as_ref());
                 let columns: Vec<Vec<(&'static str, StringField)>> =
                     (0..TAG_COUNT as u8).map(tag_columns).collect();
@@ -891,10 +956,14 @@ impl PartitionPlan {
                         let strategy = match by_tag[declared_keys as usize][tag as usize] {
                             Some(decided) => decided,
                             None => {
-                                let keys = ex.node_keys(NodeRef {
-                                    source: si as SourceIdx,
-                                    id: first,
-                                });
+                                let keys = if labels_only {
+                                    Vec::new()
+                                } else {
+                                    ex.node_keys(NodeRef {
+                                        source: si as SourceIdx,
+                                        id: first,
+                                    })
+                                };
                                 let ctx = TagCtx {
                                     tag: Some(tag),
                                     keys: &keys,
@@ -1177,7 +1246,7 @@ impl PartitionPlan {
                 if mask == 0 {
                     return Ok(Vec::new());
                 }
-                let offset = partition_node_offset(graph, tag, id)?;
+                let offset = ex.sources[source].checked_offset(ex, id)?;
                 Ok(columns[tag as usize]
                     .iter()
                     .enumerate()
@@ -1234,7 +1303,7 @@ impl PartitionPlan {
                         let strategy = self.strategies[si][*tag as usize];
                         if let Some(counts) = scalar_column_groups(
                             ex,
-                            &s.graph,
+                            s,
                             *tag,
                             strategy,
                             &columns[*tag as usize],
@@ -1252,7 +1321,7 @@ impl PartitionPlan {
                     if let ([tag], None) = (tags, &self.where_clause) {
                         if let Some(counts) = pair_column_groups(
                             ex,
-                            &s.graph,
+                            s,
                             *tag,
                             self.strategies[si][*tag as usize],
                             &columns[*tag as usize],
@@ -1297,7 +1366,13 @@ impl PartitionPlan {
                                     (id, s.graph.count_by_tag(tag) as i64),
                                 );
                             }
-                            _ => note(si, tag, id, parts)?,
+                            _ => {
+                                ex.validate_node_reference(NodeRef {
+                                    source: si as SourceIdx,
+                                    id,
+                                })?;
+                                note(si, tag, id, parts)?;
+                            }
                         }
                         Ok(())
                     };
@@ -1375,24 +1450,16 @@ impl PartitionPlan {
     }
 }
 
-/// Read only real node records: offset zero points into the file header.
-fn partition_node_offset(graph: &Graph, tag: u8, id: u32) -> CypherResult<usize> {
-    graph.node_offset(id).ok_or_else(|| {
-        crate::CypherError::other(format!(
-            "Corrupt type index: node {id} of tag {tag} has no node record"
-        ))
-    })
-}
-
 /// Count one declared raw string column by its records' own string IDs.
 fn scalar_column_groups(
     ex: &Executor,
-    graph: &Graph,
+    source: &super::Source,
     tag: u8,
     strategy: Strategy,
     columns: &[(&str, StringField)],
     polled: &mut u32,
 ) -> CypherResult<Option<IndexMap<StrId, (u32, i64)>>> {
+    let graph = &source.graph;
     let Strategy::Columns(mask) = strategy else {
         return Ok(None);
     };
@@ -1408,7 +1475,7 @@ fn scalar_column_groups(
         if *polled & 1023 == 0 {
             ex.cancel.check()?;
         }
-        let offset = partition_node_offset(graph, tag, id)?;
+        let offset = source.checked_offset(ex, id)?;
         let sid = read_string_field(graph.nodedata(), offset, *field);
         counts.entry(sid).or_insert((id, 0)).1 += 1;
     }
@@ -1421,12 +1488,13 @@ type PairColumnGroups = IndexMap<[StrId; 2], (u32, i64)>;
 /// first representative, weights, polling and corrupt-record error behavior.
 fn pair_column_groups(
     ex: &Executor,
-    graph: &Graph,
+    source: &super::Source,
     tag: u8,
     strategy: Strategy,
     columns: &[(&str, StringField)],
     polled: &mut u32,
 ) -> CypherResult<Option<PairColumnGroups>> {
+    let graph = &source.graph;
     let Strategy::Columns(mask) = strategy else {
         return Ok(None);
     };
@@ -1444,7 +1512,7 @@ fn pair_column_groups(
         if *polled & 1023 == 0 {
             ex.cancel.check()?;
         }
-        let offset = partition_node_offset(graph, tag, id)?;
+        let offset = source.checked_offset(ex, id)?;
         let key = [
             read_string_field(graph.nodedata(), offset, *left),
             read_string_field(graph.nodedata(), offset, *right),
@@ -2536,7 +2604,7 @@ mod tests {
         let mut polled = 0;
         assert!(scalar_column_groups(
             &ex,
-            &graph,
+            &ex.sources[0],
             TAG_CALL_SITE_NODE,
             Strategy::Columns(4),
             &tag_columns(TAG_CALL_SITE_NODE),
@@ -2546,7 +2614,7 @@ mod tests {
         .is_none());
         assert!(pair_column_groups(
             &ex,
-            &graph,
+            &ex.sources[0],
             TAG_CALL_SITE_NODE,
             Strategy::Columns(5),
             &tag_columns(TAG_CALL_SITE_NODE),
@@ -2785,7 +2853,7 @@ mod tests {
         let mut polled = 17;
         let scalar = scalar_column_groups(
             &ex,
-            &graph,
+            &ex.sources[0],
             TAG_CALL_SITE_NODE,
             plan.strategies[0][TAG_CALL_SITE_NODE as usize],
             &tag_columns(TAG_CALL_SITE_NODE),
@@ -2869,7 +2937,7 @@ mod tests {
             let mut polled = 0;
             let groups = scalar_column_groups(
                 &ex,
-                &graph,
+                &ex.sources[0],
                 TAG_LOCAL_VARIABLE,
                 plan.strategies[0][TAG_LOCAL_VARIABLE as usize],
                 &tag_columns(TAG_LOCAL_VARIABLE),
@@ -2900,12 +2968,7 @@ mod tests {
         std::fs::write(path, offsets).unwrap();
         let graph = Arc::new(Graph::load(&dir).unwrap());
         let ex = executor(&graph, &["a"]);
-        for (query, bits) in [(single, 1), (tuple, 2)] {
-            let clauses = crate::parser::parse(query).unwrap();
-            let (plan, _) = PartitionPlan::build(&ex, &clauses).unwrap();
-            assert!(
-                matches!(plan.strategies[0][TAG_LOCAL_VARIABLE as usize], Strategy::Columns(mask) if mask.count_ones()==bits)
-            );
+        for query in [single, tuple] {
             assert!(matches!(
                 ex.execute(query, None),
                 Err(crate::CypherError::Integrity { graph, node: Some(1), .. }) if graph == "a"
@@ -2941,7 +3004,7 @@ mod tests {
         let mut polled = 0;
         let actual = pair_column_groups(
             &ex,
-            &graph,
+            &ex.sources[0],
             TAG_CALL_SITE_NODE,
             plan.strategies[0][TAG_CALL_SITE_NODE as usize],
             &tag_columns(TAG_CALL_SITE_NODE),
@@ -3000,7 +3063,7 @@ mod tests {
         let mut polled = 0;
         let groups = pair_column_groups(
             &ex,
-            &graph,
+            &ex.sources[0],
             TAG_LOCAL_VARIABLE,
             strategy,
             &columns,
@@ -3059,7 +3122,7 @@ mod tests {
             let mut polled = 7;
             assert!(pair_column_groups(
                 &ex,
-                &graph,
+                &ex.sources[0],
                 TAG_LOCAL_VARIABLE,
                 unsupported,
                 &columns,
@@ -3126,7 +3189,7 @@ mod tests {
             let mut polled = 1023;
             let err = pair_column_groups(
                 &checked,
-                &graph,
+                &checked.sources[0],
                 TAG_LOCAL_VARIABLE,
                 strategy,
                 &columns,
@@ -3150,7 +3213,7 @@ mod tests {
             let mut polled = 1023;
             let actual = scalar_column_groups(
                 &ex,
-                &graph,
+                &ex.sources[0],
                 TAG_CALL_SITE_NODE,
                 Strategy::Columns(4),
                 &tag_columns(TAG_CALL_SITE_NODE),

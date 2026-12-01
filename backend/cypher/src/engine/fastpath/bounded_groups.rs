@@ -42,7 +42,11 @@ pub(in crate::engine) fn bounded_call_site_groups(
     let mut total = 0i64;
     for source in &ex.sources {
         ex.cancel.check()?;
-        let Ok(count) = i64::try_from(source.graph.count_by_tag(TAG_CALL_SITE_NODE)) else {
+        let inventory = source.inventory(ex, Some(&[TAG_CALL_SITE_NODE]))?;
+        if !inventory.current_unique {
+            return Ok(None);
+        }
+        let Ok(count) = i64::try_from(inventory.occurrences) else {
             return Ok(None);
         };
         let Some(sum) = total.checked_add(count) else {

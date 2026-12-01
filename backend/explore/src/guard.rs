@@ -41,9 +41,7 @@ impl Outcome {
             // Timeout is checked before cancellation: it is a subtype in Kotlin.
             Some(CypherError::Timeout(_)) => Outcome::Timeout,
             Some(CypherError::Cancelled) => Outcome::Cancelled,
-            Some(CypherError::BudgetExceeded(_) | CypherError::IntegrityBudgetExceeded(_)) => {
-                Outcome::BudgetExceeded
-            }
+            Some(CypherError::BudgetExceeded(_)) => Outcome::BudgetExceeded,
             Some(_) => Outcome::Failed,
         }
     }

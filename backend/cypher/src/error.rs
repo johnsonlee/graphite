@@ -46,8 +46,6 @@ pub enum CypherError {
     Timeout(u64),
     #[error("Cypher work budget exceeded after {0} graph work units; add a selective label/filter or use a metadata-backed query")]
     BudgetExceeded(u64),
-    #[error("Cypher integrity validation budget exceeded after {0} checkpoints")]
-    IntegrityBudgetExceeded(u64),
     /// Any other JVM exception type (ClassCastException, IndexOutOfBounds, ...), message as-is.
     #[error("{0}")]
     Other(String),

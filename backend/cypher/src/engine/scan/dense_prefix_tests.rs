@@ -239,7 +239,7 @@ fn certified_prefix_crosses_the_source_boundary_in_original_order() {
 }
 
 #[test]
-fn malformed_late_record_fails_declared_domain_before_raw_or_distinct_scans() {
+fn malformed_tail_fails_required_distinct_probe_and_full_scan_but_not_raw_prefix_or_count() {
     let saved = SavedCalls::new(300);
     let offset = {
         let graph = Graph::load(&saved.0).unwrap();
@@ -266,32 +266,33 @@ fn malformed_late_record_fails_declared_domain_before_raw_or_distinct_scans() {
     .with_compact()
     .with_probe();
     let distinct = "MATCH (n:CallSite) WHERE n.caller_name STARTS WITH '' RETURN DISTINCT n.caller_name, n.callee_name LIMIT 1";
-    // P5 admission covers the declared kind before filters, LIMIT, count shortcuts
-    // or compact/DISTINCT planning. None may reinterpret this malformed tail as null.
+    // A compact prefix and its one-row probe consume at most the first 201
+    // matching records. The malformed argc on id299 cannot affect that answer.
+    let prefix = ex.execute(&format!("{QUERY} LIMIT 200"), None).unwrap();
+    assert!(prefix.more);
+    assert_eq!(prefix.compact.unwrap().values.len(), 200);
+    let total = ex
+        .execute("MATCH(n:CallSite) RETURN count(*) AS c", None)
+        .unwrap();
+    assert!(matches!(total.rows[0]["c"], Value::Int(300)));
     for query in [
-        format!("{QUERY} LIMIT 200"),
-        distinct.into(),
-        distinct.strip_suffix(" LIMIT 1").unwrap().into(),
-        "MATCH (n:CallSite) WHERE id(n) < 299 RETURN n.caller_name LIMIT 1".into(),
-        "MATCH (n:CallSite) RETURN count(*)".into(),
-        "MATCH (n:CallSite) WHERE id(n) = 299 RETURN n".into(),
-        "MATCH (n:CallSite) RETURN n LIMIT 0".into(),
-        "RETURN 1 AS x UNION ALL MATCH (n:CallSite) RETURN n AS x".into(),
-        "RETURN EXISTS { MATCH (n:CallSite) RETURN n } AS present".into(),
+        "MATCH(n:CallSite) WHERE id(n) = 299 RETURN n",
+        "MATCH(n:CallSite) WHERE n.caller_name STARTS WITH 'Small' RETURN n",
+        "RETURN 1 AS x UNION ALL MATCH (n:CallSite) RETURN n AS x",
+        distinct.strip_suffix(" LIMIT 1").unwrap(),
     ] {
-        let (result, access) = observe(|| ex.execute(&query, None));
         assert!(
-            matches!(result, Err(CypherError::Integrity { .. })),
-            "{query}: {result:?}"
-        );
-        assert!(
-            access.is_empty(),
-            "admission must fail before physical scan: {query}"
+            matches!(ex.execute(query, None),
+            Err(CypherError::Integrity { graph, node: Some(299), .. }) if graph == "bad"),
+            "{query}"
         );
     }
-    assert!(!graph
-        .call_site_scalar_records_valid(|| ex.cancel.check())
-        .unwrap());
+    let none = ex
+        .execute("MATCH(n:CallSite) RETURN n LIMIT 0", None)
+        .unwrap();
+    assert!(none.rows.is_empty() && none.more);
+    // Even a one-key DISTINCT needs its suffix here: the probe has to establish
+    // whether a second key exists.
     assert!(matches!(
         ex.execute(distinct, None),
         Err(CypherError::Integrity { .. })
@@ -334,6 +335,60 @@ fn scan_ids(ex: &Executor, query: &str, keep: usize) -> CypherResult<Vec<u32>> {
         Ok(out.len() < keep)
     })?;
     Ok(out)
+}
+
+#[test]
+fn public_prefix_checks_posting_membership_but_only_consumed_lookups() {
+    let saved = SavedCalls::new(4);
+    let slots = saved.0.join("graph.nodeoffsets");
+    let mut offsets = std::fs::read(&slots).unwrap();
+    offsets[24..32].fill(0); // id2 remains a real occurrence, with no current lookup.
+    std::fs::write(slots, offsets).unwrap();
+    let graph = Arc::new(Graph::load(&saved.0).unwrap());
+    let query = "MATCH(n:CallSite) WHERE n.caller_name STARTS WITH 'sm' RETURN id(n) AS id LIMIT 2";
+    let ex = Executor::single("tail-hole", graph.clone());
+    let prefix = ex.execute(query, None).unwrap();
+    assert_eq!(prefix.rows.len(), 2);
+    assert!(matches!(prefix.rows[0]["id"], Value::Int(0)));
+    assert!(matches!(prefix.rows[1]["id"], Value::Int(1)));
+    assert!(
+        matches!(Executor::single("tail-hole", graph).with_probe().execute(query, None),
+        Err(CypherError::Integrity { graph, node: Some(2), .. }) if graph == "tail-hole")
+    );
+}
+
+#[test]
+fn public_filtered_prefix_cannot_hide_an_omitted_first_occurrence_but_exact_hit_can_stop() {
+    let saved = SavedCalls::new(4);
+    let path = saved.0.join("graph.typeindex");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let entry = 8 + TAG_CALL_SITE_NODE as usize * 13;
+    assert_eq!(bytes[entry], TAG_CALL_SITE_NODE);
+    assert_eq!(&bytes[entry + 1..entry + 5], &4i32.to_be_bytes());
+    let start = i64::from_be_bytes(bytes[entry + 5..entry + 13].try_into().unwrap());
+    bytes[entry + 1..entry + 5].copy_from_slice(&3i32.to_be_bytes());
+    bytes[entry + 5..entry + 13].copy_from_slice(&(start + 4).to_be_bytes());
+    std::fs::write(path, bytes).unwrap();
+    let ex = Executor::single("omitted-first", Arc::new(Graph::load(&saved.0).unwrap()));
+    for query in [
+        "MATCH(n:CallSite) WHERE n.caller_name STARTS WITH 'sm' RETURN id(n) LIMIT 1",
+        "MATCH(n:CallSite) WHERE id(n) = 0 RETURN n LIMIT 1",
+        "MATCH(n:CallSite) WHERE id(n) = 1 RETURN count(*)",
+    ] {
+        assert!(
+            matches!(ex.execute(query, None), Err(CypherError::Integrity { graph, reason, .. })
+            if graph == "omitted-first" && reason == "physical occurrence missing from type index"),
+            "{query}"
+        );
+    }
+    let first = ex
+        .execute(
+            "MATCH(n:CallSite) WHERE id(n) = 1 RETURN id(n) AS id LIMIT 1",
+            None,
+        )
+        .unwrap();
+    assert_eq!(first.rows.len(), 1);
+    assert!(matches!(first.rows[0]["id"], Value::Int(1)));
 }
 
 #[test]
@@ -431,13 +486,15 @@ fn raw_operator_merge_selects_low_other_type_before_corrupt_call_site_head() {
 }
 
 #[test]
-fn raw_operator_preserves_cancellation_and_charges_integrity_separately() {
+fn raw_operator_preserves_cancellation_deadline_and_existing_work_budget() {
     let (_saved, graph) = corrupt_raw_graph(8, false);
-    let token = CancelToken::with_integrity_limit(CancelToken::new(), 1).unwrap();
-    let ex = Executor::single("calls", graph.clone()).with_cancel(token);
+    let ex = Executor::single("calls", graph.clone());
+    assert_eq!(scan_ids(&ex, QUERY, 1).unwrap(), vec![0]);
+    let expired = CancelToken::child_with_limits(CancelToken::with_timeout(0), 60_000, 100);
+    let ex = Executor::single("calls", graph.clone()).with_cancel(expired);
     assert!(matches!(
         scan_ids(&ex, QUERY, 1),
-        Err(CypherError::IntegrityBudgetExceeded(1))
+        Err(CypherError::Timeout(0))
     ));
     let exhausted = CancelToken::child_with_limits(CancelToken::new(), 60_000, 0);
     let bounded = Executor::single("calls", graph.clone()).with_cancel(exhausted);
@@ -560,11 +617,15 @@ const DISTINCT_QUERY: &str = "MATCH (n:CallSite) WHERE n.caller_name STARTS WITH
 #[test]
 fn bounded_distinct_preserves_complete_rows_and_second_source_provenance() {
     let Some(ex) = executor() else { return };
+    assert!(!ex.graph(0).call_site_scalars_certified());
     let (cold, cold_access) = observe(|| ex.execute(DISTINCT_QUERY, None).unwrap());
     assert_eq!(cold.rows.len(), 2);
     assert!(cold.more);
     assert!(cold.compact.is_none());
-    assert!(!ex.graph(0).call_site_scalars_certified());
+    // The full provenance replay intersects the original predicate with equality
+    // on selected caller_class values. Its checked ordered index proves all four
+    // scalar strings over this shared graph after consuming the first page.
+    assert!(ex.graph(0).call_site_scalars_certified());
     assert_eq!(
         cold_access[0],
         Access::Stream {
@@ -652,10 +713,17 @@ fn bounded_distinct_preserves_complete_rows_and_second_source_provenance() {
 #[test]
 fn bounded_distinct_keeps_budget_charges_and_cancellation() {
     let Some(ex) = executor() else { return };
-    // Establish ordinary predicate/index caches before comparing work charges.
-    ex.execute(DISTINCT_QUERY, None).unwrap();
-    assert!(!ex.graph(0).call_site_scalars_certified());
-    let replay = |inherited, limit| {
+    let replay = |inherited, limit, warm| {
+        // Both source aliases share this fresh graph. A previous provenance pass
+        // must not warm the cold arm or a later budget case.
+        let fresh = executor().expect("fixture available");
+        assert!(!fresh.graph(0).call_site_scalars_certified());
+        if warm {
+            assert!(fresh
+                .graph(0)
+                .call_site_scalar_records_valid(|| Ok::<_, ()>(()))
+                .unwrap());
+        }
         let budget = CancelToken::child_with_limits(CancelToken::new(), 60_000, limit);
         let token = if inherited {
             Arc::new(CancelToken {
@@ -665,7 +733,7 @@ fn bounded_distinct_keeps_budget_charges_and_cancellation() {
         } else {
             budget.clone()
         };
-        let executor = Executor::new(ex.sources.clone(), true)
+        let executor = Executor::new(fresh.sources.clone(), true)
             .with_probe()
             .with_cancel(token);
         let (result, access) = observe(|| executor.execute(DISTINCT_QUERY, None));
@@ -683,20 +751,16 @@ fn bounded_distinct_keeps_budget_charges_and_cancellation() {
     let mut cold = Vec::new();
     for inherited in [false, true] {
         for limit in limits {
-            cold.push(replay(inherited, limit));
+            cold.push(replay(inherited, limit, false));
         }
     }
     assert!(cold.iter().any(|(result, _, _)| result.is_ok()));
-    assert!(ex
-        .graph(0)
-        .call_site_scalar_records_valid(|| ex.cancel.check())
-        .unwrap());
     for ((inherited, limit), (expected, _, expected_work)) in [false, true]
         .into_iter()
         .flat_map(|inherited| limits.into_iter().map(move |limit| (inherited, limit)))
         .zip(cold)
     {
-        let (actual, access, consumed) = replay(inherited, limit);
+        let (actual, access, consumed) = replay(inherited, limit, true);
         assert_eq!(consumed, expected_work);
         match (actual, expected) {
             (Ok(a), Ok(b)) => {

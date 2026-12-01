@@ -544,8 +544,18 @@ fn uncertified_field_string_getters_keep_late_bad_sids_on_eager_path() {
             validated_projected_filter_limit(&ex, &parse(&id).unwrap(), &[Row::new()]).unwrap(),
             Some(limit)
         );
-        // Even an id-only/literal projection requires the declared Field domain.
-        assert_eq!(payload(&id), payload(&generic(&id)));
-        assert_eq!(payload(&literal), payload(&generic(&literal)));
+        // These total projections already admit early stop on a65. The
+        // unpublished all-node admission made the unconsumed Field.name fail.
+        for (query, expected) in [(&id, "0"), (&literal, "fixed")] {
+            let result = ex.execute(query, None).unwrap();
+            assert_eq!(result.rows.len(), limit);
+            if limit > 0 {
+                let value = &result.rows[0]["c"];
+                assert!(
+                    matches!(value, Value::Int(0) if expected == "0")
+                        || value.as_str() == Some(expected)
+                );
+            }
+        }
     }
 }

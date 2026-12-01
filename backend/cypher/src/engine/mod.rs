@@ -23,12 +23,12 @@ use crate::{CypherError, CypherResult};
 use graphite_storage::{Graph, Node};
 use indexmap::IndexMap;
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 pub use node_integrity::CheckedAdjacency;
-pub use pipeline::{QueryResult, Row, INTERNAL_PROVENANCE_KEY};
+pub use pipeline::{INTERNAL_PROVENANCE_KEY, QueryResult, Row};
 
 /// When set, index fast paths and scan pushdown are skipped and every query runs
 /// through the general row-by-row pipeline. Exists so the gain from the query
@@ -55,22 +55,6 @@ pub struct CancelToken {
     deadline: Mutex<Option<Instant>>,
     parent: Option<Arc<CancelToken>>,
     work: Option<WorkBudget>,
-    integrity: Arc<IntegrityBudget>,
-}
-
-pub const DEFAULT_MAX_INTEGRITY_CHECKS: u64 = 100_000_000;
-
-struct IntegrityBudget {
-    limit: u64,
-    consumed: AtomicU64,
-}
-impl Default for IntegrityBudget {
-    fn default() -> Self {
-        Self {
-            limit: DEFAULT_MAX_INTEGRITY_CHECKS,
-            consumed: AtomicU64::new(0),
-        }
-    }
 }
 
 struct WorkBudget {
@@ -107,7 +91,6 @@ impl CancelToken {
                     .checked_add(std::time::Duration::from_millis(ms))
                     .unwrap_or_else(Instant::now),
             )),
-            integrity: parent.integrity.clone(),
             parent: Some(parent),
             work: Some(WorkBudget {
                 limit: work_limit,
@@ -117,24 +100,10 @@ impl CancelToken {
         })
     }
 
-    /// A request-specific integrity limit; child executors share this counter.
-    pub fn with_integrity_limit(parent: Arc<Self>, limit: u64) -> CypherResult<Arc<Self>> {
-        if limit == 0 {
-            return Err(CypherError::runtime("maxIntegrityChecks must be positive"));
-        }
-        Ok(Arc::new(Self {
-            parent: Some(parent),
-            integrity: Arc::new(IntegrityBudget {
-                limit,
-                consumed: AtomicU64::new(0),
-            }),
-            ..Self::default()
-        }))
-    }
-
-    fn check_integrity_state(&self) -> CypherResult<()> {
+    /// Check cancellation and deadlines without consuming legacy work units.
+    pub fn integrity_checkpoint(&self) -> CypherResult<()> {
         if let Some(parent) = &self.parent {
-            parent.check_integrity_state()?;
+            parent.integrity_checkpoint()?;
         }
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(self.error().unwrap_or(CypherError::Cancelled));
@@ -146,40 +115,6 @@ impl CancelToken {
             }
         }
         Ok(())
-    }
-
-    pub fn integrity_checkpoint(&self) -> CypherResult<()> {
-        self.check_integrity_state()?;
-        let mut token = Some(self);
-        let mut previous: Option<&Arc<IntegrityBudget>> = None;
-        while let Some(current) = token {
-            if previous.is_none_or(|budget| !Arc::ptr_eq(budget, &current.integrity)) {
-                let budget = &current.integrity;
-                let mut consumed = budget.consumed.load(Ordering::Relaxed);
-                loop {
-                    if consumed >= budget.limit {
-                        return Err(CypherError::IntegrityBudgetExceeded(budget.limit));
-                    }
-                    match budget.consumed.compare_exchange_weak(
-                        consumed,
-                        consumed + 1,
-                        Ordering::Relaxed,
-                        Ordering::Relaxed,
-                    ) {
-                        Ok(_) => break,
-                        Err(observed) => consumed = observed,
-                    }
-                }
-            }
-            previous = Some(&current.integrity);
-            token = current.parent.as_deref();
-        }
-        Ok(())
-    }
-
-    /// Separate from legacy graph-work diagnostics; never changes successful wire output.
-    pub fn integrity_checks_consumed(&self) -> u64 {
-        self.integrity.consumed.load(Ordering::Relaxed)
     }
 
     fn charge_work(&self) -> CypherResult<()> {
@@ -296,10 +231,6 @@ pub struct Executor {
     /// on the same thread. Monotonic, so it never repeats the way an address can.
     epoch: u64,
     poll: AtomicU64,
-    /// Legacy type lists retain occurrence multiplicity and stale kind claims.
-    /// Once required, general evaluation remains selected for this executor,
-    /// including nested/concurrent uses; never reset between segments.
-    occurrence_fallback: AtomicBool,
     /// First checked-access error observed through an infallible property/rendering API.
     /// It must be propagated before any successful result is published.
     access_failure: std::sync::Mutex<Option<CypherError>>,
@@ -351,7 +282,6 @@ impl Executor {
             partition: true,
             epoch: EPOCH.fetch_add(1, Ordering::Relaxed),
             poll: AtomicU64::new(0),
-            occurrence_fallback: AtomicBool::new(false),
             access_failure: std::sync::Mutex::new(None),
         }
     }
@@ -361,10 +291,6 @@ impl Executor {
     pub fn with_checked_adjacency(mut self, owners: Vec<Arc<CheckedAdjacency>>) -> Self {
         self.adjacency = owners;
         self
-    }
-
-    pub(super) fn needs_occurrence_fallback(&self) -> bool {
-        self.occurrence_fallback.load(Ordering::Acquire)
     }
 
     /// Records that this query needed `g`'s declared table and the table is unreadable. Called

@@ -34,41 +34,53 @@ fn malformed_app() -> (Fixture, Arc<AppState>) {
 }
 
 #[tokio::test]
-async fn registered_adjacency_is_shared_by_implicit_and_explicit_routes_only_until_reload() {
-    let path =
-        Fixture(std::env::temp_dir().join(format!("graphite-adjacency-{}", uuid::Uuid::new_v4())));
-    let nodes: Vec<_> = (0..1025)
-        .map(|id| json!({"id":id,"kind":"IntConstant","value":0}))
-        .collect();
-    let input = json!({"version":1,"methods":[],"nodes":nodes,"edges":[]});
-    graphite_storage::interchange::import_json(input.to_string().as_bytes(), &path.0).unwrap();
+async fn reloading_a_dangling_relationship_does_not_reuse_the_previous_generations_proof() {
+    let root = Fixture(std::env::temp_dir().join(format!(
+        "graphite-reload-integrity-{}",
+        uuid::Uuid::new_v4()
+    )));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let original = root.0.join("original");
+    let replacement = root.0.join("replacement");
+    let input = br#"{"version":1,"methods":[],"nodes":[{"id":0,"kind":"IntConstant","value":0},{"id":1,"kind":"IntConstant","value":1}],"edges":[{"from":0,"to":1,"kind":"ASSIGN"}]}"#;
+    for path in [&original, &replacement] {
+        graphite_storage::interchange::import_json(&input[..], path).unwrap();
+    }
+    // Keep both generations' node records valid. Replace only the new
+    // generation's adjacency with an arc to a node absent from its node table.
+    let edge_source = root.0.join("edge-source");
+    let edge_input = br#"{"version":1,"methods":[],"nodes":[{"id":0,"kind":"IntConstant","value":0},{"id":1,"kind":"IntConstant","value":1},{"id":2,"kind":"IntConstant","value":2}],"edges":[{"from":0,"to":2,"kind":"ASSIGN"}]}"#;
+    graphite_storage::interchange::import_json(&edge_input[..], &edge_source).unwrap();
+    for name in [
+        "forward.graph",
+        "forward.offsets",
+        "forward.properties",
+        "graph.labels",
+    ] {
+        std::fs::copy(edge_source.join(name), replacement.join(name)).unwrap();
+    }
     let state = Arc::new(AppState::new(
-        Arc::new(GraphRegistry::new(path.0.clone(), LoadMode::Mapped)),
+        Arc::new(GraphRegistry::new(root.0.clone(), LoadMode::Mapped)),
         Arc::new(CypherGuard::new(2, 60000)),
         "test".into(),
         false,
     ));
-    let load = || {
-        let served = state.registry.load("g", &path.0, None).unwrap();
-        // Isolate the adjacency proof: both generations already have a full node proof.
-        served
-            .graph
-            .validate_node_records(None, || Ok::<_, ()>(()))
-            .unwrap();
-    };
-    let check = |route: &'static str, limit, expected| {
+    state.registry.load("g", &original, None).unwrap();
+    let old = state.registry.acquire("g").unwrap().unwrap();
+    let query = "MATCH (a:IntConstant)-[:DATA_FLOW]->(b) RETURN b.value AS value";
+    let check = |route: &'static str, valid: bool| {
         let state = state.clone();
         async move {
-            let mut body = json!({"query":"MATCH (a)-->(b) RETURN count(*) AS n LIMIT 0", "maxIntegrityChecks":limit});
+            let mut request = json!({"query":query});
             if route == "/api/cypher/graphs" {
-                body["graphs"] = json!(["g"]);
+                request["graphs"] = json!(["g"]);
             }
             let response = router(state)
                 .oneshot(
                     axum::http::Request::builder()
                         .method("POST")
                         .uri(route)
-                        .body(Body::from(body.to_string()))
+                        .body(Body::from(request.to_string()))
                         .unwrap(),
                 )
                 .await
@@ -77,39 +89,59 @@ async fn registered_adjacency_is_shared_by_implicit_and_explicit_routes_only_unt
             let body: J =
                 serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
                     .unwrap();
-            assert_eq!(status, expected, "{route}: {body}");
-            if expected == StatusCode::OK {
-                assert_eq!(body["columns"], json!(["n"]));
-                assert_eq!(body["rows"], json!([]));
-                assert_eq!(body["rowCount"], json!(0));
-                assert_eq!(body["graphCount"], json!(1));
-                assert!(
-                    body.get("error").is_none() && body.get("code").is_none(),
-                    "{body}"
-                );
+            if valid {
+                assert_eq!(status, StatusCode::OK, "{body}");
+                assert_eq!(body["columns"], json!(["value"]));
+                assert_eq!(body["rows"], json!([{"value":1,"$metadata":{"graphIds":["g"]}}]));
+                assert_eq!(body["rowCount"], 1);
             } else {
-                assert_eq!(body["code"], "cypher_integrity_budget_exceeded");
-                assert_eq!(body["maxIntegrityChecks"], json!(limit));
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+                assert_eq!(body["code"], "cypher_integrity_failed");
                 assert!(
-                    body.get("rows").is_none() && body.get("rowCount").is_none(),
+                    body.get("rows").is_none() && body.get("results").is_none(),
                     "{body}"
                 );
             }
         }
     };
-    // A warm request needs two node-proof checkpoints and one for each edge domain.
-    load();
-    check("/api/cypher/graphs", 4, StatusCode::TOO_MANY_REQUESTS).await;
-    check("/api/cypher", 100, StatusCode::OK).await;
-    check("/api/cypher/graphs", 4, StatusCode::OK).await;
-    load();
-    check("/api/cypher", 4, StatusCode::TOO_MANY_REQUESTS).await;
-    check("/api/cypher/graphs", 100, StatusCode::OK).await;
-    check("/api/cypher", 4, StatusCode::OK).await;
+    // Establish the original generation's proofs via both registry access paths.
+    check("/api/cypher", true).await;
+    check("/api/cypher/graphs", true).await;
+    let new = state.registry.load("g", &replacement, None).unwrap();
+    // Failure must come from relationship validation, not a damaged node domain.
+    new.graph
+        .validate_node_records(None, || Ok::<_, ()>(()))
+        .unwrap();
+    assert_eq!(new.graph.forward.neighbors(0).0, &[2]);
+    assert!(new.graph.node_offset(2).is_none());
+    assert_ne!(old.generation, new.generation);
+    assert!(!Arc::ptr_eq(&old.graph, &new.graph));
+    assert!(!Arc::ptr_eq(&old.adjacency, &new.adjacency));
+    check("/api/cypher", false).await;
+    check("/api/cypher/graphs", false).await;
+    // A retained lease must still read its old complete generation after reload.
+    let response = run_cypher(
+        state,
+        CypherSources::Leases(vec![old]),
+        false,
+        query.into(),
+        CypherDialect::Graphite,
+        10,
+        None,
+        vec![],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: J =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
+            .unwrap();
+    assert_eq!(body["columns"], json!(["value"]));
+    assert_eq!(body["rows"], json!([{"value":1}]));
+    assert_eq!(body["rowCount"], 1);
 }
 
 #[tokio::test]
-async fn malformed_declared_domain_returns_integrity_error_without_rows_on_public_query_routes() {
+async fn public_routes_reject_required_corruption_but_preserve_unrelated_prefix_and_count() {
     let (_fixture, state) = malformed_app();
     for (route, selection) in [
         ("/api/cypher", json!({})),
@@ -120,11 +152,20 @@ async fn malformed_declared_domain_returns_integrity_error_without_rows_on_publi
             json!({"graphs":["bad"],"mode":"fanout"}),
         ),
     ] {
-        for query in [
-            "MATCH (n:CallSite) WHERE id(n) < 2 RETURN n.caller_name LIMIT 1",
-            "MATCH (n:CallSite) RETURN DISTINCT n.caller_name LIMIT 1",
-            "MATCH (n:CallSite) RETURN count(*)",
-            "MATCH (n:CallSite) WHERE id(n) = 2 RETURN n",
+        for (query, expected) in [
+            (
+                "MATCH (n:CallSite) WHERE id(n) < 2 RETURN n.caller_name AS value LIMIT 1",
+                Some((json!("small"), json!({"value":2,"relation":"gte"}))),
+            ),
+            (
+                "MATCH (n:CallSite) RETURN count(*) AS value",
+                Some((json!(3), json!({"value":1,"relation":"eq"}))),
+            ),
+            (
+                "MATCH (n:CallSite) RETURN DISTINCT n.caller_name LIMIT 1",
+                None,
+            ),
+            ("MATCH (n:CallSite) WHERE id(n) = 2 RETURN n", None),
         ] {
             let mut request = selection.clone();
             request["query"] = json!(query);
@@ -138,16 +179,50 @@ async fn malformed_declared_domain_returns_integrity_error_without_rows_on_publi
                 )
                 .await
                 .unwrap();
-            assert_eq!(
-                response.status(),
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "{route} {query}"
-            );
+            let status = response.status();
             let body: J =
                 serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
                     .unwrap();
-            assert_eq!(body["code"], "cypher_integrity_failed");
-            assert!(body.get("rows").is_none(), "{body}");
+            if let Some((value, total)) = expected {
+                assert_eq!(status, StatusCode::OK, "{route} {query}: {body}");
+                let mut row = json!({"value":value});
+                if selection["mode"] == "fanout" {
+                    row["graphId"] = json!("bad");
+                } else if route != "/api/graphs/bad/cypher" {
+                    row["$metadata"] = json!({"graphIds":["bad"]});
+                }
+                assert_eq!(body["rows"], json!([row]));
+                assert_eq!(body["rowCount"], 1);
+                assert_eq!(body["total"], total);
+            } else {
+                assert_eq!(
+                    status,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "{route} {query}: {body}"
+                );
+                assert_eq!(body["code"], "cypher_integrity_failed");
+                assert!(
+                    body.get("rows").is_none() && body.get("results").is_none(),
+                    "{body}"
+                );
+            }
+            let recovered = router(state.clone())
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri("/api/cypher")
+                        .body(Body::from(json!({"query":"RETURN 7 AS value"}).to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(recovered.status(), StatusCode::OK);
+            let recovered: J =
+                serde_json::from_slice(&to_bytes(recovered.into_body(), 1024).await.unwrap())
+                    .unwrap();
+            assert_eq!(recovered["columns"], json!(["value"]));
+            assert_eq!(recovered["rows"], json!([{"value":7,"$metadata":{"graphIds":[]}}]));
+            assert_eq!(recovered["rowCount"], 1);
         }
     }
     let response = router(state)
@@ -193,102 +268,32 @@ async fn unsupported_data_has_a_distinct_error_code_and_rendering_cannot_publish
 }
 
 #[tokio::test]
-async fn integrity_budget_returns_429_without_partial_body_in_all_query_modes() {
-    let (_fixture, state) = malformed_app();
-    for (route, mode) in [
-        ("/api/cypher", None),
-        ("/api/graphs/bad/cypher", None),
-        ("/api/cypher/graphs", Some("cross-graph")),
-        ("/api/cypher/graphs", Some("fanout")),
-    ] {
-        let mut payload =
-            json!({"query":"MATCH (n:CallSite) RETURN n LIMIT 1", "maxIntegrityChecks":1});
-        if let Some(mode) = mode {
-            payload["graphs"] = json!(["bad"]);
-            payload["mode"] = json!(mode);
-        }
-        let response = router(state.clone())
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri(route)
-                    .body(Body::from(payload.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            response.status(),
+async fn existing_control_errors_keep_distinct_codes_without_partial_rows() {
+    for (error, status, code) in [
+        (
+            CypherError::BudgetExceeded(7),
             StatusCode::TOO_MANY_REQUESTS,
-            "{route} {mode:?}"
-        );
-        let body: J =
-            serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
-                .unwrap();
-        assert_eq!(body["code"], "cypher_integrity_budget_exceeded");
-        assert_eq!(body["maxIntegrityChecks"], 1);
-        assert!(body.get("rows").is_none() && body.get("results").is_none());
-    }
-    for limit in [json!(0), json!(-1), json!(true), json!(100_000_001u64)] {
-        let response = router(state.clone())
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/api/cypher")
-                    .body(Body::from(
-                        json!({"query":"RETURN 7 AS value", "maxIntegrityChecks":limit})
-                            .to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    }
-    let response = router(state)
-        .oneshot(
-            axum::http::Request::builder()
-                .method("POST")
-                .uri("/api/cypher?maxIntegrityChecks=1")
-                .body(Body::from(json!({"query":"RETURN 7 AS value"}).to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body: J =
-        serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
-            .unwrap();
-    assert_eq!(body["rows"][0]["value"], 7);
-    assert!(body.get("maxIntegrityChecks").is_none());
-}
-
-#[test]
-fn integrity_cap_input_precedence_matches_timeout_for_valid_json_and_query_parameters() {
-    let query = Params::from([("maxIntegrityChecks".into(), "2".into())]);
-    assert_eq!(read_integrity_limit("", &query).ok(), Some(Some(2)));
-    assert_eq!(
-        read_integrity_limit(r#"{"maxIntegrityChecks":3}"#, &query).ok(),
-        Some(Some(3))
-    );
-    assert_eq!(
-        read_integrity_limit(r#"{"maxIntegrityChecks":null}"#, &query).ok(),
-        Some(Some(2))
-    );
-    assert_eq!(
-        read_integrity_limit(r#"{"maxIntegrityChecks":"4"}"#, &query).ok(),
-        Some(Some(4))
-    );
-    assert_eq!(
-        read_integrity_limit(r#"{"maxIntegrityChecks":100000000}"#, &query).ok(),
-        Some(Some(100_000_000))
-    );
-    for body in [
-        r#"{"maxIntegrityChecks":false}"#,
-        r#"{"maxIntegrityChecks":1.5}"#,
-        r#"{"maxIntegrityChecks":0}"#,
-        r#"{"maxIntegrityChecks":100000001}"#,
+            "cypher_work_budget_exceeded",
+        ),
+        (
+            CypherError::Timeout(1000),
+            StatusCode::GATEWAY_TIMEOUT,
+            "cypher_query_timeout",
+        ),
+        (
+            CypherError::Cancelled,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "cypher_query_cancelled",
+        ),
     ] {
-        assert!(read_integrity_limit(body, &query).is_err(), "{body}");
+        let response = cypher_error_response(&error, 1000);
+        assert_eq!(response.status(), status);
+        let body: J =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap()).unwrap();
+        assert_eq!(body["code"], code);
+        assert!(body.get("rows").is_none() && body.get("results").is_none());
+        if matches!(error, CypherError::Timeout(_)) {
+            assert_eq!(body["timeoutMs"], 1000);
+        }
     }
 }

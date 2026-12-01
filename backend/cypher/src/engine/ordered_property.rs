@@ -137,7 +137,11 @@ impl OrderedPropertyPlan {
         // sources must fall back to the matcher as one complete query.
         let mut cursors = Vec::new();
         for (source, entry) in ex.sources.iter().enumerate() {
-            if entry.graph.count_by_tag(TAG_CALL_SITE_NODE) == 0 {
+            let inventory = entry.inventory(ex, Some(&[TAG_CALL_SITE_NODE]))?;
+            if !inventory.current_unique {
+                return Ok(None);
+            }
+            if inventory.occurrences == 0 {
                 continue;
             }
             let Some(index) =
@@ -179,6 +183,7 @@ impl OrderedPropertyPlan {
                     source: head.source as u32,
                     id: head.node,
                 };
+                ex.validate_node_reference(node)?;
                 let mut row = Row::with_capacity(self.columns.len() + usize::from(ex.cross));
                 for (name, key) in self.columns.iter().zip(&self.projections) {
                     row.insert(name.clone(), ex.node_property(node, key));

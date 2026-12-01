@@ -256,7 +256,7 @@ fn valid_subset(graph: &Graph, ids: &mut [u32]) -> (Variant, Arc<Graph>) {
     drop(stale);
     // An absent accelerator is rebuilt from exactly this fixture's selected
     // real node domain; the original directory is never changed.
-    std::fs::remove_file(path.0.join("graph.callsite-string-index")).unwrap();
+    crate::engine::legacy_fixture::call_sites(graph, &path.0, ids);
     let loaded = Arc::new(Graph::load(&path.0).unwrap());
     assert!(loaded
         .validated_ordered_call_site(2, || Ok::<_, ()>(()))
@@ -389,7 +389,10 @@ fn outcome(run: impl FnOnce() -> CypherResult<Option<QueryResult>>) -> String {
 fn empty_domains_have_no_fictional_groups_and_unproved_sources_fall_back_even_at_zero() {
     let Some(graph) = fixture() else { return };
     let ids = graph.ids_by_tag(TAG_CALL_SITE_NODE);
-    let (_empty, empty) = variant(&graph, &[], true, None);
+    let (empty_dir, stale) = variant(&graph, &[], true, None);
+    drop(stale);
+    crate::engine::legacy_fixture::call_sites(&graph, &empty_dir.0, &[]);
+    let empty = Arc::new(Graph::load(&empty_dir.0).unwrap());
     for input in [Vec::new(), sources(&empty, &["z", "a"])] {
         let result =
             bounded_call_site_groups(&Executor::new(input, true), 0, &columns(), 1, None, true)
@@ -418,11 +421,12 @@ fn empty_domains_have_no_fictional_groups_and_unproved_sources_fall_back_even_at
             input[usize::from(!earlier)].graph = changed.clone();
             let ex = Executor::new(input, true);
             for limit in [0, 1] {
-                assert!(
-                    bounded_call_site_groups(&ex, 0, &columns(), limit, None, true)
-                        .unwrap()
-                        .is_none()
-                );
+                let result = bounded_call_site_groups(&ex, 0, &columns(), limit, None, true);
+                if chosen.len() != ids.len() || chosen.contains(&u32::MAX) {
+                    assert!(matches!(result, Err(CypherError::Integrity { .. })));
+                } else {
+                    assert!(result.unwrap().is_none());
+                }
                 let clauses=parse(&format!("MATCH(n:CallSite) RETURN n.caller_class AS value,count(*) AS c ORDER BY c DESC LIMIT {limit}")).unwrap();
                 assert_eq!(
                     outcome(|| grouped_call_site_property(&ex, &clauses)),
@@ -518,8 +522,10 @@ fn serialized(units: &[Vec<u16>]) -> Vec<u8> {
 // optional CSR from those records, never from the merge implementation.
 fn text_variant(graph: &Graph, texts: &[&str], extra: &[&str]) -> (Variant, Arc<Graph>) {
     let ids = &graph.ids_by_tag(TAG_CALL_SITE_NODE)[..texts.len()];
-    let (path, stale) = variant(graph, ids, false, None);
-    drop(stale);
+    // Install the actual selected records before editing their dictionary. A
+    // shortened type index alone still describes a graph with extra occurrences.
+    let (path, subset) = valid_subset(graph, &mut ids.to_vec());
+    let graph = subset.as_ref();
     let mut dictionary = (0..graph.strings().len())
         .map(|sid| graph.strings().get(sid))
         .chain(texts.iter().chain(extra).copied())
@@ -624,7 +630,11 @@ fn text_variant(graph: &Graph, texts: &[&str], extra: &[&str]) -> (Variant, Arc<
 fn merge_unicode_dictionaries_with_different_ids_and_interleaved_exhaustion() {
     let Some(graph) = fixture() else { return };
     let (_a, a) = text_variant(&graph, &["\u{e000}", "a", "\u{10000}", "\u{10000}"], &[]);
-    let (_b, b) = text_variant(&graph, &["\u{10000}", "z", "\u{e000}"], &["\u{ff}"]);
+    let (_b, b) = text_variant(
+        &graph,
+        &["\u{10000}", "z", "\u{e000}"],
+        &["\u{ff}", "fixture-only-before-astral"],
+    );
     let (_c, c) = text_variant(&graph, &["a", "\u{e000}", "z", "z"], &["\u{fe}", "\u{fd}"]);
     assert_ne!(
         a.strings().index_of("\u{10000}"),

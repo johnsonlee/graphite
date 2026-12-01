@@ -82,6 +82,31 @@ impl HopPlan {
         None
     }
 
+    /// Sorting and deduplicating candidate lookup IDs preserves the ordinary
+    /// walk only on current, unique occurrence domains for the two endpoints.
+    pub(super) fn for_executor(
+        ex: &Executor,
+        patterns: &[Pattern],
+        clause: Option<&Expr>,
+    ) -> Option<Self> {
+        let plan = Self::build(patterns, clause)?;
+        for node in &patterns[0].nodes {
+            let super::matching::NodeClass::Tags(tags) =
+                super::matching::resolve_node_class(&node.labels)
+            else {
+                return None;
+            };
+            if !ex.sources.iter().all(|source| {
+                source
+                    .graph
+                    .type_index_layout_is_current_unique(Some(&tags))
+            }) {
+                return None;
+            }
+        }
+        Some(plan)
+    }
+
     /// Enumerate the pattern's matches from an empty row, in the exhaustive walk's
     /// order, handing each row to `consume` after the full WHERE.
     pub fn run(

@@ -168,6 +168,9 @@ impl<'a> Matcher<'a> {
         next: &mut dyn FnMut(Row, &mut MatchState) -> CypherResult<bool>,
     ) -> CypherResult<bool> {
         let first = &pattern.nodes[0];
+        if let Value::Node(node) = &cand {
+            self.ex.validate_node_reference(*node)?;
+        }
         if !self.node_matches(&cand, first, row)? {
             return Ok(true);
         }
@@ -240,6 +243,12 @@ impl<'a> Matcher<'a> {
             }
             NodeClass::Tags(tags) => {
                 for (si, src) in self.ex.sources.iter().enumerate() {
+                    // A missing earlier posting changes even a nonempty LIMIT prefix.
+                    // Verify membership, then validate only records consumed by the walk.
+                    src.membership(
+                        self.ex,
+                        (!first.labels.is_empty()).then_some(tags.as_slice()),
+                    )?;
                     let walk =
                         MergedWalk::new(tags.iter().map(|&tag| (tag, src.graph.ids_by_tag(tag))));
                     for (_, id) in walk {

@@ -261,7 +261,7 @@ impl Executor {
             )?
         };
         let clauses = validated.as_slice();
-        self.validate_node_domains(clauses)?;
+        self.validate_relationship_domains(clauses)?;
         // Split on UNION markers.
         let mut segments: Vec<(Vec<Clause>, bool)> = vec![(Vec::new(), false)];
         for c in clauses {
@@ -400,20 +400,18 @@ impl Executor {
             if let Some(r) = super::fastpath::count_star(self, clauses)? {
                 return Ok(r);
             }
-            if !self.needs_occurrence_fallback() {
-                if let Some(result) = grouped_with::try_execute(self, clauses)? {
+            if let Some(result) = grouped_with::try_execute(self, clauses)? {
+                return Ok(result);
+            }
+            if let Some(r) = super::fastpath::grouped_call_site_property(self, clauses)? {
+                return Ok(r);
+            }
+            if let Some(r) = super::fastpath::distinct_string_property(self, clauses)? {
+                return Ok(r);
+            }
+            if let Some(plan) = super::ordered_property::OrderedPropertyPlan::build(clauses) {
+                if let Some(result) = plan.run(self)? {
                     return Ok(result);
-                }
-                if let Some(r) = super::fastpath::grouped_call_site_property(self, clauses)? {
-                    return Ok(r);
-                }
-                if let Some(r) = super::fastpath::distinct_string_property(self, clauses)? {
-                    return Ok(r);
-                }
-                if let Some(plan) = super::ordered_property::OrderedPropertyPlan::build(clauses) {
-                    if let Some(result) = plan.run(self)? {
-                        return Ok(result);
-                    }
                 }
             }
         }
@@ -438,7 +436,7 @@ impl Executor {
                     optional,
                     where_clause,
                 } => {
-                    if *optional && !self.needs_occurrence_fallback() {
+                    if *optional {
                         if let Some((cols, projected)) = optional_groups::try_execute(
                             self,
                             &matcher,
@@ -453,7 +451,6 @@ impl Executor {
                         }
                     }
                     if self.property_graph.is_none()
-                        && !self.needs_occurrence_fallback()
                         && !*optional
                         && rows.len() == 1
                         && rows[0].is_empty()
@@ -462,16 +459,15 @@ impl Executor {
                         // its type or a few string columns runs once per partition of
                         // such nodes, weighted, and the clauses after the match run
                         // unchanged over those rows.
-                        if let Some((plan, consumed)) = PartitionPlan::build(self, &clauses[i..]) {
+                        let partition = PartitionPlan::build(self, &clauses[i..]);
+                        self.check_access_failure()?;
+                        if let Some((plan, consumed)) = partition {
                             rows = plan.rows(self, &ev)?;
                             i += consumed;
                             continue;
                         }
                     }
-                    if self.property_graph.is_none()
-                        && !*optional
-                        && !self.needs_occurrence_fallback()
-                    {
+                    if self.property_graph.is_none() && !*optional {
                         if let Some(plan) =
                             super::with_stream::WithStreamPlan::build(&clauses[i..], &rows)
                         {
@@ -551,11 +547,9 @@ impl Executor {
                     rows = out;
                 }
                 Clause::Unwind { expr, variable } => {
-                    if let Some((cols, grouped)) = if self.needs_occurrence_fallback() {
-                        None
-                    } else {
+                    if let Some((cols, grouped)) =
                         unwind_groups::try_execute(self, &ev, &clauses[i..], &rows)?
-                    } {
+                    {
                         columns = cols;
                         rows = grouped;
                         i += 4;
@@ -819,9 +813,15 @@ impl Executor {
             None => false,
         };
         let items = shape.items.as_deref();
-        let mut scan = super::scan::ScanPlan::build(patterns, shape.where_clause.as_ref());
+        let exact_id = matches!(rows.as_slice(), [seed] if
+            super::id_candidate::IdCandidatePlan::build(patterns, shape.where_clause.as_ref(), seed).is_some());
+        let mut scan = if exact_id {
+            None
+        } else {
+            super::scan::ScanPlan::build(patterns, shape.where_clause.as_ref())
+        };
         let hop = if scan.is_none() {
-            super::hop::HopPlan::build(patterns, shape.where_clause.as_ref())
+            super::hop::HopPlan::for_executor(self, patterns, shape.where_clause.as_ref())
         } else {
             None
         };
@@ -964,7 +964,7 @@ impl Executor {
         }
         let scan = super::scan::ScanPlan::build(patterns, shape.where_clause.as_ref());
         let hop = if scan.is_none() {
-            super::hop::HopPlan::build(patterns, shape.where_clause.as_ref())
+            super::hop::HopPlan::for_executor(self, patterns, shape.where_clause.as_ref())
         } else {
             None
         };
@@ -1286,15 +1286,14 @@ impl Executor {
     ) -> CypherResult<bool> {
         let mut emit = |r: Row| -> CypherResult<bool> {
             if let Some(w) = where_clause {
-                if ev.eval(w, &r)?.as_bool() != Some(true) {
+                let keep = ev.eval(w, &r)?.as_bool() == Some(true);
+                self.check_access_failure()?;
+                if !keep {
                     return Ok(true);
                 }
             }
             consume(r)
         };
-        if self.needs_occurrence_fallback() {
-            return matcher.match_patterns(row, patterns, &mut emit);
-        }
         // An exact id names the node outright: cheaper than any scan.
         if let Some(plan) = super::id_candidate::IdCandidatePlan::build(patterns, where_clause, row)
         {

@@ -308,14 +308,51 @@ fn map_read_error<E>(
     }
 }
 
+impl super::Source {
+    /// Check the actual bound record before a specialized reader interprets its fields.
+    pub(super) fn checked_offset(&self, ex: &Executor, id: u32) -> CypherResult<usize> {
+        if self
+            .graph
+            .validate_node_record(id, || ex.cancel.integrity_checkpoint())
+            .map_err(|error| read_error(&self.id, error))?
+        {
+            return Ok(self.graph.node_offset(id).expect("present immutable slot"));
+        }
+        Err(CypherError::Integrity {
+            graph: self.id.to_string(),
+            node: Some(id),
+            reason: "type index names an absent node".into(),
+        })
+    }
+
+    /// Prove the enumeration has neither lost nor invented occurrences. This
+    /// does not read targets of ordinary direct postings; the consumer checks them.
+    pub(super) fn membership(&self, ex: &Executor, tags: Option<&[u8]>) -> CypherResult<()> {
+        self.graph
+            .validate_occurrence_membership(tags, || ex.cancel.integrity_checkpoint())
+            .map_err(|error| read_error(&self.id, error))
+    }
+
+    /// Occurrence membership for a plan that needs a complete answer on this source.
+    pub(super) fn inventory(
+        &self,
+        ex: &Executor,
+        tags: Option<&[u8]>,
+    ) -> CypherResult<graphite_storage::node::OccurrenceInventory> {
+        self.graph
+            .validate_occurrence_inventory(tags, || ex.cancel.integrity_checkpoint())
+            .map_err(|error| read_error(&self.id, error))
+    }
+}
+
 impl Executor {
-    pub(super) fn validate_node_domains(&self, clauses: &[Clause]) -> CypherResult<()> {
+    pub(super) fn validate_relationship_domains(&self, clauses: &[Clause]) -> CypherResult<()> {
         if self.property_graph.is_some() {
             return Ok(());
         }
         let mut domain = Domain::default();
         domain.clauses(clauses);
-        if !domain.all && domain.tags.is_empty() {
+        if domain.edges.is_empty() {
             return Ok(());
         }
         let tags: Vec<_> = domain.tags.into_iter().collect();
@@ -326,13 +363,6 @@ impl Executor {
                     self.cancel.integrity_checkpoint()
                 })
                 .map_err(|error| read_error(&source.id, error))?;
-            if !source
-                .graph
-                .type_index_layout_is_current_unique(if domain.all { None } else { Some(&tags) })
-            {
-                self.occurrence_fallback
-                    .store(true, std::sync::atomic::Ordering::Release);
-            }
             for edge_domain in &domain.edges {
                 self.validate_edge_domain(source_index as u32, edge_domain)?;
             }
@@ -341,6 +371,17 @@ impl Executor {
     }
 
     fn validate_edge_domain(&self, source: u32, domain: &EdgeDomain) -> CypherResult<()> {
+        self.validate_edge_domain_with_control(source, domain, || {
+            self.cancel.integrity_checkpoint()
+        })
+    }
+
+    fn validate_edge_domain_with_control(
+        &self,
+        source: u32,
+        domain: &EdgeDomain,
+        mut check: impl FnMut() -> CypherResult<()>,
+    ) -> CypherResult<()> {
         let graph = self.graph(source);
         let owner = self
             .adjacency
@@ -359,7 +400,7 @@ impl Executor {
         let mut remaining = 0;
         let mut step = || {
             if proven.is_none() || remaining == 0 {
-                self.cancel.integrity_checkpoint()?;
+                check()?;
                 remaining = 1024;
             }
             remaining -= 1;
@@ -428,7 +469,7 @@ impl Executor {
         }
         let publish = owner.filter(|_| domain.types.is_empty() && requested & !complete != 0);
         if proven.is_some() || complete & requested != 0 || publish.is_some() {
-            self.cancel.integrity_checkpoint()?;
+            check()?;
         }
         if let Some(owner) = publish {
             owner.complete.fetch_or(requested, Ordering::Release);
@@ -758,7 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn bounded_edge_scan_counts_empty_rows_short_rows_filtered_arcs_and_final_check() {
+    fn edge_scan_preserves_empty_rows_filtered_arcs_and_invalid_endpoints() {
         use crate::engine::CancelToken;
         use graphite_storage::node::TAG_INT_CONSTANT;
         let (saved, original) = empty();
@@ -789,12 +830,8 @@ mod tests {
                     .validate_node_records(Some(&[TAG_INT_CONSTANT]), || Ok::<_, ()>(()))
                     .unwrap();
                 assert!(graph.proven_node_endpoints().is_none());
-                let budget = CancelToken::with_integrity_limit(CancelToken::new(), 3).unwrap();
-                let executor = Executor::single("narrow", graph.clone()).with_cancel(budget);
-                assert!(matches!(
-                    executor.validate_edge_domain(0, &domain(vec![])),
-                    Err(CypherError::IntegrityBudgetExceeded(3))
-                ));
+                let executor = Executor::single("narrow", graph.clone());
+                executor.validate_edge_domain(0, &domain(vec![])).unwrap();
             }
             graph
                 .validate_node_records(None, || Ok::<_, ()>(()))
@@ -807,31 +844,15 @@ mod tests {
                 executor.validate_edge_domain(0, &domain(vec![])),
                 Err(CypherError::Cancelled)
             ));
-            assert_eq!(cancelled.integrity_checks_consumed(), 0);
-            let run = |limit, types| {
-                let token = CancelToken::with_integrity_limit(CancelToken::new(), limit).unwrap();
-                let executor = Executor::single("rows", graph.clone()).with_cancel(token.clone());
-                let domain = domain(types);
-                let result = executor.validate_edge_domain(0, &domain);
-                (result, token.integrity_checks_consumed())
-            };
-            // The query's type predicate excludes every label-0 arc.
-            let types = vec!["CONTROL_FLOW".to_owned()];
-            let checks = if with_arcs { 4 } else { 3 };
-            assert!(matches!(
-                run(checks - 1, types.clone()).0,
-                Err(CypherError::IntegrityBudgetExceeded(_))
-            ));
-            let (result, used) = run(checks, types);
-            result.unwrap();
-            assert_eq!(used, checks);
+            let executor = Executor::single("rows", graph.clone());
+            // The query's type predicate excludes every label-0 arc, including the
+            // dangling target. Selecting that arc must still reject its endpoint.
+            executor
+                .validate_edge_domain(0, &domain(vec!["CONTROL_FLOW".into()]))
+                .unwrap();
             if with_arcs {
                 assert!(matches!(
-                    run(2, vec![]).0,
-                    Err(CypherError::IntegrityBudgetExceeded(2))
-                ));
-                assert!(matches!(
-                    run(4, vec![]).0,
+                    executor.validate_edge_domain(0, &domain(vec![])),
                     Err(CypherError::Integrity {
                         node: Some(1025),
                         ..
@@ -868,36 +889,67 @@ mod tests {
     }
 
     #[test]
-    fn completed_adjacency_requires_final_control_and_hits_remain_controlled() {
+    fn cancelled_final_adjacency_check_does_not_publish_and_retry_completes() {
         use crate::engine::CancelToken;
         let saved = adjacency_fixture();
-        let mut ex = registered(graphite_storage::Graph::load(&saved.0).unwrap());
+        let ex = registered(graphite_storage::Graph::load(&saved.0).unwrap());
         let domain = outgoing_int(&[]);
-        // One row and one arc fit in a single batch. Exhausting the budget at the
-        // final checkpoint must leave the next request with the original cold work.
+        let owner = &ex.adjacency[0];
+        // This fixture has one row and one arc: one scan checkpoint, then the
+        // publication checkpoint. Cancel there, after the scan has succeeded.
         for _ in 0..2 {
-            ex.cancel = CancelToken::with_integrity_limit(CancelToken::new(), 1).unwrap();
-            assert!(matches!(
-                ex.validate_edge_domain(0, &domain),
-                Err(CypherError::IntegrityBudgetExceeded(1))
-            ));
+            let token = CancelToken::new();
+            let mut checks = 0;
+            let result = ex.validate_edge_domain_with_control(0, &domain, || {
+                checks += 1;
+                if checks == 2 {
+                    token.cancel();
+                }
+                token.integrity_checkpoint()
+            });
+            assert!(matches!(result, Err(CypherError::Cancelled)));
+            assert_eq!(checks, 2);
+            assert_eq!(owner.complete.load(Ordering::Acquire), 0);
         }
-        ex.cancel = CancelToken::with_integrity_limit(CancelToken::new(), 2).unwrap();
+        let mut checks = 0;
+        ex.validate_edge_domain_with_control(0, &domain, || {
+            checks += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(checks, 2);
+        assert_ne!(owner.complete.load(Ordering::Acquire), 0);
+        let mut cached_checks = 0;
+        ex.validate_edge_domain_with_control(0, &domain, || {
+            cached_checks += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(cached_checks, 1);
+    }
+
+    #[test]
+    fn completed_adjacency_hits_remain_controlled() {
+        use crate::engine::CancelToken;
+        let saved = adjacency_fixture();
+        let ex = registered(graphite_storage::Graph::load(&saved.0).unwrap());
+        let domain = outgoing_int(&[]);
         ex.validate_edge_domain(0, &domain).unwrap();
         let owner = ex.adjacency[0].clone();
+        assert_ne!(owner.complete.load(Ordering::Acquire), 0);
         let mut next = Executor::new(ex.sources.clone(), false).with_checked_adjacency(vec![owner]);
-        next.cancel = CancelToken::with_integrity_limit(CancelToken::new(), 1).unwrap();
         next.validate_edge_domain(0, &outgoing_int(&["DATAFLOW"]))
             .unwrap();
-        assert!(matches!(
-            next.validate_edge_domain(0, &domain),
-            Err(CypherError::IntegrityBudgetExceeded(1))
-        ));
         next.cancel = CancelToken::new();
         next.cancel.cancel();
         assert!(matches!(
             next.validate_edge_domain(0, &domain),
             Err(CypherError::Cancelled)
+        ));
+        next.cancel = CancelToken::with_timeout(0);
+        assert!(matches!(
+            next.validate_edge_domain(0, &domain),
+            Err(CypherError::Timeout(0))
         ));
     }
 
@@ -982,11 +1034,11 @@ mod tests {
                 });
             }
         });
-        ex.cancel = CancelToken::with_integrity_limit(CancelToken::new(), 2).unwrap();
+        ex.cancel = CancelToken::new();
         for domain in &domains {
             ex.validate_edge_domain(0, domain).unwrap();
         }
-        assert_eq!(ex.cancel.integrity_checks_consumed(), 2);
+        assert_ne!(ex.adjacency[0].complete.load(Ordering::Acquire), 0);
     }
 
     #[test]
@@ -1021,97 +1073,67 @@ mod tests {
 }
 
 #[cfg(test)]
-mod integrity_budget_tests {
+mod integrity_control_tests {
     use super::*;
     use crate::engine::CancelToken;
     use std::sync::atomic::Ordering;
 
-    #[test]
-    fn shared_integrity_budget_is_independent_of_legacy_work_and_inherited_by_children() {
-        assert!(CancelToken::with_integrity_limit(CancelToken::new(), 0).is_err());
-        let parent = CancelToken::with_integrity_limit(CancelToken::new(), 2).unwrap();
-        let child = CancelToken::child_with_limits(parent.clone(), 60_000, 1);
-        child.integrity_checkpoint().unwrap();
-        parent.integrity_checkpoint().unwrap();
-        assert_eq!(child.integrity_checks_consumed(), 2);
-        assert_eq!(
-            child
-                .work
-                .as_ref()
-                .unwrap()
-                .consumed
-                .load(Ordering::Relaxed),
-            0
-        );
-        assert!(matches!(
-            child.integrity_checkpoint(),
-            Err(CypherError::IntegrityBudgetExceeded(2))
-        ));
-        // A new local limit must not reset its exhausted ancestor's request cap.
-        let nested = CancelToken::with_integrity_limit(parent, 10).unwrap();
-        assert!(matches!(
-            nested.integrity_checkpoint(),
-            Err(CypherError::IntegrityBudgetExceeded(2))
-        ));
-        child.check().unwrap(); // The independent one-unit work budget remains available.
+    fn work_used(token: &CancelToken) -> u64 {
+        token
+            .work
+            .as_ref()
+            .unwrap()
+            .consumed
+            .load(Ordering::Relaxed)
     }
 
     #[test]
-    fn cancellation_and_deadline_precede_integrity_charging() {
-        let cancelled = CancelToken::with_integrity_limit(CancelToken::new(), 1).unwrap();
-        cancelled.cancel();
-        let child = CancelToken::child_with_limits(cancelled.clone(), 60_000, 1);
+    fn integrity_checks_do_not_charge_parent_or_child_work() {
+        let parent = CancelToken::child_with_limits(CancelToken::new(), 60_000, 1);
+        let child = CancelToken::child_with_limits(parent.clone(), 60_000, 1);
+        for _ in 0..3 {
+            child.integrity_checkpoint().unwrap();
+        }
+        assert_eq!(work_used(&parent), 0);
+        assert_eq!(work_used(&child), 0);
+        child.check().unwrap();
+        assert_eq!(work_used(&parent), 1);
+        assert_eq!(work_used(&child), 1);
+        assert!(matches!(child.check(), Err(CypherError::BudgetExceeded(1))));
+    }
+
+    #[test]
+    fn cancellation_and_deadlines_propagate_without_charging_work() {
+        let parent = CancelToken::new();
+        let child = CancelToken::child_with_limits(parent.clone(), 60_000, 1);
+        let nested = CancelToken::child_with_limits(child.clone(), 60_000, 1);
+        parent.cancel();
         assert!(matches!(
-            child.integrity_checkpoint(),
+            nested.integrity_checkpoint(),
             Err(CypherError::Cancelled)
         ));
-        assert_eq!(cancelled.integrity_checks_consumed(), 0);
-        assert_eq!(
-            child
-                .work
-                .as_ref()
-                .unwrap()
-                .consumed
-                .load(Ordering::Relaxed),
-            0
-        );
-        let expired = CancelToken::with_integrity_limit(CancelToken::with_timeout(0), 1).unwrap();
+        assert_eq!(work_used(&child), 0);
+        assert_eq!(work_used(&nested), 0);
+        let expired = CancelToken::child_with_limits(CancelToken::with_timeout(0), 60_000, 1);
         assert!(matches!(
             expired.integrity_checkpoint(),
             Err(CypherError::Timeout(0))
         ));
-        assert_eq!(expired.integrity_checks_consumed(), 0);
+        assert_eq!(work_used(&expired), 0);
+        let local = CancelToken::child_with_limits(CancelToken::new(), 0, 1);
+        assert!(matches!(
+            local.integrity_checkpoint(),
+            Err(CypherError::Timeout(0))
+        ));
+        assert_eq!(work_used(&local), 0);
     }
 
     #[test]
-    fn scalar_queries_and_existing_one_unit_work_budget_do_not_charge_integrity() {
-        let token = CancelToken::child_with_limits(CancelToken::new(), 60_000, 1);
-        // The storage guard operates without consuming the one legacy work unit.
-        token.integrity_checkpoint().unwrap();
-        assert_eq!(
-            token
-                .work
-                .as_ref()
-                .unwrap()
-                .consumed
-                .load(Ordering::Relaxed),
-            0
-        );
-        token.check().unwrap();
-        assert_eq!(
-            token
-                .work
-                .as_ref()
-                .unwrap()
-                .consumed
-                .load(Ordering::Relaxed),
-            1
-        );
-        let scalar_token = CancelToken::with_integrity_limit(CancelToken::new(), 1).unwrap();
-        let executor = Executor::new(vec![], false).with_cancel(scalar_token.clone());
+    fn scalar_query_keeps_its_result_without_an_integrity_budget() {
+        let executor = Executor::new(vec![], false);
         let result = executor.execute("RETURN 7 AS value", None).unwrap();
+        assert_eq!(result.rows.len(), 1);
         assert!(matches!(result.rows[0]["value"], Value::Int(7)));
-        assert_eq!(scalar_token.integrity_checks_consumed(), 0);
     }
 }
 
@@ -1134,6 +1156,13 @@ mod occurrence_tests {
         cross_kind: bool,
         edit: impl FnOnce(&std::path::Path, &mut [Vec<u32>]),
     ) -> (Saved, Executor) {
+        occurrence_fixture_with_edges(cross_kind, serde_json::json!([]), edit)
+    }
+    fn occurrence_fixture_with_edges(
+        cross_kind: bool,
+        edges: serde_json::Value,
+        edit: impl FnOnce(&std::path::Path, &mut [Vec<u32>]),
+    ) -> (Saved, Executor) {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
             "graphite-occurrences-{}-{}-{}",
@@ -1148,7 +1177,7 @@ mod occurrence_tests {
         let input = serde_json::json!({"version":1,"methods":[method],"nodes":[
             {"id":0,"kind":"CallSite","caller":method,"callee":method,"line":1,"receiver":null,"arguments":[]},
             {"id":1,"kind":"CallSite","caller":method,"callee":method,"line":2,"receiver":null,"arguments":[]},
-            {"id":2,"kind":"StringConstant","value":"replacement"}],"edges":[]});
+            {"id":2,"kind":"StringConstant","value":"replacement"}],"edges":edges});
         graphite_storage::interchange::import_json(input.to_string().as_bytes(), &path).unwrap();
         let graph = graphite_storage::Graph::load(&path).unwrap();
         let positions: Vec<_> = (0..3).map(|id| graph.node_offset(id).unwrap()).collect();
@@ -1332,25 +1361,23 @@ mod occurrence_tests {
 
     fn values(ex: &Executor, query: &str) -> Vec<Vec<String>> {
         let result = ex.execute(query, None).unwrap();
-        assert!(
-            result.compact.is_none(),
-            "noncanonical layout must refuse compact specialization"
-        );
+        let render = |value: &Value| match value {
+            Value::Str(value) => value.to_string(),
+            Value::Int(value) => value.to_string(),
+            Value::Null => "null".to_string(),
+            other => panic!("unexpected {other:?}"),
+        };
+        if let Some(compact) = result.compact {
+            return compact
+                .values
+                .iter()
+                .map(|values| values.iter().map(render).collect())
+                .collect();
+        }
         result
             .rows
             .iter()
-            .map(|row| {
-                result
-                    .columns
-                    .iter()
-                    .map(|key| match &row[key] {
-                        Value::Str(value) => value.to_string(),
-                        Value::Int(value) => value.to_string(),
-                        Value::Null => "null".to_string(),
-                        other => panic!("unexpected {other:?}"),
-                    })
-                    .collect()
-            })
+            .map(|row| result.columns.iter().map(|key| render(&row[key])).collect())
             .collect()
     }
     #[test]
@@ -1423,6 +1450,61 @@ mod occurrence_tests {
     }
 
     #[test]
+    fn exact_match_requires_support_for_each_consumed_posting_of_the_selected_tag() {
+        let (_saved, wrong_kind) = occurrence_fixture(false, |_, lists| {
+            lists[TAG_CALL_SITE_NODE as usize] = vec![0, 0, 2];
+        });
+        assert!(matches!(
+            wrong_kind.execute(
+                "MATCH (n:CallSite) WHERE id(n) = 2 RETURN id(n) LIMIT 1",
+                None
+            ),
+            Err(CypherError::Integrity { node: Some(2), .. })
+        ));
+
+        let (_saved, duplicate) = occurrence_fixture(false, |_, lists| {
+            lists[TAG_CALL_SITE_NODE as usize] = vec![0, 1, 1];
+        });
+        assert_eq!(
+            values(
+                &duplicate,
+                "MATCH (n:CallSite) WHERE id(n) = 1 RETURN id(n) LIMIT 1"
+            ),
+            vec![vec!["1".to_string()]]
+        );
+        assert!(matches!(
+            duplicate.execute(
+                "MATCH (n:CallSite) WHERE id(n) = 1 RETURN id(n) LIMIT 2",
+                None
+            ),
+            Err(CypherError::Integrity { node: Some(1), .. })
+        ));
+    }
+
+    #[test]
+    fn hop_plans_preserve_source_occurrences_and_filter_on_the_current_target_kind() {
+        let edge = serde_json::json!([{"from":0,"to":1,"kind":"ASSIGN"}]);
+        let (_saved, repeated) = occurrence_fixture_with_edges(false, edge.clone(), |_, _| {});
+        assert_eq!(
+            values(&repeated, "MATCH (a:CallSite)-[r]->(b) WHERE a.caller_name STARTS WITH 'li' RETURN id(a),id(b)"),
+            vec![vec!["0".to_string(),"1".to_string()];2]
+        );
+        let (_saved, replacement) = occurrence_fixture_with_edges(true, edge, |_, _| {});
+        assert!(values(
+            &replacement,
+            "MATCH (a)-[r]->(b:CallSite) RETURN type(r),count(*)"
+        )
+        .is_empty());
+        assert_eq!(
+            values(
+                &replacement,
+                "MATCH (a)-[r]->(b:StringConstant) RETURN count(*)"
+            ),
+            vec![vec!["1".to_string()]]
+        );
+    }
+
+    #[test]
     fn repeated_and_cross_kind_occurrences_preserve_scalar_scan_group_and_count_answers() {
         for cross_kind in [false, true] {
             let (_saved, ex) = executor(cross_kind);
@@ -1435,7 +1517,12 @@ mod occurrence_tests {
                 values(&ex, "MATCH (n:CallSite) RETURN n.caller_name AS value"),
                 expected
             );
-            assert!(ex.needs_occurrence_fallback());
+            assert!(
+                !ex.sources[0]
+                    .inventory(&ex, Some(&[TAG_CALL_SITE_NODE]))
+                    .unwrap()
+                    .current_unique
+            );
             assert_eq!(
                 values(&ex, "MATCH (n:CallSite) RETURN count(*) AS count"),
                 vec![vec![if cross_kind { "2" } else { "3" }.to_string()]]

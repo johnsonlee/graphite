@@ -2072,3 +2072,127 @@ fn posting_membership_displaces_each_duplicate_once_and_rejects_a_closed_alias_c
         matches!(graph.validate_occurrence_membership(None,ok),Err(NodeReadError::Invalid{reason,..}) if reason=="type-index occurrence missing from physical history")
     );
 }
+
+#[test]
+fn exact_occurrence_support_ignores_forged_duplicates_and_unrelated_missing_postings() {
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[
+            (0, call(0)),
+            (1, record(1, TAG_INT_CONSTANT, &[11])),
+            (2, call(2)),
+        ],
+        &[],
+    );
+    graph.type_index[TAG_CALL_SITE_NODE as usize] = vec![1, 2, 2];
+    let mut offsets = graph.node_offsets.to_vec();
+    offsets[8..16].fill(0); // The unrequested id0 has no current lookup.
+    graph.node_offsets = Bytes::owned(offsets);
+    assert!(graph.checked_node(0, ok).unwrap().is_none());
+    assert!(graph.checked_node(1, ok).unwrap().is_some());
+    assert_eq!(
+        graph.occurrence_support(TAG_CALL_SITE_NODE, 1, ok).unwrap(),
+        0
+    );
+    assert_eq!(
+        graph.occurrence_support(TAG_CALL_SITE_NODE, 2, ok).unwrap(),
+        1
+    );
+    assert!(graph
+        .validate_occurrence_membership(Some(&[TAG_CALL_SITE_NODE]), ok)
+        .is_err());
+    assert_eq!(graph.proven_node_domains(), 0);
+    assert_eq!(graph.proven_unique_layouts(), 0);
+}
+
+#[test]
+fn exact_occurrence_support_unions_direct_and_alias_owners_with_advisory_headers() {
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[
+            (1, call(91)),
+            (1, call(92)),
+            (2, call(93)),
+            (2, call(94)),
+            (1, record(95, TAG_INT_CONSTANT, &[33])),
+        ],
+        &[(7, 2)],
+    );
+    // The direct history survives the cross-kind replacement. The lookup owner
+    // is determined by occurrence metadata rather than header IDs 91..95.
+    assert_eq!(
+        graph.occurrence_support(TAG_CALL_SITE_NODE, 1, ok).unwrap(),
+        2
+    );
+    assert_eq!(
+        graph.occurrence_support(TAG_INT_CONSTANT, 1, ok).unwrap(),
+        1
+    );
+    assert_eq!(
+        graph.occurrence_support(TAG_CALL_SITE_NODE, 2, ok).unwrap(),
+        2
+    );
+    assert_eq!(
+        graph.occurrence_support(TAG_CALL_SITE_NODE, 7, ok).unwrap(),
+        2
+    );
+    let pos = graph.node_offset(2).unwrap();
+    set_lookup(&mut graph, 1, pos);
+    assert_eq!(
+        graph.occurrence_support(TAG_CALL_SITE_NODE, 1, ok).unwrap(),
+        4
+    );
+    assert_eq!(
+        graph.occurrence_support(TAG_INT_CONSTANT, 1, ok).unwrap(),
+        1
+    );
+    assert_eq!(graph.checked_node(1, ok).unwrap().unwrap().id, 94);
+}
+
+#[test]
+fn exact_occurrence_support_recovers_a_disputed_directory_and_obeys_cancellation() {
+    use crate::node::TAG_STRING_CONSTANT;
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[
+            (0, record(0, TAG_INT_CONSTANT, &[41])),
+            (1, record(1, TAG_STRING_CONSTANT, &[0])),
+            (2, record(2, TAG_INT_CONSTANT, &[43])),
+        ],
+        &[],
+    );
+    shift_index_start(&mut graph, 1, 18);
+    assert_eq!(
+        graph
+            .occurrence_support(TAG_STRING_CONSTANT, 1, ok)
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        graph.occurrence_support(TAG_INT_CONSTANT, 1, ok).unwrap(),
+        0
+    );
+    let mut polls = 0;
+    assert_eq!(
+        graph
+            .occurrence_support(TAG_INT_CONSTANT, 2, || {
+                polls += 1;
+                ok()
+            })
+            .unwrap(),
+        1
+    );
+    for stop in 1..=polls {
+        let mut seen = 0;
+        assert!(
+            matches!(graph.occurrence_support(TAG_INT_CONSTANT,2,||{seen+=1;if seen==stop{Err(stop)}else{Ok(())}}),Err(NodeReadError::Control(n)) if n==stop)
+        );
+    }
+    assert!(matches!(
+        graph.occurrence_support(255, 0, ok),
+        Err(NodeReadError::Unsupported { .. })
+    ));
+}

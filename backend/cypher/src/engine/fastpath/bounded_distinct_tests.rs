@@ -375,7 +375,12 @@ fn malformed_later_records_and_indexes_decline_before_zero_or_full_prefix() {
             let ex = Executor::new(input, true);
             for bound in [0, 1] {
                 let clauses = parse(&query(2, bound)).unwrap();
-                assert!(try_execute(&ex, &clauses).unwrap().is_none());
+                let result = try_execute(&ex, &clauses);
+                if chosen.len() != ids.len() || chosen.contains(&u32::MAX) {
+                    assert!(matches!(result, Err(CypherError::Integrity { .. })));
+                } else {
+                    assert!(result.unwrap().is_none());
+                }
                 if bad_field.is_some() || chosen.contains(&u32::MAX) || chosen.len() != ids.len() {
                     assert!(matches!(
                         ex.execute(&query(2, bound), None),
