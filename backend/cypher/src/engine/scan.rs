@@ -1090,6 +1090,8 @@ impl ScanPlan {
         prepared: Prepared,
         emit: &mut Emit<'_>,
     ) -> CypherResult<bool> {
+        ex.cancel.integrity_checkpoint()?;
+        let mut cadence = super::node_integrity::TraversalPoll::default();
         let source = prepared.source;
         let graph = ex.graph(source);
         let provenance: Option<Value> = (ex.cross
@@ -1145,7 +1147,7 @@ impl ScanPlan {
                 other => Some(other.verified()),
             };
             if let Some(verified) = verified {
-                ex.validate_node_reference(NodeRef { source, id })?;
+                ex.validate_traversal_reference(source, id, || cadence.fixed(&ex.cancel))?;
                 ex.tick()?;
                 // A posting can resolve to another kind. Use only the current
                 // checked record to discard it or verify its string predicate.
@@ -1171,6 +1173,7 @@ impl ScanPlan {
                 if let Some(matches) = matches {
                     let value = Value::Node(NodeRef { source, id });
                     if !emit(value, provenance.as_ref(), self.verified(matches))? {
+                        ex.cancel.integrity_checkpoint()?;
                         return Ok(false);
                     }
                 }
@@ -1180,6 +1183,7 @@ impl ScanPlan {
                 streams.swap_remove(best);
             }
         }
+        ex.cancel.integrity_checkpoint()?;
         Ok(true)
     }
 }

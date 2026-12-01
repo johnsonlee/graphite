@@ -889,3 +889,87 @@ fn distinct_prefix_does_not_extend_to_order_aggregates_expressions_or_with() {
         assert!(access.iter().all(|event| !matches!(event, Access::Stream { hinted: true, .. })), "{query}: {access:?}");
     }
 }
+
+fn prepared_postings(tag: u8) -> Prepared {
+    Prepared {
+        source: 0,
+        cs_plan: None,
+        streams: vec![PreparedStream::Whole {
+            tag,
+            verified: true,
+        }],
+    }
+}
+
+#[test]
+fn prepared_scan_cadence_checks_empty_early_and_exhausted_results_before_success() {
+    let Some(ex) = executor() else { return };
+    let tag = (0..graphite_storage::node::TAG_COUNT as u8)
+        .filter(|&tag| !ex.graph(0).ids_by_tag(tag).is_empty())
+        .min_by_key(|&tag| ex.graph(0).ids_by_tag(tag).len())
+        .unwrap();
+    let count = ex.graph(0).ids_by_tag(tag).len();
+    let source = ex.sources[0].clone();
+    let plan = plan();
+    for stop_early in [false, true] {
+        let parent = CancelToken::new();
+        let child = CancelToken::child_with_limits(parent.clone(), 60_000, u64::MAX);
+        let ex = Executor::single("first", source.graph.clone()).with_cancel(child);
+        let mut seen = 0;
+        let result =
+            plan.sweep_prepared(&ex, &Row::new(), prepared_postings(tag), &mut |_, _, _| {
+                seen += 1;
+                if stop_early || seen == count {
+                    parent.timeout(42);
+                }
+                Ok(!stop_early)
+            });
+        assert!(matches!(result, Err(CypherError::Timeout(42))));
+        assert_eq!(seen, if stop_early { 1 } else { count });
+    }
+    let ex = ex.with_cancel(CancelToken::with_timeout(0));
+    let empty = Prepared {
+        source: 0,
+        cs_plan: None,
+        streams: vec![],
+    };
+    assert!(matches!(
+        plan.sweep_prepared(&ex, &Row::new(), empty, &mut |_, _, _| panic!(
+            "empty scan emitted a row"
+        )),
+        Err(CypherError::Timeout(0))
+    ));
+}
+
+#[test]
+fn prepared_scan_cadence_keeps_cold_and_proven_prefix_work_units_and_order() {
+    let Some(ex) = executor() else { return };
+    let graph = &ex.sources[0].graph;
+    let ids = &graph.ids_by_tag(TAG_CALL_SITE_NODE)[..3];
+    let plan = plan();
+    // Each candidate costs one tick; the first tick also performs its original poll.
+    for limit in [4, 4, 3] {
+        let token = CancelToken::child_with_limits(CancelToken::new(), 60_000, limit);
+        let ex = Executor::single("first", graph.clone()).with_cancel(token);
+        let mut rows = Vec::new();
+        let result = plan.sweep_prepared(
+            &ex,
+            &Row::new(),
+            prepared_postings(TAG_CALL_SITE_NODE),
+            &mut |value, _, _| {
+                let Value::Node(node) = value else {
+                    panic!("expected node")
+                };
+                rows.push(node.id);
+                Ok(rows.len() < 3)
+            },
+        );
+        if limit == 4 {
+            assert!(!result.unwrap());
+            assert_eq!(rows, ids);
+        } else {
+            assert!(matches!(result, Err(CypherError::BudgetExceeded(3))));
+            assert_eq!(rows, &ids[..2]);
+        }
+    }
+}

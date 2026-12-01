@@ -4,6 +4,23 @@ use crate::value::{NodeRef, SourceIdx, Value};
 use crate::{CypherError, CypherResult};
 use graphite_storage::node::NodeReadError;
 
+/// One clock cadence per source worker. These checkpoints never charge query work.
+#[derive(Default)]
+pub(super) struct TraversalPoll {
+    steps: u32,
+}
+
+impl TraversalPoll {
+    pub(super) fn fixed(&mut self, token: &super::CancelToken) -> CypherResult<()> {
+        let due = self.steps & 1023 == 0;
+        self.steps = self.steps.wrapping_add(1);
+        if due || token.cancellation_signalled() {
+            token.integrity_checkpoint()?;
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn read_error(graph: &str, error: NodeReadError<CypherError>) -> CypherError {
     match error {
         NodeReadError::Control(error) => error,

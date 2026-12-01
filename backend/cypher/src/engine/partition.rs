@@ -43,6 +43,7 @@
 
 use super::fastpath::{raw_string_field, read_string_field, StringField};
 use super::matching::{rel_type_matches, resolve_node_class, MergedWalk, NodeClass};
+use super::node_integrity::TraversalPoll;
 use super::pipeline::{add_provenance, add_provenance_id, Row};
 use super::scan::ScanPlan;
 use super::Executor;
@@ -1791,23 +1792,6 @@ impl TargetTags {
     }
 }
 
-/// One clock cadence per source worker. These checkpoints never charge query work.
-#[derive(Default)]
-struct TraversalPoll {
-    steps: u32,
-}
-
-impl TraversalPoll {
-    fn fixed(&mut self, token: &super::CancelToken) -> CypherResult<()> {
-        let due = self.steps & 1023 == 0;
-        self.steps = self.steps.wrapping_add(1);
-        if due || token.cancellation_signalled() {
-            token.integrity_checkpoint()?;
-        }
-        Ok(())
-    }
-}
-
 /// Count one graph's edges by (source tag, label byte, target tag) in a flat table
 /// of 16 x 256 x 16 slots, keeping each slot's earliest (node, position) so the
 /// partitions can be met in the order the pipeline meets them. Whether a label
@@ -1939,7 +1923,8 @@ mod tests {
     #[test]
     fn traversal_cadence_preserves_immediate_parent_cancellation_and_error_precedence() {
         use crate::engine::CancelToken;
-        let mut cadence = TraversalPoll { steps: 1 };
+        let mut cadence = TraversalPoll::default();
+        cadence.fixed(&CancelToken::new()).unwrap();
         let parent = CancelToken::new();
         let child = CancelToken::child_with_limits(parent.clone(), 60_000, 0);
         cadence.fixed(&child).unwrap();
