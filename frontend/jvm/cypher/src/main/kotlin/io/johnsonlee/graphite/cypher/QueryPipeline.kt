@@ -88,16 +88,11 @@ class QueryPipeline private constructor(
      */
     fun execute(clauses: List<CypherClause>): CypherResult = execute(clauses, null)
 
-    internal fun <T> admitted(clauses: List<CypherClause>, tracker: CypherWorkTracker?, action: () -> T): T {
-        validatePersistedRelationships(sources, clauses) { tracker?.checkCancelled() }
-        return action()
-    }
-
     internal fun execute(
         clauses: List<CypherClause>,
         workTracker: CypherWorkTracker?
     ): CypherResult {
-        return admitted(clauses, workTracker) { execute(clauses, emptyMap(), workTracker) }
+        return execute(clauses, emptyMap(), workTracker)
     }
 
     internal fun execute(

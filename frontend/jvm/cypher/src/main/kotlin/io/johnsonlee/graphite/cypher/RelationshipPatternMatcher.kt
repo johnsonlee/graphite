@@ -1,6 +1,5 @@
 package io.johnsonlee.graphite.cypher
 
-import io.johnsonlee.graphite.core.LegacyEdgeVocabulary
 import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.core.Node
 
@@ -80,9 +79,12 @@ internal class RelationshipPatternMatcher(
         bindings: Map<String, Any?>
     ): Map<String, Any?>? {
         val targetId = graphAccess.resolveTargetId(edge.edge, sourceNode.node.id, rel.direction)
-        val targetNode = graphAccess.trackedNode(sourceNode.source.graph, targetId, referenced = true) ?: return null
-        val targetValue = graphAccess.nodeValue(sourceNode.source, targetNode)
-        return if (matchesRelConstraints(edge.edge, rel, bindings)) {
+        if (context.workTrackingEnabled) context.workTracker?.consume()
+        val targetNode = if (matchesEdgeTypes(edge.edge, rel.types)) {
+            readQueryNode(sourceNode.source.graph, targetId, referenced = true, context::checkCancelled)
+        } else null
+        val targetValue = graphAccess.nodeValue(sourceNode.source, targetNode ?: return null)
+        return if (matchesProperties(edge.edge, rel, bindings)) {
             nodeMatcher.matchTargetNode(targetPattern, targetValue, bindings)?.toMutableMap()?.apply {
                 if (rel.variable != null) {
                     this[rel.variable] = edge.value
@@ -131,8 +133,9 @@ internal class RelationshipPatternMatcher(
                 maxDepth = rel.maxHops,
                 direction = direction,
                 workTracker = workTracker,
+                requestedTypes = rel.types,
                 edgePredicate = { edge ->
-                    edge !in unavailableRelationships && matchesRelConstraints(edge, rel, bindings)
+                    edge !in unavailableRelationships && matchesProperties(edge, rel, bindings)
                 },
                 nodePredicate = nodePredicate
             )
@@ -209,34 +212,12 @@ internal class RelationshipPatternMatcher(
         }
     }
 
-    fun matchesRelConstraints(
+    fun matchesProperties(
         edge: Edge,
         rel: PatternElement.RelationshipPattern,
         bindings: Map<String, Any?>
-    ): Boolean {
-        if (rel.types.isNotEmpty()) {
-            val typeMatches = rel.types.any { requested ->
-                matchesRelationshipType(edge, requested)
-            }
-            if (!typeMatches) {
-                return false
-            }
-        }
-
-        // Check inline property constraints
-        return rel.properties.all { (key, value) ->
-            val exprValue = context.evaluator.evaluate(value, bindings)
-            val edgeValue = relationshipField(edge, key)
-            cypherEquals(edgeValue, exprValue) == true
-        }
+    ): Boolean = rel.properties.all { (key, value) ->
+        val exprValue = context.evaluator.evaluate(value, bindings)
+        cypherEquals(relationshipField(edge, key), exprValue) == true
     }
-
-    /**
-     * Matches only the relationship spellings that are part of the Cypher surface.
-     *
-     * Keep the aliases explicit: removing every underscore made malformed names
-     * such as `D_A_T_A_F_L_O_W` indistinguishable from `DATAFLOW` and allocated
-     * normalized strings for every candidate edge.
-     */
-    private fun matchesRelationshipType(edge: Edge, requested: String): Boolean = LegacyEdgeVocabulary.matches(edge, requested)
 }

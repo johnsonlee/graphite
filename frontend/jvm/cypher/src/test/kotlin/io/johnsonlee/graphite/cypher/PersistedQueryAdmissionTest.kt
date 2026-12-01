@@ -21,11 +21,9 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 
 class PersistedQueryAdmissionTest : QueryPipelineTestFixture() {
-    private data class Step(val source: Class<out Node>, val types: Set<String>, val incoming: Boolean)
-
     private open class Reader(val backing: Graph) : Graph by backing, PersistedNodeIntegrity {
         val nodes = mutableListOf<Set<Class<out Node>>?>()
-        val steps = mutableListOf<Step>()
+        val ids = mutableListOf<NodeId>()
         var beforeLookup: () -> Unit = {}
         var lookedUp = 0
         var beforeValidation: () -> Unit = {}
@@ -47,6 +45,7 @@ class PersistedQueryAdmissionTest : QueryPipelineTestFixture() {
 
         override fun checkedNode(id: NodeId, check: () -> Unit): Node? {
             lookedUp++
+            ids.add(id)
             beforeLookup()
             check()
             return backing.node(id)
@@ -62,7 +61,7 @@ class PersistedQueryAdmissionTest : QueryPipelineTestFixture() {
             sourceType: Class<out Node>, edgeTypes: Set<String>, incoming: Boolean, check: () -> Unit
         ) {
             check()
-            steps.add(Step(sourceType, edgeTypes, incoming))
+            error("Unexpected whole-domain relationship validation")
         }
     }
 
@@ -142,35 +141,41 @@ class PersistedQueryAdmissionTest : QueryPipelineTestFixture() {
         assertEquals(mapOf(RESULT_GRAPH_IDS_KEY to listOf("source-0")), row[RESULT_METADATA_KEY])
     }
 
-    private fun domain(pattern: String): Reader = Reader(graph).also {
-        validatePersistedRelationships(listOf(CypherGraph("test", it)), CypherDslAdapter.parse("MATCH $pattern RETURN 1")) {}
+    @Test
+    fun `only endpoints consumed in the pattern direction are looked up`() {
+        val reader = Reader(graph)
+        val executor = CypherExecutor(reader)
+        val rel = "MATCH (a:IntConstant)-[:DATA_FLOW]->(b:ParameterNode) RETURN a.value AS v"
+        assertEquals(listOf(42), executor.execute("$rel LIMIT 1").rows.map { it["v"] })
+        assertEquals(listOf(param1), reader.ids)
+        reader.ids.clear()
+        assertEquals(emptyList(), executor.execute(rel.replace("-[:DATA_FLOW]->", "<-[:DATA_FLOW]-") + " LIMIT 1").rows)
+        assertEquals(emptyList(), reader.ids)
+        assertEquals(emptyList(), executor.execute(rel.replace("DATA_FLOW", "UNKNOWN_EDGE") + " LIMIT 1").rows)
+        assertEquals(emptyList(), reader.ids)
+        assertEquals(emptyList(), executor.execute("$rel LIMIT 0").rows)
+        assertEquals(emptyList(), reader.ids)
     }
 
     @Test
-    fun `both endpoint anchors contribute their actual traversal direction`() {
-        val integer = IntConstant::class.java
-        val string = StringConstant::class.java
-        val types = setOf("DATA_FLOW")
-        val forward = domain("(a:IntConstant)-[:DATA_FLOW]->(b:StringConstant)")
-        val backward = domain("(a:IntConstant)<-[:DATA_FLOW]-(b:StringConstant)")
-        assertEquals(setOf<Class<out Node>>(integer, string), forward.nodes.single())
-        assertEquals(listOf(Step(integer, types, false), Step(string, types, true)), forward.steps)
-        assertEquals(listOf(Step(integer, types, true), Step(string, types, false)), backward.steps)
-        assertEquals(forward.steps + backward.steps, domain("(a:IntConstant)-[:DATA_FLOW]-(b:StringConstant)").steps)
-    }
-
-    @Test
-    fun `multihop includes physical intermediate kinds but zero hops and unknown types read no adjacency`() {
-        val steps = listOf(Step(Node::class.java, emptySet(), false), Step(Node::class.java, emptySet(), true))
-        for (range in listOf("*1..2", "*")) {
-            val reader = domain("(a:IntConstant)-[$range]->(b:StringConstant)")
-            assertNull(reader.nodes.single())
-            assertEquals(steps, reader.steps)
+    fun `relationship checks preserve work units and cancellation before an inline property rejects`() {
+        val reader = Reader(graph)
+        val query = "MATCH (a:IntConstant)-[:DATA_FLOW {kind:'ASSIGN'}]->(b) RETURN a.value AS v LIMIT 1"
+        val control = CypherExecutionContext(CypherExecutionBudget(1000))
+        assertEquals(emptyList(), CypherExecutor(graph, control).execute(query).rows)
+        val units = control.diagnostics.workUnitsConsumed
+        kotlin.test.assertTrue(units > 1)
+        val exact = CypherExecutionContext(CypherExecutionBudget(units))
+        assertEquals(emptyList(), CypherExecutor(reader, exact).execute(query).rows)
+        assertEquals(units, exact.diagnostics.workUnitsConsumed)
+        assertEquals(listOf(param1), reader.ids)
+        assertFailsWith<CypherBudgetExceededException> {
+            CypherExecutor(reader, CypherExecutionContext(CypherExecutionBudget(units - 1))).execute(query)
         }
-        assertEquals(emptyList(), domain("(a:IntConstant)-[*0..0]->(b:StringConstant)").steps)
-        assertEquals(emptyList(), domain("(a:IntConstant)-[:UNKNOWN_EDGE]->(b:StringConstant)").steps)
-        assertEquals(emptyList(), domain("(a:Method)-[:DATA_FLOW]->(b:UnknownKind)").steps)
-        assertEquals(emptyList(), domain("(a)").nodes)
+        val cancelled = CypherQueryCancelledException("cancelled during relationship target read")
+        val context = CypherExecutionContext(CypherExecutionBudget(1000))
+        reader.beforeLookup = { context.cancellationSignal.cancel(cancelled) }
+        assertSame(cancelled, assertFailsWith<CypherQueryCancelledException> { CypherExecutor(reader, context).execute(query) })
     }
 
     @Test

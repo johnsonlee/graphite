@@ -76,9 +76,15 @@ internal class SingleHopQueryExecutor(
 
     private fun targetBindings(query: Query, source: NodeCursor, bindings: Map<String, Any?>, edge: EdgeCursor): Map<String, Any?>? {
         val relationship = query.relationship
-        if (!relationshipMatcher.matchesRelConstraints(edge.edge, relationship, bindings)) return null
+        if (!matchesEdgeTypes(edge.edge, relationship.types)) return null
         val targetId = graphAccess.resolveTargetId(edge.edge, source.node.id, relationship.direction)
-        return graphAccess.trackedNode(source.source.graph, targetId, referenced = true)?.let { node ->
+        val graph = source.source.graph
+        val checked = graph.persistedEndpoint(targetId, context.workTracker)
+        val target = if (relationshipMatcher.matchesProperties(edge.edge, relationship, bindings)) {
+            if (context.workTrackingEnabled) context.workTracker?.consume()
+            checked ?: graph.node(targetId)
+        } else null
+        return target?.let { node ->
             nodeMatcher.matchTargetNode(query.target, graphAccess.nodeValue(source.source, node), bindings)?.toMutableMap()?.apply {
                 if (relationship.variable != null) {
                     this[relationship.variable] = edge.value

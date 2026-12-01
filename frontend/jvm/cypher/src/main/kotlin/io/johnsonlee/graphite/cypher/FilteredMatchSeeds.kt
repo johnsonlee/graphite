@@ -2,6 +2,7 @@ package io.johnsonlee.graphite.cypher
 
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.PersistedNodeIntegrity
 import io.johnsonlee.graphite.graph.StringPropertyLookup
 import io.johnsonlee.graphite.graph.StringPropertyLookupOrder
 import io.johnsonlee.graphite.graph.TransformedStringPropertyLookup
@@ -80,6 +81,9 @@ internal class FilteredMatchSeeds(
     }
 
     private fun canLookupTarget(graph: Graph, plan: DirectStringCandidatePlan): Boolean {
+        // Historical postings enumerate occurrences. A relationship lookup can reach a frame through
+        // an alias even when no posting for the target property currently resolves to that frame.
+        if (graph is PersistedNodeIntegrity) return false
         val hasOrderedLookup = graph is StringPropertyLookup && graph is StringPropertyLookupOrder
         val canTransform = plan.candidates.filters.none { it.transform != null } || graph is TransformedStringPropertyLookup
         return hasOrderedLookup && canTransform

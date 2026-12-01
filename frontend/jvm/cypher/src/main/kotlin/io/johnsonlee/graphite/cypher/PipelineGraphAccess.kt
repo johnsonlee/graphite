@@ -75,9 +75,9 @@ internal class PipelineGraphAccess(
             Direction.BOTH -> {
                 val outgoing =
                     if (!tracked && edgeClass != null) graph.outgoing(nodeId, edgeClass) else graph.outgoing(nodeId)
-                val incoming =
-                    if (!tracked && edgeClass != null) graph.incoming(nodeId, edgeClass) else graph.incoming(nodeId)
-                outgoing + incoming
+                outgoing + sequence {
+                    yieldAll(if (!tracked && edgeClass != null) graph.incoming(nodeId, edgeClass) else graph.incoming(nodeId))
+                }
             }
         }
         val candidates = trackWork(edges)
