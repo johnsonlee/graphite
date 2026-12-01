@@ -21,7 +21,7 @@ mod bounded_groups;
 
 pub(super) use bounded_groups::bounded_call_site_groups;
 
-/// `MATCH (n[:Label]) RETURN count(*)` / `count(n)` — answered from node counts.
+/// `MATCH (n[:Label]) RETURN count(*)` / `count(n)` — count verified occurrences, including historical postings.
 pub fn count_star(ex: &Executor, clauses: &[Clause]) -> CypherResult<Option<QueryResult>> {
     // A trailing LIMIT is tolerated: `execute(query, max_rows)` appends one, and a
     // limit cannot change a single-row aggregate unless it is zero.
@@ -29,12 +29,10 @@ pub fn count_star(ex: &Executor, clauses: &[Clause]) -> CypherResult<Option<Quer
         Some(v) => v,
         None => return Ok(None),
     };
-    let (order, limit) = trailing_order_and_limit(&clauses[2..]);
-    if order.is_some() {
-        return Ok(None);
-    }
-    if limit == Some(0) {
-        return Ok(None);
+    match &clauses[2..] {
+        [] => {}
+        [Clause::Limit(Expr::Literal(crate::ast::Literal::Int(n)))] if *n > 0 => {}
+        _ => return Ok(None),
     }
     if items.len() != 1 {
         return Ok(None);
@@ -56,10 +54,14 @@ pub fn count_star(ex: &Executor, clauses: &[Clause]) -> CypherResult<Option<Quer
     let named = variable.is_some();
     let counts_rows = match &item.expr {
         Expr::CountStar => true,
-        Expr::FunctionCall { name, args, .. } if name.eq_ignore_ascii_case("count") => {
-            match (args.first(), &variable) {
+        Expr::FunctionCall {
+            name,
+            args,
+            distinct: false,
+        } if name.eq_ignore_ascii_case("count") => {
+            match (args.as_slice(), &variable) {
                 // count(n) counts non-null bindings, which for a bare scan is every node.
-                (Some(Expr::Variable(v)), Some(var)) => v == var,
+                ([Expr::Variable(v)], Some(var)) => v == var,
                 _ => false,
             }
         }
@@ -99,11 +101,15 @@ pub fn count_star(ex: &Executor, clauses: &[Clause]) -> CypherResult<Option<Quer
             return Ok(Some(count_result(ex, item, &per_source, named)));
         }
     };
-    let per_source: Vec<i64> = ex
-        .sources
-        .iter()
-        .map(|s| tags.iter().map(|&t| s.graph.count_by_tag(t) as i64).sum())
-        .collect();
+    let domain = (!p.nodes[0].labels.is_empty()).then_some(tags.as_slice());
+    let mut per_source = Vec::with_capacity(ex.sources.len());
+    for source in &ex.sources {
+        let inventory = source
+            .graph
+            .validate_occurrence_inventory(domain, || ex.cancel.integrity_checkpoint())
+            .map_err(|error| super::node_integrity::read_error(&source.id, error))?;
+        per_source.push(inventory.occurrences as i64);
+    }
     Ok(Some(count_result(ex, item, &per_source, named)))
 }
 

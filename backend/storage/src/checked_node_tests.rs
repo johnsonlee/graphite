@@ -567,6 +567,183 @@ fn occurrence_index_multiplicity_and_fail_once_control_are_not_silently_recovere
 }
 
 #[test]
+fn occurrence_inventory_reports_selected_multiplicity_and_current_layout_independently() {
+    use crate::node::{OccurrenceInventory, TAG_STRING_CONSTANT};
+    let (_dir, mut graph) = fixture();
+    let calls = Some(&[TAG_CALL_SITE_NODE][..]);
+    install(&mut graph, &[(3, call(3))], &[(8, 3)]);
+    assert_eq!(
+        graph.validate_occurrence_inventory(calls, ok).unwrap(),
+        OccurrenceInventory {
+            occurrences: 1,
+            current_unique: true
+        }
+    );
+    // The lookup alias can name the occurrence instead. It cannot introduce a second row.
+    install(&mut graph, &[(3, call(3))], &[(8, 3)]);
+    graph.type_index[TAG_CALL_SITE_NODE as usize] = vec![8];
+    assert_eq!(
+        graph.validate_occurrence_inventory(calls, ok).unwrap(),
+        OccurrenceInventory {
+            occurrences: 1,
+            current_unique: true
+        }
+    );
+    install(&mut graph, &[(3, call(3)), (3, call(3))], &[]);
+    assert_eq!(
+        graph
+            .validate_occurrence_inventory(Some(&[TAG_CALL_SITE_NODE, TAG_CALL_SITE_NODE]), ok)
+            .unwrap(),
+        OccurrenceInventory {
+            occurrences: 2,
+            current_unique: false
+        }
+    );
+    install(
+        &mut graph,
+        &[(3, call(3)), (3, record(3, TAG_STRING_CONSTANT, &[0]))],
+        &[],
+    );
+    for (domain, occurrences, current_unique) in [
+        (None, 2, false),
+        (calls, 1, false),
+        (Some(&[TAG_STRING_CONSTANT][..]), 1, true),
+        (Some(&[][..]), 0, true),
+    ] {
+        assert_eq!(
+            graph.validate_occurrence_inventory(domain, ok).unwrap(),
+            OccurrenceInventory {
+                occurrences,
+                current_unique
+            }
+        );
+    }
+    assert_eq!(graph.proven_node_domains(), 0);
+    assert_eq!(graph.proven_unique_layouts(), 0);
+}
+
+#[test]
+fn occurrence_inventory_distinct_lookup_ids_can_share_one_current_frame() {
+    use crate::node::OccurrenceInventory;
+    let (_dir, mut graph) = fixture();
+    // The second physical value supersedes the first at ID 3. Both lookup aliases
+    // resolve to that second frame; the type list names one alias per occurrence.
+    install(
+        &mut graph,
+        &[
+            (3, record(3, TAG_INT_CONSTANT, &[17])),
+            (3, record(3, TAG_INT_CONSTANT, &[29])),
+        ],
+        &[(8, 3), (9, 3)],
+    );
+    graph.type_index[TAG_INT_CONSTANT as usize] = vec![8, 9];
+    let last = graph.node_offset(3).unwrap();
+    for alias in [8, 9] {
+        assert_eq!(graph.node_offset(alias), Some(last));
+        assert_eq!(
+            graph.node(alias).unwrap().kind,
+            crate::node::NodeKind::IntConstant(29)
+        );
+    }
+    assert_eq!(
+        graph
+            .validate_occurrence_inventory(Some(&[TAG_INT_CONSTANT]), ok)
+            .unwrap(),
+        OccurrenceInventory {
+            occurrences: 2,
+            current_unique: true
+        }
+    );
+    assert_eq!(graph.proven_node_domains(), 0);
+}
+
+#[test]
+fn occurrence_inventory_rejects_missing_phantom_and_invented_occurrences() {
+    let (_dir, mut graph) = fixture();
+    for (ids, reason) in [
+        (vec![], "physical occurrence missing from type index"),
+        (vec![3, 200], "type index names an absent node"),
+        (
+            vec![3, 3],
+            "type-index occurrence missing from physical history",
+        ),
+    ] {
+        install(&mut graph, &[(3, call(3))], &[]);
+        graph.type_index[TAG_CALL_SITE_NODE as usize] = ids;
+        assert!(
+            matches!(graph.validate_occurrence_inventory(None, ok), Err(NodeReadError::Invalid { reason: actual, .. }) if actual == reason)
+        );
+        assert_eq!(graph.proven_node_domains(), 0);
+    }
+    assert!(matches!(
+        graph.validate_occurrence_inventory(Some(&[255]), ok),
+        Err(NodeReadError::Unsupported { .. })
+    ));
+}
+
+#[test]
+fn occurrence_inventory_does_not_certify_unused_property_values() {
+    use crate::node::{OccurrenceInventory, TAG_STRING_CONSTANT};
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[(3, record(3, TAG_STRING_CONSTANT, &[i32::MAX]))],
+        &[],
+    );
+    assert_eq!(
+        graph.validate_occurrence_inventory(None, ok).unwrap(),
+        OccurrenceInventory {
+            occurrences: 1,
+            current_unique: true
+        }
+    );
+    assert_eq!(graph.proven_node_domains(), 0);
+    assert!(!graph.type_index_layout_is_current_unique(None));
+    assert!(
+        matches!(graph.validate_node_records(None, ok), Err(NodeReadError::Invalid { node: Some(3), reason }) if reason == "invalid string ID 2147483647")
+    );
+    assert_eq!(graph.proven_node_domains(), 0);
+}
+
+#[test]
+fn cancelled_historical_inventory_returns_no_result_or_node_value_proof() {
+    use crate::node::OccurrenceInventory;
+    let (_dir, mut graph) = fixture();
+    install(&mut graph, &[(3, call(3)), (3, call(3))], &[]);
+    graph.checked_frames(&mut ok).unwrap();
+    let mut checkpoints = 0;
+    let expected = OccurrenceInventory {
+        occurrences: 2,
+        current_unique: false,
+    };
+    assert_eq!(
+        graph
+            .validate_occurrence_inventory(None, || {
+                checkpoints += 1;
+                ok()
+            })
+            .unwrap(),
+        expected
+    );
+    for stop in [1, checkpoints] {
+        // The measured inventory started before lookup-boundary publication.
+        graph.checked_frames = std::sync::OnceLock::new();
+        graph.checked_frames(&mut ok).unwrap();
+        let mut polled = 0;
+        assert!(matches!(graph.validate_occurrence_inventory(None, || {
+            polled += 1;
+            if polled == stop { Err(stop) } else { Ok(()) }
+        }), Err(NodeReadError::Control(n)) if n == stop));
+        assert_eq!(graph.proven_node_domains(), 0);
+        assert_eq!(graph.proven_unique_layouts(), 0);
+    }
+    assert_eq!(
+        graph.validate_occurrence_inventory(None, ok).unwrap(),
+        expected
+    );
+}
+
+#[test]
 fn occurrence_layout_eligibility_is_positive_cancel_safe_and_preserves_aliases() {
     let (_dir, mut graph) = fixture();
     let domain = Some(&[TAG_CALL_SITE_NODE][..]);
@@ -1429,4 +1606,330 @@ fn offset_scan_preserves_container_and_recovered_offset_backings() {
         format!("{:?}", contained.checked_node(0, ok).unwrap()),
         format!("{:?}", recovered.checked_node(0, ok).unwrap())
     );
+}
+
+fn shift_index_start(graph: &mut Graph, ordinal: usize, pos: usize) {
+    let path = graph.dir.join("graph.nodeindex");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = 8 + 13 * ordinal;
+    bytes[at + 4] = graph.nodedata()[pos + 4];
+    bytes[at + 5..at + 13].copy_from_slice(&(pos as u64).to_be_bytes());
+    let new = graph.dir.join("staged-nodeindex");
+    std::fs::write(&new, bytes).unwrap();
+    std::fs::rename(new, path).unwrap();
+    graph.source = GraphSource::capture(&graph.dir).unwrap();
+}
+
+fn set_lookup(graph: &mut Graph, id: u32, pos: usize) {
+    let mut offsets = graph.node_offsets.to_vec();
+    let at = 8 + id as usize * 8;
+    offsets[at..at + 8].copy_from_slice(&(pos as u64 + 1).to_be_bytes());
+    graph.node_offsets = Bytes::owned(offsets);
+}
+
+#[test]
+fn selected_frame_uses_persisted_lookup_even_for_an_earlier_same_id_occurrence() {
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[
+            (3, record(90, TAG_INT_CONSTANT, &[11])),
+            (3, record(91, TAG_INT_CONSTANT, &[22])),
+        ],
+        &[],
+    );
+    set_lookup(&mut graph, 3, 8);
+    let prior = graph.node(3).unwrap();
+    let checked = graph.checked_node(3, ok).unwrap().unwrap();
+    assert_eq!((prior.id, checked.id), (90, 90));
+    assert!(matches!(prior.kind, crate::NodeKind::IntConstant(11)));
+    assert!(matches!(checked.kind, crate::NodeKind::IntConstant(11)));
+    let inv = graph.validate_occurrence_inventory(None, ok).unwrap();
+    assert_eq!(inv.occurrences, 2);
+    assert!(!inv.current_unique);
+    graph.validate_node_records(None, ok).unwrap();
+}
+
+#[test]
+fn selected_frame_retries_missing_start_and_wrong_end_after_a_different_point_succeeds() {
+    for fake in [16, 18] {
+        let (_dir, mut graph) = fixture();
+        install(
+            &mut graph,
+            &[
+                (0, record(0, TAG_INT_CONSTANT, &[41])),
+                (1, record(1, TAG_INT_CONSTANT, &[42])),
+                (2, record(2, TAG_INT_CONSTANT, &[43])),
+            ],
+            &[],
+        );
+        shift_index_start(&mut graph, 1, fake);
+        for (id, value) in [(2, 43), (1, 42), (0, 41), (2, 43)] {
+            assert!(
+                matches!(graph.checked_node(id,ok).unwrap().unwrap().kind,crate::NodeKind::IntConstant(n) if n==value)
+            );
+        }
+        assert!(graph.proven_node_endpoints().is_none());
+        graph.validate_node_records(None, ok).unwrap();
+        assert!(graph.proven_node_endpoints().is_some());
+    }
+}
+
+#[test]
+fn selected_frame_classifies_a_reference_extent_at_the_target_and_preserves_control() {
+    let (_dir, mut graph) = fixture();
+    let mut referencing = call(3);
+    referencing[41..45].copy_from_slice(&1i32.to_be_bytes());
+    install(
+        &mut graph,
+        &[
+            (0, record(0, TAG_INT_CONSTANT, &[41])),
+            (1, record(1, TAG_INT_CONSTANT, &[42])),
+            (2, record(2, TAG_INT_CONSTANT, &[43])),
+            (3, referencing),
+        ],
+        &[],
+    );
+    shift_index_start(&mut graph, 2, 27);
+    graph.checked_frames(&mut ok).unwrap();
+    let mut total = 0;
+    assert!(graph
+        .validate_node_record(3, || {
+            total += 1;
+            ok()
+        })
+        .unwrap());
+    for stop in 1..=total {
+        let mut count = 0;
+        assert!(
+            matches!(graph.validate_node_record(3,||{count+=1;if count==stop{Err(stop)}else{Ok(())}}),Err(NodeReadError::Control(n)) if n==stop)
+        );
+        assert_eq!(count, stop);
+        assert!(graph.proven_node_endpoints().is_none());
+    }
+    assert!(matches!(
+        graph.checked_node(3, ok).unwrap().unwrap().kind,
+        crate::NodeKind::CallSite {
+            receiver: Some(1),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn selected_frame_recovers_count_exceeding_a_too_short_sidecar_extent() {
+    let (_dir, mut graph) = fixture();
+    let mut call = call(0);
+    call[45..49].copy_from_slice(&1i32.to_be_bytes());
+    call.extend(1u32.to_be_bytes());
+    install(
+        &mut graph,
+        &[(0, call), (1, record(1, TAG_INT_CONSTANT, &[43]))],
+        &[],
+    );
+    let true_end = graph.node_offset(1).unwrap();
+    shift_index_start(&mut graph, 1, true_end - 1);
+    assert!(
+        matches!(graph.checked_node(0,ok).unwrap().unwrap().kind,crate::NodeKind::CallSite{arguments,..} if arguments==[1])
+    );
+}
+
+#[test]
+fn selected_frame_leaves_unrelated_sparse_alias_until_required_by_reference_or_inventory() {
+    let (_dir, mut graph) = fixture();
+    let mut referencing = call(3);
+    referencing[41..45].copy_from_slice(&8i32.to_be_bytes());
+    install(
+        &mut graph,
+        &[(0, record(0, TAG_INT_CONSTANT, &[41])), (3, referencing)],
+        &[(8, 0)],
+    );
+    set_lookup(&mut graph, 8, 9);
+    assert!(matches!(
+        graph.checked_node(0, ok).unwrap().unwrap().kind,
+        crate::NodeKind::IntConstant(41)
+    ));
+    assert!(matches!(
+        graph.validate_occurrence_inventory(None, ok),
+        Err(NodeReadError::Invalid { node: Some(8), .. })
+    ));
+    assert!(graph.proven_node_endpoints().is_none());
+    assert!(matches!(
+        graph.checked_node(8, ok),
+        Err(NodeReadError::Invalid { node: Some(8), .. })
+    ));
+    assert!(matches!(
+        graph.checked_node(3, ok),
+        Err(NodeReadError::Invalid { node: Some(3), .. })
+    ));
+    assert!(matches!(
+        graph.validate_node_records(None, ok),
+        Err(NodeReadError::Invalid { .. })
+    ));
+    assert!(graph.proven_node_endpoints().is_none());
+}
+
+#[test]
+fn selected_frame_invalid_string_does_not_trigger_index_reconstruction() {
+    let mut counts = Vec::new();
+    for indexed in [false, true] {
+        let (_dir, mut graph) = fixture();
+        install(
+            &mut graph,
+            &[(3, record(3, crate::node::TAG_STRING_CONSTANT, &[-1]))],
+            &[],
+        );
+        if !indexed {
+            std::fs::remove_file(graph.dir.join("graph.nodeindex")).unwrap();
+            graph.source = GraphSource::capture(&graph.dir).unwrap();
+        }
+        graph.checked_frames(&mut ok).unwrap();
+        let mut count = 0;
+        assert!(matches!(
+            graph.checked_node(3, || {
+                count += 1;
+                ok()
+            }),
+            Err(NodeReadError::Invalid { node: Some(3), .. })
+        ));
+        counts.push(count);
+    }
+    assert_eq!(counts[0], counts[1]);
+}
+
+#[test]
+fn selected_frame_recovers_an_absent_or_truncated_occurrence_index() {
+    for truncated in [false, true] {
+        let (_dir, mut graph) = fixture();
+        install(
+            &mut graph,
+            &[
+                (0, record(0, TAG_INT_CONSTANT, &[41])),
+                (1, record(1, TAG_INT_CONSTANT, &[42])),
+            ],
+            &[],
+        );
+        let path = graph.dir.join("graph.nodeindex");
+        if truncated {
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes.pop();
+            let staged = graph.dir.join("broken-nodeindex");
+            std::fs::write(&staged, bytes).unwrap();
+            std::fs::rename(staged, &path).unwrap();
+        } else {
+            std::fs::remove_file(path).unwrap();
+        }
+        graph.source = GraphSource::capture(&graph.dir).unwrap();
+        assert!(matches!(
+            graph.checked_node(1, ok).unwrap().unwrap().kind,
+            crate::NodeKind::IntConstant(42)
+        ));
+    }
+}
+
+#[test]
+fn selected_frame_inventory_discards_phantom_kind_from_shifted_directory() {
+    let (_dir, mut graph) = fixture();
+    let records: Vec<_> = (0..3)
+        .map(|id| (id, record(id, TAG_INT_CONSTANT, &[40 + id as i32])))
+        .collect();
+    install(&mut graph, &records, &[]);
+    shift_index_start(&mut graph, 1, 16); // byte 20 is id1's low byte, the StringConstant tag
+    assert_eq!(graph.nodedata()[20], crate::node::TAG_STRING_CONSTANT);
+    let inv = graph
+        .validate_occurrence_inventory(Some(&[crate::node::TAG_STRING_CONSTANT]), ok)
+        .unwrap();
+    assert_eq!(inv.occurrences, 0);
+    assert!(inv.current_unique);
+    // Recovery did not bless the original disputed table.
+    assert!(!graph
+        .checked_frames
+        .get()
+        .unwrap()
+        .lookup_boundaries_complete());
+    assert_eq!(graph.proven_node_domains(), 0);
+}
+
+#[test]
+fn selected_frame_inventory_rejects_false_zero_even_if_only_an_unlisted_alias_exposes_true_start() {
+    for alias_only in [false, true] {
+        let (_dir, mut graph) = fixture();
+        let records = [
+            (0, record(0, TAG_INT_CONSTANT, &[41])),
+            (1, record(1, crate::node::TAG_STRING_CONSTANT, &[0])),
+            (2, record(2, TAG_INT_CONSTANT, &[43])),
+        ];
+        install(&mut graph, &records, &[(8, 1)]);
+        graph.type_index[crate::node::TAG_STRING_CONSTANT as usize].clear();
+        if alias_only {
+            let mut slots = graph.node_offsets.to_vec();
+            slots[16..24].fill(0); // no ID in the sidecar or remaining postings points to 17
+            graph.node_offsets = Bytes::owned(slots);
+        }
+        assert_eq!(graph.node_offset(8), Some(17));
+        shift_index_start(&mut graph, 1, 18);
+        assert_eq!(graph.nodedata()[22], TAG_INT_CONSTANT);
+        assert!(
+            matches!(graph.validate_occurrence_inventory(Some(&[crate::node::TAG_STRING_CONSTANT]),ok),Err(NodeReadError::Invalid{reason,..}) if reason=="physical occurrence missing from type index")
+        );
+        assert!(!graph
+            .checked_frames
+            .get()
+            .unwrap()
+            .lookup_boundaries_complete());
+        assert!(graph.proven_node_endpoints().is_none());
+    }
+}
+
+#[test]
+fn selected_frame_inventory_boundary_publication_requires_final_checkpoint_and_is_reused() {
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[(3, record(3, TAG_INT_CONSTANT, &[42]))],
+        &[(4096, 3)],
+    );
+    let frames = graph.checked_frames(&mut ok).unwrap();
+    let mut last_before_publication = 0;
+    let mut cold = 0;
+    graph
+        .validate_occurrence_inventory(Some(&[TAG_INT_CONSTANT]), || {
+            cold += 1;
+            if !frames.lookup_boundaries_complete() {
+                last_before_publication = cold;
+            }
+            ok()
+        })
+        .unwrap();
+    assert!(frames.lookup_boundaries_complete());
+    assert!(last_before_publication < cold);
+    graph.checked_frames = std::sync::OnceLock::new();
+    let frames = graph.checked_frames(&mut ok).unwrap();
+    let mut polled = 0;
+    assert!(matches!(
+        graph.validate_occurrence_inventory(Some(&[TAG_INT_CONSTANT]), || {
+            polled += 1;
+            if polled == last_before_publication {
+                Err("final boundary checkpoint")
+            } else {
+                ok()
+            }
+        }),
+        Err(NodeReadError::Control("final boundary checkpoint"))
+    ));
+    assert!(!frames.lookup_boundaries_complete());
+    graph
+        .validate_occurrence_inventory(Some(&[TAG_INT_CONSTANT]), ok)
+        .unwrap();
+    assert!(frames.lookup_boundaries_complete());
+    // A different tag starts with no canonical-inventory bit but the same slot proof.
+    let mut warm_empty = 0;
+    graph
+        .validate_occurrence_inventory(Some(&[crate::node::TAG_STRING_CONSTANT]), || {
+            warm_empty += 1;
+            ok()
+        })
+        .unwrap();
+    assert!(warm_empty < cold);
+    assert!(graph.proven_node_endpoints().is_none());
 }

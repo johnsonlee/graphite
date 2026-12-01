@@ -2,8 +2,8 @@
 use super::{frame::FrameReferences, Node, NodeDecodeError, NodeId};
 use crate::facts::{FactControl, FactError};
 use crate::Graph;
-use std::cell::RefCell;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 const _: () = assert!(super::TAG_COUNT <= 31);
 const ALL_NODE_DOMAINS: u32 = 1 << 31;
@@ -27,7 +27,38 @@ pub enum NodeReadError<E> {
     },
 }
 
+/// Selected type-list occurrences reconciled with the captured frame directory and lookup offsets.
+/// This observation applies only to the graph and selected tags of the call that returned it.
+/// Its fields describe membership and layout, not transferable authority to skip checks.
+/// It does not certify record values or the decoding of every frame in a sidecar-supplied directory.
+#[derive(Debug, PartialEq, Eq)]
+pub struct OccurrenceInventory {
+    /// Multiplicity in the selected type lists. Lookup-only aliases contribute no rows.
+    pub occurrences: usize,
+    /// Each selected type list has distinct lookup IDs whose current records retain that type.
+    /// Distinct lookup IDs may alias the same current physical frame. Historical duplicates and
+    /// replacements are valid inventory and can make this false.
+    pub current_unique: bool,
+}
+
+fn selected_tag_mask(tags: Option<&[u8]>) -> u32 {
+    tags.map_or(KNOWN_NODE_DOMAINS, |tags| {
+        tags.iter().fold(0u32, |mask, &tag| mask | (1 << tag))
+    })
+}
+
+enum InventoryFrames<'a> {
+    Empty,
+    Canonical(&'a PhysicalFrames),
+    Historical {
+        frames: &'a PhysicalFrames,
+        unique_layouts: u32,
+    },
+}
+
 pub(crate) struct PhysicalFrames {
+    indexed: bool,
+    lookup_boundaries: AtomicBool,
     starts: Vec<usize>,
     ids: Vec<NodeId>,
     tags: Vec<u8>,
@@ -63,29 +94,34 @@ fn invalid<E>(node: Option<NodeId>, reason: impl Into<String>) -> NodeReadError<
 }
 
 impl PhysicalFrames {
+    pub(crate) fn lookup_boundaries_complete(&self) -> bool {
+        self.lookup_boundaries.load(Ordering::Acquire)
+    }
+
     pub(crate) fn build<E>(
         graph: &Graph,
         check: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<Self, NodeReadError<E>> {
         check().map_err(NodeReadError::Control)?;
         if let Some(frames) = Self::from_index(graph, check)? {
-            match frames.check_offsets(graph, check) {
-                Ok(()) => {
-                    check().map_err(NodeReadError::Control)?;
-                    return Ok(frames);
-                }
-                Err(NodeReadError::Control(error)) => return Err(NodeReadError::Control(error)),
-                Err(NodeReadError::Invalid { .. } | NodeReadError::Unsupported { .. }) => {}
-            }
-            // An obsolete reconstructible index must not replace the underlying records.
+            return Ok(frames);
         }
+        Self::from_records(graph, check)
+    }
+
+    fn from_records<E>(
+        graph: &Graph,
+        check: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Self, NodeReadError<E>> {
         let mut frames = Self {
+            indexed: false,
             starts: Vec::new(),
             ids: Vec::new(),
             tags: Vec::new(),
             framed: Vec::new(),
             semantic: Vec::new(),
             canonical: AtomicU32::new(0),
+            lookup_boundaries: AtomicBool::new(false),
         };
         let mut pos = 8;
         while pos < graph.nodedata().len() {
@@ -113,7 +149,6 @@ impl PhysicalFrames {
                 "physical node occurrence count disagrees with header",
             ));
         }
-        frames.check_offsets(graph, check)?;
         frames.semantic = (0..frames.starts.len().div_ceil(64))
             .map(|_| AtomicU64::new(0))
             .collect();
@@ -147,12 +182,14 @@ impl PhysicalFrames {
             return Ok(None);
         }
         let mut frames = Self {
+            indexed: true,
             starts: Vec::with_capacity(count),
             ids: Vec::with_capacity(count),
             tags: Vec::with_capacity(count),
             framed: (0..count.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
             semantic: (0..count.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
             canonical: AtomicU32::new(0),
+            lookup_boundaries: AtomicBool::new(false),
         };
         let mut ordered = true;
         for (i, entry) in bytes[8..].as_chunks::<13>().0.iter().enumerate() {
@@ -247,45 +284,6 @@ impl PhysicalFrames {
         Ok(())
     }
 
-    fn check_offsets<E>(
-        &self,
-        graph: &Graph,
-        check: &mut impl FnMut() -> Result<(), E>,
-    ) -> Result<(), NodeReadError<E>> {
-        let mut latest = std::collections::HashMap::new();
-        for (i, (&id, &pos)) in self.ids.iter().zip(&self.starts).enumerate() {
-            if i % 1024 == 0 {
-                check().map_err(NodeReadError::Control)?;
-            }
-            latest.insert(id, pos);
-        }
-        let offsets = graph
-            .offset_scan_bytes()
-            .map_err(|error| invalid(None, format!("offset scan: {error}")))?;
-        for (id, raw) in offsets[8..].as_chunks::<8>().0.iter().enumerate() {
-            if id % 1024 == 0 {
-                check().map_err(NodeReadError::Control)?;
-            }
-            let stored = u64::from_be_bytes(*raw);
-            if stored == 0 {
-                continue;
-            }
-            let pos = usize::try_from(stored - 1)
-                .map_err(|_| invalid(Some(id as u32), "offset overflow"))?;
-            if self.starts.binary_search(&pos).is_err()
-                || latest
-                    .get(&(id as u32))
-                    .is_some_and(|latest| *latest != pos)
-            {
-                return Err(invalid(
-                    Some(id as u32),
-                    "lookup offset does not identify its final occurrence or an alias frame",
-                ));
-            }
-        }
-        Ok(())
-    }
-
     /// Positive inventory-only proof for the requested physical kinds. Header IDs
     /// are advisory; the occurrence index and current lookup remain authoritative.
     pub(crate) fn canonical_inventory<E>(
@@ -353,7 +351,69 @@ impl PhysicalFrames {
     fn publish_framing(&self, ordinal: usize) {
         self.framed[ordinal / 64].fetch_or(1u64 << (ordinal % 64), Ordering::Release);
     }
+}
+/// Boundary evidence and retry signal are local to this operation. Proven frame
+/// bits belong to its selected table; a reconstruction never replaces the cache.
+struct FrameAttempt<'a> {
+    frames: &'a PhysicalFrames,
+    // Required start and, when the generated prefix reader found it, its end.
+    disputed: Cell<Option<(usize, Option<usize>)>>,
+}
 
+impl std::ops::Deref for FrameAttempt<'_> {
+    type Target = PhysicalFrames;
+    fn deref(&self) -> &Self::Target {
+        self.frames
+    }
+}
+
+impl FrameAttempt<'_> {
+    fn check_extent(
+        &self,
+        graph: &Graph,
+        ordinal: usize,
+        error: &NodeDecodeError,
+        control: &dyn FactControl,
+    ) {
+        if !self.indexed
+            || self.disputed.get().is_some()
+            || !matches!(
+                error,
+                NodeDecodeError::InvalidFrame { .. } | NodeDecodeError::Truncated(_)
+            )
+        {
+            return;
+        }
+        let pos = self.starts[ordinal];
+        let end = self
+            .starts
+            .get(ordinal + 1)
+            .copied()
+            .unwrap_or(graph.nodedata().len());
+        if let Ok(len) =
+            Node::legacy_frame_prefix_len(&graph.nodedata()[pos..], graph.node_version(), control)
+        {
+            if len != end - pos {
+                self.disputed.set(Some((pos, Some(pos + len))));
+            }
+        }
+    }
+
+    fn ordinal(&self, graph: &Graph, stored: u64) -> Result<usize, NodeDecodeError> {
+        let pos = usize::try_from(stored - 1).map_err(|_| NodeDecodeError::InvalidFrame {
+            offset: 0,
+            reason: "record offset overflow",
+        })?;
+        self.starts.binary_search(&pos).map_err(|_| {
+            if self.indexed && pos >= 8 && graph.nodedata().len().saturating_sub(pos) >= 5 {
+                self.disputed.set(Some((pos, None)));
+            }
+            NodeDecodeError::InvalidFrame {
+                offset: pos,
+                reason: "record offset outside physical inventory",
+            }
+        })
+    }
     fn frame<'a>(&self, graph: &'a Graph, id: NodeId) -> Result<Option<&'a [u8]>, NodeDecodeError> {
         Ok(self.frame_with_ordinal(graph, id)?.map(|(_, frame)| frame))
     }
@@ -363,28 +423,11 @@ impl PhysicalFrames {
         graph: &'a Graph,
         id: NodeId,
     ) -> Result<Option<(usize, &'a [u8])>, NodeDecodeError> {
-        let Some(raw) = (id as usize)
-            .checked_mul(8)
-            .and_then(|offset| graph.checked_offsets().get(offset..))
-            .and_then(|s| s.get(..8))
-        else {
+        let Some(stored) = graph.stored_node_offset(id) else {
             return Ok(None);
         };
-        let stored = u64::from_be_bytes(raw.try_into().unwrap());
-        if stored == 0 {
-            return Ok(None);
-        }
-        let pos = usize::try_from(stored - 1).map_err(|_| NodeDecodeError::InvalidFrame {
-            offset: 0,
-            reason: "record offset overflow",
-        })?;
-        let i = self
-            .starts
-            .binary_search(&pos)
-            .map_err(|_| NodeDecodeError::InvalidFrame {
-                offset: pos,
-                reason: "record offset outside physical inventory",
-            })?;
+        let i = self.ordinal(graph, stored)?;
+        let pos = self.starts[i];
         let end = self
             .starts
             .get(i + 1)
@@ -396,7 +439,7 @@ impl PhysicalFrames {
 
 struct References<'a> {
     graph: &'a Graph,
-    frames: &'a PhysicalFrames,
+    frames: &'a FrameAttempt<'a>,
     control: &'a dyn FactControl,
 }
 impl FrameReferences for References<'_> {
@@ -412,16 +455,24 @@ impl FrameReferences for References<'_> {
             .map_err(|_| NodeDecodeError::Interrupted)?;
         let (ordinal, frame) = self
             .frames
-            .frame_with_ordinal(self.graph, id)?
+            .frame_with_ordinal(self.graph, id)
+            .map_err(|source| NodeDecodeError::Reference {
+                id,
+                source: Box::new(source),
+            })?
             .ok_or(NodeDecodeError::MissingReference(id))?;
         if self.frames.framing_proven(ordinal) {
             return Ok(());
         }
         // Validate the referenced record's framing, without recursively following cycles.
         Node::validate_legacy_frame(frame, self.graph.node_version(), None, self.control).map_err(
-            |source| NodeDecodeError::Reference {
-                id,
-                source: Box::new(source),
+            |source| {
+                self.frames
+                    .check_extent(self.graph, ordinal, &source, self.control);
+                NodeDecodeError::Reference {
+                    id,
+                    source: Box::new(source),
+                }
             },
         )?;
         self.control
@@ -470,16 +521,18 @@ impl Graph {
         (self.proven_node_domains() & ALL_NODE_DOMAINS != 0).then_some(ProvenEndpoints(self))
     }
 
+    fn stored_node_offset(&self, id: NodeId) -> Option<u64> {
+        let offset = (id as usize).checked_mul(8)?;
+        let raw = self.checked_offsets().get(offset..)?.get(..8)?;
+        Some(u64::from_be_bytes(raw.try_into().unwrap())).filter(|stored| *stored != 0)
+    }
+
     fn lookup_endpoint_tag<E>(&self, id: NodeId) -> Result<Option<u8>, NodeReadError<E>> {
-        let raw = (id as usize)
-            .checked_mul(8)
-            .and_then(|offset| self.checked_offsets().get(offset..))
-            .and_then(|tail| tail.get(..8));
-        let Some(raw) = raw.filter(|raw| *raw != [0; 8]) else {
+        let Some(stored) = self.stored_node_offset(id) else {
             return Ok(None);
         };
-        let pos = usize::try_from(u64::from_be_bytes(raw.try_into().unwrap()) - 1)
-            .map_err(|_| invalid(Some(id), "record offset overflow"))?;
+        let pos =
+            usize::try_from(stored - 1).map_err(|_| invalid(Some(id), "record offset overflow"))?;
         let header = self
             .nodedata()
             .get(pos..)
@@ -496,6 +549,78 @@ impl Graph {
         Ok(Some(tag))
     }
 
+    fn with_required_frames<T, E, F>(
+        &self,
+        check: &mut F,
+        mut operation: impl FnMut(&FrameAttempt<'_>, &mut F) -> Result<T, NodeReadError<E>>,
+    ) -> Result<T, NodeReadError<E>>
+    where
+        F: FnMut() -> Result<(), E>,
+    {
+        let attempt = FrameAttempt {
+            frames: self.checked_frames(check)?,
+            disputed: Cell::new(None),
+        };
+        let original = match operation(&attempt, check) {
+            Err(error @ NodeReadError::Invalid { .. }) if attempt.disputed.get().is_some() => error,
+            result => return result,
+        };
+        check().map_err(NodeReadError::Control)?;
+        let recovered = match PhysicalFrames::from_records(self, check) {
+            Ok(frames) => frames,
+            Err(NodeReadError::Control(e)) => return Err(NodeReadError::Control(e)),
+            Err(_) => return Err(original),
+        };
+        let (pos, end) = attempt
+            .disputed
+            .get()
+            .expect("retry requires a disputed span");
+        let Ok(ordinal) = recovered.starts.binary_search(&pos) else {
+            return Err(original);
+        };
+        if end.is_some_and(|end| {
+            end != recovered
+                .starts
+                .get(ordinal + 1)
+                .copied()
+                .unwrap_or(self.nodedata().len())
+        }) {
+            return Err(original);
+        }
+        operation(
+            &FrameAttempt {
+                frames: &recovered,
+                disputed: Cell::new(None),
+            },
+            check,
+        )
+    }
+
+    fn checked_record_on<'a, E>(
+        &'a self,
+        id: NodeId,
+        frames: &FrameAttempt<'_>,
+        check: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<&'a [u8]>, NodeReadError<E>> {
+        let Some((ordinal, frame)) = frames
+            .frame_with_ordinal(self, id)
+            .map_err(|e| decode_error(Some(id), e))?
+        else {
+            return Ok(None);
+        };
+        // The old two-checkpoint domain hit is safe only for this exact frame
+        // in this table. A locally reconstructed table has its own proof bits.
+        let tag = frames.tags[ordinal];
+        let proven = usize::from(tag) < super::TAG_COUNT
+            && self.proven_node_domains() & (1 << tag) != 0
+            && frames.semantic[ordinal / 64].load(Ordering::Acquire) & (1u64 << (ordinal % 64))
+                != 0;
+        if !proven {
+            self.validate_checked_frame(frame, ordinal, Some(id), frames, check)?;
+        }
+        Ok(Some(frame))
+    }
+
     /// Prove one legacy record without allocating a Node. False means an absent
     /// offset; malformed and unsupported records are explicit errors. A completed
     /// domain proof on this immutable graph makes this a checked, constant-size access.
@@ -504,21 +629,29 @@ impl Graph {
         id: NodeId,
         mut check: impl FnMut() -> Result<(), E>,
     ) -> Result<bool, NodeReadError<E>> {
+        self.read_record(id, &mut check, |_| Ok(()))
+            .map(|r| r.is_some())
+    }
+
+    fn read_record<E, T>(
+        &self,
+        id: NodeId,
+        check: &mut impl FnMut() -> Result<(), E>,
+        mut consume: impl FnMut(&[u8]) -> Result<T, NodeDecodeError>,
+    ) -> Result<Option<T>, NodeReadError<E>> {
         check().map_err(NodeReadError::Control)?;
-        let Some(tag) = self.lookup_endpoint_tag(id)? else {
+        if self.stored_node_offset(id).is_none() {
             check().map_err(NodeReadError::Control)?;
-            return Ok(false);
-        };
-        if self.proven_node_domains() & (1 << tag) == 0 {
-            let frames = self.checked_frames(&mut check)?;
-            let (ordinal, frame) = frames
-                .frame_with_ordinal(self, id)
-                .map_err(|e| decode_error(Some(id), e))?
-                .expect("present offset belongs to checked physical inventory");
-            self.validate_checked_frame(frame, ordinal, Some(id), frames, &mut check)?;
+            return Ok(None);
         }
-        check().map_err(NodeReadError::Control)?;
-        Ok(true)
+        self.with_required_frames(check, |frames, check| {
+            let frame = self
+                .checked_record_on(id, frames, check)?
+                .expect("present immutable slot");
+            let result = consume(frame).map_err(|e| decode_error(Some(id), e))?;
+            check().map_err(NodeReadError::Control)?;
+            Ok(Some(result))
+        })
     }
 
     /// Read one legacy node with exact framing, checked string IDs and node references.
@@ -528,21 +661,13 @@ impl Graph {
         id: NodeId,
         mut check: impl FnMut() -> Result<(), E>,
     ) -> Result<Option<Node>, NodeReadError<E>> {
-        if !self.validate_node_record(id, &mut check)? {
-            return Ok(None);
-        }
-        let frames = self.checked_frames(&mut check)?;
-        let frame = frames
-            .frame(self, id)
-            .map_err(|e| decode_error(Some(id), e))?
-            .expect("validated node has a physical frame");
-        let mut node =
-            Node::read(frame, 0, self.node_version()).map_err(|e| decode_error(Some(id), e))?;
-        if let super::NodeKind::CallSite { ordinal, .. } = &mut node.kind {
-            *ordinal = self.call_site_ordinal(id);
-        }
-        check().map_err(NodeReadError::Control)?;
-        Ok(Some(node))
+        self.read_record(id, &mut check, |frame| {
+            let mut node = Node::read(frame, 0, self.node_version())?;
+            if let super::NodeKind::CallSite { ordinal, .. } = &mut node.kind {
+                *ordinal = self.call_site_ordinal(id);
+            }
+            Ok(node)
+        })
     }
 
     /// Whether selected occurrence indexes have a completed integrity proof and
@@ -623,11 +748,58 @@ impl Graph {
         Ok(())
     }
 
-    fn validate_uncached_node_records<E>(
+    /// Verify type-list membership, multiplicity and the current lookup targets without
+    /// validating property values. No node-value proof is published. A legacy file without
+    /// usable occurrence offsets can still require structural parsing to recover its frames.
+    pub fn validate_occurrence_inventory<E>(
         &self,
         tags: Option<&[u8]>,
         mut check: impl FnMut() -> Result<(), E>,
-    ) -> Result<u32, NodeReadError<E>> {
+    ) -> Result<OccurrenceInventory, NodeReadError<E>> {
+        if let Some(tag) = tags
+            .into_iter()
+            .flatten()
+            .find(|tag| usize::from(**tag) >= super::TAG_COUNT)
+        {
+            check().map_err(NodeReadError::Control)?;
+            return Err(NodeReadError::Unsupported {
+                node: None,
+                reason: format!("node tag {tag}"),
+            });
+        }
+        let mask = selected_tag_mask(tags);
+        if tags.is_some_and(<[u8]>::is_empty) {
+            check().map_err(NodeReadError::Control)?;
+            return Ok(OccurrenceInventory {
+                occurrences: 0,
+                current_unique: true,
+            });
+        }
+        let current_unique = self.with_required_frames(&mut check, |attempt, check| {
+            let result = match self.inventory_frames(attempt, tags, check, |_| {})? {
+                InventoryFrames::Empty | InventoryFrames::Canonical(_) => true,
+                InventoryFrames::Historical { unique_layouts, .. } => unique_layouts & mask == mask,
+            };
+            check().map_err(NodeReadError::Control)?;
+            Ok(result)
+        })?;
+        let occurrences = (0..super::TAG_COUNT as u8)
+            .filter(|tag| mask & (1u32 << tag) != 0)
+            .map(|tag| self.ids_by_tag(tag).len())
+            .sum();
+        Ok(OccurrenceInventory {
+            occurrences,
+            current_unique,
+        })
+    }
+
+    fn inventory_frames<'a, E>(
+        &self,
+        attempt: &'a FrameAttempt<'_>,
+        tags: Option<&[u8]>,
+        check: &mut impl FnMut() -> Result<(), E>,
+        mut target: impl FnMut(usize),
+    ) -> Result<InventoryFrames<'a>, NodeReadError<E>> {
         check().map_err(NodeReadError::Control)?;
         if let Some(tag) = tags
             .into_iter()
@@ -641,33 +813,21 @@ impl Graph {
         }
         if tags.is_some_and(<[u8]>::is_empty) {
             check().map_err(NodeReadError::Control)?;
-            return Ok(0);
+            return Ok(InventoryFrames::Empty);
         }
-        let frames = self.checked_frames(&mut check)?;
-        if frames.canonical_inventory(self, tags, &mut check)? {
-            for (ordinal, &pos) in frames.starts.iter().enumerate() {
-                check().map_err(NodeReadError::Control)?;
-                if tags.is_some_and(|tags| !tags.contains(&frames.tags[ordinal])) {
-                    continue;
-                }
-                let end = frames
-                    .starts
-                    .get(ordinal + 1)
-                    .copied()
-                    .unwrap_or(self.nodedata().len());
-                self.validate_checked_frame(
-                    &self.nodedata()[pos..end],
-                    ordinal,
-                    Some(frames.ids[ordinal]),
-                    frames,
-                    &mut check,
-                )?;
-            }
+        let frames: &PhysicalFrames = attempt.frames;
+        // A stale occurrence directory can hide a selected kind, even when no
+        // posting names its true offset. Check all occupied lookups, including
+        // aliases, before deriving a positive or negative inventory answer.
+        if !frames.lookup_boundaries_complete() {
+            self.visit_lookup_targets(attempt, check, |_, _| {})?;
             check().map_err(NodeReadError::Control)?;
-            return Ok(tags.map_or(KNOWN_NODE_DOMAINS, |tags| {
-                tags.iter().fold(0u32, |mask, &tag| mask | (1 << tag))
-            }));
+            frames.lookup_boundaries.store(true, Ordering::Release);
         }
+        if frames.canonical_inventory(self, tags, check)? {
+            return Ok(InventoryFrames::Canonical(frames));
+        }
+
         // The index lists occurrences, including duplicates and old kinds. Its
         // IDs resolve through the final lookup; neither list multiplicity nor a
         // cross-kind replacement is corruption.
@@ -687,7 +847,6 @@ impl Graph {
             }
             *remaining.entry((tag, id)).or_default() += 1;
         }
-        let mut targets = std::collections::HashSet::new();
         let mut compatible = 0u32;
         for tag in 0..super::TAG_COUNT as u8 {
             if tags.is_some_and(|tags| !tags.contains(&tag)) {
@@ -697,7 +856,7 @@ impl Graph {
             let mut current_unique = true;
             for &id in self.ids_by_tag(tag) {
                 check().map_err(NodeReadError::Control)?;
-                let frame = frames
+                let frame = attempt
                     .frame(self, id)
                     .map_err(|e| decode_error(Some(id), e))?
                     .ok_or_else(|| invalid(Some(id), "type index names an absent node"))?;
@@ -721,7 +880,7 @@ impl Graph {
                         })?;
                     *count -= 1;
                 }
-                targets.insert(pos);
+                target(pos);
             }
             if current_unique {
                 compatible |= 1 << tag;
@@ -735,8 +894,87 @@ impl Graph {
                 return Err(invalid(None, "physical occurrence missing from type index"));
             }
         }
-        // A positive actual-kind certificate also covers alias targets that do not
-        // themselves add occurrences to the type index.
+        Ok(InventoryFrames::Historical {
+            frames,
+            unique_layouts: compatible,
+        })
+    }
+
+    fn validate_uncached_node_records<E>(
+        &self,
+        tags: Option<&[u8]>,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<u32, NodeReadError<E>> {
+        self.with_required_frames(&mut check, |attempt, check| {
+            let mut targets = std::collections::HashSet::new();
+            let inventory = self.inventory_frames(attempt, tags, check, |pos| {
+                targets.insert(pos);
+            })?;
+            let (frames, compatible) = match inventory {
+                InventoryFrames::Empty => return Ok(0),
+                InventoryFrames::Canonical(frames) => {
+                    for (ordinal, &pos) in frames.starts.iter().enumerate() {
+                        check().map_err(NodeReadError::Control)?;
+                        if tags.is_some_and(|tags| !tags.contains(&frames.tags[ordinal])) {
+                            continue;
+                        }
+                        let end = frames
+                            .starts
+                            .get(ordinal + 1)
+                            .copied()
+                            .unwrap_or(self.nodedata().len());
+                        self.validate_checked_frame(
+                            &self.nodedata()[pos..end],
+                            ordinal,
+                            Some(frames.ids[ordinal]),
+                            attempt,
+                            check,
+                        )?;
+                    }
+                    check().map_err(NodeReadError::Control)?;
+                    return Ok(selected_tag_mask(tags));
+                }
+                InventoryFrames::Historical {
+                    frames,
+                    unique_layouts,
+                } => (frames, unique_layouts),
+            };
+            // A positive actual-kind certificate also covers alias targets that do not
+            // themselves add occurrences to the type index.
+            self.visit_lookup_targets(attempt, check, |pos, tag| {
+                if tags.is_none_or(|tags| tags.contains(&tag)) {
+                    targets.insert(pos);
+                }
+            })?;
+            for (i, &pos) in frames.starts.iter().enumerate() {
+                check().map_err(NodeReadError::Control)?;
+                if !targets.contains(&pos) {
+                    continue;
+                }
+                let end = frames
+                    .starts
+                    .get(i + 1)
+                    .copied()
+                    .unwrap_or(self.nodedata().len());
+                self.validate_checked_frame(
+                    &self.nodedata()[pos..end],
+                    i,
+                    Some(frames.ids[i]),
+                    attempt,
+                    check,
+                )?;
+            }
+            check().map_err(NodeReadError::Control)?;
+            Ok(compatible)
+        })
+    }
+
+    fn visit_lookup_targets<E>(
+        &self,
+        frames: &FrameAttempt<'_>,
+        check: &mut impl FnMut() -> Result<(), E>,
+        mut visit: impl FnMut(usize, u8),
+    ) -> Result<(), NodeReadError<E>> {
         let offsets = self
             .offset_scan_bytes()
             .map_err(|error| invalid(None, format!("offset scan: {error}")))?;
@@ -745,35 +983,14 @@ impl Graph {
                 check().map_err(NodeReadError::Control)?;
             }
             let stored = u64::from_be_bytes(*raw);
-            if stored == 0 {
-                continue;
-            }
-            let pos = (stored - 1) as usize; // inventory checked conversion and boundaries
-            if tags.is_none_or(|tags| tags.contains(&self.nodedata()[pos + 4])) {
-                targets.insert(pos);
+            if stored != 0 {
+                let ordinal = frames
+                    .ordinal(self, stored)
+                    .map_err(|e| decode_error(Some(id as u32), e))?;
+                visit(frames.starts[ordinal], frames.tags[ordinal]);
             }
         }
-        drop(offsets);
-        for (i, &pos) in frames.starts.iter().enumerate() {
-            check().map_err(NodeReadError::Control)?;
-            if !targets.contains(&pos) {
-                continue;
-            }
-            let end = frames
-                .starts
-                .get(i + 1)
-                .copied()
-                .unwrap_or(self.nodedata().len());
-            self.validate_checked_frame(
-                &self.nodedata()[pos..end],
-                i,
-                Some(frames.ids[i]),
-                frames,
-                &mut check,
-            )?;
-        }
-        check().map_err(NodeReadError::Control)?;
-        Ok(compatible)
+        Ok(())
     }
 
     fn validate_checked_frame<E>(
@@ -781,7 +998,7 @@ impl Graph {
         frame: &[u8],
         ordinal: usize,
         id: Option<u32>,
-        frames: &PhysicalFrames,
+        frames: &FrameAttempt<'_>,
         check: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<(), NodeReadError<E>> {
         // This proof is stronger than reference-target framing: it includes this
@@ -809,6 +1026,9 @@ impl Graph {
                         .checkpoint(1, 0)
                         .map_err(|_| NodeDecodeError::Interrupted)
                 });
+        if let Err(error) = &result {
+            frames.check_extent(self, ordinal, error, &control);
+        }
         if let Some(error) = control.error.into_inner() {
             return Err(NodeReadError::Control(error));
         }

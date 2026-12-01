@@ -229,7 +229,13 @@ mod unix {
             let root = tempfile::tempdir().unwrap();
             let path = root.path().join("graph");
             graph(&path, 17);
-            fs::write(path.join(OsString::from_vec(vec![0xff])), b"stray").unwrap();
+            // Linux permits raw byte names; macOS volumes may reject them before
+            // Graphite can read the directory. Both names violate our inventory.
+            #[cfg(target_os = "linux")]
+            let stray = OsString::from_vec(vec![0xff]);
+            #[cfg(not(target_os = "linux"))]
+            let stray = OsString::from(r"stray\entry");
+            fs::write(path.join(stray), b"stray").unwrap();
             fs::write(path.join("empty"), []).unwrap();
             assert!(GraphSource::capture(&path).is_err());
             let loaded = Graph::load(&path).unwrap();
@@ -376,7 +382,8 @@ mod unix {
                 );
                 for fallback in [false, true] {
                     if fallback {
-                        fs::write(path.join(OsString::from_vec(vec![0xff])), []).unwrap();
+                        fs::write(path.join(r"stray\entry"), []).unwrap();
+                        assert!(GraphSource::capture(&path).is_err());
                     }
                     let loaded = Graph::load(&path).unwrap();
                     assert_eq!(loaded.node(0).unwrap().kind, NodeKind::IntConstant(17));
@@ -394,6 +401,7 @@ mod unix {
         }
 
         #[test]
+        #[cfg(target_os = "linux")]
         fn invalid_fact_namespace_cannot_become_a_known_empty_inventory() {
             let root = tempfile::tempdir().unwrap();
             let path = root.path().join("graph");
@@ -418,6 +426,28 @@ mod unix {
                 Graph::load(&path),
                 Err(crate::graph::GraphError::BadHeader("graph.nodedata"))
             ));
+        }
+
+        #[test]
+        fn invalid_text_fact_namespace_cannot_become_a_known_empty_inventory() {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("graph");
+            graph(&path, 17);
+            fs::write(path.join(r"graph.facts.bad\key"), b"unknown").unwrap();
+            assert!(GraphSource::capture(&path).is_err());
+            let loaded = Graph::load(&path).unwrap();
+            assert_eq!(loaded.node(0).unwrap().kind, NodeKind::IntConstant(17));
+            let error = FactStore::open(loaded.source()).err().unwrap();
+            assert!(
+                error.to_string().contains("invalid graph entry name"),
+                "{error}"
+            );
+            let raw = GraphSource::open(&path).unwrap();
+            let error = FactStore::open(&raw).err().unwrap();
+            assert!(
+                error.to_string().contains(crate::facts::CATALOG_NAME),
+                "{error}"
+            );
         }
     }
 }

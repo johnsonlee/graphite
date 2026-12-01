@@ -1128,13 +1128,21 @@ mod occurrence_tests {
         }
     }
     fn executor(cross_kind: bool) -> (Saved, Executor) {
+        occurrence_fixture(cross_kind, |_, _| {})
+    }
+    fn occurrence_fixture(
+        cross_kind: bool,
+        edit: impl FnOnce(&std::path::Path, &mut [Vec<u32>]),
+    ) -> (Saved, Executor) {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "graphite-occurrences-{}-{}",
+            "graphite-occurrences-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let method = serde_json::json!({"declaringClass":"Caller","name":"live","parameterTypes":[],"returnType":"void"});
         let input = serde_json::json!({"version":1,"methods":[method],"nodes":[
@@ -1168,6 +1176,7 @@ mod occurrence_tests {
             vec![0, 1, 0]
         };
         lists[TAG_STRING_CONSTANT as usize] = if cross_kind { vec![2, 1] } else { vec![2] };
+        edit(&path, &mut lists);
         let mut index = (graphite_storage::io::MAGIC_TYPEINDEX | 3)
             .to_be_bytes()
             .to_vec();
@@ -1192,6 +1201,135 @@ mod occurrence_tests {
             Executor::single("occurrences", graph).with_compact(),
         )
     }
+    // Exercise the count consumer directly, independently of the current pipeline's
+    // pre-admission validation of all selected node properties.
+    fn direct_count(
+        ex: &Executor,
+        query: &str,
+    ) -> CypherResult<Option<crate::engine::pipeline::QueryResult>> {
+        crate::engine::fastpath::count_star(ex, &crate::parser::parse(query).unwrap())
+    }
+
+    #[test]
+    fn inventory_count_preserves_duplicate_and_alias_multiplicity_and_source_provenance() {
+        use crate::engine::{pipeline::INTERNAL_PROVENANCE_KEY, Source};
+        let (saved, repeated) = executor(false);
+        let (_aliases, aliases) = occurrence_fixture(false, |path, lists| {
+            // Alias 3 shares id 0's current frame. Its posting accounts for one of
+            // the two physical id 0 occurrences, alongside the original id 0 posting.
+            let file = path.join("graph.nodeoffsets");
+            let mut bytes = std::fs::read(&file).unwrap();
+            bytes[4..8].copy_from_slice(&4u32.to_be_bytes());
+            bytes.extend_from_within(8..16);
+            std::fs::write(file, bytes).unwrap();
+            lists[TAG_CALL_SITE_NODE as usize] = vec![0, 1, 3];
+        });
+        let empty = saved.0.join("empty");
+        graphite_storage::interchange::import_json(
+            &br#"{"version":1,"methods":[],"nodes":[],"edges":[]}"#[..],
+            &empty,
+        )
+        .unwrap();
+        let ex = Executor::new(
+            vec![
+                Source {
+                    id: "z".into(),
+                    graph: repeated.sources[0].graph.clone(),
+                },
+                Source {
+                    id: "empty".into(),
+                    graph: Arc::new(graphite_storage::Graph::load(&empty).unwrap()),
+                },
+                Source {
+                    id: "a".into(),
+                    graph: aliases.sources[0].graph.clone(),
+                },
+            ],
+            true,
+        );
+        for (query, expected, contributors) in [
+            ("MATCH(n:CallSite) RETURN count(n) AS c", 6, vec!["a", "z"]),
+            ("MATCH(n) RETURN count(*) AS c LIMIT 1", 8, vec!["a", "z"]),
+            ("MATCH(:CallSite) RETURN count(*) AS c", 6, vec![]),
+            ("MATCH(n:Method) RETURN count(*) AS c", 2, vec!["a", "z"]),
+            ("MATCH(n:Unknown) RETURN count(*) AS c", 0, vec![]),
+        ] {
+            let result = direct_count(&ex, query).unwrap().unwrap();
+            assert_eq!(result.columns, ["c"]);
+            assert!(!result.more && result.compact.is_none());
+            let [row] = result.rows.as_slice() else {
+                panic!("{query}")
+            };
+            assert!(
+                matches!(row["c"], Value::Int(n) if n == expected),
+                "{query}"
+            );
+            let Value::List(ids) = &row[INTERNAL_PROVENANCE_KEY] else {
+                panic!("{query}")
+            };
+            assert_eq!(
+                ids.iter()
+                    .map(|id| id.as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                contributors,
+                "{query}"
+            );
+        }
+        for query in [
+            "MATCH(n) RETURN count(DISTINCT n)",
+            "MATCH(n) RETURN count(*) LIMIT 0",
+            "MATCH(n) RETURN count(*) SKIP 1",
+        ] {
+            assert!(direct_count(&ex, query).unwrap().is_none(), "{query}");
+        }
+    }
+
+    #[test]
+    fn inventory_count_does_not_validate_unused_string_values() {
+        let (_saved, ex) = occurrence_fixture(false, |path, _| {
+            let file = path.join("graph.nodedata");
+            let mut bytes = std::fs::read(&file).unwrap();
+            let offsets = std::fs::read(path.join("graph.nodeoffsets")).unwrap();
+            let at = u64::from_be_bytes(offsets[24..32].try_into().unwrap()) as usize - 1;
+            assert_eq!(bytes[at + 4], TAG_STRING_CONSTANT);
+            bytes[at + 5..at + 9].copy_from_slice(&i32::MAX.to_be_bytes());
+            std::fs::write(file, bytes).unwrap();
+        });
+        let result = direct_count(&ex, "MATCH(n:StringConstant) RETURN count(*) AS c")
+            .unwrap()
+            .unwrap();
+        assert!(matches!(result.rows[0]["c"], Value::Int(1)));
+        assert!(matches!(
+            ex.graph(0).checked_node(2, || Ok::<_, CypherError>(())),
+            Err(NodeReadError::Invalid { node: Some(2), reason }) if reason == "invalid string ID 2147483647"
+        ));
+    }
+
+    #[test]
+    fn inventory_count_reports_missing_and_phantom_occurrences_and_cancellation() {
+        for (postings, expected) in [
+            (vec![0, 1], "physical occurrence missing from type index"),
+            (
+                vec![0, 1, 0, 0],
+                "type-index occurrence missing from physical history",
+            ),
+        ] {
+            let (_saved, ex) = occurrence_fixture(false, |_, lists| {
+                lists[TAG_CALL_SITE_NODE as usize] = postings;
+            });
+            let query = "MATCH(n:CallSite) RETURN count(*)";
+            assert!(matches!(
+                direct_count(&ex, query), Err(CypherError::Integrity { graph, reason, .. })
+                    if graph == "occurrences" && reason == expected
+            ));
+            ex.cancel.cancel();
+            assert!(matches!(
+                direct_count(&ex, query),
+                Err(CypherError::Cancelled)
+            ));
+        }
+    }
+
     fn values(ex: &Executor, query: &str) -> Vec<Vec<String>> {
         let result = ex.execute(query, None).unwrap();
         assert!(
@@ -1241,6 +1379,47 @@ mod occurrence_tests {
                 "{query}"
             );
         }
+    }
+
+    #[test]
+    fn raw_scan_evaluates_current_properties_for_each_historical_occurrence() {
+        use crate::engine::scan::ScanPlan;
+        use crate::eval::Evaluator;
+        let (_saved, ex) = executor(true);
+        let query = "MATCH (n) WHERE n.value STARTS WITH 'replace' OR n.caller_name STARTS WITH 'live' RETURN n";
+        assert_eq!(ex.graph(0).ids_by_tag(TAG_STRING_CONSTANT), &[2, 1]);
+        let ordinary_order: Vec<_> = crate::engine::matching::MergedWalk::new(
+            [TAG_CALL_SITE_NODE, TAG_STRING_CONSTANT]
+                .into_iter()
+                .map(|tag| (tag, ex.graph(0).ids_by_tag(tag))),
+        )
+        .map(|(_, id)| id)
+        .collect();
+        assert_eq!(ordinary_order, vec![0, 1, 2, 1]);
+        let clauses = crate::parser::parse(query).unwrap();
+        let [Clause::Match { patterns, .. }, Clause::Where(predicate), Clause::Return { .. }] =
+            clauses.as_slice()
+        else {
+            panic!("unexpected scan shape")
+        };
+        let plan = ScanPlan::build(patterns, Some(predicate)).unwrap();
+        let mut ids = Vec::new();
+        let (result, checked) = crate::engine::scan::dense_prefix_tests::observed_raw_ids(|| {
+            plan.run_ids(
+                &ex,
+                &Evaluator::new(&ex, &ex.params),
+                Some(predicate),
+                &mut |node| {
+                    ids.push(node.id);
+                    Ok(true)
+                },
+            )
+        });
+        result.unwrap();
+        assert_eq!(checked, vec![0, 1]);
+        // The CallSite posting for id1 resolves to StringConstant("replacement").
+        // The later StringConstant posting for id1 is a second occurrence.
+        assert_eq!(ids, ordinary_order);
     }
 
     #[test]

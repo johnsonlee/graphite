@@ -396,23 +396,24 @@ impl Executor {
             && rows[0].is_empty()
             && self.property_graph.is_none()
             && !super::optimizations_disabled()
-            && !self.needs_occurrence_fallback()
         {
-            if let Some(result) = grouped_with::try_execute(self, clauses)? {
-                return Ok(result);
-            }
             if let Some(r) = super::fastpath::count_star(self, clauses)? {
                 return Ok(r);
             }
-            if let Some(r) = super::fastpath::grouped_call_site_property(self, clauses)? {
-                return Ok(r);
-            }
-            if let Some(r) = super::fastpath::distinct_string_property(self, clauses)? {
-                return Ok(r);
-            }
-            if let Some(plan) = super::ordered_property::OrderedPropertyPlan::build(clauses) {
-                if let Some(result) = plan.run(self)? {
+            if !self.needs_occurrence_fallback() {
+                if let Some(result) = grouped_with::try_execute(self, clauses)? {
                     return Ok(result);
+                }
+                if let Some(r) = super::fastpath::grouped_call_site_property(self, clauses)? {
+                    return Ok(r);
+                }
+                if let Some(r) = super::fastpath::distinct_string_property(self, clauses)? {
+                    return Ok(r);
+                }
+                if let Some(plan) = super::ordered_property::OrderedPropertyPlan::build(clauses) {
+                    if let Some(result) = plan.run(self)? {
+                        return Ok(result);
+                    }
                 }
             }
         }

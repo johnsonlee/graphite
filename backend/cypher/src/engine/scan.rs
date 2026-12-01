@@ -44,7 +44,7 @@ use rayon::prelude::*;
 
 mod annotation;
 #[cfg(test)]
-mod dense_prefix_tests;
+pub(super) mod dense_prefix_tests;
 #[cfg(test)]
 mod descriptor_tests;
 mod signature;
@@ -605,7 +605,7 @@ impl ScanPlan {
                     None => add_provenance(&mut r, ex, &value),
                 }
                 if let Some(w) = where_clause {
-                    if !verified && ev.eval(w, &r)?.as_bool() != Some(true) {
+                    if !verified && !checked_predicate_matches(ex, ev, w, &r)? {
                         return Ok(true);
                     }
                 }
@@ -648,7 +648,7 @@ impl ScanPlan {
                             }
                             None => add_provenance(&mut r, ex, &Value::Node(n)),
                         }
-                        if ev.eval(w, &r)?.as_bool() != Some(true) {
+                        if !checked_predicate_matches(ex, ev, w, &r)? {
                             return Ok(true);
                         }
                     }
@@ -694,7 +694,7 @@ impl ScanPlan {
                     // The clause only ever names the scan variable's own properties.
                     let mut r = Row::with_capacity(1);
                     r.insert(self.variable.clone(), value.clone());
-                    if ev.eval(w, &r)?.as_bool() != Some(true) {
+                    if !checked_predicate_matches(ex, ev, w, &r)? {
                         return Ok(true);
                     }
                 }
@@ -725,7 +725,11 @@ impl ScanPlan {
                         RawField::General => unreachable!("all keys are raw fields"),
                     })
                     .collect(),
-                None => keys.iter().map(|k| ev.property(&value, k)).collect(),
+                None => {
+                    let values = keys.iter().map(|k| ev.property(&value, k)).collect();
+                    ex.check_access_failure()?;
+                    values
+                }
             };
             sink(values, ex.sources[node.source as usize].id.clone())
         })
@@ -750,7 +754,7 @@ impl ScanPlan {
                 if let Some(w) = where_clause {
                     let mut r = Row::with_capacity(1);
                     r.insert(self.variable.clone(), Value::Node(n));
-                    if ev.eval(w, &r)?.as_bool() != Some(true) {
+                    if !checked_predicate_matches(ex, ev, w, &r)? {
                         return Ok(true);
                     }
                 }
@@ -1051,6 +1055,12 @@ impl ScanPlan {
                     }
                     PreparedStream::CallSite
                 }
+                // Columns sort their row IDs. Historical postings retain their
+                // stored order, including across a LIMIT or a mixed-type merge.
+                TagPlan::Column(_) if !graph.ids_by_tag_sorted(tag) => PreparedStream::Whole {
+                    tag,
+                    verified: false,
+                },
                 TagPlan::Column(t) => {
                     let mut memos = 0usize;
                     match ColumnTree::resolve(graph, graph_id, t, tag, &mut memos) {
@@ -1126,10 +1136,16 @@ impl ScanPlan {
         {
             let (head, stream) = &mut streams[best];
             let id = head.take().expect("a head");
-            ex.tick()?;
-            let value = Value::Node(NodeRef { source, id });
-            if !emit(value, provenance.as_ref(), self.verified(stream.verified()))? {
-                return Ok(false);
+            let verified = match &*stream {
+                TypeStream::CallSite(cs) => cs.check_candidate(ex, id)?,
+                other => Some(other.verified()),
+            };
+            if let Some(verified) = verified {
+                ex.tick()?;
+                let value = Value::Node(NodeRef { source, id });
+                if !emit(value, provenance.as_ref(), self.verified(verified))? {
+                    return Ok(false);
+                }
             }
             *head = stream.next(ex, graph)?;
             if head.is_none() {
@@ -1160,9 +1176,12 @@ impl ScanPlan {
             return Ok(true);
         };
         while let Some(id) = stream.next(ex)? {
+            let Some(verified) = stream.check_candidate(ex, id)? else {
+                continue;
+            };
             ex.tick()?;
             let value = Value::Node(NodeRef { source, id });
-            if !emit(value, provenance.as_ref(), self.verified(stream.verified))? {
+            if !emit(value, provenance.as_ref(), self.verified(verified))? {
                 return Ok(false);
             }
         }
@@ -1184,6 +1203,7 @@ struct CallSiteStream<'a> {
     slice: Option<&'a [u32]>,
     merge: Option<Lazy<'a>>,
     indexed: bool,
+    check_at_consumption: bool,
     hits: Vec<u32>,
     merged: Vec<u32>,
     hit_pos: usize,
@@ -1194,6 +1214,17 @@ struct CallSiteStream<'a> {
     /// re-checking WHERE would decode four strings per record to re-derive what the
     /// dictionary already decided. Only an exact plan skips it.
     verified: bool,
+}
+
+fn checked_predicate_matches(
+    ex: &Executor,
+    ev: &Evaluator,
+    predicate: &Expr,
+    row: &Row,
+) -> CypherResult<bool> {
+    let matches = ev.eval(predicate, row)?.as_bool() == Some(true);
+    ex.check_access_failure()?;
+    Ok(matches)
 }
 
 impl<'a> CallSiteStream<'a> {
@@ -1236,6 +1267,9 @@ impl<'a> CallSiteStream<'a> {
             slice,
             merge,
             indexed: indexed.is_some(),
+            check_at_consumption: indexed.is_none()
+                && !sp.no_prefilter
+                && usable_index(graph).is_none(),
             hits: Vec::new(),
             merged: Vec::new(),
             hit_pos: 0,
@@ -1284,7 +1318,7 @@ impl<'a> CallSiteStream<'a> {
             dense_prefix_tests::observe_refill(self.sp.source, chunk.len());
             self.hits.clear();
             self.hit_pos = 0;
-            if self.indexed || self.sp.no_prefilter {
+            if self.indexed || self.sp.no_prefilter || self.check_at_consumption {
                 // Already narrowed, or never narrowed: either way WHERE decides.
                 self.hits.extend_from_slice(chunk);
             } else {
@@ -1294,6 +1328,26 @@ impl<'a> CallSiteStream<'a> {
                 return Ok(true);
             }
         }
+    }
+
+    // A raw fallback head is an occurrence, not a verified match. In a mixed
+    // scan, a higher head may never be consumed. Validate only the selected ID.
+    fn check_candidate(&self, ex: &Executor, id: u32) -> CypherResult<Option<bool>> {
+        if !self.check_at_consumption {
+            return Ok(Some(self.verified));
+        }
+        #[cfg(test)]
+        dense_prefix_tests::observe_raw_candidate(self.sp.source, id);
+        ex.validate_node_reference(NodeRef {
+            source: self.sp.source,
+            id,
+        })?;
+        let Some(strings) = self.graph.call_site_strings(id) else {
+            // A historical CallSite occurrence can resolve to another kind.
+            // Its current properties must be evaluated using the original WHERE.
+            return Ok(Some(false));
+        };
+        Ok(raw_fields_match(self.sp, strings).then_some(self.verified))
     }
 
     fn next(&mut self, ex: &Executor) -> CypherResult<Option<u32>> {
@@ -1498,13 +1552,7 @@ fn sweep_call_sites(graph: &Graph, ids: &[u32], sp: &SourcePlan, out: &mut Vec<u
             None => return false,
         };
         let s = read_call_site_strings(data, offset);
-        let fields = [s.caller_class, s.caller_name, s.callee_class, s.callee_name];
-        sp.call_site.iter().all(|conjunct| {
-            conjunct
-                .iter()
-                .enumerate()
-                .any(|(i, set)| set.as_ref().is_some_and(|set| set.get(fields[i] as usize)))
-        })
+        raw_fields_match(sp, s)
     };
     // Parallelise only when the chunk is large enough to pay for the fan-out. Results
     // stay in id order, which is nodedata order for a type-index range.
@@ -1515,6 +1563,16 @@ fn sweep_call_sites(graph: &Graph, ids: &[u32], sp: &SourcePlan, out: &mut Vec<u
     } else {
         out.extend(ids.iter().filter(|id| test(id)).copied());
     }
+}
+
+fn raw_fields_match(sp: &SourcePlan, s: graphite_storage::node::CallSiteStrings) -> bool {
+    let fields = [s.caller_class, s.caller_name, s.callee_class, s.callee_name];
+    sp.call_site.iter().all(|conjunct| {
+        conjunct
+            .iter()
+            .enumerate()
+            .any(|(i, set)| set.as_ref().is_some_and(|set| set.get(fields[i] as usize)))
+    })
 }
 
 /// Indices of dictionary entries matching a seekable predicate, via binary search.

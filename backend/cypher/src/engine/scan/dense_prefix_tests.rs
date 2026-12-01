@@ -172,6 +172,10 @@ struct SavedCalls(std::path::PathBuf);
 
 impl SavedCalls {
     fn new(count: usize) -> Self {
+        Self::with_first_string(count, false)
+    }
+
+    fn with_first_string(count: usize, first_string: bool) -> Self {
         use serde_json::json;
         let dir = std::env::temp_dir().join(format!(
             "graphite-dense-prefix-{}-{}",
@@ -182,9 +186,9 @@ impl SavedCalls {
                 .as_nanos()
         ));
         let method = json!({"declaringClass":"Small","name":"small","parameterTypes":[],"returnType":"void"});
-        let nodes: Vec<_> = (0..count).map(|id| json!({
+        let nodes: Vec<_> = (0..count).map(|id| if first_string && id == 0 { json!({"id":id,"kind":"StringConstant","value":"first"}) } else {json!({
             "id":id, "kind":"CallSite","caller":method,"callee":method,"line":1,"receiver":null,"arguments":[]
-        })).collect();
+        })}).collect();
         let input = json!({"version":1,"methods":[method],"nodes":nodes,"edges":[]});
         graphite_storage::interchange::import_json(input.to_string().as_bytes(), &dir).unwrap();
         Self(dir)
@@ -301,10 +305,164 @@ fn malformed_late_record_fails_declared_domain_before_raw_or_distinct_scans() {
     assert!(ex.execute("MATCH (m:Method) RETURN m.name", None).is_ok());
 }
 
+/// Execute the physical operator directly so request-wide admission cannot mask
+/// whether a raw candidate beyond the consumer's stop boundary was validated.
+fn corrupt_raw_graph(count: usize, first_string: bool) -> (SavedCalls, Arc<Graph>) {
+    let saved = SavedCalls::with_first_string(count, first_string);
+    let offset = Graph::load(&saved.0)
+        .unwrap()
+        .node_offset((count - 1) as u32)
+        .unwrap();
+    let path = saved.0.join("graph.nodedata");
+    let mut data = std::fs::read(&path).unwrap();
+    let argc = offset + 45;
+    assert_eq!(&data[argc..argc + 4], &0i32.to_be_bytes());
+    data[argc..argc + 4].copy_from_slice(&i32::MAX.to_be_bytes());
+    std::fs::write(path, data).unwrap();
+    let graph = Arc::new(Graph::load(&saved.0).unwrap());
+    assert!(usable_index(&graph).is_none());
+    (saved, graph)
+}
+
+fn scan_ids(ex: &Executor, query: &str, keep: usize) -> CypherResult<Vec<u32>> {
+    let (patterns, predicate) = super::tests::parse_where(query);
+    let plan = ScanPlan::build(&patterns, predicate.as_ref()).unwrap();
+    let ev = Evaluator::new(ex, &ex.params);
+    let mut out = Vec::new();
+    plan.run_ids(ex, &ev, predicate.as_ref(), &mut |node| {
+        out.push(node.id);
+        Ok(out.len() < keep)
+    })?;
+    Ok(out)
+}
+
+#[test]
+fn raw_operator_checks_the_consumed_prefix_and_the_first_rejected_corrupt_candidate() {
+    let (_saved, graph) = corrupt_raw_graph(300, false);
+    let ex = Executor::single("calls", graph);
+    let (prefix, checked) = observed_raw_ids(|| scan_ids(&ex, QUERY, 201));
+    let expected = (0..201).collect::<Vec<_>>();
+    assert_eq!(prefix.unwrap(), expected);
+    assert_eq!(checked, expected);
+    let q = "MATCH (n:CallSite) WHERE n.caller_name STARTS WITH 'Small' RETURN n";
+    // Caller names are 'small'. The class name 'Small' is present in the
+    // dictionary, but none of the records can be discarded before its read.
+    let (rejected, checked) = observed_raw_ids(|| scan_ids(&ex, q, 1));
+    assert_eq!(checked, (0..300).collect::<Vec<_>>());
+    assert!(matches!(
+        rejected,
+        Err(CypherError::Integrity {
+            node: Some(299),
+            ..
+        })
+    ));
+    let (patterns, filter) = super::tests::parse_where(QUERY);
+    let plan = ScanPlan::build(&patterns, filter.as_ref()).unwrap();
+    let ev = Evaluator::new(&ex, &ex.params);
+    let mut emitted = 0;
+    let result = plan.run_nodes(
+        &ex,
+        &ev,
+        filter.as_ref(),
+        &["caller_name".into()],
+        &mut |row, g| {
+            assert_eq!(g.as_ref(), "calls");
+            assert_eq!(row[0].as_str(), Some("small"));
+            emitted += 1;
+            Ok(true)
+        },
+    );
+    assert_eq!(emitted, 299);
+    assert!(matches!(
+        result,
+        Err(CypherError::Integrity {
+            node: Some(299),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn raw_operator_reports_missing_offset_only_when_its_type_posting_is_consumed() {
+    let saved = SavedCalls::new(4);
+    let path = saved.0.join("graph.nodeoffsets");
+    let mut offsets = std::fs::read(&path).unwrap();
+    let slot = &mut offsets[8 + 2 * 8..8 + 3 * 8];
+    assert_ne!(slot, &[0u8; 8]);
+    slot.fill(0);
+    std::fs::write(path, offsets).unwrap();
+
+    let graph = Arc::new(Graph::load(&saved.0).unwrap());
+    assert_eq!(graph.ids_by_tag(TAG_CALL_SITE_NODE), &[0, 1, 2, 3]);
+    assert!(graph.node_offset(2).is_none());
+    assert!(graph.node_offset(3).is_some());
+    assert!(usable_index(&graph).is_none());
+    let ex = Executor::single("missing-offset", graph);
+    let (prefix, checked) = observed_raw_ids(|| scan_ids(&ex, QUERY, 2));
+    assert_eq!(prefix.unwrap(), vec![0, 1]);
+    assert_eq!(checked, vec![0, 1]);
+
+    let (continued, checked) = observed_raw_ids(|| scan_ids(&ex, QUERY, 3));
+    assert_eq!(checked, vec![0, 1, 2]);
+    assert!(
+        matches!(continued, Err(CypherError::Integrity { graph, node: Some(2), .. }) if graph == "missing-offset")
+    );
+}
+
+#[test]
+fn raw_operator_merge_selects_low_other_type_before_corrupt_call_site_head() {
+    let (_saved, graph) = corrupt_raw_graph(2, true);
+    let ex = Executor::single("mixed", graph);
+    let q = "MATCH (n) WHERE n.value STARTS WITH 'first' OR n.caller_name STARTS WITH '' RETURN n";
+    let (prefix, events) = observe(|| scan_ids(&ex, q, 1));
+    assert_eq!(prefix.unwrap(), vec![0]);
+    // The bad CallSite ID was buffered while seeding the multi-type merge.
+    assert!(events.contains(&Access::Refill {
+        source: 0,
+        input: 1
+    }));
+    assert!(raw_ids(&events).is_empty());
+    let (continued, checked) = observed_raw_ids(|| scan_ids(&ex, q, 2));
+    assert_eq!(checked, vec![1]);
+    assert!(matches!(
+        continued,
+        Err(CypherError::Integrity { node: Some(1), .. })
+    ));
+}
+
+#[test]
+fn raw_operator_preserves_cancellation_and_charges_integrity_separately() {
+    let (_saved, graph) = corrupt_raw_graph(8, false);
+    let token = CancelToken::with_integrity_limit(CancelToken::new(), 1).unwrap();
+    let ex = Executor::single("calls", graph.clone()).with_cancel(token);
+    assert!(matches!(
+        scan_ids(&ex, QUERY, 1),
+        Err(CypherError::IntegrityBudgetExceeded(1))
+    ));
+    let exhausted = CancelToken::child_with_limits(CancelToken::new(), 60_000, 0);
+    let bounded = Executor::single("calls", graph.clone()).with_cancel(exhausted);
+    assert!(matches!(
+        scan_ids(&bounded, QUERY, 1),
+        Err(CypherError::BudgetExceeded(0))
+    ));
+    let parent = CancelToken::new();
+    let child = CancelToken::child_with_limits(parent.clone(), 60_000, 100);
+    parent.cancel();
+    let ex = Executor::single("calls", graph).with_cancel(child);
+    assert!(matches!(
+        scan_ids(&ex, QUERY, 1),
+        Err(CypherError::Cancelled)
+    ));
+}
+
 // Capture only this test thread's actual stream construction and input slices
 // selected before filtering. Source preparation may run in parallel; consumption remains on the caller.
 #[derive(Debug, PartialEq)]
 enum Access {
+    RawCandidate {
+        source: SourceIdx,
+        id: u32,
+    },
     Stream {
         source: SourceIdx,
         hinted: bool,
@@ -330,6 +488,29 @@ pub(super) fn observe_stream(source: SourceIdx, hinted: bool, want: usize) {
             });
         }
     });
+}
+
+pub(super) fn observe_raw_candidate(source: SourceIdx, id: u32) {
+    ACCESSES.with(|events| {
+        if let Some(events) = events.borrow_mut().as_mut() {
+            events.push(Access::RawCandidate { source, id });
+        }
+    });
+}
+
+fn raw_ids(events: &[Access]) -> Vec<u32> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Access::RawCandidate { source: 0, id } => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
+pub(in crate::engine) fn observed_raw_ids<T>(f: impl FnOnce() -> T) -> (T, Vec<u32>) {
+    let (result, events) = observe(f);
+    (result, raw_ids(&events))
 }
 
 pub(super) fn observe_refill(source: SourceIdx, input: usize) {
