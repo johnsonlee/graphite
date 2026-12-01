@@ -108,4 +108,54 @@ class LegacyGraphAbiTest {
         }
         assertSame(stop, assertFailsWith<CancellationException> { LegacyDefaults(cancelled).hasMethod(method) })
     }
+
+    @Test
+    fun oldForwardersRetainTypedEdgesHeadersResourcesAndBranchContents() {
+        val first = IntConstant(NodeId(0), 17)
+        val second = IntConstant(NodeId(1), 23)
+        val call = io.johnsonlee.graphite.core.CallSiteNode(NodeId(2), method, method, 19, null, emptyList())
+        val edge = io.johnsonlee.graphite.core.DataFlowEdge(first.id, second.id,
+            io.johnsonlee.graphite.core.DataFlowKind.ASSIGN)
+        val parent = TypeDescriptor("example.Parent")
+        val child = TypeDescriptor("example.Child")
+        val comparison = io.johnsonlee.graphite.core.BranchComparison(
+            io.johnsonlee.graphite.core.ComparisonOp.EQ, second.id)
+        val resource = io.johnsonlee.graphite.input.ResourceEntry("config.txt", "legacy.jar")
+        val resources = object : io.johnsonlee.graphite.input.ResourceAccessor {
+            override fun list(pattern: String) = if (pattern == "*.txt") sequenceOf(resource) else emptySequence()
+            override fun open(path: String): java.io.InputStream {
+                require(path == resource.path)
+                return "retained bytes".byteInputStream()
+            }
+        }
+        val backing = DefaultGraph.Builder().apply {
+            addNode(first); addNode(second); addNode(call); addEdge(edge)
+            addTypeRelation(child, parent, io.johnsonlee.graphite.core.TypeRelation.EXTENDS)
+            addEnumValues("example.Mode", "ON", listOf(17))
+            addMemberAnnotation("example.Owner", "read", "example.Visible", mapOf("value" to "kept"))
+            addBranchScope(first.id, method, comparison, intArrayOf(1), intArrayOf(2))
+            setResources(resources)
+        }.build()
+        val old = LegacyDefaults(backing)
+        assertEquals(first, old.node(first.id))
+        assertEquals(listOf(edge), old.incoming(second.id).toList())
+        assertEquals(listOf(edge), old.outgoing(first.id, io.johnsonlee.graphite.core.DataFlowEdge::class.java).toList())
+        assertEquals(listOf(edge), old.incoming(second.id, io.johnsonlee.graphite.core.DataFlowEdge::class.java).toList())
+        assertEquals(listOf(call), old.callSites(MethodPattern(name = "read")).toList())
+        assertEquals(listOf(parent), old.supertypes(child).toList())
+        assertEquals(listOf(child), old.subtypes(parent).toList())
+        assertEquals(listOf(17), old.enumValues("example.Mode", "ON"))
+        assertEquals(mapOf("example.Visible" to mapOf("value" to "kept")), old.memberAnnotations("example.Owner", "read"))
+        assertEquals(listOf(resource), old.resources.list("*.txt").toList())
+        assertEquals("retained bytes", old.resources.open(resource.path).use { it.readBytes().decodeToString() })
+        val branch = old.branchScopes().single()
+        assertEquals(first.id, branch.conditionNodeId)
+        assertEquals(method, branch.method)
+        assertEquals(comparison, branch.comparison)
+        assertEquals(setOf(1), branch.trueBranchNodeIds.toSet())
+        assertEquals(setOf(2), branch.falseBranchNodeIds.toSet())
+        assertEquals(listOf(branch), old.branchScopesFor(first.id).toList())
+        assertEquals(emptyList(), old.branchScopesFor(second.id).toList())
+    }
+
 }

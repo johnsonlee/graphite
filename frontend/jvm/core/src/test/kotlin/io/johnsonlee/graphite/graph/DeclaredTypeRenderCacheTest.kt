@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.graph
 
+import preservation.abi.OldApiCalls
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotSame
@@ -25,6 +26,7 @@ class DeclaredTypeRenderCacheTest {
     @Test
     fun `immutable storage renders and projects each type once`() {
         val table = DeclaredTypeTable(Immutable(rows, fields), fields, emptyMap(), emptyMap())
+        kotlin.test.assertTrue(OldApiCalls.immutable(table.types as ImmutableDeclaredTypeStorage, table))
         assertEquals("java.util.List<java.lang.String>[]", table.render(2))
         assertSame(table.render(2), table.render(2))
         assertSame(table.info(2), table.info(2))
@@ -48,6 +50,7 @@ class DeclaredTypeRenderCacheTest {
     fun `a copied table over immutable storage is not treated as immutable`() {
         val storage = Immutable(rows, fields)
         val copied = DeclaredTypeTable(storage, HashMap(fields), emptyMap(), emptyMap())
+        kotlin.test.assertFalse(OldApiCalls.immutable(storage, copied))
         assertNotSame(copied.render(1), copied.render(1))
     }
 }

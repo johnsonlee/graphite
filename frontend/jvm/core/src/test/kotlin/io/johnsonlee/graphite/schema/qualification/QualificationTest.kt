@@ -12,6 +12,7 @@ import io.johnsonlee.graphite.schema.FactType
 import io.johnsonlee.graphite.schema.FactValue
 import io.johnsonlee.graphite.schema.RecordRef
 import io.johnsonlee.graphite.schema.RunProvenance
+import preservation.abi.OldApiCalls
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -201,6 +202,16 @@ class QualificationTest {
             override fun hasNode(scope: String, id: UInt) = false
             override fun hasRecord(reference: RecordRef) = reference == r
         }
+        assertEquals(Support.UNKNOWN, OldApiCalls.recordSupport(default, r, Work()))
+        assertFalse(OldApiCalls.hasClaim(default, claim))
+        assertFalse(OldApiCalls.hasBasis(default, claim))
+        assertNull(OldApiCalls.run(default, claim))
+        assertEquals("Missing external basis", assertFailsWith<IllegalStateException> {
+            OldApiCalls.basisSupport(default, claim, Work())
+        }.message)
+        assertEquals("Missing external claim", assertFailsWith<IllegalStateException> {
+            OldApiCalls.claimSupport(default, claim, Work())
+        }.message)
         assertFalse(default.hasExternalBasis(claim))
         assertFailsWith<IllegalStateException> { default.externalBasisSupport(claim, Work()) }
         assertFailsWith<IllegalArgumentException> { compile(listOf(basis), inputs.copy(resolver = default)) }

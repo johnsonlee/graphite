@@ -81,3 +81,24 @@ dependencies {
     testImplementation(files("src/test/fixtures/legacy-graph/classes"))
     testImplementation(files(legacyGraphFixture.output.classesDirs))
 }
+
+// Exercise old static default-method call sites without placing the old contract on test runtime.
+val compileLegacyApiCalls by tasks.registering(JavaCompile::class) {
+    source(layout.projectDirectory.file("src/test/fixtures/legacy-graph/source/OldApiCalls.java"))
+    classpath = files(layout.projectDirectory.file("src/test/fixtures/legacy-graph/contract/old-core.jar"),
+        configurations.getByName("compileClasspath"))
+    destinationDirectory.set(layout.buildDirectory.dir("classes/legacyApiCalls"))
+    options.release.set(17)
+    dependsOn(legacyGraphFixture.compileTaskProvider) // Reuse the frozen contract hash check.
+}
+dependencies {
+    testImplementation(files(compileLegacyApiCalls.flatMap { it.destinationDirectory }))
+}
+tasks.test {
+    doFirst {
+        val oldContract = layout.projectDirectory.file("src/test/fixtures/legacy-graph/contract/old-core.jar").asFile.canonicalFile
+        check(classpath.files.none { it.canonicalFile == oldContract }) {
+            "The old contract must not be present at runtime; ABI calls must resolve against current core"
+        }
+    }
+}

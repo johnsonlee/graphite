@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.schema
 
+import preservation.abi.OldApiCalls
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -36,6 +37,7 @@ class FactDatasetTest {
 
     @Test fun verifiedMembershipUsesExactScopeFamilyAndOccurrence() {
         val data = dataset(FactDefinition(id, "row", emptyMap()), listOf(FactRecord(ref, emptyMap())))
+        OldApiCalls.verifyAbsentMetadata(data)
         withValidatedFactRecords(listOf(data), { _, _ -> false }) { contains ->
             assertTrue(contains(ref))
             assertFalse(contains(ref.copy(scope = "other")))

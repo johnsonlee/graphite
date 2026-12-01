@@ -22,6 +22,7 @@ import io.johnsonlee.graphite.input.ResourceEntry
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import java.io.ByteArrayInputStream
 import kotlin.test.BeforeTest
+import preservation.abi.OldApiCalls
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertSame
@@ -206,6 +207,8 @@ class DefaultGraphTest {
         inspections = 0
         assertEquals(listOf(beta), streamingGraph.methods(MethodPattern(name = "beta"), scanConsumer).toList())
         assertEquals(1, inspections)
+        assertNull(OldApiCalls.slice(streaming, MethodPattern(), 1, scanConsumer))
+        assertEquals(1, inspections, "Unavailable old slice must not scan or consume work")
         assertNull(streamingGraph.methodSlice(MethodPattern(), 1, scanConsumer))
     }
 
