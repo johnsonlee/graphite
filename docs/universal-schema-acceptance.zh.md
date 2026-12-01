@@ -6,6 +6,12 @@
 
 ## 当前验收状态
 
+Review `7315272537` 提出了两个端点检查疑问。调用链核对确认，反向 Hop 的锚点在进入 `flush` 前，已通过 `matching_refs` 和 `sweep_prepared` 的记录校验。不能假定过程或 UNWIND 返回值自带结构证明：已绑定的独立节点 MATCH 在标签筛选通过后检查记录，关系 MATCH 在消费选定弧时检查两端。标签未匹配、没有弧或零跳路径本身不消费端点结构；显式值访问和返回节点仍分别检查。反向锚点处已补充注释说明上游校验来源。这是对既有行为的源码解释，不是新增运行证据。
+
+该已发布版本的托管 benchmark 运行 `46669322503` 也已成功完成，包括最终门禁任务 `142744696495`。其正确性／OOM 结果不代表正式性能验收。Apple 仍为失败的工作流，两次编译前依赖索引失败保留在下文。
+
+已发布 `6ba50447` 的 Rust 托管运行 `46669322909` 在 Linux 和 Windows 上通过。Linux 的真实夹具阶段执行了 331 项 Storage 和 459 项 Cypher 测试，无失败或忽略项；HTTP 差分检查通过 1,042/1,042 项，MCP 通过 stdio 和 `/mcp` 在三个图上通过 39 项检查。严格 Clippy 及声明类型／可移植事实互操作阶段也通过。Linux 任务 `142719878398` 的原始日志为 `/private/tmp/graphite-6ba50447-ci/rust-linux.log`。这些证据仅覆盖该已发布版本，不覆盖后续本地优化。
+
 `6ba50447` 的端点依赖修正已有以下本地证据。Rust R6 通过了五个 JVM 产出夹具上的 120 项 HTTP 检查、存储层结构／别名检查、全部 459 项 Cypher、173 项 Explore 和 330 项 Storage 测试（无忽略项），以及全 target／全 feature Clippy。日志保留在 `/private/tmp/graphite-rust-endpoint-r6-{focused-storage,focused-http,full,clippy}.log`。JVM R6 通过 1,463 项 Cypher 和 277 项 Explore 测试，行覆盖分别为 6,928/6,928 和 5,507/5,507。WebGraph 通过 609 项测试，另有九项明确的平台跳过；本机覆盖为 10,750/10,807，改动的存储类无漏行，随后 `6ba50447` 的托管运行 `46669322416` 已通过 Linux／macOS／Windows 合并：七个模块均为 100%，WebGraph 为 10,807/10,807。最终合并任务为 `142731516632`（merge checkout `9cf630328cdf60092efa589a72b39279139811c5`）。未改动的 Core 结果为 596 项测试及 4,378/4,378 行；完整 Hive、Kotlin compiler 和 Tika JAR 的正确性／OOM 检查均在 4 GiB 下通过。最终 properties(n) 声明属性回归覆盖相应持久化模式和版本并通过。回执为 `/private/tmp/graphite-edge-jvm-gate/r6/{receipt.json,last/receipt.json}`。这些结果不代表累计性能或最终验收。
 
 此前整条路径匹配后才求值谓词的实验通过了定向检查，却破坏了既有 JVM 重汇路径的工作预算测试。契约审查未发现引入新谓词调度的要求。R6 恢复既有谓词求值和工作计费，同时保留结构性端点引用。失败实验及其静态检查结果保留在 `/private/tmp/graphite-edge-jvm-gate/full-r4c-depth/receipt.json`；该实验的测试结果不是 R6 的证据。

@@ -158,6 +158,7 @@ impl HopPlan {
             } else {
                 let mut out = Vec::new();
                 for &t in matched.iter() {
+                    // matching_refs validates each anchor record before emitting its ID.
                     // The edges the walk would have taken from `c` to reach `t`, seen
                     // from `t`'s side.
                     for incoming in [true, false] {
