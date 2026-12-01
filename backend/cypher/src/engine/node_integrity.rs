@@ -1,6 +1,6 @@
 //! Checked reads of required legacy node records and adjacency rows.
 use super::Executor;
-use crate::value::{NodeRef, Value};
+use crate::value::{NodeRef, SourceIdx, Value};
 use crate::{CypherError, CypherResult};
 use graphite_storage::node::NodeReadError;
 
@@ -30,6 +30,10 @@ impl super::Source {
         incoming: bool,
     ) -> CypherResult<(&[u32], &[u8])> {
         ex.cancel.integrity_checkpoint()?;
+        self.neighbor_slices(id, incoming)
+    }
+
+    pub(super) fn neighbor_slices(&self, id: u32, incoming: bool) -> CypherResult<(&[u32], &[u8])> {
         let csr = if incoming {
             &self.graph.backward
         } else {
@@ -145,6 +149,24 @@ impl Executor {
             Ok(())
         } else {
             Err(self.missing_node_reference(node.source, node.id))
+        }
+    }
+
+    pub(super) fn validate_traversal_reference(
+        &self,
+        source: SourceIdx,
+        id: u32,
+        fixed: impl FnMut() -> CypherResult<()>,
+    ) -> CypherResult<()> {
+        let src = &self.sources[source as usize];
+        if src
+            .graph
+            .validate_traversal_node(id, fixed, || self.cancel.integrity_checkpoint())
+            .map_err(|error| read_error(&src.id, error))?
+        {
+            Ok(())
+        } else {
+            Err(self.missing_node_reference(source, id))
         }
     }
 

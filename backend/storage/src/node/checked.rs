@@ -396,6 +396,10 @@ impl PhysicalFrames {
         self.framed[ordinal / 64].load(Ordering::Acquire) & (1u64 << (ordinal % 64)) != 0
     }
 
+    fn semantic_proven(&self, ordinal: usize) -> bool {
+        self.semantic[ordinal / 64].load(Ordering::Acquire) & (1u64 << (ordinal % 64)) != 0
+    }
+
     fn publish_framing(&self, ordinal: usize) {
         self.framed[ordinal / 64].fetch_or(1u64 << (ordinal % 64), Ordering::Release);
     }
@@ -678,8 +682,7 @@ impl Graph {
         let tag = frames.tags[ordinal];
         let proven = usize::from(tag) < super::TAG_COUNT
             && self.proven_node_domains() & (1 << tag) != 0
-            && frames.semantic[ordinal / 64].load(Ordering::Acquire) & (1u64 << (ordinal % 64))
-                != 0;
+            && frames.semantic_proven(ordinal);
         if !proven {
             self.validate_checked_frame(frame, ordinal, Some(id), frames, check)?;
         }
@@ -696,6 +699,34 @@ impl Graph {
     ) -> Result<bool, NodeReadError<E>> {
         self.read_record(id, &mut check, |_| Ok(()))
             .map(|r| r.is_some())
+    }
+
+    /// Check a node in a traversal. A fixed-step check can poll time periodically
+    /// while checking cancellation on every call. Unproven reads, frame recovery,
+    /// and proof publication use the exact check, including inside large records.
+    pub fn validate_traversal_node<E>(
+        &self,
+        id: NodeId,
+        mut fixed: impl FnMut() -> Result<(), E>,
+        mut exact: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, NodeReadError<E>> {
+        fixed().map_err(NodeReadError::Control)?;
+        if let Some(stored) = self.stored_node_offset(id) {
+            let frames = self.checked_frames(&mut exact)?;
+            let attempt = FrameAttempt {
+                frames,
+                disputed: Cell::new(None),
+            };
+            if let Ok(ordinal) = attempt.ordinal(self, stored) {
+                if frames.semantic_proven(ordinal) {
+                    fixed().map_err(NodeReadError::Control)?;
+                    return Ok(true);
+                }
+            }
+        }
+        // The ordinary reader preserves missing slots, disputes over frame bounds,
+        // historical aliases and the original error/control order on a cold read.
+        self.validate_node_record(id, exact)
     }
 
     fn read_record<E, T>(
@@ -1180,7 +1211,7 @@ impl Graph {
         // This proof is stronger than reference-target framing: it includes this
         // record's string IDs and one-hop reference checks. It does not certify
         // occurrence inventory, layout eligibility, or a complete kind domain.
-        if frames.semantic[ordinal / 64].load(Ordering::Acquire) & (1u64 << (ordinal % 64)) != 0 {
+        if frames.semantic_proven(ordinal) {
             // Cold callers already check entry; only a reused proof needs this
             // replacement checkpoint before returning without the full walker.
             check().map_err(NodeReadError::Control)?;

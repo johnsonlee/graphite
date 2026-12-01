@@ -1074,14 +1074,15 @@ impl PartitionPlan {
                                 }
                                 Some((rank, ids))
                             };
+                        let mut cadence = TraversalPoll::default();
                         let mut slots = sweep_edges(
                             ex,
                             si as SourceIdx,
-                            tags_a,
-                            tags_b,
+                            (tags_a, tags_b),
                             types,
                             *direction,
                             walk.as_ref().map(|(rank, _)| rank.as_slice()),
+                            || cadence.fixed(&ex.cancel),
                         )?;
                         slots.sort_by_key(|slot| slot.first);
                         if let Some((_, ids)) = &walk {
@@ -1157,6 +1158,7 @@ impl PartitionPlan {
                         }
                     }
                 }
+                ex.cancel.integrity_checkpoint()?;
                 Ok(out)
             }
         }
@@ -1789,6 +1791,23 @@ impl TargetTags {
     }
 }
 
+/// One clock cadence per source worker. These checkpoints never charge query work.
+#[derive(Default)]
+struct TraversalPoll {
+    steps: u32,
+}
+
+impl TraversalPoll {
+    fn fixed(&mut self, token: &super::CancelToken) -> CypherResult<()> {
+        let due = self.steps & 1023 == 0;
+        self.steps = self.steps.wrapping_add(1);
+        if due || token.cancellation_signalled() {
+            token.integrity_checkpoint()?;
+        }
+        Ok(())
+    }
+}
+
 /// Count one graph's edges by (source tag, label byte, target tag) in a flat table
 /// of 16 x 256 x 16 slots, keeping each slot's earliest (node, position) so the
 /// partitions can be met in the order the pipeline meets them. Whether a label
@@ -1801,15 +1820,16 @@ impl TargetTags {
 fn sweep_edges(
     ex: &Executor,
     source: SourceIdx,
-    tags_a: &[u8],
-    tags_b: &[u8],
+    (tags_a, tags_b): (&[u8], &[u8]),
     types: &[String],
     direction: Direction,
     rank: Option<&[u32]>,
+    mut fixed: impl FnMut() -> CypherResult<()>,
 ) -> CypherResult<Vec<EdgeSlot>> {
     let src = &ex.sources[source as usize];
     let graph = &src.graph;
     let v2 = graph.node_version() < 3;
+    ex.cancel.integrity_checkpoint()?;
     let mut type_ok: [u8; 256] = [0; 256];
     // The slot table is two zero-initialised arrays, which the allocator hands out
     // as untouched pages, and the list of slots met: a graph pays for the slots it
@@ -1832,13 +1852,11 @@ fn sweep_edges(
             if polled & 1023 == 0 {
                 ex.cancel.check()?;
             }
-            ex.validate_node_reference(NodeRef { source, id })?;
-            let (targets, labels) =
-                src.checked_neighbors(ex, id, direction != Direction::Outgoing)?;
+            ex.validate_traversal_reference(source, id, &mut fixed)?;
+            fixed()?;
+            let (targets, labels) = src.neighbor_slices(id, direction != Direction::Outgoing)?;
             for (pos, (&other, &label)) in targets.iter().zip(labels).enumerate() {
-                if pos % 1024 == 0 {
-                    ex.cancel.integrity_checkpoint()?;
-                }
+                fixed()?;
                 let ok = &mut type_ok[label as usize];
                 if *ok == 0 {
                     let probe = Edge {
@@ -1856,7 +1874,7 @@ fn sweep_edges(
                 if *ok == 2 {
                     continue;
                 }
-                ex.validate_node_reference(NodeRef { source, id: other })?;
+                ex.validate_traversal_reference(source, other, &mut fixed)?;
                 let tag_b = tag_of.get(other);
                 if tag_b == NO_TAG {
                     continue;
@@ -1879,6 +1897,7 @@ fn sweep_edges(
             }
         }
     }
+    ex.cancel.integrity_checkpoint()?;
     Ok(met
         .into_iter()
         .map(|slot| EdgeSlot {
@@ -1896,6 +1915,161 @@ mod tests {
     use crate::engine::{QueryResult, Source};
     use graphite_storage::node::{TAG_CALL_SITE_NODE, TAG_LOCAL_VARIABLE};
     use std::sync::Arc;
+
+    #[test]
+    fn traversal_cadence_checks_deadlines_on_first_step_and_every_1024_fixed_steps() {
+        use crate::engine::CancelToken;
+        let expired = CancelToken::with_timeout(0);
+        assert!(matches!(
+            TraversalPoll::default().fixed(&expired),
+            Err(crate::CypherError::Timeout(0))
+        ));
+        let mut cadence = TraversalPoll::default();
+        cadence.fixed(&CancelToken::new()).unwrap();
+        let pending = CancelToken::with_timeout(0);
+        for _ in 1..1024 {
+            cadence.fixed(&pending).unwrap();
+        }
+        assert!(matches!(
+            cadence.fixed(&pending),
+            Err(crate::CypherError::Timeout(0))
+        ));
+    }
+
+    #[test]
+    fn traversal_cadence_preserves_immediate_parent_cancellation_and_error_precedence() {
+        use crate::engine::CancelToken;
+        let mut cadence = TraversalPoll { steps: 1 };
+        let parent = CancelToken::new();
+        let child = CancelToken::child_with_limits(parent.clone(), 60_000, 0);
+        cadence.fixed(&child).unwrap();
+        parent.cancel();
+        assert!(matches!(
+            cadence.fixed(&child),
+            Err(crate::CypherError::Cancelled)
+        ));
+        let expired = CancelToken::with_timeout(0);
+        let child = CancelToken::child_with_limits(expired, 60_000, 0);
+        child.cancel();
+        assert!(matches!(
+            cadence.fixed(&child),
+            Err(crate::CypherError::Timeout(0))
+        ));
+    }
+
+    #[test]
+    fn traversal_cadence_counts_filtered_arcs_and_empty_rows_and_checks_the_final_partial_batch() {
+        use crate::engine::CancelToken;
+        use graphite_storage::node::{TAG_INT_CONSTANT, TAG_STRING_CONSTANT};
+        use serde_json::json;
+
+        // The Int has only outgoing edges. All 1,025 Strings have empty outgoing rows.
+        let mut nodes = vec![json!({"id":0,"kind":"IntConstant","value":0})];
+        let mut edges = Vec::new();
+        for id in 1..=1025 {
+            nodes.push(json!({"id":id,"kind":"StringConstant","value":"target"}));
+            edges.push(json!({"from":0,"to":id,"kind":"ASSIGN"}));
+        }
+        let dir =
+            std::env::temp_dir().join(format!("graphite-sweep-cadence-{}", std::process::id()));
+        let input = json!({"version":1,"nodes":nodes,"edges":edges,"methods":[]});
+        graphite_storage::interchange::import_json(input.to_string().as_bytes(), &dir).unwrap();
+        let graph = Arc::new(Graph::load(&dir).unwrap());
+        let filter = vec!["CALL".to_owned()];
+
+        // Maintenance historically charges once per 1,024 source postings in this sweep.
+        // Both the first pass and the pass reusing semantic proofs consume exactly one unit.
+        for _ in 0..2 {
+            let token = CancelToken::child_with_limits(CancelToken::new(), 60_000, 1);
+            let ex = executor(&graph, &["a"]).with_cancel(token.clone());
+            let mut cadence = TraversalPoll::default();
+            let slots = sweep_edges(
+                &ex,
+                0,
+                (&[TAG_STRING_CONSTANT], &[TAG_INT_CONSTANT]),
+                &filter,
+                Direction::Outgoing,
+                None,
+                || cadence.fixed(&token),
+            )
+            .unwrap();
+            assert!(slots.is_empty());
+            assert!(matches!(
+                token.check(),
+                Err(crate::CypherError::BudgetExceeded(1))
+            ));
+        }
+
+        let ex = executor(&graph, &["a"]);
+        for tag in [TAG_INT_CONSTANT, TAG_STRING_CONSTANT] {
+            let expired = CancelToken::with_timeout(0);
+            let mut cadence = TraversalPoll::default();
+            let mut steps = 0;
+            let result = sweep_edges(
+                &ex,
+                0,
+                (&[tag], &[TAG_INT_CONSTANT]),
+                &filter,
+                Direction::Outgoing,
+                None,
+                || {
+                    steps += 1;
+                    // First deadline check succeeds. The next one must fire while scanning
+                    // the filtered arcs or empty rows, even though no output slot is produced.
+                    cadence.fixed(if steps == 1 { &ex.cancel } else { &expired })
+                },
+            );
+            assert!(matches!(result, Err(crate::CypherError::Timeout(0))));
+            assert_eq!(steps, 1025);
+        }
+
+        // This short incoming sweep has one warm source and no arcs. Expire the
+        // real request after the last fixed step, before any batch boundary is due.
+        let mut steps = 0;
+        let short = |fixed: &mut dyn FnMut() -> CypherResult<()>| {
+            sweep_edges(
+                &ex,
+                0,
+                (&[TAG_INT_CONSTANT], &[TAG_STRING_CONSTANT]),
+                &[],
+                Direction::Incoming,
+                None,
+                fixed,
+            )
+        };
+        assert!(short(&mut || {
+            steps += 1;
+            Ok(())
+        })
+        .unwrap()
+        .is_empty());
+        assert!((1..1024).contains(&steps));
+        let mut remaining = steps;
+        let result = short(&mut || {
+            remaining -= 1;
+            if remaining == 0 {
+                ex.cancel.timeout(9);
+            }
+            Ok(())
+        });
+        assert!(matches!(result, Err(crate::CypherError::Timeout(9))));
+        assert_eq!(remaining, 0);
+        let expired = executor(&graph, &["a"]).with_cancel(CancelToken::with_timeout(0));
+        assert!(matches!(
+            sweep_edges(
+                &expired,
+                0,
+                (&[], &[]),
+                &[],
+                Direction::Outgoing,
+                None,
+                || panic!("empty domain has no fixed steps")
+            ),
+            Err(crate::CypherError::Timeout(0))
+        ));
+        drop((ex, expired, graph));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn target_tags_skip_only_the_proven_empty_prefix() {
@@ -2679,11 +2853,11 @@ mod tests {
             let slots = sweep_edges(
                 &ex,
                 0,
-                &all,
-                &[TAG_STRING_CONSTANT],
+                (&all, &[TAG_STRING_CONSTANT]),
                 &[],
                 Direction::Outgoing,
                 rank,
+                || ex.cancel.integrity_checkpoint(),
             )
             .unwrap();
             let mut counts: Vec<_> = slots.into_iter().map(|s| (s.first, s.count)).collect();

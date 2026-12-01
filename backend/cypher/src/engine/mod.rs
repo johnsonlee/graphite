@@ -116,6 +116,15 @@ impl CancelToken {
         Ok(())
     }
 
+    /// A signalled ancestor or child needs the full parent-first error check.
+    fn cancellation_signalled(&self) -> bool {
+        self.is_cancelled()
+            || self
+                .parent
+                .as_ref()
+                .is_some_and(|p| p.cancellation_signalled())
+    }
+
     fn charge_work(&self) -> CypherResult<()> {
         if let Some(work) = &self.work {
             // Keep this compatible with toolchains predating AtomicU64::try_update.

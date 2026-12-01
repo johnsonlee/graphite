@@ -70,6 +70,41 @@ fn ok() -> Result<(), &'static str> {
 }
 
 #[test]
+fn traversal_cadence_only_reuses_positive_semantics_for_the_actual_frame() {
+    let (_dir, mut graph) = fixture();
+    let mut bytes = call(99);
+    bytes[13..17].copy_from_slice(&4096i32.to_be_bytes());
+    bytes.splice(17..17, [0u8; 4096 * 4]);
+    install(&mut graph, &[(3, bytes)], &[(8, 3)]);
+    graph.checked_frames(&mut ok).unwrap();
+    let mut checks = 0;
+    assert!(matches!(
+        graph.validate_traversal_node(3, ok, || {
+            checks += 1;
+            if checks == 4 {
+                Err("inside large record")
+            } else {
+                ok()
+            }
+        }),
+        Err(NodeReadError::Control("inside large record"))
+    ));
+    assert!(matches!(
+        graph.validate_traversal_node(8, ok, || Err("still cold")),
+        Err(NodeReadError::Control("still cold"))
+    ));
+    assert!(graph.validate_traversal_node(8, ok, ok).unwrap());
+    assert!(graph
+        .validate_traversal_node(3, ok, || Err("unexpected cold read"))
+        .unwrap());
+    assert!(matches!(
+        graph.validate_traversal_node(8, || Err("cancelled warm"), ok),
+        Err(NodeReadError::Control("cancelled warm"))
+    ));
+    assert!(!graph.validate_traversal_node(4, ok, ok).unwrap());
+}
+
+#[test]
 fn checked_legacy_preserves_aliases_negative_counts_and_header_identity() {
     let (_dir, mut graph) = fixture();
     let mut bytes = call(99);
