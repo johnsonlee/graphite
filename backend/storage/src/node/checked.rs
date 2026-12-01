@@ -345,16 +345,22 @@ impl PhysicalFrames {
         tags: Option<&[u8]>,
         check: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<bool, NodeReadError<E>> {
-        self.inventory_in_physical_order::<true, E>(graph, tags, check)
+        self.inventory_in_physical_order::<true, E, _>(
+            graph,
+            tags,
+            check,
+            None::<&mut fn() -> Result<(), E>>,
+        )
     }
 
     // Identical per-kind posting order proves membership directly. Only the
     // stronger form checks lookup identity and may publish a layout proof.
-    fn inventory_in_physical_order<const CHECK_LAYOUT: bool, E>(
+    fn inventory_in_physical_order<const CHECK_LAYOUT: bool, E, F: FnMut() -> Result<(), E>>(
         &self,
         graph: &Graph,
         tags: Option<&[u8]>,
         check: &mut impl FnMut() -> Result<(), E>,
+        mut fixed: Option<&mut F>,
     ) -> Result<bool, NodeReadError<E>> {
         check().map_err(NodeReadError::Control)?;
         if tags.is_some_and(|tags| tags.iter().any(|&tag| usize::from(tag) >= super::TAG_COUNT)) {
@@ -374,8 +380,9 @@ impl PhysicalFrames {
         // Membership compares fixed-size posting IDs. Poll by physical ordinal
         // even when the requested tag is absent, and before falling back on a
         // mismatch. The stronger layout proof retains its per-target callback.
+        let check_decline = !CHECK_LAYOUT || fixed.is_some();
         let mismatch = |check: &mut dyn FnMut() -> Result<(), E>| {
-            if !CHECK_LAYOUT {
+            if check_decline {
                 check().map_err(NodeReadError::Control)?;
             }
             Ok(false)
@@ -393,14 +400,18 @@ impl PhysicalFrames {
                 return mismatch(check);
             }
             if CHECK_LAYOUT {
-                check().map_err(NodeReadError::Control)?;
+                match fixed.as_mut() {
+                    Some(step) => step(),
+                    None => check(),
+                }
+                .map_err(NodeReadError::Control)?;
                 let offset = (id as usize)
                     .checked_mul(8)
                     .and_then(|at| graph.checked_offsets().get(at..))
                     .and_then(|tail| tail.get(..8))
                     .map(|raw| u64::from_be_bytes(raw.try_into().unwrap()));
                 if offset != Some(self.starts[ordinal] as u64 + 1) {
-                    return Ok(false);
+                    return mismatch(check);
                 }
             }
             let cursor = &mut cursors[usize::from(tag)];
@@ -1006,7 +1017,12 @@ impl Graph {
         }
         self.with_required_frames(&mut check, |attempt, check| {
             self.require_lookup_boundaries(attempt, check)?;
-            if attempt.inventory_in_physical_order::<false, E>(self, tags, check)? {
+            if attempt.inventory_in_physical_order::<false, E, _>(
+                self,
+                tags,
+                check,
+                None::<&mut fn() -> Result<(), E>>,
+            )? {
                 return Ok(());
             }
             let mut remaining = attempt.occurrence_counts(tags, check)?;
@@ -1074,7 +1090,31 @@ impl Graph {
     pub fn validate_occurrence_inventory<E>(
         &self,
         tags: Option<&[u8]>,
+        check: impl FnMut() -> Result<(), E>,
+    ) -> Result<OccurrenceInventory, NodeReadError<E>> {
+        self.occurrence_inventory(tags, check, None::<fn() -> Result<(), E>>)
+    }
+
+    /// As in `validate_occurrence_inventory`, with a separate control for the
+    /// bounded comparison of a selected occurrence against its lookup and posting.
+    /// Every 1,024 physical entries, including filtered entries, use an exact check.
+    /// Longer tag lists than the physical tag count use exact comparisons throughout.
+    /// Frame recovery, historical reconciliation and proof publication use `exact`.
+    pub fn validate_traversal_inventory<E>(
+        &self,
+        tags: Option<&[u8]>,
+        fixed: impl FnMut() -> Result<(), E>,
+        exact: impl FnMut() -> Result<(), E>,
+    ) -> Result<OccurrenceInventory, NodeReadError<E>> {
+        let bounded = tags.is_none_or(|tags| tags.len() <= super::TAG_COUNT);
+        self.occurrence_inventory(tags, exact, bounded.then_some(fixed))
+    }
+
+    fn occurrence_inventory<E>(
+        &self,
+        tags: Option<&[u8]>,
         mut check: impl FnMut() -> Result<(), E>,
+        mut fixed: Option<impl FnMut() -> Result<(), E>>,
     ) -> Result<OccurrenceInventory, NodeReadError<E>> {
         if let Some(tag) = tags
             .into_iter()
@@ -1096,10 +1136,13 @@ impl Graph {
             });
         }
         let current_unique = self.with_required_frames(&mut check, |attempt, check| {
-            let result = match self.inventory_frames(attempt, tags, check, |_| {})? {
-                InventoryFrames::Empty | InventoryFrames::Canonical(_) => true,
-                InventoryFrames::Historical { unique_layouts, .. } => unique_layouts & mask == mask,
-            };
+            let result =
+                match self.inventory_frames(attempt, tags, check, fixed.as_mut(), |_| {})? {
+                    InventoryFrames::Empty | InventoryFrames::Canonical(_) => true,
+                    InventoryFrames::Historical { unique_layouts, .. } => {
+                        unique_layouts & mask == mask
+                    }
+                };
             check().map_err(NodeReadError::Control)?;
             Ok(result)
         })?;
@@ -1118,6 +1161,7 @@ impl Graph {
         attempt: &'a FrameAttempt<'_>,
         tags: Option<&[u8]>,
         check: &mut impl FnMut() -> Result<(), E>,
+        fixed: Option<&mut impl FnMut() -> Result<(), E>>,
         mut target: impl FnMut(usize),
     ) -> Result<InventoryFrames<'a>, NodeReadError<E>> {
         check().map_err(NodeReadError::Control)?;
@@ -1137,7 +1181,13 @@ impl Graph {
         }
         let frames: &PhysicalFrames = attempt.frames;
         self.require_lookup_boundaries(attempt, check)?;
-        if frames.canonical_inventory(self, tags, check)? {
+        let canonical = match fixed {
+            Some(step) => {
+                frames.inventory_in_physical_order::<true, E, _>(self, tags, check, Some(step))?
+            }
+            None => frames.canonical_inventory(self, tags, check)?,
+        };
+        if canonical {
             return Ok(InventoryFrames::Canonical(frames));
         }
 
@@ -1215,9 +1265,15 @@ impl Graph {
     ) -> Result<u32, NodeReadError<E>> {
         self.with_required_frames(&mut check, |attempt, check| {
             let mut targets = std::collections::HashSet::new();
-            let inventory = self.inventory_frames(attempt, tags, check, |pos| {
-                targets.insert(pos);
-            })?;
+            let inventory = self.inventory_frames(
+                attempt,
+                tags,
+                check,
+                None::<&mut fn() -> Result<(), E>>,
+                |pos| {
+                    targets.insert(pos);
+                },
+            )?;
             let (frames, compatible) = match inventory {
                 InventoryFrames::Empty => return Ok(0),
                 InventoryFrames::Canonical(frames) => {

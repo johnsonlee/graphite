@@ -2615,3 +2615,105 @@ fn checked_posting_sweep_returns_actual_kinds_and_never_publishes_a_failed_read(
         assert!(!graph.postings_retain_kind(TAG_INT_CONSTANT));
     }
 }
+
+#[test]
+fn traversal_inventory_keeps_physical_batch_and_publication_checks_exact() {
+    let (_dir, mut graph) = fixture();
+    let records: Vec<_> = (0..1025)
+        .map(|id| (id, record(id, TAG_INT_CONSTANT, &[0])))
+        .collect();
+    install(&mut graph, &records, &[]);
+    assert!(matches!(
+        graph.validate_traversal_inventory(None, || Err("fixed cancellation"), ok),
+        Err(NodeReadError::Control("fixed cancellation"))
+    ));
+    for boundary in [1024, 1025] {
+        let selected = std::cell::Cell::new(0);
+        let result = graph.validate_traversal_inventory(
+            None,
+            || {
+                selected.set(selected.get() + 1);
+                ok()
+            },
+            || {
+                if selected.get() == boundary {
+                    Err("physical batch or publication")
+                } else {
+                    ok()
+                }
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(NodeReadError::Control("physical batch or publication"))
+        ));
+        assert_eq!(selected.get(), boundary);
+    }
+    let mut selected = 0;
+    let inventory = graph
+        .validate_traversal_inventory(
+            None,
+            || {
+                selected += 1;
+                ok()
+            },
+            ok,
+        )
+        .unwrap();
+    assert_eq!(selected, 1025);
+    assert_eq!(inventory.occurrences, 1025);
+    assert!(inventory.current_unique);
+    assert_eq!(graph.proven_node_domains(), 0);
+    assert_eq!(
+        graph
+            .validate_traversal_inventory(None, || Err("unexpected comparison"), ok)
+            .unwrap()
+            .occurrences,
+        1025
+    );
+    assert!(matches!(
+        graph.validate_traversal_inventory(
+            None,
+            || panic!("cache hit compared a posting"),
+            || Err("cached deadline")
+        ),
+        Err(NodeReadError::Control("cached deadline"))
+    ));
+}
+
+#[test]
+fn traversal_inventory_keeps_historical_declines_and_oversized_tags_exact() {
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[(3, call(3)), (3, record(3, TAG_INT_CONSTANT, &[42]))],
+        &[],
+    );
+    let selected = std::cell::Cell::new(false);
+    let domain = Some(&[TAG_CALL_SITE_NODE][..]);
+    assert!(matches!(
+        graph.validate_traversal_inventory(
+            domain,
+            || {
+                selected.set(true);
+                ok()
+            },
+            || if selected.get() {
+                Err("historical decline")
+            } else {
+                ok()
+            }
+        ),
+        Err(NodeReadError::Control("historical decline"))
+    ));
+    assert!(selected.get());
+    let result = graph.validate_traversal_inventory(domain, ok, ok).unwrap();
+    assert_eq!(result.occurrences, 1);
+    assert!(!result.current_unique);
+    let oversized = [TAG_INT_CONSTANT; crate::node::TAG_COUNT + 1];
+    let result = graph
+        .validate_traversal_inventory(Some(&oversized), || Err("unbounded comparison"), ok)
+        .unwrap();
+    assert_eq!(result.occurrences, 1);
+    assert!(result.current_unique);
+}

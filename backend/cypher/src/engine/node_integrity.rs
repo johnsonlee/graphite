@@ -123,8 +123,13 @@ impl super::Source {
         ex: &Executor,
         tags: Option<&[u8]>,
     ) -> CypherResult<graphite_storage::node::OccurrenceInventory> {
+        let mut poll = TraversalPoll::default();
         self.graph
-            .validate_occurrence_inventory(tags, || ex.cancel.integrity_checkpoint())
+            .validate_traversal_inventory(
+                tags,
+                || poll.fixed(&ex.cancel),
+                || ex.cancel.integrity_checkpoint(),
+            )
             .map_err(|error| read_error(&self.id, error))
     }
 }
