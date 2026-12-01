@@ -54,7 +54,9 @@ impl From<SourceError> for GraphError {
 }
 
 mod legacy_edges;
+mod posting_sweep;
 pub use legacy_edges::*;
+pub use posting_sweep::CheckedPostingSweep;
 
 /// A decoded edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -108,6 +110,7 @@ pub struct Graph {
     checked_frames: std::sync::OnceLock<crate::node::checked::PhysicalFrames>,
     checked_node_domains: std::sync::atomic::AtomicU32,
     checked_unique_layouts: std::sync::atomic::AtomicU32,
+    checked_posting_kinds: std::sync::atomic::AtomicU32,
     node_version: u8,
     strings: StringTable,
     nodedata: Bytes,
@@ -368,6 +371,7 @@ impl Graph {
             checked_frames: std::sync::OnceLock::new(),
             checked_node_domains: std::sync::atomic::AtomicU32::new(0),
             checked_unique_layouts: std::sync::atomic::AtomicU32::new(0),
+            checked_posting_kinds: std::sync::atomic::AtomicU32::new(0),
             dir,
             source: src,
             node_version,

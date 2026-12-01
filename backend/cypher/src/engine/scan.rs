@@ -795,6 +795,7 @@ impl ScanPlan {
     /// in encounter order and the ordinary WHERE on the current checked record.
     fn prepare_checked_source(&self, ex: &Executor, source: SourceIdx) -> CypherResult<Prepared> {
         let graph = ex.graph(source);
+        let checked_filters = self.checks_current_filters(ex);
         let mut streams = Vec::new();
         let mut cs_plan = None;
         for &tag in &self.tags {
@@ -803,7 +804,9 @@ impl ScanPlan {
             }
             let plan = &self.tag_plans[tag as usize];
             let current_unique = graph.type_index_layout_is_current_unique(Some(&[tag]));
-            if current_unique && matches!(plan, TagPlan::Skip) {
+            if matches!(plan, TagPlan::Skip)
+                && (current_unique || (checked_filters && graph.postings_retain_kind(tag)))
+            {
                 continue;
             }
             if let TagPlan::CallSite(tree) = plan {
@@ -1081,6 +1084,14 @@ impl ScanPlan {
         })
     }
 
+    fn checks_current_filters(&self, ex: &Executor) -> bool {
+        !ex.has_work_budget()
+            && matches!(
+                self.tag_plans[TAG_CALL_SITE_NODE as usize],
+                TagPlan::CallSite(_)
+            )
+    }
+
     /// Sweep one prepared graph's types, merged by node id: the Kotlin server walks an
     /// unlabelled scan in id order across types, and a LIMIT must cut the same rows.
     fn sweep_prepared(
@@ -1098,13 +1109,19 @@ impl ScanPlan {
             && !row.contains_key(super::pipeline::INTERNAL_PROVENANCE_KEY))
         .then(|| Value::list(vec![Value::Str(ex.sources[source as usize].id.clone())]));
         let cs_plan = prepared.cs_plan;
-        let checked_filters = !ex.has_work_budget()
-            && matches!(
-                self.tag_plans[TAG_CALL_SITE_NODE as usize],
-                TagPlan::CallSite(_)
-            );
-        let mut streams: Vec<(Option<u32>, TypeStream)> = Vec::new();
+        let checked_filters = self.checks_current_filters(ex);
+        let mut sweep = None;
+        let mut streams = Vec::new();
         for stream in prepared.streams {
+            let track = match &stream {
+                PreparedStream::Whole { tag, .. }
+                    if checked_filters
+                        && matches!(self.tag_plans[*tag as usize], TagPlan::Skip) =>
+                {
+                    Some(*tag)
+                }
+                _ => None,
+            };
             let stream = match stream {
                 PreparedStream::Whole { tag, verified } => {
                     let ids = graph.ids_by_tag(tag);
@@ -1126,28 +1143,45 @@ impl ScanPlan {
                     TypeStream::column(*tree, ids, memos)
                 }
             };
-            streams.push((None, stream));
+            streams.push((None, stream, track));
         }
-        for (head, stream) in streams.iter_mut() {
+        for (head, stream, _) in streams.iter_mut() {
             *head = stream.next(ex, graph)?;
         }
-        streams.retain(|(head, _)| head.is_some());
+        streams.retain(|(head, _, _)| head.is_some());
         // The smallest head across streams is the next node in id order.
         while let Some(best) = streams
             .iter()
             .enumerate()
-            .filter_map(|(i, (h, _))| h.map(|id| (id, i)))
+            .filter_map(|(i, (h, _, _))| h.map(|id| (id, i)))
             .min()
             .map(|(_, i)| i)
         {
-            let (head, stream) = &mut streams[best];
+            let (head, stream, track) = &mut streams[best];
             let id = head.take().expect("a head");
             let verified = match &*stream {
                 TypeStream::CallSite(cs) => cs.check_candidate(ex, id)?,
                 other => Some(other.verified()),
             };
             if let Some(verified) = verified {
-                ex.validate_traversal_reference(source, id, || cadence.fixed(&ex.cancel))?;
+                let checked_kind = if let Some(tag) = *track {
+                    let kind = sweep
+                        .get_or_insert_with(|| graph.checked_posting_sweep())
+                        .check(
+                            tag,
+                            id,
+                            || cadence.fixed(&ex.cancel),
+                            || ex.cancel.integrity_checkpoint(),
+                        )
+                        .map_err(|err| {
+                            super::node_integrity::read_error(&ex.sources[source as usize].id, err)
+                        })?
+                        .ok_or_else(|| ex.missing_node_reference(source, id))?;
+                    Some(kind)
+                } else {
+                    ex.validate_traversal_reference(source, id, || cadence.fixed(&ex.cancel))?;
+                    None
+                };
                 ex.tick()?;
                 // A posting can resolve to another kind. Use only the current
                 // checked record to discard it or verify its string predicate.
@@ -1156,7 +1190,8 @@ impl ScanPlan {
                 } else if !checked_filters {
                     Some(false)
                 } else {
-                    let tag = graph.node_tag(id).expect("validated immutable record");
+                    let tag = checked_kind
+                        .unwrap_or_else(|| graph.node_tag(id).expect("validated immutable record"));
                     if self.tags.contains(&tag)
                         && matches!(self.tag_plans[tag as usize], TagPlan::Skip)
                     {
@@ -1183,7 +1218,11 @@ impl ScanPlan {
                 streams.swap_remove(best);
             }
         }
-        ex.cancel.integrity_checkpoint()?;
+        if let Some(sweep) = sweep {
+            sweep.finish(|| ex.cancel.integrity_checkpoint())?;
+        } else {
+            ex.cancel.integrity_checkpoint()?;
+        }
         Ok(true)
     }
 }

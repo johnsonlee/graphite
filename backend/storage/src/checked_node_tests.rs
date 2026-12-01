@@ -64,6 +64,7 @@ fn install(graph: &mut Graph, records: &[(u32, Vec<u8>)], aliases: &[(u32, u32)]
     graph.checked_frames = std::sync::OnceLock::new();
     graph.checked_node_domains = std::sync::atomic::AtomicU32::new(0);
     graph.checked_unique_layouts = std::sync::atomic::AtomicU32::new(0);
+    graph.checked_posting_kinds = std::sync::atomic::AtomicU32::new(0);
 }
 fn ok() -> Result<(), &'static str> {
     Ok(())
@@ -2501,4 +2502,79 @@ fn exact_occurrence_support_recovers_a_disputed_directory_and_obeys_cancellation
         graph.occurrence_support(255, 0, ok),
         Err(NodeReadError::Unsupported { .. })
     ));
+}
+
+#[test]
+fn checked_posting_sweep_requires_the_actual_sequence_and_a_successful_final_check() {
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[
+            (1, record(1, TAG_INT_CONSTANT, &[4])),
+            (1, record(1, TAG_INT_CONSTANT, &[7])),
+            (2, record(2, TAG_INT_CONSTANT, &[8])),
+        ],
+        &[(3, 1)],
+    );
+    graph.type_index[TAG_INT_CONSTANT as usize] = vec![3, 2, 3];
+    graph.validate_occurrence_membership(None, ok).unwrap();
+    let tag = TAG_INT_CONSTANT;
+    for (ids, final_check) in [
+        (vec![3, 2], true),
+        (vec![3, 3, 2], true),
+        (vec![3, 2, 3, 3], true),
+        (vec![3, 2, 3], false),
+    ] {
+        let mut sweep = graph.checked_posting_sweep();
+        for id in ids {
+            assert_eq!(sweep.check(tag, id, ok, ok).unwrap(), Some(tag));
+        }
+        assert_eq!(
+            sweep.finish(|| if final_check { ok() } else { Err("cancel") }),
+            if final_check { ok() } else { Err("cancel") }
+        );
+        assert!(!graph.postings_retain_kind(tag));
+    }
+    let mut sweep = graph.checked_posting_sweep();
+    for &id in graph.ids_by_tag(tag) {
+        assert_eq!(sweep.check(tag, id, ok, ok).unwrap(), Some(tag));
+    }
+    sweep.finish(ok).unwrap();
+    assert!(graph.postings_retain_kind(tag));
+    assert_eq!(graph.ids_by_tag(tag), &[3, 2, 3]);
+    assert!(!graph.type_index_layout_is_current_unique(Some(&[tag])));
+    assert!(!graph.postings_retain_kind(255));
+}
+
+#[test]
+fn checked_posting_sweep_returns_actual_kinds_and_never_publishes_a_failed_read() {
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[(1, call(1)), (1, record(1, TAG_INT_CONSTANT, &[12]))],
+        &[],
+    );
+    let tag = TAG_CALL_SITE_NODE;
+    let mut sweep = graph.checked_posting_sweep();
+    assert_eq!(sweep.check(tag, 1, ok, ok).unwrap(), Some(TAG_INT_CONSTANT));
+    sweep.finish(ok).unwrap();
+    assert!(!graph.postings_retain_kind(tag));
+
+    for missing in [true, false] {
+        let mut sweep = graph.checked_posting_sweep();
+        assert_eq!(
+            sweep.check(TAG_INT_CONSTANT, 1, ok, ok).unwrap(),
+            Some(TAG_INT_CONSTANT)
+        );
+        if missing {
+            assert_eq!(sweep.check(tag, 33, ok, ok).unwrap(), None);
+        } else {
+            assert!(matches!(
+                sweep.check(tag, 1, || Err("stop"), ok),
+                Err(NodeReadError::Control("stop"))
+            ));
+        }
+        sweep.finish(ok).unwrap();
+        assert!(!graph.postings_retain_kind(TAG_INT_CONSTANT));
+    }
 }

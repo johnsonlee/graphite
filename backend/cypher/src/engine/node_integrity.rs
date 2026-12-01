@@ -187,7 +187,7 @@ impl Executor {
         }
     }
 
-    fn missing_node_reference(&self, source: u32, id: u32) -> CypherError {
+    pub(super) fn missing_node_reference(&self, source: u32, id: u32) -> CypherError {
         CypherError::Integrity {
             graph: self.sources[source as usize].id.to_string(),
             node: Some(id),

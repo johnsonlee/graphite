@@ -973,3 +973,157 @@ fn prepared_scan_cadence_keeps_cold_and_proven_prefix_work_units_and_order() {
         }
     }
 }
+
+const WHOLE_SKIP_QUERY: &str =
+    "MATCH (n) WHERE n.caller_name STARTS WITH 'sm' RETURN n.caller_name AS name";
+
+#[test]
+fn checked_posting_sweep_skips_only_completed_sources_and_preserves_results_on_reload() {
+    use graphite_storage::node::TAG_STRING_CONSTANT;
+    let saved = SavedCalls::with_first_string(3, true);
+    let ex = Executor::single("first", Arc::new(Graph::load(&saved.0).unwrap()));
+    let (patterns, filter) = super::tests::parse_where(WHOLE_SKIP_QUERY);
+    let plan = ScanPlan::build(&patterns, filter.as_ref()).unwrap();
+    let has_string = |ex: &Executor| {
+        plan.prepare_checked_source(ex, 0)
+            .unwrap()
+            .streams
+            .iter()
+            .any(|stream| {
+                matches!(
+                    stream,
+                    PreparedStream::Whole {
+                        tag: TAG_STRING_CONSTANT,
+                        ..
+                    }
+                )
+            })
+    };
+    assert!(has_string(&ex));
+    assert_eq!(scan_ids(&ex, WHOLE_SKIP_QUERY, 1).unwrap(), [1]);
+    // String 0 was visited before the first match. The source was not exhausted.
+    assert!(has_string(&ex));
+    assert_eq!(scan_ids(&ex, WHOLE_SKIP_QUERY, usize::MAX).unwrap(), [1, 2]);
+    assert!(!has_string(&ex));
+    assert_eq!(scan_ids(&ex, WHOLE_SKIP_QUERY, usize::MAX).unwrap(), [1, 2]);
+
+    let cross = Executor::new(
+        ["first", "second"]
+            .map(|id| Source {
+                id: id.into(),
+                graph: ex.sources[0].graph.clone(),
+            })
+            .into(),
+        true,
+    )
+    .with_compact()
+    .with_probe();
+    let result = cross
+        .execute(&format!("{WHOLE_SKIP_QUERY} LIMIT 3"), None)
+        .unwrap();
+    assert!(result.more);
+    let rows = result.compact.unwrap();
+    assert_eq!(
+        rows.graph_ids
+            .iter()
+            .map(AsRef::as_ref)
+            .collect::<Vec<&str>>(),
+        ["first", "first", "second"]
+    );
+    assert_eq!(
+        rows.values
+            .iter()
+            .map(|row| row[0].as_str())
+            .collect::<Vec<_>>(),
+        [Some("small"); 3]
+    );
+
+    // Same pathname and source name, but String 0 now looks up the CallSite at 1.
+    let path = saved.0.join("graph.nodeoffsets");
+    let mut offsets = std::fs::read(&path).unwrap();
+    offsets.copy_within(16..24, 8);
+    let staged = saved.0.join("offsets.new");
+    std::fs::write(&staged, offsets).unwrap();
+    std::fs::rename(staged, path).unwrap();
+    let next = Executor::single("first", Arc::new(Graph::load(&saved.0).unwrap()));
+    for _ in 0..2 {
+        assert!(has_string(&next));
+        assert_eq!(
+            scan_ids(&next, WHOLE_SKIP_QUERY, usize::MAX).unwrap(),
+            [0, 1, 2]
+        );
+    }
+    assert!(!has_string(&ex));
+}
+
+#[test]
+fn checked_posting_sweep_keeps_failed_sources_unproved_and_honors_warm_cancellation() {
+    use graphite_storage::node::TAG_STRING_CONSTANT;
+    let (_dir, graph) = corrupt_raw_graph(4, true);
+    let ex = Executor::single("bad-tail", graph);
+    assert_eq!(scan_ids(&ex, WHOLE_SKIP_QUERY, 1).unwrap(), [1]);
+    assert!(!ex.graph(0).postings_retain_kind(TAG_STRING_CONSTANT));
+    assert!(matches!(
+        scan_ids(&ex, WHOLE_SKIP_QUERY, usize::MAX),
+        Err(CypherError::Integrity { node: Some(3), .. })
+    ));
+    assert!(!ex.graph(0).postings_retain_kind(TAG_STRING_CONSTANT));
+    let good = SavedCalls::with_first_string(4, true);
+    let ex = Executor::single("good", Arc::new(Graph::load(&good.0).unwrap()));
+    assert_eq!(
+        scan_ids(&ex, WHOLE_SKIP_QUERY, usize::MAX).unwrap(),
+        [1, 2, 3]
+    );
+    assert!(ex.graph(0).postings_retain_kind(TAG_STRING_CONSTANT));
+    ex.cancel.cancel();
+    assert!(matches!(
+        scan_ids(&ex, WHOLE_SKIP_QUERY, usize::MAX),
+        Err(CypherError::Cancelled)
+    ));
+}
+
+#[test]
+fn checked_posting_sweep_preserves_cold_and_warm_work_charges_with_parent_budgets() {
+    use graphite_storage::node::TAG_STRING_CONSTANT;
+    let saved = SavedCalls::with_first_string(5, true);
+    let compare = |warm, parent_only, limit| {
+        let graph = Arc::new(Graph::load(&saved.0).unwrap());
+        if warm {
+            let ex = Executor::single("warm", graph.clone());
+            assert_eq!(
+                scan_ids(&ex, WHOLE_SKIP_QUERY, usize::MAX).unwrap(),
+                [1, 2, 3, 4]
+            );
+        }
+        assert_eq!(graph.postings_retain_kind(TAG_STRING_CONSTANT), warm);
+        let budget = CancelToken::child_with_limits(CancelToken::new(), 60_000, limit);
+        let token = if parent_only {
+            Arc::new(CancelToken {
+                parent: Some(budget.clone()),
+                ..CancelToken::default()
+            })
+        } else {
+            budget.clone()
+        };
+        let ex = Executor::single("budget", graph).with_cancel(token);
+        let result = scan_ids(&ex, WHOLE_SKIP_QUERY, usize::MAX).map_err(|e| e.to_string());
+        let work = budget
+            .work
+            .as_ref()
+            .unwrap()
+            .consumed
+            .load(std::sync::atomic::Ordering::Relaxed);
+        (result, work)
+    };
+    for parent in [false, true] {
+        for limit in [0, 1_000] {
+            let cold = compare(false, parent, limit);
+            if limit == 0 {
+                assert!(cold.0.is_err());
+            } else {
+                assert_eq!(cold.0.as_ref().unwrap(), &[1, 2, 3, 4]);
+            }
+            assert_eq!(compare(true, parent, limit), cold);
+        }
+    }
+}
