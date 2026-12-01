@@ -200,44 +200,25 @@ internal fun copyLegacyNodeIndexEntries(nodeIndexPath: Path, offsetWriter: NodeO
 
 internal data class LegacyNodeIndexStats(val maxNodeId: Int, val typeCounts: IntArray)
 
-internal fun loadPersistedBackwardGraph(dir: Path): ImmutableGraph? {
-    if (!hasPersistedBackwardGraph(dir)) return null
-    return try {
-        BVGraph.load(dir.resolve(BACKWARD_GRAPH).toString())
-    } catch (_: Exception) {
-        null
-    }
-}
-
 internal fun persistAndLoadBackwardGraph(dir: Path, backward: ImmutableGraph): ImmutableGraph? {
-    var tempDir: Path? = null
+    val tempDir = optionalBackwardCache { Files.createTempDirectory(dir, "$BACKWARD_GRAPH.") } ?: return null
     return try {
-        tempDir = Files.createTempDirectory(dir, "$BACKWARD_GRAPH.")
-        val loaded = storeAndLoadBackwardGraph(tempDir, backward)
-        try {
-            moveGraphFiles(tempDir, dir)
-            GraphReaderCaches.publish(dir, BACKWARD_DATA, BACKWARD_OFFSETS, BACKWARD_PROPERTIES)
-        } catch (_: Exception) {
-            // The current process can still use the compressed in-memory graph.
+        optionalBackwardCache {
+            val loaded = storeAndLoadBackwardGraph(tempDir, backward)
+            optionalBackwardCache {
+                linkBackwardFiles(tempDir, dir)
+                GraphReaderCaches.publishNewBackward(dir)
+            }
+            loaded
         }
-        loaded
-    } catch (_: Exception) {
-        null
-    } finally {
-        tempDir?.toFile()?.deleteRecursively()
-    }
+    } finally { tempDir.toFile().deleteRecursively() }
 }
 
 internal fun compressAndLoadTransientBackwardGraph(backward: ImmutableGraph): ImmutableGraph? {
-    var tempDir: Path? = null
+    val tempDir = optionalBackwardCache { Files.createTempDirectory("$BACKWARD_GRAPH.") } ?: return null
     return try {
-        tempDir = Files.createTempDirectory("$BACKWARD_GRAPH.")
-        storeAndLoadBackwardGraph(tempDir, backward)
-    } catch (_: Exception) {
-        null
-    } finally {
-        tempDir?.toFile()?.deleteRecursively()
-    }
+        optionalBackwardCache { storeAndLoadBackwardGraph(tempDir, backward) }
+    } finally { tempDir.toFile().deleteRecursively() }
 }
 
 internal fun storeAndLoadBackwardGraph(dir: Path, backward: ImmutableGraph): ImmutableGraph {
@@ -267,12 +248,9 @@ internal fun stripPropertiesComments(properties: Path) {
     }
 }
 
-internal fun hasPersistedBackwardGraph(dir: Path): Boolean =
-    Files.isRegularFile(dir.resolve(BACKWARD_DATA)) && Files.isRegularFile(dir.resolve(BACKWARD_PROPERTIES))
-
-internal fun moveGraphFiles(sourceDir: Path, targetDir: Path) {
+internal fun linkBackwardFiles(sourceDir: Path, targetDir: Path) {
     Files.list(sourceDir).use { paths ->
-        paths.forEach { source -> Files.move(source, targetDir.resolve(source.fileName), StandardCopyOption.REPLACE_EXISTING) }
+        paths.forEach { source -> Files.createLink(targetDir.resolve(source.fileName), source) }
     }
 }
 
@@ -289,21 +267,6 @@ internal fun buildCumulativeOutdeg(forward: ImmutableGraph): IntArray {
         cumOutdeg[i + 1] = next.toInt()
     }
     return cumOutdeg
-}
-
-internal fun loadCumulativeOutdeg(dir: Path, forward: ImmutableGraph): IntArray {
-    val path = dir.resolve(LABEL_PREFIX_FILE)
-    if (Files.isRegularFile(path)) {
-        try {
-            val persisted = BinIO.loadInts(path.toString())
-            if (persisted.size == forward.numNodes() + 1 && persisted.last().toLong() == forward.numArcs()) {
-                return persisted
-            }
-        } catch (_: Exception) {
-            // Older or corrupt auxiliary files can be ignored; forward.* remains authoritative.
-        }
-    }
-    return buildCumulativeOutdeg(forward)
 }
 
 internal class NodeDataWriteContext(

@@ -2,11 +2,17 @@ package io.johnsonlee.graphite.webgraph
 
 import io.johnsonlee.graphite.core.BranchComparison
 import io.johnsonlee.graphite.core.NodeId
+import io.johnsonlee.graphite.core.checkThreadInterrupted
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.GraphIntegrityException
 import io.johnsonlee.graphite.graph.MmapGraph
+import it.unimi.dsi.webgraph.BVGraph
 import it.unimi.dsi.webgraph.ImmutableGraph
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.util.Arrays
+import java.util.concurrent.CancellationException
 
 /**
  * Build forward adjacency, labels, and comparisons in 2 sequential passes.
@@ -83,13 +89,58 @@ internal fun buildForwardGraphData(
     return GraphStore.PrecomputedAdjacency(numNodes, targets, offsets) to labels
 }
 
-/** Build backward adjacency from forward BVGraph. */
-internal fun loadBackwardGraph(dir: Path, forward: ImmutableGraph): ImmutableGraph =
-    loadPersistedBackwardGraph(dir)
-        ?: run {
-            val backward = buildBackwardGraphFromForward(forward)
-            persistAndLoadBackwardGraph(dir, backward) ?: compressAndLoadTransientBackwardGraph(backward) ?: backward
+private const val ADJACENCY_POLL_MASK = 1023
+
+internal fun checkAdjacencyInterrupted() {
+    checkThreadInterrupted { CancellationException("Adjacency traversal interrupted") }
+}
+
+/** Optional cache failures can fall back to the forward graph. Cancellation must reach the caller. */
+internal inline fun <T> optionalBackwardCache(operation: () -> T): T? = try {
+    operation()
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (interrupted: InterruptedException) {
+    Thread.currentThread().interrupt()
+    throw CancellationException("Adjacency traversal interrupted").apply { initCause(interrupted) }
+} catch (_: Exception) {
+    checkAdjacencyInterrupted()
+    null
+}
+
+/** Forward defines the inverse even when an older reader has published a backward BVGraph. */
+internal fun loadBackwardGraph(dir: Path, forward: ImmutableGraph): ImmutableGraph {
+    checkAdjacencyInterrupted()
+    val expected = buildBackwardGraphFromForward(forward)
+    val files = listOf(BACKWARD_DATA, BACKWARD_OFFSETS, BACKWARD_PROPERTIES).map(dir::resolve)
+    val compressed = when {
+        files.all { Files.notExists(it, NOFOLLOW_LINKS) } ->
+            persistAndLoadBackwardGraph(dir, expected) ?: compressAndLoadTransientBackwardGraph(expected)
+        files.all { Files.isRegularFile(it, NOFOLLOW_LINKS) } -> optionalBackwardCache {
+            BVGraph.load(dir.resolve(BACKWARD_GRAPH).toString()).takeIf { sameAdjacency(expected, it) }
         }
+        else -> null
+    }
+    checkAdjacencyInterrupted()
+    return compressed ?: expected
+}
+
+private fun sameAdjacency(expected: ImmutableGraph, persisted: ImmutableGraph): Boolean {
+    if (persisted.numNodes() != expected.numNodes() || persisted.numArcs() != expected.numArcs()) return false
+    return (0 until expected.numNodes()).all { node ->
+        if ((node and ADJACENCY_POLL_MASK) == 0) checkAdjacencyInterrupted()
+        val degree = expected.outdegree(node)
+        degree == persisted.outdegree(node) && Arrays.equals(
+            expected.successorArray(node), 0, degree, persisted.successorArray(node), 0, degree)
+    }
+}
+
+internal fun ByteArray.forwardLabel(start: Int, position: Int, from: Int, to: Int): Int {
+    if (position < 0) throw GraphIntegrityException("Inverse edge $from -> $to has no forward arc")
+    val index = start + position
+    if (index !in indices) throw GraphIntegrityException("Missing edge label at $index for $from -> $to")
+    return this[index].toInt() and BYTE_MASK
+}
 
 /**
  * Build backward (transpose) adjacency from forward BVGraph. Two passes over the compressed forward graph -- no intermediate
@@ -101,9 +152,11 @@ internal fun buildBackwardGraphFromForward(forward: ImmutableGraph): GraphStore.
     // Pass 1: count indegree
     val backwardDeg = IntArray(numNodes)
     for (node in 0 until numNodes) {
+        if ((node and ADJACENCY_POLL_MASK) == 0) checkAdjacencyInterrupted()
         val succs = forward.successorArray(node)
         val outdeg = forward.outdegree(node)
         for (i in 0 until outdeg) {
+            if (i != 0 && (i and ADJACENCY_POLL_MASK) == 0) checkAdjacencyInterrupted()
             backwardDeg[succs[i]]++
         }
     }
@@ -111,6 +164,7 @@ internal fun buildBackwardGraphFromForward(forward: ImmutableGraph): GraphStore.
     // Build offsets
     val offsets = IntArray(numNodes + 1)
     for (i in 0 until numNodes) {
+        if ((i and ADJACENCY_POLL_MASK) == 0) checkAdjacencyInterrupted()
         val next = offsets[i].toLong() + backwardDeg[i].toLong()
         require(next <= Int.MAX_VALUE) { "Graph has too many edges for in-memory transpose: $next" }
         offsets[i + 1] = next.toInt()
@@ -120,9 +174,11 @@ internal fun buildBackwardGraphFromForward(forward: ImmutableGraph): GraphStore.
     val targets = IntArray(offsets[numNodes])
     val fillPos = IntArray(numNodes)
     for (node in 0 until numNodes) {
+        if ((node and ADJACENCY_POLL_MASK) == 0) checkAdjacencyInterrupted()
         val succs = forward.successorArray(node)
         val outdeg = forward.outdegree(node)
         for (i in 0 until outdeg) {
+            if (i != 0 && (i and ADJACENCY_POLL_MASK) == 0) checkAdjacencyInterrupted()
             val to = succs[i]
             targets[offsets[to] + fillPos[to]] = node
             fillPos[to]++
@@ -131,6 +187,7 @@ internal fun buildBackwardGraphFromForward(forward: ImmutableGraph): GraphStore.
 
     // Sort each node's predecessors
     for (node in 0 until numNodes) {
+        if ((node and ADJACENCY_POLL_MASK) == 0) checkAdjacencyInterrupted()
         val start = offsets[node]
         val end = offsets[node + 1]
         java.util.Arrays.sort(targets, start, end)

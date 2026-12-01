@@ -38,7 +38,7 @@ internal fun loadEagerGraph(dir: Path): Graph {
     val stringTable = stringTableFuture.join()
     val labelBytes = labelsFuture.join()
 
-    val cumulativeOutdeg = loadCumulativeOutdeg(dir, forward)
+    val cumulativeOutdeg = buildCumulativeOutdeg(forward)
     val backward = lazy { loadBackwardGraph(dir, forward) }
 
     val comparisonLookup = loadBranchComparisonLookup(dir.resolve(GraphStore.COMPARISONS_FILE)) { path ->
@@ -106,7 +106,7 @@ internal fun loadMappedGraph(dir: Path, prepareCallSiteStringIndex: Boolean, per
     val methodCount = joinGraphLoad(methodCountFuture)
     val comparisonLookup = joinGraphLoad(comparisonFuture)
     val backward = lazy { loadBackwardGraph(dir, forward) }
-    val cumulativeOutdeg = loadCumulativeOutdeg(dir, forward)
+    val cumulativeOutdeg = buildCumulativeOutdeg(forward)
     val metadata = lazy { loadGraphMetadataWithTrailer(dir, stringTable) }
     val branchDefinitions = lazy {
         loadPersistedBranchDefinitions(
@@ -117,7 +117,7 @@ internal fun loadMappedGraph(dir: Path, prepareCallSiteStringIndex: Boolean, per
     val graph =
         MappedWebGraphBackedGraph(
             nodes = MappedNodeStorage(mappedBuffer, nodeDataVersion, stringTable, nodeIndex.nodeOffsets, nodeIndex.nodeTypeIndex),
-            edges = MappedEdgeStorage(forward, backward, labelBytes, cumulativeOutdeg, labelBytes.size.toLong(), comparisonLookup),
+            edges = MappedEdgeStorage(forward, backward, labelBytes, cumulativeOutdeg, cumulativeOutdeg.last().toLong(), comparisonLookup),
             sidecars =
                 MappedGraphSidecars(
                     metadataFile.toFile(),

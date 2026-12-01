@@ -132,7 +132,7 @@ class MappedCapabilityContractsTest : GraphStoreTestFixture() {
                 assertEquals("Unknown CallSite string property index: -1", assertFailsWith<IllegalStateException> {
                     context.rawCallSiteStringPropertyId(0, -1)
                 }.message)
-                assertEquals(0, context.lookupForwardLabel(0, 1))
+                assertFailsWith<io.johnsonlee.graphite.graph.GraphIntegrityException> { context.lookupForwardLabel(0, 1) }
                 val abortedBefore = context.callSiteScanAbortedWorkers.get()
                 Thread.currentThread().interrupt()
                 try {

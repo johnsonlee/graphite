@@ -45,6 +45,19 @@ internal object GraphReaderCaches {
         }
     }
 
+    /** An inverse built after opening the reader may only fill absent source names. */
+    fun publishNewBackward(view: Path): Boolean {
+        val source = owners[view] ?: return true
+        val nativePlatform = Platform.is64Bit() && (Platform.isMac() || Platform.isLinux())
+        val nativeDirectory = nativePlatform && source.dir.fileSystem == FileSystems.getDefault()
+        return nativeDirectory && source.key != null && try {
+            val id = source.native ?: PosixDirectoryId.read(source.dir, source.key)
+            id.publish(source.dir, view, arrayOf(BACKWARD_DATA, BACKWARD_OFFSETS, BACKWARD_PROPERTIES), onlyAbsent = true)
+        } catch (_: IOException) {
+            false
+        }
+    }
+
     private fun publishSecure(origin: Source, dir: Path, names: Array<out String>): Boolean =
         Files.newDirectoryStream(origin.dir).use { output ->
             output is SecureDirectoryStream<Path> &&
@@ -64,7 +77,7 @@ private fun withCacheLink(dir: Path, name: String, move: (Path) -> Boolean): Boo
 
 /** Handle-relative rename on 64-bit Darwin/Linux. The macOS JDK does not expose SecureDirectoryStream. */
 internal data class PosixDirectoryId(val device: Long, val inode: Long) {
-    fun publish(target: Path, dir: Path, names: Array<out String>): Boolean {
+    fun publish(target: Path, dir: Path, names: Array<out String>, onlyAbsent: Boolean = false): Boolean {
         val libc = NativeLibrary.getInstance("c")
         val fd = libc.getFunction("open").invokeInt(arrayOf(target.toString(), 0))
         if (fd < 0) return false
@@ -73,7 +86,10 @@ internal data class PosixDirectoryId(val device: Long, val inode: Long) {
                 val symbol = if (Platform.isMac() && Platform.isIntel()) "fstat\$INODE64" else "fstat"
                 libc.getFunction(symbol).invokeInt(arrayOf(fd, stat)) == 0 &&
                     matchesDevice(stat) && stat.getLong(INODE_OFFSET) == inode && names.all { name ->
-                        withCacheLink(dir, name) { from ->
+                        if (onlyAbsent) {
+                            val from = dir.resolve(name).toAbsolutePath().toString()
+                            libc.getFunction("linkat").invokeInt(arrayOf(fd, from, fd, name, 0)) == 0
+                        } else withCacheLink(dir, name) { from ->
                             libc.getFunction("renameat").invokeInt(arrayOf(fd, from.toAbsolutePath().toString(), fd, name)) == 0
                         }
                     }

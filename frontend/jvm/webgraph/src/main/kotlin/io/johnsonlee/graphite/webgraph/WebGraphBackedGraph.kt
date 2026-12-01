@@ -106,7 +106,7 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
         nodesByType[type]?.size?.toLong()
             ?: nodesByType.entries.asSequence().filter { type.isAssignableFrom(it.key) }.sumOf { it.value.size.toLong() }
 
-    override fun edgeCount(): Long = forwardLabels.size.toLong()
+    override fun edgeCount(): Long = cumulativeOutdeg.last().toLong()
 
     override fun outgoing(id: NodeId): Sequence<Edge> {
         val nodeIdx = id.value
@@ -116,7 +116,7 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
         val labelStart = cumulativeOutdeg[nodeIdx]
         return (0 until outdeg).asSequence().map { i ->
             val to = succs[i]
-            val label = forwardLabels[labelStart + i].toInt() and BYTE_MASK
+            val label = forwardLabels.forwardLabel(labelStart, i, nodeIdx, to)
             val comparison = comparisonForEdge(label, nodeIdx, to, nodeDataVersion, comparisonLookup)
             NodeSerializer.decodeEdge(label, NodeId(nodeIdx), NodeId(to), comparison, nodeDataVersion)
         }
@@ -140,7 +140,7 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
         val succs = forward.successorArray(from)
         val outdeg = forward.outdegree(from)
         val pos = java.util.Arrays.binarySearch(succs, 0, outdeg, to)
-        return if (pos >= 0) forwardLabels[cumulativeOutdeg[from] + pos].toInt() and BYTE_MASK else 0
+        return forwardLabels.forwardLabel(cumulativeOutdeg[from], pos, from, to)
     }
 
     @Suppress("UNCHECKED_CAST")
