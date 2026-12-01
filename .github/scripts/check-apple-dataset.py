@@ -1,8 +1,10 @@
 """Verify the supplementary compiler observations in the saved AcmeShop graph."""
 
+import argparse
+import base64
+import copy
 import json
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -102,5 +104,105 @@ def check(cli, graph):
     print(f"Verified {counts} in {graph}")
 
 
+def check_producer_inventory(cli, graph, producer_ir, jvm_jar):
+    # Read the actual pre-import bytes with generated Protobuf messages, not the
+    # importer/sink being tested. The Java source runs against the existing jar.
+    extractor = Path(__file__).with_name("ReadProducerFacts.java")
+    raw = subprocess.check_output([
+        "java", "-Xmx256m", "-cp", str(jvm_jar), str(extractor), str(producer_ir)
+    ], text=True)
+    records = []
+    spec = None
+    for line in raw.splitlines():
+        fields = line.split("\t")
+        if fields[0] == "D":
+            assert spec is None
+            spec = json.loads(base64.b64decode(fields[1]))
+            record_scope, node_scope = (base64.b64decode(value).decode("utf8") for value in fields[2:])
+            assert spec["scope"] == record_scope and spec["base_binding"] == node_scope
+        else:
+            assert fields[0] == "R"
+            records.append(json.loads(base64.b64decode(fields[1])))
+    assert spec is not None
+    with tempfile.TemporaryDirectory() as tmp:
+        output = Path(tmp) / "export"
+        subprocess.run([cli, "facts", "export", graph, "-o", str(output)], check=True)
+        saved = json.loads((output / "spec.json").read_text())
+        actual = [json.loads(line) for line in (output / "records.ndjson").read_text().splitlines()]
+
+    def family_key(identity):
+        return (identity["namespace"], identity["name"], identity["version"])
+
+    def inventory(families):
+        result = {}
+        for family in families:
+            value = copy.deepcopy(family)
+            definition = value["definition"]
+            key = family_key(definition["id"])
+            assert key not in result
+            # Dependency identities form a set. Role arrays and records do not.
+            definition["dependencies"].sort(key=family_key)
+            result[key] = value
+        return result
+
+    expected_families = inventory(spec["families"])
+    assert inventory(saved["families"]) == expected_families
+    assert saved["qualification"] == spec["qualification"]
+    # The v3 importer appends its envelope run; original runs stay in order.
+    def run(value):
+        return {key: value.get(key) for key in ("run_id", "producer", "version", "inputs", "options")}
+    assert len(saved["runs"]) == len(spec["runs"]) + 1
+    assert [run(value) for value in saved["runs"][:-1]] == [run(value) for value in spec["runs"]]
+    assert saved["runs"][-1]["options"]["header.schema_version"] == "3"
+
+    def record_reference(reference):
+        assert reference["scope"] == record_scope
+        reference["scope"] = saved["scope"]
+
+    def typed(value):
+        kind = value["kind"]
+        if kind == "node_ref":
+            assert value["value"]["scope"] == node_scope
+            value["value"]["scope"] = saved["base_binding"]
+            value["value"]["id"] += 1  # Documented IR dense zero-based -> saved one-based IDs.
+        elif kind == "record_ref":
+            record_reference(value["value"])
+        elif kind == "list":
+            for child in value["value"]:
+                typed(child)
+        elif kind == "record":
+            for child in value["value"].values():
+                typed(child)
+        elif kind == "list_tree":
+            for token in value["value"]:
+                if token["kind"] == "leaf":
+                    typed(token["value"])
+        # Scalar strings/opaque representations are never scope-rewritten.
+
+    expected = copy.deepcopy(records)
+    for row in expected:
+        record_reference(row["reference"])
+        for value in row["roles"].values():
+            typed(value)
+    assert len(actual) == len(expected) == sum(f["count"] for f in spec["families"])
+    assert all(family_key(row["reference"]["definition"]) in expected_families for row in actual + expected)
+    for key, family in expected_families.items():
+        before = [row for row in expected if family_key(row["reference"]["definition"]) == key]
+        after = [row for row in actual if family_key(row["reference"]["definition"]) == key]
+        assert len(before) == family["count"], key
+        assert after == before, key  # Includes IDs, ordered roles and repeated references.
+    print(f"Verified producer IR -> first import: {len(expected_families)} families, {len(expected)} records")
+
+
 if __name__ == "__main__":
-    check(*sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cli")
+    parser.add_argument("graph")
+    parser.add_argument("--producer-ir")
+    parser.add_argument("--jvm-jar")
+    args = parser.parse_args()
+    if bool(args.producer_ir) != bool(args.jvm_jar):
+        parser.error("--producer-ir and --jvm-jar must be supplied together")
+    check(args.cli, args.graph)
+    if args.producer_ir:
+        check_producer_inventory(args.cli, args.graph, args.producer_ir, args.jvm_jar)

@@ -116,7 +116,8 @@ jobs:
         diff -r -I '^#' "${RUNNER_TEMP}/acme-graph" "${RUNNER_TEMP}/acme-unpacked" --exclude=META-INF
         Q=./target/release/graphite
         G="${RUNNER_TEMP}/acme.graphite"
-        python3 .github/scripts/check-apple-dataset.py "${Q}" "${G}"
+        python3 .github/scripts/check-apple-dataset.py "${Q}" "${G}" \
+          --producer-ir "${RUNNER_TEMP}/acme.graphite-ir" --jvm-jar "${GRAPHITE_FRONTEND_JVM}"
         # Literal arguments flow into their call sites in position.
         "${Q}" query "${G}" "MATCH (s:Constant)-[:DATAFLOW]->(c:CallSite) WHERE c.callee_name = 'isEnabled(_:default:)' RETURN s.value ORDER BY s.value" -f csv | tee "${RUNNER_TEMP}/flags.csv"
         grep -Fx '"payments.charge"' "${RUNNER_TEMP}/flags.csv"
