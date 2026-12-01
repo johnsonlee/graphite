@@ -6,23 +6,25 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 
 ## Current acceptance status
 
-**Acceptance remains incomplete.** The latest completed cumulative native comparison tests `66153ae0` against accepted a65. The complete accepted-a65 comparison passed correctness and recovery, but failed performance/resource acceptance. Rust and JVM now check consumed query dependencies; the earlier declaration-wide admission status below is historical. Stable-directory generation publication is integrated in both runtimes.
+**Acceptance remains incomplete.** The latest completed cumulative native comparison tests `4716c1e4` against accepted a65. The complete accepted-a65 comparison passed correctness and recovery, but failed performance/resource acceptance. Rust and JVM have replaced declaration-wide admission with checked reads; the dependency audit below identifies remaining overvalidation. The earlier admission status below is historical. Stable-directory generation publication is integrated in both runtimes.
 
 The native comparison used all 73 original queries over the actual 64-graph scope, with 20 C4 pressure samples per case and the existing 40-repeat C1 rule. All 8,998 complete responses matched their typed oracles; cross-arm results, scope, capacity, OOM and recovery checks passed. Baseline selected 73 cases for C1; candidate selected 68. Missing C1 comparisons are not synthesized. Root independently reran the raw-response and nearest-rank audit.
 
-| Acceptance boundary | Accepted a65 → candidate 66153ae0 | Conclusion |
+| Acceptance boundary | Accepted a65 → candidate 4716c1e4 | Conclusion |
 | --- | --- | --- |
-| Registry readiness | 23,367.412 → 24,343.658 ms; CPU 24.55 → 24.68 s; peak RSS 3,966,619,648 → 3,968,253,952 bytes | Readiness time increased in this pair; CPU/RSS are within limits |
-| Startup through first-use completion | 24,141.923 → 32,667.661 ms | Remaining regression |
-| First-use resource window | CPU 1.80 → 30.40 s; peak RSS 5,141,508,096 → 5,405,863,936 bytes | CPU and RSS exceed their independent 5% limits |
-| Pressure resource window | CPU 8.20 → 26.15 s; peak RSS 5,206,790,144 → 5,413,154,816 bytes | CPU fails; RSS is within 5% |
-| Relationship histogram C4 | p50 87.378 → 333.730 ms; p95 105.796 → 340.140 ms | Remaining major regression |
-| Traversal count C4 | p50 51.533 → 206.226 ms; p95 59.901 → 221.139 ms | Remaining major regression |
-| Current affected Rust tests | 459 Cypher, 172 Explore, 326 Storage and eleven focused tests; strict all-target/all-feature Clippy passed | Component correctness proved; not performance acceptance |
+| Registry readiness | 23,649.257 → 23,388.859 ms; CPU 24.58 → 24.32 s; peak RSS 3,962,015,744 → 3,978,215,424 bytes | Readiness time decreased in this pair; CPU/RSS are within limits |
+| Startup through first-use completion | 24,473.654 → 30,908.632 ms | Remaining regression |
+| First-use resource window | CPU 1.55 → 28.55 s; peak RSS 5,133,615,104 → 5,325,877,248 bytes | CPU exceeds its limit; RSS is within 5% (+3.745%) |
+| Pressure resource window | CPU 8.17 → 25.83 s; peak RSS 5,177,438,208 → 5,335,142,400 bytes | CPU fails; RSS is within 5% |
+| Relationship histogram C4 | p50 52.910 → 333.032 ms; p95 104.497 → 340.031 ms | Remaining major regression |
+| Traversal count C4 | p50 55.250 → 210.086 ms; p95 59.478 → 219.189 ms | Remaining major regression |
+| Current affected Rust tests | 459 Cypher, 172 Explore, 329 Storage and three focused tests; strict all-target/all-feature Clippy passed | Component correctness proved; not performance acceptance |
 | JVM coverage | At 9a5b98c1, Linux/macOS/Windows and aggregate passed; all seven modules reached 100%, WebGraph 10,780/10,780 | Previous coverage gap closed; newest CI still requires its own result |
-| Construction and prerequisite | Hosted 9a5b98c1 benchmark passed correctness/OOM; this native run reused saved inputs; #239 remains open | No new construction acceptance; prerequisite unchanged |
+| Construction and prerequisite | Hosted bf9a365b benchmark passed correctness/OOM; this native run reused saved inputs; #239 remains open | No new construction acceptance; prerequisite unchanged |
 
-Evidence: `/private/tmp/graphite-66153ae0-a65-full-plan/{PLAN.md,audit-summary.json,root-audit.txt,native-evidence.tar.gz}`. The fixed-order pair and its phase resources are preserved with all samples. Attempts 085–086 provide verified improvements but do not compensate for these remaining regressions. Case 29 C4 p50 is 4.458 → 5.918 ms while p95 is 12.035 → 334.046 ms; All 20 original pressure samples were inspected: seven exceed 100 ms. The same query has isolated C1 p95 3.348 → 3.013 ms, while the preceding 623043f7 warmup already contains a 298.468 ms tail. Retained client intervals establish coexecution with heavy queries, not server waiting or CPU attribution; they do not establish that Attempt 086 introduced the tail. Evidence: `/private/tmp/graphite-6615-case29-tail/{tables.md,tail-audit.json,long-overlaps.json}`. Latest hosted checks and complete build/save acceptance remain separate requirements.
+Evidence: `/private/tmp/graphite-4716c1e4-a65-full-plan/{PLAN.md,audit-summary.json,root-audit.txt,native-evidence.tar.gz}`. All samples and phase resources are retained. Attempts 087–088 bring all three measured RSS windows within 5%, but first-use/pressure CPU and query p50/p95 still fail. The zero/four-properties query also has pressure p50 0.204 → 140.997 ms and p95 1.110 → 147.245 ms; no cause is assigned from this pair alone. Older cumulative results and case-29 tail investigations remain in the chronological experiment record. Latest hosted checks and construction/save acceptance remain separate requirements.
+
+The current dependency audit also found an implementation/contract discrepancy: the reviewed relationship row requires endpoint existence/framing and properties actually used, whereas current traversal validation checks full endpoint payloads. A stricter unused-string-ID regression was introduced by this PR, not inherited from a65. Concrete JVM/Rust counterexamples are being checked before correcting that boundary; missing endpoints, damaged framing and consumed corrupt properties remain failures. No semantic correction or performance recovery is claimed yet.
 
 ## Historical status: 43a2887b and its then-pending successors
 
