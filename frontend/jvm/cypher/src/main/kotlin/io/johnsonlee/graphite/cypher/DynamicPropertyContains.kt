@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.cypher
 
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
 import io.johnsonlee.graphite.core.AnnotationNode
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.graph.Graph
@@ -33,6 +34,7 @@ internal fun dynamicPropertyKeys(value: Any?, graph: Graph? = null): List<String
             } else {
                 if (value.graphId == null) methodPropertyNames else qualifiedMethodPropertyNames
             }
+        is RelationshipEndpoint -> dynamicPropertyKeys(value.read(), graph)
         is Node -> NodePropertyAccessor.getPropertyNames(value, graph)
         is QualifiedNode -> {
             val names = NodePropertyAccessor.getPropertyNames(value.node, value.graph)

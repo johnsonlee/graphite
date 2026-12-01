@@ -302,3 +302,121 @@ async fn existing_control_errors_keep_distinct_codes_without_partial_rows() {
         }
     }
 }
+
+// The five graphs were persisted by the JVM producer. A missing frame and a
+// malformed frame are distinct from a well-framed but out-of-range string ID.
+#[tokio::test]
+async fn relationship_answers_validate_only_the_endpoint_contents_they_use() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/endpoint-dependencies");
+    let cases: Vec<(String, String)> = serde_json::from_str(include_str!(
+        "../tests/fixtures/endpoint-dependencies/queries.json"
+    ))
+    .unwrap();
+    for variant in ["good", "sid", "missing", "frame", "isolated"] {
+        let state = Arc::new(AppState::new(
+            Arc::new(GraphRegistry::new(root.clone(), LoadMode::Mapped)),
+            Arc::new(CypherGuard::new(2, 60_000)),
+            "test".into(),
+            false,
+        ));
+        state
+            .registry
+            .load(
+                "standalone",
+                &root.join(format!("{variant}.graphite")),
+                None,
+            )
+            .unwrap();
+        for (name, query) in &cases {
+            let response = router(state.clone())
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri("/api/graphs/standalone/cypher")
+                        .body(Body::from(json!({"query":query}).to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let body: J =
+                serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap())
+                    .unwrap();
+            let label = format!("{variant}/{name}: {body}");
+            let required_error = match variant {
+                "missing" if name == "reverse_call" => false,
+                "missing" | "frame" => !matches!(
+                    name.as_str(),
+                    "nonmatching"
+                        | "isolated"
+                        | "node_identity"
+                        | "zero_origin"
+                        | "reverse_data"
+                        | "forward_data"
+                ),
+                "sid" => matches!(
+                    name.as_str(),
+                    "property"
+                        | "return_target"
+                        | "nested_target"
+                        | "rebound_property"
+                        | "whole_path"
+                ),
+                _ => false,
+            };
+            if required_error {
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{label}");
+                assert_eq!(body["code"], "cypher_integrity_failed", "{label}");
+                assert!(body.get("rows").is_none(), "{label}");
+                continue;
+            }
+            let count = if variant == "isolated" { 1 } else { 2 };
+            let kinds = ["DATAFLOW", "CALL"];
+            let unique_nodes = [
+                json!({"id":1, "type":"StringConstant", "value":"valid"}),
+                json!({"id":2, "type":"StringConstant", "value":"tested"}),
+            ];
+            let expected: Vec<J> = match name.as_str() {
+                "zero_origin" | "reverse_data" | "forward_data" | "reverse_call" => vec![json!({"c":0})],
+                "path_id" | "path_labels" | "path_length" | "whole_path" if variant == "isolated" => vec![],
+                "path_id" => vec![json!({"v":2})],
+                "path_labels" => vec![json!({"v":["StringConstant","Constant"]})],
+                "path_length" => vec![json!({"v":1})],
+                "whole_path" => vec![json!({"v":[{"id":0,"type":"IntConstant","value":7},{"from":0,"to":2,"type":"CALL","virtual":false,"dynamic":false},unique_nodes[1]]})],
+                "rel_residual" => vec![],
+                "node_identity" => {
+                    let n = if matches!(variant, "missing" | "frame") { 1 } else { 2 };
+                    (1..=n).map(|id| json!({"names":["StringConstant","Constant"],"node":id})).collect()
+                }
+                "rebound_identity" if variant == "isolated" => vec![],
+                "rebound_identity" => vec![json!({"names":["StringConstant","Constant"],"node":2})],
+                "rebound_property" if variant == "isolated" => vec![],
+                "rebound_property" => vec![json!({"value":"tested"})],
+                "count" => vec![json!({"c":count})],
+                "isolated" => vec![json!({"c":0})],
+                "labels" | "histogram" => kinds[..count].iter().map(|kind| {
+                    let mut row=json!({"a":["IntConstant","Constant"],"b":["StringConstant","Constant"],"t":kind});
+                    if name == "histogram" { row["c"]=json!(1) }
+                    row
+                }).collect(),
+                "property" if count==1 => vec![],
+                "property" => vec![json!({"v":"tested"})],
+                "nonmatching" => vec![json!({"v":"valid"})],
+                "count_target" => vec![json!({"v":count})],
+                "id_target" => (1..=count).map(|id|json!({"v":id})).collect(),
+                "type_edge" => kinds[..count].iter().map(|kind|json!({"v":kind})).collect(),
+                "return_edge" => [
+                    json!({"v":{"from":0,"to":1,"type":"DATAFLOW","kind":"ASSIGN"}}),
+                    json!({"v":{"from":0,"to":2,"type":"CALL","virtual":false,"dynamic":false}})
+                ][..count].to_vec(),
+                "return_target" => unique_nodes[..count].iter().map(|n|json!({"v":n})).collect(),
+                "nested_target" => unique_nodes[..count].iter().map(|n|json!({"v":{"nested":[n]}})).collect(),
+                other => panic!("unknown test query {other}"),
+            };
+            assert_eq!(status, StatusCode::OK, "{label}");
+            assert_eq!(body["rows"], json!(expected), "{label}");
+            assert_eq!(body["rowCount"], expected.len(), "{label}");
+        }
+    }
+}

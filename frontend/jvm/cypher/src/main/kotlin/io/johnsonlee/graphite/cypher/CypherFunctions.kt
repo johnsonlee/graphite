@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.cypher
 
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
 import io.johnsonlee.graphite.core.Node
 
 internal const val FUNCTION_COUNT = "count"
@@ -24,8 +25,12 @@ internal data class NodeLabelDescriptor(val type: Class<out Node>, val labels: L
 object CypherFunctions {
 
     internal fun call(name: String, args: List<Any?>, checkCancelled: (() -> Unit)?, graph: io.johnsonlee.graphite.graph.Graph?): Any? =
-        if (name.equals("properties", ignoreCase = true) && args.firstOrNull() is Node) {
-            NodePropertyAccessor.getAllProperties(args[0] as Node, graph)
+        if (name.equals("properties", ignoreCase = true)) {
+            when (val value = args.firstOrNull()) {
+                is Node -> NodePropertyAccessor.getAllProperties(value, graph)
+                is RelationshipEndpoint -> NodePropertyAccessor.getAllProperties(value.read(), graph)
+                else -> dispatch(name, args, checkCancelled)
+            }
         } else if (name.equals("keys", ignoreCase = true)) {
             dynamicPropertyKeys(args[0], graph)
         } else {

@@ -6,6 +6,10 @@
 
 ## 当前验收状态
 
+本地端点依赖修正晚于下述已测候选。Rust R6 通过了五个 JVM 产出夹具上的 120 项 HTTP 检查、存储层结构／别名检查、全部 459 项 Cypher、173 项 Explore 和 330 项 Storage 测试（无忽略项），以及全 target／全 feature Clippy。日志保留在 `/private/tmp/graphite-rust-endpoint-r6-{focused-storage,focused-http,full,clippy}.log`。JVM R6 通过 1,463 项 Cypher 和 277 项 Explore 测试，行覆盖分别为 6,928/6,928 和 5,507/5,507。WebGraph 通过 609 项测试，另有九项明确的平台跳过；本机覆盖为 10,750/10,807，改动的存储类无漏行，剩余平台覆盖须由托管任务合并。未改动的 Core 结果为 596 项测试及 4,378/4,378 行；完整 Hive、Kotlin compiler 和 Tika JAR 的正确性／OOM 检查均在 4 GiB 下通过。最终 properties(n) 声明属性回归覆盖相应持久化模式和版本并通过。回执为 `/private/tmp/graphite-edge-jvm-gate/r6/{receipt.json,last/receipt.json}`。这些结果不代表累计性能或最终验收。
+
+此前整条路径匹配后才求值谓词的实验通过了定向检查，却破坏了既有 JVM 重汇路径的工作预算测试。契约审查未发现引入新谓词调度的要求。R6 恢复既有谓词求值和工作计费，同时保留结构性端点引用。失败实验及其静态检查结果保留在 `/private/tmp/graphite-edge-jvm-gate/full-r4c-depth/receipt.json`；该实验的测试结果不是 R6 的证据。
+
 **验收仍未完成。** 最近完成的累计原生比较针对 `4716c1e4` 与已接受 a65 基线。与已接受 a65 基线的完整比较通过了正确性和恢复检查，但未通过性能／资源验收。Rust 和 JVM 已将声明域整体准入改为受检读取；下述依赖审查指出仍有过度校验。下文此前准入的状态属于历史记录。两个运行时均已集成稳定目录的代发布。
 
 原生比较使用全部 73 个原始查询，实际范围均为 64 图，每个查询有 20 个 C4 压力样本，并保留既有的 40 次 C1 规则。8,998 个完整响应全部匹配 typed oracle；跨版本结果、范围、容量、OOM 和恢复检查均通过。基线有 73 个查询进入 C1，候选有 68 个；没有补造缺失的 C1 比较。主线程独立重跑了原始响应和最近秩统计审计。
@@ -20,7 +24,8 @@
 | 遍历计数 C4 | p50 55.250 → 210.086 ms；p95 59.478 → 219.189 ms | 仍有重大退化 |
 | 当前受影响的 Rust 测试 | 459 项 Cypher、172 项 Explore、329 项 Storage 和三项定向测试，以及严格的全 target／全 feature Clippy 通过 | 证明组件正确性，不代表性能验收 |
 | JVM 覆盖率 | 9a5b98c1 的 Linux／macOS／Windows 及聚合任务通过；七模块均为 100%，WebGraph 为 10,780／10,780 | 此前覆盖缺口关闭；最新 CI 仍须有自身结果 |
-| 构建及前置 PR | 托管 bf9a365b benchmark 通过正确性／OOM；本次原生运行复用已保存输入；#239 仍未合并 | 没有新的构建验收结论；前置关系不变 |
+| 已发布版本 CI | `977a6cc6` 的 JVM、Rust、Cypher TCK、Apple、JavaScript 和 [benchmark 正确性／OOM](https://github.com/johnsonlee/graphite/actions/runs/46628596018) 全部通过 | 仅覆盖该已发布版本，不覆盖本地端点依赖修改，也不代表正式性能验收 |
+| 构建及前置 PR | 托管 `977a6cc6` benchmark 通过正确性／OOM；本次原生运行复用已保存输入；#239 仍未合并 | 没有新的构建性能验收结论；前置关系不变 |
 
 证据：`/private/tmp/graphite-4716c1e4-a65-full-plan/{PLAN.md,audit-summary.json,root-audit.txt,native-evidence.tar.gz}`。所有样本和阶段资源均已保留。Attempt 087–088 使本次测量的三个 RSS 窗口均回到 5% 内，但首次查询／压力阶段 CPU 和查询 p50／p95 仍未通过。zero／four-properties 查询的压力阶段 p50 还达到 0.204 → 140.997 ms，p95 为 1.110 → 147.245 ms；不能仅凭本次配对判定原因。更早的累计结果和 case 29 尾延迟调查保留在按时间排列的实验记录中。最新托管检查和构建／保存验收仍是独立要求。
 

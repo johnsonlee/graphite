@@ -169,7 +169,11 @@ impl<'a> Matcher<'a> {
     ) -> CypherResult<bool> {
         let first = &pattern.nodes[0];
         if let Value::Node(node) = &cand {
-            self.ex.validate_node_reference(*node)?;
+            if pattern.rels.is_empty() {
+                self.ex.reference_kind(*node)?;
+            } else {
+                self.ex.candidate_kind(*node)?;
+            }
         }
         if !self.node_matches(&cand, first, row)? {
             return Ok(true);
@@ -211,11 +215,7 @@ impl<'a> Matcher<'a> {
                 let ok = match (&class, existing) {
                     (NodeClass::Method, Value::Method(_)) => true,
                     (NodeClass::Tags(tags), Value::Node(n)) => {
-                        self.ex.validate_node_reference(*n)?;
-                        self.ex
-                            .graph(n.source)
-                            .node_tag(n.id)
-                            .is_some_and(|t| tags.contains(&t))
+                        tags.contains(&self.ex.candidate_kind(*n)?)
                     }
                     _ => false,
                 };
@@ -599,7 +599,8 @@ impl<'a> Matcher<'a> {
             return Ok(false);
         }
         let source = cur.source;
-        self.ex.validate_node_reference(NodeRef {
+        self.ex.reference_kind(cur)?;
+        self.ex.reference_kind(NodeRef {
             source,
             id: if e.from == cur.id { e.to } else { e.from },
         })?;

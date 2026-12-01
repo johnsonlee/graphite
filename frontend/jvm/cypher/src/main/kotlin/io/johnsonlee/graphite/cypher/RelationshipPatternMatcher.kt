@@ -1,7 +1,7 @@
 package io.johnsonlee.graphite.cypher
 
 import io.johnsonlee.graphite.core.Edge
-import io.johnsonlee.graphite.core.Node
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
 
 /** Relationship expansion, variable-length trails and relationship predicates. */
 internal class RelationshipPatternMatcher(
@@ -78,12 +78,13 @@ internal class RelationshipPatternMatcher(
         sourceNode: NodeCursor,
         bindings: Map<String, Any?>
     ): Map<String, Any?>? {
-        val targetId = graphAccess.resolveTargetId(edge.edge, sourceNode.node.id, rel.direction)
+        val targetId = graphAccess.resolveTargetId(edge.edge, sourceNode.id, rel.direction)
         if (context.workTrackingEnabled) context.workTracker?.consume()
         val targetNode = if (matchesEdgeTypes(edge.edge, rel.types)) {
-            readQueryNode(sourceNode.source.graph, targetId, referenced = true, context::checkCancelled)
+            sourceNode.checkFrame()
+            sourceNode.source.graph.persistedEndpoint(targetId, context.workTracker) ?: sourceNode.source.graph.node(targetId)?.asEndpoint()
         } else null
-        val targetValue = graphAccess.nodeValue(sourceNode.source, targetNode ?: return null)
+        val targetValue = graphAccess.endpointValue(sourceNode.source, targetNode ?: return null)
         return if (matchesProperties(edge.edge, rel, bindings)) {
             nodeMatcher.matchTargetNode(targetPattern, targetValue, bindings)?.toMutableMap()?.apply {
                 if (rel.variable != null) {
@@ -125,7 +126,7 @@ internal class RelationshipPatternMatcher(
         )
         val paths = PathFinder.findPathMatches(
             graph = sourceNode.source.graph,
-            sources = setOf(sourceNode.node.id),
+            sources = setOf(sourceNode.id),
             options = PathFinder.SearchOptions(
                 targets = null,
                 edgeType = edgeClass,
@@ -142,7 +143,7 @@ internal class RelationshipPatternMatcher(
         )
 
         for (pathMatch in paths) {
-            val endValue = graphAccess.nodeValue(sourceNode.source, pathMatch.endNode())
+            val endValue = graphAccess.endpointValue(sourceNode.source, pathMatch.endNode())
             val targetMatch = nodeMatcher.matchTargetNode(targetNodePattern, endValue, bindings) ?: continue
 
             val newBindings = targetMatch.toMutableMap()
@@ -162,22 +163,22 @@ internal class RelationshipPatternMatcher(
         newBindings: MutableMap<String, Any?>,
         workTracker: CypherWorkTracker?
     ): Boolean {
-        val path = pathMatch.materialize(workTracker)
-        val relationshipValues = path.edges.map { graphAccess.edgeValue(sourceNode.source, it) }
+        val (nodes, edges) = pathMatch.trail(workTracker)
+        val relationshipValues = edges.map { graphAccess.edgeValue(sourceNode.source, it) }
         if (!pathState.matchesRelationshipBinding(rel, relationshipValues, bindings)) return false
         if (rel.variable != null) {
             newBindings[rel.variable] = relationshipValues
             rowOperations.addProvenance(newBindings, relationshipValues)
         }
-        pathState.addUsedRelationshipsIfTracked(newBindings, sourceNode.source, path.edges)
+        pathState.addUsedRelationshipsIfTracked(newBindings, sourceNode.source, edges)
         if (INTERNAL_PATH_START_NODE_KEY in bindings) {
             val pathTail = buildList {
-                path.edges.indices.forEach { index ->
+                edges.indices.forEach { index ->
                     add(relationshipValues[index])
-                    add(graphAccess.nodeValue(sourceNode.source, path.nodes[index + 1]))
+                    add(graphAccess.endpointValue(sourceNode.source, nodes[index + 1]))
                 }
             }
-            pathState.addMatchedPathSegmentIfTracked(newBindings, MatchedPathSegment(pathTail, path.edges))
+            pathState.addMatchedPathSegmentIfTracked(newBindings, MatchedPathSegment(pathTail, edges))
         }
         return true
     }
@@ -195,14 +196,14 @@ internal class RelationshipPatternMatcher(
         sourceNode: NodeCursor,
         bindings: Map<String, Any?>,
         resultPredicate: ((Map<String, Any?>) -> Boolean)?
-    ): ((Node) -> Boolean)? {
+    ): ((RelationshipEndpoint) -> Boolean)? {
         val targetNeedsFiltering = targetNodePattern.labels.isNotEmpty() ||
             targetNodePattern.properties.isNotEmpty() ||
             targetNodePattern.variable?.let(bindings::containsKey) == true
         val canPushResultPredicate = resultPredicate != null && rel.variable == null
         return if (targetNeedsFiltering || canPushResultPredicate) {
-            { node: Node ->
-                val endValue = graphAccess.nodeValue(sourceNode.source, node)
+            { node: RelationshipEndpoint ->
+                val endValue = graphAccess.endpointValue(sourceNode.source, node)
                 val targetMatch = nodeMatcher.matchTargetNode(targetNodePattern, endValue, bindings)
                 targetMatch != null &&
                     (!canPushResultPredicate || resultPredicate?.invoke(targetMatch) == true)

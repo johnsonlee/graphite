@@ -33,6 +33,21 @@ class DeclaredTypePresenceTest {
     private val key = MemberTypeKey(owner.className, method.name, method.descriptor)
 
     @Test
+    fun `endpoint binding preserves declared presence ordinary presence and complete node equality`() {
+        val graph = graph(table())
+        val endpoint = field.asEndpoint()
+        val evaluator = ExpressionEvaluator({ null }, null, graph)
+        for (receiver in listOf(endpoint, QualifiedNode("present", graph, endpoint))) {
+            for (key in listOf("generic_type", "name", "missing")) {
+                val property = CypherExpr.Property(CypherExpr.Literal(receiver), key)
+                assertEquals(key != "missing", evaluator.evaluate(CypherExpr.IsNotNull(property), emptyMap()))
+            }
+        }
+        assertEquals(true, cypherEquals(endpoint, field))
+        assertEquals(false, cypherEquals(field.copy(isStatic = true), endpoint))
+    }
+
+    @Test
     fun `bound node and method presence agrees with complete projection`() {
         val graph = graph(table())
         for (node in listOf(field, parameter, result)) {

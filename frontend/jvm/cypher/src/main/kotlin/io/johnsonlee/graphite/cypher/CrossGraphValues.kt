@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.cypher
 
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
 import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.Node
@@ -58,18 +59,31 @@ internal data class MethodValue(
     }
 }
 
+internal fun RelationshipEndpoint.property(name: String, graph: Graph?): Any? =
+    if (name == "id") id.value else NodePropertyAccessor.getProperty(read(), name, graph)
+
 /** A node value whose identity is qualified by its owning graph. */
-internal data class QualifiedNode(
+internal class QualifiedNode(
     val graphId: String,
     val graph: Graph,
-    val node: Node
+    val endpoint: RelationshipEndpoint
 ) {
-    val elementId: String get() = "$graphId:${node.id.value}"
+    constructor(graphId: String, graph: Graph, node: Node) : this(graphId, graph, node.asEndpoint())
+
+    val node: Node get() = endpoint.read()
+    val elementId: String get() = "$graphId:${endpoint.id.value}"
+
+    fun property(name: String): Any? = when (name) {
+        GRAPH_ID_PROPERTY -> graphId
+        ELEMENT_ID_PROPERTY, QUALIFIED_ID_PROPERTY -> elementId
+        else -> endpoint.property(name, graph)
+    }
 
     override fun equals(other: Any?): Boolean =
-        other is QualifiedNode && graphId == other.graphId && node.id == other.node.id
+        other is QualifiedNode && graphId == other.graphId && endpoint.id == other.endpoint.id
 
-    override fun hashCode(): Int = 31 * graphId.hashCode() + node.id.hashCode()
+    override fun hashCode(): Int = 31 * graphId.hashCode() + endpoint.id.hashCode()
+    override fun toString(): String = "QualifiedNode(graphId=$graphId, graph=$graph, node=$node)"
 }
 
 /** An edge value whose endpoints live in the same named graph. */
@@ -91,7 +105,22 @@ internal data class QualifiedPath(
     val edges: List<QualifiedEdge>
 )
 
+internal fun Node.asEndpoint(): RelationshipEndpoint = object : RelationshipEndpoint {
+    override val id = this@asEndpoint.id
+    override val type = this@asEndpoint.javaClass
+    override fun checkFrame() = Unit
+    override fun read() = this@asEndpoint
+}
+
+internal fun nodeType(value: Any?): Class<out Node>? = when (value) {
+    is RelationshipEndpoint -> value.type
+    is QualifiedNode -> value.endpoint.type
+    is Node -> value.javaClass
+    else -> null
+}
+
 internal fun nodeValue(value: Any?): Node? = when (value) {
+    is RelationshipEndpoint -> value.read()
     is Node -> value
     is QualifiedNode -> value.node
     else -> null
@@ -102,3 +131,11 @@ internal fun edgeValue(value: Any?): Edge? = when (value) {
     is QualifiedEdge -> value.edge
     else -> null
 }
+
+/** Keep path functions on the same bindings as the MATCH; public Path.nodes still yields decoded nodes. */
+internal class BoundPathNodes(val bindings: List<Any>) : AbstractList<Node>() {
+    override val size get() = bindings.size
+    override fun get(index: Int): Node = requireNotNull(nodeValue(bindings[index]))
+}
+
+internal fun PathFinder.Path.nodeBindings(): List<Any> = (nodes as? BoundPathNodes)?.bindings ?: nodes

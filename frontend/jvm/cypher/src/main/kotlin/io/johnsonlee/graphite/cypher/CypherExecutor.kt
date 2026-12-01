@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.cypher
 
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
 import io.johnsonlee.graphite.core.Node as GraphiteNode
 import io.johnsonlee.graphite.graph.Graph
 
@@ -276,25 +277,15 @@ class CypherExecutor internal constructor(
 
     private fun materializeValue(value: Any?, workTracker: CypherWorkTracker?): Any? = when (value) {
         is MethodValue -> value.properties()
+        is RelationshipEndpoint -> materializeValue(value.read(), workTracker)
         is GraphiteNode -> nodeToMap(value).withDeclaredProperties(value, pipeline.defaultGraph)
-        is QualifiedNode -> nodeToMap(value.node).withDeclaredProperties(value.node, value.graph) + mapOf(
+        is QualifiedNode -> value.node.let { nodeToMap(it).withDeclaredProperties(it, value.graph) } + mapOf(
             GRAPH_ID_PROPERTY to value.graphId,
             ELEMENT_ID_PROPERTY to value.elementId,
             QUALIFIED_ID_PROPERTY to value.elementId
         )
         is QualifiedEdge -> edgeToMap(value)
-        is QualifiedPath -> mapOf(
-            GRAPH_ID_PROPERTY to value.graphId,
-            "length" to value.edges.size,
-            "nodes" to value.nodes.mapIndexed { index, node ->
-                if ((index and CANCELLATION_POLL_MASK) == 0) workTracker?.checkCancelled()
-                materializeValue(node, workTracker)
-            },
-            "relationships" to value.edges.mapIndexed { index, edge ->
-                if ((index and CANCELLATION_POLL_MASK) == 0) workTracker?.checkCancelled()
-                materializeValue(edge, workTracker)
-            }
-        )
+        is QualifiedPath -> materializePath(value, workTracker)
         is PathFinder.Path -> buildList {
             value.nodes.forEachIndexed { index, node ->
                 if ((index and CANCELLATION_POLL_MASK) == 0) workTracker?.checkCancelled()
@@ -315,10 +306,24 @@ class CypherExecutor internal constructor(
         else -> value
     }
 
+    private fun materializePath(value: QualifiedPath, workTracker: CypherWorkTracker?) = mapOf(
+        GRAPH_ID_PROPERTY to value.graphId,
+        "length" to value.edges.size,
+        "nodes" to value.nodes.mapIndexed { index, node ->
+            if ((index and CANCELLATION_POLL_MASK) == 0) workTracker?.checkCancelled()
+            materializeValue(node, workTracker)
+        },
+        "relationships" to value.edges.mapIndexed { index, edge ->
+            if ((index and CANCELLATION_POLL_MASK) == 0) workTracker?.checkCancelled()
+            materializeValue(edge, workTracker)
+        }
+    )
+
     private fun materializeValue(value: Any?): Any? = when (value) {
         is MethodValue -> value.properties()
+        is RelationshipEndpoint -> materializeValue(value.read())
         is GraphiteNode -> nodeToMap(value).withDeclaredProperties(value, pipeline.defaultGraph)
-        is QualifiedNode -> nodeToMap(value.node).withDeclaredProperties(value.node, value.graph) + mapOf(
+        is QualifiedNode -> value.node.let { nodeToMap(it).withDeclaredProperties(it, value.graph) } + mapOf(
             GRAPH_ID_PROPERTY to value.graphId,
             ELEMENT_ID_PROPERTY to value.elementId,
             QUALIFIED_ID_PROPERTY to value.elementId

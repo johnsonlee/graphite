@@ -1,5 +1,7 @@
 package io.johnsonlee.graphite.cypher
 
+import io.johnsonlee.graphite.graph.RelationshipEndpointSource
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
 import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.core.LegacyEdgeVocabulary
 import io.johnsonlee.graphite.core.Node
@@ -35,5 +37,9 @@ internal fun matchesEdgeTypes(edge: Edge, types: List<String>): Boolean =
     types.isEmpty() || types.any { LegacyEdgeVocabulary.matches(edge, it) }
 
 /** When a persisted arc is consumed, inspect its actual endpoint before applying residual predicates. */
-internal fun Graph.persistedEndpoint(id: NodeId, tracker: CypherWorkTracker?): Node? =
-    if (this is PersistedNodeIntegrity) readQueryNode(this, id, referenced = true) { tracker?.checkCancelled() } else null
+internal fun Graph.persistedEndpoint(id: NodeId, tracker: CypherWorkTracker?): RelationshipEndpoint? = when (this) {
+    is RelationshipEndpointSource -> endpoint(id) { tracker?.checkCancelled() }?.also(RelationshipEndpoint::checkFrame)
+        ?: throw GraphIntegrityException("Stored relationship refers to absent node ${id.value}")
+    is PersistedNodeIntegrity -> readQueryNode(this, id, referenced = true) { tracker?.checkCancelled() }?.asEndpoint()
+    else -> null
+}

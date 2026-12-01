@@ -929,7 +929,7 @@ impl PartitionPlan {
                         Ok(layout) if layout.current_unique => {}
                         Ok(_) => return None,
                         Err(crate::CypherError::Integrity { .. }) if bounded_distinct => {
-                            return None
+                            return None;
                         }
                         Err(error) => {
                             ex.note_access_failure(error);
@@ -1836,7 +1836,9 @@ fn sweep_edges(
             if polled & 1023 == 0 {
                 ex.cancel.check()?;
             }
-            ex.validate_traversal_reference(source, id, &mut fixed)?;
+            let origin = NodeRef { source, id };
+            ex.candidate_kind(origin)?;
+            let mut checked_origin = false;
             fixed()?;
             let (targets, labels) = src.neighbor_slices(id, direction != Direction::Outgoing)?;
             for (pos, (&other, &label)) in targets.iter().zip(labels).enumerate() {
@@ -1858,7 +1860,11 @@ fn sweep_edges(
                 if *ok == 2 {
                     continue;
                 }
-                ex.validate_traversal_reference(source, other, &mut fixed)?;
+                if !checked_origin {
+                    ex.endpoint_kind(origin, &mut fixed)?;
+                    checked_origin = true;
+                }
+                ex.endpoint_kind(NodeRef { source, id: other }, &mut fixed)?;
                 let tag_b = tag_of.get(other);
                 if tag_b == NO_TAG {
                     continue;

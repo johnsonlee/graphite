@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.cypher
 
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.graph.Graph
 import java.util.LinkedHashMap
@@ -144,7 +145,7 @@ private constructor(
     private fun evaluatePredicate(expr: CypherExpr.PredicateFunction, bindings: Map<String, Any?>): Any? {
         val plan = dynamicPropertyContainsCache.get(expr)
         val target = plan?.let { bindings[it.nodeVariable] }
-        val nodeTarget = target is Node || target is QualifiedNode || target is MethodValue
+        val nodeTarget = target is Node || target is RelationshipEndpoint || target is QualifiedNode || target is MethodValue
         // The legacy evaluator resolves parameters from the inner ANY binding when
         // no explicit parameter resolver was supplied. Preserve iterator shadowing.
         val shadowedParameter = parameterResolver == null && (plan?.term as? CypherExpr.Parameter)?.name == plan?.keyVariable

@@ -1,9 +1,13 @@
 package io.johnsonlee.graphite.cypher
 
+import io.johnsonlee.graphite.core.Node
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
 import java.math.BigDecimal
 
 internal fun cypherEquals(left: Any?, right: Any?): Boolean? = when {
     left == null || right == null -> null
+    left is RelationshipEndpoint || right is RelationshipEndpoint ->
+        (if (left is RelationshipEndpoint) left.read() else left) == (if (right is RelationshipEndpoint) right.read() else right)
     left is Number && right is Number -> cypherNumbersEqual(left, right)
     left is List<*> && right is List<*> -> cypherListsEqual(left, right)
     left is Map<*, *> && right is Map<*, *> -> cypherMapsEqual(left, right)
@@ -56,6 +60,7 @@ internal fun Number.toExactLongOrNull(): Long? = when {
 
 internal fun cypherValueKey(value: Any?): Any = when (value) {
     null -> CypherNullKey
+    is RelationshipEndpoint -> value.read()
     is Number -> {
         val doubleValue = value.toDouble()
         if (doubleValue.isFinite()) CypherNumberKey(value.toCypherBigDecimal().stripTrailingZeros())
@@ -79,7 +84,7 @@ internal fun cypherValueKey(value: Any?): Any = when (value) {
 }
 
 internal fun requiresCypherNormalization(value: Any?): Boolean = when (value) {
-    is Number -> true
+    is Number, is Node, is RelationshipEndpoint -> true
     is List<*> -> value.any(::requiresCypherNormalization)
     is Map<*, *> -> value.entries.any { (key, item) ->
         requiresCypherNormalization(key) || requiresCypherNormalization(item)

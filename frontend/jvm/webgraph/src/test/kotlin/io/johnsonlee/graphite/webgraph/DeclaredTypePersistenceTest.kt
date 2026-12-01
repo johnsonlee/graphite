@@ -439,9 +439,13 @@ class DeclaredTypePersistenceTest {
                     assertEquals(listOf("java.util.List<java.lang.String>"), row["m.generic_parameter_types"])
                     assertEquals(types.info(first), row["m.return_type_info"])
                     val field = executor.execute(
-                        "MATCH (f:FieldNode) WHERE f.name = 'complex' RETURN f.generic_type"
+                        "MATCH (f:FieldNode) WHERE f.name = 'complex' " +
+                            "RETURN f.generic_type, properties(f).generic_type AS declared, f.type_info, properties(f).type_info AS info"
                     ).rows.single()
                     assertEquals("java.util.Map<java.lang.String, java.util.List<? super java.lang.Number[]>>", field["f.generic_type"])
+                    assertEquals(field["f.generic_type"], field["declared"])
+                    assertNotNull(field["f.type_info"])
+                    assertEquals(field["f.type_info"], field["info"])
                     val stringFields = executor.execute(
                         "MATCH (f:FieldNode) WHERE f.generic_type CONTAINS 'String' RETURN f.name LIMIT 20"
                     ).rows.map { it["f.name"] }.toSet()

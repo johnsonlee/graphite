@@ -172,7 +172,7 @@ impl HopPlan {
                             }
                             if rel_type_matches(types, &edge) {
                                 let id = if incoming { edge.from } else { edge.to };
-                                ex.validate_node_reference(NodeRef { source, id })?;
+                                ex.reference_kind(NodeRef { source, id })?;
                                 out.push(id);
                             }
                         }

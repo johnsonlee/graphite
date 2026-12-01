@@ -22,7 +22,7 @@ internal class NodePatternMatcher(
         trackSegments: Boolean
     ): List<Map<String, Any?>> {
         val results = mutableListOf<Map<String, Any?>>()
-        for (candidate in nodeElementCandidates(nodePattern, existingBindings)) {
+        for (candidate in nodeElementCandidates(nodePattern, existingBindings, forExpansion = navigate)) {
             val bindings = bindNodeCandidate(
                 candidate,
                 nodePattern,
@@ -44,7 +44,7 @@ internal class NodePatternMatcher(
         candidateSources: List<CypherGraph> = sources,
         navigate: Boolean,
         trackSegments: Boolean
-    ): Sequence<Map<String, Any?>> = nodeElementCandidates(nodePattern, existingBindings, candidateSources)
+    ): Sequence<Map<String, Any?>> = nodeElementCandidates(nodePattern, existingBindings, candidateSources, navigate)
         .mapNotNull { candidate ->
             bindNodeCandidate(
                 candidate,
@@ -58,7 +58,8 @@ internal class NodePatternMatcher(
     fun nodeElementCandidates(
         nodePattern: PatternElement.NodePattern,
         existingBindings: Map<String, Any?>,
-        candidateSources: List<CypherGraph> = sources
+        candidateSources: List<CypherGraph> = sources,
+        forExpansion: Boolean = false
     ): Sequence<Any> {
         val methodSource = nodePattern.labels.any(MethodQueryExecutor::isMethodLabel)
         val nodeClass = if (methodSource) Node::class.java else resolveNodeClass(nodePattern.labels)
@@ -71,7 +72,7 @@ internal class NodePatternMatcher(
             val matchesSource = if (methodSource) {
                 existing is MethodValue
             } else {
-                nodeValue(existing)?.let(nodeClass::isInstance) == true
+                nodeType(existing)?.let(nodeClass::isAssignableFrom) == true
             }
             if (existing != null && matchesSource) {
                 sequenceOf(existing)
@@ -81,7 +82,7 @@ internal class NodePatternMatcher(
         } else if (methodSource) {
             graphAccess.methodCandidates()
         } else {
-            graphAccess.nodeCandidates(nodeClass, candidateSources)
+            graphAccess.nodeCandidates(nodeClass, candidateSources, forExpansion)
         }
     }
 
@@ -135,10 +136,10 @@ internal class NodePatternMatcher(
         value: Any,
         bindings: Map<String, Any?>
     ): Map<String, Any?>? {
-        val node = nodeValue(value) ?: return null
-        val matchesClass = resolveNodeClass(targetPattern.labels)?.isInstance(node) == true
+        val type = nodeType(value) ?: return null
+        val matchesClass = resolveNodeClass(targetPattern.labels)?.isAssignableFrom(type) == true
         val matchesBinding = targetPattern.variable == null || !bindings.containsKey(targetPattern.variable) ||
-            bindings[targetPattern.variable] == value
+            cypherEquals(bindings[targetPattern.variable], value) == true
         return if (matchesClass && matchesBinding && matchesNodeConstraints(value, targetPattern, bindings)) {
             bindings.toMutableMap().apply {
                 this[INTERNAL_CURRENT_NODE_KEY] = value
@@ -160,8 +161,8 @@ internal class NodePatternMatcher(
         return if (value is MethodValue) {
             matchesMethodConstraints(value, pattern, bindings)
         } else {
-            nodeValue(value)?.let { node ->
-                matchesLabels(value, node, pattern.labels) && pattern.properties.all { (key, expression) ->
+            nodeType(value)?.let { type ->
+                matchesLabels(value, type, pattern.labels) && pattern.properties.all { (key, expression) ->
                     cypherEquals(graphAccess.nodeProperty(value, key), context.evaluator.evaluate(expression, bindings)) == true
                 }
             } == true
@@ -176,11 +177,11 @@ internal class NodePatternMatcher(
         value.property(key) == context.evaluator.evaluate(expression, bindings)
     }
 
-    private fun matchesLabels(value: Any, node: Node, labels: List<String>): Boolean {
+    private fun matchesLabels(value: Any, type: Class<out Node>, labels: List<String>): Boolean {
         if (labels.size <= 1) return true
         val nodeLabels = CypherFunctions.labels(value).map { it.lowercase() }.toSet()
         return labels.all { label ->
-            NodePropertyAccessor.resolveNodeLabelOrNull(label)?.isInstance(node) == true || label.lowercase() in nodeLabels
+            NodePropertyAccessor.resolveNodeLabelOrNull(label)?.isAssignableFrom(type) == true || label.lowercase() in nodeLabels
         }
     }
 
@@ -205,19 +206,19 @@ internal class NodePatternMatcher(
         inputs: List<Map<String, Any?>>
     ): List<Map<String, Any?>> {
         val found = seekNode(elementId) ?: return emptyList()
-        return resolveNodeClass(pattern.labels)?.takeIf { it.isInstance(found.second) }?.let {
+        return resolveNodeClass(pattern.labels)?.takeIf { it.isAssignableFrom(nodeType(found)) }?.let {
             projectSeekBindings(found, pattern, variable, where, inputs)
         }.orEmpty()
     }
 
     private fun projectSeekBindings(
-        found: Pair<CypherGraph, Node>,
+        found: Any,
         pattern: PatternElement.NodePattern,
         variable: String,
         where: CypherClause.Where,
         inputs: List<Map<String, Any?>>
     ): List<Map<String, Any?>> {
-        val candidate = graphAccess.nodeValue(found.first, found.second)
+        val candidate = found
         val rows = mutableListOf<Map<String, Any?>>()
         for (input in inputs) {
             if (!matchesNodeConstraints(candidate, pattern, input)) continue
@@ -246,22 +247,22 @@ internal class NodePatternMatcher(
     }
 
 
-    fun seekNode(elementId: String): Pair<CypherGraph, Node>? =
+    fun seekNode(elementId: String): Any? =
         if (qualified) seekQualifiedNode(elementId) else seekLocalNode(elementId)
 
-    private fun seekLocalNode(elementId: String): Pair<CypherGraph, Node>? {
+    private fun seekLocalNode(elementId: String): Any? {
         val id = elementId.toIntOrNull() ?: return null
         val source = sources.single()
-        return graphAccess.trackedNode(source.graph, NodeId(id))?.let { source to it }
+        return graphAccess.trackedNode(source, NodeId(id))
     }
 
-    private fun seekQualifiedNode(elementId: String): Pair<CypherGraph, Node>? {
+    private fun seekQualifiedNode(elementId: String): Any? {
         val separator = elementId.lastIndexOf(':')
         if (separator < 0 || separator == elementId.lastIndex) return null
         val graphId = elementId.substring(0, separator)
         return elementId.substring(separator + 1).toIntOrNull()?.let { id ->
             sources.firstOrNull { it.id == graphId }?.let { source ->
-                graphAccess.trackedNode(source.graph, NodeId(id))?.let { source to it }
+                graphAccess.trackedNode(source, NodeId(id))
             }
         }
     }

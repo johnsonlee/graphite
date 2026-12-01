@@ -71,6 +71,49 @@ fn ok() -> Result<(), &'static str> {
 }
 
 #[test]
+fn endpoint_kind_follows_the_actual_frame_without_certifying_its_values() {
+    let (_dir, mut graph) = fixture();
+    let tag = crate::node::TAG_STRING_CONSTANT;
+    install(&mut graph, &[(3, record(15, tag, &[i32::MAX]))], &[(8, 3)]);
+    assert!(matches!(
+        graph.checked_endpoint_kind(8, || Err("cancel"), ok),
+        Err(NodeReadError::Control("cancel"))
+    ));
+    assert_eq!(graph.checked_endpoint_kind(3, ok, ok).unwrap(), Some(tag));
+    assert_eq!(
+        graph
+            .checked_endpoint_kind(8, ok, || Err("unexpected cold validation"))
+            .unwrap(),
+        Some(tag)
+    );
+    assert!(
+        matches!(graph.checked_node(8, ok), Err(NodeReadError::Invalid { node: Some(8), reason }) if reason.contains("invalid string ID"))
+    );
+    assert!(matches!(
+        graph.checked_endpoint_kind(0, ok, || Err("expired on absence")),
+        Err(NodeReadError::Control("expired on absence"))
+    ));
+    assert_eq!(graph.proven_node_domains(), 0);
+
+    let (_dir, mut graph) = fixture();
+    let mut body = call(0);
+    body[45..49].copy_from_slice(&1i32.to_be_bytes());
+    body.extend(1u32.to_be_bytes());
+    install(
+        &mut graph,
+        &[(0, body), (1, record(1, TAG_INT_CONSTANT, &[41]))],
+        &[],
+    );
+    let end = graph.node_offset(1).unwrap();
+    shift_index_start(&mut graph, 1, end - 1);
+    assert_eq!(
+        graph.checked_endpoint_kind(0, ok, ok).unwrap(),
+        Some(TAG_CALL_SITE_NODE)
+    );
+    assert_eq!(graph.proven_node_domains(), 0);
+}
+
+#[test]
 fn traversal_cadence_only_reuses_positive_semantics_for_the_actual_frame() {
     let (_dir, mut graph) = fixture();
     let mut bytes = call(99);

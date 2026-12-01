@@ -1,0 +1,98 @@
+[
+  [
+    "count",
+    "MATCH (a)-[r]->(b) RETURN count(*) AS c"
+  ],
+  [
+    "histogram",
+    "MATCH (a)-[r]->(b) RETURN labels(a) AS a, type(r) AS t, labels(b) AS b, count(*) AS c ORDER BY c DESC LIMIT 40"
+  ],
+  [
+    "labels",
+    "MATCH (a)-[r]->(b) RETURN labels(a) AS a, type(r) AS t, labels(b) AS b"
+  ],
+  [
+    "property",
+    "MATCH (a:IntConstant)-[:CALL]->(b) RETURN b.value AS v"
+  ],
+  [
+    "nonmatching",
+    "MATCH (a:IntConstant)-[:DATA_FLOW]->(b) RETURN b.value AS v"
+  ],
+  [
+    "isolated",
+    "MATCH (a:StringConstant)-[r]->(b) RETURN count(*) AS c"
+  ],
+  [
+    "count_target",
+    "MATCH (a:IntConstant)-[r]->(b) RETURN count(b) AS v"
+  ],
+  [
+    "id_target",
+    "MATCH (a:IntConstant)-[r]->(b) RETURN id(b) AS v"
+  ],
+  [
+    "type_edge",
+    "MATCH (a:IntConstant)-[r]->(b) RETURN type(r) AS v"
+  ],
+  [
+    "return_edge",
+    "MATCH (a:IntConstant)-[r]->(b) RETURN r AS v"
+  ],
+  [
+    "return_target",
+    "MATCH (a:IntConstant)-[r]->(b) RETURN b AS v"
+  ],
+  [
+    "nested_target",
+    "MATCH (a:IntConstant)-[r]->(b) RETURN {nested:[b]} AS v"
+  ],
+  [
+    "node_identity",
+    "MATCH (b:StringConstant) RETURN labels(b) AS names, id(b) AS node"
+  ],
+  [
+    "rebound_identity",
+    "MATCH (a:IntConstant)-[:CALL]->(b) WITH b MATCH (b) RETURN labels(b) AS names, id(b) AS node"
+  ],
+  [
+    "rebound_property",
+    "MATCH (a:IntConstant)-[:CALL]->(b) WITH b MATCH (b) RETURN b.value AS value"
+  ],
+  [
+    "zero_origin",
+    "MATCH (s:CallSiteNode)-[r]->(t) RETURN count(*) AS c"
+  ],
+  [
+    "reverse_data",
+    "MATCH (s:CallSiteNode)<-[:DATA_FLOW]-(i:IntConstant) RETURN count(*) AS c"
+  ],
+  [
+    "forward_data",
+    "MATCH (i:IntConstant)-[:DATA_FLOW]->(s:CallSiteNode) RETURN count(*) AS c"
+  ],
+  [
+    "reverse_call",
+    "MATCH (s:CallSiteNode)<-[:CALL]-(t) RETURN count(*) AS c"
+  ],
+  [
+    "path_id",
+    "MATCH p=(i:IntConstant)-[:CALL]->(t:StringConstant) RETURN id(nodes(p)[1]) AS v"
+  ],
+  [
+    "path_labels",
+    "MATCH p=(i:IntConstant)-[:CALL]->(t:StringConstant) RETURN labels(nodes(p)[1]) AS v"
+  ],
+  [
+    "path_length",
+    "MATCH p=(i:IntConstant)-[:CALL]->(t:StringConstant) RETURN length(p) AS v"
+  ],
+  [
+    "whole_path",
+    "MATCH p=(i:IntConstant)-[:CALL]->(t:StringConstant) RETURN p AS v"
+  ],
+  [
+    "rel_residual",
+    "MATCH (i:IntConstant)-[:CALL {virtual:true}]->(t) RETURN t AS result"
+  ]
+]

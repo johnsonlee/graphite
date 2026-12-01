@@ -1,5 +1,7 @@
 package io.johnsonlee.graphite.cypher
 
+import io.johnsonlee.graphite.graph.RelationshipEndpointSource
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
 import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.core.ParameterNode
 import io.johnsonlee.graphite.core.ReturnNode
@@ -41,9 +43,16 @@ internal class WorkTrackingSequence<T>(
 
 internal data class NodeCursor(
     val source: CypherGraph,
-    val node: Node,
+    val id: NodeId,
     val value: Any
-)
+) {
+    fun checkFrame() {
+        when (value) {
+            is RelationshipEndpoint -> value.checkFrame()
+            is QualifiedNode -> value.endpoint.checkFrame()
+        }
+    }
+}
 
 internal data class EdgeCursor(
     val source: CypherGraph,
@@ -65,7 +74,7 @@ internal class PipelineGraphAccess(
         edgeClass: Class<out Edge>?
     ): Sequence<EdgeCursor> {
         val graph = node.source.graph
-        val nodeId = node.node.id
+        val nodeId = node.id
         val tracked = context.workTrackingEnabled && context.workTracker != null
         val edges = when (direction) {
             Direction.OUTGOING ->
@@ -114,17 +123,27 @@ internal class PipelineGraphAccess(
         candidateSources.asSequence().flatMap { source ->
             val prefix = source.id + ":"
             val lookup = (source.graph as? NodeIdCandidateLookup)?.takeUnless { prefix.contains(needle) }
-            val candidates = if (lookup == null) null else {
+            if (lookup == null) nodeCandidates(nodeClass, listOf(source)) else {
                 val text = StringBuilder(prefix)
                 val predicate = IntPredicate { id ->
                     text.setLength(prefix.length)
                     text.append(id)
                     text.indexOf(needle) >= 0
                 }
-                (source.graph as? PersistedNodeIntegrity)?.checkedNodes(nodeClass, predicate, tracker) { tracker?.checkCancelled() }
-                    ?: lookup.nodesMatchingId(nodeClass, predicate, tracker)
+                val graph = source.graph
+                if (graph is RelationshipEndpointSource) {
+                    graph.endpoints(nodeClass, predicate, tracker) { tracker?.checkCancelled() }.map {
+                        it.checkFrame()
+                        endpointValue(source, it)
+                    }
+                } else {
+                    val nodes = (graph as? PersistedNodeIntegrity)?.checkedNodes(nodeClass, predicate, tracker) {
+                        tracker?.checkCancelled()
+                    }
+                        ?: lookup.nodesMatchingId(nodeClass, predicate, tracker)
+                    nodes?.map { nodeValue(source, it) } ?: nodeCandidates(nodeClass, listOf(source))
+                }
             }
-            (candidates ?: trackWork(source.graph.queryNodes(nodeClass, tracker), tracker)).map { node -> nodeValue(source, node) }
         }
         }
     }
@@ -180,14 +199,18 @@ internal class PipelineGraphAccess(
         }
     }
 
-    fun <T : Node> nodeCandidates(
-        type: Class<T>,
-        candidateSources: List<CypherGraph> = sources
-    ): Sequence<Any> =
-        candidateSources.asSequence().flatMap { source ->
-            val tracker = context.workTracker
-            trackWork(source.graph.queryNodes(type, tracker)).map { node -> nodeValue(source, node) }
-        }
+    fun nodeCandidates(
+        type: Class<out Node>, candidateSources: List<CypherGraph> = sources, forExpansion: Boolean = false
+    ): Sequence<Any> = candidateSources.asSequence().flatMap { source ->
+        val graph = source.graph
+        val tracker = context.workTracker
+        if (graph is RelationshipEndpointSource) {
+            trackWork(graph.endpoints(type, null, null) { tracker?.checkCancelled() }).map {
+                if (!forExpansion) it.checkFrame()
+                endpointValue(source, it)
+            }
+        } else trackWork(graph.queryNodes(type, tracker)).map { node -> nodeValue(source, node) }
+    }
 
     fun methodCandidates(): Sequence<Any> {
         val tracker = if (context.workTrackingEnabled) context.workTracker else null
@@ -212,10 +235,16 @@ internal class PipelineGraphAccess(
         }
     }
 
-    fun trackedNode(graph: Graph, nodeId: NodeId, referenced: Boolean = false): Node? {
+    fun trackedNode(source: CypherGraph, nodeId: NodeId): Any? {
         val tracker = context.workTracker
         if (context.workTrackingEnabled) tracker?.consume()
-        return readQueryNode(graph, nodeId, referenced) { tracker?.checkCancelled() }
+        val graph = source.graph
+        return if (graph is RelationshipEndpointSource) {
+            graph.endpoint(nodeId) { tracker?.checkCancelled() }?.let {
+                it.checkFrame()
+                endpointValue(source, it)
+            }
+        } else readQueryNode(graph, nodeId, referenced = false) { tracker?.checkCancelled() }?.let { nodeValue(source, it) }
     }
 
     fun <T : Node> stringPropertyCandidates(
@@ -299,8 +328,9 @@ internal class PipelineGraphAccess(
     )
 
     fun nodeCursor(value: Any?): NodeCursor? = when (value) {
-        is QualifiedNode -> NodeCursor(CypherGraph(value.graphId, value.graph), value.node, value)
-        is Node -> NodeCursor(sources.single(), value, value)
+        is QualifiedNode -> NodeCursor(CypherGraph(value.graphId, value.graph), value.endpoint.id, value)
+        is RelationshipEndpoint -> NodeCursor(sources.single(), value.id, value)
+        is Node -> NodeCursor(sources.single(), value.id, value)
         else -> null
     }
 
@@ -312,13 +342,17 @@ internal class PipelineGraphAccess(
 
     fun nodeProperty(value: Any, property: String): Any? = when (value) {
         is MethodValue -> value.property(property)
-        is QualifiedNode -> when (property) {
-            GRAPH_ID_PROPERTY -> value.graphId
-            ELEMENT_ID_PROPERTY, QUALIFIED_ID_PROPERTY -> value.elementId
-            else -> NodePropertyAccessor.getProperty(value.node, property, value.graph)
-        }
+        is RelationshipEndpoint -> value.property(property, defaultGraph)
+        is QualifiedNode -> value.property(property)
         is Node -> NodePropertyAccessor.getProperty(value, property, defaultGraph)
         else -> null
     }
 
+}
+
+
+internal fun PipelineGraphAccess.endpointValue(source: CypherGraph, endpoint: RelationshipEndpoint): Any = when {
+    qualified -> QualifiedNode(source.id, source.graph, endpoint)
+    source.graph is RelationshipEndpointSource -> endpoint
+    else -> endpoint.read()
 }

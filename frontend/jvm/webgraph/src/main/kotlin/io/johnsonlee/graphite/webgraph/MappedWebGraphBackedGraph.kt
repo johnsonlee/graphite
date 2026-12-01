@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.webgraph
 
+import io.johnsonlee.graphite.graph.RelationshipEndpointSource
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
@@ -33,6 +34,7 @@ import java.util.function.IntPredicate
 internal class MappedWebGraphBackedGraph private constructor(internal val context: MappedGraphContext) :
     Graph by context.graphCapabilities,
     PersistedNodeIntegrity,
+    RelationshipEndpointSource,
     EnumValueIndexSource by context.graphCapabilities,
     NodePropertyTextCandidates by context.nodeCapabilities,
     NodeIdCandidateLookup by context.nodeCapabilities,
@@ -77,6 +79,11 @@ internal class MappedWebGraphBackedGraph private constructor(internal val contex
     ): Sequence<Node> = context.checkedNodes(type, posting, inspected, check)
 
     override fun checkedNodeCount(type: Class<out Node>, check: () -> Unit): Long = context.checkedNodeCount(type, check)
+
+    override fun endpoint(id: NodeId, check: () -> Unit) = context.endpoint(id, check)
+
+    override fun endpoints(type: Class<out Node>, posting: IntPredicate?, inspected: GraphWorkConsumer?, check: () -> Unit) =
+        context.endpoints(type, posting, inspected, check)
 
     override fun checkedNode(id: NodeId, check: () -> Unit): Node? = context.node(id, check)
 

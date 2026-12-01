@@ -537,6 +537,29 @@ impl FrameAttempt<'_> {
         }
     }
 
+    /// Structural proof for this physical occurrence, independent of its value references.
+    fn check_framing(
+        &self,
+        graph: &Graph,
+        ordinal: usize,
+        frame: &[u8],
+        control: &dyn FactControl,
+    ) -> Result<(), NodeDecodeError> {
+        if self.framing_proven(ordinal) {
+            return Ok(());
+        }
+        Node::validate_legacy_frame(frame, graph.node_version(), None, control).inspect_err(
+            |source| {
+                self.check_extent(graph, ordinal, source, control);
+            },
+        )?;
+        control
+            .checkpoint(1, 0)
+            .map_err(|_| NodeDecodeError::Interrupted)?;
+        self.publish_framing(ordinal);
+        Ok(())
+    }
+
     fn ordinal(
         &self,
         graph: &Graph,
@@ -616,25 +639,12 @@ impl FrameReferences for References<'_> {
                 source: Box::new(source),
             })?
             .ok_or(NodeDecodeError::MissingReference(id))?;
-        if self.frames.framing_proven(ordinal) {
-            return Ok(());
-        }
-        // Validate the referenced record's framing, without recursively following cycles.
-        Node::validate_legacy_frame(frame, self.graph.node_version(), None, self.control).map_err(
-            |source| {
-                self.frames
-                    .check_extent(self.graph, ordinal, &source, self.control);
-                NodeDecodeError::Reference {
-                    id,
-                    source: Box::new(source),
-                }
-            },
-        )?;
-        self.control
-            .checkpoint(1, 0)
-            .map_err(|_| NodeDecodeError::Interrupted)?;
-        self.frames.publish_framing(ordinal);
-        Ok(())
+        self.frames
+            .check_framing(self.graph, ordinal, frame, self.control)
+            .map_err(|source| NodeDecodeError::Reference {
+                id,
+                source: Box::new(source),
+            })
     }
 }
 
@@ -797,26 +807,95 @@ impl Graph {
         mut fixed: impl FnMut() -> Result<(), E>,
         mut exact: impl FnMut() -> Result<(), E>,
     ) -> Result<bool, NodeReadError<E>> {
+        self.traversal_kind::<true, E>(id, &mut fixed, &mut exact)
+            .map(|tag| tag.is_some())
+    }
+
+    /// Resolve the actual header of a candidate occurrence before any matching arc is known.
+    /// Checking its physical lookup boundary does not certify the rest of its record.
+    pub fn checked_candidate_kind<E>(
+        &self,
+        id: NodeId,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<u8>, NodeReadError<E>> {
+        check().map_err(NodeReadError::Control)?;
+        let Some(stored) = self.stored_node_offset(id) else {
+            check().map_err(NodeReadError::Control)?;
+            return Ok(None);
+        };
+        let result = self.with_required_frames(&mut check, |attempt, _| {
+            attempt
+                .ordinal(self, id, stored)
+                .map_err(|e| decode_error(Some(id), e))?;
+            self.lookup_endpoint_tag(id)
+        });
+        if !matches!(result, Err(NodeReadError::Control(_))) {
+            check().map_err(NodeReadError::Control)?;
+        }
+        result
+    }
+
+    /// Resolve an endpoint's actual tag and validate the complete physical frame.
+    /// String IDs and referenced node values are checked when a consumer reads the record.
+    pub fn checked_endpoint_kind<E>(
+        &self,
+        id: NodeId,
+        mut fixed: impl FnMut() -> Result<(), E>,
+        mut exact: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<u8>, NodeReadError<E>> {
+        self.traversal_kind::<false, E>(id, &mut fixed, &mut exact)
+    }
+
+    fn traversal_kind<const VALUES: bool, E>(
+        &self,
+        id: NodeId,
+        fixed: &mut impl FnMut() -> Result<(), E>,
+        exact: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<u8>, NodeReadError<E>> {
         let result = (|| {
             fixed().map_err(NodeReadError::Control)?;
             if let Some(stored) = self.stored_node_offset(id) {
-                let frames = self.checked_frames(&mut exact)?;
+                let frames = self.checked_frames(exact)?;
                 let attempt = FrameAttempt {
                     frames,
                     disputed: Cell::new(None),
                 };
                 if let Ok(ordinal) = attempt.ordinal(self, id, stored) {
-                    if frames.semantic_proven(ordinal) {
+                    if (VALUES && frames.semantic_proven(ordinal))
+                        || (!VALUES && frames.framing_proven(ordinal))
+                    {
                         fixed().map_err(NodeReadError::Control)?;
-                        return Ok(true);
+                        return Ok(Some(frames.tags[ordinal]));
                     }
                 }
             }
             // Only the fixed-size entry uses the cadence. Delegate all variable
             // work, recovery and the cold exit to the ordinary record reader.
             fixed().map_err(NodeReadError::Control)?;
-            self.read_record_after_entry(id, &mut exact, |_| Ok(()))
-                .map(|r| r.is_some())
+            if VALUES {
+                return self.read_record_after_entry(id, exact, |frame| Ok(frame[4]));
+            }
+            if self.stored_node_offset(id).is_none() {
+                exact().map_err(NodeReadError::Control)?;
+                return Ok(None);
+            }
+            self.with_required_frames(exact, |attempt, check| {
+                let (ordinal, frame) = attempt
+                    .frame_with_ordinal(self, id)
+                    .map_err(|e| decode_error(Some(id), e))?
+                    .expect("present immutable slot");
+                let control = Control {
+                    check: RefCell::new(&mut *check),
+                    error: RefCell::new(None),
+                };
+                let result = attempt.check_framing(self, ordinal, frame, &control);
+                if let Some(error) = control.error.into_inner() {
+                    return Err(NodeReadError::Control(error));
+                }
+                result.map_err(|e| decode_error(Some(id), e))?;
+                check().map_err(NodeReadError::Control)?;
+                Ok(Some(frame[4]))
+            })
         })();
         if matches!(
             result,

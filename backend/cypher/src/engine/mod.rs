@@ -522,7 +522,7 @@ impl Executor {
 
 impl GraphContext for Executor {
     fn validate_value_access(&self, value: &Value) -> CypherResult<()> {
-        self.validate_result_nodes(value)
+        self.check_value_nodes(value, false)
     }
     fn pattern_rows(
         &self,
@@ -592,28 +592,26 @@ impl GraphContext for Executor {
                 .and_then(|n| n.properties.get(key).cloned())
                 .unwrap_or(Value::Null);
         }
-        // Dynamic references can reach this getter without a MATCH domain proof.
-        // Reuse the checked storage proof without materializing a Node.
-        if !self.node_reference_valid(node) {
-            return Value::Null;
-        }
-        // The id is the reference itself: no record to decode, but a reference that
-        // no record backs (a phantom type-index entry) has no properties at all.
-        if key == "id" {
-            return if self.graph(node.source).has_node(node.id) {
-                Value::Int(i64::from(node.id))
-            } else {
-                Value::Null
+        let identity = key == "id"
+            || (self.cross
+                && matches!(
+                    key,
+                    props::GRAPH_ID_PROPERTY
+                        | props::ELEMENT_ID_PROPERTY
+                        | props::QUALIFIED_ID_PROPERTY
+                ));
+        if identity {
+            if self.kind_for_access(node).is_none() {
+                return Value::Null;
+            }
+            return match key {
+                "id" => Value::Int(i64::from(node.id)),
+                props::GRAPH_ID_PROPERTY => Value::str(self.graph_id(node.source)),
+                _ => Value::str(self.element_id(node)),
             };
         }
-        if self.cross {
-            match key {
-                props::GRAPH_ID_PROPERTY => return Value::str(self.graph_id(node.source)),
-                props::ELEMENT_ID_PROPERTY | props::QUALIFIED_ID_PROPERTY => {
-                    return Value::str(self.element_id(node))
-                }
-                _ => {}
-            }
+        if !self.node_reference_valid(node) {
+            return Value::Null;
         }
         if key == "value" {
             if let Some(value) = self.graph(node.source).int_constant_value(node.id) {
@@ -771,10 +769,7 @@ impl GraphContext for Executor {
         if self.property_graph.is_some() {
             return Vec::new();
         }
-        if !self.node_reference_valid(node) {
-            return Vec::new();
-        }
-        match self.graph(node.source).node_tag(node.id) {
+        match self.kind_for_access(node) {
             Some(tag) => props::node_labels(tag),
             None => Vec::new(),
         }
@@ -783,10 +778,7 @@ impl GraphContext for Executor {
         if self.property_graph.is_some() {
             return "Node";
         }
-        if !self.node_reference_valid(node) {
-            return "Node";
-        }
-        match self.graph(node.source).node_tag(node.id) {
+        match self.kind_for_access(node) {
             Some(tag) => graphite_storage::node::tag_type_name(tag),
             None => "Node",
         }

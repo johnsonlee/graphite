@@ -112,7 +112,11 @@ internal class ExploreNodeIntegrityTest : ExploreCommandTestSupport() {
         val dir = root.resolve("graph")
         try {
             val call = CallSiteNode(NodeId(3), bazMethod, bazMethod, null, null, emptyList())
-            GraphStore.save(DefaultGraph.Builder().addNode(IntConstant(NodeId(0), 42)).addNode(call).build(), dir)
+            GraphStore.save(DefaultGraph.Builder().apply {
+                addNode(IntConstant(NodeId(0), 42))
+                addNode(call)
+                addEdge(CallEdge(NodeId(0), call.id, isVirtual = false))
+            }.build(), dir)
             val offsets = ByteBuffer.wrap(Files.readAllBytes(dir.resolve("graph.nodeoffsets")))
             val start = offsets.getLong(8 + 3 * Long.SIZE_BYTES) - 1
             RandomAccessFile(dir.resolve("graph.nodedata").toFile(), "rw").use {
@@ -139,6 +143,20 @@ internal class ExploreNodeIntegrityTest : ExploreCommandTestSupport() {
                         val result = JsonParser.parseString(body).asJsonObject
                         assertEquals("cypher_integrity_failed", result["code"].asString)
                         assertFalse(result.has("rows"))
+                    }
+                    val noArcs = listOf(
+                        "(s:CallSiteNode)-[r]->(t)",
+                        "(s:CallSiteNode)<-[:DATA_FLOW]-(t:IntConstant)",
+                        "(t:IntConstant)-[:DATA_FLOW]->(s:CallSiteNode)"
+                    )
+                    for (pattern in noArcs) {
+                        val query = "MATCH $pattern RETURN count(*) AS c"
+                        val (code, response) = post(port, "/api/cypher", gson.toJson(mapOf("query" to query)))
+                        assertEquals(200, code, response)
+                        assertEquals(0.0, singleCypherValue(response))
+                    }
+                    assertFailsWith<GraphIntegrityException> {
+                        CypherExecutor(graph).execute("MATCH (s:CallSiteNode)<-[:CALL]-(t) RETURN count(*)")
                     }
                     val capped = "UNWIND [1,2,3] AS value RETURN value UNION ALL MATCH (n:CallSiteNode) RETURN n.caller_name AS value"
                     val (status, body) = post(port, "/api/cypher?limit=1", gson.toJson(mapOf("query" to capped)))
@@ -231,7 +249,7 @@ internal class ExploreNodeIntegrityTest : ExploreCommandTestSupport() {
     }
 
     @Test
-    fun `consuming a matching relationship validates its physical target before edge and node property filters`() {
+    fun `relationship traversal validates framing and reads target properties on demand`() {
         val root = Files.createTempDirectory("checked-relationship-payload")
         val dir = root.resolve("graph")
         try {
@@ -257,7 +275,26 @@ internal class ExploreNodeIntegrityTest : ExploreCommandTestSupport() {
                     "$start[:CALL {virtual:true}]->(t:IntConstant) RETURN t LIMIT 1",
                     "$start[:CALL {virtual:true}]->(t:IntConstant) RETURN DISTINCT t",
                     "$start[:CALL*1..2 {virtual:true}]->(t:IntConstant) RETURN t LIMIT 1"
-                )) assertFailsWith<GraphIntegrityException> { executor.execute(query) }
+                )) assertEquals(emptyList(), executor.execute(query).rows)
+                val call = "$start[:CALL]->(t:StringConstant)"
+                assertEquals(listOf(2), executor.execute("$call RETURN id(t) AS i").rows.map { row -> row["i"] })
+                assertEquals(listOf("StringConstant", "Constant"),
+                    executor.execute("$call RETURN labels(t) AS l").rows.single()["l"])
+                val path = "MATCH p=(s:IntConstant)-[:CALL]->(t:StringConstant)"
+                assertEquals(2, executor.execute("$path RETURN id(nodes(p)[1]) AS i").rows.single()["i"])
+                assertEquals(listOf("StringConstant", "Constant"),
+                    executor.execute("$path RETURN labels(nodes(p)[1]) AS l").rows.single()["l"])
+                assertFailsWith<GraphIntegrityException> { executor.execute("$path RETURN p") }
+                val standalone = "MATCH (t:StringConstant) RETURN id(t) AS i"
+                assertEquals(listOf(1, 2), executor.execute(standalone).rows.map { row -> row["i"] })
+                val rebound = "$call WITH t MATCH (t) RETURN id(t) AS i, labels(t) AS l"
+                assertEquals(listOf(mapOf("i" to 2, "l" to listOf("StringConstant", "Constant"))), executor.execute(rebound).rows)
+                val cross = CrossGraphCypherExecutor(listOf(CypherGraph("one", it.graph), CypherGraph("two", it.graph)))
+                val qualified = cross.execute("$call RETURN elementId(t) AS i ORDER BY i")
+                assertEquals(listOf("one:2", "two:2"), qualified.rows.map { row -> row["i"] })
+                for (projection in listOf("t.value", "t", "{nested:[t]}")) {
+                    assertFailsWith<GraphIntegrityException> { executor.execute("$call RETURN $projection") }
+                }
             }
         } finally { root.toFile().deleteRecursively() }
     }

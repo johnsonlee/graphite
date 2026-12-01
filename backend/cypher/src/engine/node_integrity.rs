@@ -135,18 +135,21 @@ impl super::Source {
 }
 
 impl Executor {
+    fn source_for_node(&self, node: NodeRef) -> CypherResult<&super::Source> {
+        self.sources
+            .get(node.source as usize)
+            .ok_or_else(|| CypherError::Integrity {
+                graph: format!("source:{}", node.source),
+                node: Some(node.id),
+                reason: "node source is outside this executor".into(),
+            })
+    }
+
     pub(super) fn checked_legacy_node(
         &self,
         node: NodeRef,
     ) -> CypherResult<Option<graphite_storage::Node>> {
-        let source =
-            self.sources
-                .get(node.source as usize)
-                .ok_or_else(|| CypherError::Integrity {
-                    graph: format!("source:{}", node.source),
-                    node: Some(node.id),
-                    reason: "node source is outside this executor".into(),
-                })?;
+        let source = self.source_for_node(node)?;
         source
             .graph
             .checked_node(node.id, || self.cancel.integrity_checkpoint())
@@ -155,14 +158,7 @@ impl Executor {
 
     /// Validate an explicit reference without materializing its node or properties.
     pub(super) fn validate_node_reference(&self, node: NodeRef) -> CypherResult<()> {
-        let source =
-            self.sources
-                .get(node.source as usize)
-                .ok_or_else(|| CypherError::Integrity {
-                    graph: format!("source:{}", node.source),
-                    node: Some(node.id),
-                    reason: "node source is outside this executor".into(),
-                })?;
+        let source = self.source_for_node(node)?;
         if source
             .graph
             .validate_node_record(node.id, || self.cancel.integrity_checkpoint())
@@ -192,6 +188,36 @@ impl Executor {
         }
     }
 
+    pub(super) fn candidate_kind(&self, node: NodeRef) -> CypherResult<u8> {
+        let src = self.source_for_node(node)?;
+        src.graph
+            .checked_candidate_kind(node.id, || self.cancel.integrity_checkpoint())
+            .map_err(|error| read_error(&src.id, error))?
+            .ok_or_else(|| self.missing_node_reference(node.source, node.id))
+    }
+
+    pub(super) fn endpoint_kind(
+        &self,
+        node: NodeRef,
+        fixed: impl FnMut() -> CypherResult<()>,
+    ) -> CypherResult<u8> {
+        let src = self.source_for_node(node)?;
+        src.graph
+            .checked_endpoint_kind(node.id, fixed, || self.cancel.integrity_checkpoint())
+            .map_err(|error| read_error(&src.id, error))?
+            .ok_or_else(|| self.missing_node_reference(node.source, node.id))
+    }
+
+    pub(super) fn reference_kind(&self, node: NodeRef) -> CypherResult<u8> {
+        self.endpoint_kind(node, || self.cancel.integrity_checkpoint())
+    }
+
+    pub(super) fn kind_for_access(&self, node: NodeRef) -> Option<u8> {
+        self.reference_kind(node)
+            .map_err(|error| self.note_access_failure(error))
+            .ok()
+    }
+
     pub(super) fn missing_node_reference(&self, source: u32, id: u32) -> CypherError {
         CypherError::Integrity {
             graph: self.sources[source as usize].id.to_string(),
@@ -214,37 +240,48 @@ impl Executor {
     /// Called before publishing values that serialization may dereference, including
     /// values supplied by procedures rather than a MATCH scan.
     pub(super) fn validate_result_nodes(&self, value: &Value) -> CypherResult<()> {
+        self.check_value_nodes(value, true)
+    }
+
+    pub(super) fn check_value_nodes(&self, value: &Value, materialize: bool) -> CypherResult<()> {
         if self.property_graph.is_some() {
             return Ok(());
         }
         match value {
             Value::Node(node) => {
-                self.validate_node_reference(*node)?;
+                if materialize {
+                    self.validate_node_reference(*node)?;
+                } else {
+                    self.reference_kind(*node)?;
+                }
             }
             Value::Rel(rel) if rel.property_id.is_none() => {
                 for id in [rel.edge.from, rel.edge.to] {
-                    self.validate_result_nodes(&Value::Node(NodeRef {
+                    self.reference_kind(NodeRef {
                         source: rel.source,
                         id,
-                    }))?;
+                    })?;
                 }
             }
             Value::Path(path) if path.property_path.is_none() => {
                 for &id in &path.nodes {
-                    self.validate_result_nodes(&Value::Node(NodeRef {
-                        source: path.source,
-                        id,
-                    }))?;
+                    self.check_value_nodes(
+                        &Value::Node(NodeRef {
+                            source: path.source,
+                            id,
+                        }),
+                        materialize,
+                    )?;
                 }
             }
             Value::List(values) => {
                 for value in values.iter() {
-                    self.validate_result_nodes(value)?;
+                    self.check_value_nodes(value, materialize)?;
                 }
             }
             Value::Map(values) => {
                 for value in values.values() {
-                    self.validate_result_nodes(value)?;
+                    self.check_value_nodes(value, materialize)?;
                 }
             }
             _ => {}
@@ -372,7 +409,9 @@ mod tests {
             Arc::new(graphite_storage::Graph::load(&saved.0).unwrap()),
         );
         for length in ["*2", "*1..3", "*"] {
-            let query = format!("MATCH (a:IntConstant)-[{length}]->(b:IntConstant) WHERE id(a) = 0 RETURN b.value LIMIT 1");
+            let query = format!(
+                "MATCH (a:IntConstant)-[{length}]->(b:IntConstant) WHERE id(a) = 0 RETURN b.value LIMIT 1"
+            );
             assert!(
                 matches!(ex.execute(&query, None), Err(CypherError::Integrity { .. })),
                 "{query}"
@@ -946,8 +985,11 @@ mod occurrence_tests {
         let edge = serde_json::json!([{"from":0,"to":1,"kind":"ASSIGN"}]);
         let (_saved, repeated) = occurrence_fixture_with_edges(false, edge.clone(), |_, _| {});
         assert_eq!(
-            values(&repeated, "MATCH (a:CallSite)-[r]->(b) WHERE a.caller_name STARTS WITH 'li' RETURN id(a),id(b)"),
-            vec![vec!["0".to_string(),"1".to_string()];2]
+            values(
+                &repeated,
+                "MATCH (a:CallSite)-[r]->(b) WHERE a.caller_name STARTS WITH 'li' RETURN id(a),id(b)"
+            ),
+            vec![vec!["0".to_string(), "1".to_string()]; 2]
         );
         let (_saved, replacement) = occurrence_fixture_with_edges(true, edge, |_, _| {});
         assert!(values(

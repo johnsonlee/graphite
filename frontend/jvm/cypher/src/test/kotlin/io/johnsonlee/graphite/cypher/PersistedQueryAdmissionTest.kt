@@ -1,6 +1,7 @@
 package io.johnsonlee.graphite.cypher
 
 import io.johnsonlee.graphite.core.CallSiteNode
+import io.johnsonlee.graphite.core.CallEdge
 import io.johnsonlee.graphite.core.IntConstant
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
@@ -9,6 +10,9 @@ import io.johnsonlee.graphite.graph.DefaultGraph
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.GraphIntegrityException
 import io.johnsonlee.graphite.graph.GraphWorkConsumer
+import io.johnsonlee.graphite.graph.NodeIdCandidateLookup
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
+import io.johnsonlee.graphite.graph.RelationshipEndpointSource
 import io.johnsonlee.graphite.graph.PersistedNodeIntegrity
 import io.johnsonlee.graphite.graph.StringMatchMode
 import io.johnsonlee.graphite.graph.StringPropertyDisjunctionProjection
@@ -19,6 +23,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.test.assertSame
 
 class PersistedQueryAdmissionTest : QueryPipelineTestFixture() {
@@ -57,6 +62,61 @@ class PersistedQueryAdmissionTest : QueryPipelineTestFixture() {
             beforeValidation()
             check()
         }
+    }
+
+    private open class IdReader(graph: Graph) : Reader(graph), NodeIdCandidateLookup {
+        override fun <T : Node> nodesMatchingId(
+            type: Class<T>, predicate: IntPredicate, workConsumer: GraphWorkConsumer?
+        ): Sequence<T>? = null
+    }
+
+    private class EndpointReader(graph: Graph) : IdReader(graph), RelationshipEndpointSource {
+        var frames = 0
+        var values = 0
+
+        override fun endpoint(id: NodeId, check: () -> Unit): RelationshipEndpoint? {
+            check()
+            return backing.node(id)?.let { node ->
+                object : RelationshipEndpoint {
+                    override val id = node.id
+                    override val type = node.javaClass
+                    override fun checkFrame() {
+                        frames++
+                    }
+
+                    override fun read(): Node {
+                        values++
+                        return node
+                    }
+                }
+            }
+        }
+
+        override fun endpoints(
+            type: Class<out Node>, posting: IntPredicate?, inspected: GraphWorkConsumer?, check: () -> Unit
+        ): Sequence<RelationshipEndpoint> = backing.nodes(type).mapNotNull { node ->
+            inspected?.consume()
+            if (posting?.test(node.id.value) == false) null else endpoint(node.id, check)
+        }
+    }
+
+    @Test
+    fun `endpoint enumeration and qualified lookups check frames without decoding identity projections`() {
+        val graph = DefaultGraph.Builder().addNode(IntConstant(NodeId(1), 42))
+            .addEdge(CallEdge(NodeId(1), NodeId(9), isVirtual = false)).build()
+        val reader = EndpointReader(graph)
+        val legacy = IdReader(graph)
+        val budget = CypherExecutionBudget(maxWorkUnits = 1000)
+        val local = CypherExecutor(reader, budget)
+        val cross = CrossGraphCypherExecutor(listOf(CypherGraph("app", reader), CypherGraph("old", legacy)), budget)
+        assertEquals(1, local.execute("MATCH (n:IntConstant) RETURN id(n) AS id").rows.single()["id"])
+        val contains = "MATCH (n) WHERE n.qualifiedId CONTAINS ':1' RETURN n.qualifiedId AS id LIMIT 5"
+        assertEquals(listOf("app:1", "old:1"), cross.execute(contains).rows.map { it["id"] })
+        val exact = "MATCH (n) WHERE elementId(n) = 'app:1' RETURN n.id AS id"
+        assertEquals(1, cross.execute(exact).rows.single()["id"])
+        assertEquals(0, reader.values)
+        assertTrue(reader.frames >= 3)
+        assertFailsWith<GraphIntegrityException> { local.execute("MATCH (n:IntConstant)-[:CALL]->(t) RETURN id(t)") }
     }
 
     @Test

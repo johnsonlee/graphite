@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.cypher
 
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
 import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.core.Node
 
@@ -83,7 +84,10 @@ internal class PatternPathState(private val sources: List<CypherGraph>, private 
     }
 
     private fun pathValue(path: List<Any>): Any {
-        if (!qualified) return PathFinder.Path(path.filterIsInstance<Node>(), path.filterIsInstance<Edge>())
+        if (!qualified) {
+            val nodes = path.filter { it is Node || it is RelationshipEndpoint }
+            return PathFinder.Path(BoundPathNodes(nodes), path.filterIsInstance<Edge>())
+        }
         val nodes = path.filterIsInstance<QualifiedNode>()
         val edges = path.filterIsInstance<QualifiedEdge>()
         val graphIds = (nodes.map { it.graphId } + edges.map { it.graphId }).distinct()

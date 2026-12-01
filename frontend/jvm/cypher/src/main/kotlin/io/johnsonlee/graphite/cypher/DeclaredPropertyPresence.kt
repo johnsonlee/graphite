@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.cypher
 
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.graph.Graph
 
@@ -16,7 +17,12 @@ internal inline fun isPropertyPresent(
     val property = expression.propertyName
     val declaredPresence = when (receiver) {
         is Node -> DeclaredTypeProperties.nodePropertyPresent(receiver, property, graph)
-        is QualifiedNode -> DeclaredTypeProperties.nodePropertyPresent(receiver.node, property, receiver.graph)
+        is RelationshipEndpoint -> if (isDeclaredProperty(property)) {
+            DeclaredTypeProperties.nodePropertyPresent(receiver.read(), property, graph)
+        } else null
+        is QualifiedNode -> if (isDeclaredProperty(property)) {
+            DeclaredTypeProperties.nodePropertyPresent(receiver.node, property, receiver.graph)
+        } else null
         is MethodValue -> {
             var kind = expression.declaredMethodKind
             if (kind == DeclaredTypeProperties.KIND_UNRESOLVED) {
@@ -29,3 +35,5 @@ internal inline fun isPropertyPresent(
     }
     return declaredPresence ?: (resolveProperty(receiver, property) != null)
 }
+
+private fun isDeclaredProperty(property: String) = property == GENERIC_TYPE_PROPERTY || property == TYPE_INFO_PROPERTY

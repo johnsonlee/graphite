@@ -81,7 +81,12 @@ class LegacyQueryFrameTest {
             file.writeLong(original)
         }
         (GraphStore.load(dir, GraphStore.LoadMode.MAPPED) as MappedWebGraphBackedGraph).use {
-            assertEquals(NodeId(3), assertNotNull(it.node(NodeId(2))).id)
+            val aliased = assertNotNull(it.endpoint(NodeId(2)) {})
+            val materialized = assertNotNull(it.checkedNode(NodeId(2)) {})
+            assertEquals(NodeId(3), aliased.id)
+            aliased.checkFrame()
+            assertEquals(materialized, aliased.read())
+            assertEquals(materialized.toString(), aliased.toString())
             assertNull(it.node(NodeId(1)))
         }
         changeCall(dir, 41, 3)
