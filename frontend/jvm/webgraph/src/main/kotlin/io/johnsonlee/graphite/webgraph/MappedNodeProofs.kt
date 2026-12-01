@@ -12,6 +12,8 @@ internal class MappedNodeProofs {
 
     fun includes(mask: Int): Boolean = actualKinds.get() and mask == mask
 
+    fun compatible(selected: BooleanArray): Boolean = selected.indices.none { selected[it] && replacements.get(it) != null }
+
     fun record(tag: Int, offset: Long): Boolean {
         val mask = actualKinds.get()
         val knownTag = tag in 0 until LegacyNodeTags.COUNT && mask and (1 shl tag) != 0

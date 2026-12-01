@@ -4,6 +4,7 @@ import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.checkThreadInterrupted
 import io.johnsonlee.graphite.graph.GraphWorkConsumer
+import io.johnsonlee.graphite.graph.PersistedNodeIntegrity
 import io.johnsonlee.graphite.graph.StreamingStringPropertyProjection
 import io.johnsonlee.graphite.graph.StringPropertyProjectionRow
 import io.johnsonlee.graphite.graph.WorkAwareStreamingStringPropertyProjection
@@ -35,7 +36,11 @@ internal class OrderedPropertyQueryExecutor(
         cancellation?.invoke()
         if (query.limit <= 0) return CypherResult(query.columns, emptyList())
         val collector = ProjectionCollector(query, cancellation)
-        val streamed = storage?.let { collector.stream(it, workConsumer, checkNotNull(cancellation)) } == true
+        val streamed = storage?.let {
+            // The streaming capability owns its charged, cached preflight for historical cross-kind postings.
+            (sources.single().graph as? PersistedNodeIntegrity)?.validateNodeRecords(setOf(query.nodeClass)) { tracker?.checkCancelled() }
+            collector.stream(it, workConsumer, checkNotNull(cancellation))
+        } == true
         if (!streamed) {
             for (candidate in graphAccess.nodeCandidates(query.nodeClass)) {
                 val row = linkedMapOf<String, Any?>()
@@ -175,9 +180,9 @@ internal class OrderedPropertyQueryExecutor(
     }
 
     private fun hasNode(source: CypherGraph): Boolean =
-        source.graph.nodeCount(Node::class.java)?.let { it > 0L }
+        source.graph.hasQueryNodes(Node::class.java, context::checkCancelled)
             ?: run {
-                val candidates = graphAccess.trackWork(source.graph.nodes(Node::class.java)).iterator()
+                val candidates = graphAccess.trackWork(source.graph.queryNodes(Node::class.java, context.workTracker)).iterator()
                 candidates.hasNext() && candidates.next().let { true }
             }
 

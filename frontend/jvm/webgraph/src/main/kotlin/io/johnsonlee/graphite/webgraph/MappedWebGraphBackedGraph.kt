@@ -19,12 +19,15 @@ import io.johnsonlee.graphite.graph.StringPropertyDisjunctionDistinctProjection
 import io.johnsonlee.graphite.graph.StringPropertyDisjunctionLookupStrategy
 import io.johnsonlee.graphite.graph.StringPropertyDisjunctionProjection
 import io.johnsonlee.graphite.graph.StringPropertyLookupOrder
+import io.johnsonlee.graphite.graph.StringPropertyPredicate
+import io.johnsonlee.graphite.graph.StringPropertyProjectionRow
 import io.johnsonlee.graphite.graph.WorkAwareStreamingStringPropertyProjection
 import io.johnsonlee.graphite.graph.WorkAwareStringPropertyDisjunctionAggregation
 import io.johnsonlee.graphite.graph.WorkAwareStringPropertyDisjunctionLookup
 import io.johnsonlee.graphite.graph.WorkAwareStringPropertyLookup
 import io.johnsonlee.graphite.graph.WorkAwareTransformedStringPropertyLookup
 import java.io.Closeable
+import java.util.function.IntPredicate
 
 /** A mapped graph facade whose capability processors share one context and cache lifetime. */
 internal class MappedWebGraphBackedGraph private constructor(internal val context: MappedGraphContext) :
@@ -54,9 +57,34 @@ internal class MappedWebGraphBackedGraph private constructor(internal val contex
         indexes: MappedIndexFiles
     ) : this(MappedGraphContext(nodes, edges, sidecars, indexes))
 
+    override fun <T : Node> checkedStringNodes(
+        type: Class<T>, predicate: StringPropertyPredicate, limit: Int, work: GraphWorkConsumer?, check: () -> Unit
+    ): Sequence<T>? = context.lookupStringProperty(type, predicate, limit, work, check)
+
+    override fun <T : Node> checkedStringNodes(
+        type: Class<T>, predicates: List<StringPropertyPredicate>, limit: Int, work: GraphWorkConsumer?, check: () -> Unit
+    ): Sequence<T>? = context.lookupStringPropertyDisjunction(type, predicates, limit, work, check)
+
+    override fun checkedStringRows(
+        type: Class<out Node>, predicates: List<StringPropertyPredicate>, properties: List<String>, limit: Int,
+        work: GraphWorkConsumer?, check: () -> Unit
+    ): List<StringPropertyProjectionRow>? = context.projectStringPropertyDisjunction(type, predicates, properties, limit, work, check)
+
+    override fun validateNodeMembers(type: Class<out Node>, check: () -> Unit) = context.verifyOccurrenceMembers(type, check)
+
+    override fun checkedNodes(
+        type: Class<out Node>, posting: IntPredicate?, inspected: GraphWorkConsumer?, check: () -> Unit
+    ): Sequence<Node> = context.checkedNodes(type, posting, inspected, check)
+
+    override fun checkedNodeCount(type: Class<out Node>, check: () -> Unit): Long = context.checkedNodeCount(type, check)
+
     override fun checkedNode(id: NodeId, check: () -> Unit): Node? = context.node(id, check)
 
-    override fun validateNodeRecords(types: Set<Class<out Node>>?, check: () -> Unit) = context.validateNodeRecords(types, check)
+    override fun validateNodeRecords(types: Set<Class<out Node>>?, check: () -> Unit) {
+        context.validateNodeRecords(types, check)
+    }
+
+    override fun checkedColumnLayout(type: Class<out Node>, check: () -> Unit): Boolean = context.validateNodeRecords(setOf(type), check)
 
     override fun validateRelationshipRecords(sourceType: Class<out Node>, edgeTypes: Set<String>, incoming: Boolean, check: () -> Unit) {
         validateEdgeTargets(context.nodeTypeIndex.ids(sourceType), edgeTypes, incoming, check) { id ->

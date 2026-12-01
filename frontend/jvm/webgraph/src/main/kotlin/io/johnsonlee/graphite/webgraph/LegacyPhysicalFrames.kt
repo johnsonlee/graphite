@@ -29,6 +29,11 @@ internal class LegacyPhysicalFrames private constructor(
         return index >= 0 && isCurrentOccurrence(index)
     }
 
+    fun checkTag(start: Long, actual: Int) {
+        val i = starts.binarySearch(start)
+        integrity(i >= 0 && tags[i].toUByte().toInt() == actual) { "Invalid physical occurrence at $start for tag $actual" }
+    }
+
     fun validate(
         start: Long,
         input: DataInput,

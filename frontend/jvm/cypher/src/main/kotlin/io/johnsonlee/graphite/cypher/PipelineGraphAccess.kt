@@ -7,6 +7,7 @@ import io.johnsonlee.graphite.core.FieldNode
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.PersistedNodeIntegrity
 import io.johnsonlee.graphite.graph.NodeIdCandidateLookup
 import java.util.function.IntPredicate
 import io.johnsonlee.graphite.graph.NodePropertyTextCandidates
@@ -56,7 +57,6 @@ internal class PipelineGraphAccess(
     val qualified: Boolean,
     private val context: PipelineExecutionContext
 ) {
-    private val graph: Graph get() = sources.single().graph
     private val defaultGraph: Graph? get() = sources.singleOrNull()?.graph
 
     fun edgesForDirection(
@@ -116,13 +116,15 @@ internal class PipelineGraphAccess(
             val lookup = (source.graph as? NodeIdCandidateLookup)?.takeUnless { prefix.contains(needle) }
             val candidates = if (lookup == null) null else {
                 val text = StringBuilder(prefix)
-                lookup.nodesMatchingId(nodeClass, IntPredicate { id ->
+                val predicate = IntPredicate { id ->
                     text.setLength(prefix.length)
                     text.append(id)
                     text.indexOf(needle) >= 0
-                }, tracker)
+                }
+                (source.graph as? PersistedNodeIntegrity)?.checkedNodes(nodeClass, predicate, tracker) { tracker?.checkCancelled() }
+                    ?: lookup.nodesMatchingId(nodeClass, predicate, tracker)
             }
-            (candidates ?: trackWork(source.graph.nodes(nodeClass), tracker)).map { node -> nodeValue(source, node) }
+            (candidates ?: trackWork(source.graph.queryNodes(nodeClass, tracker), tracker)).map { node -> nodeValue(source, node) }
         }
         }
     }
@@ -171,8 +173,9 @@ internal class PipelineGraphAccess(
                     qualified && source.id.contains(fragment) ||
                         !it.includesDeclaredTypeProperties && hasDeclaredNodeProperties(source.graph, nodeClass)
                 }
-            val candidates = lookup?.propertyTextCandidates(nodeClass, fragments, tracker)
-                ?: trackWork(source.graph.nodes(nodeClass), tracker)
+            val candidates = lookup?.takeIf { source.graph.checkIndexedNodes(nodeClass, tracker) }
+                ?.propertyTextCandidates(nodeClass, fragments, tracker)
+                ?: trackWork(source.graph.queryNodes(nodeClass, tracker), tracker)
             candidates.map { node -> nodeValue(source, node) }
         }
     }
@@ -181,12 +184,9 @@ internal class PipelineGraphAccess(
         type: Class<T>,
         candidateSources: List<CypherGraph> = sources
     ): Sequence<Any> =
-        if (qualified) {
-            candidateSources.asSequence().flatMap { source ->
-                trackWork(source.graph.nodes(type)).map { node -> QualifiedNode(source.id, source.graph, node) }
-            }
-        } else {
-            trackWork(graph.nodes(type)).map { it as Any }
+        candidateSources.asSequence().flatMap { source ->
+            val tracker = context.workTracker
+            trackWork(source.graph.queryNodes(type, tracker)).map { node -> nodeValue(source, node) }
         }
 
     fun methodCandidates(): Sequence<Any> {
@@ -225,6 +225,10 @@ internal class PipelineGraphAccess(
         limit: Int,
         tracker: CypherWorkTracker? = if (context.workTrackingEnabled) context.workTracker else null
     ): Sequence<T>? {
+        if (graph is PersistedNodeIntegrity) {
+            val predicate = StringPropertyPredicate(filter.property, filter.transform, filter.mode, filter.expected)
+            return graph.checkedStringNodes(type, predicate, limit, tracker) { tracker?.checkCancelled() }
+        }
         return if (filter.transform == null && tracker != null) {
             graph.nodesByStringProperty(type, filter.property, filter.mode, filter.expected, limit, tracker)
         } else if (filter.transform == null) {
@@ -266,6 +270,9 @@ internal class PipelineGraphAccess(
             storage.raw,
             storage.mappedView
         )
+        if (graph is PersistedNodeIntegrity) {
+            return graph.checkedStringNodes(type, predicates, limit, storageWorkConsumer) { tracker?.checkCancelled() }
+        }
         val workAware = graph.nodesByStringPropertyDisjunction(type, predicates, limit, storageWorkConsumer)
         return if (workAware != null || tracker != null) {
             workAware

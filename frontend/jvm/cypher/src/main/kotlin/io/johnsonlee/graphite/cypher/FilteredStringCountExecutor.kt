@@ -205,10 +205,11 @@ internal class FilteredStringCountExecutor(
         filters: List<DirectStringFilter>,
         tracker: CypherWorkTracker?
     ): StringPropertyDisjunctionAggregate? {
-        val storage = source.graph as? StringPropertyDisjunctionAggregation
+        val storage = (source.graph as? StringPropertyDisjunctionAggregation)
+            ?.takeIf { source.graph.checkIndexedNodes(type, tracker) } ?: return null
         val property = (operand.expression as? CypherExpr.Property)?.propertyName?.takeIf { operand.distinct }
         val predicates = filters.map { StringPropertyPredicate(it.property, it.transform, it.mode, it.expected) }
-        return if (tracker == null) storage?.aggregateStringPropertyDisjunction(type, predicates, property)
+        return if (tracker == null) storage.aggregateStringPropertyDisjunction(type, predicates, property)
         else
             (storage as? WorkAwareStringPropertyDisjunctionAggregation)?.aggregateStringPropertyDisjunction(
                 type, predicates, property, tracker)

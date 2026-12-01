@@ -3,6 +3,8 @@ package io.johnsonlee.graphite.webgraph
 import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
+import io.johnsonlee.graphite.graph.GraphIntegrityException
+import io.johnsonlee.graphite.graph.UnsupportedGraphEncodingException
 import io.johnsonlee.graphite.graph.GraphWorkConsumer
 import io.johnsonlee.graphite.graph.ParallelGraphWorkBatchConsumer
 import io.johnsonlee.graphite.graph.SplitGraphWorkBatchConsumer
@@ -18,11 +20,12 @@ internal fun <T : Node> MappedGraphContext.parallelRawCallSiteStringDisjunction(
     limit: Int,
     workConsumer: GraphWorkConsumer?,
     exactMatchingStringIds: List<IntArray>? = null,
-    orderedPrefixWaves: Boolean = false
+    orderedPrefixWaves: Boolean = false,
+    check: (() -> Unit)? = null
 ): Sequence<T>? =
     (workConsumer as? ParallelGraphWorkBatchConsumer)?.let { work ->
         parallelCallSiteNodeCount(type, limit, work)?.let { count ->
-            ParallelCallSiteScan(this, type, predicates, limit, work, exactMatchingStringIds, orderedPrefixWaves, count).run()
+            ParallelCallSiteScan(this, type, predicates, limit, work, exactMatchingStringIds, orderedPrefixWaves, count, check).run()
         }
     }
 
@@ -46,7 +49,8 @@ private class ParallelCallSiteScan<T : Node>(
     private val workConsumer: ParallelGraphWorkBatchConsumer,
     exactMatchingStringIds: List<IntArray>?,
     private val orderedPrefixWaves: Boolean,
-    private val nodeCount: Long
+    private val nodeCount: Long,
+    private val check: (() -> Unit)?
 ) {
     private val splitWork = workConsumer as? SplitGraphWorkBatchConsumer
     private val backgroundWorkerCount =
@@ -76,7 +80,7 @@ private class ParallelCallSiteScan<T : Node>(
             if (splitWork != null && backgroundWorkerCount > 0) splitCallSiteExecutor(splitWork.segmentWorkerCount)
             else callSiteScanExecutor
         val completion = MappedScanCompletion(executor, abort, ranges.size, ParallelCallSiteScanResult::workerIndex)
-        val worker = CallSiteScanWorker(context, type, matcher, limit, workConsumer, abort, reservation != null)
+        val worker = CallSiteScanWorker(context, type, matcher, limit, workConsumer, abort, reservation != null, check)
         val tasks = ranges.map { (index, start, end) -> Callable { worker.scan(index, start, end) } }
         context.callSiteParallelScanCount.incrementAndGet()
         val executed = executeWaves(tasks, completion)
@@ -86,7 +90,7 @@ private class ParallelCallSiteScan<T : Node>(
             return completion.results
                 .asSequence()
                 .filterNotNull()
-                .flatMap { it.matches.asSequence() }
+                .flatMap { it.checkedMatches() }
                 .take(limit)
                 .mapNotNull { nodeId -> context.node(NodeId(nodeId))?.let(type::cast) }
         } finally {
@@ -134,7 +138,8 @@ private class CallSiteScanWorker(
     private val limit: Int,
     private val workConsumer: GraphWorkConsumer,
     private val abort: AtomicBoolean,
-    private val captureIndex: Boolean
+    private val captureIndex: Boolean,
+    private val check: (() -> Unit)?
 ) {
     @Suppress("TooGenericExceptionCaught")
     fun scan(index: Int, start: Int, end: Int): ParallelCallSiteScanResult {
@@ -157,11 +162,23 @@ private class CallSiteScanWorker(
         val properties = if (captureIndex) Array(CALL_SITE_STRING_PROPERTY_COUNT) { IntArray(expectedCount) } else null
         val accounting = BufferedGraphWorkConsumer(workConsumer)
         var inspected = 0
+        var recordError: IllegalArgumentException? = null
         try {
             context.nodeTypeIndex.forEachIdWhile(type, start, end) { nodeId ->
                 if ((inspected and RAW_SCAN_INTERRUPTION_POLL_MASK) == 0) context.checkWorkerInterrupted(abort, countScanAbort = true)
                 accounting.consume()
                 var matched = false
+                if (check != null) {
+                    try {
+                        context.validatePostingFrame(nodeId, check)
+                    } catch (error: GraphIntegrityException) {
+                        recordError = error
+                        return@forEachIdWhile false
+                    } catch (error: UnsupportedGraphEncodingException) {
+                        recordError = error
+                        return@forEachIdWhile false
+                    }
+                }
                 context.withRawCallSiteStringIds(nodeId) { callerClass, callerName, calleeClass, calleeName ->
                     nodeIds?.set(inspected, nodeId)
                     properties?.let {
@@ -176,7 +193,7 @@ private class CallSiteScanWorker(
                 if (matched) matches.add(nodeId)
                 matches.size != limit
             }
-            return ParallelCallSiteScanResult(index, matches.toIntArray(), nodeIds, properties, inspected, expectedCount)
+            return ParallelCallSiteScanResult(index, matches.toIntArray(), nodeIds, properties, inspected, expectedCount, recordError)
         } finally {
             accounting.flush()
         }

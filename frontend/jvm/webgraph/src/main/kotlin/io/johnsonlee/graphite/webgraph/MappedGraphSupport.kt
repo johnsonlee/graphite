@@ -38,10 +38,15 @@ internal data class ParallelCallSiteScanResult(
     val nodeIds: IntArray?,
     val propertyStringIds: Array<IntArray>?,
     val scannedCount: Int,
-    val expectedCount: Int
+    val expectedCount: Int,
+    val recordError: IllegalArgumentException? = null
 ) {
+    fun checkedMatches(): Sequence<Int> = sequence {
+        yieldAll(matches.asSequence())
+        recordError?.let { throw it }
+    }
     val capturedCompleteIndex: Boolean
-        get() = nodeIds != null && propertyStringIds != null && scannedCount == expectedCount
+        get() = recordError == null && nodeIds != null && propertyStringIds != null && scannedCount == expectedCount
 }
 
 internal data class ParallelCallSiteProjectionResult(val workerIndex: Int, val rows: List<StringPropertyDistinctRow>)

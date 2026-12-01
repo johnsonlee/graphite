@@ -15,9 +15,24 @@ internal fun readQueryNode(graph: Graph, id: NodeId, referenced: Boolean, check:
     return node
 }
 
+internal fun Graph.queryNodes(type: Class<out Node>, tracker: CypherWorkTracker?): Sequence<Node> =
+    if (this is PersistedNodeIntegrity) checkedNodes(type) { tracker?.checkCancelled() } else nodes(type)
+
+internal fun Graph.queryNodeCount(type: Class<out Node>, check: () -> Unit): Long? =
+    if (this is PersistedNodeIntegrity) checkedNodeCount(type, check) else nodeCount(type)
+
+internal fun Graph.hasQueryNodes(type: Class<out Node>, check: () -> Unit): Boolean? {
+    (this as? PersistedNodeIntegrity)?.validateNodeMembers(type, check)
+    return nodeCount(type)?.let { it > 0L }
+}
+
+/** Stored search indexes can exclude rows without decoding them. Validate the represented family on this source. */
+internal fun Graph.checkIndexedNodes(type: Class<out Node>, tracker: CypherWorkTracker?): Boolean =
+    (this as? PersistedNodeIntegrity)?.checkedColumnLayout(type) { tracker?.checkCancelled() } ?: true
+
 private data class RelationshipRead(val source: Class<out Node>, val types: Set<String>, val incoming: Boolean)
 
-internal fun validatePersistedDomains(sources: List<CypherGraph>, clauses: List<CypherClause>, check: () -> Unit) {
+internal fun validatePersistedRelationships(sources: List<CypherGraph>, clauses: List<CypherClause>, check: () -> Unit) {
     val readers = sources.mapNotNull { it.graph as? PersistedNodeIntegrity }
     if (readers.isEmpty()) return
     val domain = PersistedReadDomain()
@@ -27,7 +42,9 @@ internal fun validatePersistedDomains(sources: List<CypherGraph>, clauses: List<
             is CypherClause.Create -> clause.patterns
             else -> continue
         }
-        patterns.forEach(domain::include)
+        patterns.filter { pattern ->
+            pattern.elements.any { it is PatternElement.RelationshipPattern }
+        }.forEach(domain::include)
     }
     for (reader in readers) domain.validate(reader, check)
 }

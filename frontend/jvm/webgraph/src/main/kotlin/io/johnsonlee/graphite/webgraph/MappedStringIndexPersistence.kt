@@ -152,7 +152,8 @@ internal fun MappedGraphContext.persistPreparedCallSiteStringIndex(): Boolean =
 
 internal fun MappedGraphContext.callSiteStringIndex(
     type: Class<out Node>,
-    workConsumer: GraphWorkConsumer? = null
+    workConsumer: GraphWorkConsumer? = null,
+    check: (() -> Unit)? = null
 ): MappedCallSiteStringIndex? {
     if (type != CallSiteNode::class.java) return null
     return callSiteStringIndex
@@ -172,6 +173,7 @@ internal fun MappedGraphContext.callSiteStringIndex(
             }
             val stringCount = stringTable.size()
             val countBytes = estimatedMappedCallSiteStringIndexCountBytes(stringCount) ?: return@synchronized null
+            check?.let { validateNodeRecords(setOf(type), it) }
             val reservation = MappedCallSiteStringIndexMemoryBudget.tryReserve(countBytes) ?: return@synchronized null
             buildSerialCallSiteStringIndex(nodeCount, stringCount, reservation, workConsumer)
         }

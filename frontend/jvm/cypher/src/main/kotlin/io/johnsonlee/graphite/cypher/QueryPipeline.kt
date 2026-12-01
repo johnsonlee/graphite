@@ -64,7 +64,7 @@ class QueryPipeline private constructor(
     private val directStringExecutor = DirectStringExecutor(
         sources, qualified, context, graphAccess, rowOperations, rowProjection, stringScanner, stringScanPolicy, indexedStringProjection
     )
-    private val metadataQueries = MetadataQueryExecutor(sources, qualified)
+    private val metadataQueries = MetadataQueryExecutor(sources, qualified, context)
     private val distinctProperties = DistinctPropertyQueryExecutor(context, graphAccess, rowOperations)
     private val singleHopQueries = SingleHopQueryExecutor(
         context, graphAccess, rowOperations, rowProjection, nodeMatcher, relationshipMatcher
@@ -89,7 +89,7 @@ class QueryPipeline private constructor(
     fun execute(clauses: List<CypherClause>): CypherResult = execute(clauses, null)
 
     internal fun <T> admitted(clauses: List<CypherClause>, tracker: CypherWorkTracker?, action: () -> T): T {
-        validatePersistedDomains(sources, clauses) { tracker?.checkCancelled() }
+        validatePersistedRelationships(sources, clauses) { tracker?.checkCancelled() }
         return action()
     }
 
@@ -125,6 +125,14 @@ class QueryPipeline private constructor(
     }
 
     private fun executeNodeQuery(clauses: List<CypherClause>, scope: GraphSourcePlanner.GraphSourceScope?): CypherResult {
+        val selected = scope?.selectedSources ?: sources
+        if (scope == null || selected == sources) {
+            val counted = metadataQueries.tryFastNodeCount(clauses) ?: metadataQueries.tryFastLabelHistogram(clauses)
+            if (counted != null) {
+                context.workTracker?.recordFastPath()
+                return counted
+            }
+        }
         // The bounded string plan consumes source selection directly instead of constructing a throwaway pipeline.
         val filtered = filteredNodeLimits.tryExecute(clauses, scope?.selectedSources)
         return if (filtered != null) {
@@ -135,9 +143,8 @@ class QueryPipeline private constructor(
             ?: executeGeneralFallback(clauses)
     }
 
-    private fun executeFastNodeQuery(clauses: List<CypherClause>): CypherResult? = metadataQueries.tryFastNodeCount(clauses)
-        ?: metadataQueries.tryFastLabelHistogram(clauses)
-        ?: orderedPropertyQueries.tryFastOrderedPropertyLimit(clauses)
+    private fun executeFastNodeQuery(clauses: List<CypherClause>): CypherResult? =
+        orderedPropertyQueries.tryFastOrderedPropertyLimit(clauses)
         ?: distinctProperties.tryExecute(clauses)
         ?: filteredStringCounts.tryFastFilteredStringCount(clauses)
         ?: streamingNodes.tryExecute(clauses)

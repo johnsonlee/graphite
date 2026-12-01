@@ -6,7 +6,9 @@ import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.core.StringConstant
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.GraphIntegrityException
+import io.johnsonlee.graphite.graph.GraphWorkConsumer
 import io.johnsonlee.graphite.graph.PersistedNodeIntegrity
+import java.util.function.IntPredicate
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -22,6 +24,21 @@ class PersistedQueryAdmissionTest : QueryPipelineTestFixture() {
         var beforeLookup: () -> Unit = {}
         var lookedUp = 0
         var beforeValidation: () -> Unit = {}
+
+        override fun validateNodeMembers(type: Class<out Node>, check: () -> Unit) = check()
+
+        override fun checkedNodes(
+        type: Class<out Node>, posting: IntPredicate?, inspected: GraphWorkConsumer?, check: () -> Unit
+    ): Sequence<Node> =
+            backing.nodes(type).filter { node ->
+                inspected?.consume()
+                posting?.test(node.id.value) != false
+            }.onEach { beforeValidation(); check() }
+
+        override fun checkedNodeCount(type: Class<out Node>, check: () -> Unit): Long {
+            check()
+            return backing.nodes(type).count().toLong()
+        }
 
         override fun checkedNode(id: NodeId, check: () -> Unit): Node? {
             lookedUp++
@@ -45,7 +62,7 @@ class PersistedQueryAdmissionTest : QueryPipelineTestFixture() {
     }
 
     private fun domain(pattern: String): Reader = Reader(graph).also {
-        validatePersistedDomains(listOf(CypherGraph("test", it)), CypherDslAdapter.parse("MATCH $pattern RETURN 1")) {}
+        validatePersistedRelationships(listOf(CypherGraph("test", it)), CypherDslAdapter.parse("MATCH $pattern RETURN 1")) {}
     }
 
     @Test
@@ -72,21 +89,20 @@ class PersistedQueryAdmissionTest : QueryPipelineTestFixture() {
         assertEquals(emptyList(), domain("(a:IntConstant)-[*0..0]->(b:StringConstant)").steps)
         assertEquals(emptyList(), domain("(a:IntConstant)-[:UNKNOWN_EDGE]->(b:StringConstant)").steps)
         assertEquals(emptyList(), domain("(a:Method)-[:DATA_FLOW]->(b:UnknownKind)").steps)
-        assertNull(domain("(a)").nodes.single())
+        assertEquals(emptyList(), domain("(a)").nodes)
     }
 
     @Test
-    fun `declared corrupt UNION branch is admitted before filtered rows or a zero limit`() {
+    fun `zero result filtered UNION branch does not consume the node family`() {
         val reader = Reader(graph)
-        val failure = GraphIntegrityException("Bad integer frame")
-        reader.beforeValidation = { if (reader.nodes.last()?.contains(IntConstant::class.java) == true) throw failure }
+        reader.beforeValidation = { error("Unexpected node access") }
         val query = "RETURN 1 AS x UNION ALL MATCH (n:IntConstant) WHERE false RETURN n.value AS x LIMIT 0"
-        assertSame(failure, assertFailsWith<GraphIntegrityException> { CypherExecutor(reader).execute(query) })
-        assertEquals(setOf<Class<out Node>>(IntConstant::class.java), reader.nodes.single())
+        assertEquals(1, CypherExecutor(reader).execute(query).rows.size)
+        assertEquals(emptyList(), reader.nodes)
     }
 
     @Test
-    fun `a cancellation raised during admission reaches the caller with its original reason`() {
+    fun `cancellation during checked enumeration reaches the caller with its original reason`() {
         val reader = Reader(graph)
         val context = CypherExecutionContext(CypherExecutionBudget(100))
         val cancellation = CypherQueryCancelledException("Cancelled while checking the domain")

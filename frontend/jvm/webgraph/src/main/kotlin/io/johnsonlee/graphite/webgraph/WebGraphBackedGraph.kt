@@ -14,8 +14,10 @@ import io.johnsonlee.graphite.graph.ClassOverview
 import io.johnsonlee.graphite.graph.DeclaredTypeTable
 import io.johnsonlee.graphite.graph.EnumValueIndexSource
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.GraphWorkConsumer
 import io.johnsonlee.graphite.graph.MethodPattern
 import io.johnsonlee.graphite.graph.PersistedNodeIntegrity
+import java.util.function.IntPredicate
 
 /**
  * A [Graph] implementation backed by WebGraph's compressed adjacency structure.
@@ -34,6 +36,18 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
         validateEdgeTargets(nodes(sourceType).map { it.id.value }, edgeTypes, incoming, check) { id ->
             integrity(nodesById.containsKey(id.value)) { "Stored relationship refers to absent node ${id.value}" }
         }
+    }
+
+    override fun validateNodeMembers(type: Class<out Node>, check: () -> Unit) = check()
+
+    override fun checkedNodes(
+        type: Class<out Node>, posting: IntPredicate?, inspected: GraphWorkConsumer?, check: () -> Unit
+    ): Sequence<Node> =
+        nodes(type).filter { node -> inspected?.consume(); posting?.test(node.id.value) != false }.onEach { check() }
+
+    override fun checkedNodeCount(type: Class<out Node>, check: () -> Unit): Long {
+        check()
+        return nodeCount(type)
     }
 
     override fun checkedNode(id: NodeId, check: () -> Unit): Node? {

@@ -37,7 +37,9 @@ internal class DirectStringExecutor(
         for (source in candidateSources) {
             val candidates =
                 graphAccess.stringPropertyCandidates(source.graph, spec.nodeClass, filter, limit - rows.size)
-                    ?: graphAccess.trackWork(source.graph.nodes(spec.nodeClass)).filter { filter.matches(it, source.graph) }
+                    ?: graphAccess.trackWork(source.graph.queryNodes(spec.nodeClass, context.workTracker)).filter {
+                        filter.matches(it, source.graph)
+                    }
             for (node in candidates) {
                 rows.add(projectNode(spec, source, node))
                 if (rows.size >= limit) return CypherResult(spec.columns, rows)
