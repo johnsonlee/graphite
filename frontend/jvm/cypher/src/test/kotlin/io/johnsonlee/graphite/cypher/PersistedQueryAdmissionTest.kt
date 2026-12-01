@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.cypher
 
+import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.IntConstant
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
@@ -8,6 +9,10 @@ import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.GraphIntegrityException
 import io.johnsonlee.graphite.graph.GraphWorkConsumer
 import io.johnsonlee.graphite.graph.PersistedNodeIntegrity
+import io.johnsonlee.graphite.graph.StringMatchMode
+import io.johnsonlee.graphite.graph.StringPropertyDisjunctionProjection
+import io.johnsonlee.graphite.graph.StringPropertyPredicate
+import io.johnsonlee.graphite.graph.StringPropertyProjectionRow
 import java.util.function.IntPredicate
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -18,7 +23,7 @@ import kotlin.test.assertSame
 class PersistedQueryAdmissionTest : QueryPipelineTestFixture() {
     private data class Step(val source: Class<out Node>, val types: Set<String>, val incoming: Boolean)
 
-    private class Reader(val backing: Graph) : Graph by backing, PersistedNodeIntegrity {
+    private open class Reader(val backing: Graph) : Graph by backing, PersistedNodeIntegrity {
         val nodes = mutableListOf<Set<Class<out Node>>?>()
         val steps = mutableListOf<Step>()
         var beforeLookup: () -> Unit = {}
@@ -59,6 +64,82 @@ class PersistedQueryAdmissionTest : QueryPipelineTestFixture() {
             check()
             steps.add(Step(sourceType, edgeTypes, incoming))
         }
+    }
+
+    @Test
+    fun `limited persisted count charges occurrences even when no row is returned`() {
+        val reader = Reader(graph)
+        reader.beforeValidation = { error("Counting must not read node payloads") }
+        val query = "MATCH (n:IntConstant) RETURN count(n) AS total LIMIT "
+        val context = CypherExecutionContext(CypherExecutionBudget(2))
+        val empty = CypherExecutor(reader, context).execute(query + "0")
+        assertEquals(listOf("total"), empty.columns)
+        assertEquals(emptyList(), empty.rows)
+        assertEquals(2L, context.diagnostics.workUnitsConsumed)
+        assertFailsWith<CypherBudgetExceededException> { CypherExecutor(reader, context).execute(query + "1") }
+        assertEquals(2L, CypherExecutor(reader).execute(query + "1").rows.single()["total"])
+    }
+
+    @Test
+    fun `persisted predicate reads propagate the selected lookup failure and cancellation`() {
+        val failure = GraphIntegrityException("Missing StringConstant lookup")
+        val context = CypherExecutionContext(CypherExecutionBudget(100))
+        val cancelled = CypherQueryCancelledException("Cancelled during typed candidate search")
+        val reader = object : Reader(graph) {
+            override fun <T : Node> checkedStringNodes(
+                type: Class<T>, predicate: StringPropertyPredicate, limit: Int, work: GraphWorkConsumer?, check: () -> Unit
+            ): Sequence<T>? {
+                assertEquals<Class<out Node>>(StringConstant::class.java, type)
+                assertEquals(StringPropertyPredicate("value", null, StringMatchMode.CONTAINS, "ell"), predicate)
+                check()
+                throw failure
+            }
+
+            override fun <T : Node> checkedStringNodes(
+                type: Class<T>, predicates: List<StringPropertyPredicate>, limit: Int, work: GraphWorkConsumer?, check: () -> Unit
+            ): Sequence<T>? {
+                assertEquals<Class<out Node>>(CallSiteNode::class.java, type)
+                assertEquals(listOf(StringPropertyPredicate("callee_name", null, StringMatchMode.CONTAINS, "sav")), predicates)
+                context.cancellationSignal.cancel(cancelled)
+                check()
+                error("Cancellation checkpoint returned")
+            }
+        }
+        val ex = CypherExecutor(reader, context)
+        assertSame(failure, assertFailsWith<GraphIntegrityException> {
+            ex.execute("MATCH (n:StringConstant) WHERE n.value CONTAINS 'ell' RETURN n.value AS value LIMIT 1")
+        })
+        assertSame(cancelled, assertFailsWith<CypherQueryCancelledException> {
+            ex.execute("MATCH (n:CallSiteNode) WHERE n.callee_name CONTAINS 'sav' RETURN n.line AS line LIMIT 1")
+        })
+    }
+
+    @Test
+    fun `single and leading source projections use checked rows and retain source provenance`() {
+        val reader = object : Reader(graph), StringPropertyDisjunctionProjection {
+            override fun projectStringPropertyDisjunction(
+                type: Class<out Node>, predicates: List<StringPropertyPredicate>, projectedProperties: List<String>,
+                limit: Int, workConsumer: GraphWorkConsumer?
+            ): List<StringPropertyProjectionRow>? = error("Persisted projections require the checked reader")
+
+            override fun checkedStringRows(
+                type: Class<out Node>, predicates: List<StringPropertyPredicate>, properties: List<String>, limit: Int,
+                work: GraphWorkConsumer?, check: () -> Unit
+            ): List<StringPropertyProjectionRow> {
+                check()
+                assertEquals<Class<out Node>>(CallSiteNode::class.java, type)
+                assertEquals(listOf("caller_name"), properties)
+                assertEquals(listOf(StringPropertyPredicate("callee_name", null, StringMatchMode.CONTAINS, "sav")), predicates)
+                val call = backing.node(callSite1) as CallSiteNode
+                return listOf(StringPropertyProjectionRow(listOf(call.caller.name)))
+            }
+        }
+        val query = "MATCH (n:CallSiteNode) WHERE n.callee_name CONTAINS 'sav' RETURN n.caller_name AS caller LIMIT 1"
+        assertEquals(listOf("process"), CypherExecutor(reader).execute(query).rows.map { it["caller"] })
+        val sources = List(40) { CypherGraph("source-$it", reader) }
+        val row = CrossGraphCypherExecutor(sources).execute(query).rows.single()
+        assertEquals("process", row["caller"])
+        assertEquals(mapOf(RESULT_GRAPH_IDS_KEY to listOf("source-0")), row[RESULT_METADATA_KEY])
     }
 
     private fun domain(pattern: String): Reader = Reader(graph).also {
