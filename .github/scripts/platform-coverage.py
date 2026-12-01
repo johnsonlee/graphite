@@ -33,6 +33,7 @@ LINUX_TESTS = (
     'liveManagedClosePreservesMountedDataAndLaterReclaims',
     'liveFallbackClosePreservesMountedDataAndLaterRemoves',
 )
+LEASE_CHILD_REPORTS = ('lease-mount-managed.ic', 'lease-mount-fallback.ic')
 MAC_TESTS = ('nativeLockRefusesSymlinksAndRemainsExclusiveUntilReleased',)
 CLASS_ROOTS = tuple(f'{language}/{source_set}' for language in ('kotlin', 'java')
                     for source_set in ('main', 'jmh'))
@@ -112,6 +113,9 @@ def pack(platform, output):
     output.mkdir(parents=True)
     build = Path('frontend/jvm/webgraph/build')
     copy(build / 'reports/kover/platform.ic', output / 'webgraph.ic')
+    if platform == 'linux':
+        for name in LEASE_CHILD_REPORTS:
+            copy(build / 'kover/bin-reports' / name, output / 'lease-children' / name)
     for relative in CLASS_ROOTS:
         directory = build / 'classes' / relative
         for path in directory.rglob('*.class'):
@@ -143,6 +147,10 @@ def verify(package, platform, source):
     require(actual == manifest['files'], f'{platform}: changed/missing artifact bytes')
     require((package / 'webgraph.ic').stat().st_size > 0, f'{platform}: empty binary report')
     check_tests(package / 'tests', platform)
+    if platform == 'linux':
+        for name in LEASE_CHILD_REPORTS:
+            report = package / 'lease-children' / name
+            require(report.is_file() and report.stat().st_size > 0, f'Missing/empty child report: {name}')
     classes = inventory(package / 'classes')
     shape = report_shape(package / 'reports/webgraph.xml')
     require(classes, f'{platform}: empty class inventory')
@@ -215,6 +223,7 @@ def merge(packages, cli):
     merged = packages / 'combined.ic'
     subprocess.run(command + ['merge', *[str(packages / p / 'webgraph.ic')
                                         for p in ('linux', 'windows', 'macos')],
+                              *[str(packages / 'linux/lease-children' / name) for name in LEASE_CHILD_REPORTS],
                               '--target', str(merged)], check=True)
     output = packages / 'merged-webgraph.xml'
     args = report_arguments(merged, output, Path('frontend/jvm/webgraph/src/main'),

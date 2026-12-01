@@ -20,15 +20,20 @@ class GraphLeaseMountTest {
         assumeTrue("Enable the real namespace lifecycle explicitly", System.getenv("GRAPHITE_NATIVE_MOUNT_TESTS") == "1")
         val cp = System.getProperty("graphite.lease.test.classpath") ?: System.getProperty("java.class.path")
         val java = Path.of(System.getProperty("java.home"), "bin", "java").toString()
-        val child = ProcessBuilder("sudo", "-n", "unshare", "--mount", "--propagation", "private",
-            java, "-Xmx128m", "-XX:+ExitOnOutOfMemoryError", "-cp", cp,
-            LeaseMountProcess::class.java.name, mode).redirectErrorStream(true).start()
+        val coverage = LeaseChildCoverage.prepare(mode)
+        val child = ProcessBuilder(listOf("sudo", "-n", "unshare", "--mount", "--propagation", "private",
+            java, "-Xmx128m", "-XX:+ExitOnOutOfMemoryError") + coverage.arguments + listOf("-cp", cp,
+            LeaseMountProcess::class.java.name, mode)).redirectErrorStream(true).start()
         try {
             val output = CompletableFuture.supplyAsync { child.inputReader().readText() }
             check(child.waitFor(30, TimeUnit.SECONDS)) { "Mount namespace child timed out" }
             val text = output.get(5, TimeUnit.SECONDS)
             assertEquals(0, child.exitValue(), text)
             assertEquals(1, text.lineSequence().count { it == "verified:$mode" }, text)
+            LeaseChildCoverage.classReceipts().forEach { receipt ->
+                assertEquals(1, text.lineSequence().count { it == receipt }, text)
+            }
+            coverage.requireReport()
         } finally {
             if (child.isAlive) child.destroyForcibly()
             check(child.waitFor(5, TimeUnit.SECONDS)) { "Mount namespace child did not terminate" }
@@ -81,6 +86,7 @@ internal object LeaseMountProcess {
                 check(Files.notExists(root))
             }
             check(Files.readString(canary) == "outside allocation")
+            LeaseChildCoverage.classReceipts().forEach(::println)
             println("verified:${args.single()}")
         } finally {
             // Never recursively clean up while a bind mount remains reachable.

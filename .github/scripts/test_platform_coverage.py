@@ -25,6 +25,9 @@ class PlatformCoverageTest(unittest.TestCase):
             package = self.root / platform
             files = {'classes/kotlin/main/p/C.class': b'original-class-bytes',
                      'webgraph.ic': b'binary-evidence', 'reports/webgraph.xml': XML.encode()}
+            if platform == 'linux':
+                files.update({f'lease-children/{name}': b'child-binary-evidence'
+                              for name in coverage.LEASE_CHILD_REPORTS})
             names = (coverage.WINDOWS_TESTS if platform == 'windows' else
                      coverage.MAC_TESTS if platform == 'macos' else coverage.LINUX_TESTS)
             files['tests/TEST-C.xml'] = ('<testsuite>' + ''.join(
@@ -102,6 +105,23 @@ class PlatformCoverageTest(unittest.TestCase):
                     self.seal(package)
                     with self.assertRaisesRegex(ValueError, 'required test'):
                         coverage.verify_packages(self.root, self.source)
+
+    def test_linux_child_reports_cannot_be_missing_or_empty_even_if_resealed(self):
+        package = self.root / 'linux'
+        for name in coverage.LEASE_CHILD_REPORTS:
+            report = package / 'lease-children' / name
+            original = report.read_bytes()
+            for empty in (False, True):
+                with self.subTest(name=name, empty=empty):
+                    if empty:
+                        report.write_bytes(b'')
+                    else:
+                        report.unlink()
+                    self.seal(package)
+                    with self.assertRaisesRegex(ValueError, 'child report'):
+                        coverage.verify_packages(self.root, self.source)
+                    report.write_bytes(original)
+                    self.seal(package)
 
     def test_missing_class_bytes_cannot_be_hidden_by_resealing(self):
         package = self.root / 'windows'
