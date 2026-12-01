@@ -40,7 +40,7 @@ internal object DirectoryWriterLock {
 
     private fun <T> withWindowsLock(root: Path, action: (Path, Any) -> T): T {
         val path = root.resolve(NAME)
-        if (Files.notExists(path, NOFOLLOW_LINKS)) install(path)
+        if (Files.notExists(path, NOFOLLOW_LINKS)) install(root)
         val key = fileKey(path, false)
         return FileChannel.open(path, READ, WRITE, NOFOLLOW_LINKS).use { channel ->
             val lock = try {
@@ -71,7 +71,8 @@ internal object DirectoryWriterLock {
         require(file.size() == marker.size.toLong() && marker.contentEquals(value.array())) { "Invalid graph writer lock" }
     }
 
-    private fun install(path: Path) {
+    internal fun install(root: Path) {
+        val path = root.resolve(NAME)
         val temp = Files.createTempFile(path.parent, ".graphite-writer-", ".tmp")
         val key = fileKey(temp, false)
         try {

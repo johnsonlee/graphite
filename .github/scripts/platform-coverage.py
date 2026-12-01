@@ -23,6 +23,7 @@ WINDOWS_TESTS = (
     'sameSourceQualifiedSaveChecksTheDirectoryObjectEvenWhenAllFilesAreHardLinks',
     'retainedDatasetReadsItsGenerationAfterTwoExclusiveDirectoryRenames',
     'physicalCopyAndSealPreserveInterprocessWriterExclusion',
+    'competingLockInstallationPreservesTheExistingMarker',
     'carrierSelectsTheOneDeclaredFlatGeneration',
     'flatPreparationKeepsAReadableAndCommittedUpdatesSelectExactlyOneGeneration',
     'cancelledPreparationPreservesFlatDataAndUnrecognizedControls',

@@ -519,3 +519,8 @@ JVM 与 Rust 实现现共用上述载体。JVM 完整 WebGraph/query 运行涵�
 集成载体在 `be7158e1` 通过原生 Windows JVM 套件（[job 142491798413](https://github.com/johnsonlee/graphite/actions/runs/46603933144/job/142491798413)），Rust Windows 任务亦通过（[job 142491797241](https://github.com/johnsonlee/graphite/actions/runs/46603932954/job/142491797241)）。Linux JVM 任务的五项 Explorer 损坏测试将载体根目录当作平铺图，在到达预期断言前失败（[job 142491798745](https://github.com/johnsonlee/graphite/actions/runs/46603933144/job/142491798745)）。这些物理损坏夹具现保存到尚不存在的子路径，保留受支持的平铺格式及全部原始字节修改、结果和错误断言。其余关系测试仍加载并查询载体输出。该修正没有放宽所消费数据的完整性要求，也不代表覆盖率汇总或性能验收通过。
 
 夹具修正后，本地实际执行全部 277 项 Explorer 和 1,454 项 Cypher 测试，零失败、零跳过；Explorer Detekt 亦通过。证据：`/private/tmp/graphite-carrier-explore-evidence/full.log` 及 `/private/tmp/graphite-carrier-explore-92355/` 中对应模块测试 XML。
+
+
+### 载体覆盖率补充
+
+`ba26a410` 的三个 JVM 生产任务均通过，但原生汇总在 WebGraph 10,770/10,788 行处失败，其余六模块仍为 100%（[job 142506259320](https://github.com/johnsonlee/graphite/actions/runs/46605343827/job/142506259320)）。后续移除已无调用的目录交换操作和四个未使用的私有默认参数桥。行为回归覆盖生产者文件拒绝、已密封且归本次写入所有的 manifest 清理、无效代目标、写锁冲突及既存外来锁标记保全。安装仍使用同一原子不覆盖操作，现可对固定控制文件名直接测试。macOS 全部九项代测试及 WebGraph lint 通过；两条 Windows 锁冲突路径及新的覆盖率汇总仍待验证。未增加排除或修改阈值。证据：`/private/tmp/graphite-ba26-coverage-audit/{coverage-before.json,receipt.json}`。

@@ -22,14 +22,6 @@ internal enum class ExclusiveGraphRename(private val library: String, private va
         }
     }
 
-    fun exchange(source: Path, target: Path) {
-        require(this != WINDOWS) { "Atomic graph directory exchange unavailable" }
-        val args = arguments(source.toString(), target.toString())
-        args[args.lastIndex] = RENAME_EXCHANGE
-        val call = NativeLibrary.getInstance(library).getFunction(function, convention())
-        if (!succeeded(call.invokeInt(args))) throw IOException("Cannot exchange graph directories (OS error ${Native.getLastError()})")
-    }
-
     internal fun convention(): Int = if (this == WINDOWS) Function.ALT_CONVENTION else Function.C_CONVENTION
 
     internal fun succeeded(result: Int) = if (this == WINDOWS) result != 0 else result == 0
@@ -41,7 +33,6 @@ internal enum class ExclusiveGraphRename(private val library: String, private va
     }
 
     companion object {
-        private const val RENAME_EXCHANGE = 2
         private const val AT_FDCWD = -100
         private const val DARWIN_RENAME_EXCL = 4
         private const val LINUX_RENAME_NOREPLACE = 1

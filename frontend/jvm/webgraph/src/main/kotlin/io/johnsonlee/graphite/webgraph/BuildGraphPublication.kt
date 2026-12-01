@@ -135,7 +135,7 @@ private val factFile = Regex("""graph\.facts\.[0-9a-f]{8}""")
 
 private data class BuildEntry(val key: Any, val seal: FactSeal) {
     companion object {
-        fun read(path: Path, nativeKey: Boolean = false): BuildEntry {
+        fun read(path: Path, nativeKey: Boolean): BuildEntry {
             val attributes = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
             require(attributes.isRegularFile) { "Unrelated entry in graph directory: $path" }
             return BuildEntry(entryKey(path, attributes, nativeKey), factSeal(path))
@@ -179,10 +179,10 @@ private data class BuildGeneration(val directory: Any, val files: Map<String, Bu
         }
     }
 
-    fun requireAt(path: Path, nativeKey: Boolean = false) =
+    fun requireAt(path: Path, nativeKey: Boolean) =
         require(read(path, nativeKey) == this) { "Graph output generation changed: $path" }
 
-    fun remove(path: Path, nativeKey: Boolean = false) {
+    fun remove(path: Path, nativeKey: Boolean) {
         requireProducerEntries()
         requireAt(path, nativeKey)
         for ((name, expected) in files) {
@@ -200,7 +200,7 @@ private data class BuildGeneration(val directory: Any, val files: Map<String, Bu
     }
 
     companion object {
-        private fun directoryKey(path: Path, nativeKey: Boolean = false): Any {
+        private fun directoryKey(path: Path, nativeKey: Boolean): Any {
             val attr = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
             require(attr.isDirectory) { "Output entry is not a directory: $path" }
             return entryKey(path, attr, nativeKey)

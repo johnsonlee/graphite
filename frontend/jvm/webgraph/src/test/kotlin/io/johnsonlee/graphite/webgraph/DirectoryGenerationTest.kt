@@ -115,6 +115,38 @@ class DirectoryGenerationTest {
         }
     }
 
+    @Test fun failedProducerRetainsUnrecognizedFilesAndReclaimsOnlyOwnedManifest() {
+        val dir = Files.createTempDirectory("graph-producer-rejection")
+        try {
+            val target = dir.resolve("live")
+            writeGraph(target, 1)
+            lateinit var unknown: Path
+            val unrelated = assertFailsWith<IllegalArgumentException> {
+                publishBuildGraph(target) { stage -> unknown = Files.writeString(stage.resolve("note"), "keep") }
+            }
+            assertEquals("Unrelated file in new graph generation", unrelated.message)
+            assertEquals("keep", Files.readString(unknown))
+            val source = dir.resolve("source")
+            writeGraph(source, 2)
+            lateinit var invalid: Path
+            val failure = assertFailsWith<IllegalArgumentException> {
+                publishBuildGraph(target) { stage ->
+                    invalid = stage
+                    copyGraphEntries(source, stage)
+                    val manifest = Files.createDirectories(stage.resolve("META-INF")).resolve("graphite.manifest")
+                    Files.writeString(manifest, "owned")
+                    Files.writeString(stage.resolve(FACT_CATALOG_SEAL), "invalid")
+                }
+            }
+            assertEquals("Fact catalogue digest mismatch", failure.message)
+            kotlin.test.assertTrue(Files.notExists(invalid))
+            checkGraph(target, 1)
+            assertEquals("keep", Files.readString(unknown))
+        } finally {
+            deleteFactDirectory(dir)
+        }
+    }
+
     private fun physicalInventory(root: Path): Map<String, FactSeal?> =
         Files.walk(root).use { paths ->
             paths.skip(1).toList().associate { path ->
@@ -223,8 +255,10 @@ class DirectoryGenerationTest {
                     assertEquals(expected, factSeal(path))
                     assertEquals(expected, factSeal(destination.resolve(DirectoryWriterLock.NAME)))
                 } else assertNull(control)
+                assertBusy(target)
                 assertWriterProbe(target, root.resolve("while-locked"), "busy")
             }
+            assertHeldByOtherProcess(target)
             assertWriterProbe(target, root.resolve("after-release"), "acquired")
             if (Platform.isWindows()) assertEquals(28L, Files.size(target.resolve(DirectoryWriterLock.NAME)))
         } finally {
@@ -232,14 +266,55 @@ class DirectoryGenerationTest {
         }
     }
 
-    private fun assertWriterProbe(target: Path, log: Path, expected: String) {
+    @Test fun competingLockInstallationPreservesTheExistingMarker() {
+        val root = Files.createTempDirectory("graph-marker-install")
+        try {
+            val path = Files.writeString(root.resolve(DirectoryWriterLock.NAME), "foreign marker")
+            val identity = DirectoryWriterLock.fileKey(path, false)
+            DirectoryWriterLock.install(root)
+            assertEquals(identity, DirectoryWriterLock.fileKey(path, false))
+            assertEquals("foreign marker", Files.readString(path))
+            assertEquals(listOf(path), Files.list(root).use { it.toList() })
+            val invalid = assertFailsWith<IllegalArgumentException> {
+                DirectoryWriterLock.withLock(root) { _, _ -> error("invalid marker accepted") }
+            }
+            assertEquals("Invalid graph writer lock", invalid.message)
+        } finally {
+            deleteFactDirectory(root)
+        }
+    }
+
+    private fun assertBusy(target: Path) {
+        val error = assertFailsWith<IOException> { DirectoryWriterLock.withLock(target) { _, _ -> error("two writers") } }
+        assertEquals("Another publisher owns $target", error.message)
+    }
+
+    private fun startProbe(target: Path, vararg arguments: String): ProcessBuilder {
         val classpath = listOf(DirectoryWriterProcess::class.java, DirectoryWriterLock::class.java, Unit::class.java, Native::class.java)
             .map { Path.of(it.protectionDomain.codeSource.location.toURI()) }.distinct().joinToString(File.pathSeparator)
         val java = Path.of(System.getProperty("java.home"), "bin", if (Platform.isWindows()) "java.exe" else "java")
-        val process = ProcessBuilder(
-            java.toString(), "-Xmx128m", "-cp", classpath, DirectoryWriterProcess::class.java.name, target.toString()
+        return ProcessBuilder(
+            java.toString(), "-Xmx128m", "-cp", classpath, DirectoryWriterProcess::class.java.name, target.toString(), *arguments
         )
-            .redirectErrorStream(true).redirectOutput(log.toFile()).start()
+    }
+
+    private fun assertHeldByOtherProcess(target: Path) {
+        val process = startProbe(target, "hold").redirectError(ProcessBuilder.Redirect.INHERIT).start()
+        try {
+            val ready = java.util.concurrent.CompletableFuture.supplyAsync { process.inputReader().readLine() }
+            assertEquals("writer:acquired", ready.get(30, TimeUnit.SECONDS))
+            assertBusy(target)
+            process.outputStream.close()
+            check(process.waitFor(5, TimeUnit.SECONDS))
+            assertEquals(0, process.exitValue())
+        } finally {
+            if (process.isAlive) process.destroyForcibly()
+            check(process.waitFor(5, TimeUnit.SECONDS))
+        }
+    }
+
+    private fun assertWriterProbe(target: Path, log: Path, expected: String) {
+        val process = startProbe(target).redirectErrorStream(true).redirectOutput(log.toFile()).start()
         try {
             check(process.waitFor(30, TimeUnit.SECONDS)) { "Writer lock probe timed out" }
             val result = Files.readAllLines(log)
@@ -262,6 +337,12 @@ class DirectoryGenerationTest {
             Files.write(slot, wire)
             val selected = requireNotNull(DirectoryGeneration.read(root))
             assertFailsWith<IOException> { selected.locate(root) }
+            val impostor = Files.writeString(root.resolve(child), "retain")
+            assertEquals("Generation is not a regular directory: $impostor", assertFailsWith<IOException> {
+                GraphStore.openDataset(root).close()
+            }.message)
+            assertEquals("retain", Files.readString(impostor))
+            Files.delete(impostor)
             val nested = Files.createDirectory(root.resolve(child))
             Files.write(nested.resolve(GraphStore.NODE_DATA_FILE), wire)
             assertFailsWith<IOException> { selected.locate(root) }
@@ -288,9 +369,12 @@ class DirectoryGenerationTest {
 /** Probe OS exclusion from a second process, independently of Java's in-process overlap table. */
 internal object DirectoryWriterProcess {
     @JvmStatic fun main(args: Array<String>) {
-        val target = Path.of(args.single())
+        val target = Path.of(args.first())
         try {
-            DirectoryWriterLock.withLock(target) { _, _ -> println("writer:acquired") }
+            DirectoryWriterLock.withLock(target) { _, _ ->
+                println("writer:acquired")
+                if (args.getOrNull(1) == "hold") check(System.`in`.read() == -1)
+            }
         } catch (failure: IOException) {
             if (failure.message != "Another publisher owns $target") throw failure
             println("writer:busy")
