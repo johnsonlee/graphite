@@ -6,6 +6,23 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 
 ## Current acceptance status
 
+**Acceptance is incomplete.** The current published product is `43a2887b`; `aed9737e` is local cleanup, not a newly published or fully accepted candidate. Published Rust node-only query admission validates accessed dependencies rather than the whole declared node domain; relationship admission at that published revision remains unchanged. The separate integrity counter, request parameter and dedicated budget error have been removed; cancellation/deadline checks and existing query-work semantics remain. Local relationship change `32874d3a` passed 449 Cypher and 172 Explore tests plus both packages’ Clippy; it is not yet published or performance-accepted. The uncommitted JVM candidate remains under correction.
+
+| Requirement | Current evidence and remaining work |
+| --- | --- |
+| Rust query/storage correctness | Local logs record 454 Cypher, 172 Explore and 304 storage tests passing, with the query closure's Clippy check passing. These component results do not establish complete hosted acceptance or the correctness of later uncommitted changes. |
+| JVM budget removal | The sealed removal snapshot passed 39 tests without failures or skips and Cypher/Explore Detekt. Its receipt explicitly retains full-domain JVM admission and excludes full-module coverage and performance acceptance. |
+| Windows publication and identity | At `43a2887b`, eight actual Windows cases passed without skips: one same-source save, four index-output and three identity cases. This is the tested scope, not a claim that every existing-directory replacement workflow is supported. |
+| ABI and preservation | `76c82e3f` establishes the tested frozen old-client linkage/default-method behavior and reader-copy fallback. An already compiled delegating wrapper does not automatically forward a capability it never had. This evidence does not prove arbitrary third-party wrappers or representative multi-graph performance. |
+| Hosted CI | The current Rust run failed formatting; `aed9737e` contains the local correction. JVM and benchmark runs are still running at this update. None is recorded as a new completed pass. |
+| Coverage, resources and performance | Cumulative coverage and formal matched multi-graph performance/resource acceptance remain open. Historical green correctness runs and retained optimizations do not erase the recorded CPU/RSS and latency regressions. |
+
+Evidence: `/private/tmp/graphite-query-scope-full-third.log`, `/private/tmp/graphite-query-scope-storage-explore-full.log`, `/private/tmp/graphite-43a-windows-evidence/verified-results.json` and `/private/tmp/graphite-jvm-budget-removal-passed/receipt.json`. Earlier failed runs remain retained. Source review alone is not execution evidence.
+
+## Historical status: 0f4937bf and its then-pending successors
+
+The following status was recorded before `43a2887b`. Its pending-work statements and table describe those named versions, not the current published product.
+
 **Acceptance is incomplete.** The next candidate includes JVM storage changes `cbec2af1`, Rust directory capture `05144a4d` and prerequisite recovery change `5a70adb7`. Their first hosted compilation and tests are pending. Published `0f4937bf` passed the hosted correctness and OOM gates against `d33f6c7f`. The hosted server used 3.28 s of CPU on first use for the baseline and 56.37 s for the candidate. Formal performance and resource acceptance remains open. The declared-domain admission policy remains under review against P5’s required-record contract.
 
 | Requirement | Latest evidence and remaining work |
@@ -20,9 +37,9 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 
 Implementation remains in [#238](https://github.com/johnsonlee/graphite/pull/238), with [#239](https://github.com/johnsonlee/graphite/pull/239) as the sole prerequisite. #237 and #240 are closed and consolidated into #239. The following entries are a chronological evidence record: their findings and successes apply to the named snapshots, not automatically to the current candidate.
 
-## Open storage review
+## Historical open storage review: 0f4937bf
 
-The table records the findings at the last hosted product head, `0f4937bf`. In the next candidate, `cbec2af1` adds delegated-graph preservation and a verified reader snapshot copy when linking is unavailable. It moves previous-generation verification to the output filesystem; that verification still copies the old graph. Crash cleanup covers marked leases on local Linux and macOS filesystems. Windows replacement of an existing directory remains open. A local binary-compatibility check using a client compiled against the old core and representative multi-graph performance validation are pending.
+The table preserves findings at historical product head `0f4937bf`; it is not a list of unresolved defects in `43a2887b`. In its successor candidate, `cbec2af1` adds delegated-graph preservation and a verified reader snapshot copy when linking is unavailable. It moves previous-generation verification to the output filesystem; that verification still copies the old graph. Crash cleanup covers marked leases on local Linux and macOS filesystems. Windows replacement of an existing directory remains open. Binary-compatibility checks were pending at that snapshot; the tested old-client scope is now established by `76c82e3f` as noted above. Representative multi-graph performance validation remains open.
 
 Windows change `36b7efdb` retains the source directory handle for same-source fact preservation. A dedicated Windows CI job must execute the actual identity and preservation cases without skips. This does not implement replacement of an existing directory.
 
@@ -36,7 +53,7 @@ Rust change `05144a4d` retains component errors during partial query capture and
 | Existing output compatibility | The baseline JVM public API and CLI support saving into a caller-created empty directory and resaving a valid graph at the same path; the existing EAGER/MAPPED regression test has no OS exclusion. Windows execution of that baseline test is not established, but the new unconditional refusal of existing directories is a compatibility gap. Native archive publication is a different workflow and cannot prove JVM directory compatibility. Refusing unrelated entries or invalid previous graphs protects user data; historical direct writes do not authorize deleting those entries. |
 | Rust directory queries | Unrelated entry errors can prevent a valid graph from loading. A partial query capture must retain required-component errors and refuse complete fingerprint/copy claims. Invalid reserved fact entries must never become an absent inventory. |
 
-The [original review](https://github.com/johnsonlee/graphite/pull/238#issuecomment-7266460409) and current `GraphDatasetSnapshot`, `BuildGraphPublication` and `source/directory` implementations establish these separate paths. The deferred P5 admission-scope decision does not block fixing them.
+The [original review](https://github.com/johnsonlee/graphite/pull/238#issuecomment-7266460409) and the implementations at that reviewed snapshot establish these separate historical paths. Later fixes and their bounded evidence are recorded separately; the table must not be used as the current completion verdict.
 
 ## Frozen candidate: 7842236d
 
