@@ -13,7 +13,7 @@ internal class LeaseChildCoverage private constructor(val arguments: List<String
 
     companion object {
         fun prepare(mode: String): LeaseChildCoverage {
-            require(mode in setOf("managed", "fallback"))
+            require(mode in setOf("managed", "fallback", "provider"))
             val agents = ManagementFactory.getRuntimeMXBean().inputArguments.filter {
                 it.startsWith("-javaagent:") && "kover" in it.substringBefore('=')
             }

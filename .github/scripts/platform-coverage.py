@@ -30,10 +30,11 @@ WINDOWS_TESTS = (
     'sameSourceFactSaveIsIdempotentAndRejectsUnrelatedChangesOrDifferentTargets',
 )
 LINUX_TESTS = (
+    'unsupportedUnixViewFallsBackToUsablePrivateLeaseWithoutChangingExistingFiles',
     'liveManagedClosePreservesMountedDataAndLaterReclaims',
     'liveFallbackClosePreservesMountedDataAndLaterRemoves',
 )
-LEASE_CHILD_REPORTS = ('lease-mount-managed.ic', 'lease-mount-fallback.ic')
+LEASE_CHILD_REPORTS = ('lease-mount-managed.ic', 'lease-mount-fallback.ic', 'lease-mount-provider.ic')
 MAC_TESTS = ('nativeLockRefusesSymlinksAndRemainsExclusiveUntilReleased',)
 CLASS_ROOTS = tuple(f'{language}/{source_set}' for language in ('kotlin', 'java')
                     for source_set in ('main', 'jmh'))
