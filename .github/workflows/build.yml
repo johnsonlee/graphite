@@ -35,7 +35,7 @@ jobs:
     - uses: gradle/actions/setup-gradle@v6
     - name: Exercise Windows source identity and same-directory preservation
       run: >-
-        .\gradlew.bat :webgraph:test
+        .\gradlew.bat -I .github/scripts/platform-tests.gradle :webgraph:test
         --tests "*WindowsFileIdentityTest"
         --tests "*IndexOutputContractTest"
         --tests "*BuildGraphPublicationTest.sameSourceFactSaveIsIdempotentAndRejectsUnrelatedChangesOrDifferentTargets"
@@ -181,7 +181,7 @@ jobs:
     - uses: gradle/actions/setup-gradle@v6
     - name: Exercise the Darwin native lock in the instrumented test process
       run: >-
-        ./gradlew :webgraph:test
+        ./gradlew -I .github/scripts/platform-tests.gradle :webgraph:test
         --tests '*GraphLeaseRecoveryTest.nativeLockRefusesSymlinksAndRemainsExclusiveUntilReleased'
         :webgraph:koverBinaryReport :webgraph:koverXmlReport
         --no-daemon --max-workers=2

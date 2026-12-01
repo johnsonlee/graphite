@@ -1,0 +1,14 @@
+// Test method filters are applied after class discovery. With forkEvery = 1,
+// scanning unrelated classes starts empty JVMs on the native coverage jobs.
+// Keep the existing --tests filters and execution receipts as the authority
+// for which methods run; restrict discovery to their containing classes.
+allprojects {
+    tasks.withType(Test).configureEach {
+        if (project.name == 'webgraph' && name == 'test') {
+            include '**/WindowsFileIdentityTest.class',
+                    '**/IndexOutputContractTest.class',
+                    '**/BuildGraphPublicationTest.class',
+                    '**/GraphLeaseRecoveryTest.class'
+        }
+    }
+}
