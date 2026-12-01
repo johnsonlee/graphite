@@ -184,22 +184,3 @@ pub(super) fn prune_plans(
             .collect(),
     ))
 }
-
-/// `None` proves the complete CallSite predicate false for this graph.
-pub(super) fn prune_callsite(
-    tree: &PredTree,
-    graph: &Graph,
-    cancel: &CancelToken,
-    memo: &mut DictionaryMemo,
-) -> CypherResult<Option<PredTree>> {
-    cancel.check()?;
-    let mut terms = Vec::new();
-    collect_terms(tree, TAG_CALL_SITE_NODE, &mut terms);
-    let mut absent = HashSet::new();
-    for term in terms {
-        if memo.absent(graph, term, cancel)? {
-            absent.insert(term.test);
-        }
-    }
-    Ok(prune_tree(tree, TAG_CALL_SITE_NODE, &absent))
-}

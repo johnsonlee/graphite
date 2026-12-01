@@ -882,7 +882,7 @@ fn callsite_bitmap_must_not_discard_annotation_only_property_matches() {
 }
 
 #[test]
-fn absent_annotations_restore_callsite_batch_route_without_filtering_possible_matches() {
+fn mixed_annotation_and_callsite_predicates_preserve_ordered_matches() {
     let (_fixture, graph) = fixture_with_callsite(true);
     let ex = Executor::new(
         ["first", "second"]
@@ -895,27 +895,15 @@ fn absent_annotations_restore_callsite_batch_route_without_filtering_possible_ma
         true,
     );
     let cases = [
-        ("MATCH (n) WHERE n.caller_class CONTAINS 'MissingAtom' RETURN n.id AS id", true, vec![]),
-        ("MATCH (n) WHERE n.caller_class CONTAINS 'NoCallSiteNeedle' RETURN n.id AS id", false, vec![0, 0]),
-        ("MATCH (n) WHERE n.caller_class CONTAINS 'Owner' OR n.caller_class CONTAINS 'NoCallSiteNeedle' RETURN n.id AS id LIMIT 1", false, vec![0]),
-        ("MATCH (n:CallSite) WHERE n.caller_class CONTAINS 'Owner' RETURN n.id AS id", true, vec![2, 2]),
-        ("MATCH (n) WHERE n.callee_class CONTAINS 'Owner' RETURN n.id AS id", true, vec![2, 2]),
-        ("MATCH (n) WHERE any(k IN keys(n) WHERE toString(n[k]) CONTAINS 'MissingAtom') RETURN n.id AS id", false, vec![]),
+        ("MATCH (n) WHERE n.caller_class CONTAINS 'MissingAtom' RETURN n.id AS id", vec![]),
+        ("MATCH (n) WHERE n.caller_class CONTAINS 'NoCallSiteNeedle' RETURN n.id AS id", vec![0, 0]),
+        ("MATCH (n) WHERE n.caller_class CONTAINS 'Owner' OR n.caller_class CONTAINS 'NoCallSiteNeedle' RETURN n.id AS id LIMIT 1", vec![0]),
+        ("MATCH (n:CallSite) WHERE n.caller_class CONTAINS 'Owner' RETURN n.id AS id", vec![2, 2]),
+        ("MATCH (n) WHERE n.callee_class CONTAINS 'Owner' RETURN n.id AS id", vec![2, 2]),
+        ("MATCH (n) WHERE any(k IN keys(n) WHERE toString(n[k]) CONTAINS 'MissingAtom') RETURN n.id AS id", vec![]),
     ];
-    for (query, expected_batch, ids) in cases {
+    for (query, ids) in cases {
         let clauses = crate::parser::parse(query).unwrap();
-        let Clause::Match { patterns, .. } = &clauses[0] else {
-            unreachable!()
-        };
-        let Clause::Where(predicate) = &clauses[1] else {
-            unreachable!()
-        };
-        let plan = ScanPlan::build(patterns, Some(predicate)).expect("pushable test clause");
-        assert_eq!(
-            plan.can_batch_callsite_sources(&ex, &[0, 1]).unwrap(),
-            expected_batch,
-            "route: {query}"
-        );
         let actual = ex.execute_clauses(&clauses, None).unwrap();
         let expected = ex.execute_clauses(&generic_oracle(&clauses), None).unwrap();
         assert_eq!(actual.columns, expected.columns, "{query}");
@@ -940,22 +928,15 @@ fn absent_annotations_restore_callsite_batch_route_without_filtering_possible_ma
     let clauses =
         crate::parser::parse("MATCH (n) WHERE n.caller_class CONTAINS 'MissingAtom' RETURN n")
             .unwrap();
-    let Clause::Match { patterns, .. } = &clauses[0] else {
-        unreachable!()
-    };
-    let Clause::Where(predicate) = &clauses[1] else {
-        unreachable!()
-    };
-    let plan = ScanPlan::build(patterns, Some(predicate)).unwrap();
     ex.cancel.cancel();
     assert!(matches!(
-        plan.can_batch_callsite_sources(&ex, &[0, 1]),
+        ex.execute_clauses(&clauses, None),
         Err(crate::CypherError::Cancelled)
     ));
 }
 
 #[test]
-fn later_annotation_match_prevents_batching_after_an_absent_first_source() {
+fn later_annotation_match_survives_an_absent_first_source() {
     let (_first_fixture, first) = fixture_with_annotation_needle(true, "UnrelatedAnnotation");
     let (_second_fixture, second) = fixture_with_callsite(true);
     let ex = Executor::new(
@@ -974,25 +955,6 @@ fn later_annotation_match_prevents_batching_after_an_absent_first_source() {
     for suffix in ["", " LIMIT 1"] {
         let text = format!("MATCH (n) WHERE n.caller_class CONTAINS 'NoCallSiteNeedle' RETURN n.id AS id, n.graphId AS gid, n.caller_class AS caller, n{suffix}");
         let clauses = crate::parser::parse(&text).unwrap();
-        let Clause::Match { patterns, .. } = &clauses[0] else {
-            unreachable!()
-        };
-        let Clause::Where(predicate) = &clauses[1] else {
-            unreachable!()
-        };
-        let plan = ScanPlan::build(patterns, Some(predicate)).unwrap();
-        assert!(
-            plan.can_batch_callsite_sources(&ex, &[0]).unwrap(),
-            "first source proves absence"
-        );
-        assert!(
-            !plan.can_batch_callsite_sources(&ex, &[1]).unwrap(),
-            "second source may match"
-        );
-        assert!(
-            !plan.can_batch_callsite_sources(&ex, &[0, 1]).unwrap(),
-            "a later possible match requires merged execution"
-        );
         let actual = ex.execute_clauses(&clauses, None).unwrap();
         let expected = ex.execute_clauses(&generic_oracle(&clauses), None).unwrap();
         assert_eq!(actual.columns, expected.columns, "{text}");

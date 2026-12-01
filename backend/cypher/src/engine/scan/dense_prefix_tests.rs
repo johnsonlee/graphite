@@ -42,10 +42,12 @@ fn certified_dense_prefix_refills_in_order_and_keeps_the_original_fallbacks() {
     assert!(ids.len() > 768);
     let mut plan = plan();
     plan.set_bounded_prefix(&ex, Some(201));
-    let (tree, _) = plan.call_site.as_ref().unwrap();
-    let mut source = plan.prepare_callsite_source(&ex, 0, tree).unwrap();
-    assert!(source.dense_indexed_or);
-    let mut cold = CallSiteStream::new(graph, &source, plan.small_bounded_prefix).unwrap();
+    let cold_plan = plan
+        .prepare_checked_source(&ex, 0)
+        .unwrap()
+        .cs_plan
+        .unwrap();
+    let mut cold = CallSiteStream::new(graph, &cold_plan, plan.small_bounded_prefix).unwrap();
     assert_eq!(cold.next(&ex).unwrap(), Some(ids[0]));
     assert_eq!(cold.offset, ids.len().min(SWEEP_CHUNK));
     assert!(!graph.call_site_scalars_certified());
@@ -53,6 +55,12 @@ fn certified_dense_prefix_refills_in_order_and_keeps_the_original_fallbacks() {
         .call_site_scalar_records_valid(|| ex.cancel.check())
         .unwrap());
 
+    let mut source = plan
+        .prepare_checked_source(&ex, 0)
+        .unwrap()
+        .cs_plan
+        .unwrap();
+    assert!(source.dense_indexed_or);
     let mut warm = CallSiteStream::new(graph, &source, plan.small_bounded_prefix).unwrap();
     for &id in &ids[..256] {
         assert_eq!(warm.next(&ex).unwrap(), Some(id));
@@ -68,8 +76,12 @@ fn certified_dense_prefix_refills_in_order_and_keeps_the_original_fallbacks() {
         assert_eq!(full.offset, ids.len().min(SWEEP_CHUNK));
     }
     // A full dictionary sweep can also have exact bitsets but has no index cost proof.
-    let (tree, preds) = plan.call_site.as_ref().unwrap();
-    let fallback = build_sweep_plan(0, graph, preds);
+    let TagPlan::CallSite(tree) = &plan.tag_plans[TAG_CALL_SITE_NODE as usize] else {
+        panic!("expected a CallSite predicate")
+    };
+    let mut predicates = Vec::new();
+    tree.leaves(&mut predicates);
+    let fallback = build_sweep_plan(0, graph, &predicates);
     assert!(!fallback.dense_indexed_or);
     assert!(tree.is_flat_or());
     assert_eq!(
@@ -110,7 +122,9 @@ fn bounded_compact_rows_keep_probe_provenance_and_cancellation() {
     let plan = plan();
     let graph = ex.graph(0);
     let source = plan
-        .prepare_callsite_source(&ex, 0, &plan.call_site.as_ref().unwrap().0)
+        .prepare_checked_source(&ex, 0)
+        .unwrap()
+        .cs_plan
         .unwrap();
     let mut stream = CallSiteStream::new(graph, &source, true).unwrap();
     for _ in 0..256 {
@@ -128,8 +142,11 @@ fn local_and_inherited_work_budgets_keep_full_refill_charges() {
         .call_site_scalar_records_valid(|| ex.cancel.check())
         .unwrap());
     let plan_template = plan();
-    let tree = &plan_template.call_site.as_ref().unwrap().0;
-    let source = plan_template.prepare_callsite_source(&ex, 0, tree).unwrap();
+    let source = plan_template
+        .prepare_checked_source(&ex, 0)
+        .unwrap()
+        .cs_plan
+        .unwrap();
     for inherited in [false, true] {
         for limit in [0, 1, 4] {
             let replay = |requested| {
@@ -217,7 +234,9 @@ fn certified_prefix_crosses_the_source_boundary_in_original_order() {
             .call_site_scalar_records_valid(|| ex.cancel.check())
             .unwrap());
         let p = plan
-            .prepare_callsite_source(&ex, i as SourceIdx, &plan.call_site.as_ref().unwrap().0)
+            .prepare_checked_source(&ex, i as SourceIdx)
+            .unwrap()
+            .cs_plan
             .unwrap();
         assert!(p.dense_indexed_or);
     }

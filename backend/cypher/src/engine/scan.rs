@@ -435,9 +435,6 @@ pub struct ScanPlan {
     tests: usize,
     /// What to do for each node type, indexed by tag. Types outside `tags` are skipped.
     tag_plans: Vec<TagPlan>,
-    /// The clause restricted to CallSite's raw strings, with its leaves, when the
-    /// CallSite type takes the indexed path.
-    call_site: Option<(PredTree, Vec<StringPredicate>)>,
     /// Some leaf reads a synthetic key, whose truth depends on the graph: the per-type
     /// plans are then settled per source instead of once here.
     has_synthetic: bool,
@@ -524,14 +521,6 @@ impl ScanPlan {
                 tag_plan(&tree, tag, &|_| false, &|_| Fold::Unknown)
             })
             .collect();
-        let call_site = match &tag_plans[TAG_CALL_SITE_NODE as usize] {
-            TagPlan::CallSite(t) => {
-                let mut leaves = Vec::new();
-                t.leaves(&mut leaves);
-                Some((t.clone(), leaves))
-            }
-            _ => None,
-        };
         Some(ScanPlan {
             small_bounded_prefix: false,
             variable,
@@ -539,7 +528,6 @@ impl ScanPlan {
             tree,
             tests,
             tag_plans,
-            call_site,
             has_synthetic,
             clause: if np.properties.is_empty() {
                 None
@@ -585,33 +573,27 @@ impl ScanPlan {
         consume: &mut dyn FnMut(Row) -> CypherResult<bool>,
     ) -> CypherResult<bool> {
         let where_clause = self.clause.as_ref().or(where_clause);
-        self.run_inner(
-            ex,
-            ev,
-            row,
-            where_clause,
-            &mut |value, provenance, verified| {
-                let mut r = row.clone();
-                // Two inserts follow; one reservation instead of two growths.
-                r.reserve(2);
-                r.insert(self.variable.clone(), value.clone());
-                match provenance {
-                    Some(p) => {
-                        r.insert(
-                            super::pipeline::INTERNAL_PROVENANCE_KEY.to_string(),
-                            p.clone(),
-                        );
-                    }
-                    None => add_provenance(&mut r, ex, &value),
+        self.run_inner(ex, row, &mut |value, provenance, verified| {
+            let mut r = row.clone();
+            // Two inserts follow; one reservation instead of two growths.
+            r.reserve(2);
+            r.insert(self.variable.clone(), value.clone());
+            match provenance {
+                Some(p) => {
+                    r.insert(
+                        super::pipeline::INTERNAL_PROVENANCE_KEY.to_string(),
+                        p.clone(),
+                    );
                 }
-                if let Some(w) = where_clause {
-                    if !verified && !checked_predicate_matches(ex, ev, w, &r)? {
-                        return Ok(true);
-                    }
+                None => add_provenance(&mut r, ex, &value),
+            }
+            if let Some(w) = where_clause {
+                if !verified && !checked_predicate_matches(ex, ev, w, &r)? {
+                    return Ok(true);
                 }
-                consume(r)
-            },
-        )
+            }
+            consume(r)
+        })
     }
 
     /// Sweep candidates and hand each survivor's node reference to `sink`, the full
@@ -626,36 +608,30 @@ impl ScanPlan {
     ) -> CypherResult<bool> {
         let where_clause = self.clause.as_ref().or(where_clause);
         let seed = Row::new();
-        self.run_inner(
-            ex,
-            ev,
-            &seed,
-            where_clause,
-            &mut |value, provenance, verified| {
-                let Value::Node(n) = value else {
-                    return Ok(true);
-                };
-                if let Some(w) = where_clause {
-                    if !verified {
-                        let mut r = Row::with_capacity(2);
-                        r.insert(self.variable.clone(), Value::Node(n));
-                        match provenance {
-                            Some(p) => {
-                                r.insert(
-                                    super::pipeline::INTERNAL_PROVENANCE_KEY.to_string(),
-                                    p.clone(),
-                                );
-                            }
-                            None => add_provenance(&mut r, ex, &Value::Node(n)),
+        self.run_inner(ex, &seed, &mut |value, provenance, verified| {
+            let Value::Node(n) = value else {
+                return Ok(true);
+            };
+            if let Some(w) = where_clause {
+                if !verified {
+                    let mut r = Row::with_capacity(2);
+                    r.insert(self.variable.clone(), Value::Node(n));
+                    match provenance {
+                        Some(p) => {
+                            r.insert(
+                                super::pipeline::INTERNAL_PROVENANCE_KEY.to_string(),
+                                p.clone(),
+                            );
                         }
-                        if !checked_predicate_matches(ex, ev, w, &r)? {
-                            return Ok(true);
-                        }
+                        None => add_provenance(&mut r, ex, &Value::Node(n)),
+                    }
+                    if !checked_predicate_matches(ex, ev, w, &r)? {
+                        return Ok(true);
                     }
                 }
-                sink(n)
-            },
-        )
+            }
+            sink(n)
+        })
     }
 
     /// The scan variable.
@@ -688,7 +664,7 @@ impl ScanPlan {
         let all_raw = fields.iter().all(|f| !matches!(f, RawField::General));
         let empty = Row::new();
         let where_clause = self.clause.as_ref().or(where_clause);
-        self.run_inner(ex, ev, &empty, where_clause, &mut |value, _, verified| {
+        self.run_inner(ex, &empty, &mut |value, _, verified| {
             if !verified {
                 if let Some(w) = where_clause {
                     // The clause only ever names the scan variable's own properties.
@@ -746,7 +722,7 @@ impl ScanPlan {
     ) -> CypherResult<bool> {
         let empty = Row::new();
         let where_clause = self.clause.as_ref().or(where_clause);
-        self.run_inner(ex, ev, &empty, where_clause, &mut |value, _, verified| {
+        self.run_inner(ex, &empty, &mut |value, _, verified| {
             let Value::Node(n) = value else {
                 return Ok(true);
             };
@@ -766,14 +742,7 @@ impl ScanPlan {
     /// The scan proper. `emit` receives each surviving node, the source's provenance
     /// value when one row-independent value serves every row, and whether the plan
     /// that produced it was exact -- in which case WHERE need not be re-checked.
-    fn run_inner(
-        &self,
-        ex: &Executor,
-        ev: &Evaluator,
-        row: &Row,
-        where_clause: Option<&Expr>,
-        emit: &mut Emit<'_>,
-    ) -> CypherResult<bool> {
+    fn run_inner(&self, ex: &Executor, row: &Row, emit: &mut Emit<'_>) -> CypherResult<bool> {
         // A plan may prepare later graphs, but an unused graph must not enlarge
         // the prefix's integrity obligations. Reuse batch pushdown only when its
         // premises already hold. Otherwise prove each source when it is reached.
@@ -783,7 +752,10 @@ impl ScanPlan {
             .sources
             .iter()
             .all(|s| s.graph.type_index_layout_is_current_unique(domain))
-            || self.call_site.is_some()
+            || matches!(
+                self.tag_plans[TAG_CALL_SITE_NODE as usize],
+                TagPlan::CallSite(_)
+            )
         {
             let prepare = |index: SourceIdx| {
                 ex.sources[index as usize].membership(ex, domain)?;
@@ -810,127 +782,11 @@ impl ScanPlan {
             }
             return Ok(true);
         }
-        // The clause itself is `emit`'s business; the scan only needs to know it exists
-        // to decide whether an inexact plan's survivors are still worth producing.
-        let _ = (ev, where_clause);
-        // Plans are built a batch at a time, in parallel, and consumed in source order.
-        //
-        // Resolving a term against one graph's dictionary is most of the cost of a broad
-        // query, and the sixty-four graphs are independent — but the rows must still be
-        // produced in order, and a satisfied LIMIT must still stop the scan. Batching
-        // gives both: order is preserved, and at most one batch of planning is wasted
-        // when the limit lands early.
-        // A cheap serial pass first: the trigram bitmap answers "can this graph hold the
-        // term at all" in a handful of bit tests, with no dictionary work and no thread
-        // hand-off. Only the survivors are planned, and only they pay for the fan-out —
-        // which for a term most graphs do not contain is nearly all of the saving, and
-        // for a term they all contain costs sixty-four bitmap probes.
-        // Only the CallSite type is planned ahead in batches; every other type is
-        // decided when the sweep reaches its graph. A graph the CallSite prefilter
-        // rules out is still visited for the other types it holds.
-        let cs_tree: Option<&PredTree> = self.call_site.as_ref().map(|(t, _)| t);
-        let all_sources: Vec<SourceIdx> = (0..ex.sources.len() as SourceIdx).collect();
-        if !self.can_batch_callsite_sources(ex, &all_sources)? {
-            // Types other than CallSite are swept per graph, in source order, with the
-            // CallSite plan for that graph built on the spot when it has one.
-            return self.run_by_source(ex, row, &all_sources, emit);
-        }
-        let sources: Vec<SourceIdx> = all_sources
-            .iter()
-            .copied()
-            .filter(|s| may_match(ex.graph(*s), cs_tree.expect("CallSite plan")))
-            .collect();
-        // Planned in batches, in parallel within each: see `batch_schedule`.
-        for batch in batch_schedule(&sources) {
-            ex.cancel.check()?;
-            let plans: Vec<SourcePlan> = if batch.len() > 1 {
-                batch
-                    .par_iter()
-                    .map(|s| self.prepare_callsite_source(ex, *s, cs_tree.expect("CallSite plan")))
-                    .collect::<CypherResult<_>>()?
-            } else {
-                batch
-                    .iter()
-                    .map(|s| self.prepare_callsite_source(ex, *s, cs_tree.expect("CallSite plan")))
-                    .collect::<CypherResult<_>>()?
-            };
-            for sp in &plans {
-                if !self.sweep_call_sites_of(ex, sp, row, emit)? {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
-    }
-
-    /// Preserve the CallSite-only batch schedule when every other type is absent
-    /// or proved unable to match. Annotation value pairs can use CallSite property
-    /// names, so their complete-dictionary proof must precede the CallSite bitmap:
-    /// an unproved annotation requires the general node-id merge before LIMIT.
-    fn can_batch_callsite_sources(
-        &self,
-        ex: &Executor,
-        sources: &[SourceIdx],
-    ) -> CypherResult<bool> {
+        let sources: Vec<_> = (0..ex.sources.len() as SourceIdx).collect();
+        // Keep the source-planning checkpoint before the first batch, including
+        // when there are no sources. Work-limited callers observe this charge.
         ex.cancel.check()?;
-        let static_shape = self.call_site.is_some()
-            && !self.has_synthetic
-            && self.tag_plans.iter().enumerate().all(|(tag, plan)| {
-                tag == TAG_CALL_SITE_NODE as usize
-                    || matches!(plan, TagPlan::Skip)
-                    || (tag == TAG_ANNOTATION_NODE as usize && matches!(plan, TagPlan::Generic))
-            });
-        if !static_shape {
-            return Ok(false);
-        }
-        if matches!(
-            self.tag_plans[TAG_ANNOTATION_NODE as usize],
-            TagPlan::Generic
-        ) {
-            for &source in sources {
-                ex.cancel.check()?;
-                if !ex.graph(source).ids_by_tag(TAG_ANNOTATION_NODE).is_empty() {
-                    let mut memo = signature::DictionaryMemo::new(self.tests);
-                    if !annotation::cannot_match(ex, source, &self.tree, &mut memo)? {
-                        return Ok(false);
-                    }
-                }
-            }
-        }
-        ex.cancel.check()?;
-        Ok(true)
-    }
-
-    /// The CallSite-only schedule uses the same complete-dictionary proof as broad
-    /// scans. In particular, a signature's parameter types are not all indexed.
-    fn prepare_callsite_source(
-        &self,
-        ex: &Executor,
-        source: SourceIdx,
-        tree: &PredTree,
-    ) -> CypherResult<SourcePlan> {
-        let graph = ex.graph(source);
-        let mut memo = signature::DictionaryMemo::new(self.tests);
-        let Some(tree) = signature::prune_callsite(tree, graph, &ex.cancel, &mut memo)? else {
-            return Ok(SourcePlan {
-                dense_indexed_or: false,
-                source,
-                call_site: Vec::new(),
-                call_site_candidates: Some(Candidates::Nodes(Vec::new())),
-                call_site_exact: true,
-                no_prefilter: false,
-            });
-        };
-        let mut predicates = Vec::new();
-        tree.leaves(&mut predicates);
-        Ok(build_source_plan(
-            source,
-            graph,
-            &ex.sources[source as usize].id,
-            &tree,
-            &predicates,
-            self.tests,
-        ))
+        self.run_by_source(ex, row, &sources, emit)
     }
 
     /// Index membership and property values may replace evaluating the predicate
@@ -1289,39 +1145,6 @@ impl ScanPlan {
             *head = stream.next(ex, graph)?;
             if head.is_none() {
                 streams.swap_remove(best);
-            }
-        }
-        Ok(true)
-    }
-
-    /// The CallSite records of one planned source, through its plan.
-    fn sweep_call_sites_of(
-        &self,
-        ex: &Executor,
-        sp: &SourcePlan,
-        row: &Row,
-        emit: &mut Emit<'_>,
-    ) -> CypherResult<bool> {
-        let source = sp.source;
-        let graph = ex.graph(source);
-        // Every row from this source carries the same provenance, so it is built once
-        // here and cloned in -- an `Arc` bump per row -- rather than assembled per row
-        // from a fresh list, a sort and two allocations. Only when the base row has
-        // none of its own; a row that already names graphs is merged the general way.
-        let provenance: Option<Value> = (ex.cross
-            && !row.contains_key(super::pipeline::INTERNAL_PROVENANCE_KEY))
-        .then(|| Value::list(vec![Value::Str(ex.sources[source as usize].id.clone())]));
-        let Some(mut stream) = CallSiteStream::new(graph, sp, self.small_bounded_prefix) else {
-            return Ok(true);
-        };
-        while let Some(id) = stream.next(ex)? {
-            let Some(verified) = stream.check_candidate(ex, id)? else {
-                continue;
-            };
-            ex.tick()?;
-            let value = Value::Node(NodeRef { source, id });
-            if !emit(value, provenance.as_ref(), self.verified(verified))? {
-                return Ok(false);
             }
         }
         Ok(true)
@@ -5742,7 +5565,11 @@ mod tests {
             r#"MATCH (n) WHERE toLower(n.caller_signature) CONTAINS "x" OR n.callee_name = "y" RETURN n"#,
         );
         let plan = ScanPlan::build(&pt, w.as_ref()).expect("planned");
-        let (tree, leaves) = plan.call_site.as_ref().expect("a CallSite tree");
+        let TagPlan::CallSite(tree) = &plan.tag_plans[TAG_CALL_SITE_NODE as usize] else {
+            panic!("a CallSite tree")
+        };
+        let mut leaves = Vec::new();
+        tree.leaves(&mut leaves);
         assert!(needs_raw_sweep(tree));
         assert_eq!(leaves.len(), 2);
         // A line prints digits; a letter literal cannot come from it.
@@ -5801,7 +5628,11 @@ mod tests {
             TagPlan::CallSite(_)
         ));
         assert!(plan.clause.is_some());
-        let (_, leaves) = plan.call_site.as_ref().expect("a CallSite tree");
+        let TagPlan::CallSite(tree) = &plan.tag_plans[TAG_CALL_SITE_NODE as usize] else {
+            panic!("a CallSite tree")
+        };
+        let mut leaves = Vec::new();
+        tree.leaves(&mut leaves);
         assert_eq!(leaves.len(), 2);
         // With a WHERE clause the map is conjoined with it; a number is a numeric
         // leaf; a non-literal value leaves the pattern to the matcher.

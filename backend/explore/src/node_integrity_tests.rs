@@ -92,7 +92,10 @@ async fn reloading_a_dangling_relationship_does_not_reuse_the_previous_generatio
             if valid {
                 assert_eq!(status, StatusCode::OK, "{body}");
                 assert_eq!(body["columns"], json!(["value"]));
-                assert_eq!(body["rows"], json!([{"value":1,"$metadata":{"graphIds":["g"]}}]));
+                assert_eq!(
+                    body["rows"],
+                    json!([{"value":1,"$metadata":{"graphIds":["g"]}}])
+                );
                 assert_eq!(body["rowCount"], 1);
             } else {
                 assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
@@ -221,7 +224,10 @@ async fn public_routes_reject_required_corruption_but_preserve_unrelated_prefix_
                 serde_json::from_slice(&to_bytes(recovered.into_body(), 1024).await.unwrap())
                     .unwrap();
             assert_eq!(recovered["columns"], json!(["value"]));
-            assert_eq!(recovered["rows"], json!([{"value":7,"$metadata":{"graphIds":[]}}]));
+            assert_eq!(
+                recovered["rows"],
+                json!([{"value":7,"$metadata":{"graphIds":[]}}])
+            );
             assert_eq!(recovered["rowCount"], 1);
         }
     }

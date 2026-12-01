@@ -23,12 +23,12 @@ use crate::{CypherError, CypherResult};
 use graphite_storage::{Graph, Node};
 use indexmap::IndexMap;
 use parking_lot::Mutex;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 pub use node_integrity::CheckedAdjacency;
-pub use pipeline::{INTERNAL_PROVENANCE_KEY, QueryResult, Row};
+pub use pipeline::{QueryResult, Row, INTERNAL_PROVENANCE_KEY};
 
 /// When set, index fast paths and scan pushdown are skipped and every query runs
 /// through the general row-by-row pipeline. Exists so the gain from the query
