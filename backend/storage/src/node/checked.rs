@@ -61,11 +61,41 @@ enum InventoryFrames<'a> {
     },
 }
 
+// Owner IDs from the occurrence directory, in physical frame order. Payload
+// header IDs may differ. A contiguous sequence is verified before publication.
+enum OwnerIds {
+    Contiguous { first: NodeId, count: usize },
+    Explicit(Vec<NodeId>),
+}
+
+impl OwnerIds {
+    fn first(&self) -> Option<NodeId> {
+        match self {
+            Self::Contiguous { first, .. } => Some(*first),
+            Self::Explicit(ids) => ids.first().copied(),
+        }
+    }
+
+    fn at(&self, ordinal: usize) -> NodeId {
+        match self {
+            Self::Contiguous { first, count } => {
+                assert!(ordinal < *count);
+                first + ordinal as u32
+            }
+            Self::Explicit(ids) => ids[ordinal],
+        }
+    }
+}
+
+fn index_owner(entry: &[u8; 13]) -> NodeId {
+    NodeId::from_be_bytes(entry[..4].try_into().unwrap())
+}
+
 pub(crate) struct PhysicalFrames {
     indexed: bool,
     lookup_boundaries: AtomicBool,
     starts: Vec<usize>,
-    ids: Vec<NodeId>,
+    ids: OwnerIds,
     tags: Vec<u8>,
     framed: Vec<AtomicU64>,
     semantic: Vec<AtomicU64>,
@@ -122,7 +152,7 @@ impl PhysicalFrames {
         let mut frames = Self {
             indexed: false,
             starts: Vec::new(),
-            ids: Vec::new(),
+            ids: OwnerIds::Explicit(Vec::new()),
             tags: Vec::new(),
             framed: Vec::new(),
             semantic: Vec::new(),
@@ -130,6 +160,7 @@ impl PhysicalFrames {
             membership: AtomicU32::new(0),
             lookup_boundaries: AtomicBool::new(false),
         };
+        let mut ids = Vec::new();
         let mut pos = 8;
         while pos < graph.nodedata().len() {
             check().map_err(NodeReadError::Control)?;
@@ -144,9 +175,7 @@ impl PhysicalFrames {
             }
             let length = result.map_err(|e| decode_error(None, e))?;
             frames.starts.push(pos);
-            frames
-                .ids
-                .push(u32::from_be_bytes(remaining[..4].try_into().unwrap()));
+            ids.push(u32::from_be_bytes(remaining[..4].try_into().unwrap()));
             frames.tags.push(remaining[4]);
             pos += length;
         }
@@ -156,6 +185,7 @@ impl PhysicalFrames {
                 "physical node occurrence count disagrees with header",
             ));
         }
+        frames.ids = OwnerIds::Explicit(ids);
         frames.semantic = (0..frames.starts.len().div_ceil(64))
             .map(|_| AtomicU64::new(0))
             .collect();
@@ -191,7 +221,7 @@ impl PhysicalFrames {
         let mut frames = Self {
             indexed: true,
             starts: Vec::with_capacity(count),
-            ids: Vec::with_capacity(count),
+            ids: OwnerIds::Explicit(Vec::new()),
             tags: Vec::with_capacity(count),
             framed: (0..count.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
             semantic: (0..count.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
@@ -199,8 +229,10 @@ impl PhysicalFrames {
             membership: AtomicU32::new(0),
             lookup_boundaries: AtomicBool::new(false),
         };
+        let directory = bytes[8..].as_chunks::<13>().0;
+        let mut dense_first = directory.first().map(index_owner);
         let mut ordered = true;
-        for (i, entry) in bytes[8..].as_chunks::<13>().0.iter().enumerate() {
+        for (i, entry) in directory.iter().enumerate() {
             if i % 1024 == 0 {
                 check().map_err(NodeReadError::Control)?;
             }
@@ -216,22 +248,33 @@ impl PhysicalFrames {
                 return Ok(None);
             }
             frames.starts.push(pos);
-            frames
-                .ids
-                .push(u32::from_be_bytes(entry[..4].try_into().unwrap()));
+            // The directory count is a nonnegative i32, so its ordinal fits u32.
+            dense_first =
+                dense_first.filter(|first| first.checked_add(i as u32) == Some(index_owner(entry)));
             frames.tags.push(entry[4]);
         }
-        if !ordered {
-            frames.sort_occurrences(check)?;
-        }
+        let mut explicit = if !ordered {
+            frames.sort_occurrences(directory, check)?
+        } else if dense_first.is_none() {
+            Vec::with_capacity(count)
+        } else {
+            Vec::new()
+        };
         for (i, &pos) in frames.starts.iter().enumerate() {
             if i % 1024 == 0 {
                 check().map_err(NodeReadError::Control)?;
+            }
+            if ordered && dense_first.is_none() {
+                explicit.push(index_owner(&directory[i]));
             }
             if (i == 0 && pos != 8) || (i > 0 && frames.starts[i - 1] > pos.saturating_sub(5)) {
                 return Ok(None);
             }
         }
+        frames.ids = match (ordered, dense_first) {
+            (true, Some(first)) => OwnerIds::Contiguous { first, count },
+            _ => OwnerIds::Explicit(explicit),
+        };
         if count == 0 && graph.nodedata().len() != 8 {
             return Ok(None);
         }
@@ -243,14 +286,15 @@ impl PhysicalFrames {
     // occurrence metadata may be reordered; IDs remain authoritative after sorting.
     fn sort_occurrences<E>(
         &mut self,
+        directory: &[[u8; 13]],
         check: &mut impl FnMut() -> Result<(), E>,
-    ) -> Result<(), NodeReadError<E>> {
+    ) -> Result<Vec<NodeId>, NodeReadError<E>> {
         let mut entries = Vec::with_capacity(self.starts.len());
-        for i in 0..self.starts.len() {
+        for (i, entry) in directory.iter().enumerate() {
             if i % 1024 == 0 {
                 check().map_err(NodeReadError::Control)?;
             }
-            entries.push((self.starts[i], self.ids[i], self.tags[i]));
+            entries.push((self.starts[i], index_owner(entry), self.tags[i]));
         }
         for chunk in entries.chunks_mut(1024) {
             check().map_err(NodeReadError::Control)?;
@@ -280,16 +324,17 @@ impl PhysicalFrames {
             std::mem::swap(&mut entries, &mut scratch);
             width = width.saturating_mul(2);
         }
+        let mut ids = Vec::with_capacity(entries.len());
         for (i, (pos, id, tag)) in entries.into_iter().enumerate() {
             if i % 1024 == 0 {
                 check().map_err(NodeReadError::Control)?;
             }
             self.starts[i] = pos;
-            self.ids[i] = id;
+            ids.push(id);
             self.tags[i] = tag;
         }
         check().map_err(NodeReadError::Control)?;
-        Ok(())
+        Ok(ids)
     }
 
     /// Positive inventory-only proof for the requested physical kinds. Header IDs
@@ -336,7 +381,8 @@ impl PhysicalFrames {
             Ok(false)
         };
         let mut cursors = [0usize; super::TAG_COUNT];
-        for (ordinal, (&id, &tag)) in self.ids.iter().zip(&self.tags).enumerate() {
+        for (ordinal, &tag) in self.tags.iter().enumerate() {
+            let id = self.ids.at(ordinal);
             if ordinal % 1024 == 0 {
                 check().map_err(NodeReadError::Control)?;
             }
@@ -385,7 +431,8 @@ impl PhysicalFrames {
         check: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<OccurrenceCounts, NodeReadError<E>> {
         let mut remaining = OccurrenceCounts::new();
-        for (i, (&id, &tag)) in self.ids.iter().zip(&self.tags).enumerate() {
+        for (i, &tag) in self.tags.iter().enumerate() {
+            let id = self.ids.at(i);
             if i % 1024 == 0 {
                 check().map_err(NodeReadError::Control)?;
             }
@@ -494,7 +541,7 @@ impl FrameAttempt<'_> {
         if let Some(ordinal) = self
             .ids
             .first()
-            .and_then(|&first| lookup_id.checked_sub(first))
+            .and_then(|first| lookup_id.checked_sub(first))
         {
             let ordinal = ordinal as usize;
             if self.starts.get(ordinal) == Some(&pos) {
@@ -917,10 +964,11 @@ impl Graph {
                 .frame_with_ordinal(self, id)
                 .map_err(|error| decode_error(Some(id), error))?
                 .and_then(|(ordinal, _)| {
-                    (attempt.tags[ordinal] == tag).then_some(attempt.ids[ordinal])
+                    (attempt.tags[ordinal] == tag).then_some(attempt.ids.at(ordinal))
                 });
             let mut count = 0;
-            for (index, (&owner, &kind)) in attempt.ids.iter().zip(&attempt.tags).enumerate() {
+            for (index, &kind) in attempt.tags.iter().enumerate() {
+                let owner = attempt.ids.at(index);
                 if index % 1024 == 0 {
                     check().map_err(NodeReadError::Control)?;
                 }
@@ -991,7 +1039,7 @@ impl Graph {
                     .starts
                     .binary_search(&pos)
                     .expect("frame start resolved above");
-                let owner = (tag, attempt.ids[ordinal]);
+                let owner = (tag, attempt.ids.at(ordinal));
                 if attempt.tags[ordinal] == tag {
                     if let Some(count) = remaining.get_mut(&owner).filter(|count| **count > 0) {
                         *count -= 1;
@@ -1120,7 +1168,7 @@ impl Graph {
                     // alias may name this exact occurrence, but cannot invent another.
                     let at = frames.starts.binary_search(&pos).unwrap();
                     let count = remaining
-                        .get_mut(&(tag, frames.ids[at]))
+                        .get_mut(&(tag, frames.ids.at(at)))
                         .filter(|count| **count > 0 && frames.tags[at] == tag)
                         .ok_or_else(|| {
                             invalid(
@@ -1186,7 +1234,7 @@ impl Graph {
                         self.validate_checked_frame(
                             &self.nodedata()[pos..end],
                             ordinal,
-                            Some(frames.ids[ordinal]),
+                            Some(frames.ids.at(ordinal)),
                             attempt,
                             check,
                         )?;
@@ -1219,7 +1267,7 @@ impl Graph {
                 self.validate_checked_frame(
                     &self.nodedata()[pos..end],
                     i,
-                    Some(frames.ids[i]),
+                    Some(frames.ids.at(i)),
                     attempt,
                     check,
                 )?;
@@ -1296,5 +1344,59 @@ impl Graph {
         frames.publish_framing(ordinal);
         frames.semantic[ordinal / 64].fetch_or(1u64 << (ordinal % 64), Ordering::Release);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod owner_id_tests {
+    use super::*;
+    use crate::node::TAG_INT_CONSTANT;
+
+    #[test]
+    fn occurrence_owners_preserve_directory_identity_and_multiplicity() {
+        for (owners, reordered, dense) in [
+            ([7, 8, 9], false, true),
+            ([u32::MAX - 2, u32::MAX - 1, u32::MAX], false, true),
+            ([u32::MAX - 1, u32::MAX, 0], false, false),
+            ([7, 8, 10], false, false),
+            ([7, 8, 7], false, false),
+            ([7, 8, 9], true, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("graph");
+            let json = serde_json::json!({"version":1,"methods":[],"nodes":[
+                {"id":0,"kind":"IntConstant","value":10},
+                {"id":1,"kind":"IntConstant","value":20},
+                {"id":2,"kind":"IntConstant","value":30}],"edges":[]});
+            crate::interchange::import_json(json.to_string().as_bytes(), &path).unwrap();
+            let index = path.join("graph.nodeindex");
+            let mut bytes = std::fs::read(&index).unwrap();
+            let (entries, tail) = bytes[8..].as_chunks_mut::<13>();
+            assert!(tail.is_empty());
+            for (entry, owner) in entries.iter_mut().zip(owners) {
+                entry[..4].copy_from_slice(&owner.to_be_bytes());
+            }
+            if reordered {
+                entries.swap(0, 2);
+            }
+            std::fs::write(&index, bytes).unwrap();
+            let graph = Graph::load(&path).unwrap();
+            let ok = || Ok::<(), ()>(());
+            let frames = graph.checked_frames(&mut { ok }).unwrap();
+            assert_eq!(matches!(frames.ids, OwnerIds::Contiguous { .. }), dense);
+            assert_eq!(
+                [frames.ids.at(0), frames.ids.at(1), frames.ids.at(2)],
+                owners
+            );
+            // Lookup 1 names the second frame, while the directory owns the
+            // occurrence count. Its advisory payload header still contains 1.
+            assert_eq!(graph.checked_node(1, ok).unwrap().unwrap().id, 1);
+            assert_eq!(
+                graph
+                    .occurrence_support(TAG_INT_CONSTANT, owners[0], ok)
+                    .unwrap(),
+                owners.iter().filter(|&&id| id == owners[0]).count()
+            );
+        }
     }
 }
