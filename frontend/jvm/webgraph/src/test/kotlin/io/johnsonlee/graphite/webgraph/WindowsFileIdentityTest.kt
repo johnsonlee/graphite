@@ -1,7 +1,11 @@
 package io.johnsonlee.graphite.webgraph
 
+import com.sun.jna.Function
+import com.sun.jna.Native
+import com.sun.jna.NativeLibrary
 import com.sun.jna.Platform
 import com.sun.jna.Pointer
+import com.sun.jna.WString
 import io.johnsonlee.graphite.core.IntConstant
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.graph.DefaultGraph
@@ -102,12 +106,41 @@ class WindowsFileIdentityTest {
         try {
             Files.writeString(file, "preserve regular file")
             val before = WindowsIdentity.pin(file, false).use { it.id }
-            // The real NT Null device can be opened but does not implement ordinary
-            // file attribute/identity queries. Do not substitute mocked identify calls.
-            val device = Path.of("""\\?\GLOBALROOT\Device\Null""")
-            val failure = assertFailsWith<IOException> { WindowsIdentity.pin(device, false).use { it.id } }
-            val prefix = Regex.escape("GetFileInformationByHandleEx failed (Win32 error ")
-            assertTrue(Regex("${prefix}[1-9][0-9]*\\)").matches(failure.message.orEmpty()), failure.message)
+            // WindowsPathParser rejects GLOBALROOT. Open the actual NT device with
+            // its raw native name; identify/close still use the production kernel calls.
+            val kernel = NativeLibrary.getInstance("kernel32")
+            val readAttributes = 0x80
+            val shareReadWriteDelete = 7
+            val openExisting = 3
+            val handle = kernel.getFunction("CreateFileW", Function.ALT_CONVENTION).invokePointer(arrayOf(
+                WString("""\\?\GLOBALROOT\Device\Null"""), readAttributes, shareReadWriteDelete,
+                null, openExisting, 0, null
+            ))
+            val invalid32 = Native.POINTER_SIZE == Int.SIZE_BYTES && Pointer.nativeValue(handle).toInt() == -1
+            assertTrue(handle != null && handle != Pointer.createConstant(-1L) && !invalid32,
+                "Native Null device open failed: ${Native.getLastError()}")
+            var transferred = false
+            var closes = 0
+            try {
+                val calls = object : WindowsIdentityCalls by KernelFileIdentity {
+                    override fun open(path: Path): Pointer {
+                        assertEquals(file, path)
+                        transferred = true
+                        return handle
+                    }
+                    override fun close(handle: Pointer) {
+                        KernelFileIdentity.close(handle)
+                        closes++
+                    }
+                }
+                val failure = assertFailsWith<IOException> { WindowsIdentity.pin(file, false, calls).use { it.id } }
+                val prefix = Regex.escape("GetFileInformationByHandleEx failed (Win32 error ")
+                assertTrue(Regex("${prefix}[1-9][0-9]*\\)").matches(failure.message.orEmpty()), failure.message)
+                assertEquals(1, closes)
+                assertTrue(failure.suppressed.isEmpty(), "The original native failure must not hide a cleanup failure")
+            } finally {
+                if (!transferred) KernelFileIdentity.close(handle)
+            }
             assertEquals(before, WindowsIdentity.pin(file, false).use { it.id })
             assertEquals("preserve regular file", Files.readString(file))
         } finally {

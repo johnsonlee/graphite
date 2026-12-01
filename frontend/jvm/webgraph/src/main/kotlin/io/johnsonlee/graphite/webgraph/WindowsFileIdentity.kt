@@ -48,7 +48,7 @@ internal object WindowsIdentity {
     }
 }
 
-private object KernelFileIdentity : WindowsIdentityCalls {
+internal object KernelFileIdentity : WindowsIdentityCalls {
     private const val FILE_READ_ATTRIBUTES = 0x80
     private const val SHARE_READ_WRITE_DELETE = 7
     private const val OPEN_EXISTING = 3
