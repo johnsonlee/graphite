@@ -22,6 +22,9 @@ WINDOWS_TESTS = (
     'rejectedWritesKeepEveryByteInsideTheDeclaredExtent',
     'sameSourceQualifiedSaveChecksTheDirectoryObjectEvenWhenAllFilesAreHardLinks',
     'retainedDatasetReadsItsGenerationAfterTwoExclusiveDirectoryRenames',
+    'atomicCarrierReplacementKeepsOpenBytesAndEagerAndMappedFactSnapshots',
+    'deniedWindowsCarrierReplacementPreservesBothFiles',
+    'unsupportedAtomicCarrierReplacementLeavesOriginalGenerationReadable',
     'sameSourceFactSaveIsIdempotentAndRejectsUnrelatedChangesOrDifferentTargets',
 )
 MAC_TESTS = ('nativeLockRefusesSymlinksAndRemainsExclusiveUntilReleased',)

@@ -13,12 +13,22 @@ import io.johnsonlee.graphite.schema.DefinitionId
 import io.johnsonlee.graphite.schema.FactDataset
 import io.johnsonlee.graphite.schema.FactValue
 import org.junit.Assume.assumeTrue
+import com.sun.nio.file.ExtendedOpenOption
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.StandardOpenOption.READ
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -185,6 +195,100 @@ class WindowsFileIdentityTest {
                     checkGeneration(current, 2)
                 }
             }
+        } finally {
+            deleteFactDirectory(root)
+        }
+    }
+
+    // This fixture's future header and relative name exercise the commit primitive only.
+    private fun writeTestCarrier(path: Path) {
+        DataOutputStream(Files.newOutputStream(path)).use { out ->
+            out.writeInt(NodeSerializer.MAGIC_NODEDATA or 0xff)
+            out.writeUTF("generation-b")
+        }
+    }
+
+    private fun checkRetainedAcrossFileReplacement(mode: GraphStore.LoadMode) {
+        val root = Files.createTempDirectory("atomic-carrier-snapshot")
+        try {
+            val target = root.resolve("target")
+            val slot = target.resolve(GraphStore.NODE_DATA_FILE)
+            val staged = root.resolve("staged")
+            saveGeneration(target, 1)
+            saveGeneration(staged, 2)
+            val original = Files.readAllBytes(slot)
+            assertEquals(NodeSerializer.FORMAT_VERSION, readGraphNodeDataHeader(target).first)
+            GraphStore.openDataset(target, mode).use { retained ->
+                ExclusiveGraphRename.current().move(staged, target.resolve("generation-b"))
+                val pending = root.resolve("complete-carrier")
+                writeTestCarrier(pending)
+                Files.newInputStream(slot).use { oldHandle ->
+                    Files.move(pending, slot, ATOMIC_MOVE, REPLACE_EXISTING)
+                    assertContentEquals(original, oldHandle.readAllBytes())
+                }
+                checkGeneration(retained, 1)
+                val child = DataInputStream(Files.newInputStream(slot)).use { input ->
+                    assertEquals(NodeSerializer.MAGIC_NODEDATA or 0xff, input.readInt())
+                    val name = input.readUTF()
+                    assertEquals("generation-b", name)
+                    assertEquals(-1, input.read())
+                    target.resolve(name)
+                }
+                GraphStore.openDataset(child, mode).use { checkGeneration(it, 2) }
+                assertFalse(Files.exists(pending))
+            }
+        } finally {
+            deleteFactDirectory(root)
+        }
+    }
+
+    @Test
+    fun atomicCarrierReplacementKeepsOpenBytesAndEagerAndMappedFactSnapshots() {
+        for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) checkRetainedAcrossFileReplacement(mode)
+    }
+
+    @Test
+    fun deniedWindowsCarrierReplacementPreservesBothFiles() {
+        assumeTrue("Requires Windows delete sharing", Platform.isWindows())
+        val root = Files.createTempDirectory("atomic-carrier-sharing")
+        try {
+            val target = root.resolve("target")
+            saveGeneration(target, 1)
+            val slot = target.resolve(GraphStore.NODE_DATA_FILE)
+            val pending = root.resolve("complete-carrier")
+            writeTestCarrier(pending)
+            val original = Files.readAllBytes(slot)
+            val carrier = Files.readAllBytes(pending)
+            Files.newByteChannel(slot, setOf(READ, ExtendedOpenOption.NOSHARE_DELETE)).use {
+                assertFailsWith<IOException> { Files.move(pending, slot, ATOMIC_MOVE, REPLACE_EXISTING) }
+                assertContentEquals(original, Files.readAllBytes(slot))
+                assertContentEquals(carrier, Files.readAllBytes(pending))
+            }
+            GraphStore.openDataset(target).use { snapshot -> checkGeneration(snapshot, 1) }
+            Files.move(pending, slot, ATOMIC_MOVE, REPLACE_EXISTING)
+            assertContentEquals(carrier, Files.readAllBytes(slot))
+        } finally {
+            deleteFactDirectory(root)
+        }
+    }
+
+    @Test
+    fun unsupportedAtomicCarrierReplacementLeavesOriginalGenerationReadable() {
+        val root = Files.createTempDirectory("atomic-carrier-unsupported")
+        try {
+            val target = root.resolve("target")
+            saveGeneration(target, 1)
+            val slot = target.resolve(GraphStore.NODE_DATA_FILE)
+            val original = Files.readAllBytes(slot)
+            FileSystems.newFileSystem(root.resolve("separate.zip"), mapOf("create" to "true")).use { archive ->
+                val pending = archive.getPath("/complete-carrier")
+                writeTestCarrier(pending)
+                val carrier = Files.readAllBytes(pending)
+                assertFailsWith<AtomicMoveNotSupportedException> { Files.move(pending, slot, ATOMIC_MOVE, REPLACE_EXISTING) }
+                assertContentEquals(original, Files.readAllBytes(slot))
+                assertContentEquals(carrier, Files.readAllBytes(pending))
+            }
+            GraphStore.openDataset(target).use { checkGeneration(it, 1) }
         } finally {
             deleteFactDirectory(root)
         }

@@ -491,3 +491,7 @@ Windows 目录捕获现使用 64 KiB 缓冲，将每个组件复制到匿名临�
 新增原生权限失败回归已在 macOS 实际通过，无跳过：将保留代的负载目录设为不可读后，关闭失败及后续扫描均保留原字节，释放原生锁，允许创建可用的新租约，并在权限恢复后回收退役代。WebGraph lint 和全部 11 项平台覆盖率验证器测试通过。必执行的 Windows NT Null 设备用例首次在到达原生 API 前失败：Java 拒绝了 GLOBALROOT 设备路径（[job 142419623338](https://github.com/johnsonlee/graphite/actions/runs/46582308365/job/142419623338)）。修正后的夹具通过 CreateFileW 打开原始设备名，保留生产身份查询和关闭调用，并断言原生错误及恰好一次成功关闭。编译与 WebGraph lint 通过；macOS 执行三项所有权测试、跳过四项 Windows 专属用例。此次修正已在 `ae92ebc3` 通过 Windows 原生验证：全部 12 项必需方法实际执行成功，包括真实设备信息失败和读取代保留用例（[job 142427344228](https://github.com/johnsonlee/graphite/actions/runs/46584613444/job/142427344228)）。这不代表尚待完成的覆盖率汇总结果。这些测试不代表新的合并覆盖率数字。此前匿名计数修复亦已在 `6ab6d033` 通过完整托管 Kotlin/Rust 差分：1,042 项通过、零失败（[job 142399336180](https://github.com/johnsonlee/graphite/actions/runs/46576246337/job/142399336180)）。
 
 后续范围审计没有发现“所有未来 writer 都必须把 `graph.metadata` 和 `graph.nodedata` 直接放在输出根目录”的已批准要求。已有文档描述的平铺格式仍是受支持输入，其语义和公开工作流必须保留。旧格式及 call-site 持久化测试中直接检查文件的断言，并不禁止采用有明确版本的新布局。因此，稳定根目录与原子 generation manifest 可以作为设计候选，但仍须证明完整迁移顺序、目录／归档接入、语义断言不变以及真实旧 reader 明确拒绝；目前尚未实现或接受。
+
+`ae92ebc3` 的三个托管 JVM 产出任务均通过。汇总完成了原生报告合并，但 WebGraph 仍未达到原有门槛：10,648/10,653 行；其余六个模块均为 100%（[汇总 job 142437639655](https://github.com/johnsonlee/graphite/actions/runs/46584613444/job/142437639655)）。仍有五行未覆盖。
+
+版本化目录候选现有一项独立的常规文件替换前置验证。在 macOS 上，原节点数据槽被原子替换为指向 B 的测试专用未来版本头后，已有 EAGER/MAPPED 快照仍保留 A 的节点与五条事实，已打开的输入也保留 A 的原始字节。强制跨 provider 原子失败时，原文件与暂存文件均保持完整。WebGraph lint 和全部 11 项覆盖率验证器测试通过。Windows 专属的拒绝删除共享用例与另外两项均列为托管 CI 必执行项，尚待其实际结果。该夹具仅验证提交原语，没有启用生产 manifest 解码器或新的存储布局。

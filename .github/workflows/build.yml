@@ -60,6 +60,9 @@ jobs:
           'rejectedWritesKeepEveryByteInsideTheDeclaredExtent',
           'sameSourceQualifiedSaveChecksTheDirectoryObjectEvenWhenAllFilesAreHardLinks',
           'retainedDatasetReadsItsGenerationAfterTwoExclusiveDirectoryRenames',
+          'atomicCarrierReplacementKeepsOpenBytesAndEagerAndMappedFactSnapshots',
+          'deniedWindowsCarrierReplacementPreservesBothFiles',
+          'unsupportedAtomicCarrierReplacementLeavesOriginalGenerationReadable',
           'sameSourceFactSaveIsIdempotentAndRejectsUnrelatedChangesOrDifferentTargets'
         )
         foreach ($name in $required) {
