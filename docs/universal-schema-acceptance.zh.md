@@ -14,10 +14,11 @@
 | JVM 预算删除 | 封存的删除快照通过 39 项测试，无失败或跳过，Cypher/Explore Detekt 通过。其 receipt 明确保留 JVM 全域准入，不包含完整模块覆盖率及性能验收。 |
 | Windows 发布与身份 | `43a2887b` 的八项 Windows 用例实际执行且通过，无跳过：一项同源保存、四项索引输出、三项身份检查。这是已测范围，不代表所有已有目录替换工作流均受支持。 |
 | ABI 与保全 | `76c82e3f` 已证明所测冻结旧客户端的链接/默认方法行为及读取器复制回退。已编译的委托包装器不会自动转发编译时不存在的能力。这不证明任意第三方包装器或代表性多图性能。 |
-| Hosted CI | 当前 Rust 运行因格式检查失败；`aed9737e` 包含本地修正。本次更新时 JVM 和 benchmark 仍在运行，不将其记作新一轮已完成的通过。 |
+| Hosted CI | `43a2887b` 的 Rust 运行因格式检查失败；`aed9737e` 包含本地修正。Apple 已通过，本次更新时 JVM 仍在运行。Benchmark 运行 `46553972822` 因 Maven Central 下载 JNA 5.17.0 返回 HTTP 429 而准备失败：候选 JMH 包未生成，候选测量不可用。已完成的基线不能证明候选通过或发生退化。 |
+| 首次导入的生产者保全 | `0cd315d0` 对照首次原生导入前的 Web 当前六个事实族及其全部记录。`e25810c1` 在保存前捕获真实 DEX 和小型 classfile 夹具提交的全部定义／计数／记录，三项 JVM 定向测试及 Detekt 通过。`587c0c89` 加入 Apple CI 交接检查；本地用实际 `43a2887b` AcmeApp IR 及其 hosted JVM 包首次导入，保留了 13 个事实族和 210 条记录。这些是直接的夹具级保全检查，不是完整语料或性能验收。 |
 | 覆盖率、资源与性能 | 累计覆盖率及正式匹配多图性能/资源验收仍未闭合。历史正确性运行通过及已保留优化不能消除已记录的 CPU/RSS 与延迟回归。 |
 
-证据：`/private/tmp/graphite-query-scope-full-third.log`、`/private/tmp/graphite-query-scope-storage-explore-full.log`、`/private/tmp/graphite-43a-windows-evidence/verified-results.json`、`/private/tmp/graphite-jvm-budget-removal-passed/receipt.json`。此前失败运行继续保留。源码审查本身不是执行证据。
+证据：`/private/tmp/graphite-query-scope-full-third.log`、`/private/tmp/graphite-query-scope-storage-explore-full.log`、`/private/tmp/graphite-43a-windows-evidence/verified-results.json`、`/private/tmp/graphite-jvm-budget-removal-passed/receipt.json`。此前失败运行继续保留。源码审查本身不是执行证据。生产者记录：`/private/tmp/graphite-web-producer-inventory-passed.json`、`/private/tmp/graphite-jvm-producer-inventory-passed/receipt.json`、`/private/tmp/graphite-43a-apple-handoff/inventory-receipt.json`。Apple 历史检查器调用最初未通过既有当前夹具断言；随后仅比较历史库存，以及独立的当前 AcmeApp 导入检查均通过。
 
 ## 历史状态：0f4937bf 及当时待验证的后继版本
 
