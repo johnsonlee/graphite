@@ -512,3 +512,10 @@ JVM 与 Rust 实现现共用上述载体。JVM 完整 WebGraph/query 运行涵�
 `SystemResolver::impact` 现直接要求目标使用精确的 static-route Handler 定义，与已有 HTTP 检查一致。直接调用者不能再传入其他已存在记录并得到看似精确的零结果。直接回归拒绝错误事实族及 Handler 版本，同时保留已知 Handler 没有已观察 provider 时的零结果。全部 45 项 schema 测试及 release all-target/all-feature Clippy 通过；HTTP 校验保留。
 
 分组查询的顺序问题已按当前调用链复核。在进入 `merge_groups` 前，每个非空来源都经过 `validated_ordered_call_site`：字符串字典按 Java UTF-16 比较严格递增，属性字符串 ID 亦严格递增。正向游标读取同一批 ID，堆的 ASCII 快路与该顺序一致。字典或 posting 无效会在归并前回退。因此未再增加逐 header 比较；这是对已有检查的源码审查结论，不是新增运行或性能结果。
+
+
+### 原生载体验证及 Explorer 夹具修正
+
+集成载体在 `be7158e1` 通过原生 Windows JVM 套件（[job 142491798413](https://github.com/johnsonlee/graphite/actions/runs/46603933144/job/142491798413)），Rust Windows 任务亦通过（[job 142491797241](https://github.com/johnsonlee/graphite/actions/runs/46603932954/job/142491797241)）。Linux JVM 任务的五项 Explorer 损坏测试将载体根目录当作平铺图，在到达预期断言前失败（[job 142491798745](https://github.com/johnsonlee/graphite/actions/runs/46603933144/job/142491798745)）。这些物理损坏夹具现保存到尚不存在的子路径，保留受支持的平铺格式及全部原始字节修改、结果和错误断言。其余关系测试仍加载并查询载体输出。该修正没有放宽所消费数据的完整性要求，也不代表覆盖率汇总或性能验收通过。
+
+夹具修正后，本地实际执行全部 277 项 Explorer 和 1,454 项 Cypher 测试，零失败、零跳过；Explorer Detekt 亦通过。证据：`/private/tmp/graphite-carrier-explore-evidence/full.log` 及 `/private/tmp/graphite-carrier-explore-92355/` 中对应模块测试 XML。

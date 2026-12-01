@@ -30,7 +30,8 @@ import kotlin.test.assertTrue
 internal class ExploreNodeIntegrityTest : ExploreCommandTestSupport() {
     @Test
     fun `a prefix and count do not decode the next string but a consumed suffix fails`() {
-        val dir = Files.createTempDirectory("checked-node-prefix")
+        val root = Files.createTempDirectory("checked-node-prefix")
+        val dir = root.resolve("graph")
         try {
             val data = DefaultGraph.Builder().apply {
                 addNode(StringConstant(NodeId(0), "first"))
@@ -59,13 +60,14 @@ internal class ExploreNodeIntegrityTest : ExploreCommandTestSupport() {
                 assertFailsWith<GraphIntegrityException> { scoped.execute(ids.replace("':0'", "':1'")) }
             }
         } finally {
-            dir.toFile().deleteRecursively()
+            root.toFile().deleteRecursively()
         }
     }
 
     @Test
     fun `a missing posting cannot become a successful count but literal elementId still uses current lookup`() {
-        val dir = Files.createTempDirectory("checked-node-postings")
+        val root = Files.createTempDirectory("checked-node-postings")
+        val dir = root.resolve("graph")
         try {
             GraphStore.save(DefaultGraph.Builder().apply {
                 addNode(IntConstant(NodeId(0), 11))
@@ -100,13 +102,14 @@ internal class ExploreNodeIntegrityTest : ExploreCommandTestSupport() {
                 assertFailsWith<GraphIntegrityException> { executor.execute("MATCH (n:IntConstant) RETURN n.value") }
             }
         } finally {
-            dir.toFile().deleteRecursively()
+            root.toFile().deleteRecursively()
         }
     }
 
     @Test
     fun `selected malformed call fails when read and a capped UNION can stop before that branch`() {
-        val dir = Files.createTempDirectory("explore-invalid-call")
+        val root = Files.createTempDirectory("explore-invalid-call")
+        val dir = root.resolve("graph")
         try {
             val call = CallSiteNode(NodeId(3), bazMethod, bazMethod, null, null, emptyList())
             GraphStore.save(DefaultGraph.Builder().addNode(IntConstant(NodeId(0), 42)).addNode(call).build(), dir)
@@ -144,7 +147,7 @@ internal class ExploreNodeIntegrityTest : ExploreCommandTestSupport() {
                 }
             }
         } finally {
-            dir.toFile().deleteRecursively()
+            root.toFile().deleteRecursively()
         }
     }
 
@@ -229,7 +232,8 @@ internal class ExploreNodeIntegrityTest : ExploreCommandTestSupport() {
 
     @Test
     fun `consuming a matching relationship validates its physical target before edge and node property filters`() {
-        val dir = Files.createTempDirectory("checked-relationship-payload")
+        val root = Files.createTempDirectory("checked-relationship-payload")
+        val dir = root.resolve("graph")
         try {
             GraphStore.save(DefaultGraph.Builder().apply {
                 addNode(IntConstant(NodeId(0), 7))
@@ -255,7 +259,7 @@ internal class ExploreNodeIntegrityTest : ExploreCommandTestSupport() {
                     "$start[:CALL*1..2 {virtual:true}]->(t:IntConstant) RETURN t LIMIT 1"
                 )) assertFailsWith<GraphIntegrityException> { executor.execute(query) }
             }
-        } finally { dir.toFile().deleteRecursively() }
+        } finally { root.toFile().deleteRecursively() }
     }
 
     @Test
@@ -277,7 +281,8 @@ internal class ExploreNodeIntegrityTest : ExploreCommandTestSupport() {
 
     @Test
     fun `unsupported encoding of a selected node yields a typed response`() {
-        val dir = Files.createTempDirectory("explore-unsupported-node")
+        val root = Files.createTempDirectory("explore-unsupported-node")
+        val dir = root.resolve("graph")
         try {
             val node = EnumConstant(NodeId(0), TypeDescriptor("Example"), "A", listOf(listOf("nested")))
             GraphStore.save(DefaultGraph.Builder().addNode(node).build(), dir)
@@ -297,7 +302,7 @@ internal class ExploreNodeIntegrityTest : ExploreCommandTestSupport() {
                 }
             }
         } finally {
-            dir.toFile().deleteRecursively()
+            root.toFile().deleteRecursively()
         }
     }
 }
