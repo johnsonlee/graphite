@@ -234,10 +234,17 @@ jobs:
         name: platform-coverage-macos
         path: platform-coverage/macos
     - name: Fetch the pinned native Kover merger
-      run: >-
-        curl --fail --location --retry 3
-        https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kover-cli/0.9.1/kover-cli-0.9.1.jar
-        --output kover-cli.jar
+      run: |
+        for endpoint in https://repo.maven.apache.org/maven2 https://repo1.maven.org/maven2; do
+          if curl --fail --location --connect-timeout 10 --max-time 45 \
+            "$endpoint/org/jetbrains/kotlinx/kover-cli/0.9.1/kover-cli-0.9.1.jar" \
+            --output kover-cli.download; then
+            echo '9bbb9ccc03ccd0bdf917c2a0810edde9835447f0affd630a6bdfd89c3ace579a  kover-cli.download' | sha256sum --check
+            mv kover-cli.download kover-cli.jar
+            exit 0
+          fi
+        done
+        exit 1
     - name: Verify source and class identity, then merge only webgraph
       id: merge
       run: python3 .github/scripts/platform-coverage.py merge platform-coverage kover-cli.jar
