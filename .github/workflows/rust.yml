@@ -564,8 +564,27 @@ jobs:
       run: cargo check --workspace --all-targets --locked
     - name: Test no-clobber output publication on Windows
       run: cargo test --locked -p graphite-cli build_output
+    - name: Require private Windows capture ownership and copy semantics
+      id: private_capture
+      shell: pwsh
+      run: |
+        $cases = @(
+          'source::directory::windows::tests::non_delete_sharing_readers_can_open_before_and_after_capture_and_escaped_objects_keep_a',
+          'source::directory::windows::tests::private_copy_releases_its_temporary_file_with_the_last_handle'
+        )
+        foreach ($case in $cases) {
+          $output = cargo test --locked -p graphite-storage --lib $case -- --exact --nocapture
+          $status = $LASTEXITCODE
+          $output | Write-Output
+          if ($status -ne 0) { exit $status }
+          if ($output -notcontains "test $case ... ok" -or
+              -not ($output -match '^test result: ok\. 1 passed; 0 failed; 0 ignored;')) {
+            throw "The exact Windows capture test did not execute and pass: $case"
+          }
+        }
     - name: Require Windows reads and copies through a sibling hard-link view
       id: private_view
+      if: ${{ !cancelled() && (success() || steps.private_capture.outcome == 'failure') }}
       shell: pwsh
       run: |
         $case = 'source::directory::tests::snapshot_opened_through_sibling_hard_links_survives_target_rename_on_windows'
@@ -578,7 +597,7 @@ jobs:
           throw "The exact Windows storage test did not execute and pass: $case"
         }
     - name: Require Windows reads and copies from the retained directory generation
-      if: ${{ !cancelled() && (success() || steps.private_view.outcome == 'failure') }}
+      if: ${{ !cancelled() && (success() || steps.private_capture.outcome == 'failure' || steps.private_view.outcome == 'failure') }}
       shell: pwsh
       run: |
         $case = 'source::directory::tests::retained_mapped_and_file_components_survive_directory_rename_on_windows'

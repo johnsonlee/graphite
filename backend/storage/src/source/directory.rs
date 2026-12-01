@@ -15,6 +15,8 @@ use std::{
 const COPY_BUFFER_BYTES: usize = 1 << 20;
 
 mod query;
+#[cfg(windows)]
+mod windows;
 use query::QueryCapture;
 
 pub struct DirectorySnapshot {
@@ -243,7 +245,9 @@ impl DirectorySnapshot {
         let mut handles = 0;
         #[cfg(unix)]
         snapshot.walk(root.as_file(), "", &mut handles)?;
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        snapshot.walk(path, "", &mut handles, &windows::Capture::new(path)?)?;
+        #[cfg(not(any(unix, windows)))]
         snapshot.walk(path, "", &mut handles)?;
         if root != Handle::from_path(path)? {
             return Err(changed());
@@ -305,7 +309,13 @@ impl DirectorySnapshot {
         Ok(())
     }
     #[cfg(not(unix))]
-    fn walk(&mut self, dir: &Path, prefix: &str, handles: &mut usize) -> io::Result<()> {
+    fn walk(
+        &mut self,
+        dir: &Path,
+        prefix: &str,
+        handles: &mut usize,
+        #[cfg(windows)] capture: &windows::Capture,
+    ) -> io::Result<()> {
         let anchor = Handle::from_path(dir)?;
         let before = anchor.as_file().metadata()?.modified()?;
         for ent in std::fs::read_dir(dir)? {
@@ -323,9 +333,19 @@ impl DirectorySnapshot {
             }
             if kind.is_dir() {
                 self.directory(&name)?;
-                self.walk(&ent.path(), &format!("{name}/"), handles)?;
+                self.walk(
+                    &ent.path(),
+                    &format!("{name}/"),
+                    handles,
+                    #[cfg(windows)]
+                    capture,
+                )?;
             } else if kind.is_file() || (kind.is_symlink() && ent.path().is_file()) {
-                self.add(name, File::open(ent.path())?, !kind.is_symlink(), handles)?;
+                #[cfg(windows)]
+                let file = capture.open(&ent.path())?;
+                #[cfg(not(windows))]
+                let file = File::open(ent.path())?;
+                self.add(name, file, !kind.is_symlink(), handles)?;
             }
         }
         if anchor != Handle::from_path(dir)? || before != anchor.as_file().metadata()?.modified()? {
