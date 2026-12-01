@@ -60,7 +60,9 @@ jobs:
           'rejectedWritesKeepEveryByteInsideTheDeclaredExtent',
           'sameSourceQualifiedSaveChecksTheDirectoryObjectEvenWhenAllFilesAreHardLinks',
           'retainedDatasetReadsItsGenerationAfterTwoExclusiveDirectoryRenames',
-          'atomicCarrierReplacementKeepsOpenBytesAndEagerAndMappedFactSnapshots',
+          'atomicCarrierReplacementKeepsEagerFactSnapshot',
+          'atomicCarrierReplacementKeepsMappedFactSnapshot',
+          'ordinaryOpenStreamReadsOriginalBytesAcrossCarrierReplacementOrExplicitDenial',
           'deniedWindowsCarrierReplacementPreservesBothFiles',
           'unsupportedAtomicCarrierReplacementLeavesOriginalGenerationReadable',
           'sameSourceFactSaveIsIdempotentAndRejectsUnrelatedChangesOrDifferentTargets'

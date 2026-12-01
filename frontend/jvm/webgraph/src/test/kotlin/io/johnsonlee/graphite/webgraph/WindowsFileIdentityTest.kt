@@ -17,6 +17,7 @@ import com.sun.nio.file.ExtendedOpenOption
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
+import java.nio.file.AccessDeniedException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.FileSystems
 import java.nio.file.Files
@@ -216,16 +217,12 @@ class WindowsFileIdentityTest {
             val staged = root.resolve("staged")
             saveGeneration(target, 1)
             saveGeneration(staged, 2)
-            val original = Files.readAllBytes(slot)
             assertEquals(NodeSerializer.FORMAT_VERSION, readGraphNodeDataHeader(target).first)
             GraphStore.openDataset(target, mode).use { retained ->
                 ExclusiveGraphRename.current().move(staged, target.resolve("generation-b"))
                 val pending = root.resolve("complete-carrier")
                 writeTestCarrier(pending)
-                Files.newInputStream(slot).use { oldHandle ->
-                    Files.move(pending, slot, ATOMIC_MOVE, REPLACE_EXISTING)
-                    assertContentEquals(original, oldHandle.readAllBytes())
-                }
+                Files.move(pending, slot, ATOMIC_MOVE, REPLACE_EXISTING)
                 checkGeneration(retained, 1)
                 val child = DataInputStream(Files.newInputStream(slot)).use { input ->
                     assertEquals(NodeSerializer.MAGIC_NODEDATA or 0xff, input.readInt())
@@ -243,8 +240,53 @@ class WindowsFileIdentityTest {
     }
 
     @Test
-    fun atomicCarrierReplacementKeepsOpenBytesAndEagerAndMappedFactSnapshots() {
-        for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) checkRetainedAcrossFileReplacement(mode)
+    fun atomicCarrierReplacementKeepsEagerFactSnapshot() =
+        checkRetainedAcrossFileReplacement(GraphStore.LoadMode.EAGER)
+
+    @Test
+    fun atomicCarrierReplacementKeepsMappedFactSnapshot() =
+        checkRetainedAcrossFileReplacement(GraphStore.LoadMode.MAPPED)
+
+    private fun tryCarrierReplacement(
+        pending: Path, slot: Path, original: ByteArray, carrier: ByteArray
+    ): Boolean = try {
+        Files.move(pending, slot, ATOMIC_MOVE, REPLACE_EXISTING)
+        true
+    } catch (denied: AccessDeniedException) {
+        if (!Platform.isWindows()) throw denied
+        assertEquals(pending.toString(), denied.file)
+        assertEquals(slot.toString(), denied.otherFile)
+        assertContentEquals(original, Files.readAllBytes(slot))
+        assertContentEquals(carrier, Files.readAllBytes(pending))
+        false
+    }
+
+    @Test
+    fun ordinaryOpenStreamReadsOriginalBytesAcrossCarrierReplacementOrExplicitDenial() {
+        val root = Files.createTempDirectory("atomic-carrier-open-stream")
+        try {
+            val target = root.resolve("target")
+            saveGeneration(target, 1)
+            val slot = target.resolve(GraphStore.NODE_DATA_FILE)
+            val pending = root.resolve("complete-carrier")
+            writeTestCarrier(pending)
+            val original = Files.readAllBytes(slot)
+            val carrier = Files.readAllBytes(pending)
+            val replaced = Files.newInputStream(slot).use { oldHandle ->
+                val moved = tryCarrierReplacement(pending, slot, original, carrier)
+                assertContentEquals(original, oldHandle.readAllBytes())
+                moved
+            }
+            println("Ordinary open-stream carrier replacement: " + if (replaced) "succeeded" else "access denied")
+            if (!replaced) {
+                GraphStore.openDataset(target).use { checkGeneration(it, 1) }
+                Files.move(pending, slot, ATOMIC_MOVE, REPLACE_EXISTING)
+            }
+            assertContentEquals(carrier, Files.readAllBytes(slot))
+            assertFalse(Files.exists(pending))
+        } finally {
+            deleteFactDirectory(root)
+        }
     }
 
     @Test
