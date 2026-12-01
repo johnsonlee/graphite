@@ -39,6 +39,7 @@ jobs:
         --tests "*WindowsFileIdentityTest"
         --tests "*IndexOutputContractTest"
         --tests "*BuildGraphPublicationTest.sameSourceFactSaveIsIdempotentAndRejectsUnrelatedChangesOrDifferentTargets"
+        :webgraph:koverBinaryReport :webgraph:koverXmlReport
         --no-daemon --max-workers=2
         "-Dorg.gradle.jvmargs=-Xmx4g -XX:+ExitOnOutOfMemoryError"
     - name: Require actual Windows test execution
@@ -64,6 +65,16 @@ jobs:
           }
           Write-Output "Executed and passed: $name"
         }
+    - name: Seal Windows coverage
+      if: github.event_name == 'pull_request'
+      run: python .github/scripts/platform-coverage.py pack windows platform-coverage/windows
+    - uses: actions/upload-artifact@v7
+      if: github.event_name == 'pull_request'
+      with:
+        name: platform-coverage-windows
+        path: platform-coverage/windows/
+        if-no-files-found: error
+        retention-days: 7
     - name: Retain Windows test evidence
       if: always()
       uses: actions/upload-artifact@v7
@@ -73,7 +84,7 @@ jobs:
         if-no-files-found: warn
         retention-days: 7
 
-  run-unit-test:
+  jvm-unit-tests:
     runs-on: ubuntu-latest
 
     steps:
@@ -96,7 +107,7 @@ jobs:
         bun install --frozen-lockfile
         bun run check
         bun test
-        python3 -m unittest discover -s . -p test_check_coverage.py -v
+        python3 -m unittest discover -s . -p "test*coverage.py" -v
 
     - name: Setup Gradle
       uses: gradle/actions/setup-gradle@v6
@@ -107,7 +118,13 @@ jobs:
     - name: Build
       run: |
         set -o pipefail
-        ./gradlew check -S --no-daemon 2>&1 | tee build-output.txt
+        tasks=(check)
+        logs=(build-output.txt)
+        if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+          tasks+=(koverXmlReport koverHtmlReport :webgraph:koverBinaryReport)
+          logs+=(coverage-output.txt)
+        fi
+        ./gradlew "${tasks[@]}" -S --no-daemon 2>&1 | tee "${logs[@]}"
       env:
         JAVA_OPTS: -Xmx4g -XX:MetaspaceSize=1g -Dfile.encoding=UTF-8
         JVM_OPTS:  -Xmx4g -XX:MetaspaceSize=1g -Dfile.encoding=UTF-8
@@ -123,20 +140,111 @@ jobs:
         if-no-files-found: warn
         retention-days: 7
 
-    - name: Generate coverage report
-      id: coverage
+    - name: Seal Linux coverage
       if: success() && github.event_name == 'pull_request'
-      run: |
-        set -o pipefail
-        ./gradlew koverXmlReport koverHtmlReport --no-daemon 2>&1 | tee coverage-output.txt
+      run: python3 .github/scripts/platform-coverage.py pack linux platform-coverage/linux
+    - uses: actions/upload-artifact@v7
+      if: success() && github.event_name == 'pull_request'
+      with:
+        name: platform-coverage-linux
+        path: platform-coverage/linux/
+        if-no-files-found: error
+        retention-days: 7
 
+    - name: Preserve coverage diagnostics
+      if: always() && github.event_name == 'pull_request'
+      uses: actions/upload-artifact@v7
+      with:
+        name: coverage-diagnostics
+        path: |
+          **/build/reports/kover/**
+          coverage-output.txt
+          coverage-summary.json
+        if-no-files-found: warn
+        retention-days: 7
+
+  macos-native-coverage:
+    if: github.event_name == 'pull_request'
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-java@v5
+      with:
+        distribution: 'adopt'
+        java-version: '17'
+    - uses: gradle/actions/setup-gradle@v6
+    - name: Exercise the Darwin native lock in the instrumented test process
+      run: >-
+        ./gradlew :webgraph:test
+        --tests '*GraphLeaseRecoveryTest.nativeLockRefusesSymlinksAndRemainsExclusiveUntilReleased'
+        :webgraph:koverBinaryReport :webgraph:koverXmlReport
+        --no-daemon --max-workers=2
+        -Dorg.gradle.jvmargs='-Xmx4g -XX:+ExitOnOutOfMemoryError'
+    - name: Require actual Darwin test execution and seal coverage
+      run: python3 .github/scripts/platform-coverage.py pack macos platform-coverage/macos
+    - uses: actions/upload-artifact@v7
+      with:
+        name: platform-coverage-macos
+        path: platform-coverage/macos/
+        if-no-files-found: error
+        retention-days: 7
+    - uses: actions/upload-artifact@v7
+      if: always()
+      with:
+        name: macos-native-test-diagnostics
+        path: frontend/jvm/webgraph/build/test-results/**/*.xml
+        if-no-files-found: warn
+        retention-days: 7
+
+  run-unit-test:
+    needs: [jvm-unit-tests, windows-source-preservation, macos-native-coverage]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - name: Require all producer jobs to succeed
+      env:
+        PRODUCERS: ${{ toJSON(needs) }}
+      run: |
+        python3 - <<'PYCODE'
+        import json, os
+        producers = json.loads(os.environ['PRODUCERS'])
+        assert all(job['result'] == 'success' for job in producers.values()), producers
+        PYCODE
+    - uses: actions/setup-java@v5
+      with:
+        distribution: 'adopt'
+        java-version: '17'
+    # Download defaults bind to this workflow run; manifests additionally bind SHA/tree and non-future attempt.
+    - uses: actions/download-artifact@v8
+      with:
+        name: platform-coverage-linux
+        path: platform-coverage/linux
+    - uses: actions/download-artifact@v8
+      with:
+        name: platform-coverage-windows
+        path: platform-coverage/windows
+    - uses: actions/download-artifact@v8
+      with:
+        name: platform-coverage-macos
+        path: platform-coverage/macos
+    - name: Fetch the pinned native Kover merger
+      run: >-
+        curl --fail --location --retry 3
+        https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kover-cli/0.9.1/kover-cli-0.9.1.jar
+        --output kover-cli.jar
+    - name: Verify source and class identity, then merge only webgraph
+      id: merge
+      run: python3 .github/scripts/platform-coverage.py merge platform-coverage kover-cli.jar
     - name: Enforce coverage threshold
       id: coverage-gate
       if: success() && github.event_name == 'pull_request'
       run: python3 .github/scripts/check-coverage.py --summary coverage-summary.json
 
     - name: Comment coverage on PR
-      if: always() && !cancelled() && github.event_name == 'pull_request' && steps.coverage.outcome == 'success'
+      if: always() && !cancelled() && github.event_name == 'pull_request' && steps.merge.outcome == 'success'
       uses: actions/github-script@v9
       with:
         script: |
@@ -182,14 +290,14 @@ jobs:
             });
           }
 
-    - name: Preserve coverage diagnostics
-      if: always() && github.event_name == 'pull_request'
+    - name: Preserve original and merged coverage evidence
+      if: always()
       uses: actions/upload-artifact@v7
       with:
-        name: coverage-diagnostics
+        name: merged-coverage-diagnostics
         path: |
-          **/build/reports/kover/**
-          coverage-output.txt
+          platform-coverage/**
+          frontend/jvm/*/build/reports/kover/report.xml
           coverage-summary.json
         if-no-files-found: warn
         retention-days: 7

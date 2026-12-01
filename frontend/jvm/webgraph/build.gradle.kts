@@ -36,6 +36,9 @@ kover {
         }
     }
     reports {
+        total {
+            binary { file = layout.buildDirectory.file("reports/kover/platform.ic") }
+        }
         filters {
             excludes {
                 classes(*sharedWholeJarHarnessClasses.flatMap { listOf(it, "$it\$*") }.toTypedArray())

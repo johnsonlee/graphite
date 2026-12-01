@@ -417,3 +417,10 @@ JVM 关系查询现在检查实际消费的邻接数据，并在剩余边属性�
 定向验证通过 11 项 Cypher 和八项 Explore 关系消费测试，随后通过十项既有目标预检测试及一项持久化别名回归，无失败或跳过；相关 lint 通过。证据保存在 `/private/tmp/graphite-jvm-relationship-focused-passed/` 和 `/private/tmp/graphite-jvm-target-alias-passed/`。后续 Cypher（1,453 项）和 Explore（277 项）完整测试全部通过，无跳过；两模块行覆盖率均保持 100%，lint 通过。证据保存在 `/private/tmp/graphite-jvm-relationship-full-passed/`。随后 WebGraph 完整运行中，590 项测试执行通过，两项平台专属用例跳过（共 592 项），lint 通过。其行覆盖率仍为 10,605／10,667，覆盖率门槛尚未满足。新增回退契约测试最初暴露测试类型名未限定及测试错误假定插入顺序的问题；均在不改产品的情况下修正，失败记录保留。WebGraph 证据保存在 `/private/tmp/graphite-jvm-relationship-webgraph-full-passed/`。累计覆盖率、hosted CI 及代表性多图资源／性能验收仍待完成。
 
 删除无调用的校验接口后，Core（596 项）、Cypher（1,453 项）、WebGraph（590 项执行通过、两项平台跳过）及 Explore（277 项）完整测试通过，四模块 lint 均通过。Core、Cypher 和 Explore 行覆盖率保持 100%。WebGraph 现为 10,605／10,653 行，剩余 48 行未获豁免。这次删除的是没有生产调用的代码，不是覆盖率排除。证据：`/private/tmp/graphite-unused-relationship-validation-full-passed/`。
+
+
+### 跨平台覆盖率门禁
+
+JVM workflow 现在收集 Linux 完整测试、既有 Windows 测试及一项 macOS 原生锁测试生成的 Kover 0.9.1 原生二进制报告。最终任务保留既有 `run-unit-test` 检查名及七模块 100% 门槛。合并前核对必需测试实际执行、源码／workflow 身份、main／JMH 原始 class 字节，以及完整的报告类／方法／行清单。同一次 workflow、同一源码的已成功较早 attempt 可复用。其余六模块 XML 与 Linux 原报告逐字节相同。Linux 在一次 Gradle 调用中完成测试和报告生成。
+
+16 项覆盖率核验测试通过。原生自合并及实际 Gradle 二进制导出保持全部 374 个类、10,653 行，以及原有 10,605 行已覆盖／48 行未覆盖的结果。首次原生 smoke 漏带既有 JMH 类和没有覆盖行的外层接口；失败输出保留，随后补齐输入，没有放宽分母检查。本地导出曾意外重跑未变的测试；该运行已停止，仅在核对全部 622 个原始 class 文件一致后复用已完成报告。证据保存在 `/private/tmp/graphite-platform-coverage-native-smoke/` 和 `/private/tmp/graphite-platform-coverage-export-smoke/`。这些是本地交接检查，不证明跨 OS class 字节已一致，也不证明剩余覆盖缺口已关闭；仍须 hosted 执行。
