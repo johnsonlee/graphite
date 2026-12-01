@@ -13,6 +13,8 @@ MODULES = ('core', 'cypher', 'explore', 'ir', 'query', 'sootup', 'webgraph')
 WINDOWS_TESTS = (
     'acquiredHandleIsReleasedOnceEvenWhenIdentificationFails',
     'failedIdentificationRetainsItsCauseWhenCleanupAlsoFails',
+    'missingPathReportsCreateFileFailureWithPathAndWin32Code',
+    'fileRejectedAsDirectoryRetainsContentsAndCanBePinnedAsFile',
     'positionalIndexesKeepWireBytesForHolesDuplicatesAndInterleavedTags',
     'invalidSizePreservesExistingIndexBeforeOpeningIt',
     'headerFailurePropagatesTheOriginalErrorAndReleasesTheChannel',

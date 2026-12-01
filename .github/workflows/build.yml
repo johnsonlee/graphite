@@ -51,6 +51,8 @@ jobs:
         $required = @(
           'acquiredHandleIsReleasedOnceEvenWhenIdentificationFails',
           'failedIdentificationRetainsItsCauseWhenCleanupAlsoFails',
+          'missingPathReportsCreateFileFailureWithPathAndWin32Code',
+          'fileRejectedAsDirectoryRetainsContentsAndCanBePinnedAsFile',
           'positionalIndexesKeepWireBytesForHolesDuplicatesAndInterleavedTags',
           'invalidSizePreservesExistingIndexBeforeOpeningIt',
           'headerFailurePropagatesTheOriginalErrorAndReleasesTheChannel',

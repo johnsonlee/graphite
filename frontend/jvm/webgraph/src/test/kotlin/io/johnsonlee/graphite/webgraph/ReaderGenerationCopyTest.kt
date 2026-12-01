@@ -1,5 +1,7 @@
 package io.johnsonlee.graphite.webgraph
 
+import com.google.common.jimfs.Configuration
+import com.google.common.jimfs.Jimfs
 import io.johnsonlee.graphite.graph.DefaultGraph
 import java.io.IOException
 import java.nio.file.FileSystems
@@ -21,6 +23,25 @@ class ReaderGenerationCopyTest {
             }
         } finally {
             deleteFactDirectory(directory)
+        }
+    }
+
+    @Test
+    fun copyingRejectsASourceNameThatEscapesOnTheDestinationProvider() {
+        Jimfs.newFileSystem(Configuration.unix()).use { unix ->
+            Jimfs.newFileSystem(Configuration.windows()).use { windows ->
+                val source = Files.createDirectory(unix.getPath("/source"))
+                val name = "..\\outside"
+                val payload = byteArrayOf(7, -1)
+                val entry = Files.write(source.resolve(name), payload)
+                val target = Files.createDirectory(windows.getPath("C:\\stage"))
+                val outside = Files.writeString(target.resolveSibling("outside"), "keep")
+                val failure = assertFailsWith<IllegalArgumentException> { copyGraphEntries(source, target) }
+                assertEquals("Graph entry name cannot be represented on the lease filesystem: $name", failure.message)
+                assertEquals("keep", Files.readString(outside))
+                assertContentEquals(payload, Files.readAllBytes(entry))
+                assertTrue(Files.list(target).use { it.findAny().isEmpty })
+            }
         }
     }
 

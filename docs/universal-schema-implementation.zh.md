@@ -453,3 +453,9 @@ JVM workflow 现在收集 Linux 完整测试、既有 Windows 测试及一项 ma
 `44923f29` 的 hosted Kotlin／Rust 差分通过 1,041／1,042 项。唯一失败为 `MATCH (:CallSite) RETURN count(*)`：两个引擎对三张图均返回 24,060，但 JVM 报告全部三个图 ID，Rust 返回空归属列表。已接受的服务查询行为是空列表，因为匿名匹配没有绑定变量。JVM 新增的持久化计数快路开始剥离服务端附加的 LIMIT，错误沿用了无上限元数据快路的来源行为。
 
 修正后的计数计划保留模式是否绑定节点的信息，仅由新增的有界路径据此收集归属；命名匹配仍报告贡献图，历史无上限 JVM 库快路保持不变。12 项定向测试通过，无跳过，包括两个贡献图及一个空图下的服务 maxRows、显式 LIMIT 和无上限调用；JDK 17、4 GiB 堆下 Cypher lint 通过。实测源码与集成补丁完全一致。证据：`/private/tmp/graphite-anonymous-count-gate.log`。修正后的完整 hosted 差分仍待验证，定向结果没有替代原始失败。
+
+### 剩余覆盖缺口：真实错误路径回归
+
+四项 macOS 定向回归已实际执行通过：跨 provider 复制拒绝会逃出目标目录的源文件名；不可信租约竞技场保留外来内容，并允许创建可正常清理的普通租约；退役名称碰撞保留双方目录、释放会话锁，并在障碍移除后允许回收；真实 FIFO 触发原生 flock 错误后，普通文件仍能加锁及重新取得锁。两轮 WebGraph 定向 lint 均通过。测试未增加生产钩子或覆盖率排除。
+
+另外两个原生 Windows 测试已加入 workflow 及必执行清单：缺失对象须报告 CreateFileW、其路径及 Win32 错误；普通文件作为目录被拒绝后，内容保持不变，随后仍可按文件识别。这两个测试体尚未在本地执行，仅在 macOS 验证了编译。首次编译因工程的 Kotlin 测试库没有 `assertMatches` 而失败；换成等价正则／`assertTrue` 检查后通过，预期不变。原始失败及精确测试 XML 保存在 `/private/tmp/graphite-coverage-lease-tests.8ntQMPAz/focused/`。在实际平台报告产出之前，不声称新的合并覆盖率。

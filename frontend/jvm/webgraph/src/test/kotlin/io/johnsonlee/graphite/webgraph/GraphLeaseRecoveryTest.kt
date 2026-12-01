@@ -64,11 +64,57 @@ class GraphLeaseRecoveryTest {
         GraphLeaseRoots.remove(root)
     }
 
+    @Test fun foreignArenaFallsBackWithoutClaimingItsContents() = withParent { parent ->
+        val arena = Files.createDirectory(parent.resolve(".graphite-leases-v1-${LeaseFileLock.effectiveUid()}"))
+        val canary = Files.writeString(arena.resolve("foreign"), "keep")
+        val root = GraphLeaseRoots.create(parent)
+        try {
+            assertEquals(parent, root.parent)
+            Files.writeString(root.resolve("payload"), "fallback")
+            assertEquals("fallback", Files.readString(root.resolve("payload")))
+        } finally {
+            GraphLeaseRoots.remove(root)
+        }
+        assertTrue(Files.notExists(root, NOFOLLOW_LINKS))
+        assertEquals(listOf(canary), Files.list(arena).use { it.toList() })
+        assertEquals("keep", Files.readString(canary))
+    }
+
+    @Test fun retirementCollisionRetainsBothDirectoriesAndReleasesTheSessionLockForRetry() = withParent { parent ->
+        val root = GraphLeaseRoots.create(parent)
+        val session = root.parent
+        val id = session.fileName.toString().removePrefix("session-")
+        val retired = Files.createDirectory(session.resolveSibling("retired-$id"))
+        val canary = Files.writeString(retired.resolve("foreign"), "keep")
+        val marker = session.resolve(".owner-v1")
+        assertNull(LeaseFileLock.tryAcquire(marker)?.use { true })
+        GraphLeaseRoots.remove(root)
+        assertTrue(Files.notExists(root, NOFOLLOW_LINKS))
+        assertNotNull(LeaseFileLock.tryAcquire(marker)).close()
+        scan(parent)
+        assertTrue(Files.isRegularFile(marker, NOFOLLOW_LINKS))
+        assertEquals("keep", Files.readString(canary))
+        Files.delete(canary)
+        Files.delete(retired)
+        scan(parent)
+        assertTrue(Files.notExists(session, NOFOLLOW_LINKS))
+        assertTrue(Files.notExists(retired, NOFOLLOW_LINKS))
+    }
+
     @Test fun nativeLockRefusesSymlinksAndRemainsExclusiveUntilReleased() {
         assumeTrue(Platform.isLinux() || Platform.isMac())
         assumeTrue(Platform.is64Bit() && (Platform.isARM() || Platform.isIntel()))
         val parent = Files.createTempDirectory("graphite-lock-test-")
         try {
+            if (Platform.isMac()) {
+                val fifo = parent.resolve("pipe")
+                val process = ProcessBuilder("/usr/bin/mkfifo", fifo.toString()).start()
+                assertTrue(process.waitFor(10, TimeUnit.SECONDS))
+                assertEquals(0, process.exitValue())
+                val failure = assertFailsWith<java.io.IOException> { LeaseFileLock.tryAcquire(fifo)?.close() }
+                assertTrue(failure.message.orEmpty().startsWith("Cannot lock $fifo (errno "), failure.message)
+                assertTrue(Files.readAttributes(fifo, java.nio.file.attribute.BasicFileAttributes::class.java, NOFOLLOW_LINKS).isOther)
+            }
             val file = Files.createFile(parent.resolve("owner"))
             val alias = Files.createSymbolicLink(parent.resolve("alias"), file)
             assertFailsWith<java.io.IOException> { LeaseFileLock.tryAcquire(alias)?.close() }

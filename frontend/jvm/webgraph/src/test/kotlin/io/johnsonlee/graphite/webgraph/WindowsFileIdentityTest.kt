@@ -10,6 +10,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
 
 class WindowsFileIdentityTest {
     @Test
@@ -55,6 +56,36 @@ class WindowsFileIdentityTest {
         assertEquals(identification, failure)
         assertEquals(listOf(cleanup), failure.suppressed.toList())
         assertEquals(1, closes)
+    }
+
+    @Test
+    fun missingPathReportsCreateFileFailureWithPathAndWin32Code() {
+        assumeTrue("Requires the Windows kernel file-identity API", Platform.isWindows())
+        val root = Files.createTempDirectory("windows-missing-identity")
+        try {
+            val missing = root.resolve("missing")
+            val failure = assertFailsWith<IOException> { WindowsIdentity.pin(missing, false).use { it.id } }
+            val prefix = Regex.escape("CreateFileW($missing) failed (Win32 error ")
+            assertTrue(Regex("${prefix}[1-9][0-9]*\\)").matches(failure.message.orEmpty()), failure.message)
+        } finally {
+            Files.delete(root)
+        }
+    }
+
+    @Test
+    fun fileRejectedAsDirectoryRetainsContentsAndCanBePinnedAsFile() {
+        assumeTrue("Requires the Windows kernel file-identity API", Platform.isWindows())
+        val file = Files.createTempFile("windows-file-identity", ".txt")
+        try {
+            Files.writeString(file, "original graph content")
+            val original = WindowsIdentity.pin(file, false).use { it.id }
+            val failure = assertFailsWith<IOException> { WindowsIdentity.pin(file, true).use { it.id } }
+            assertEquals("Unexpected file type while verifying graph identity", failure.message)
+            assertEquals(original, WindowsIdentity.pin(file, false).use { it.id })
+            assertEquals("original graph content", Files.readString(file))
+        } finally {
+            Files.delete(file)
+        }
     }
 
     @Test
