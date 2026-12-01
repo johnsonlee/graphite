@@ -48,6 +48,11 @@ impl SystemResolver for Exact {
     ) -> Result<Impact, SchemaError> {
         check_ref(service, refs)?;
         check_ref(handler, refs)?;
+        if handler.definition != profile::definition_id("Handler") {
+            return Err(invalid(
+                "system impact target must use the static-route Handler definition",
+            ));
+        }
         if !view.services.iter().any(|entry| &entry.identity == service) {
             return Err(invalid("impact service is outside the view"));
         }

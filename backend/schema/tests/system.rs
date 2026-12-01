@@ -5,10 +5,14 @@ use std::collections::BTreeSet;
 fn reference(name: &str) -> RecordRef {
     RecordRef {
         scope: "system-test".into(),
-        definition: DefinitionId {
-            namespace: "test.system".into(),
-            name: "evidence".into(),
-            version: "1".into(),
+        definition: if matches!(name, "H1" | "H2") {
+            profile::definition_id("Handler")
+        } else {
+            DefinitionId {
+                namespace: "test.system".into(),
+                name: "evidence".into(),
+                version: "1".into(),
+            }
         },
         id: name.into(),
     }
@@ -287,4 +291,37 @@ fn shared_handler_content_does_not_merge_service_occurrences() {
         vec![reference("C7"), reference("C8")]
     );
     assert_eq!(impact.exact_site_count, None);
+}
+
+#[test]
+fn impact_requires_handler_family_but_not_an_observed_provider() {
+    let (view, mut refs) = fixture();
+    let resolver = exact_route_resolver();
+    let mut wrong_revision = reference("H1");
+    wrong_revision.definition.version = "2".into();
+    refs.0.insert(wrong_revision.clone());
+    for target in [reference("C7"), reference("payments"), wrong_revision] {
+        assert!(refs.has_record(&target));
+        assert!(matches!(
+            resolver.impact(&view, &refs, &reference("payments"), &target, &|| Ok(())),
+            Err(SchemaError::Invalid(message))
+                if message == "system impact target must use the static-route Handler definition"
+        ));
+    }
+    let absent_provider = resolver
+        .impact(
+            &view,
+            &refs,
+            &reference("payments"),
+            &reference("H2"),
+            &|| Ok(()),
+        )
+        .unwrap();
+    assert_eq!(absent_provider.service, reference("payments"));
+    assert_eq!(absent_provider.handler, reference("H2"));
+    assert_eq!(absent_provider.exact_site_count, Some(0));
+    assert!(absent_provider.confirmed_sites.is_empty());
+    assert!(absent_provider.possible_sites.is_empty());
+    assert!(absent_provider.unresolved_sites.is_empty());
+    assert!(absent_provider.unexamined_services.is_empty());
 }

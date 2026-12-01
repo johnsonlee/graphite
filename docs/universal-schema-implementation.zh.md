@@ -505,3 +505,10 @@ Windows 目录捕获现使用 64 KiB 缓冲，将每个组件复制到匿名临�
 JVM 与 Rust 实现现共用上述载体。JVM 完整 WebGraph/query 运行涵盖 677 项测试；修正唯一仍检查旧代路径的测试断言并重跑整个测试类后，669 项通过，八项平台专属用例跳过。最终选择器修改通过全部七项代测试和 Detekt。Rust 在累计源码上通过 storage/CLI 的 526 项 release 测试；最终所选文件检查通过全部 344 项 storage 测试及 all-targets Clippy。集成源码已与实测候选逐文件比较。
 
 真实旧版递归打包器复现了一项语义缺陷：包含载体及嵌套事实的合法物理归档返回 `inventory: null`。修正后语义访问明确拒绝并要求解包。物理校验和解包仍成功，恢复后的目录返回原始五个事实 ID。JVM 产出的目录和当前平铺归档导出亦保留完全相同的规范、记录及限定字节。这些是正确性结果，不代表性能验收。该实现的原生 Windows 执行及覆盖率汇总仍待验证。本地证据：`/private/tmp/graphite-generation-carrier-jvm-gates/v4-final-receipt.json`、`/private/tmp/graphite-generation-carrier-jvm-gates/v5-final-receipt.json`、`/private/tmp/graphite-generation-carrier-rust-v5-receipt.json`。
+
+
+### Resolver 目标契约及分组来源顺序复核
+
+`SystemResolver::impact` 现直接要求目标使用精确的 static-route Handler 定义，与已有 HTTP 检查一致。直接调用者不能再传入其他已存在记录并得到看似精确的零结果。直接回归拒绝错误事实族及 Handler 版本，同时保留已知 Handler 没有已观察 provider 时的零结果。全部 45 项 schema 测试及 release all-target/all-feature Clippy 通过；HTTP 校验保留。
+
+分组查询的顺序问题已按当前调用链复核。在进入 `merge_groups` 前，每个非空来源都经过 `validated_ordered_call_site`：字符串字典按 Java UTF-16 比较严格递增，属性字符串 ID 亦严格递增。正向游标读取同一批 ID，堆的 ASCII 快路与该顺序一致。字典或 posting 无效会在归并前回退。因此未再增加逐 header 比较；这是对已有检查的源码审查结论，不是新增运行或性能结果。
