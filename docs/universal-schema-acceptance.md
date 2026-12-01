@@ -6,6 +6,26 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 
 ## Current acceptance status
 
+**Acceptance remains incomplete.** Published `f67a7464` contains the tested Rust implementation `623043f7` and subsequent documentation updates. The complete accepted-a65 comparison passed correctness and recovery, but failed performance/resource acceptance. Rust and JVM now check consumed query dependencies; the earlier declaration-wide admission status below is historical. Stable-directory generation publication is integrated in both runtimes.
+
+The native comparison used all 73 original queries over the actual 64-graph scope, with 20 C4 pressure samples per case and the existing 40-repeat C1 rule. All 8,958 complete responses matched their typed oracles; cross-arm results, scope, capacity, OOM and recovery checks passed. Baseline selected 73 cases for C1; candidate selected 67. Missing C1 comparisons are not synthesized. Root independently reran the raw-response and nearest-rank audit.
+
+| Acceptance boundary | Accepted a65 → candidate 623043f7 | Conclusion |
+| --- | --- | --- |
+| Registry readiness | 24,336.138 → 23,469.627 ms; CPU 25.40 → 24.57 s; peak RSS 3,958,460,416 → 3,969,896,448 bytes | No regression observed in this matched pair |
+| Startup through first-use completion | 25,186.850 → 32,740.505 ms | Remaining regression |
+| First-use resource window | CPU 1.79 → 35.79 s; peak RSS 5,133,262,848 → 5,409,710,080 bytes | CPU and RSS exceed their independent 5% limits |
+| Pressure resource window | CPU 8.40 → 50.94 s; peak RSS 5,186,740,224 → 5,413,122,048 bytes | CPU fails; RSS is within 5% |
+| Relationship histogram C4 | p50 52.931 → 653.632 ms; p95 105.338 → 1,298.352 ms | Remaining major regression |
+| Traversal count C4 | p50 55.289 → 531.575 ms; p95 68.030 → 981.609 ms | Remaining major regression |
+| Current affected Rust tests | 459 Cypher, 172 Explore, 325 Storage and five focused tests; strict all-target/all-feature Clippy passed | Component correctness proved; not performance acceptance |
+| JVM coverage | At c7715b9a, Linux/macOS/Windows and aggregate passed; all seven modules reached 100%, WebGraph 10,780/10,780 | Previous coverage gap closed; newest CI still requires its own result |
+| Construction and prerequisite | Native run reused saved inputs; #239 remains open | No new construction acceptance; prerequisite unchanged |
+
+Evidence: `/private/tmp/graphite-623043f7-a65-full-plan/{PLAN.md,audit-summary.json,root-audit.txt,native-evidence.tar.gz}`. The fixed-order pair and its phase resources are preserved with all samples. The substantial case-29 repeat-request improvement in Attempt 085 does not compensate for these remaining regressions. Latest hosted checks and complete build/save acceptance remain separate requirements.
+
+## Historical status: 43a2887b and its then-pending successors
+
 **Acceptance is incomplete.** The current published product is `43a2887b`; `aed9737e` is local cleanup, not a newly published or fully accepted candidate. Published Rust node-only query admission validates accessed dependencies rather than the whole declared node domain; relationship admission at that published revision remains unchanged. The separate integrity counter, request parameter and dedicated budget error have been removed; cancellation/deadline checks and existing query-work semantics remain. Local relationship change `32874d3a` passed 449 Cypher and 172 Explore tests plus both packages’ Clippy; it is not yet published or performance-accepted. The uncommitted JVM candidate remains under correction.
 
 | Requirement | Current evidence and remaining work |
