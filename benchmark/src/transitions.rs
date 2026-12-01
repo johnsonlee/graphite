@@ -475,8 +475,8 @@ const RULES: &[Rule<'static>] = &[
         head_response_sha256: "e5733b9b2410aa383ad45bac0f4c9886057e59a4caa2b4699f5f66fe7ee7112c",
         reason: "PR #226: Constant rows that read 0 for a class literal now read its JVM descriptor (for example Ljavax/xml/validation/SchemaFactory;)",
     },
-    // PR #229 (head e96f448, base main eb36260; its product code is 264d5b1's, run 46513966615):
-    // each build numbers its nodes from 1
+    // PR #229 (head 07e4003, base main eb36260), run 46552908820: each build numbers its nodes
+    // from 1
     // (NodeId.numbered). First bound to e430f25 on main 70f908c (run 46131454116, #230); main then took
     // #231 (docs) and #229 merged it (d7b50af and afb6c33, run 46136817969, #232); 958e69a (run
     // 46164101996), 46ea9b9 (run 46202373344) and d0a5c2f (run 46220570248, #235) hold the mappings of
@@ -501,15 +501,18 @@ const RULES: &[Rule<'static>] = &[
     // observations; the second attempt completed). Attempts 338 and 339 (a group's output row
     // filled from a row that has the keys, strings ordered by their bytes unless UTF-16
     // disagrees there) answer every query with the same bytes and change no graph (264d5b1, run
-    // 46513966615); e96f448 adds their measurements to the documents and no product code (the
-    // first attempt of its run 46533090157 computed both identities and then lost the head's JMH
-    // build to the same HTTP 429, so it holds no observations). The same four response
+    // 46513966615); e96f448 adds their measurements to the documents and no product code (both
+    // attempts of its run 46533090157 computed the identities and then lost the head's JMH build
+    // to the same HTTP 429, so they hold no observations). 07e4003 resolves the benchmarks'
+    // compile classpath consistently with their runtime classpath, which removes the download
+    // that was rate-limited and changes no graph and no answer (run 46552908820, first attempt:
+    // the same 73 observations). The same four response
     // digests on its earlier heads against main 70f908c: c428401 (run
     // 46091056203), 2d1a62b (run 46094928338), 7588730 (run 46122244274), ad68bda (run 46127991835),
     // and on runs 45833728909 and 46001831978.
     Rule {
         base_product_identity: "21de43110821fcade4b520e46341a8a980e8fc8cb94a48a2b05a82c0c38e705d",
-        head_product_identity: "3ee9529ba82b6839033383d07d807c4bde725b6e6a83191a6a9fc1f180d7f5dc",
+        head_product_identity: "06758d66a495420ae2684389eea3d138879e2b4ce365cdd15b3029fcf86850c7",
         case_id: "shape-id-lookup",
         base_query_sha256: "169f3d9eab075cdc2f38aecaa86a06cc37422b307cd16ad20247ec1a86a870a7",
         head_query_sha256: "169f3d9eab075cdc2f38aecaa86a06cc37422b307cd16ad20247ec1a86a870a7",
@@ -519,7 +522,7 @@ const RULES: &[Rule<'static>] = &[
     },
     Rule {
         base_product_identity: "21de43110821fcade4b520e46341a8a980e8fc8cb94a48a2b05a82c0c38e705d",
-        head_product_identity: "3ee9529ba82b6839033383d07d807c4bde725b6e6a83191a6a9fc1f180d7f5dc",
+        head_product_identity: "06758d66a495420ae2684389eea3d138879e2b4ce365cdd15b3029fcf86850c7",
         case_id: "shape-traverse-filtered",
         base_query_sha256: "115eee701b50832840734f1d17e85159c34e2915ffa3c9af247908157496598d",
         head_query_sha256: "115eee701b50832840734f1d17e85159c34e2915ffa3c9af247908157496598d",
@@ -873,20 +876,21 @@ mod tests {
 mod pr229_approval {
     use super::*;
 
-    /// main eb36260 and #229 e96f448, as run 46533090157 computed them.
+    /// main eb36260 and #229 07e4003, as run 46552908820 computed them.
     const BASE: &str = "21de43110821fcade4b520e46341a8a980e8fc8cb94a48a2b05a82c0c38e705d";
     /// main 70f908c, the base of the earliest heads: not approved with this head.
     const OLD_BASE: &str = "981eeea3494460f75577260a8beb9296aceafa3c64e37ba96f3e055ff1c0ca75";
-    const HEAD: &str = "3ee9529ba82b6839033383d07d807c4bde725b6e6a83191a6a9fc1f180d7f5dc";
+    const HEAD: &str = "06758d66a495420ae2684389eea3d138879e2b4ce365cdd15b3029fcf86850c7";
     /// #229's earlier heads c428401 (run 46091056203), db80380, 2d1a62b (run 46094928338, the pair
     /// this approval was first bound to), 7588730 (run 46122244274), ad68bda (run 46127991835),
     /// e430f25 (run 46131454116), d7b50af/afb6c33 (run 46136817969), 958e69a (run 46164101996),
     /// 46ea9b9 (run 46202373344), d0a5c2f/f255810 (run 46220570248), 78762ca (run 46250880770),
     /// c3c7432 (run 46281941164), 828ee26 (run 46286030899; 2e68eda, which merges main, has its
     /// identity), 649ab7f (run 46366600788), 55c1525 (run 46433102562), 7a7f4ca (run 46438835793),
-    /// 10c6474 (run 46449878473), 62e6fa3 (run 46472199526, second attempt) and 264d5b1 (run
-    /// 46513966615): the same observations, not approved.
-    const OLD_HEADS: [&str; 19] = [
+    /// 10c6474 (run 46449878473), 62e6fa3 (run 46472199526, second attempt), 264d5b1 (run
+    /// 46513966615) and e96f448 (run 46533090157, no observations of its own): the same
+    /// observations, not approved.
+    const OLD_HEADS: [&str; 20] = [
         "05205f46e2eeddf814b656e017ae92796339e088179e9857505300cdca43bf07",
         "5f4a0a23dc8c0247784894ac07c1e23ca51e3dd9c46e96d6db94de2d70eb4a8a",
         "eba350a9a104a1ea4597428d76b6e1f34c3d30b6909f9bc9225845136546c51c",
@@ -906,15 +910,16 @@ mod pr229_approval {
         "037b723944f6e47a45c77434cbbab69141b5e15d19e6de69b603c5e7e43fa215",
         "eddbb52008a0a2f8b408efe559ab2bba0653fadc5144344425bb88eab376c889",
         "ad4217658b9541610fa255b72e3866b11d2f48844969bac085253064fc44f874",
+        "3ee9529ba82b6839033383d07d807c4bde725b6e6a83191a6a9fc1f180d7f5dc",
     ];
     const REVIEWED: [&str; 2] = ["shape-id-lookup", "shape-traverse-filtered"];
 
-    /// Every observation of run 46513966615's
+    /// Every observation of run 46552908820's
     /// `results/native/semantic-transitions.json` (runs
     /// 46094928338's, 46122244274's, 46127991835's, 46131454116's, 46136817969's, 46164101996's,
     /// 46202373344's, 46220570248's, 46250880770's, 46281941164's, 46286030899's, 46366600788's,
-    /// 46433102562's, 46438835793's, 46449878473's and the second attempt of 46472199526's are
-    /// the same 73, row for row), in
+    /// 46433102562's, 46438835793's, 46449878473's, 46513966615's and the second attempt of
+    /// 46472199526's are the same 73, row for row), in
     /// its order: (case, base query, head query, base response, head response) SHA-256.
     const PR229_OBSERVATIONS: &[(&str, &str, &str, &str, &str)] = &[
         (
