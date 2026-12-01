@@ -22,7 +22,6 @@ use crate::value::{EdgeRef, MethodRef, NodeRef, SourceIdx, Value};
 use crate::{CypherError, CypherResult};
 use graphite_storage::{Graph, Node};
 use indexmap::IndexMap;
-use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -51,7 +50,7 @@ pub struct CancelToken {
     /// 0 = none; 1 = cancelled; 2 = timeout
     reason: AtomicU64,
     timeout_ms: AtomicU64,
-    deadline: Mutex<Option<Instant>>,
+    deadline: Option<Instant>,
     parent: Option<Arc<CancelToken>>,
     work: Option<WorkBudget>,
 }
@@ -66,14 +65,15 @@ impl CancelToken {
         Arc::new(CancelToken::default())
     }
     pub fn with_timeout(ms: u64) -> Arc<CancelToken> {
-        let t = CancelToken::default();
-        t.timeout_ms.store(ms, Ordering::Relaxed);
-        *t.deadline.lock() = Some(
-            Instant::now()
-                .checked_add(std::time::Duration::from_millis(ms))
-                .unwrap_or_else(Instant::now),
-        );
-        Arc::new(t)
+        Arc::new(CancelToken {
+            timeout_ms: AtomicU64::new(ms),
+            deadline: Some(
+                Instant::now()
+                    .checked_add(std::time::Duration::from_millis(ms))
+                    .unwrap_or_else(Instant::now),
+            ),
+            ..CancelToken::default()
+        })
     }
     /// A bounded maintenance operation shares its caller's cancellation but starts
     /// its own deadline and work budget. Ordinary query tokens retain their existing
@@ -85,11 +85,11 @@ impl CancelToken {
     ) -> Arc<CancelToken> {
         Arc::new(CancelToken {
             timeout_ms: AtomicU64::new(ms),
-            deadline: Mutex::new(Some(
+            deadline: Some(
                 Instant::now()
                     .checked_add(std::time::Duration::from_millis(ms))
                     .unwrap_or_else(Instant::now),
-            )),
+            ),
             parent: Some(parent),
             work: Some(WorkBudget {
                 limit: work_limit,
@@ -107,7 +107,7 @@ impl CancelToken {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(self.error().unwrap_or(CypherError::Cancelled));
         }
-        if let Some(deadline) = *self.deadline.lock() {
+        if let Some(deadline) = self.deadline {
             if Instant::now() >= deadline {
                 self.timeout(self.timeout_ms.load(Ordering::Relaxed));
                 return Err(self.error().unwrap());
@@ -192,7 +192,7 @@ impl CancelToken {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(self.error().unwrap_or(CypherError::Cancelled));
         }
-        if let Some(d) = *self.deadline.lock() {
+        if let Some(d) = self.deadline {
             if Instant::now() >= d {
                 self.timeout(self.timeout_ms.load(Ordering::Relaxed));
                 return Err(self.error().unwrap());
