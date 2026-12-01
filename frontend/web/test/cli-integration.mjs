@@ -45,6 +45,82 @@ writeInterchange(process.argv[process.argv.indexOf('--output')+1],graph);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(pluginExport,'records.ndjson'),'utf8')),expected);
   assert.equal(JSON.parse(fs.readFileSync(path.join(pluginExport,'spec.json'),'utf8')).families[0].definition.id.name,'Width');
 
+  // Capture the real producer document before the first native import. Comparing
+  // only archive versus unpacked output could miss a family lost during import.
+  const inventoryInput = path.join(dir, 'inventory.js');
+  fs.writeFileSync(inventoryInput, [
+    'function take(x = 7, y = 8) { return x; }',
+    'function unused() {}',
+    'take(); take(...[2, 2]); take(9, 8);',
+  ].join('\n'));
+  const captured = path.join(dir, 'producer.json');
+  const capturingFrontend = path.join(dir, 'capture-frontend.mjs');
+  fs.writeFileSync(capturingFrontend, `#!/usr/bin/env node
+import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+const args = process.argv.slice(2);
+const result = spawnSync(${JSON.stringify(process.execPath)}, [${JSON.stringify(frontend)}, ...args], { stdio: 'inherit' });
+if (result.status !== 0) process.exit(result.status ?? 1);
+const output = args.indexOf('--output');
+if (output >= 0) fs.copyFileSync(args[output + 1], ${JSON.stringify(captured)});
+`, { mode: 0o755 });
+  const inventoryGraph = path.join(dir, 'inventory.graphite');
+  const imported = spawnSync(cli, ['build', '--lang', 'js', inventoryInput, '-o', inventoryGraph], {
+    encoding: 'utf8', timeout: 60000,
+    env: { ...process.env, GRAPHITE_FRONTEND_JS: capturingFrontend },
+  });
+  assert.equal(imported.status, 0, imported.error?.message ?? imported.stderr);
+  const submitted = JSON.parse(fs.readFileSync(captured, 'utf8')).facts;
+  assert.deepEqual(submitted.spec.families.map(f => [f.definition.id.name, f.count]), [
+    ['InputFile', 1], ['FunctionDeclaration', 2], ['CallSyntax', 3], ['CallEvaluation', 3],
+    ['EvaluationInputs', 1], ['CallArgumentModel', 0],
+  ]);
+  const evaluations = submitted.records.filter(r => r.reference.definition.name === 'CallEvaluation');
+  const repeated = evaluations[1].roles.explicit_operands.value[0].value.evaluated.value;
+  assert.equal(repeated.length, 2);
+  assert.deepEqual(repeated[0], repeated[1]);
+  const ordered = evaluations[2].roles.explicit_operands.value.map(operand => operand.value.evaluated.value[0]);
+  assert.equal(ordered.length, 2);
+  assert.notDeepEqual(ordered[0], ordered[1]);
+  assert.ok(submitted.records.some(row => row.reference.definition.name === 'FunctionDeclaration'
+    && row.roles.name.value === 'unused'));
+  const inventoryExport = path.join(dir, 'inventory-export');
+  run(['facts', 'export', inventoryGraph, '-o', inventoryExport]);
+  const savedSpec = JSON.parse(fs.readFileSync(path.join(inventoryExport, 'spec.json'), 'utf8'));
+  const savedRows = fs.readFileSync(path.join(inventoryExport, 'records.ndjson'), 'utf8')
+    .trim().split('\n').map(line => JSON.parse(line));
+  // Native JSON import preserves record scopes and IDs. Only typed NodeRef scopes
+  // and spec.base_binding change from the provisional node scope to the saved base.
+  const expectedSpec = structuredClone(submitted.spec);
+  assert.match(savedSpec.base_binding, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(expectedSpec.base_binding, submitted.producerNodeScope);
+  expectedSpec.base_binding = savedSpec.base_binding;
+  const familyKey = id => JSON.stringify([id.namespace, id.name, id.version]);
+  // Definition dependencies are a set; record lists and role values are not.
+  const canonicalSpec = spec => ({ ...spec, families: spec.families.map(f => ({ ...f,
+    definition: { ...f.definition, dependencies: [...f.definition.dependencies]
+      .sort((a, b) => familyKey(a).localeCompare(familyKey(b))) },
+  })) });
+  assert.deepEqual(canonicalSpec(savedSpec), canonicalSpec(expectedSpec));
+  const expectedRows = structuredClone(submitted.records);
+  function bindNodeScopes(value) {
+    if (!value || typeof value !== 'object') return;
+    if (value.kind === 'node_ref') {
+      assert.equal(value.value.scope, submitted.producerNodeScope);
+      value.value.scope = savedSpec.base_binding;
+      return;
+    }
+    for (const child of Object.values(value)) bindNodeScopes(child);
+  }
+  for (const row of expectedRows) bindNodeScopes(row.roles);
+  assert.equal(savedRows.length, expectedRows.length);
+  for (const family of expectedSpec.families) {
+    const belongs = row => familyKey(row.reference.definition) === familyKey(family.definition.id);
+    const expected = expectedRows.filter(belongs);
+    assert.equal(expected.length, family.count);
+    assert.deepEqual(savedRows.filter(belongs), expected, familyKey(family.definition.id));
+  }
+
   const input = path.join(dir, 'main.js'), graph = path.join(dir, 'out.graphite');
   fs.writeFileSync(input, 'function pick(list) { let cur = list; for (cur of list) {} for (cur of list) {} return cur; } pick([1,2]);');
   const build = run(['build', '--lang', 'js', input, '-o', graph]);
