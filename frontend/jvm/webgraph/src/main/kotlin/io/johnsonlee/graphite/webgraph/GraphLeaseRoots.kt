@@ -73,15 +73,19 @@ internal object GraphLeaseRoots {
 
     @Synchronized fun remove(root: Path) {
         val allocation = allocations.remove(root)
-        if (allocation == null) {
-            deleteFactDirectory(root)
-            return
-        }
-        val session = allocation.session
         try {
-            if (identity(root) == allocation.identity) deleteFactDirectory(root)
+            if (allocation == null || identity(root) == allocation.identity) {
+                // Check live allocations before any payload unlink, not just at session retirement.
+                if (Platform.isLinux() && root.fileSystem === FileSystems.getDefault() && hasNestedLeaseMount(root)) {
+                    reportOnce("Kept a lease with a nested or unverifiable mount: $root")
+                } else {
+                    deleteFactDirectory(root)
+                }
+            }
         } finally {
-            if (--session.count == 0) release(session)
+            allocation?.session?.let { session ->
+                if (--session.count == 0) release(session)
+            }
         }
     }
 

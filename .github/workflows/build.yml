@@ -133,6 +133,7 @@ jobs:
         fi
         ./gradlew "${tasks[@]}" -S --no-daemon 2>&1 | tee "${logs[@]}"
       env:
+        GRAPHITE_NATIVE_MOUNT_TESTS: "1"
         JAVA_OPTS: -Xmx4g -XX:MetaspaceSize=1g -Dfile.encoding=UTF-8
         JVM_OPTS:  -Xmx4g -XX:MetaspaceSize=1g -Dfile.encoding=UTF-8
 

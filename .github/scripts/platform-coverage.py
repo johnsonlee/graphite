@@ -27,6 +27,10 @@ WINDOWS_TESTS = (
     'unsupportedAtomicCarrierReplacementLeavesOriginalGenerationReadable',
     'sameSourceFactSaveIsIdempotentAndRejectsUnrelatedChangesOrDifferentTargets',
 )
+LINUX_TESTS = (
+    'liveManagedClosePreservesMountedDataAndLaterReclaims',
+    'liveFallbackClosePreservesMountedDataAndLaterRemoves',
+)
 MAC_TESTS = ('nativeLockRefusesSymlinksAndRemainsExclusiveUntilReleased',)
 CLASS_ROOTS = tuple(f'{language}/{source_set}' for language in ('kotlin', 'java')
                     for source_set in ('main', 'jmh'))
@@ -65,7 +69,7 @@ def check_tests(directory, platform):
     require(cases, f'{platform}: no JUnit evidence')
     require(all(c.find('failure') is None and c.find('error') is None for c in cases),
             f'{platform}: failed tests')
-    required = WINDOWS_TESTS if platform == 'windows' else MAC_TESTS if platform == 'macos' else ()
+    required = WINDOWS_TESTS if platform == 'windows' else MAC_TESTS if platform == 'macos' else LINUX_TESTS
     for name in required:
         matches = [c for c in cases if c.get('name') == name]
         require(len(matches) == 1 and matches[0].find('skipped') is None,

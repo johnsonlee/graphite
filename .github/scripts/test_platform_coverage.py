@@ -25,7 +25,8 @@ class PlatformCoverageTest(unittest.TestCase):
             package = self.root / platform
             files = {'classes/kotlin/main/p/C.class': b'original-class-bytes',
                      'webgraph.ic': b'binary-evidence', 'reports/webgraph.xml': XML.encode()}
-            names = coverage.WINDOWS_TESTS if platform == 'windows' else coverage.MAC_TESTS
+            names = (coverage.WINDOWS_TESTS if platform == 'windows' else
+                     coverage.MAC_TESTS if platform == 'macos' else coverage.LINUX_TESTS)
             files['tests/TEST-C.xml'] = ('<testsuite>' + ''.join(
                 f'<testcase name="{name}"/>' for name in names) + '</testsuite>').encode()
             for relative, data in files.items():
@@ -87,6 +88,20 @@ class PlatformCoverageTest(unittest.TestCase):
                 self.seal(package)
                 with self.assertRaisesRegex(ValueError, 'required test'):
                     coverage.verify_packages(self.root, self.source)
+
+    def test_linux_mount_lifecycles_must_both_execute(self):
+        package = self.root / 'linux'
+        for omitted in coverage.LINUX_TESTS:
+            for skipped in (False, True):
+                with self.subTest(omitted=omitted, skipped=skipped):
+                    body = ''.join(
+                        f'<testcase name="{name}"/>' if name != omitted else
+                        f'<testcase name="{name}"><skipped/></testcase>' if skipped else ''
+                        for name in coverage.LINUX_TESTS)
+                    (package / 'tests/TEST-C.xml').write_text(f'<testsuite>{body}</testsuite>')
+                    self.seal(package)
+                    with self.assertRaisesRegex(ValueError, 'required test'):
+                        coverage.verify_packages(self.root, self.source)
 
     def test_missing_class_bytes_cannot_be_hidden_by_resealing(self):
         package = self.root / 'windows'
