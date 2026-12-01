@@ -435,3 +435,9 @@ JVM workflow 现在收集 Linux 完整测试、既有 Windows 测试及一项 ma
 首次请求耗时 6,231.51–6,234.11 ms，进程 CPU 为 22.34 s；立即重复请求仍耗时 4,199.92–4,242.36 ms，CPU 为 13.98 s。进程生命周期峰值 RSS 为 5,698,809,856 字节，并非各轮独立峰值。这是仅测候选的诊断，请求组合不同于完整验收，测量进程首次／重复使用，而非操作系统冷缓存。它不能证明匹配条件下的加速、p50／p95 或资源验收通过。下一次修改之前，需要先归因剩余重复成本。原始证据及此前单轮诊断记录于 [Attempt 078](cross-graph-cypher-optimization-attempts.md#attempt-078-corrective-candidate-retain-predicates-during-checked-consumption)。
 
 后续仅采样热运行的 profile，在完整展开的应用调用栈中定位到重复的成员遍历及已消费记录检查点。大量 vDSO 样本没有应用调用栈，不能将全部时钟成本归给这些路径。profile 脚本在检查 perf 的 SIGINT 退出状态时失败，恢复检查未执行，尽管八条响应及运行前后 seal 均通过。失败及归因限制保留在 Attempt 078。这些证据将下一步调查缩小到重复的必需读取工作，并不证明退化已恢复。
+
+### 实际跨平台覆盖率交接
+
+运行 `46569784435` 的三个 JVM 产出任务均成功，但汇总任务在报告清单相等断言处失败。全部 622 个原始 class 文件字节一致。Kover 在 Windows 上把内联比较器映射到 `SpoolingFactBuildSession`，并报告 `FactBuildSession.kt:162`；macOS 未列出该映射。因此，即使 class 相同，各平台 XML 清单也不一定相同。
+
+修正后的核验器仍严格比较 class 字节及报告 class 集合，并要求原生合并报告保留每个平台已观察的方法／源行，且不能缩小任何平台的 LINE 分母。覆盖计数仍由 Kover 产生，脚本不以去重源行数自行推导。18 项核验测试通过。使用真实的三份 IC 产物运行修正脚本后，原生合并／报告及源码／产物 seal 检查通过。原有 100% 门槛仍失败：WebGraph 为 10,637／10,653，剩余 16 行未覆盖；其他六模块仍为 100%。没有排除任何行或模块。这证明修正后的交接可执行，不代表覆盖率完成，也不代表修正已在 hosted CI 执行。证据：`/private/tmp/graphite-platform-449-smoke-plan/result/`。

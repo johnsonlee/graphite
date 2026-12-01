@@ -44,7 +44,7 @@ class PlatformCoverageTest(unittest.TestCase):
         (package / 'manifest.json').write_text(json.dumps(manifest))
 
     def test_identical_builds_with_executed_required_tests_are_accepted(self):
-        shape = coverage.verify_packages(self.root, self.source)
+        shape = coverage.verify_packages(self.root, self.source)['linux']
         self.assertEqual(({'p/C': [('f', '()V', '1')]}, [('p', 'C.kt', '1')], 1), shape)
 
     def test_other_source_or_workflow_run_is_rejected(self):
@@ -56,7 +56,7 @@ class PlatformCoverageTest(unittest.TestCase):
 
     def test_successful_prior_attempt_is_reused_but_future_attempt_is_rejected(self):
         current = dict(self.source, attempt='2')
-        self.assertEqual(1, coverage.verify_packages(self.root, current)[2])
+        self.assertEqual(1, coverage.verify_packages(self.root, current)['linux'][2])
         package = self.root / 'windows'
         manifest = json.loads((package / 'manifest.json').read_text())
         manifest['source']['attempt'] = '3'
@@ -106,6 +106,37 @@ class PlatformCoverageTest(unittest.TestCase):
         self.assertEqual(['p.Contract', 'p.Contract$DefaultImpls', 'p.Harness'], included)
         # Supporting the outer class must not alter the accepted report inventory.
         self.assertEqual({'p/Contract$DefaultImpls': [], 'p/Harness': []}, shape[0])
+
+    def inline_observations(self):
+        # Exact extracts of the real same-class-bytes Windows/macOS reports from
+        # run46569784435. Totals are original report totals, not excerpt counts.
+        observations = json.loads(Path(__file__).with_name('platform-inline-observations.json').read_text())
+        return {platform: (
+            {name: [tuple(method) for method in methods] for name, methods in shape['classes'].items()},
+            [tuple(line) for line in shape['lines']], shape['total'])
+            for platform, shape in observations['observed'].items()}
+
+    def test_real_inline_mapping_is_retained_without_requiring_producer_shape_equality(self):
+        shapes = self.inline_observations()
+        self.assertEqual(10652, shapes['windows'][2])
+        self.assertEqual(10651, shapes['macos'][2])
+        self.assertNotEqual(shapes['windows'], shapes['macos'])
+        # Windows observed the comparator mapping which macOS did not load.
+        coverage.verify_merged_shape(shapes['windows'], shapes)
+        with self.assertRaisesRegex(ValueError, 'lost methods'):
+            coverage.verify_merged_shape(shapes['macos'], shapes)
+
+    def test_real_inline_line_or_denominator_cannot_disappear_independently(self):
+        shapes = self.inline_observations()
+        classes, lines, total = shapes['windows']
+        without162 = [line for line in lines if not (line[1] == 'FactBuildSession.kt' and line[2] == '162')]
+        self.assertEqual(len(lines) - 1, len(without162))
+        with self.assertRaisesRegex(ValueError, 'lost source lines'):
+            coverage.verify_merged_shape((classes, without162, total), shapes)
+        with self.assertRaisesRegex(ValueError, 'shrank LINE denominator'):
+            coverage.verify_merged_shape((classes, lines, total - 1), shapes)
+        # Extra native-reportable lines may increase the denominator, never reduce it.
+        coverage.verify_merged_shape((classes, lines + [('p', 'Additional.kt', '1')], total + 1), shapes)
 
     def test_modified_artifact_is_rejected_before_merge(self):
         (self.root / 'windows/webgraph.ic').write_bytes(b'changed')

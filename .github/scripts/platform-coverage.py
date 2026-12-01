@@ -141,6 +141,7 @@ def verify(package, platform, source):
 
 def verify_packages(packages, source):
     baseline = None
+    shapes = {}
     for platform in ('linux', 'windows', 'macos'):
         current = verify(packages / platform, platform, source)
         require(current[0], f'{platform}: empty class inventory')
@@ -148,8 +149,29 @@ def verify_packages(packages, source):
             baseline = current
         else:
             require(current[0] == baseline[0], f'{platform}: original class bytes differ')
-            require(current[1] == baseline[1], f'{platform}: report class/line inventory differs')
-    return baseline[1]
+            require(current[1][0].keys() == baseline[1][0].keys(),
+                    f'{platform}: report class inventory differs')
+        shapes[platform] = current[1]
+    return shapes
+
+
+def verify_merged_shape(merged, producers):
+    # Kover may map an instrumented inline comparator into its enclosing source
+    # only on a platform that loaded it. Class bytes remain identical, but the
+    # producer's method/line inventory need not be identical. Never discard any
+    # observed mapping or shrink a producer's denominator when merging them.
+    for platform, original in producers.items():
+        require(merged[0].keys() == original[0].keys(),
+                f'{platform}: native merge changed report class inventory')
+        for name, methods in original[0].items():
+            require(set(methods) <= set(merged[0][name]),
+                    f'{platform}: native merge lost methods in {name}')
+        require(set(original[1]) <= set(merged[1]),
+                f'{platform}: native merge lost source lines')
+        # Native Kover, not a union of source-file line numbers, owns the count:
+        # multiple reported classes can share a source line.
+        require(merged[2] >= original[2],
+                f'{platform}: native merge shrank LINE denominator')
 
 
 def report_arguments(binary, output, sources, classes, shape):
@@ -160,8 +182,8 @@ def report_arguments(binary, output, sources, classes, shape):
         if directory.exists():
             args += ['--classfiles', str(directory)]
     # Native Kotlin analysis needs outer containers even when they have zero reportable
-    # lines (e.g. interfaces hosting DefaultImpls). The final exact inventory check
-    # still rejects any newly reported class/line; these are analysis support only.
+    # lines (e.g. interfaces hosting DefaultImpls). The final class-set check
+    # still rejects newly reported classes; these are analysis support only.
     includes = set(shape[0])
     for name in shape[0]:
         while '$' in name:
@@ -174,7 +196,7 @@ def report_arguments(binary, output, sources, classes, shape):
 
 
 def merge(packages, cli):
-    shape = verify_packages(packages, identity())
+    shapes = verify_packages(packages, identity())
     require(digest(cli) == CLI_SHA, 'Wrong Kover CLI bytes')
     command = ['java', '-Xmx4g', '-jar', str(cli)]
     merged = packages / 'combined.ic'
@@ -183,9 +205,9 @@ def merge(packages, cli):
                               '--target', str(merged)], check=True)
     output = packages / 'merged-webgraph.xml'
     args = report_arguments(merged, output, Path('frontend/jvm/webgraph/src/main'),
-                            packages / 'linux/classes', shape)
+                            packages / 'linux/classes', shapes['linux'])
     subprocess.run(command + args, check=True)
-    require(report_shape(output) == shape, 'Native merge changed class/line inventory or denominator')
+    verify_merged_shape(report_shape(output), shapes)
     for module in MODULES:
         original = packages / 'linux/reports' / f'{module}.xml'
         target = Path(f'frontend/jvm/{module}/build/reports/kover/report.xml')
