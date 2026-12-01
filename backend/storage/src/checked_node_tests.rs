@@ -1935,6 +1935,67 @@ fn selected_frame_inventory_boundary_publication_requires_final_checkpoint_and_i
 }
 
 #[test]
+fn posting_membership_polls_by_physical_ordinal_and_at_completion() {
+    let (_dir, mut graph) = fixture();
+    let records: Vec<_> = (0..1026)
+        .map(|id| (id, record(id, TAG_INT_CONSTANT, &[17])))
+        .collect();
+    install(&mut graph, &records, &[]);
+    // Warm only frame metadata and occupied-slot boundary checks.
+    let int = Some(&[TAG_INT_CONSTANT][..]);
+    graph.validate_occurrence_membership(int, ok).unwrap();
+    for domain in [int, Some(&[TAG_CALL_SITE_NODE][..])] {
+        // Public entry, ordered-walk entry, ordinals 0/1024, final check.
+        // Both domains walk the same physical records, even the sparse one.
+        for cancel_at in [4, 5, 6] {
+            let mut calls = 0;
+            let result = graph.validate_occurrence_membership(domain, || {
+                calls += 1;
+                if calls == cancel_at {
+                    Err("stop")
+                } else {
+                    Ok(())
+                }
+            });
+            if cancel_at <= 5 {
+                assert!(matches!(result, Err(NodeReadError::Control("stop"))));
+                assert_eq!(calls, cancel_at);
+            } else {
+                result.unwrap();
+                assert_eq!(calls, 5);
+            }
+        }
+    }
+}
+
+#[test]
+fn posting_membership_polls_before_reconciling_a_tail_mismatch() {
+    let (_dir, mut graph) = fixture();
+    let records: Vec<_> = (0..1026)
+        .map(|id| (id, record(id, TAG_INT_CONSTANT, &[17])))
+        .collect();
+    install(&mut graph, &records, &[]);
+    graph.type_index[TAG_INT_CONSTANT as usize].pop();
+    // An unrelated empty kind warms boundary metadata without testing Int.
+    graph
+        .validate_occurrence_membership(Some(&[TAG_CALL_SITE_NODE]), ok)
+        .unwrap();
+    let mut calls = 0;
+    let result = graph.validate_occurrence_membership(None, || {
+        calls += 1;
+        if calls == 5 {
+            Err("tail")
+        } else {
+            Ok(())
+        }
+    });
+    assert!(matches!(result, Err(NodeReadError::Control("tail"))));
+    assert_eq!(calls, 5);
+    assert!(matches!(graph.validate_occurrence_membership(None, ok),
+        Err(NodeReadError::Invalid { reason, .. }) if reason == "physical occurrence missing from type index"));
+}
+
+#[test]
 fn posting_membership_defers_an_absent_direct_target_but_rejects_omitted_occurrences() {
     let (_dir, mut graph) = fixture();
     let records = [

@@ -317,6 +317,15 @@ impl PhysicalFrames {
             check().map_err(NodeReadError::Control)?;
             return Ok(true);
         }
+        // Membership compares fixed-size posting IDs. Poll by physical ordinal
+        // even when the requested tag is absent, and before falling back on a
+        // mismatch. The stronger layout proof retains its per-target callback.
+        let mismatch = |check: &mut dyn FnMut() -> Result<(), E>| {
+            if !CHECK_LAYOUT {
+                check().map_err(NodeReadError::Control)?;
+            }
+            Ok(false)
+        };
         let mut cursors = [0usize; super::TAG_COUNT];
         for (ordinal, (&id, &tag)) in self.ids.iter().zip(&self.tags).enumerate() {
             if ordinal % 1024 == 0 {
@@ -326,10 +335,10 @@ impl PhysicalFrames {
                 continue;
             }
             if usize::from(tag) >= super::TAG_COUNT {
-                return Ok(false);
+                return mismatch(check);
             }
-            check().map_err(NodeReadError::Control)?;
             if CHECK_LAYOUT {
+                check().map_err(NodeReadError::Control)?;
                 let offset = (id as usize)
                     .checked_mul(8)
                     .and_then(|at| graph.checked_offsets().get(at..))
@@ -341,7 +350,7 @@ impl PhysicalFrames {
             }
             let cursor = &mut cursors[usize::from(tag)];
             if graph.ids_by_tag(tag).get(*cursor) != Some(&id) {
-                return Ok(false);
+                return mismatch(check);
             }
             *cursor += 1;
         }
@@ -349,7 +358,7 @@ impl PhysicalFrames {
             if tags.is_none_or(|tags| tags.contains(&(tag as u8)))
                 && count != graph.ids_by_tag(tag as u8).len()
             {
-                return Ok(false);
+                return mismatch(check);
             }
         }
         check().map_err(NodeReadError::Control)?;
