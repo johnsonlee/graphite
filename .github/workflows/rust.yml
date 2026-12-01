@@ -564,3 +564,15 @@ jobs:
       run: cargo check --workspace --all-targets --locked
     - name: Test no-clobber output publication on Windows
       run: cargo test --locked -p graphite-cli build_output
+    - name: Require Windows reads and copies from the retained directory generation
+      shell: pwsh
+      run: |
+        $case = 'source::directory::tests::retained_mapped_and_file_components_survive_directory_rename_on_windows'
+        $output = cargo test --locked -p graphite-storage --lib $case -- --exact --nocapture
+        $status = $LASTEXITCODE
+        $output | Write-Output
+        if ($status -ne 0) { exit $status }
+        if ($output -notcontains "test $case ... ok" -or
+            -not ($output -match '^test result: ok\. 1 passed; 0 failed; 0 ignored;')) {
+          throw "The exact Windows storage test did not execute and pass: $case"
+        }

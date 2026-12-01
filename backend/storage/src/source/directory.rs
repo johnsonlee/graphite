@@ -692,6 +692,42 @@ mod tests {
         assert_eq!(snapshot.fingerprint().unwrap(), expected);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn retained_mapped_and_file_components_survive_directory_rename_on_windows() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("graph");
+        let retired = root.path().join("retired");
+        let copied = root.path().join("copied");
+        let legacy = "graph.metadata";
+        let future = "graph.facts.future-extension";
+        let write = |legacy_bytes: &[u8], fact_bytes: &[u8]| {
+            std::fs::create_dir(&target).unwrap();
+            std::fs::write(target.join(legacy), legacy_bytes).unwrap();
+            std::fs::write(target.join(future), fact_bytes).unwrap();
+        };
+        write(b"metadata A", b"future A");
+        let expected = crate::container::fingerprint_of(&target).unwrap();
+        let snapshot = DirectorySnapshot::capture(&target).unwrap();
+        assert!(matches!(
+            snapshot.entry(legacy),
+            Some(Backing::MappedFile { .. })
+        ));
+        assert!(matches!(snapshot.entry(future), Some(Backing::File(_))));
+        std::fs::rename(&target, &retired).unwrap();
+        write(b"metadata B", b"future B");
+        assert_ne!(crate::container::fingerprint_of(&target).unwrap(), expected);
+        assert_eq!(snapshot.fingerprint().unwrap(), expected);
+        snapshot.copy_to(&copied).unwrap();
+        for (name, bytes) in [(legacy, &b"metadata A"[..]), (future, &b"future A"[..])] {
+            assert_eq!(&*snapshot.bytes(name).unwrap().unwrap(), bytes);
+            assert_eq!(std::fs::read(copied.join(name)).unwrap(), bytes);
+        }
+        assert_eq!(crate::container::fingerprint_of(&copied).unwrap(), expected);
+        drop(snapshot);
+        std::fs::remove_dir_all(retired).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn repeated_fingerprints_observe_in_place_bytes_and_reject_truncation() {

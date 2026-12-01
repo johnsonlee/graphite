@@ -2,6 +2,12 @@ package io.johnsonlee.graphite.webgraph
 
 import com.sun.jna.Platform
 import com.sun.jna.Pointer
+import io.johnsonlee.graphite.core.IntConstant
+import io.johnsonlee.graphite.core.NodeId
+import io.johnsonlee.graphite.graph.DefaultGraph
+import io.johnsonlee.graphite.schema.DefinitionId
+import io.johnsonlee.graphite.schema.FactDataset
+import io.johnsonlee.graphite.schema.FactValue
 import org.junit.Assume.assumeTrue
 import java.io.IOException
 import java.nio.file.Files
@@ -10,6 +16,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class WindowsFileIdentityTest {
@@ -86,6 +93,54 @@ class WindowsFileIdentityTest {
         } finally {
             Files.delete(file)
         }
+    }
+
+    private fun saveGeneration(path: Path, value: Int) {
+        val graph = DefaultGraph.Builder().apply { addNode(IntConstant(NodeId(0), value)) }.build()
+        val source = V3Fixture.dataset()
+        val facts = object : FactDataset by source {
+            override fun records(family: DefinitionId) = source.records(family).map {
+                it.copy(roles = mapOf("text" to FactValue.Text("$value/${it.reference.id}")))
+            }
+        }
+        GraphStore.save(graph, facts, path, producerNodeScope = source.baseBinding)
+    }
+
+    private fun checkGeneration(snapshot: GraphDatasetSnapshot, value: Int) {
+        assertEquals(value, (snapshot.graph.node(NodeId(0)) as IntConstant).value)
+        val facts = assertNotNull(snapshot.facts)
+        val family = facts.inventory.single()
+        val ids = listOf("direct", "empty", "batched", "derived", "cycle")
+        assertEquals(ids.size.toULong(), family.count)
+        assertEquals(ids.map { it to FactValue.Text("$value/$it") },
+            facts.records(family.definition.id).map { it.reference.id to it.roles["text"] }.toList())
+    }
+
+    private fun checkDirectoryReplacement(mode: GraphStore.LoadMode) {
+        val root = Files.createTempDirectory("windows-retained-generation")
+        try {
+            val target = root.resolve("target")
+            val staged = root.resolve("staged")
+            saveGeneration(target, 1)
+            saveGeneration(staged, 2)
+            GraphStore.openDataset(target, mode).use { retained ->
+                val rename = ExclusiveGraphRename.current()
+                rename.move(target, root.resolve("retired"))
+                rename.move(staged, target)
+                GraphStore.openDataset(target, mode).use { current ->
+                    checkGeneration(retained, 1)
+                    checkGeneration(current, 2)
+                }
+            }
+        } finally {
+            deleteFactDirectory(root)
+        }
+    }
+
+    @Test
+    fun retainedDatasetReadsItsGenerationAfterTwoExclusiveDirectoryRenames() {
+        assumeTrue("Requires native directory rename", Platform.isWindows() || Platform.isMac() || Platform.isLinux())
+        for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) checkDirectoryReplacement(mode)
     }
 
     @Test

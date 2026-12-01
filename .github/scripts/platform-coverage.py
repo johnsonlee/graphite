@@ -20,6 +20,7 @@ WINDOWS_TESTS = (
     'headerFailurePropagatesTheOriginalErrorAndReleasesTheChannel',
     'rejectedWritesKeepEveryByteInsideTheDeclaredExtent',
     'sameSourceQualifiedSaveChecksTheDirectoryObjectEvenWhenAllFilesAreHardLinks',
+    'retainedDatasetReadsItsGenerationAfterTwoExclusiveDirectoryRenames',
     'sameSourceFactSaveIsIdempotentAndRejectsUnrelatedChangesOrDifferentTargets',
 )
 MAC_TESTS = ('nativeLockRefusesSymlinksAndRemainsExclusiveUntilReleased',)
