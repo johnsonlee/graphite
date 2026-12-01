@@ -261,7 +261,6 @@ impl Executor {
             )?
         };
         let clauses = validated.as_slice();
-        self.validate_relationship_domains(clauses)?;
         // Split on UNION markers.
         let mut segments: Vec<(Vec<Clause>, bool)> = vec![(Vec::new(), false)];
         for c in clauses {
@@ -821,7 +820,7 @@ impl Executor {
             super::scan::ScanPlan::build(patterns, shape.where_clause.as_ref())
         };
         let hop = if scan.is_none() {
-            super::hop::HopPlan::for_executor(self, patterns, shape.where_clause.as_ref())
+            super::hop::HopPlan::for_executor(self, patterns, shape.where_clause.as_ref())?
         } else {
             None
         };
@@ -964,7 +963,7 @@ impl Executor {
         }
         let scan = super::scan::ScanPlan::build(patterns, shape.where_clause.as_ref());
         let hop = if scan.is_none() {
-            super::hop::HopPlan::for_executor(self, patterns, shape.where_clause.as_ref())
+            super::hop::HopPlan::for_executor(self, patterns, shape.where_clause.as_ref())?
         } else {
             None
         };

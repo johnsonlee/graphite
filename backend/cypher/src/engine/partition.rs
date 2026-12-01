@@ -1051,7 +1051,8 @@ impl PartitionPlan {
                 let swept: Vec<CypherResult<Vec<EdgeSlot>>> = ex
                     .sources
                     .par_iter()
-                    .map(|s| {
+                    .enumerate()
+                    .map(|(si, s)| {
                         // Edges in the order the matcher meets them: its walk over the
                         // pattern's first node, then each node's edges in position order.
                         // Ascending type lists make that walk id order, so a slot's
@@ -1075,7 +1076,7 @@ impl PartitionPlan {
                             };
                         let mut slots = sweep_edges(
                             ex,
-                            &s.graph,
+                            si as SourceIdx,
                             tags_a,
                             tags_b,
                             types,
@@ -1097,10 +1098,6 @@ impl PartitionPlan {
                     let source = si as SourceIdx;
                     let graph = &ex.sources[si].graph;
                     let v2 = graph.node_version() < 3;
-                    let csr = match direction {
-                        Direction::Outgoing => &graph.forward,
-                        _ => &graph.backward,
-                    };
                     for slot in slots? {
                         if self.merge {
                             if let Some(joined) = shared.get(&slot.slot) {
@@ -1111,7 +1108,11 @@ impl PartitionPlan {
                             }
                         }
                         let (id, pos) = slot.first;
-                        let (targets, labels) = csr.neighbors(id as usize);
+                        let (targets, labels) = ex.sources[si].checked_neighbors(
+                            ex,
+                            id,
+                            *direction != Direction::Outgoing,
+                        )?;
                         let other = targets[pos as usize];
                         let label = labels[pos as usize];
                         let (from, to) = match direction {
@@ -1799,17 +1800,15 @@ impl TargetTags {
 /// cores once per node.
 fn sweep_edges(
     ex: &Executor,
-    graph: &Graph,
+    source: SourceIdx,
     tags_a: &[u8],
     tags_b: &[u8],
     types: &[String],
     direction: Direction,
     rank: Option<&[u32]>,
 ) -> CypherResult<Vec<EdgeSlot>> {
-    let csr = match direction {
-        Direction::Outgoing => &graph.forward,
-        _ => &graph.backward,
-    };
+    let src = &ex.sources[source as usize];
+    let graph = &src.graph;
     let v2 = graph.node_version() < 3;
     let mut type_ok: [u8; 256] = [0; 256];
     // The slot table is two zero-initialised arrays, which the allocator hands out
@@ -1833,8 +1832,13 @@ fn sweep_edges(
             if polled & 1023 == 0 {
                 ex.cancel.check()?;
             }
-            let (targets, labels) = csr.neighbors(id as usize);
+            ex.validate_node_reference(NodeRef { source, id })?;
+            let (targets, labels) =
+                src.checked_neighbors(ex, id, direction != Direction::Outgoing)?;
             for (pos, (&other, &label)) in targets.iter().zip(labels).enumerate() {
+                if pos % 1024 == 0 {
+                    ex.cancel.integrity_checkpoint()?;
+                }
                 let ok = &mut type_ok[label as usize];
                 if *ok == 0 {
                     let probe = Edge {
@@ -1852,6 +1856,7 @@ fn sweep_edges(
                 if *ok == 2 {
                     continue;
                 }
+                ex.validate_node_reference(NodeRef { source, id: other })?;
                 let tag_b = tag_of.get(other);
                 if tag_b == NO_TAG {
                     continue;
@@ -2673,7 +2678,7 @@ mod tests {
         let representatives = |rank: Option<&[u32]>| {
             let slots = sweep_edges(
                 &ex,
-                &graph,
+                0,
                 &all,
                 &[TAG_STRING_CONSTANT],
                 &[],

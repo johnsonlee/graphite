@@ -4,7 +4,7 @@
 //! their lease and run to completion against the old snapshot, while new requests see
 //! the replacement. The old graph is released when its last lease closes.
 
-use graphite_cypher::engine::{CheckedAdjacency, Source};
+use graphite_cypher::engine::Source;
 use graphite_storage::Graph;
 use parking_lot::Mutex;
 use serde_json::{json, Value as J};
@@ -83,7 +83,6 @@ pub struct ServedGraph {
     pub stats: GraphStats,
     pub generation: u64,
     pub graph: Arc<Graph>,
-    pub(crate) adjacency: Arc<CheckedAdjacency>,
     /// The content fingerprint (see `graphite_storage::container::fingerprint_of`),
     /// `None` when it could not be computed.
     pub fingerprint: Option<String>,
@@ -109,7 +108,6 @@ impl ServedGraph {
 pub struct GraphLease {
     pub id: String,
     pub graph: Arc<Graph>,
-    pub(crate) adjacency: Arc<CheckedAdjacency>,
     pub stats: GraphStats,
     /// The registry generation of the served graph (see `ServedGraph::generation`).
     pub generation: u64,
@@ -120,8 +118,6 @@ impl GraphLease {
         self.graph.source()
     }
 }
-
-pub(crate) type RegisteredSources = (Vec<Source>, Vec<Arc<CheckedAdjacency>>);
 
 pub struct GraphRegistry {
     data_dir: PathBuf,
@@ -217,7 +213,6 @@ impl GraphRegistry {
             loaded_at: now_iso8601(),
             stats,
             generation: self.next_generation.fetch_add(1, Ordering::SeqCst),
-            adjacency: Arc::new(CheckedAdjacency::new(graph.clone())),
             graph,
             fingerprint,
         });
@@ -263,7 +258,6 @@ impl GraphRegistry {
         Ok(self.graphs.lock().get(id.as_str()).map(|s| GraphLease {
             id: s.id.clone(),
             graph: s.graph.clone(),
-            adjacency: s.adjacency.clone(),
             stats: s.stats,
             generation: s.generation,
         }))
@@ -277,7 +271,6 @@ impl GraphRegistry {
             .map(|s| GraphLease {
                 id: s.id.clone(),
                 graph: s.graph.clone(),
-                adjacency: s.adjacency.clone(),
                 stats: s.stats,
                 generation: s.generation,
             })
@@ -287,20 +280,15 @@ impl GraphRegistry {
     /// Snapshot all query sources in sorted id order, with request-local ID Arcs.
     /// The graph Arc keeps a removed or replaced snapshot alive just like a lease.
     /// Public leases retain their String ids for API compatibility.
-    pub(crate) fn acquire_all_sources(&self) -> RegisteredSources {
+    pub(crate) fn acquire_all_sources(&self) -> Vec<Source> {
         self.graphs
             .lock()
             .iter()
-            .map(|(id, served)| {
-                (
-                    Source {
-                        id: Arc::from(id.as_str()),
-                        graph: served.graph.clone(),
-                    },
-                    served.adjacency.clone(),
-                )
+            .map(|(id, served)| Source {
+                id: Arc::from(id.as_str()),
+                graph: served.graph.clone(),
             })
-            .unzip()
+            .collect()
     }
 
     /// Lease the named graphs, preserving caller order and dropping duplicates.
@@ -317,7 +305,6 @@ impl GraphRegistry {
                 Some(s) => out.push(GraphLease {
                     id: s.id.clone(),
                     graph: s.graph.clone(),
-                    adjacency: s.adjacency.clone(),
                     stats: s.stats,
                     generation: s.generation,
                 }),
@@ -441,11 +428,11 @@ mod tests {
         let Some((registry, path)) = fixture_registry() else {
             return;
         };
-        assert!(registry.acquire_all_sources().0.is_empty());
+        assert!(registry.acquire_all_sources().is_empty());
         registry.load("z", &path, None).unwrap();
         registry.load(" a ", &path, None).unwrap();
-        let (first, _) = registry.acquire_all_sources();
-        let (second, _) = registry.acquire_all_sources();
+        let first = registry.acquire_all_sources();
+        let second = registry.acquire_all_sources();
         assert_eq!(
             first.iter().map(|s| s.id.as_ref()).collect::<Vec<_>>(),
             vec!["a", "z"]
@@ -503,8 +490,8 @@ mod tests {
             served.stats.call_sites >= 3,
             "Fixture needs three CallSites"
         );
-        let (first, _) = registry.acquire_all_sources();
-        let (second, _) = registry.acquire_all_sources();
+        let first = registry.acquire_all_sources();
+        let second = registry.acquire_all_sources();
         assert!(Arc::ptr_eq(&first[0].graph, &second[0].graph));
         assert!(!Arc::ptr_eq(&first[0].id, &second[0].id));
         let mut retained_ids = Vec::new();
@@ -554,7 +541,7 @@ mod tests {
         let generation = initial.generation;
         let old_graph = Arc::downgrade(&initial.graph);
         let old_lease = registry.acquire("g").unwrap().unwrap();
-        let (sources, old_owners) = registry.acquire_all_sources();
+        let sources = registry.acquire_all_sources();
         drop(initial);
         let replacement = registry.load("g", &path, None).unwrap();
         assert!(replacement.generation > generation);
@@ -565,9 +552,7 @@ mod tests {
             registry.catalog_version().get("g"),
             Some(&replacement.generation)
         );
-        let (fresh, fresh_owners) = registry.acquire_all_sources();
-        assert!(!Arc::ptr_eq(&fresh_owners[0], &old_owners[0]));
-        assert!(Arc::ptr_eq(&old_lease.adjacency, &old_owners[0]));
+        let fresh = registry.acquire_all_sources();
         assert!(Arc::ptr_eq(&fresh[0].graph, &replacement.graph));
         assert_eq!(fresh[0].id.as_ref(), "g");
         assert_eq!(sources[0].id.as_ref(), "g");
@@ -577,18 +562,16 @@ mod tests {
             "Source holds the retired graph"
         );
         drop(sources);
-        drop(old_owners);
         assert!(
             old_graph.upgrade().is_none(),
             "Retired graph releases with last source"
         );
         let removed = registry.take("g").unwrap().unwrap();
-        assert!(registry.acquire_all_sources().0.is_empty());
+        assert!(registry.acquire_all_sources().is_empty());
         assert!(registry.acquire("g").unwrap().is_none());
         assert!(Arc::ptr_eq(&fresh[0].graph, &removed.graph));
         registry.restore(removed);
-        let (restored, restored_owners) = registry.acquire_all_sources();
-        assert!(Arc::ptr_eq(&restored_owners[0], &fresh_owners[0]));
+        let restored = registry.acquire_all_sources();
         assert_eq!(restored[0].id.as_ref(), "g");
         assert!(Arc::ptr_eq(&restored[0].graph, &fresh[0].graph));
         assert_eq!(

@@ -366,11 +366,15 @@ fn adjacency_iterator_preserves_direction_multiplicity_and_order() {
                 let n = NodeRef { source, id };
                 let expected = matcher.edges_of(n, direction);
                 assert_eq!(
-                    matcher.edge_iter(n, direction).collect::<Vec<_>>(),
+                    matcher.edge_iter(n, direction).unwrap().collect::<Vec<_>>(),
                     expected
                 );
                 assert_eq!(
-                    matcher.edge_iter(n, direction).take(1).collect::<Vec<_>>(),
+                    matcher
+                        .edge_iter(n, direction)
+                        .unwrap()
+                        .take(1)
+                        .collect::<Vec<_>>(),
                     expected.into_iter().take(1).collect::<Vec<_>>()
                 );
             }
@@ -378,6 +382,7 @@ fn adjacency_iterator_preserves_direction_multiplicity_and_order() {
     }
     let both = matcher
         .edge_iter(NodeRef { source: 0, id: 0 }, Direction::Both)
+        .unwrap()
         .collect::<Vec<_>>();
     assert_eq!(
         both.iter().map(|e| (e.from, e.to)).collect::<Vec<_>>(),
@@ -414,21 +419,10 @@ fn adjacency_iterator_checks_both_slices_before_early_stop() {
     );
     let ev = Evaluator::new(&ex, &ex.params);
     let matcher = Matcher { ex: &ex, ev: &ev };
-    for collected in [false, true] {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if collected {
-                matcher
-                    .edges_of(NodeRef { source: 0, id: 0 }, Direction::Both)
-                    .into_iter()
-                    .next()
-            } else {
-                matcher
-                    .edge_iter(NodeRef { source: 0, id: 0 }, Direction::Both)
-                    .next()
-            }
-        }));
-        assert!(result.is_err());
-    }
+    assert!(matches!(
+        matcher.edge_iter(NodeRef { source: 0, id: 0 }, Direction::Both),
+        Err(crate::CypherError::Integrity { node: Some(0), .. })
+    ));
     drop(ex);
     std::fs::remove_dir_all(path).unwrap();
 }

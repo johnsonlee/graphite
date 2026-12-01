@@ -34,7 +34,7 @@ fn malformed_app() -> (Fixture, Arc<AppState>) {
 }
 
 #[tokio::test]
-async fn reloading_a_dangling_relationship_does_not_reuse_the_previous_generations_proof() {
+async fn reloading_a_dangling_relationship_validates_the_new_generation_and_keeps_old_leases() {
     let root = Fixture(std::env::temp_dir().join(format!(
         "graphite-reload-integrity-{}",
         uuid::Uuid::new_v4()
@@ -107,7 +107,7 @@ async fn reloading_a_dangling_relationship_does_not_reuse_the_previous_generatio
             }
         }
     };
-    // Establish the original generation's proofs via both registry access paths.
+    // Read the original generation via both registry access paths.
     check("/api/cypher", true).await;
     check("/api/cypher/graphs", true).await;
     let new = state.registry.load("g", &replacement, None).unwrap();
@@ -119,7 +119,6 @@ async fn reloading_a_dangling_relationship_does_not_reuse_the_previous_generatio
     assert!(new.graph.node_offset(2).is_none());
     assert_ne!(old.generation, new.generation);
     assert!(!Arc::ptr_eq(&old.graph, &new.graph));
-    assert!(!Arc::ptr_eq(&old.adjacency, &new.adjacency));
     check("/api/cypher", false).await;
     check("/api/cypher/graphs", false).await;
     // A retained lease must still read its old complete generation after reload.

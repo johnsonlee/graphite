@@ -210,12 +210,13 @@ impl<'a> Matcher<'a> {
             if let Some(existing) = row.get(v) {
                 let ok = match (&class, existing) {
                     (NodeClass::Method, Value::Method(_)) => true,
-                    (NodeClass::Tags(tags), Value::Node(n)) => self
-                        .ex
-                        .graph(n.source)
-                        .node_tag(n.id)
-                        .map(|t| tags.contains(&t))
-                        .unwrap_or(false),
+                    (NodeClass::Tags(tags), Value::Node(n)) => {
+                        self.ex.validate_node_reference(*n)?;
+                        self.ex
+                            .graph(n.source)
+                            .node_tag(n.id)
+                            .is_some_and(|t| tags.contains(&t))
+                    }
                     _ => false,
                 };
                 if !ok {
@@ -369,10 +370,10 @@ impl<'a> Matcher<'a> {
                 next,
             );
         }
-        let edges = self.edge_iter(cur, rel.direction);
+        let edges = self.edge_iter(cur, rel.direction)?;
         for e in edges {
             self.ex.tick()?;
-            if !self.edge_ok(cur.source, &e, rel, row, state)? {
+            if !self.edge_ok(cur, &e, rel, row, state)? {
                 continue;
             }
             let tgt_id = if e.from == cur.id && rel.direction != Direction::Incoming {
@@ -493,13 +494,13 @@ impl<'a> Matcher<'a> {
                 return Ok(true);
             }
         }
-        let edges = self.edge_iter(cur, rel.direction);
+        let edges = self.edge_iter(cur, rel.direction)?;
         for e in edges {
             self.ex.tick()?;
             if path.iter().any(|p| p.edge == e) {
                 continue;
             }
-            if !self.edge_ok(cur.source, &e, rel, row, state)? {
+            if !self.edge_ok(cur, &e, rel, row, state)? {
                 continue;
             }
             let tgt_id = if e.from == cur.id && rel.direction != Direction::Incoming {
@@ -549,20 +550,27 @@ impl<'a> Matcher<'a> {
         Ok(true)
     }
 
-    // Construct both CSR slices before yielding anything. neighbors() performs
-    // the range access eagerly; Edge construction thereafter is infallible. This
+    // Check both requested row ranges before yielding; edge construction then cannot fail. This
     // preserves malformed-adjacency visibility even when the consumer stops early.
     // Keep outgoing-before-incoming order and suppress only incoming self-loops.
-    fn edge_iter(&self, n: NodeRef, dir: Direction) -> impl Iterator<Item = Edge> + '_ {
-        let g = self.ex.graph(n.source);
-        let outgoing = (dir != Direction::Incoming).then(|| g.outgoing(n.id));
-        let incoming = (dir != Direction::Outgoing).then(|| g.incoming(n.id));
-        outgoing.into_iter().flatten().chain(
+    fn edge_iter(
+        &self,
+        n: NodeRef,
+        dir: Direction,
+    ) -> CypherResult<impl Iterator<Item = Edge> + '_> {
+        let src = &self.ex.sources[n.source as usize];
+        let outgoing = (dir != Direction::Incoming)
+            .then(|| src.adjacent_edges(self.ex, n.id, false))
+            .transpose()?;
+        let incoming = (dir != Direction::Outgoing)
+            .then(|| src.adjacent_edges(self.ex, n.id, true))
+            .transpose()?;
+        Ok(outgoing.into_iter().flatten().chain(
             incoming
                 .into_iter()
                 .flatten()
                 .filter(move |e| dir != Direction::Both || e.from != e.to),
-        )
+        ))
     }
 
     /// Edges of `n` in a direction; BOTH = outgoing then incoming (skipping self-loops on the incoming side).
@@ -581,7 +589,7 @@ impl<'a> Matcher<'a> {
 
     fn edge_ok(
         &self,
-        source: SourceIdx,
+        cur: NodeRef,
         e: &Edge,
         rel: &RelPattern,
         row: &Row,
@@ -590,6 +598,11 @@ impl<'a> Matcher<'a> {
         if !rel_type_matches(&rel.types, e) {
             return Ok(false);
         }
+        let source = cur.source;
+        self.ex.validate_node_reference(NodeRef {
+            source,
+            id: if e.from == cur.id { e.to } else { e.from },
+        })?;
         if state.is_used(source, e) {
             return Ok(false);
         }
