@@ -22,7 +22,7 @@
 | 关系直方图 C4 p50／p95 | 49.899／107.665 → 893.974／1338.983 ms | 严重退化 |
 | 遍历计数 C4 p50／p95 | 55.711／60.766 → 846.448／1355.226 ms | 严重退化 |
 
-端点修正因已验证的语义而保留，但新增查询开销不被接受。新增的起点记录头读取在 partition 循环中引入了精确控制回调；这是源码层面的假设，尚非实测归因。没有通过有利重跑或修改负载掩盖结果。证据：`/private/tmp/graphite-endpoint-identity-a65-full-plan/{audit-summary.json,resource-comparison.json,completed-evidence-seals.json,native-evidence.tar.gz}`。此前 `4716c1e4` 结果保留在按时间排列的实验记录中。当前 head 的托管 CI／平台覆盖、独立构建／保存验收及仍未合并的 #239 前置依赖继续分别跟进。
+端点修正因已验证的语义而保留，但新增查询开销不被接受。对精确候选进行的 real64 预热采样中，1,372 个样本的 723 个（52.70%）归属于新增起点记录头入口／出口的时钟检查；实际 ELF 调用点已核验，无丢失样本。对成功记录头读取采用有界轮询的修正已通过 964 项 Rust 模块测试、120 项 HTTP 检查、两项定向边界测试及严格 Clippy，尚无性能结果。没有通过有利重跑或修改负载掩盖结果。证据：`/private/tmp/graphite-endpoint-identity-a65-full-plan/{audit-summary.json,resource-comparison.json,completed-evidence-seals.json,native-evidence.tar.gz}`。此前 `4716c1e4` 结果保留在按时间排列的实验记录中。当前 head 的托管 CI／平台覆盖、独立构建／保存验收及仍未合并的 #239 前置依赖继续分别跟进。
 
 ## 历史状态：43a2887b 及其当时待验证的后续版本
 

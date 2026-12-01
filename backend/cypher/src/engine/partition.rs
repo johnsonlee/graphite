@@ -1837,7 +1837,7 @@ fn sweep_edges(
                 ex.cancel.check()?;
             }
             let origin = NodeRef { source, id };
-            ex.candidate_kind(origin)?;
+            ex.traversal_candidate_kind(origin, &mut fixed)?;
             let mut checked_origin = false;
             fixed()?;
             let (targets, labels) = src.neighbor_slices(id, direction != Direction::Outgoing)?;

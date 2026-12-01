@@ -835,6 +835,35 @@ impl Graph {
         result
     }
 
+    /// Check a traversal candidate with fixed-work polling on a resolved physical
+    /// header. An absent slot, unsupported tag or disputed boundary takes the
+    /// exact path, including any necessary frame-directory reconstruction.
+    pub fn traversal_candidate_kind<E>(
+        &self,
+        id: NodeId,
+        mut fixed: impl FnMut() -> Result<(), E>,
+        exact: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<u8>, NodeReadError<E>> {
+        fixed().map_err(NodeReadError::Control)?;
+        if let (Some(frames), Some(stored)) = (self.published_frames(), self.stored_node_offset(id))
+        {
+            let attempt = FrameAttempt {
+                frames,
+                disputed: Cell::new(None),
+            };
+            if let Ok(ordinal) = attempt.ordinal(self, id, stored) {
+                // Every published start has a bounded five-byte header. Read its
+                // actual tag, as on the exact path, including for a lookup alias.
+                let tag = self.nodedata()[frames.starts[ordinal] + 4];
+                if usize::from(tag) < super::TAG_COUNT {
+                    fixed().map_err(NodeReadError::Control)?;
+                    return Ok(Some(tag));
+                }
+            }
+        }
+        self.checked_candidate_kind(id, exact)
+    }
+
     /// Resolve an endpoint's actual tag and validate the complete physical frame.
     /// String IDs and referenced node values are checked when a consumer reads the record.
     pub fn checked_endpoint_kind<E>(

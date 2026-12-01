@@ -213,6 +213,10 @@ impl Graph {
         Ok(bytes)
     }
 
+    pub(crate) fn published_frames(&self) -> Option<&crate::node::checked::PhysicalFrames> {
+        self.checked_frames.get()
+    }
+
     pub(crate) fn checked_frames<E>(
         &self,
         check: &mut impl FnMut() -> Result<(), E>,

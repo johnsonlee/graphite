@@ -196,6 +196,18 @@ impl Executor {
             .ok_or_else(|| self.missing_node_reference(node.source, node.id))
     }
 
+    pub(super) fn traversal_candidate_kind(
+        &self,
+        node: NodeRef,
+        fixed: impl FnMut() -> CypherResult<()>,
+    ) -> CypherResult<u8> {
+        let src = self.source_for_node(node)?;
+        src.graph
+            .traversal_candidate_kind(node.id, fixed, || self.cancel.integrity_checkpoint())
+            .map_err(|error| read_error(&src.id, error))?
+            .ok_or_else(|| self.missing_node_reference(node.source, node.id))
+    }
+
     pub(super) fn endpoint_kind(
         &self,
         node: NodeRef,

@@ -71,6 +71,98 @@ fn ok() -> Result<(), &'static str> {
 }
 
 #[test]
+fn traversal_candidate_header_preserves_aliases_and_control_boundaries() {
+    let (_dir, mut graph) = fixture();
+    let tag = crate::node::TAG_STRING_CONSTANT;
+    install(&mut graph, &[(3, record(70, tag, &[i32::MAX]))], &[(8, 3)]);
+
+    assert!(matches!(
+        graph.traversal_candidate_kind(8, ok, || Err("cold stop")),
+        Err(NodeReadError::Control("cold stop"))
+    ));
+    assert!(graph.published_frames().is_none());
+    assert_eq!(
+        graph.traversal_candidate_kind(8, ok, ok).unwrap(),
+        Some(tag)
+    );
+
+    let mut fixed = 0;
+    assert!(matches!(
+        graph.traversal_candidate_kind(
+            8,
+            || {
+                fixed += 1;
+                if fixed == 2 {
+                    Err("stopped before return")
+                } else {
+                    ok()
+                }
+            },
+            || Err("should be warm")
+        ),
+        Err(NodeReadError::Control("stopped before return"))
+    ));
+    assert_eq!(
+        graph
+            .traversal_candidate_kind(8, ok, || Err("clock"))
+            .unwrap(),
+        Some(tag)
+    );
+    assert!(matches!(
+        graph.checked_node(8, ok),
+        Err(NodeReadError::Invalid { node: Some(8), .. })
+    ));
+    assert!(matches!(
+        graph.traversal_candidate_kind(0, ok, || Err("expired on absence")),
+        Err(NodeReadError::Control("expired on absence"))
+    ));
+    assert_eq!(graph.traversal_candidate_kind(0, ok, ok).unwrap(), None);
+}
+
+#[test]
+fn traversal_candidate_header_keeps_exact_recovery_and_unsupported_errors() {
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[(0, call(0)), (1, record(1, TAG_INT_CONSTANT, &[41]))],
+        &[],
+    );
+    let end = graph.node_offset(1).unwrap();
+    shift_index_start(&mut graph, 1, end - 1);
+    graph.checked_frames(&mut ok).unwrap();
+    assert!(matches!(
+        graph.traversal_candidate_kind(1, ok, || Err("disputed")),
+        Err(NodeReadError::Control("disputed"))
+    ));
+    assert_eq!(
+        graph.traversal_candidate_kind(1, ok, ok).unwrap(),
+        Some(TAG_INT_CONSTANT)
+    );
+
+    let (_dir, mut graph) = fixture();
+    install(&mut graph, &[(3, record(4, 250, &[]))], &[(8, 3)]);
+    graph.checked_frames(&mut ok).unwrap();
+    assert!(matches!(
+        graph.traversal_candidate_kind(8, ok, ok),
+        Err(NodeReadError::Unsupported { node: Some(8), .. })
+    ));
+    let mut checkpoints = 0;
+    assert!(matches!(
+        graph.traversal_candidate_kind(8, ok, || {
+            checkpoints += 1;
+            if checkpoints == 2 {
+                Err("timeout before reporting invalid tag")
+            } else {
+                ok()
+            }
+        }),
+        Err(NodeReadError::Control(
+            "timeout before reporting invalid tag"
+        ))
+    ));
+}
+
+#[test]
 fn endpoint_kind_follows_the_actual_frame_without_certifying_its_values() {
     let (_dir, mut graph) = fixture();
     let tag = crate::node::TAG_STRING_CONSTANT;
