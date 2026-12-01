@@ -4860,3 +4860,14 @@ Only the Cypher inventory comparison of an occurrence against its owner lookup a
 Validate focused interruption, historical substitution and oversized-tag cases, then the fixture-backed Storage, Cypher and Explore libraries and all-target/all-feature Clippy. Compare the previous and candidate production ELFs with the same first and immediate-repeat case-36 C4 requests, all 64 graphs, original a65 response oracle, seals, recovery, process CPU and peak RSS. The matched pair can attribute an incremental change; cumulative performance acceptance still uses the full a65 protocol.
 
 Local gates completed with exit 0: two new traversal-inventory tests, the existing canonical publication/cancellation test, all 459 Cypher, 172 Explore and 329 Storage library tests, and three-package release all-target/all-feature Clippy. No tests failed or were ignored. The initial test-only callback error-type compile failure remains in `focused.log`; it was corrected before the final frozen patch and successful gates. Root independently matched all three integrated source files to the tested normal clone. Evidence: `/private/tmp/graphite-canonical-088-gate/{receipt.json,candidate.patch,focused-final.log,full.log}`; full log SHA-256 `27dfb12de458a5abb717ee152e8aa7c4087d9ff438987267ffae11450559d183`. No performance result is claimed before the declared parent-relative real64 pair.
+
+#### Attempt 088 parent comparison
+
+Exact d3a versus `4716c1e4ec8183d2e7aa244af421fa321dde9226` completed the original case-36 real64 C4 cold/repeat pair. Candidate tree `f359641478270f9a75352dbf2bee188c2f8314ba`, ELF SHA-256 `a11ca089a0cf4f67140ef495e1e4ad053635d0e003381e40ccb964b5d6e0bedb`; build 39493 and pair 92031 exited 0. All 16 complete original-a65 responses, 64-graph scope, source/ELF identities, 3,557 input seals and permits/recovery checks passed. Root independently reran the raw audit; the guest is clear of the completed workload.
+
+| Boundary | Parent d3a | Candidate 4716 | CPU user+system |
+| --- | --- | --- | --- |
+| First-use C4 | 3146.445–3148.377 ms | 2244.941–2247.616 ms | 11.45 → 8.71 s (−2.74 s) |
+| Immediate repeat C4 | 580.111–582.107 ms | 588.525–589.686 ms | 2.30 → 2.31 s (+0.01 s) |
+
+Lifetime peak RSS decreased 6,373,376 bytes (5,384,388,608 → 5,378,015,232 bytes). Retain the approximately 901 ms first-use gain; the 7–8 ms repeat-request increase is also retained and is not declared recovered or offset by the cold gain. This fixed-order diagnostic cannot establish per-case p50/p95, cumulative acceptance against a65, or construction performance. Return to the original 73-query cumulative protocol before choosing another optimization. Evidence: `/private/tmp/graphite-canonical-088-pair/{PLAN.md,paired-summary.json,root-audit.json,completed-evidence-seals.json}` and both raw archives.
