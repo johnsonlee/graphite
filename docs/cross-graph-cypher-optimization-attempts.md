@@ -4829,3 +4829,14 @@ Based on `26d45c5f`, the existing directory walk checks each authoritative owner
 Check nonzero and maximum IDs, wraparound, duplicates, gaps, reordering, advisory payload headers and ordinary lookup behavior. Follow with the existing fixture-backed Storage, Cypher and Explore library tests and strict all-target/all-feature Clippy. A matched real64 comparison should report first-use peak process RSS alongside anonymous and file-backed RSS, first-use CPU, repeated query latency and correctness. No resource saving is claimed before measurement.
 
 Local correctness gate completed at `/private/tmp/graphite-owner-087-gate/receipt.json`: focused directory-owner test (six layouts), 459 Cypher, 172 Explore and 327 Storage library tests passed with no failures or ignored tests. Three-package release all-target/all-feature Clippy passed, retaining the existing manifest unused-dependency warnings. The normal-clone gate exited 0; root independently matched the integrated `checked.rs` SHA-256 `ea8e5703661cf8ee028815c2aacdad51401047d510c87ce7312f50290b527744` to the tested source. Independent source review found no lost owner, overflow, alias, sorting or cancellation obligation. Retention remains provisional pending the declared parent-relative real64 measurement; no RSS saving is yet claimed.
+
+#### Attempt 087 parent comparison
+
+The exact `66153ae0` → `d3a65abbdde1de9578ff951688454653dc107e82` case-36 real64 C4 pair completed (build 33721 and workload 62386 exited 0). Candidate tree `5ddde8563307811ebe4c40baf3485a3c39eb8924`, ELF SHA-256 `af057b2ed1ebe73efd11d442d632bd4a3e5768a286b6bfdc3b01e69b8a1b4080`. The original baseline artifact was reused; only the candidate was built. All 16 complete original-a65 responses, source and binary identities, 3,557 input seals per arm, permits and recovery passed. Root independently reran the raw audit.
+
+| Boundary | Parent | Candidate | CPU user+system |
+| --- | --- | --- | --- |
+| First-use C4 | 2930.546–2933.293 ms | 3841.988–3844.570 ms | 10.75 → 12.96 s (+2.21 s) |
+| Immediate repeat C4 | 601.512–603.044 ms | 591.643–595.096 ms | 2.38 → 2.31 s (−0.07 s) |
+
+Process lifetime peak RSS decreased 83,910,656 bytes, from 5,456,613,376 to 5,372,702,720 bytes. This is measured process RSS, distinct from the theoretical ID-vector capacity reduction. It is not an independent warm-phase peak. Retain the demonstrated memory benefit for composition, while explicitly leaving the approximately 912 ms cold latency and 2.21 s cold CPU increases unaccepted. Do not attribute their cause from the allocation reduction or select a favorable rerun; inspect the affected cold path before changing another mechanism. This fixed-order parent diagnostic does not establish cumulative a65 acceptance, query p50/p95 or construction performance. Evidence: `/private/tmp/graphite-owner-087-pair/{PLAN.md,paired-summary.json,root-audit.json,completed-evidence-seals.json}` and both raw archives.
