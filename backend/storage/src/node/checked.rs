@@ -702,40 +702,61 @@ impl Graph {
     }
 
     /// Check a node in a traversal. A fixed-step check can poll time periodically
-    /// while checking cancellation on every call. Unproven reads, frame recovery,
-    /// and proof publication use the exact check, including inside large records.
+    /// while checking cancellation on every call, including at cold entry. Frame
+    /// recovery, record validation and proof publication use exact checks. Cold
+    /// success, absence and terminal data errors also check the exact deadline.
     pub fn validate_traversal_node<E>(
         &self,
         id: NodeId,
         mut fixed: impl FnMut() -> Result<(), E>,
         mut exact: impl FnMut() -> Result<(), E>,
     ) -> Result<bool, NodeReadError<E>> {
-        fixed().map_err(NodeReadError::Control)?;
-        if let Some(stored) = self.stored_node_offset(id) {
-            let frames = self.checked_frames(&mut exact)?;
-            let attempt = FrameAttempt {
-                frames,
-                disputed: Cell::new(None),
-            };
-            if let Ok(ordinal) = attempt.ordinal(self, stored) {
-                if frames.semantic_proven(ordinal) {
-                    fixed().map_err(NodeReadError::Control)?;
-                    return Ok(true);
+        let result = (|| {
+            fixed().map_err(NodeReadError::Control)?;
+            if let Some(stored) = self.stored_node_offset(id) {
+                let frames = self.checked_frames(&mut exact)?;
+                let attempt = FrameAttempt {
+                    frames,
+                    disputed: Cell::new(None),
+                };
+                if let Ok(ordinal) = attempt.ordinal(self, stored) {
+                    if frames.semantic_proven(ordinal) {
+                        fixed().map_err(NodeReadError::Control)?;
+                        return Ok(true);
+                    }
                 }
             }
+            // Only the fixed-size entry uses the cadence. Delegate all variable
+            // work, recovery and the cold exit to the ordinary record reader.
+            fixed().map_err(NodeReadError::Control)?;
+            self.read_record_after_entry(id, &mut exact, |_| Ok(()))
+                .map(|r| r.is_some())
+        })();
+        if matches!(
+            result,
+            Err(NodeReadError::Invalid { .. } | NodeReadError::Unsupported { .. })
+        ) {
+            exact().map_err(NodeReadError::Control)?;
         }
-        // The ordinary reader preserves missing slots, disputes over frame bounds,
-        // historical aliases and the original error/control order on a cold read.
-        self.validate_node_record(id, exact)
+        result
     }
 
     fn read_record<E, T>(
         &self,
         id: NodeId,
         check: &mut impl FnMut() -> Result<(), E>,
-        mut consume: impl FnMut(&[u8]) -> Result<T, NodeDecodeError>,
+        consume: impl FnMut(&[u8]) -> Result<T, NodeDecodeError>,
     ) -> Result<Option<T>, NodeReadError<E>> {
         check().map_err(NodeReadError::Control)?;
+        self.read_record_after_entry(id, check, consume)
+    }
+
+    fn read_record_after_entry<E, T>(
+        &self,
+        id: NodeId,
+        check: &mut impl FnMut() -> Result<(), E>,
+        mut consume: impl FnMut(&[u8]) -> Result<T, NodeDecodeError>,
+    ) -> Result<Option<T>, NodeReadError<E>> {
         if self.stored_node_offset(id).is_none() {
             check().map_err(NodeReadError::Control)?;
             return Ok(None);

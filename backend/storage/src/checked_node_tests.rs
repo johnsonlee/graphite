@@ -105,6 +105,80 @@ fn traversal_cadence_only_reuses_positive_semantics_for_the_actual_frame() {
 }
 
 #[test]
+fn traversal_cold_entry_keeps_publication_and_success_exit_exact() {
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[(3, record(3, TAG_INT_CONSTANT, &[17]))],
+        &[(8, 3)],
+    );
+    graph.checked_frames(&mut ok).unwrap();
+
+    // This fixed-size integer has no inner loop. Fail just before publication:
+    // its alias must still use the cold path on the next visit.
+    assert!(matches!(
+        graph.validate_traversal_node(3, ok, || Err("before publication")),
+        Err(NodeReadError::Control("before publication"))
+    ));
+    let mut exact_calls = 0;
+    let result = graph.validate_traversal_node(8, ok, || {
+        exact_calls += 1;
+        if exact_calls == 1 {
+            ok()
+        } else {
+            Err("cold exit")
+        }
+    });
+    assert!(matches!(result, Err(NodeReadError::Control("cold exit"))));
+    assert_eq!(exact_calls, 2);
+    // The frame passed validation even though its caller timed out at exit.
+    assert!(graph
+        .validate_traversal_node(3, ok, || Err("unexpected exact"))
+        .unwrap());
+    assert!(matches!(
+        graph.validate_node_record(3, || Err("ordinary entry")),
+        Err(NodeReadError::Control("ordinary entry"))
+    ));
+}
+
+#[test]
+fn traversal_cold_entry_checks_terminal_data_errors_and_absence() {
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[
+            (1, record(1, TAG_INT_CONSTANT, &[])),
+            (2, record(2, 255, &[])),
+        ],
+        &[],
+    );
+    graph.checked_frames(&mut ok).unwrap();
+    assert!(!graph.validate_traversal_node(0, ok, ok).unwrap());
+    assert!(matches!(
+        graph.validate_traversal_node(1, ok, ok),
+        Err(NodeReadError::Invalid { node: Some(1), .. })
+    ));
+    assert!(matches!(
+        graph.validate_traversal_node(2, ok, ok),
+        Err(NodeReadError::Unsupported { node: Some(2), .. })
+    ));
+    for id in [0, 1, 2] {
+        assert!(matches!(
+            graph.validate_traversal_node(id, ok, || Err("expired")),
+            Err(NodeReadError::Control("expired"))
+        ));
+        assert!(matches!(
+            graph.validate_traversal_node(
+                id,
+                || Err("cancelled"),
+                || panic!("must preserve control error")
+            ),
+            Err(NodeReadError::Control("cancelled"))
+        ));
+    }
+}
+
+#[test]
 fn checked_legacy_preserves_aliases_negative_counts_and_header_identity() {
     let (_dir, mut graph) = fixture();
     let mut bytes = call(99);
