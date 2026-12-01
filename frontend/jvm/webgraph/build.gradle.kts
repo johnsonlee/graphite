@@ -120,6 +120,16 @@ configurations.matching { it.name.startsWith("jmh", ignoreCase = true) }.configu
     )
 }
 
+// The benchmarks compile against the versions they run with. `:sootup` exposes sootup.core as API
+// (its extension SPI names SootClass and SootMethod), and on a compile classpath alone sootup.core's
+// guava selects error_prone_annotations 2.47.0, where the runtime classpath, which also holds
+// `:sootup`'s implementation dependencies, selects 2.48.0. A build that had only ever resolved the
+// runtime versions then needed one more download for a jar nothing runs with, and the benchmark
+// job, which restores its dependency cache read-only, lost its head build to that download.
+configurations.named("jmhCompileClasspath") {
+    shouldResolveConsistentlyWith(configurations.getByName("jmhRuntimeClasspath"))
+}
+
 val integrationFixtureJvmArgs = providers.provider {
     val fixtures = (androidIntegrationFixture.resolve() + largeCorpusFixtures.resolve()).associateBy { it.name }
     fun fixturePath(property: String, matcher: (String) -> Boolean): String {

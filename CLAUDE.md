@@ -1182,6 +1182,30 @@ more, from two causes nobody was looking at.
   unchanged cases by themselves on both binaries: equal there is company, slower there is
   the binary.
 
+### "Infrastructure" That Only Your Head Hits Is Your Change
+
+Three of five benchmark attempts on #229's last heads lost the head's JMH build to an HTTP 429
+from Maven Central, each time on `error_prone_annotations-2.47.0.jar`, never on the base, and
+twice I wrote that it was not the PR's. It was the PR's exposure: `:sootup` had changed its
+dependency on `sootup.core` from `implementation` to `api` (its extension SPI names `SootClass`),
+which put `sootup.core`'s guava on `:webgraph`'s benchmark compile classpath, where it selected
+`2.47.0`; the runtime classpath, which also holds `:sootup`'s implementation dependencies,
+selects `2.48.0`. The benchmark job restores its dependency cache read-only from `main`, so the
+one artifact `main` had never resolved was one download per run from a host that rate-limits
+hosted runners. The benchmark's compile classpath now resolves consistently with its runtime
+classpath (`shouldResolveConsistentlyWith`), and needs nothing the runtime does not.
+
+- A transient failure that names the same file every time, and only on one side, is asking
+  what that side resolves that the other does not. `dependencyInsight` on the failing
+  configuration at both revisions answers it in a minute.
+- A dependency's scope is every dependent's classpath: `implementation` to `api` changes what
+  dependents compile against and which versions win there. Check that compile and runtime
+  still select the same versions.
+- Reproduce a cache miss without the network: copy the Gradle home, delete the artifact, build
+  with `--offline`. It fails on exactly the hosted file before the fix and builds after it,
+  also with the artifact's metadata removed. A fresh Gradle home that downloads everything is
+  rate-limited itself and proves nothing.
+
 ### A Second Server Is a Contract: Run the Suite That Compares Them
 
 The wiring view passed its unit tests, its end-to-end script and the MCP smoke test, and
