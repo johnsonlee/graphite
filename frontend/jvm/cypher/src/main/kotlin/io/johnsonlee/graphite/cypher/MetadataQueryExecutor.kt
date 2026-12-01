@@ -29,7 +29,8 @@ internal class MetadataQueryExecutor(
 
     private fun executeNodeCount(query: NodeCountQuery, chargedScan: Boolean): CypherResult? {
         var count = 0L
-        val provenance = if (qualified) linkedSetOf<String>() else null
+        // The limited plan replaces a row scan, whose provenance comes from bound variables.
+        val provenance = if (qualified && (!chargedScan || query.bindsNode)) linkedSetOf<String>() else null
         for (source in sources) {
             val sourceCount = count(source, query.nodeClass) ?: return null
             if (chargedScan && context.workTrackingEnabled) context.workTracker?.consume(sourceCount)
@@ -68,7 +69,7 @@ internal class MetadataQueryExecutor(
         return CypherResult(query.columns, rows)
     }
 
-    private data class NodeCountQuery(val nodeClass: Class<out Node>, val column: String) {
+    private data class NodeCountQuery(val nodeClass: Class<out Node>, val column: String, val bindsNode: Boolean) {
         companion object {
             fun compile(clauses: List<CypherClause>): NodeCountQuery? {
                 if (clauses.size != COUNT_QUERY_CLAUSES) return null
@@ -87,7 +88,9 @@ internal class MetadataQueryExecutor(
             private fun compile(node: PatternElement.NodePattern, item: ReturnItem): NodeCountQuery? {
                 val variable = countedVariable(item.expression)
                 if (variable == null || variable != "*" && variable != node.variable) return null
-                return resolveNodeClass(node.labels)?.let { NodeCountQuery(it, item.alias ?: item.expression.toCypherString()) }
+                return resolveNodeClass(node.labels)?.let { type ->
+                    NodeCountQuery(type, item.alias ?: item.expression.toCypherString(), node.variable != null)
+                }
             }
 
             private fun countedVariable(expr: CypherExpr): String? = when (expr) {

@@ -5,6 +5,7 @@ import io.johnsonlee.graphite.core.IntConstant
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.core.StringConstant
+import io.johnsonlee.graphite.graph.DefaultGraph
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.GraphIntegrityException
 import io.johnsonlee.graphite.graph.GraphWorkConsumer
@@ -56,6 +57,23 @@ class PersistedQueryAdmissionTest : QueryPipelineTestFixture() {
             beforeValidation()
             check()
         }
+    }
+
+    @Test
+    fun `limited counts report the graphs of bound nodes and preserve unbounded metadata counts`() {
+        val sources = listOf(
+            CypherGraph("app", Reader(graph)), CypherGraph("empty", Reader(DefaultGraph.Builder().build())),
+            CypherGraph("lib", Reader(graph))
+        )
+        val executor = CrossGraphCypherExecutor(sources)
+        val anonymous = "MATCH (:CallSite) RETURN count(*) AS total"
+        val named = "MATCH (c:CallSite) RETURN count(*) AS total"
+        fun row(ids: List<String>) = mapOf("total" to 4L, RESULT_METADATA_KEY to mapOf(RESULT_GRAPH_IDS_KEY to ids))
+        val contributors = listOf("app", "lib")
+        assertEquals(row(emptyList()), executor.execute(anonymous, maxRows = 2).rows.single())
+        assertEquals(row(emptyList()), executor.execute("$anonymous LIMIT 1").rows.single())
+        assertEquals(row(contributors), executor.execute(named, maxRows = 2).rows.single())
+        assertEquals(row(contributors), executor.execute(anonymous).rows.single())
     }
 
     @Test
