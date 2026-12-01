@@ -411,6 +411,72 @@ fn public_filtered_prefix_cannot_hide_an_omitted_first_occurrence_but_exact_hit_
 }
 
 #[test]
+fn dictionary_worker_cancellation_returns_no_partial_checked_fields() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let saved = SavedCalls::new(1);
+    let dir = saved.0.join("dictionary");
+    let names: Vec<_> = (0..8200).map(|i| format!("type{i:04}")).collect();
+    let data = serde_json::json!({
+        "version": 1, "methods": [{"declaringClass":"Small","name":"small",
+            "parameterTypes":names,"returnType":"void"}], "nodes":[], "edges":[]
+    });
+    graphite_storage::interchange::import_json(data.to_string().as_bytes(), &dir).unwrap();
+    let graph = Graph::load(&dir).unwrap();
+    assert!(graph.strings().len() > 8192);
+    let (patterns, predicate) =
+        super::tests::parse_where("MATCH(n:CallSite) WHERE n.caller_name CONTAINS 'type' RETURN n");
+    let plan = ScanPlan::build(&patterns, predicate.as_ref()).unwrap();
+    let mut leaves = Vec::new();
+    plan.tree.leaves(&mut leaves);
+    let token = CancelToken::new();
+    let chunks = AtomicUsize::new(0);
+    let result = sweep_field_sets(&graph, &leaves, false, || {
+        // This test is called from a libtest thread. Only the chunk scan runs
+        // inside the Rayon pool; preparation and the final fold run outside.
+        if rayon::current_thread_index().is_some() && chunks.fetch_add(1, Ordering::SeqCst) == 1 {
+            token.cancel();
+        }
+        token.integrity_checkpoint()
+    });
+    assert!(matches!(result, Err(CypherError::Cancelled)));
+    assert!(chunks.load(Ordering::SeqCst) >= 2);
+}
+
+#[test]
+fn checked_stream_applies_each_wrapped_and_selected_value_conjunct_to_consumed_records() {
+    let (_saved, graph) = corrupt_raw_graph(4, true);
+    let ex = Executor::single("mixed", graph);
+    let wrapped = "(toLower(coalesce(n.caller_name, '')) CONTAINS 'mall' OR toLower(coalesce(n.callee_name, '')) CONTAINS 'mall')";
+    for (selected, expected) in [("Small", true), ("absent", false)] {
+        let query = format!("MATCH (n) WHERE {wrapped} AND (n.caller_class = '{selected}' OR n.caller_class = 'other') RETURN n");
+        let (patterns, predicate) = super::tests::parse_where(&query);
+        let mut plan = ScanPlan::build(&patterns, predicate.as_ref()).unwrap();
+        plan.set_bounded_prefix(&ex, Some(1));
+        let mut emitted = Vec::new();
+        let result = plan.run_inner(&ex, &Row::new(), &mut |value, _, verified| {
+            let Value::Node(node) = value else {
+                panic!("expected node")
+            };
+            emitted.push((node.id, verified));
+            Ok(false)
+        });
+        if expected {
+            // StringConstant 0 cannot match. The first CallSite satisfies both
+            // groups; even the evaluator recheck is unnecessary for this row.
+            assert!(!result.unwrap());
+            assert_eq!(emitted, [(1, true)]);
+        } else {
+            // Empty dictionary hits do not excuse the reached malformed id3.
+            assert!(emitted.is_empty());
+            assert!(matches!(
+                result,
+                Err(CypherError::Integrity { node: Some(3), .. })
+            ));
+        }
+    }
+}
+
+#[test]
 fn raw_operator_checks_the_consumed_prefix_and_the_first_rejected_corrupt_candidate() {
     let (_saved, graph) = corrupt_raw_graph(300, false);
     let ex = Executor::single("calls", graph);

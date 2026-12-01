@@ -267,7 +267,8 @@ struct SourcePlan {
     /// The candidate list is not merely a superset: every node in it satisfies the
     /// clause, so the WHERE re-check over it is redundant.
     call_site_exact: bool,
-    /// No pre-filter could be built, so every record must reach the WHERE re-check.
+    /// Pass every posting through refill. If checked field sets are present, apply
+    /// them only after the merged occurrence has been selected and validated.
     ///
     /// This is distinct from an empty plan. A `SourcePlan` whose bitsets are all `None`
     /// matches *nothing* in the sweep, so it cannot stand in for "no opinion" — doing
@@ -848,7 +849,11 @@ impl ScanPlan {
                     SourcePlan {
                         dense_indexed_or: false,
                         source,
-                        call_site: Vec::new(),
+                        call_site: if ex.has_work_budget() || self.has_synthetic {
+                            Vec::new()
+                        } else {
+                            checked_field_sets(ex, graph, tree)?
+                        },
                         call_site_candidates: None,
                         call_site_exact: false,
                         no_prefilter: true,
@@ -1091,6 +1096,11 @@ impl ScanPlan {
             && !row.contains_key(super::pipeline::INTERNAL_PROVENANCE_KEY))
         .then(|| Value::list(vec![Value::Str(ex.sources[source as usize].id.clone())]));
         let cs_plan = prepared.cs_plan;
+        let checked_filters = !ex.has_work_budget()
+            && matches!(
+                self.tag_plans[TAG_CALL_SITE_NODE as usize],
+                TagPlan::CallSite(_)
+            );
         let mut streams: Vec<(Option<u32>, TypeStream)> = Vec::new();
         for stream in prepared.streams {
             let stream = match stream {
@@ -1137,9 +1147,32 @@ impl ScanPlan {
             if let Some(verified) = verified {
                 ex.validate_node_reference(NodeRef { source, id })?;
                 ex.tick()?;
-                let value = Value::Node(NodeRef { source, id });
-                if !emit(value, provenance.as_ref(), self.verified(verified))? {
-                    return Ok(false);
+                // A posting can resolve to another kind. Use only the current
+                // checked record to discard it or verify its string predicate.
+                let matches = if verified {
+                    Some(true)
+                } else if !checked_filters {
+                    Some(false)
+                } else {
+                    let tag = graph.node_tag(id).expect("validated immutable record");
+                    if self.tags.contains(&tag)
+                        && matches!(self.tag_plans[tag as usize], TagPlan::Skip)
+                    {
+                        None
+                    } else if let Some(sp) = cs_plan.as_ref().filter(|sp| {
+                        tag == TAG_CALL_SITE_NODE && sp.no_prefilter && !sp.call_site.is_empty()
+                    }) {
+                        let fields = graph.call_site_strings(id).expect("checked CallSite");
+                        raw_fields_match(sp, fields).then_some(true)
+                    } else {
+                        Some(false)
+                    }
+                };
+                if let Some(matches) = matches {
+                    let value = Value::Node(NodeRef { source, id });
+                    if !emit(value, provenance.as_ref(), self.verified(matches))? {
+                        return Ok(false);
+                    }
                 }
             }
             *head = stream.next(ex, graph)?;
@@ -2574,101 +2607,8 @@ fn predicate_matches(graph: &Graph, p: &StringPredicate, id: u32) -> bool {
 
 /// The original plan: scan the dictionary into bitsets, then sweep records against them.
 fn build_sweep_plan(source: SourceIdx, graph: &Graph, preds: &[StringPredicate]) -> SourcePlan {
-    let n = graph.strings().len();
-    // Group predicates by property once, then make a single pass over the dictionary.
-    // A separate pass per property would re-read (and re-lowercase) every string.
-    let mut by_property: [Vec<&StringPredicate>; 4] = [vec![], vec![], vec![], vec![]];
-    for p in preds {
-        if let Some(i) = CALL_SITE_PROPS.iter().position(|c| *c == p.prop()) {
-            by_property[i].push(p);
-        }
-    }
-    let mut sets: [Option<StringBitset>; 4] = std::array::from_fn(|i| {
-        if by_property[i].is_empty() {
-            None
-        } else {
-            Some(StringBitset::new(n))
-        }
-    });
-    // The dictionary is sorted, so equality and prefix matches are contiguous ranges.
-    // Marking those by binary search often removes the need to look at it at all.
-    let mut needs_linear_pass = false;
-    for i in 0..4 {
-        let set = match &mut sets[i] {
-            Some(set) => set,
-            None => continue,
-        };
-        for p in &by_property[i] {
-            if p.is_seekable() {
-                for s in seek_range(graph, p) {
-                    set.set(s);
-                }
-            } else {
-                needs_linear_pass = true;
-            }
-        }
-    }
-    if needs_linear_pass {
-        let needs_lowercase = preds
-            .iter()
-            .any(|p| p.transform == Transform::Lowercase && !p.is_seekable());
-        // Split the dictionary across threads: each range produces the ids it matched,
-        // which are then folded into the shared bitsets.
-        const DICT_CHUNK: usize = 8192;
-        let chunk_hits: Vec<[Vec<u32>; 4]> = (0..n)
-            .step_by(DICT_CHUNK)
-            .collect::<Vec<usize>>()
-            .into_par_iter()
-            .map(|start| {
-                let end = (start + DICT_CHUNK).min(n);
-                let mut hits: [Vec<u32>; 4] = Default::default();
-                let mut lowered = String::new();
-                for s in start..end {
-                    let text = graph.strings().get(s);
-                    let cased: &str = if needs_lowercase && !is_lowercase_ascii(text) {
-                        lowered.clear();
-                        if text.is_ascii() {
-                            // Byte-wise is far cheaper than the Unicode mapping, and
-                            // these are JVM class and member names, so ASCII dominates.
-                            lowered.push_str(text);
-                            // SAFETY: ASCII lowercasing keeps the string valid UTF-8.
-                            unsafe { lowered.as_bytes_mut().make_ascii_lowercase() };
-                        } else {
-                            lowered.extend(text.chars().flat_map(|c| c.to_lowercase()));
-                        }
-                        &lowered
-                    } else {
-                        text
-                    };
-                    for i in 0..4 {
-                        if by_property[i].is_empty() {
-                            continue;
-                        }
-                        let hit = by_property[i].iter().any(|p| {
-                            !p.is_seekable()
-                                && match p.transform {
-                                    Transform::None => p.matches_raw(text),
-                                    Transform::Lowercase => p.matches_raw(cased),
-                                }
-                        });
-                        if hit {
-                            hits[i].push(s as u32);
-                        }
-                    }
-                }
-                hits
-            })
-            .collect();
-        for hits in chunk_hits {
-            for (i, ids) in hits.into_iter().enumerate() {
-                if let Some(set) = &mut sets[i] {
-                    for id in ids {
-                        set.set(id as usize);
-                    }
-                }
-            }
-        }
-    }
+    let sets = sweep_field_sets(graph, preds, true, || Ok::<_, std::convert::Infallible>(()))
+        .unwrap_or_else(|never| match never {});
     // Nothing in the dictionary matched, so no record can: skip the sweep rather than
     // reading every one of them to discover that.
     if sets
@@ -2695,6 +2635,156 @@ fn build_sweep_plan(source: SourceIdx, graph: &Graph, preds: &[StringPredicate])
         call_site_exact: true,
         no_prefilter: false,
     }
+}
+
+/// Each top-level conjunct must be a disjunction of the four stored strings.
+/// The untrusted-index path resolves text directly from the dictionary; seek ranges
+/// require proven dictionary order. Empty sets still require consuming postings.
+fn checked_field_sets(
+    ex: &Executor,
+    graph: &Graph,
+    tree: &PredTree,
+) -> CypherResult<Vec<[Option<StringBitset>; 4]>> {
+    fn groups<'a>(tree: &'a PredTree, out: &mut Vec<&'a PredTree>) -> bool {
+        if let PredTree::And(children) = tree {
+            children.iter().all(|child| groups(child, out))
+        } else if tree.is_flat_or() && !needs_raw_sweep(tree) {
+            out.push(tree);
+            true
+        } else {
+            false
+        }
+    }
+    let mut conjuncts = Vec::new();
+    if !groups(tree, &mut conjuncts) {
+        return Ok(Vec::new());
+    }
+    conjuncts
+        .into_iter()
+        .map(|group| {
+            ex.cancel.integrity_checkpoint()?;
+            let mut leaves = Vec::new();
+            group.leaves(&mut leaves);
+            // A prefix seek walks the entire matching range. Keep long prefix
+            // walks in the cancellable chunked path; exact seeks are bounded.
+            let ordered = leaves.iter().any(StringPredicate::is_seekable)
+                && !leaves.iter().any(|p| p.op == PushOp::StartsWith)
+                && graph
+                    .strings()
+                    .try_canonical_dictionary(|| ex.cancel.integrity_checkpoint())?;
+            sweep_field_sets(graph, &leaves, ordered, || ex.cancel.integrity_checkpoint())
+        })
+        .collect()
+}
+
+fn sweep_field_sets<E: Send>(
+    graph: &Graph,
+    preds: &[StringPredicate],
+    ordered: bool,
+    poll: impl Fn() -> Result<(), E> + Sync,
+) -> Result<[Option<StringBitset>; 4], E> {
+    let n = graph.strings().len();
+    // Group predicates by property once, then make a single pass over the dictionary.
+    // A separate pass per property would re-read (and re-lowercase) every string.
+    let mut by_property: [Vec<&StringPredicate>; 4] = [vec![], vec![], vec![], vec![]];
+    for p in preds {
+        if let Some(i) = CALL_SITE_PROPS.iter().position(|c| *c == p.prop()) {
+            by_property[i].push(p);
+        }
+    }
+    let mut sets: [Option<StringBitset>; 4] = std::array::from_fn(|i| {
+        if by_property[i].is_empty() {
+            None
+        } else {
+            Some(StringBitset::new(n))
+        }
+    });
+    // The dictionary is sorted, so equality and prefix matches are contiguous ranges.
+    // Marking those by binary search often removes the need to look at it at all.
+    let mut needs_linear_pass = false;
+    const DICT_CHUNK: usize = 8192;
+    for i in 0..4 {
+        let set = match &mut sets[i] {
+            Some(set) => set,
+            None => continue,
+        };
+        for (index, p) in by_property[i].iter().enumerate() {
+            if index % DICT_CHUNK == 0 {
+                poll()?;
+            }
+            if ordered && p.is_seekable() {
+                for s in seek_range(graph, p) {
+                    set.set(s);
+                }
+            } else {
+                needs_linear_pass = true;
+            }
+        }
+    }
+    if needs_linear_pass {
+        let needs_lowercase = preds
+            .iter()
+            .any(|p| p.transform == Transform::Lowercase && !(ordered && p.is_seekable()));
+        // Split the dictionary across threads: each range produces the ids it matched,
+        // which are then folded into the shared bitsets.
+        let chunk_hits: Vec<[Vec<u32>; 4]> = (0..n)
+            .step_by(DICT_CHUNK)
+            .collect::<Vec<usize>>()
+            .into_par_iter()
+            .map(|start| {
+                poll()?;
+                let end = (start + DICT_CHUNK).min(n);
+                let mut hits: [Vec<u32>; 4] = Default::default();
+                let mut lowered = String::new();
+                for s in start..end {
+                    let text = graph.strings().get(s);
+                    let cased: &str = if needs_lowercase && !is_lowercase_ascii(text) {
+                        lowered.clear();
+                        if text.is_ascii() {
+                            // Byte-wise is far cheaper than the Unicode mapping, and
+                            // these are JVM class and member names, so ASCII dominates.
+                            lowered.push_str(text);
+                            // SAFETY: ASCII lowercasing keeps the string valid UTF-8.
+                            unsafe { lowered.as_bytes_mut().make_ascii_lowercase() };
+                        } else {
+                            lowered.extend(text.chars().flat_map(|c| c.to_lowercase()));
+                        }
+                        &lowered
+                    } else {
+                        text
+                    };
+                    for i in 0..4 {
+                        if by_property[i].is_empty() {
+                            continue;
+                        }
+                        let hit = by_property[i].iter().any(|p| {
+                            !(ordered && p.is_seekable())
+                                && match p.transform {
+                                    Transform::None => p.matches_raw(text),
+                                    Transform::Lowercase => p.matches_raw(cased),
+                                }
+                        });
+                        if hit {
+                            hits[i].push(s as u32);
+                        }
+                    }
+                }
+                Ok(hits)
+            })
+            .collect::<Result<_, E>>()?;
+        for hits in chunk_hits {
+            poll()?;
+            for (i, ids) in hits.into_iter().enumerate() {
+                if let Some(set) = &mut sets[i] {
+                    for id in ids {
+                        set.set(id as usize);
+                    }
+                }
+            }
+        }
+    }
+    poll()?;
+    Ok(sets)
 }
 
 /// A WHERE clause reduced to the parts this pushdown understands.
