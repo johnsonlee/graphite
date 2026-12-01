@@ -694,6 +694,66 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn snapshot_opened_through_sibling_hard_links_survives_target_rename_on_windows() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("target");
+        let view = root.path().join("view");
+        let staged = root.path().join("staged");
+        let retired = root.path().join("retired");
+        let copied = root.path().join("copied");
+        for dir in [&target, &view, &staged] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let components = [
+            (
+                "graph.metadata",
+                b"metadata A".as_slice(),
+                b"metadata B".as_slice(),
+            ),
+            (
+                "graph.facts.future-extension",
+                b"future A".as_slice(),
+                b"future B".as_slice(),
+            ),
+        ];
+        for (name, a, b) in components {
+            std::fs::write(target.join(name), a).unwrap();
+            std::fs::hard_link(target.join(name), view.join(name)).unwrap();
+            std::fs::write(staged.join(name), b).unwrap();
+        }
+        let original = crate::container::fingerprint_of(&target).unwrap();
+        let replacement = crate::container::fingerprint_of(&staged).unwrap();
+        assert_ne!(original, replacement);
+        let snapshot = DirectorySnapshot::capture(&view).unwrap();
+        assert!(matches!(
+            snapshot.entry("graph.metadata"),
+            Some(Backing::MappedFile { .. })
+        ));
+        assert!(matches!(
+            snapshot.entry("graph.facts.future-extension"),
+            Some(Backing::File(_))
+        ));
+        std::fs::rename(&target, &retired).unwrap();
+        std::fs::rename(&staged, &target).unwrap();
+        assert_eq!(
+            crate::container::fingerprint_of(&target).unwrap(),
+            replacement
+        );
+        assert_eq!(snapshot.fingerprint().unwrap(), original);
+        snapshot.copy_to(&copied).unwrap();
+        for (name, a, b) in components {
+            assert_eq!(&*snapshot.bytes(name).unwrap().unwrap(), a);
+            assert_eq!(std::fs::read(copied.join(name)).unwrap(), a);
+            assert_eq!(std::fs::read(target.join(name)).unwrap(), b);
+        }
+        assert_eq!(crate::container::fingerprint_of(&copied).unwrap(), original);
+        drop(snapshot);
+        std::fs::remove_dir_all(view).unwrap();
+        std::fs::remove_dir_all(retired).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn retained_mapped_and_file_components_survive_directory_rename_on_windows() {
         let root = tempfile::tempdir().unwrap();
         let target = root.path().join("graph");

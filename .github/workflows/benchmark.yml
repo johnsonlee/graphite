@@ -9,7 +9,9 @@ permissions:
 
 concurrency:
   group: benchmark-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  # Keep a running measurement's evidence while independent correctness fixes
+  # reach CI. GitHub retains only the newest pending run in this group.
+  cancel-in-progress: false
 
 jobs:
   harness:
