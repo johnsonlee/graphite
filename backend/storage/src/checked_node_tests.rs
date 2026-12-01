@@ -2052,7 +2052,9 @@ fn posting_membership_polls_by_physical_ordinal_and_at_completion() {
     install(&mut graph, &records, &[]);
     // Warm only frame metadata and occupied-slot boundary checks.
     let int = Some(&[TAG_INT_CONSTANT][..]);
-    graph.validate_occurrence_membership(int, ok).unwrap();
+    graph
+        .validate_occurrence_membership(Some(&[TAG_ENUM_CONSTANT]), ok)
+        .unwrap();
     for domain in [int, Some(&[TAG_CALL_SITE_NODE][..])] {
         // Public entry, ordered-walk entry, ordinals 0/1024, final check.
         // Both domains walk the same physical records, even the sparse one.
@@ -2074,6 +2076,30 @@ fn posting_membership_polls_by_physical_ordinal_and_at_completion() {
                 assert_eq!(calls, 5);
             }
         }
+        // The successful retry is reusable, but the caller can still cancel at
+        // public entry, ordered-walk entry, or the final positive checkpoint.
+        for stop in 1..=3 {
+            let mut polls = 0;
+            assert!(matches!(
+                graph.validate_occurrence_membership(domain, || {
+                    polls += 1;
+                    if polls == stop {
+                        Err("warm")
+                    } else {
+                        ok()
+                    }
+                }),
+                Err(NodeReadError::Control("warm"))
+            ));
+        }
+        let mut polls = 0;
+        graph
+            .validate_occurrence_membership(domain, || {
+                polls += 1;
+                ok()
+            })
+            .unwrap();
+        assert_eq!(polls, 3);
     }
 }
 
@@ -2241,6 +2267,116 @@ fn posting_membership_displaces_each_duplicate_once_and_rejects_a_closed_alias_c
     assert!(
         matches!(graph.validate_occurrence_membership(None,ok),Err(NodeReadError::Invalid{reason,..}) if reason=="type-index occurrence missing from physical history")
     );
+}
+
+#[test]
+fn posting_membership_known_domains_cannot_hide_an_unknown_physical_kind() {
+    let (_dir, mut graph) = fixture();
+    install(&mut graph, &[(3, call(3)), (7, vec![0, 0, 0, 7, 255])], &[]);
+    let known: Vec<_> = (0..crate::node::TAG_COUNT as u8).collect();
+    graph
+        .validate_occurrence_membership(Some(&known), ok)
+        .unwrap();
+    assert!(matches!(
+        graph.validate_occurrence_membership(None, ok),
+        Err(NodeReadError::Unsupported { node: Some(7), .. })
+    ));
+    assert!(matches!(
+        graph.validate_occurrence_membership(Some(&[255]), ok),
+        Err(NodeReadError::Unsupported { node: None, .. })
+    ));
+}
+
+#[test]
+fn posting_membership_reconciled_aliases_reuse_only_completed_evidence() {
+    fn alias_graph() -> (tempfile::TempDir, Graph) {
+        let (dir, mut graph) = fixture();
+        install(
+            &mut graph,
+            &[
+                (1, record(1, TAG_INT_CONSTANT, &[17])),
+                (1, record(1, TAG_INT_CONSTANT, &[23])),
+            ],
+            &[(8, 1)],
+        );
+        graph.type_index[TAG_INT_CONSTANT as usize] = vec![8, 8];
+        graph
+            .validate_occurrence_membership(Some(&[TAG_CALL_SITE_NODE]), ok)
+            .unwrap();
+        (dir, graph)
+    }
+    let (_dir, graph) = alias_graph();
+    let mut cold = 0;
+    graph
+        .validate_occurrence_membership(None, || {
+            cold += 1;
+            ok()
+        })
+        .unwrap();
+    let (_other, retry) = alias_graph();
+    let mut polls = 0;
+    assert!(matches!(
+        retry.validate_occurrence_membership(None, || {
+            polls += 1;
+            if polls == cold {
+                Err("last")
+            } else {
+                ok()
+            }
+        }),
+        Err(NodeReadError::Control("last"))
+    ));
+    polls = 0;
+    retry
+        .validate_occurrence_membership(None, || {
+            polls += 1;
+            ok()
+        })
+        .unwrap();
+    assert_eq!(polls, cold);
+    polls = 0;
+    retry
+        .validate_occurrence_membership(Some(&[TAG_INT_CONSTANT]), || {
+            polls += 1;
+            ok()
+        })
+        .unwrap();
+    assert_eq!(polls, 3);
+    assert_eq!(retry.ids_by_tag(TAG_INT_CONSTANT), &[8, 8]);
+    assert!(matches!(
+        retry.checked_node(8, ok).unwrap().unwrap().kind,
+        crate::NodeKind::IntConstant(23)
+    ));
+    assert!(
+        !retry
+            .validate_occurrence_inventory(None, ok)
+            .unwrap()
+            .current_unique
+    );
+    assert!(!retry.type_index_layout_is_current_unique(None));
+}
+
+#[test]
+fn posting_membership_is_bound_to_the_captured_graph_across_reload() {
+    let (_dir, original) = fixture();
+    original.validate_occurrence_membership(None, ok).unwrap();
+    // Replace the one persisted StringConstant posting with a phantom ID.
+    let path = original.dir.join("graph.typeindex");
+    let mut file = std::fs::read(&path).unwrap();
+    let id = file.last_chunk_mut::<4>().unwrap();
+    assert_eq!(u32::from_be_bytes(*id), 0);
+    *id = 73u32.to_be_bytes();
+    let staged = original.dir.join("typeindex.new");
+    std::fs::write(&staged, file).unwrap();
+    std::fs::rename(staged, path).unwrap();
+    let next = Graph::load(&original.dir).unwrap();
+    next.validate_occurrence_membership(Some(&[TAG_INT_CONSTANT]), ok)
+        .unwrap();
+    assert!(matches!(
+        next.validate_occurrence_membership(None, ok),
+        Err(NodeReadError::Invalid { node: Some(73), .. })
+    ));
+    original.validate_occurrence_membership(None, ok).unwrap();
 }
 
 #[test]

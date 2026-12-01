@@ -47,6 +47,11 @@ fn selected_tag_mask(tags: Option<&[u8]>) -> u32 {
     })
 }
 
+// Callers have checked all requested tags. Only an unfiltered scan can cover unknown kinds.
+fn inventory_domain_mask(tags: Option<&[u8]>) -> u32 {
+    selected_tag_mask(tags) | if tags.is_none() { ALL_NODE_DOMAINS } else { 0 }
+}
+
 enum InventoryFrames<'a> {
     Empty,
     Canonical(&'a PhysicalFrames),
@@ -65,6 +70,7 @@ pub(crate) struct PhysicalFrames {
     framed: Vec<AtomicU64>,
     semantic: Vec<AtomicU64>,
     canonical: AtomicU32,
+    membership: AtomicU32,
 }
 
 struct Control<'a, F, E> {
@@ -121,6 +127,7 @@ impl PhysicalFrames {
             framed: Vec::new(),
             semantic: Vec::new(),
             canonical: AtomicU32::new(0),
+            membership: AtomicU32::new(0),
             lookup_boundaries: AtomicBool::new(false),
         };
         let mut pos = 8;
@@ -189,6 +196,7 @@ impl PhysicalFrames {
             framed: (0..count.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
             semantic: (0..count.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
             canonical: AtomicU32::new(0),
+            membership: AtomicU32::new(0),
             lookup_boundaries: AtomicBool::new(false),
         };
         let mut ordered = true;
@@ -304,16 +312,17 @@ impl PhysicalFrames {
         check: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<bool, NodeReadError<E>> {
         check().map_err(NodeReadError::Control)?;
-        let requested = match tags {
-            None => ALL_NODE_DOMAINS | KNOWN_NODE_DOMAINS,
-            Some(tags) => {
-                if tags.iter().any(|&tag| usize::from(tag) >= super::TAG_COUNT) {
-                    return Ok(false);
-                }
-                tags.iter().fold(0u32, |mask, &tag| mask | (1 << tag))
-            }
+        if tags.is_some_and(|tags| tags.iter().any(|&tag| usize::from(tag) >= super::TAG_COUNT)) {
+            return Ok(false);
+        }
+        let requested = inventory_domain_mask(tags);
+        let canonical = self.canonical.load(Ordering::Acquire);
+        let proven = if CHECK_LAYOUT {
+            canonical
+        } else {
+            canonical | self.membership.load(Ordering::Acquire)
         };
-        if self.canonical.load(Ordering::Acquire) & requested == requested {
+        if proven & requested == requested {
             check().map_err(NodeReadError::Control)?;
             return Ok(true);
         }
@@ -364,6 +373,8 @@ impl PhysicalFrames {
         check().map_err(NodeReadError::Control)?;
         if CHECK_LAYOUT {
             self.canonical.fetch_or(requested, Ordering::Release);
+        } else {
+            self.membership.fetch_or(requested, Ordering::Release);
         }
         Ok(true)
     }
@@ -984,7 +995,11 @@ impl Graph {
                 ));
             }
             finish_occurrence_counts(&remaining, check)?;
-            check().map_err(NodeReadError::Control)
+            check().map_err(NodeReadError::Control)?;
+            attempt
+                .membership
+                .fetch_or(inventory_domain_mask(tags), Ordering::Release);
+            Ok(())
         })
     }
 
