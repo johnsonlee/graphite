@@ -1738,6 +1738,43 @@ fn set_lookup(graph: &mut Graph, id: u32, pos: usize) {
 }
 
 #[test]
+fn selected_frame_resolves_sparse_and_aliased_slots_with_a_nonzero_first_id() {
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[
+            (10, record(80, TAG_INT_CONSTANT, &[101])),
+            (11, record(81, TAG_INT_CONSTANT, &[102])),
+            (14, record(82, TAG_INT_CONSTANT, &[103])),
+            (13, record(83, TAG_INT_CONSTANT, &[104])),
+        ],
+        &[(2, 11), (12, 13)],
+    );
+    // 10 and 11 are a dense prefix; 2 is below it and 12's predicted
+    // ordinal is in bounds but points to the wrong physical record.
+    for (id, header, value) in [
+        (10, 80, 101),
+        (11, 81, 102),
+        (2, 81, 102),
+        (12, 83, 104),
+        (14, 82, 103),
+        (13, 83, 104),
+    ] {
+        let node = graph.checked_node(id, ok).unwrap().unwrap();
+        assert_eq!(node.id, header);
+        assert!(matches!(node.kind, crate::NodeKind::IntConstant(v) if v==value));
+        assert!(graph.validate_traversal_node(id, ok, ok).unwrap());
+    }
+    assert!(graph.checked_node(3, ok).unwrap().is_none());
+    assert!(
+        graph
+            .validate_occurrence_inventory(None, ok)
+            .unwrap()
+            .current_unique
+    );
+}
+
+#[test]
 fn selected_frame_uses_persisted_lookup_even_for_an_earlier_same_id_occurrence() {
     let (_dir, mut graph) = fixture();
     install(

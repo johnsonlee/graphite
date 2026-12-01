@@ -479,11 +479,28 @@ impl FrameAttempt<'_> {
         }
     }
 
-    fn ordinal(&self, graph: &Graph, stored: u64) -> Result<usize, NodeDecodeError> {
+    fn ordinal(
+        &self,
+        graph: &Graph,
+        lookup_id: NodeId,
+        stored: u64,
+    ) -> Result<usize, NodeDecodeError> {
         let pos = usize::try_from(stored - 1).map_err(|_| NodeDecodeError::InvalidFrame {
             offset: 0,
             reason: "record offset overflow",
         })?;
+        // Dense runs may start at a nonzero ID. The captured lookup offset,
+        // including for aliases or replacements, always decides the frame.
+        if let Some(ordinal) = self
+            .ids
+            .first()
+            .and_then(|&first| lookup_id.checked_sub(first))
+        {
+            let ordinal = ordinal as usize;
+            if self.starts.get(ordinal) == Some(&pos) {
+                return Ok(ordinal);
+            }
+        }
         self.starts.binary_search(&pos).map_err(|_| {
             if self.indexed && pos >= 8 && graph.nodedata().len().saturating_sub(pos) >= 5 {
                 self.disputed.set(Some((pos, None)));
@@ -506,7 +523,7 @@ impl FrameAttempt<'_> {
         let Some(stored) = graph.stored_node_offset(id) else {
             return Ok(None);
         };
-        let i = self.ordinal(graph, stored)?;
+        let i = self.ordinal(graph, id, stored)?;
         let pos = self.starts[i];
         let end = self
             .starts
@@ -730,7 +747,7 @@ impl Graph {
                     frames,
                     disputed: Cell::new(None),
                 };
-                if let Ok(ordinal) = attempt.ordinal(self, stored) {
+                if let Ok(ordinal) = attempt.ordinal(self, id, stored) {
                     if frames.semantic_proven(ordinal) {
                         fixed().map_err(NodeReadError::Control)?;
                         return Ok(true);
@@ -1228,7 +1245,7 @@ impl Graph {
             let stored = u64::from_be_bytes(*raw);
             if stored != 0 {
                 let ordinal = frames
-                    .ordinal(self, stored)
+                    .ordinal(self, id as NodeId, stored)
                     .map_err(|e| decode_error(Some(id as u32), e))?;
                 visit(frames.starts[ordinal], frames.tags[ordinal]);
             }
