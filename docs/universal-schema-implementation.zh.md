@@ -410,8 +410,10 @@ EAGER 和 MAPPED 读取器现在从实际正向出度计算标签偏移。即使
 
 ### JVM 关系查询替代方案
 
-JVM 关系查询现在检查实际消费的邻接数据，并在剩余边属性或目标标签过滤之前检查每条匹配边的物理端点。查询入口不再对整个声明记录域执行准入。既有工作计费、零跳行为、LIMIT／探测消费，以及各执行器的 BOTH／自环重复次数保持不变。反向迭代器延迟到实际消费时才打开。显式整数据集验证仍可使用。
+JVM 关系查询现在检查实际消费的邻接数据，并在剩余边属性或目标标签过滤之前检查每条匹配边的物理端点。查询入口不再对整个声明记录域执行准入。既有工作计费、零跳行为、LIMIT／探测消费，以及各执行器的 BOTH／自环重复次数保持不变。反向迭代器延迟到实际消费时才打开。显式节点记录及事实数据集验证仍可使用。本 PR 引入而现已无调用的查询整域关系校验接口及其实现已删除；此前发布的 Graph 接口保持不变。
 
 目标 posting 查找为空，不能证明不存在匹配的关系端点：历史别名可以指向当前 posting 结果未包含的旧帧。因此，持久化图改为普通的受检遍历，不再使用这项目标不存在剪枝；内存图保留原优化。真实 MAPPED fixture 验证了普通节点搜索没有 `needle` 行，而通过历史别名的关系查询返回 `needle`；不声称 EAGER 支持该额外别名。
 
 定向验证通过 11 项 Cypher 和八项 Explore 关系消费测试，随后通过十项既有目标预检测试及一项持久化别名回归，无失败或跳过；相关 lint 通过。证据保存在 `/private/tmp/graphite-jvm-relationship-focused-passed/` 和 `/private/tmp/graphite-jvm-target-alias-passed/`。后续 Cypher（1,453 项）和 Explore（277 项）完整测试全部通过，无跳过；两模块行覆盖率均保持 100%，lint 通过。证据保存在 `/private/tmp/graphite-jvm-relationship-full-passed/`。随后 WebGraph 完整运行中，590 项测试执行通过，两项平台专属用例跳过（共 592 项），lint 通过。其行覆盖率仍为 10,605／10,667，覆盖率门槛尚未满足。新增回退契约测试最初暴露测试类型名未限定及测试错误假定插入顺序的问题；均在不改产品的情况下修正，失败记录保留。WebGraph 证据保存在 `/private/tmp/graphite-jvm-relationship-webgraph-full-passed/`。累计覆盖率、hosted CI 及代表性多图资源／性能验收仍待完成。
+
+删除无调用的校验接口后，Core（596 项）、Cypher（1,453 项）、WebGraph（590 项执行通过、两项平台跳过）及 Explore（277 项）完整测试通过，四模块 lint 均通过。Core、Cypher 和 Explore 行覆盖率保持 100%。WebGraph 现为 10,605／10,653 行，剩余 48 行未获豁免。这次删除的是没有生产调用的代码，不是覆盖率排除。证据：`/private/tmp/graphite-unused-relationship-validation-full-passed/`。

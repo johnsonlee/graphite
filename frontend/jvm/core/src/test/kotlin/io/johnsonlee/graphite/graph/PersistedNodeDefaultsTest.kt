@@ -47,9 +47,6 @@ class PersistedNodeDefaultsTest {
             check()
             return if (type.isInstance(row)) 1 else 0
         }
-        override fun validateRelationshipRecords(
-            sourceType: Class<out Node>, edgeTypes: Set<String>, incoming: Boolean, check: () -> Unit
-        ) { error("No relationship operation belongs to these node fallback paths") }
     }
 
     @Test

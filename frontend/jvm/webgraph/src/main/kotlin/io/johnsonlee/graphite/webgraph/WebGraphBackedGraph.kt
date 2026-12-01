@@ -32,12 +32,6 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
     // Eager loading validates every physical record before publishing this graph.
     override fun validateNodeRecords(types: Set<Class<out Node>>?, check: () -> Unit) = check()
 
-    override fun validateRelationshipRecords(sourceType: Class<out Node>, edgeTypes: Set<String>, incoming: Boolean, check: () -> Unit) {
-        validateEdgeTargets(nodes(sourceType).map { it.id.value }, edgeTypes, incoming, check) { id ->
-            integrity(nodesById.containsKey(id.value)) { "Stored relationship refers to absent node ${id.value}" }
-        }
-    }
-
     override fun validateNodeMembers(type: Class<out Node>, check: () -> Unit) = check()
 
     override fun checkedNodes(

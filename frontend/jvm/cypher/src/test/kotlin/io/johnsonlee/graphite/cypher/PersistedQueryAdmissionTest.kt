@@ -56,13 +56,6 @@ class PersistedQueryAdmissionTest : QueryPipelineTestFixture() {
             beforeValidation()
             check()
         }
-
-        override fun validateRelationshipRecords(
-            sourceType: Class<out Node>, edgeTypes: Set<String>, incoming: Boolean, check: () -> Unit
-        ) {
-            check()
-            error("Unexpected whole-domain relationship validation")
-        }
     }
 
     @Test

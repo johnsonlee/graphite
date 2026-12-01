@@ -86,14 +86,6 @@ internal class MappedWebGraphBackedGraph private constructor(internal val contex
 
     override fun checkedColumnLayout(type: Class<out Node>, check: () -> Unit): Boolean = context.validateNodeRecords(setOf(type), check)
 
-    override fun validateRelationshipRecords(sourceType: Class<out Node>, edgeTypes: Set<String>, incoming: Boolean, check: () -> Unit) {
-        validateEdgeTargets(context.nodeTypeIndex.ids(sourceType), edgeTypes, incoming, check) { id ->
-            val offset = context.physicalFrames(check).offset(id.value)
-            integrity(offset >= 0) { "Stored relationship refers to absent node ${id.value}" }
-            context.validateNodeFrame(offset, check)
-        }
-    }
-
     // Keep the concrete graph's non-null capability results visible to same-module callers.
     override fun nodeCount(type: Class<out Node>): Long = context.nodeCount(type)
 

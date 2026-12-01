@@ -48,7 +48,4 @@ interface PersistedNodeIntegrity {
     ): List<StringPropertyProjectionRow>? = null
 
     fun validateNodeRecords(types: Set<Class<out Node>>?, check: () -> Unit)
-
-    /** Check the opposite endpoint of every matching edge from the specified lookup domain, before row filtering. */
-    fun validateRelationshipRecords(sourceType: Class<out Node>, edgeTypes: Set<String>, incoming: Boolean, check: () -> Unit)
 }

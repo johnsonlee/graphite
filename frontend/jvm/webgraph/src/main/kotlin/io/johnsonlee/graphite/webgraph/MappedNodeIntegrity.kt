@@ -1,11 +1,9 @@
 package io.johnsonlee.graphite.webgraph
 
 import io.johnsonlee.graphite.core.CallSiteNode
-import io.johnsonlee.graphite.core.LegacyEdgeVocabulary
 import io.johnsonlee.graphite.core.LegacyNodeTags
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
-import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.GraphIntegrityException
 import io.johnsonlee.graphite.graph.UnsupportedGraphEncodingException
 import io.johnsonlee.graphite.graph.PreferredRawGraphWorkBatchConsumer
@@ -207,26 +205,6 @@ private fun MappedGraphContext.reconcileMembers(
 }
 
 private fun MappedGraphContext.nodeTag(offset: Long): Int = mappedNodeData.get(offset.toInt() + Int.SIZE_BYTES).toUByte().toInt()
-
-internal fun Graph.validateEdgeTargets(
-    sourceIds: Sequence<Int>,
-    edgeTypes: Set<String>,
-    incoming: Boolean,
-    check: () -> Unit,
-    validate: (NodeId) -> Unit
-) {
-    for (source in sourceIds) {
-        check()
-        val edges = if (incoming) incoming(NodeId(source)) else outgoing(NodeId(source))
-        for (edge in edges) {
-            check()
-            if (edgeTypes.isEmpty() || edgeTypes.any { LegacyEdgeVocabulary.matches(edge, it) }) {
-                validate(if (incoming) edge.from else edge.to)
-            }
-        }
-    }
-    check()
-}
 
 private fun absentPosting(id: Int): String = "Type posting refers to absent node $id"
 
