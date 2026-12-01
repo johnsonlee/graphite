@@ -6,7 +6,7 @@
 
 ## 当前验收状态
 
-`6ba50447` 的端点依赖修正已有以下本地证据。Rust R6 通过了五个 JVM 产出夹具上的 120 项 HTTP 检查、存储层结构／别名检查、全部 459 项 Cypher、173 项 Explore 和 330 项 Storage 测试（无忽略项），以及全 target／全 feature Clippy。日志保留在 `/private/tmp/graphite-rust-endpoint-r6-{focused-storage,focused-http,full,clippy}.log`。JVM R6 通过 1,463 项 Cypher 和 277 项 Explore 测试，行覆盖分别为 6,928/6,928 和 5,507/5,507。WebGraph 通过 609 项测试，另有九项明确的平台跳过；本机覆盖为 10,750/10,807，改动的存储类无漏行，剩余平台覆盖须由托管任务合并。未改动的 Core 结果为 596 项测试及 4,378/4,378 行；完整 Hive、Kotlin compiler 和 Tika JAR 的正确性／OOM 检查均在 4 GiB 下通过。最终 properties(n) 声明属性回归覆盖相应持久化模式和版本并通过。回执为 `/private/tmp/graphite-edge-jvm-gate/r6/{receipt.json,last/receipt.json}`。这些结果不代表累计性能或最终验收。
+`6ba50447` 的端点依赖修正已有以下本地证据。Rust R6 通过了五个 JVM 产出夹具上的 120 项 HTTP 检查、存储层结构／别名检查、全部 459 项 Cypher、173 项 Explore 和 330 项 Storage 测试（无忽略项），以及全 target／全 feature Clippy。日志保留在 `/private/tmp/graphite-rust-endpoint-r6-{focused-storage,focused-http,full,clippy}.log`。JVM R6 通过 1,463 项 Cypher 和 277 项 Explore 测试，行覆盖分别为 6,928/6,928 和 5,507/5,507。WebGraph 通过 609 项测试，另有九项明确的平台跳过；本机覆盖为 10,750/10,807，改动的存储类无漏行，随后 `6ba50447` 的托管运行 `46669322416` 已通过 Linux／macOS／Windows 合并：七个模块均为 100%，WebGraph 为 10,807/10,807。最终合并任务为 `142731516632`（merge checkout `9cf630328cdf60092efa589a72b39279139811c5`）。未改动的 Core 结果为 596 项测试及 4,378/4,378 行；完整 Hive、Kotlin compiler 和 Tika JAR 的正确性／OOM 检查均在 4 GiB 下通过。最终 properties(n) 声明属性回归覆盖相应持久化模式和版本并通过。回执为 `/private/tmp/graphite-edge-jvm-gate/r6/{receipt.json,last/receipt.json}`。这些结果不代表累计性能或最终验收。
 
 此前整条路径匹配后才求值谓词的实验通过了定向检查，却破坏了既有 JVM 重汇路径的工作预算测试。契约审查未发现引入新谓词调度的要求。R6 恢复既有谓词求值和工作计费，同时保留结构性端点引用。失败实验及其静态检查结果保留在 `/private/tmp/graphite-edge-jvm-gate/full-r4c-depth/receipt.json`；该实验的测试结果不是 R6 的证据。
 
@@ -22,7 +22,7 @@
 | 关系直方图 C4 p50／p95 | 49.899／107.665 → 893.974／1338.983 ms | 严重退化 |
 | 遍历计数 C4 p50／p95 | 55.711／60.766 → 846.448／1355.226 ms | 严重退化 |
 
-端点修正因已验证的语义而保留，但新增查询开销不被接受。对精确候选进行的 real64 预热采样中，1,372 个样本的 723 个（52.70%）归属于新增起点记录头入口／出口的时钟检查；实际 ELF 调用点已核验，无丢失样本。对成功记录头读取采用有界轮询的修正已通过 964 项 Rust 模块测试、120 项 HTTP 检查、两项定向边界测试及严格 Clippy，尚无性能结果。没有通过有利重跑或修改负载掩盖结果。证据：`/private/tmp/graphite-endpoint-identity-a65-full-plan/{audit-summary.json,resource-comparison.json,completed-evidence-seals.json,native-evidence.tar.gz}`。此前 `4716c1e4` 结果保留在按时间排列的实验记录中。当前 head 的托管 CI／平台覆盖、独立构建／保存验收及仍未合并的 #239 前置依赖继续分别跟进。
+端点修正因已验证的语义而保留，但新增查询开销不被接受。对精确候选进行的 real64 预热采样中，1,372 个样本的 723 个（52.70%）归属于新增起点记录头入口／出口的时钟检查；实际 ELF 调用点已核验，无丢失样本。对成功记录头读取采用有界轮询的修正 `964535593` 已通过 964 项 Rust 模块测试、120 项 HTTP 检查、两项定向边界测试及严格 Clippy。其匹配的父版本 real64 C4 配对通过全部 16 份响应：暖延迟从 1804.734–1805.077 降至 892.159–895.598 ms，CPU 从 7.17 降至 3.55 s；冷 CPU 从 19.88 降至 13.55 s。生命周期峰值 RSS 增加 1,200,128 字节。保留此改进，但它不证明相对 a65 的累计 p50／p95 或资源验收。完整父／候选样本保留在 `/private/tmp/graphite-candidate-header-090-pair/`。没有通过有利重跑或修改负载掩盖结果。证据：`/private/tmp/graphite-endpoint-identity-a65-full-plan/{audit-summary.json,resource-comparison.json,completed-evidence-seals.json,native-evidence.tar.gz}`。此前 `4716c1e4` 结果保留在按时间排列的实验记录中。剩余托管 CI、独立构建／保存验收及仍未合并的 #239 前置依赖继续分别跟进。Apple 运行 `46669322388` 两次均在严格获取 Ubuntu 依赖索引时失败，未进入 Linux 产品编译或测试；第二次普通 archive 已可用，但 security 索引仍失败。两次原始日志保留在 `/private/tmp/graphite-6ba50447-ci/`，不能据此认定产品通过，也未放宽签名或包依赖要求。
 
 ## 历史状态：43a2887b 及其当时待验证的后续版本
 

@@ -4905,3 +4905,17 @@ Hypothesis: the newly introduced per-origin exact clock checks dominate warmed r
 Validate cold cancellation, historical aliases with unused bad values, warm return cancellation, missing slots, disputed-index recovery and unsupported-tag control priority, then the original 120 HTTP fixture queries, all affected Storage/Cypher/Explore tests and strict Clippy. Compare exact parent 6ba and the committed candidate on the unchanged real64 histogram cold/repeat C4 pair, including all typed bodies, seals, recovery, CPU and RSS. Parent-relative gains will not establish cumulative acceptance against a65. No performance result is claimed before this measurement.
 
 The frozen five-file correction passed two new storage boundary tests, the original 120 HTTP fixture checks, all 459 Cypher / 173 Explore / 332 Storage library tests (964 total, none ignored) and strict release all-target/all-feature Clippy. Root independently compared every integrated source file against the tested normal clone. Exact patch SHA-256 `b4ca73823e6f9ec52ededbada4ca4c7bc73be98354005efc41c39f0cdb59f78f`; original session 66630 exited 0. Evidence: `/private/tmp/graphite-bounded-header-090-gate/{receipt.json,storage-focus.log,http-focus.log,full.log,clippy.log}`. Performance remains unmeasured for this increment.
+
+#### Attempt 090 parent comparison
+
+Exact candidate `9645355931609ce36cd2cb44a01e00f6d59b72d2`, tree `54b6647331f1deb93215fe4e73a1d232446f1cf1`, ELF `a16f4cf844f7c4d7270d4ada20a0ee53afb79da65af5614ca2349bd1a5861793` was compared with the exact 6ba parent on the unchanged real64 histogram C4 cold/repeat pair. Build 2808 and pair 52086 exited 0. All 16 complete original-oracle bodies, actual 64-graph scope, 3,557 pre/post seals, identities and permits/recovery checks passed.
+
+| Boundary | Parent 6ba | Candidate 964535 |
+| --- | --- | --- |
+| Cold request latencies | 4742.572, 5835.705, 5837.427, 5837.767 ms | 3464.644–3466.160 ms |
+| Cold CPU | 19.88 s | 13.55 s (−6.33 s) |
+| Immediate-repeat latencies | 1804.734–1805.077 ms | 892.159–895.598 ms |
+| Immediate-repeat CPU | 7.17 s | 3.55 s (−3.62 s) |
+| Lifetime peak RSS | 5,381,750,784 bytes | 5,382,950,912 bytes (+1,200,128; +0.0223%) |
+
+Retain the measured cold and warm benefit. Preserve the parent's cold dispersion and every response; no favorable rerun was performed. This parent-relative diagnostic does not establish p50/p95 recovery, cumulative acceptance against a65, independent cold/warm RSS windows or construction performance. Evidence: `/private/tmp/graphite-candidate-header-090-pair/{PLAN.md,paired-summary.json,completed-evidence-seals.json}` and both raw archives. Remaining repeated endpoint validation is a separate optimization question, not permission to relax its dependency or control contract.
