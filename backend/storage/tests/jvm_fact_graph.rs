@@ -15,6 +15,13 @@ fn produce(base: &Path, indexed: bool) {
     ).unwrap();
     if !indexed {
         std::fs::remove_file(base.join("graph.nodeoffsets")).unwrap();
+        assert!(matches!(
+            graphite_storage::Graph::load(base),
+            Err(graphite_storage::graph::GraphError::Integrity(message))
+                if message.contains("graph.nodeoffsets") && message.contains("missing")
+        ));
+        // This export deliberately exercises the historical offsetless reader.
+        std::fs::remove_file(base.join("graph.manifest")).unwrap();
     }
     let binding = FactStore::base_binding(&GraphSource::open(base).unwrap()).unwrap();
     let family = json!({"namespace":"interop.test","name":"external","version":"1"});
@@ -31,6 +38,9 @@ fn produce(base: &Path, indexed: bool) {
         "roles":{"data":{"kind":"list_tree","value":[{"op":"begin_list"},{"op":"leaf","variant":"node","value":{
         "kind":"node_ref","value":{"scope":binding,"id":0}}},{"op":"end_list"}]}}})).unwrap();
     FactWriter::write(base, spec, [Ok(row)]).unwrap();
+    if indexed {
+        graphite_storage::manifest::GraphManifest::write_dir(base).unwrap();
+    }
 }
 
 fn verify(dir: &Path) {
@@ -101,6 +111,7 @@ fn derived(dir: &Path, write: bool) {
         let binding = FactStore::base_binding(&GraphSource::open(&target).unwrap()).unwrap();
         let (spec, row) = derived_payload(&source, &binding);
         FactWriter::write_with_dependencies(&target, spec, [Ok(row)], &[&source]).unwrap();
+        graphite_storage::manifest::GraphManifest::write_dir(&target).unwrap();
     }
     let store = FactStore::open(&GraphSource::open(&target).unwrap())
         .unwrap()

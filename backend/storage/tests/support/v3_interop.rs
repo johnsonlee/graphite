@@ -59,6 +59,7 @@ pub fn check(dir: &Path, write: bool) {
             &(),
         )
         .unwrap();
+        graphite_storage::manifest::GraphManifest::write_dir(dir).unwrap();
     }
     let reopened = FactStore::open(&GraphSource::open(dir).unwrap())
         .unwrap()
