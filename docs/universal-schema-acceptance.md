@@ -14,7 +14,7 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 | Local correctness | The combined gate passed 342 Storage, 475 Cypher, 197 Explore and 149 CLI unit tests, plus integration/doc suites, strict four-package Clippy and formatting. No tests failed or were ignored in the final run. See native reader boundary evidence below. |
 | Hosted verification | The new cumulative candidate still needs its matching hosted checks. Earlier workflow passes are retained as revision-specific evidence, not current-head acceptance. |
 | Performance/resources | Exact `904499906` now has two complete real64 comparisons: all 73 warm p50/p95 verdicts, loading wall, pressure CPU and all phase RSS checks pass. First-use CPU/wall still fail. The cross-pair pressure-wall interval is INDETERMINATE; the original observations remain Pair A PASS and Pair B strict FAIL, so the declared per-pair gate is not satisfied. Subsequent local reader corrections remain unmeasured. The existing limits still apply; no waiver is assumed. |
-| Construction/save | Exact 9600a7fee completed one original 5a70 pair and all correctness/OOM checks. Real64 wall increased 67,010.296 ms and CPU 88.107 s (27.74%); acceptance still fails. Peak RSS increased 2.04% in this pair. Host background activity and single-shot sampling limit interpretation; neither adapter benefit nor recovery is established. |
+| Construction/save | Exact 9600a7fee completed one original 5a70 pair and all correctness/OOM checks. Real64 wall increased 67,010.296 ms and CPU 88.107 s (27.74%); acceptance still fails. Peak RSS increased 2.04% in this pair. A subsequent direct 904 → 9600 pair observed lower wall, CPU and RSS, but unmatched host activity leaves causal attribution inconclusive. These favorable observations do not establish adapter benefit or accepted-baseline recovery. |
 | Delivery scope | The candidate retains and freezes 064–069 as documented implementation choices; their delivery scope remains proposed for owner review. 070’s independent DISTINCT opt-in is removed while its historical candidate/evidence remain. No further general-query expansion is authorized. |
 | Remaining completion work | Finish current-revision CI, cumulative resource/performance and construction/save acceptance, and the full requirement-by-requirement delivery audit. Existing prerequisite and owner-review decisions remain separate. |
 
@@ -95,7 +95,7 @@ Review 7344130566 distinguishes the pressure-wall observation from a demonstrate
 
 Local `672895fff` implements Attempt 100 using the original `BVGraph.load` and a small dependency-package adapter for the complete prefix calculation. During exclusive loader ownership, freshly constructed offsets use a temporary sequential cursor; existing `.obl` caches and unknown implementations keep ordinary access. The original degree decoder, forward authority, overflow and lazy successor-error behavior remain, and `finally` restores the original offsets. There is no subclass loader, reflection, copied decoder, retained cache or input rewrite.
 
-The 12 focused tests passed. The complete local webgraph test task and Detekt passed: 615 tests executed, nine existing platform/environment skips, zero failures/errors. Independent review matched all four tested source hashes and 114 XML suites; the cherry-picked tree matches reviewed commit `3129a4386`. Evidence: `/private/tmp/graphite-offset-adapter-gate/`. The candidate now has the single construction pair below, but no matching hosted validation. Real64 construction/save recovery, native first-use acceptance and final PR readiness remain unresolved.
+The 12 focused tests passed. The complete local webgraph test task and Detekt passed: 615 tests executed, nine existing platform/environment skips, zero failures/errors. Independent review matched all four tested source hashes and 114 XML suites; the cherry-picked tree matches reviewed commit `3129a4386`. Evidence: `/private/tmp/graphite-offset-adapter-gate/`. The candidate now has the accepted-baseline and direct-parent construction comparisons below, but no matching hosted validation. Real64 construction/save recovery, native first-use acceptance and final PR readiness remain unresolved.
 
 ## Rejected JVM offset-cursor experiment
 
@@ -114,6 +114,18 @@ Exact `9600a7fee` completed one original trusted-5a70 a65 → candidate pair wit
 | Peak process RSS | 4,238,479,360 → 4,324,765,696 bytes | +86,286,336 bytes (+2.04%) | Within 5% in this pair |
 
 This does not establish recovery or an isolated benefit from the offset adapter. The earlier 904 measurement is historical context, not a matched parent comparison. The 79 activity snapshots found no competing guest build, but host background activity was not uniformly idle or matched: examples during the baseline included Chrome, MauiAUSP and autopilot. Process CPU snapshots cannot quantify the impact or supply correction factors. This single pair has no uncertainty estimate; preserve the observed CPU overrun and do not replace it with a favorable run. Candidate code remains intermediate and unaccepted. Full graph outputs remain on the guest; compact evidence, activity review and independent audit are in `/private/tmp/graphite-offset-9600a7fe-run/`.
+
+### Direct parent comparison for the offset adapter
+
+One predeclared, uninstrumented parent `904499906` → candidate `9600a7fee` pair reused the exact JMH jars and trusted real64 benchmark, with both producers emitting facts, 4 GiB/G1, unchanged usable-save/mapped-verification boundaries and dedicated descendant CPU/process-peak RSS accounting. Whole-JAR correctness had already passed for both exact jars and was not rerun. Original observer 30461 and the user unit exited successfully without replacement.
+
+| Real64 operation | 904 → 9600 | Absolute change |
+| --- | --- | --- |
+| Build/save wall | 333,459.760474 → 310,654.968474 ms | −22,804.792 ms |
+| Descendant CPU | 398.953306 → 387.586718 s | −11.366588 s |
+| Peak process RSS | 5,125,750,784 → 4,995,158,016 bytes | −130,592,768 bytes |
+
+Independent audit passed artifact identities, all 64 matching provenance records except graph paths, 64 producer markers and six successful 4 GiB heap receipts per arm, OOM checks, PID identity and resource arithmetic. Retain these favorable observations, but causal attribution is inconclusive: parent activity included Homebrew z3 unpacking/compilation at 13:58:58–13:59:41 UTC; candidate activity included `softwareupdated` at 97.5% sampled process CPU and `system_installd` at 330.1% at 14:05:56 and 14:06:17 UTC. Process CPU is lifetime-averaged and snapshots do not guarantee interval coverage. No correction factors, sample exclusions or favorable retry apply. This one fixed-order pair does not establish an isolated adapter speedup, query p50/p95, loading recovery or accepted-baseline construction recovery; the preceding a65 failure remains. Evidence and independent audit: `/private/tmp/graphite-direct-904-9600-plan/`.
 
 ### Earlier 904 construction pair
 
