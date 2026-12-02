@@ -32,15 +32,22 @@ jobs:
     # Resolve native build dependencies before spending time compiling and testing.
     - name: Install musl build tools
       run: |
-        # Fetch through an independent mirror when the default Ubuntu hosts fail DNS.
+        # Use Ubuntu's primary HTTPS archives; the independent mirror timed out
+        # across two runner attempts before any product compilation could start.
         # Keep Ubuntu archive signature verification and leave host repositories intact.
         ci_ubuntu_apt_dir=$(mktemp -d "${RUNNER_TEMP}/ubuntu-musl-apt.XXXXXX")
         chmod 755 "$ci_ubuntu_apt_dir"
         mkdir -p "$ci_ubuntu_apt_dir/empty-sourceparts" "$ci_ubuntu_apt_dir/lists/partial"
         cat > "$ci_ubuntu_apt_dir/ubuntu.sources" <<'EOF'
         Types: deb
-        URIs: https://mirrors.edge.kernel.org/ubuntu
-        Suites: noble noble-updates noble-security
+        URIs: https://archive.ubuntu.com/ubuntu
+        Suites: noble noble-updates
+        Components: main universe
+        Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+        Types: deb
+        URIs: https://security.ubuntu.com/ubuntu
+        Suites: noble-security
         Components: main universe
         Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
         EOF

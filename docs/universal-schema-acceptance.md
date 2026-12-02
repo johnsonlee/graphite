@@ -6,6 +6,8 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 
 ## Current acceptance status
 
+Published `ce96d603b` hit a Rust Linux setup failure before product compilation: Ubuntu mirror connection timeouts in job `143257636960`, repeated in targeted rerun `143259556319`. Windows Rust checks passed. The repair switches the isolated signed APT source to Ubuntu's primary HTTPS archive and security endpoints, preserving strict index refresh, installation failure and static-link gates. Workflow parsing and Bash syntax checks passed locally; the first local check could not run because PyYAML was absent, so the installed Ruby YAML parser was used. Hosted installation/build verification of this repair is pending; neither network availability nor product correctness is proved by those local checks.
+
 The first full cumulative comparison of `8807f84d9` against accepted a65 is now complete. The original 73-query real64 protocol produced 9,198 complete responses; exact cross-arm answers and all eight correctness/scope/OOM/recovery checks passed. Each arm completed 73 first-use, 146 warmup, 1,460 C4 pressure and 2,920 C1 requests. The original systemd unit exited 0; raw-response and percentile audit also passed.
 
 | Boundary | a65 → 8807f84d | Result |
