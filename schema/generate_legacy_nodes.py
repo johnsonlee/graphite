@@ -17,7 +17,7 @@ from legacy_ir_bindings import ir_outputs
 from legacy_sidecar_bindings import sidecar_outputs
 from legacy_metadata_bindings import metadata_outputs
 from legacy_record_codecs import WIRES, kotlin_codec, kotlin_frame_validator, kotlin_query_frame_validator, rust_codec, rust_frame_validator
-from legacy_semantic_projections import definitions, rust_projection
+from legacy_semantic_projections import definitions, rust_projection, rust_method_string_visitor
 from legacy_string_projections import call_site_columns, kotlin_projections, projection_positions, rust_projections
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -173,7 +173,7 @@ def main():
         RUST.with_name("projection") / "generated.rs": rust_projection(nodes, HEADER),
         KOTLIN: kotlin_source(nodes),
         ROOT / "frontend/jvm/core/src/main/kotlin/io/johnsonlee/graphite/graph/SpillNodeCodec.kt": spill_codec(nodes, symbol, HEADER),
-        RUST.with_name("legacy_record.rs"): rust_codec(nodes, symbol, HEADER) + rust_frame_validator(nodes, symbol),
+        RUST.with_name("legacy_record.rs"): rust_codec(nodes, symbol, HEADER) + rust_frame_validator(nodes, symbol) + "\n" + rust_method_string_visitor(),
         ROOT / "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/LegacyNodeRecord.kt":
             kotlin_codec(nodes, symbol, HEADER),
         ROOT / "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/LegacyStringProjections.kt":

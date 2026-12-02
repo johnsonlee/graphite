@@ -172,3 +172,19 @@ pub(super) fn validate_fields(tag: u8, frame: &mut NodeFrame<'_>) -> Result<(), 
     }
     Ok(())
 }
+
+// Method fields derive from TYPES["method"] in schema/legacy_semantic_projections.py.
+impl MethodDesc {
+    pub(crate) fn visit_string_ids<E>(
+        &self,
+        mut visit: impl FnMut(StrId) -> Result<(), E>,
+    ) -> Result<(), E> {
+        visit(self.declaring_class)?;
+        visit(self.name)?;
+        for &id in &self.parameter_types {
+            visit(id)?;
+        }
+        visit(self.return_type)?;
+        Ok(())
+    }
+}

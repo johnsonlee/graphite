@@ -1174,6 +1174,32 @@ impl Graph {
         self.comparisons.find(e.from, e.to)
     }
 
+    /// Check the independent method inventory's string references without applying
+    /// portable value limits or validating unrelated metadata families.
+    pub fn validate_method_records<E>(
+        &self,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<(), crate::node::NodeReadError<E>> {
+        use crate::node::NodeReadError;
+        check().map_err(NodeReadError::Control)?;
+        for (index, method) in self.metadata.methods.iter().enumerate() {
+            check().map_err(NodeReadError::Control)?;
+            method.visit_string_ids(|id| {
+                check().map_err(NodeReadError::Control)?;
+                // Match ordinary checked-node string semantics. strict_get adds
+                // portable binding/text requirements that legacy reads do not have.
+                if id as usize >= self.strings.len() {
+                    return Err(NodeReadError::Invalid {
+                        node: None,
+                        reason: format!("method metadata record {index}: invalid string ID {id}"),
+                    });
+                }
+                Ok(())
+            })?;
+        }
+        check().map_err(NodeReadError::Control)
+    }
+
     pub fn methods(&self) -> &[MethodDesc] {
         &self.metadata.methods
     }

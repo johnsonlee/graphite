@@ -128,3 +128,24 @@ def rust_projection(nodes, header):
                 lines += emit_role(role, value + ".as_ref()")
         lines.append("        }")
     return "\n".join([*lines, "    }", "    Ok(())", "}"]) + "\n"
+
+
+def rust_method_string_visitor():
+    """Walk parsed descriptor IDs using the same field contract as portable definitions."""
+    lines = [
+        '// Method fields derive from TYPES["method"] in schema/legacy_semantic_projections.py.',
+        'impl MethodDesc {',
+        '    pub(crate) fn visit_string_ids<E>(',
+        '        &self,',
+        '        mut visit: impl FnMut(StrId) -> Result<(), E>,',
+        '    ) -> Result<(), E> {',
+    ]
+    for name, field in TYPES["method"]["fields"].items():
+        value_type = field["value_type"]
+        if value_type == TEXT:
+            lines.append(f'        visit(self.{name})?;')
+        elif value_type == ordered(TEXT):
+            lines += [f'        for &id in &self.{name} {{', '            visit(id)?;', '        }']
+        else:
+            raise ValueError(f"Unsupported method string traversal field: {name}")
+    return "\n".join([*lines, '        Ok(())', '    }', '}']) + "\n"

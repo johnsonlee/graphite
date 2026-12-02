@@ -164,7 +164,7 @@ impl AppState {
             let graph_id = lease.id.to_string();
             return tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                validate_c4_calls(&graph).map_err(|error| node_read_error(graph_id, error))?;
+                validate_c4_inputs(&graph).map_err(|error| node_read_error(graph_id, error))?;
                 Ok(Arc::new(crate::c4::build_model(&graph, &level)))
             })
             .await
@@ -192,7 +192,7 @@ impl AppState {
                     let graph_id = lease.id.to_string();
                     break tokio::task::spawn_blocking(move || {
                         let _permit = permit;
-                        validate_c4_calls(&graph)
+                        validate_c4_inputs(&graph)
                             .map_err(|error| node_read_error(graph_id, error))?;
                         Ok(ticket.build(|| crate::c4::Inference::of(&graph)))
                     })
@@ -335,7 +335,7 @@ impl AppState {
                     Err(_) => std::thread::sleep(C4_WARM_POLL),
                 }
             };
-            if validate_c4_calls(&lease.graph).is_err() {
+            if validate_c4_inputs(&lease.graph).is_err() {
                 // Dropping the unbuilt ticket wakes waiters without caching a model.
                 continue;
             }
@@ -1458,9 +1458,10 @@ fn read_timeout(body: &str, q: &Params) -> Result<Option<u64>, Response> {
     }
 }
 
-fn validate_c4_calls(
+fn validate_c4_inputs(
     graph: &graphite_storage::Graph,
 ) -> Result<(), graphite_storage::node::NodeReadError<std::convert::Infallible>> {
+    graph.validate_method_records(|| Ok(()))?;
     // C4 materializes every CallSite on the JVM. Validate that same inventory
     // before any native raw-field consumer or successful inference publication.
     graph.validate_node_records(Some(&[graphite_storage::node::TAG_CALL_SITE_NODE]), || {

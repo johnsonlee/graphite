@@ -785,3 +785,82 @@ async fn c4_warm_failure_does_not_cache_and_queue_continues_to_valid_graph() {
     assert!(!state.c4_warm.lock().running);
     assert!(state.c4_warm.lock().pending.is_empty());
 }
+
+fn c4_method_metadata_fixture(
+    bad_field: Option<usize>,
+    unrelated_annotation: bool,
+) -> (Fixture, Arc<AppState>) {
+    let root = Fixture(std::env::temp_dir().join(format!(
+        "graphite-c4-method-metadata-{}",
+        uuid::Uuid::new_v4()
+    )));
+    let method = json!({"declaringClass":"example.app.Main","name":"main","parameterTypes":["java.lang.String[]"],"returnType":"void"});
+    let input = json!({"version":1,"methods":[method],"nodes":[],"edges":[]});
+    graphite_storage::interchange::import_json(input.to_string().as_bytes(), &root.0).unwrap();
+    let mut bytes = std::fs::read(root.0.join("graph.metadata")).unwrap();
+    assert_eq!(&bytes[4..8], &1i32.to_be_bytes());
+    if let Some(at) = bad_field {
+        bytes[at..at + 4].copy_from_slice(&i32::MAX.to_be_bytes());
+    }
+    if unrelated_annotation {
+        // Existing annotation and branch inventories are empty. Add a non-mapping
+        // annotation with a valid key/name and an invalid, unconsumed text value.
+        assert_eq!(&bytes[bytes.len() - 8..], &[0; 8]);
+        bytes.truncate(bytes.len() - 8);
+        for word in [1i32, 0, 1, 0, 1, 0] {
+            bytes.extend(word.to_be_bytes());
+        }
+        bytes.push(2); // legacy string literal
+        bytes.extend(i32::MAX.to_be_bytes());
+        bytes.extend(0i32.to_be_bytes()); // branch scopes
+    }
+    std::fs::write(root.0.join("graph.metadata"), bytes).unwrap();
+    let state = Arc::new(AppState::new(
+        Arc::new(GraphRegistry::new(root.0.clone(), LoadMode::Mapped)),
+        Arc::new(CypherGuard::new(2, 60_000)),
+        "test".into(),
+        false,
+    ));
+    let loaded = state.registry.load("standalone", &root.0, None).unwrap();
+    assert_eq!(
+        loaded.graph.node_count(),
+        0,
+        "independent method inventory has no CallSites"
+    );
+    (root, state)
+}
+
+#[tokio::test]
+async fn c4_independent_method_metadata_rejects_each_consumed_string_id() {
+    let mut observed = Vec::new();
+    // Literal GRM byte positions: owner, name, sole parameter, return type.
+    for (field, at) in [
+        ("owner", 8),
+        ("name", 12),
+        ("parameter", 20),
+        ("return", 24),
+    ] {
+        let (_root, state) = c4_method_metadata_fixture(Some(at), false);
+        let (status, body) = c4_response(state).await;
+        let code = serde_json::from_str::<J>(&body)
+            .ok()
+            .and_then(|j| j["code"].as_str().map(str::to_string));
+        observed.push((field, status, code, body));
+    }
+    assert!(
+        observed.iter().all(
+            |(_, status, code, _)| *status == StatusCode::INTERNAL_SERVER_ERROR
+                && code.as_deref() == Some("cypher_integrity_failed")
+        ),
+        "{observed:?}"
+    );
+}
+
+#[tokio::test]
+async fn c4_independent_method_metadata_does_not_consume_unrelated_annotation_values() {
+    let (_good, state) = c4_method_metadata_fixture(None, false);
+    let baseline = c4_response(state).await;
+    assert_eq!(baseline.0, StatusCode::OK, "{}", baseline.1);
+    let (_unrelated, state) = c4_method_metadata_fixture(None, true);
+    assert_eq!(c4_response(state).await, baseline);
+}
