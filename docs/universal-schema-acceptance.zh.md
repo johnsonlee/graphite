@@ -1167,3 +1167,8 @@ JVM `1018dfb8d` 的四个受影响完整套件报告 2,489 项测试：2,479 项
 Perf 保留 245／2,124 个用户态 CPU 样本，加权周期分别为 1.2312／10.6734 秒，未报告丢失事件。未解析的叶帧为 26／207 个 vDSO 样本，未恢复出 Graphite 调用方；内核 CPU 不在采样范围。候选字符串搜索叶帧占 2.5578 个加权采样秒，其中 1.9548 秒的最近 Graphite 调用方为 `sweep_field_sets`。全部 283 个 `StrSearcher::new` 样本（1.4221 秒）均来自该调用方。直接落在 `sweep_prepared` 的叶帧占 1.6533 秒，但混合了多种工作。这些周期是采样 CPU 归因，不是函数的精确耗时；基线样本稀疏、固定执行顺序及采样干扰限制了比较结论。
 
 下一项有界假设是在现有字段集合循环中，对每个字典字符串复用相同纯文本测试的结果。它必须保留首次求值顺序、字典及记录读取、全部完整性与控制检查、各属性结果，以及现有未触及记录的语义。目前尚未证明收益；本次诊断不包含后续测量或实现。原有完整首用、压力及构建验收失败、5% 资源限制，以及用户拒绝首用开销豁免的决定均不改变。证据：`/private/tmp/graphite-1018-firstuse-profile-recipe/{completion-receipt.json,root-response-audit.json,sample-attribution.json,CONCLUSION.md}`。
+
+
+### 重复字典匹配候选
+
+Attempt103（`530b1abea`）仅在处理当前字典字符串时复用等价条件的纯匹配结果，保留读取、校验、轮询及各属性结果。两项定向测试、全部776项受影响的Cypher/Explore测试及六个包的严格Clippy通过。一轮固定1018→530／530→1018的real64检查通过全部16份完整响应和控制检查。CPU分别为4.88→4.49秒（减少0.39）和4.76→4.61秒（减少0.15）；进程生命周期峰值RSS分别为5,194,428,416→5,189,386,240字节及5,167,955,968→5,206,339,584字节。延迟结果有升有降，记录到的宿主活动限制因果归因。保留该候选作为中间进展，不宣称p50/p95、完整73项用例或相对已接受a65基线恢复。首用、压力及构建的原有要求仍未满足。完整观察与限制见[Attempt103](cross-graph-cypher-optimization-attempts.md#attempt-103--reuse-equivalent-dictionary-predicate-results-within-one-string-2026-12-03)；独立证据为`/private/tmp/graphite-attempt103-screen/independent-audit.json`。
