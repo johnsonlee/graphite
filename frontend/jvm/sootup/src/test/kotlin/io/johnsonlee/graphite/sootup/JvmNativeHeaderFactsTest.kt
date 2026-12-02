@@ -24,7 +24,9 @@ import kotlin.test.assertTrue
 internal class JvmNativeHeaderFactsTest : AdapterTestFixtures() {
     @Test
     fun unavailableHeaderLeavesBothDeclarationsPartialAndKeepsRequestedReachability() {
-        val context = GraphiteContext({ error("unexpected method lookup") }, {})
+        val context = GraphiteContext(
+            { error("unexpected method lookup") }, {},
+            annotations = { _, _, _, _ -> error("unexpected extension annotation") })
         assertEquals(null, context.facts)
         assertEquals(null, context.resolutionContext)
         val input = Files.createTempFile("incomplete-header", ".class")

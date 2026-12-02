@@ -123,7 +123,8 @@ final class IRWriterTests: XCTestCase {
             var stream = Data()
             IRStream.appendVarint(UInt64(chunk.count), to: &stream)
             stream.append(chunk)
-            return try XCTUnwrap(IRStream.chunks(of: stream).first).trailer
+            let chunks = try IRStream.chunks(of: stream)
+            return try XCTUnwrap(chunks.first).trailer
         }
         for count: UInt8 in [0, 1] {
             for fields: [UInt8] in [[0x20, count], [0x30, count], [0x20, count, 0x30, count]] {

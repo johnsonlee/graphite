@@ -434,6 +434,7 @@ impl Graph {
                 .and_then(|bytes| DeclaredKeySummary::parse(&bytes, &types, &layout)),
             _ => None,
         };
+        let completeness_source = crate::completeness::bind(&src);
         let mut graph = Graph {
             checked_frames: std::sync::OnceLock::new(),
             checked_node_domains: std::sync::atomic::AtomicU32::new(0),
@@ -466,7 +467,7 @@ impl Graph {
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
             completeness: std::sync::OnceLock::new(),
-            completeness_source: crate::completeness::bind(&src),
+            completeness_source,
             manifest,
         };
         // A summary that is bound but does not describe these nodes (a partition count that is
