@@ -547,20 +547,6 @@ object GraphStore {
         buildWithSession(graph, session, 2, true, foldReport) { publishBuildGraph(dir, write = it) }
     }
 
-    private fun buildWithSession(
-        graph: Graph, session: FactBuildSession, compressionThreads: Int,
-        prepareCallSiteStringIndex: Boolean, foldReport: String?, publish: ((Path) -> Unit) -> Unit
-    ) {
-        require(GraphFactSnapshots.facts(graph) == null) { "Use preservation save for a loaded fact-bearing graph" }
-        publish { stage ->
-            saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION)
-            val binding = factBaseBinding(stage)
-            writeFactDataset(stage, session.finish(binding), null, binding)
-            if (foldReport != null) Files.writeString(stage.resolve(FOLD_REPORT_FILE), foldReport)
-            GraphManifest.write(stage)
-        }
-    }
-
     /** Publish the graph after its frontend supplies the complete independent dataset. */
     fun factSink(
         graph: Graph,
@@ -722,6 +708,20 @@ private fun saveSealed(
 ) {
     publishBuildGraph(dir, allowExistingFacts = false) { stage ->
         saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, declaredTypeVersion)
+        GraphManifest.write(stage)
+    }
+}
+
+private fun buildWithSession(
+    graph: Graph, session: FactBuildSession, compressionThreads: Int,
+    prepareCallSiteStringIndex: Boolean, foldReport: String?, publish: ((Path) -> Unit) -> Unit
+) {
+    require(GraphFactSnapshots.facts(graph) == null) { "Use preservation save for a loaded fact-bearing graph" }
+    publish { stage ->
+        saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, GraphStore.CURRENT_DECLARED_TYPE_VERSION)
+        val binding = factBaseBinding(stage)
+        writeFactDataset(stage, session.finish(binding), null, binding)
+        if (foldReport != null) Files.writeString(stage.resolve(FOLD_REPORT_FILE), foldReport)
         GraphManifest.write(stage)
     }
 }
