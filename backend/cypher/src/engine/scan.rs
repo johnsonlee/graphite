@@ -1141,9 +1141,9 @@ impl ScanPlan {
         let provenance: Option<Value> = (ex.cross
             && !row.contains_key(super::pipeline::INTERNAL_PROVENANCE_KEY))
         .then(|| Value::list(vec![Value::Str(ex.sources[source as usize].id.clone())]));
-        // Only the serial fallback prefix is coordinated: no column worker or
-        // evaluator callback may run while holding a generation's gate. A waiter
-        // keeps its prepared streams and original per-request work/error order.
+        // Let the existing first fallback batch run before coordinating its tail.
+        // No column worker or evaluator callback may run while holding the gate.
+        // A waiter keeps its streams and original per-request work/error order.
         let coordinate = self.checks_current_filters(ex)
             && self.tags.len() == graphite_storage::node::TAG_COUNT
             && prepared.cs_plan.as_ref().is_some_and(|sp| sp.no_prefilter)
@@ -1151,14 +1151,8 @@ impl ScanPlan {
                 .streams
                 .iter()
                 .all(|stream| !matches!(stream, PreparedStream::Column { .. }));
-        let mut cold_guard = if coordinate {
-            ex.adjacency_owner(source)
-                .map(|owner| owner.cold_scan_guard(|| ex.cancel.integrity_checkpoint()))
-                .transpose()?
-                .flatten()
-        } else {
-            None
-        };
+        let mut cold_owner = coordinate.then(|| ex.adjacency_owner(source)).flatten();
+        let mut cold_guard = None;
         let cs_plan = prepared.cs_plan;
         let checked_filters = self.checks_current_filters(ex);
         let mut sweep = None;
@@ -1266,11 +1260,27 @@ impl ScanPlan {
                     let value = Value::Node(NodeRef { source, id });
                     // emit includes ordinary WHERE evaluation and can recursively
                     // query this same graph. Release permanently before entering it.
+                    cold_owner = None;
                     drop(cold_guard.take());
                     if !emit(value, provenance.as_ref(), self.verified(matches))? {
                         ex.cancel.integrity_checkpoint()?;
                         return Ok(false);
                     }
+                }
+            }
+            // This no-prefilter stream returns every occurrence in its existing
+            // batch. Only an un-emitted scan reaching the next batch may wait.
+            if cold_owner.is_some()
+                && matches!(stream, TypeStream::CallSite(cs)
+                if cs.hit_pos == cs.hits.len()
+                    && cs.slice.is_some_and(|ids| cs.offset < ids.len()))
+            {
+                if let Some(owner) = cold_owner.take() {
+                    cold_guard = owner.cold_scan_guard(|| {
+                        #[cfg(test)]
+                        cold_coordination_tests::observe_gate_check();
+                        ex.cancel.integrity_checkpoint()
+                    })?;
                 }
             }
             *head = stream.next(ex, graph)?;

@@ -4,6 +4,20 @@ use crate::CypherError;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
+thread_local! {
+    static GATE_CHECK: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+pub(super) fn observe_gate_check() {
+    GATE_CHECK.with_borrow_mut(|hook| {
+        if let Some(hook) = hook {
+            hook();
+        }
+    });
+}
+
 struct Saved(std::path::PathBuf);
 impl Drop for Saved {
     fn drop(&mut self) {
@@ -12,6 +26,23 @@ impl Drop for Saved {
 }
 
 fn fixture(bad_call: bool, bad_unused_string: bool) -> (Saved, Arc<Graph>) {
+    fixture_with_calls(2, bad_call, bad_unused_string)
+}
+
+fn fixture_with_calls(
+    calls: usize,
+    bad_call: bool,
+    bad_unused_string: bool,
+) -> (Saved, Arc<Graph>) {
+    fixture_records(calls, bad_call, bad_unused_string, 0)
+}
+
+fn fixture_records(
+    calls: usize,
+    bad_call: bool,
+    bad_unused_string: bool,
+    quiet_prefix: usize,
+) -> (Saved, Arc<Graph>) {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
         "graphite-cold-scan-{}-{}",
@@ -19,17 +50,19 @@ fn fixture(bad_call: bool, bad_unused_string: bool) -> (Saved, Arc<Graph>) {
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let method = serde_json::json!({"declaringClass":"Caller","name":"live","parameterTypes":[],"returnType":"void"});
-    let input = serde_json::json!({"version":1,"methods":[method],"nodes":[
-        {"id":0,"kind":"StringConstant","value":"unused"},
-        {"id":1,"kind":"CallSite","caller":method,"callee":method,"line":1,"receiver":null,"arguments":[]},
-        {"id":2,"kind":"CallSite","caller":method,"callee":method,"line":2,"receiver":null,"arguments":[]}
-    ],"edges":[]});
+    let quiet = serde_json::json!({"declaringClass":"Caller","name":"quiet","parameterTypes":[],"returnType":"void"});
+    let mut nodes = vec![serde_json::json!({"id":0,"kind":"StringConstant","value":"unused"})];
+    nodes.extend((1..=calls).map(|id| serde_json::json!({
+        "id":id,"kind":"CallSite","caller":if id <= quiet_prefix { &quiet } else { &method },"callee":method,
+        "line":id,"receiver":null,"arguments":[]
+    })));
+    let input = serde_json::json!({"version":1,"methods":[method,quiet],"nodes":nodes,"edges":[]});
     graphite_storage::interchange::import_json(input.to_string().as_bytes(), &path).unwrap();
     if bad_call || bad_unused_string {
         let graph = Graph::load(&path).unwrap();
         let mut bytes = std::fs::read(path.join("graph.nodedata")).unwrap();
         if bad_call {
-            let offset = graph.node_offset(2).unwrap() + 9; // caller name SID
+            let offset = graph.node_offset(calls as u32).unwrap() + 9; // caller name SID
             bytes[offset..offset + 4].copy_from_slice(&i32::MAX.to_be_bytes());
         }
         if bad_unused_string {
@@ -142,7 +175,7 @@ fn cold_scan_waiter_reuses_completed_scheduling_after_actual_contention() {
 
 #[test]
 fn cold_scan_completion_is_scheduling_only_and_partial_owners_can_retry() {
-    let (_saved, graph) = fixture(false, true);
+    let (_saved, graph) = fixture_with_calls(SWEEP_CHUNK + 1, false, true);
     let owner = Arc::new(CheckedAdjacency::new(graph.clone()));
     drop(owner.cold_scan_guard(|| Ok(())).unwrap().unwrap());
     assert!(owner.cold_scan_guard(|| Ok(())).unwrap().is_some());
@@ -163,14 +196,23 @@ fn cold_scan_completion_is_scheduling_only_and_partial_owners_can_retry() {
 
 #[test]
 fn cold_scan_releases_before_reentrant_emit_and_keeps_prefix_laziness() {
-    let (_saved, graph) = fixture(true, false);
+    let (_saved, graph) = fixture_records(SWEEP_CHUNK + 2, true, false, SWEEP_CHUNK);
     let owner = Arc::new(CheckedAdjacency::new(graph.clone()));
     let ex = executor(&graph, &owner);
+    let checks = std::rc::Rc::new(std::cell::Cell::new(0));
+    let observed = checks.clone();
+    GATE_CHECK.with_borrow_mut(|hook| {
+        *hook = Some(Box::new(move || observed.set(observed.get() + 1)));
+    });
     let mut emitted = Vec::new();
     assert!(!sweep(&ex, "live", &mut |value, _, _| {
         let Value::Node(node) = value else {
             panic!("node expected")
         };
+        assert!(
+            checks.get() >= 2,
+            "outer sweep must acquire before emitting"
+        );
         emitted.push(node.id);
         // The nested scan uses the very same owner. A gate held through emit
         // would time out rather than returning the valid first node.
@@ -183,11 +225,12 @@ fn cold_scan_releases_before_reentrant_emit_and_keeps_prefix_laziness() {
             nested_ids.push(node.id);
             Ok(false)
         })?);
-        assert_eq!(nested_ids, [1]);
+        assert_eq!(nested_ids, [SWEEP_CHUNK as u32 + 1]);
         Ok(false)
     })
     .unwrap());
-    assert_eq!(emitted, [1]);
+    GATE_CHECK.with_borrow_mut(|hook| *hook = None);
+    assert_eq!(emitted, [SWEEP_CHUNK as u32 + 1]);
     assert!(owner.cold_scan_guard(|| Ok(())).unwrap().is_some());
     // A later full read consumes the damaged second call and must still fail.
     for _ in 0..2 {
@@ -201,7 +244,7 @@ fn cold_scan_releases_before_reentrant_emit_and_keeps_prefix_laziness() {
 
 #[test]
 fn cold_scan_generation_ownership_and_work_budget_fallback_remain_independent() {
-    let (_saved, graph) = fixture(false, false);
+    let (_saved, graph) = fixture_with_calls(SWEEP_CHUNK + 1, false, false);
     let owner = Arc::new(CheckedAdjacency::new(graph.clone()));
     let held = owner.cold_scan_guard(|| Ok(())).unwrap().unwrap();
     let ordinary = executor(&graph, &owner);
@@ -217,7 +260,7 @@ fn cold_scan_generation_ownership_and_work_budget_fallback_remain_independent() 
         )),
         Err(CypherError::BudgetExceeded(0))
     ));
-    let (_other_saved, other_graph) = fixture(false, false);
+    let (_other_saved, other_graph) = fixture_with_calls(SWEEP_CHUNK + 1, false, false);
     let mismatched = executor(&other_graph, &owner).with_cancel(CancelToken::with_timeout(1_000));
     assert!(sweep(&mismatched, "missing", &mut |_, _, _| panic!("no match")).unwrap());
     drop(held);
@@ -233,4 +276,97 @@ fn cold_scan_generation_ownership_and_work_budget_fallback_remain_independent() 
     let replacement = executor(&other_graph, &replacement_owner);
     assert!(sweep(&replacement, "missing", &mut |_, _, _| panic!("no match")).unwrap());
     assert!(sweep(&old, "missing", &mut |_, _, _| panic!("no match")).unwrap());
+}
+
+#[test]
+fn cold_scan_short_positive_never_waits_on_an_occupied_gate() {
+    let (_saved, graph) = fixture(true, false);
+    let owner = Arc::new(CheckedAdjacency::new(graph.clone()));
+    let held = owner.cold_scan_guard(|| Ok(())).unwrap().unwrap();
+    let ex = executor(&graph, &owner).with_cancel(CancelToken::with_timeout(1_000));
+    let mut ids = Vec::new();
+    assert!(!sweep(&ex, "live", &mut |value, _, _| {
+        let Value::Node(node) = value else {
+            panic!("node expected")
+        };
+        ids.push(node.id);
+        Ok(false)
+    })
+    .unwrap());
+    assert_eq!(ids, [1]);
+    drop(held);
+    assert!(owner.cold_scan_guard(|| Ok(())).unwrap().is_some());
+    let (_short_saved, short_graph) = fixture(false, false);
+    let short_owner = Arc::new(CheckedAdjacency::new(short_graph.clone()));
+    let short = executor(&short_graph, &short_owner);
+    assert!(sweep(&short, "missing", &mut |_, _, _| panic!("no match")).unwrap());
+    // Even complete short-source exhaustion never acquired/published the gate.
+    assert!(short_owner.cold_scan_guard(|| Ok(())).unwrap().is_some());
+}
+
+#[test]
+fn cold_scan_waits_only_after_the_initial_batch_and_cancellation_can_retry() {
+    let (_saved, graph) = fixture_with_calls(SWEEP_CHUNK + 1, false, false);
+    let owner = Arc::new(CheckedAdjacency::new(graph.clone()));
+    let held = owner.cold_scan_guard(|| Ok(())).unwrap().unwrap();
+    let token = CancelToken::new();
+    let (waiting_tx, waiting_rx) = mpsc::channel();
+    let (continue_tx, continue_rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let waiting_owner = owner.clone();
+        let waiting_graph = graph.clone();
+        let waiting_token = token.clone();
+        let worker = scope.spawn(move || {
+            let proof_graph = waiting_graph.clone();
+            let mut checks = 0;
+            GATE_CHECK.with_borrow_mut(|hook| {
+                *hook = Some(Box::new(move || {
+                    checks += 1;
+                    if checks == 1 {
+                        // Every first-batch occurrence was consumed; the next one
+                        // has neither been decoded nor granted a semantic proof.
+                        assert!(proof_graph
+                            .validate_traversal_node(
+                                SWEEP_CHUNK as u32,
+                                || Ok(()),
+                                || Err("unexpected cold read")
+                            )
+                            .unwrap());
+                        assert!(matches!(
+                            proof_graph.validate_traversal_node(
+                                SWEEP_CHUNK as u32 + 1,
+                                || Ok(()),
+                                || Err("still cold")
+                            ),
+                            Err(graphite_storage::node::NodeReadError::Control("still cold"))
+                        ));
+                    }
+                    if checks == 2 {
+                        // Actual first failed acquisition, not a sleep-based guess.
+                        waiting_tx.send(()).unwrap();
+                        continue_rx.recv().unwrap();
+                    }
+                }))
+            });
+            let ex = executor(&waiting_graph, &waiting_owner).with_cancel(waiting_token);
+            let result = sweep(&ex, "missing", &mut |_, _, _| panic!("no match"));
+            GATE_CHECK.with_borrow_mut(|hook| *hook = None);
+            result
+        });
+        let waiting = waiting_rx.recv_timeout(Duration::from_secs(10));
+        token.cancel();
+        // Always unblock/join on an assertion failure; don't strand a waiter.
+        let _ = continue_tx.send(());
+        let result = worker.join().unwrap();
+        waiting.unwrap();
+        assert!(matches!(result, Err(CypherError::Cancelled)));
+    });
+    drop(held);
+    assert!(owner.cold_scan_guard(|| Ok(())).unwrap().is_some());
+    let ex = executor(&graph, &owner);
+    assert!(sweep(&ex, "missing", &mut |_, _, _| panic!("no match")).unwrap());
+    assert!(owner
+        .cold_scan_guard(|| panic!("completed tail"))
+        .unwrap()
+        .is_none());
 }
