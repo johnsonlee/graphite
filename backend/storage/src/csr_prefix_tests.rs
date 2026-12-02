@@ -36,21 +36,52 @@ fn ascending_csr_preserves_complete_order_offsets_duplicates_holes_and_labels() 
 }
 
 #[test]
-fn short_and_excess_labels_keep_existing_padding_and_truncation_without_cross_load_state() {
-    let (first, expected) = mixed_fixture();
-    let short = build_forward_csr(&first, &[7, 8]).unwrap();
-    let mut expected_labels = vec![7, 8];
-    expected_labels.resize(44, 0);
-    assert_eq!(short.labels, expected_labels);
+fn short_and_excess_labels_are_refused_instead_of_padded_or_truncated() {
+    let (first, _) = mixed_fixture();
+    let short = build_forward_csr(&first, &[7, 8]).err().unwrap();
+    assert_eq!(
+        short.to_string(),
+        "corrupt graph: graph.labels holds 2 labels for 44 arcs"
+    );
     let (second, _) = mixed_fixture();
-    let long = build_forward_csr(&second, &[9; 50]).unwrap();
-    assert_eq!(long.labels, vec![9; 44]);
-    assert_inverse(&short, &build_backward_csr(&short));
-    assert_inverse(&long, &build_backward_csr(&long));
-    assert_eq!(short.targets, expected.concat());
-    assert_eq!(short.targets, long.targets);
-    assert_eq!(short.offsets, long.offsets);
-    assert_eq!(build_forward_csr(&first, &[]).unwrap().labels, vec![0; 44]);
+    let long = build_forward_csr(&second, &[9; 50]).err().unwrap();
+    assert_eq!(
+        long.to_string(),
+        "corrupt graph: graph.labels holds 50 labels for 44 arcs"
+    );
+    let empty = build_forward_csr(&first, &[]).err().unwrap();
+    assert_eq!(
+        empty.to_string(),
+        "corrupt graph: graph.labels holds 0 labels for 44 arcs"
+    );
+    let (exact, expected) = mixed_fixture();
+    let labels: Vec<u8> = (1..=44).collect();
+    let csr = build_forward_csr(&exact, &labels).unwrap();
+    assert_eq!(csr.targets, expected.concat());
+    assert_eq!(csr.labels, labels);
+    assert_inverse(&csr, &build_backward_csr(&csr));
+}
+
+#[test]
+fn an_arc_past_the_last_node_is_a_corrupt_graph_not_a_transpose_panic() {
+    // Rows of nodes 0..=3: [2], [], [0, 4], [0, 16, 99]; node 4 has none.
+    let offsets = [0u32, 1, 1, 3, 6, 6];
+    assert!(check_arc_targets(&offsets, &[2, 0, 4, 0, 4, 15], 16).is_ok());
+    assert!(check_arc_targets(&[0], &[], 0).is_ok());
+    let error = check_arc_targets(&offsets, &[2, 0, 4, 0, 16, 99], 16)
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "corrupt graph: forward.graph gives node 3 an arc to node 16, past the graph's 16 nodes"
+    );
+    // The first row and the last arc are found too, and a node without arcs is not blamed.
+    let first = check_arc_targets(&offsets, &[16, 0, 4, 0, 4, 15], 16)
+        .err()
+        .unwrap();
+    assert!(first.to_string().contains("gives node 0 an arc to node 16"));
+    let last = check_arc_targets(&[0, 0, 0, 2], &[1, 3], 3).err().unwrap();
+    assert!(last.to_string().contains("gives node 2 an arc to node 3"));
 }
 
 fn assert_fixture_csr(path: &Path) -> Graph {
@@ -204,4 +235,57 @@ fn persisted_reverse_csr_matches_stable_forward_edge_inversion() {
     };
     let graph = Graph::load(Path::new(&path)).unwrap();
     assert_inverse(&graph.forward, &graph.backward);
+}
+
+/// An offset past the node data names no record: the node reads as absent instead of a
+/// slice past the end of the map. Same-size damage like this passes the manifest's size
+/// check, so the reader must not trust the offset either.
+#[test]
+fn a_node_offset_past_the_node_data_names_no_record() {
+    let dir = std::env::temp_dir().join(format!("graphite-offset-bound-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let graph = serde_json::json!({"version": 1, "methods": [], "edges": [], "nodes": [
+        {"id": 0, "kind": "StringConstant", "value": "a"},
+        {"id": 1, "kind": "StringConstant", "value": "b"}
+    ]});
+    crate::interchange::import_json(graph.to_string().as_bytes(), &dir).unwrap();
+    let path = dir.join("graph.nodeoffsets");
+    let original = std::fs::read(&path).unwrap();
+    let stored = i64::from_be_bytes(original[16..24].try_into().unwrap());
+    let data = std::fs::metadata(dir.join("graph.nodedata")).unwrap().len() as i64;
+    assert!(
+        stored > 1 && stored <= data,
+        "node 1 is the second record: {stored} of {data}"
+    );
+    // The bound is one unsigned comparison of the offset less one (Attempt329): every value that
+    // names no record, on either side of zero and of the data's end, must fall outside it.
+    for damaged in [0, -1, -stored, i64::MIN, data + 1, i64::MAX / 2, i64::MAX] {
+        let mut bytes = original.clone();
+        bytes[16..24].copy_from_slice(&damaged.to_be_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        let graph = Graph::load(&dir).unwrap();
+        assert!(graph.node(0).is_some());
+        assert_eq!(graph.node_offset(1), None, "stored offset {damaged}");
+        assert!(
+            graph.node(1).is_none(),
+            "stored offset {damaged} names no record"
+        );
+        assert!(!graph.has_node(1));
+        assert_eq!(graph.node_tag(1), None);
+    }
+    // The offsets that do name a position: the node's own, and the last byte of the data.
+    for (kept, position) in [(stored, stored - 1), (data, data - 1), (1, 0)] {
+        let mut bytes = original.clone();
+        bytes[16..24].copy_from_slice(&kept.to_be_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        let graph = Graph::load(&dir).unwrap();
+        assert_eq!(
+            graph.node_offset(1),
+            Some(position as usize),
+            "stored offset {kept}"
+        );
+    }
+    std::fs::write(&path, &original).unwrap();
+    assert!(Graph::load(&dir).unwrap().node(1).is_some());
+    std::fs::remove_dir_all(&dir).unwrap();
 }

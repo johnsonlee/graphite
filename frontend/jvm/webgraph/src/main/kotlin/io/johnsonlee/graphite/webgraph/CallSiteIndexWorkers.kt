@@ -20,10 +20,13 @@ internal data class CallSiteTrigramPostingRange(
         get() = end - start
 }
 
-internal class SplitCallSiteTask<T>(task: Callable<T>) {
+internal class SplitCallSiteTask<T>(
+    task: Callable<T>,
+    counted: (Callable<T>) -> Callable<T> = ::trackedSplitCallSiteTask
+) {
     private val state = AtomicInteger(NEW)
     private val exited = CountDownLatch(1)
-    private val trackedTask = trackedSplitCallSiteTask(task)
+    private val trackedTask = counted(task)
     lateinit var future: Future<T>
 
     val callable = Callable {
@@ -127,8 +130,8 @@ internal fun <T> trackedSplitCallSiteTask(task: Callable<T>): Callable<T> = Call
     try {
         task.call()
     } finally {
-        // Keep teardown inside the Future's callable. Future.get() must not return while this
-        // worker is still counted active; ThreadPoolExecutor.afterExecute runs too late for that.
+        // Keep teardown inside the Future's callable, and inside the task a failed execution joins. Neither Future.get()
+        // nor that join may return while this worker is still counted active; ThreadPoolExecutor.afterExecute runs too late.
         splitCallSiteActiveWorkers.decrementAndGet()
     }
 }
@@ -136,14 +139,15 @@ internal fun <T> trackedSplitCallSiteTask(task: Callable<T>): Callable<T> = Call
 @Suppress("ThrowsCount", "TooGenericExceptionCaught")
 internal fun <T> executeSplitCallSiteTasks(
     tasks: List<Callable<T>>,
-    backgroundParallelism: Int
+    backgroundParallelism: Int,
+    counted: (Callable<T>) -> Callable<T> = ::trackedSplitCallSiteTask
 ): List<T> {
     require(tasks.isNotEmpty())
     require(backgroundParallelism >= 0)
     require(tasks.size <= backgroundParallelism + 1)
     if (tasks.size == 1) return listOf(tasks.single().call())
     val executor = splitCallSiteExecutor(backgroundParallelism)
-    val backgroundTasks = tasks.drop(1).map { task -> SplitCallSiteTask(task) }
+    val backgroundTasks = tasks.drop(1).map { task -> SplitCallSiteTask(task, counted) }
     backgroundTasks.forEach { task -> task.future = executor.submit(task.callable) }
     val results = arrayOfNulls<Any?>(tasks.size)
     try {

@@ -3,6 +3,7 @@ package io.johnsonlee.graphite.sootup
 import io.johnsonlee.graphite.graph.AnalysisStatus
 import io.johnsonlee.graphite.input.CallGraphAlgorithm
 import org.objectweb.asm.Opcodes
+import org.objectweb.asm.tree.MethodNode
 import sootup.core.model.Body
 import sootup.core.model.SootClass
 import sootup.core.model.SootMethod
@@ -236,6 +237,8 @@ internal class MethodSources(private val context: SootUpAdapter) {
  * method alone (its body or metadata could not be converted, or converting it ran out of
  * memory). Every path that reads one method at a time, bytecode or DEX, fails the same way.
  */
+// The bare RuntimeException is SootUp's own wrapper for a failed conversion; anything else of that type is rethrown.
+@Suppress("TooGenericExceptionCaught")
 internal inline fun <T> catchingMethodFailure(block: () -> T, onFailure: (Throwable) -> T): T = try {
     block()
 } catch (failure: OutOfMemoryError) {
@@ -248,4 +251,27 @@ internal inline fun <T> catchingMethodFailure(block: () -> T, onFailure: (Throwa
     onFailure(failure)
 } catch (failure: IllegalStateException) {
     onFailure(failure)
+} catch (failure: RuntimeException) {
+    if (!isBodyConversionFailure(failure)) throw failure
+    onFailure(failure)
 }
+
+/**
+ * Whether [failure] is the bytecode frontend giving up on one body: `AsmMethodSource.resolveBody` wraps whatever its
+ * conversion threw (a stack underrun in malformed or obfuscated code, an instruction it cannot type) in a bare
+ * `RuntimeException("Failed to convert <signature>")`. Only that exact class is taken, so a `NullPointerException` or a
+ * `ClassCastException` of this frontend's own still fails the build.
+ */
+internal fun isBodyConversionFailure(failure: RuntimeException): Boolean =
+    failure.javaClass == RuntimeException::class.java && failure.message?.startsWith(BODY_CONVERSION_FAILURE_PREFIX) == true
+
+internal const val BODY_CONVERSION_FAILURE_PREFIX = "Failed to convert "
+
+/**
+ * Whether the class file holds code for [method]. A method that is neither abstract nor native and has no `Code` attribute is
+ * a class the JVM refuses to load; SootUp says it has a body and then fails inside the conversion on an instruction that is
+ * not there. A valid `Code` attribute holds at least one instruction, so an empty list is none. Only the bytecode frontend's
+ * method is asked; what a DEX method without an implementation is stays SootUp's answer.
+ */
+internal fun declaresCode(method: SootMethod): Boolean =
+    ((method as? JavaSootMethod)?.bodySource as? MethodNode)?.let { it.instructions.size() > 0 } ?: true

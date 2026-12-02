@@ -12,6 +12,35 @@ use std::sync::Arc;
 /// One result / binding row: variable name -> value, insertion ordered.
 pub type Row = IndexMap<String, Value>;
 
+/// A row of at most this many bindings answers a lookup by comparing its keys in order.
+pub const SHORT_ROW: usize = 8;
+
+/// `row.get(key)` for the rows a query binds, which hold a handful of variables: an `IndexMap`
+/// of two or more entries hashes the name (SipHash, some 170 instructions) before it compares
+/// one key, and the matcher, the evaluator and the provenance each ask several times a row.
+/// Keys are unique, so the first key equal to `key` is the map's own answer; a longer row
+/// asks the map (Attempts 335 and 337).
+#[inline]
+pub fn short_get<'r>(row: &'r Row, key: &str) -> Option<&'r Value> {
+    if row.len() > SHORT_ROW {
+        return row.get(key);
+    }
+    row.iter()
+        .find(|(name, _)| name.as_str() == key)
+        .map(|(_, value)| value)
+}
+
+/// `row.get_mut(key)`, as [`short_get`].
+#[inline]
+pub fn short_get_mut<'r>(row: &'r mut Row, key: &str) -> Option<&'r mut Value> {
+    if row.len() > SHORT_ROW {
+        return row.get_mut(key);
+    }
+    row.iter_mut()
+        .find(|(name, _)| name.as_str() == key)
+        .map(|(_, value)| value)
+}
+
 // ============================================================================
 // Number helpers
 // ============================================================================
@@ -839,7 +868,20 @@ pub fn edge_class_name(rel_type: &str) -> String {
 
 /// Kotlin `String.compareTo`: lexicographic over UTF-16 code units.
 pub fn compare_utf16(a: &str, b: &str) -> Ordering {
-    a.encode_utf16().cmp(b.encode_utf16())
+    // UTF-8 bytes order strings by code point, and UTF-16 code units order them the
+    // same way except where a surrogate pair (U+10000 and above, lead byte 0xF0 or
+    // more) meets a code point of U+E000 to U+FFFF (lead byte 0xEE or 0xEF): the pair's
+    // first unit is 0xD800 to 0xDBFF and sorts below it. Equal prefixes end on the same
+    // character boundary, so the first bytes that differ are either two lead bytes or
+    // two bytes of characters of one length; only the first can be that exception.
+    let (x, y) = (a.as_bytes(), b.as_bytes());
+    match x.iter().zip(y).find(|(p, q)| p != q) {
+        None => x.len().cmp(&y.len()),
+        Some((&p, &q)) if p.max(q) >= 0xF0 && p.min(q) >= 0xEE => {
+            a.encode_utf16().cmp(b.encode_utf16())
+        }
+        Some((p, q)) => p.cmp(q),
+    }
 }
 
 /// `String.length` on the JVM (UTF-16 code units).
@@ -980,6 +1022,88 @@ pub fn is_truthy(value: &Value) -> bool {
 #[allow(clippy::approx_constant)]
 mod tests {
     use super::*;
+
+    /// Every length on both sides of the bound, every position of the key, and keys that are
+    /// absent, a prefix of a present one or spelled in another case: both lookups answer as
+    /// the map does, and the mutable one reaches the same entry.
+    #[test]
+    fn a_short_row_answers_both_lookups_as_the_map_does() {
+        for len in 0..=SHORT_ROW + 3 {
+            let mut row: Row = (0..len)
+                .map(|at| (format!("k{at}"), Value::Int(at as i64)))
+                .collect();
+            for at in 0..len {
+                let key = format!("k{at}");
+                assert!(matches!(short_get(&row, &key), Some(Value::Int(n)) if *n == at as i64));
+                assert!(matches!(row.get(&key), Some(Value::Int(n)) if *n == at as i64));
+                *short_get_mut(&mut row, &key).unwrap() = Value::Int(100 + at as i64);
+                assert!(matches!(row.get(&key), Some(Value::Int(n)) if *n == 100 + at as i64));
+                assert_eq!(row.len(), len, "a lookup adds nothing");
+            }
+            for absent in ["", "k", "K0", "k00", "\u{0}weight", &format!("k{len}")] {
+                assert!(row.get(absent).is_none(), "{len} {absent:?}");
+                assert!(short_get(&row, absent).is_none(), "{len} {absent:?}");
+                assert!(
+                    short_get_mut(&mut row, absent).is_none(),
+                    "{len} {absent:?}"
+                );
+            }
+            let order: Vec<_> = row.keys().cloned().collect();
+            assert_eq!(
+                order,
+                (0..len).map(|at| format!("k{at}")).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    /// Every pair of strings of up to two characters over an alphabet that has both
+    /// ends of every UTF-8 length and both sides of the surrogate range, alone and behind
+    /// a shared prefix: the comparison is the comparison of the UTF-16 code units.
+    #[test]
+    fn strings_compare_by_utf16_code_units_wherever_the_first_difference_is() {
+        let alphabet = [
+            "\u{0}",
+            "a",
+            "b",
+            "\u{7f}",
+            "\u{80}",
+            "\u{e9}",
+            "\u{7ff}",
+            "\u{800}",
+            "\u{d7ff}",
+            "\u{e000}",
+            "\u{e001}",
+            "\u{efff}",
+            "\u{f000}",
+            "\u{ffff}",
+            "\u{10000}",
+            "\u{10001}",
+            "\u{1f600}",
+            "\u{10ffff}",
+        ];
+        let mut strings = vec![String::new()];
+        for first in alphabet {
+            strings.push(first.to_string());
+            for second in alphabet {
+                strings.push(format!("{first}{second}"));
+            }
+        }
+        let mut exceptions = 0;
+        for prefix in ["", "x", "\u{e000}", "\u{10000}\u{e9}"] {
+            for a in &strings {
+                for b in &strings {
+                    let (a, b) = (format!("{prefix}{a}"), format!("{prefix}{b}"));
+                    let expected = a.encode_utf16().cmp(b.encode_utf16());
+                    assert_eq!(compare_utf16(&a, &b), expected, "{a:?} {b:?}");
+                    exceptions += usize::from(expected != a.as_bytes().cmp(b.as_bytes()));
+                }
+            }
+        }
+        // The pairs that bytes alone would order the other way are among them.
+        assert!(exceptions > 1000, "{exceptions}");
+        assert_eq!(compare_utf16("\u{10000}", "\u{e000}"), Ordering::Less);
+        assert_eq!("\u{10000}".cmp("\u{e000}"), Ordering::Greater);
+    }
 
     fn f(v: f64) -> Value {
         Value::Float(v)

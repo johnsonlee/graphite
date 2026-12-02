@@ -473,6 +473,165 @@ fn compact_native_counts_keep_sinks_duplicates_source_identity_and_provenance() 
 }
 
 #[test]
+fn a_short_row_answers_a_lookup_as_the_map_does() {
+    // Every length on both sides of the bound, every position of the key, and a key that is
+    // absent, a prefix of a present one, or present only with another spelling.
+    for len in 0..=SHORT_ROW + 2 {
+        let row: Row = (0..len)
+            .map(|at| (format!("k{at}"), Value::Int(at as i64)))
+            .collect();
+        for at in 0..len {
+            let key = format!("k{at}");
+            assert!(matches!(short_get(&row, &key), Some(Value::Int(n)) if *n == at as i64));
+        }
+        for absent in [
+            "",
+            "k",
+            "K0",
+            "k00",
+            INTERNAL_WEIGHT_KEY,
+            &format!("k{len}"),
+        ] {
+            assert_eq!(
+                short_get(&row, absent).is_some(),
+                row.get(absent).is_some(),
+                "{len} {absent:?}"
+            );
+            assert!(short_get(&row, absent).is_none(), "{len} {absent:?}");
+        }
+    }
+}
+
+#[test]
+fn compact_counts_read_rows_of_any_width_and_decline_what_the_original_declines() {
+    // Tiny persisted graph solely for semantic parity; never a timing fixture.
+    let path = std::env::temp_dir().join(format!(
+        "graphite-optional-wide-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let data = br#"{"version":1,"methods":[],"nodes":[
+        {"id":0,"kind":"IntConstant","value":0},
+        {"id":1,"kind":"IntConstant","value":1},
+        {"id":2,"kind":"IntConstant","value":2}],"edges":[
+        {"from":0,"to":1,"kind":"ASSIGN"},
+        {"from":0,"to":2,"kind":"ASSIGN"},
+        {"from":1,"to":2,"kind":"ASSIGN"}]}"#;
+    graphite_storage::interchange::import_json(&data[..], &path).unwrap();
+    let graph = Arc::new(graphite_storage::Graph::load(&path).unwrap());
+    let ex = Executor::new(
+        ["one", "two"]
+            .into_iter()
+            .map(|id| Source {
+                id: Arc::from(id),
+                graph: graph.clone(),
+            })
+            .collect(),
+        true,
+    );
+    // A seed with `extra` bindings around its source: the source first, last or in between,
+    // with and without provenance, so the short and the hashed lookup both find every key.
+    let seed = |source: u32, id: u32, extra: usize, at: usize, provenance: bool| {
+        let mut row = Row::new();
+        for slot in 0..=extra {
+            if slot == at.min(extra) {
+                row.insert("a".into(), Value::Node(NodeRef { source, id }));
+            } else {
+                row.insert(format!("x{slot}"), Value::Int(slot as i64));
+            }
+        }
+        if provenance {
+            add_provenance_id(&mut row, ex.sources[source as usize].id.clone());
+        }
+        row
+    };
+    let clauses = parse(&format!("{WITH} RETURN graph, source, degree")).unwrap();
+    for extra in 0..=SHORT_ROW + 2 {
+        for at in [0, extra / 2, extra] {
+            let seeds = vec![
+                seed(0, 0, extra, at, true),
+                seed(1, 2, extra, at, true),
+                seed(0, 2, extra, at, false),
+                seed(1, 0, extra, at, false),
+                seed(0, 0, extra, at, false),
+                seed(1, 2, extra, at, true),
+                seed(0, 1, extra, at, true),
+            ];
+            let before = COMPACT_HITS.with(|hits| hits.get());
+            let actual = ex.run_segment_seeded(&clauses, seeds.clone()).unwrap();
+            assert!(
+                COMPACT_HITS.with(|hits| hits.get()) > before,
+                "{extra} {at}"
+            );
+            same(
+                &actual,
+                &streamed(|| ex.run_segment_seeded(&clauses, seeds.clone())).unwrap(),
+            );
+            same(
+                &actual,
+                &original(|| ex.run_segment_seeded(&clauses, seeds.clone())).unwrap(),
+            );
+            let degrees: Vec<_> = actual
+                .rows
+                .iter()
+                .map(|row| {
+                    let (Value::Node(node), Value::Int(degree)) = (&row["source"], &row["degree"])
+                    else {
+                        panic!("{row:?}")
+                    };
+                    // The finished row is the three columns, then the provenance if a seed of
+                    // the group had one or the matcher added the graph of a target it reached:
+                    // nothing of the seed's other bindings.
+                    let keys: Vec<_> = row.keys().map(String::as_str).collect();
+                    let traced = row.contains_key(INTERNAL_PROVENANCE_KEY);
+                    assert_eq!(
+                        keys,
+                        [
+                            &["graph", "source", "degree"][..],
+                            &[INTERNAL_PROVENANCE_KEY][..]
+                        ]
+                        .concat()[..3 + traced as usize]
+                    );
+                    (node.source, node.id, *degree, traced)
+                })
+                .collect();
+            assert_eq!(
+                degrees,
+                [
+                    (0, 0, 4, true),
+                    (1, 2, 0, true),
+                    (0, 2, 0, false),
+                    (1, 0, 2, true),
+                    (0, 1, 1, true)
+                ],
+                "{extra} {at}"
+            );
+            // A seed that already binds the target, or carries a weight, is not this path's:
+            // wherever the key sits in the row, the plan declines it as the map lookup did.
+            for key in ["b", INTERNAL_WEIGHT_KEY] {
+                for (which, position) in [(3, 0), (0, 1), (6, seeds[6].len())] {
+                    let mut bound = seeds.clone();
+                    bound[which].shift_insert(position, key.into(), Value::Int(1));
+                    assert!(
+                        !Plan::build(&clauses)
+                            .unwrap()
+                            .total_inputs(&ex, &bound)
+                            .unwrap(),
+                        "{extra} {at} {key:?} {which} {position}"
+                    );
+                }
+            }
+        }
+    }
+    drop(ex);
+    drop(graph);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn compact_admission_preserves_other_streamed_optional_shapes() {
     let ex = Executor::new(vec![], true);
     let clauses = parse(&format!("{WITH} RETURN degree")).unwrap();

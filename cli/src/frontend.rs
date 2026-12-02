@@ -1193,13 +1193,11 @@ mod tests {
         let root = temp_dir("describe");
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
             // Each variant is its own file: an executable is never rewritten while a
             // previous run of it may still be exiting.
             let stub = |name: &str, body: &str| {
                 let script = root.join(name);
-                std::fs::write(&script, body).unwrap();
-                std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+                crate::test_stub::write_stub(&script, body);
                 Frontend {
                     lang: "apple",
                     launch: Launch::Executable(script),

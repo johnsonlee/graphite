@@ -24120,3 +24120,1051 @@ be retained in the [review325 evidence appendix](https://github.com/johnsonlee/g
 This link is pending publication while validation runs; it is not a declaration
 of acceptance. The appendix will retain failures and separate performance/resource
 conclusions rather than replacing historical measurements.
+
+### Attempt326 — one-comparison node offset check (2026-11-28, reverted)
+
+**Hypothesis.** PR #229 made `Graph::node_offset` refuse an offset past the node data
+(`stored <= 0 || stored > self.nodedata.len()`), and `nodedata.len()` goes through the mapping's
+bounds-checked slice for every node of a scan. Reading the length from a field and deciding with
+one unsigned comparison (`(stored as u64).wrapping_sub(1) >= len`) keeps the check and should
+remove that cost from `shape-group-count`, which the review of #229 measured slower on
+legacy-layout graphs.
+
+**Fixture and revisions.** 64 graphs built by the base JMH fork (`70f908c`) from the four pinned
+real JARs, legacy layout; every request spans all 64. Base `70f908c`, parent `db80380` (#229),
+candidate `db80380` plus the change. Release builds. Linux 6.18, 4 vCPU, 15 GiB.
+
+**Method.** Three servers live at once, one request at a time, server order shuffled per round;
+three runs with fresh processes (300, 200 and 200 rounds). Declared before the runs: the paired
+per-round difference, mean and standard error. Query:
+`MATCH (n:CallSite) RETURN n.callee_class, count(*) AS c ORDER BY c DESC LIMIT 20`.
+
+| Run | Rounds | Parent − base (ms) | Candidate − base (ms) |
+|---|---:|---:|---:|
+| 1 | 300 | −1.42 ± 1.50 | −2.83 ± 1.35 |
+| 2 | 200 | −3.72 ± 1.65 | +0.53 ± 1.95 |
+| 3 | 200 | −4.82 ± 1.24 | −1.41 ± 1.40 |
+
+Base mean 149.5, 146.9 and 139.9 ms. All arms returned the same rows. Every sample is in
+`docs/pr-229-evidence/performance-linux.txt` at commit `ad68bda` of PR #229 (summary; the
+evidence directory is not part of the repository's tree) and was kept with the run.
+
+**Result.** Correctness: unchanged (same check, same answers; storage tests pass). Latency: the
+candidate is not faster than its parent (candidate − parent: −1.4, +4.3 and +3.4 ms), and the
+parent is not slower than the base on this host, so there was no regression here for the change
+to recover. CPU and RSS: not measured for the candidate; the parent's matched loading and
+query-lifetime CPU and peak RSS are within 3.5% of the base in both orders.
+
+**Decision: reverted.** No verified benefit; the production change is not in the tree. A first,
+non-interleaved comparison (one server per arm, measured in turn) had shown the parent 8% slower
+and then the candidate both 10 ms slower and 12 ms faster than the base in two starts: on this
+query two starts of one binary differ by up to 10%, more than any arm difference. Compare
+revisions on live servers with interleaved requests, or with several instances per arm.
+
+### Attempt327 — hold the mappings of closed graphs to a budget (2026-11-28)
+
+**Hypothesis.** The review of PR #229 measured the 64-graph construction fork's peak RSS 27%
+above the base in one pair (macOS, 2.87 → 3.66 GiB). The fork ends with a read-back that opens
+and closes every graph twice, and a mapped graph's `close()` unmaps nothing: the JDK unmaps a
+buffer when the collector finds it unreachable. The base allocates arrays sized by the
+process-wide largest node id on every load, humongous garbage that starts a concurrent cycle per
+graph; #229 numbers each build from 1, the arrays shrink, the cycles stop, and the files of
+graphs already closed should then stay mapped through the read-back, beside a heap no remark
+shrinks. Counting the mapped bytes of closed graphs and asking for a collection once more than
+256 MiB of them are unreleased should remove that component without unmapping anything by hand.
+
+**Fixture and revisions.** `Fixture64BuildBenchmark.buildAndSaveDistinctRealGraphs`, the
+review's protocol: `-f 1 -wi 0 -i 1 -bm ss -bs 1`, G1, `-Xmx4g`, the four pinned JARs (android
+`6be2218c`, hive `232d67c5`, kotlin-compiler `9fa8cdd1`, tika `87e06f88`). Base `70f908c`
+(JMH jar `0b45a301`), parent `afb6c33` (#229, jar `98d2ddf8`), and three versions of the change
+on `afb6c33`: `first` counts the graph's context object (jar `fff15666`); `958e69a` counts its
+node-data buffer and asks whenever the closed graphs pass the budget (jar `4fcb4837`); `final`
+(`46ea9b9`, jar `ca1b7aa0`) asks only on account of graphs closed before the one being
+closed, and never while another mapped graph is open. JDK 21.0.13, Linux 6.18, 4 vCPU, 15 GiB,
+one fork at a time, page cache dropped before each.
+
+**Method.** Declared before the runs: the fork's kernel peak (`VmHWM`) and its CPU time, with
+`RssAnon` and `RssFile` of `/proc/<pid>/status` sampled every 0.5 s and the GC log kept; order
+base, parent, parent, base, then candidates with a base or a parent between. Chosen after the
+first parent run, when its samples showed where the peak was: the split into the build phase
+and the last 58 s. The split is by time, so the "last 58 s" columns can include the end of the
+last build; the file-backed column does not depend on it. Every fork that ran is in the table,
+in the order it ran.
+
+| Run | Wall (s) | CPU (s) | Peak RSS (GiB) | Max anon (GiB) | Peak before the last 58 s | Peak in the last 58 s | Max file-backed in the last 58 s | Concurrent cycles | Full GCs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| base 1 | 497.6 | 698.7 | 2.421 | 2.276 | 2.255 | 2.401 | 0.125 | 232 | 0 |
+| parent 1 | 409.5 | 578.1 | 2.609 | 2.210 | 2.304 | 2.602 | 0.829 | 141 | 0 |
+| parent 2 | 405.0 | 567.7 | 2.900 | 2.320 | 2.311 | 2.900 | 0.580 | 113 | 0 |
+| base 2 | 501.6 | 703.9 | 3.384 | 3.155 | 3.358 | 1.683 | 0.086 | 231 | 0 |
+| first 1 | 395.9 | 548.3 | 2.968 | 2.755 | 2.964 | 2.778 | 0.632 | 110 | 1 |
+| base 3 | 488.5 | 690.1 | 2.496 | 2.380 | 2.446 | 1.673 | 0.069 | 266 | 0 |
+| `958e69a` 1 | 409.0 | 588.9 | 2.577 | 2.471 | 2.577 | 2.052 | 0.160 | 214 | 1 |
+| `958e69a` 2 | 414.6 | 596.0 | 2.436 | 2.285 | 2.436 | 2.241 | 0.151 | 212 | 2 |
+| final 1 | 442.5 | 630.6 | 2.599 | 2.404 | 2.375 | 2.572 | 0.181 | 192 | 4 |
+| final 2 | 425.0 | 618.9 | 2.728 | 2.605 | 2.494 | 2.728 | 0.123 | 247 | 0 |
+| parent 3 | 427.5 | 614.9 | 2.430 | 2.332 | 2.430 | 1.774 | 0.075 | 232 | 0 |
+| final 3 | 415.5 | 589.7 | 2.464 | 2.296 | 2.367 | 2.424 | 0.182 | 174 | 4 |
+
+One more fork of `final`, between parent 3 and final 3, stopped at 253 s with
+`No space left on device`: the host's temporary directory had filled with the spill directories
+`MmapGraphBuilder` leaves behind (on `main` as well). It measured nothing and is not in the
+table.
+
+A second measurement runs only the read-back (`Fixture64GraphPreparation --verify` over the 64
+graphs `958e69a` 1 built, `-Xmx4g -Xms2g`, parent and candidate alternating):
+
+| Arm | Wall (s) | Peak RSS (GiB) | Max file-backed (GiB) | Full GCs |
+|---|---|---|---|---|
+| parent | 60.6, 65.4, 62.6 | 2.705, 2.722, 2.885 | 0.492, 0.458, 0.500 | 0, 0, 0 |
+| `958e69a` | 63.6, 64.9, 63.4 | 2.352, 2.619, 2.287 | 0.161, 0.160, 0.160 | 4, 5, 4 |
+| parent | 83.7, 64.1, 69.2 | 2.997, 3.055, 2.718 | 0.446, 0.356, 0.544 | 0, 0, 0 |
+| final | 66.4, 67.9, 65.9 | 3.340, 2.418, 2.693 | 0.181, 0.181, 0.181 | 4, 3, 4 |
+
+**Result.** Correctness: all 64 graphs built, saved and read back in every fork in the table,
+under `-Xmx4g` with `ExitOnOutOfMemoryError`; the new tests pass and each of fifteen mutations
+of the change fails one of them.
+
+File-backed residue of closed graphs: the parent held 0.58 and 0.83 GiB at the end of two of
+its three forks and 0.36–0.54 GiB in all six read-back runs; in its third fork the collector
+kept up by itself (232 concurrent cycles, as many as the base runs, against 141 and 113) and it
+held 0.08 GiB, like the base (0.07–0.13 GiB). With the change it is 0.12–0.18 GiB in every run
+of both kinds. The first implementation asked once, about 40 s into the read-back: a young
+collection frees a graph's context and promotes its buffers, so a count that follows the
+context falls while the files stay mapped.
+
+Peak RSS: the parent's 2.61 and 2.90 GiB were the read-back with that residue; with the change
+the forks peak at 2.44–2.73 GiB (`958e69a` 2.58, 2.44; final 2.60, 2.73, 2.46) against the
+base's 2.42, 2.50 and 3.38 and the parent's third run at 2.43. What remains is G1's committed
+heap, which differs by 40% between two runs of the base alone and by up to 11% between runs of
+one version of the change, so a single pair in either direction (the review's +27%, and its −19.8%
+on the next pair, 3.30 → 2.65 GiB) measures that draw. The change removes the component #229
+added; it does not make one pair's verdict repeatable, and the read-back-only peaks, which
+start from a 2 GiB heap, show the same draw (2.29–3.34 GiB with the change, 2.71–3.06 without).
+
+CPU and wall: the host slowed by about 7% during the session (parent 578.1 and 567.7 s early,
+614.9 s late). `958e69a`: 588.9 and 596.0 s, +3.4% on the means against the two early parent
+runs. final: 630.6, 618.9 and 589.7 s; against parent 3, the parent run of the same period,
++2.6%, +0.7% and −4.1% (−0.3% on the mean), and +4.5% against the mean of all three parent
+runs. Runs of one version differ by more than that (8% for the parent, 7% for final), so the
+cost is not resolved below the 5% limit by these runs, only bounded by what the change does:
+0–4 explicit collections a fork at 0.10–0.21 s each, and more concurrent cycles once the heap
+has been shrunk. Every run of #229 (548–631 s) is below the base's 690–704 s.
+
+Query latency: not measured, and not left to measurement. `958e69a` would have asked for a
+collection whenever a server closed a replaced graph past the budget, a pause in every request
+it was serving (review of #229). `final` never asks while another mapped graph is open, so a
+process that serves graphs releases mappings exactly as it did before the change, and a process
+that opens one graph and closes it is never asked either (the graph being closed is not
+counted against the budget); both are tests. The first `final` (`46ea9b9`, the one the forks
+above ran) decided under its monitor and asked after releasing it, so a graph another thread
+opened in between was open during the request: the review saw one at 2,018 of 5,505 requests
+of an eight-thread open/close race. Decision and request are now one step under the monitor,
+which `opened` takes too; a test of that race (four threads, 20,000 lives) finds no graph open
+during any request and fails when either lock is removed. A fork opens one graph at a time on
+one thread, so the forks were not run again for it.
+
+Samples and GC logs were kept with the run and are not part of the repository's tree.
+
+**Decision: kept.** The residue of closed graphs is bounded in every run (0.12–0.18 GiB against
+up to 0.83 GiB), the CPU cost is inside the parent's own run-to-run spread, and a process that
+serves graphs is not asked for anything.
+
+### Attempt328 — check arc targets once, not per decoded row (2026-11-29)
+
+**Operation and workload:** native graph loading (`Graph::load`, the forward adjacency build),
+64 legacy-layout graphs the base built from the four pinned JARs. Not a query change.
+
+**Hypothesis.** #229 made the loader refuse an arc that points past the last node (a damaged
+`forward.graph` otherwise indexes past every per-node array, starting with the transpose's
+offsets). It searched each node's row as the row was decoded. Loading CPU on the 73-case
+pressure protocol came out 3.0%, 2.8%, 3.1% and 6.0% above the base in four pairs, the one
+difference that repeated; a per-arc branch in the hottest loop of the load would explain it.
+
+**Parent:** `ad4ee5b` plus the review fixes of this commit's predecessors (release binary
+`dbb1cc2c…`). **Base:** `70f908c` (`560f1641…`). **Candidate:** `e9bfed4b…`.
+
+**Method.** Instructions with `valgrind --tool=callgrind` for
+`graphite query fixture-android-00 "RETURN 1"` (one graph loaded, one trivial query), which
+does not depend on the host's scheduling; then load-only CPU (user plus system until the
+server answers `/api/graphs`, 64 graphs, `--load-mode MAPPED`), base and candidate
+alternating. Declared before running: keep the change if the instruction count falls and
+every corruption test still refuses what it refused.
+
+| | Instructions | Against base |
+| --- | ---: | ---: |
+| base | 632,034,710 | |
+| parent | 640,058,901 | +1.27% |
+| candidate | 633,903,296 | +0.30% |
+
+The parent's whole difference from the base was one function: the forward build, 15.8 M
+instructions in the base and 23.6 M in the parent (inlined into the `catch_unwind` closure
+the load runs it under).
+
+| Load-only CPU, s (wall, s) | base | candidate | |
+| --- | --- | --- | --- |
+| parent, four pairs | 58.69, 55.68, 53.11, 57.20 | 58.70, 54.44, 56.99, 60.26 | 0.0%, −2.2%, +7.3%, +5.4% |
+| candidate, three pairs | 57.78, 56.71, 56.18 | 56.79, 56.76, 56.23 | −1.7%, +0.1%, +0.1% |
+
+**Change.** The check runs once after the build, over the whole target array: the largest
+target decides (a loop over plain integers the compiler vectorises), and the row holding an
+offending arc is looked up only when there is one to report. The error text is unchanged.
+
+**Correctness and stability.** `an_arc_past_the_last_node_is_a_corrupt_graph_not_a_transpose_panic`
+now covers the first row, the last arc, a node without arcs and an empty graph; the 182
+storage tests and the 1,102 workspace tests pass, the CLI's corruption tests among them. The check still precedes every use of the targets.
+
+**Query p50/p95:** not a query change; the pressure protocol on the candidate passes the
+tolerance rules for all 73 cases (`docs/pr-229-acceptance.md`, section 6). **End-to-end
+time:** load wall follows the CPU above (one loader thread). **CPU:** above. **RSS:** load
+peak 3.68/3.68 → 3.69/3.66 GiB in the two orders of the protocol.
+
+**Decision: kept.** The safety check costs a quarter of what it did, measured without the
+host's noise, and refuses the same graphs. The remaining +0.30% is the rest of this PR's
+load-time checks (one label per arc, file sizes against the manifest).
+
+
+### Attempt329 — the node offset bound as one comparison (2026-11-29)
+
+**Operation and workload:** native query execution, the raw CallSite sweeps (`dense/*` and
+`broad-all-64` of the 73-case regression workload); every request spans the 64 legacy-layout
+graphs the base built from the four pinned JARs.
+
+**Hypothesis.** Attempt326 made this change and reverted it: on `shape-group-count`, timed on
+a host where two starts of one binary differ by 10%, it showed nothing. Counting instructions
+per case (the method below) says why, and where to look instead. That case never reaches
+`Graph::node_offset` in a loop (parent +0.02% against the base); the sweeps do, once per
+record, and they are the cases the parent executes 3.2% to 4.1% more instructions for. #229's
+bound on the stored offset (`stored <= 0 || stored > nodedata.len()`) is two tests where the
+base had one; `(stored as u64).wrapping_sub(1) < len` says the same in one, since zero and a
+negative offset wrap past any length.
+
+**Parent:** `78762ca` (release binary `e9bfed4b…74758c`; `d658240` has the same Rust
+sources). **Base:** `70f908c` (`560f1641…fb3342`). **Candidate:** `6699d22e…068646`.
+
+**Method.** Declared before the runs. `graphite serve` over the 64 graphs under
+`valgrind --tool=callgrind --instr-atstart=no`, instrumentation switched on once the server
+is ready. Each of the 73 cases is requested once unmeasured, then five times at concurrency 1,
+each between `callgrind_control --zero` and `--dump`: a request's count is every instruction
+every server thread executed for it, which no scheduler moves. A case's figure is the median
+of its five. The response bytes of all six requests of a case are hashed and compared across
+arms. Keep the change if the sweep cases fall and every corruption test refuses what it
+refused. (Instruction counts say what the engine does; they are not latency, which the
+repeated pressure protocol of `docs/pr-229-acceptance.md`, section 6, measures on the
+cumulative candidate.)
+
+All 73 cases returned identical bytes in every arm and every repeat. Five requests of one
+case differ by 0.0% for the heavy cases and by a few percent for those under a million
+instructions, where the allocator's state shows.
+
+| Group (cases), median over its cases against the base | parent | candidate |
+| --- | ---: | ---: |
+| `dense/*` (10) | +3.70% | +2.57% |
+| `broad-all-64` (1) | +3.18% | +2.25% |
+| `zero/*` (10) | +7.34% | +8.30% |
+| `targeted/*` (10) | +1.63% | +2.12% |
+| other `shape-*`/`schema-*` under 100 M instructions (35) | +1.26% | +1.27% |
+| the four over 300 M (`shape-group-count`, `shape-with-aggregate`, `shape-count-traversal`, `schema-relationship-histogram`) | −0.43% | −0.43% |
+| all 73: median; cases above +1%; sum of the medians (base 5,541.9 M) | +1.54%; 54; 5,511.1 M | +1.69%; 51; 5,509.4 M |
+
+`dense/global-wide-class-pair` sweeps 131,072 CallSite records. Per request: base 15.084 M,
+parent 15.698 M, candidate 15.541 M. The lookup and the record read, by function:
+
+| | sweep closure | out of line | per record |
+| --- | ---: | ---: | ---: |
+| base | 6,687,783 | 2,695,217 (the record read) | 71.6 |
+| parent | 7,212,071 | 2,695,217 (`node_offset`, holding the record read) | 75.6 |
+| candidate | 7,212,071 | 2,563,743 | 74.6 |
+
+**Change.** One unsigned comparison in `Graph::node_offset`; the values refused are the same.
+
+**Correctness and stability.** `a_node_offset_past_the_node_data_names_no_record` now damages
+the stored offset seven ways (zero, −1, the negated offset, `i64::MIN`, one past the data,
+`i64::MAX / 2`, `i64::MAX`) and expects no record, no tag and no node for each, and keeps
+three offsets that do name a position (the node's own, the data's last byte, the first).
+With `<=` for `<` it fails on the offset one past the data; with the base's zero test alone
+it fails on −1. The 1,102 workspace tests pass; clippy and fmt are clean.
+
+**Query p50/p95, end-to-end time, CPU, RSS:** measured on the cumulative candidate
+(Attempt331) by the repeated pressure protocol, `docs/pr-229-acceptance.md`, section 6.
+
+**Decision: kept.** All 11 sweep cases execute fewer instructions than the parent (one per
+record in the lookup); nothing else moves beyond the spread of five requests. It does not
+bring the sweeps back to the base: the closure still runs 524,288 instructions more, four a
+record, which is not this function's arithmetic (Attempt331).
+
+### Attempt330 — a connection clones the router; it does not convert every route (2026-11-29)
+
+**Operation and workload:** HTTP serving of every request. The pressure harness, like any
+client that sends `Connection: close`, opens a connection per request, so a per-connection
+cost is a per-request cost for all 73 cases over the 64 graphs.
+
+**Hypothesis.** The parent executes about 33,000 instructions more than the base for a
+zero-hit request (the ten `zero/*` cases: +7.3%, on 0.42 to 0.46 M), and the same excess on
+every small case; in the request examined by function, 9,000 of it is on the thread that
+runs the query and the rest in the HTTP layer and the allocator behind it. Handed a `Router`,
+`axum::serve` calls `Router::with_state(())` for every connection, which converts every route
+again (`MethodRouter::with_state` per route, the `HashMap<RouteId, Endpoint>` rebuilt, an
+allocation per endpoint): work proportional to the number of routes, and #229 added routes
+(the capabilities document, the two wiring views). Handed `into_make_service()`, a connection
+gets `Router::clone`, one reference count, and every request is served by the routes built
+once at startup, which `routes::router` already converts with its `with_state`.
+
+**Parent:** Attempt329 (`6699d22e…068646`). **Base:** `70f908c`. **Candidate:**
+`53296081…7c9a6f`. **Method:** Attempt329's.
+
+| Group (cases), median over its cases against the base | parent | candidate |
+| --- | ---: | ---: |
+| `zero/*` (10) | +8.30% | −19.13% |
+| `targeted/*` (10) | +2.12% | −4.59% |
+| `dense/*` (10) | +2.57% | +1.96% |
+| other `shape-*`/`schema-*` under 100 M instructions (35) | +1.27% | −3.03% |
+| the four over 300 M | −0.43% | −0.45% |
+| all 73: median; cases above +1%; sum of the medians (base 5,541.9 M) | +1.69%; 51; 5,509.4 M | −3.19%; 10; 5,500.6 M |
+
+Every one of the 73 cases executes fewer instructions than under the parent; the median
+difference is 117,829 instructions a request, which is also what the base spends on the
+conversion: `zero/global-wide-class-pair` is 0.420 M in the base, 0.459 M in the parent and
+0.345 M here. The ten cases still above +1% are sweeps: nine `dense/*` and `broad-all-64` (Attempt331).
+
+**Change.** `axum::serve(listener, app.into_make_service())` in `serve`.
+
+**Correctness and stability.** The routes, layers and handlers are the same objects; all 73
+responses are byte-identical to the base's in every repeat. A request on a kept
+connection is unchanged, so nothing was moved from the connection to the request: a
+zero-hit request over 8 graphs on one HTTP/1.1 connection is 254,368 instructions under the
+parent and 254,514 here (medians of seven). The 1,102 workspace tests pass, and the suites
+that drive a live server (`parity.py`, 1,057 of 1,057 against the Kotlin server;
+`mcp-smoke.py`, 41 checks; `wiring-e2e.py`) pass on the cumulative candidate.
+
+**Query p50/p95, end-to-end time, CPU, RSS:** on the cumulative candidate, section 6 of the
+acceptance document.
+
+**Decision: kept.** Fewer instructions for every case, and below the base for 62 of them: the
+base paid this conversion too. The cost no longer grows with the number of routes.
+
+### Attempt331 — keep the node offset lookup in the scan's loop (2026-11-29)
+
+**Operation and workload:** as Attempt329: the raw CallSite sweeps, every request over the 64
+graphs.
+
+**Hypothesis.** After Attempt329 the lookup itself is one instruction cheaper than the
+base's, and the sweep still runs four more a record: the closure of `sweep_call_sites` is
+7,212,071 instructions against the base's 6,687,783 for 131,072 records, exactly 524,288
+more. The source of the scan is byte-identical to the base's, so the difference is the
+compiler's: in the base it inlined `node_offset` into the closure and called the record read;
+since #229 gave `node_offset` its bound it calls `node_offset` instead (with the record read
+inlined behind it), a call and a return per record where there was a compare. `#[inline]` is
+a hint the bound tipped; `#[inline(always)]` is not one.
+
+**Parent:** Attempt330 (`53296081…7c9a6f`). **Base:** `70f908c`. **Candidate:**
+`8d452661…e37566`. **Method:** Attempt329's.
+
+| `dense/global-wide-class-pair`, 131,072 records | sweep closure | out of line | per record | request |
+| --- | ---: | ---: | ---: | ---: |
+| base | 6,687,783 | 2,695,217 | 71.6 | 15.084 M |
+| #229 before Attempt329 | 7,212,071 | 2,695,217 | 75.6 | 15.698 M |
+| parent | 7,212,071 | 2,563,743 | 74.6 | 15.443 M |
+| candidate | 9,178,151 | none | 70.0 | 14.797 M |
+
+| Group (cases), median over its cases against the base | parent | candidate |
+| --- | ---: | ---: |
+| `dense/*` (10) | +1.96% | −1.89% |
+| `broad-all-64` (1) | +1.39% | −2.66% |
+| `zero/*` (10) | −19.13% | −18.59% |
+| `targeted/*` (10) | −4.59% | −4.62% |
+| other `shape-*`/`schema-*` under 100 M instructions (35) | −3.03% | −3.15% |
+| the four over 300 M | −0.45% | −0.45% |
+| all 73: median; cases above +1%; sum of the medians (base 5,541.9 M) | −3.19%; 10; 5,500.6 M | −3.57%; 0; 5,494.0 M |
+
+One case is above the base, by 0.24% (`shape-skip`, whose five requests spread by 4%); 72
+are below it, 66 by more than 1%. Against #229 as it stood (`78762ca`: 54 cases above +1%,
+median +1.54%), every case executes fewer instructions.
+
+Loading is not changed by it: one graph loaded and `RETURN 1` answered is 632,055,324
+instructions in the base, 633,903,585 in `78762ca` and 634,068,411 here (+0.32% and +0.29%
+against the base; the 164,826 between the last two are in `memcpy` and rayon's work stealing,
+which vary by that much between two runs of one binary). The binary grows by 1,312 bytes.
+
+**Correctness and stability.** No behaviour changes; Attempt329's test and the 1,102 workspace
+tests pass, and the 73 responses are byte-identical to the base's.
+
+**Query p50/p95, end-to-end time, CPU, RSS.** The repeated pressure protocol with its A/A
+control (`docs/pr-229-acceptance.md`, section 6; declared before it ran: four rounds, each the
+base against a byte-identical copy of itself and against this candidate, in both orders, 73
+cases over the 64 graphs at concurrency 4) on this binary. No case is slower in all eight
+cells at p50 or at p95, in the pressure stage or the isolated one, and none is in the control;
+one case is faster in all eight at pressure p50 and one at isolated p95. Per round, the cases
+slower in both orders number 6, 6, 14 and 24 at pressure p50 against the control's 19, 7, 21
+and 17, and 7, 17, 23 and 25 at p95 against 20, 16, 21 and 17. The median over cases of the
+per-case median difference is −0.092 ms at pressure p50 (control −0.020 ms) and −0.106 ms at
+p95 (control +0.121 ms). Load CPU differs between the two arms of a run by −7.4% to +8.7%
+(control: −9.9% to +12.1%), following the order the arms ran in; peak RSS by at most 0.6%
+in every run.
+
+**Decision: kept.** The sweep is back under the base's instruction count with the bound in
+place. What the three attempts show together: a per-record or per-request cost of a few
+instructions is invisible to a latency comparison on a host that cannot hold still and plain
+in a count, per case, of what the engine executed.
+
+### Attempt332 — the request body is parsed once (2026-11-29)
+
+**Operation and workload:** the three Cypher routes of the HTTP service (`/api/cypher`,
+`/api/graphs/{id}/cypher`, `/api/cypher/graphs`); every request of the 73-case workload.
+
+**Hypothesis.** Attempt330 removed what a connection costs, and a client that keeps its
+connection never paid that. On a kept connection the candidate still executes about 24,000
+instructions more than the base for a zero-hit request over 8 graphs (230,000 → 255,000),
+6,500 of them in the handler before the query runs. Each reader of the JSON body
+(`read_dialect`, `read_query`, `read_timeout`) parses the body for itself, query text
+included: three parses in the base, and #229's `read_offset` made it four (five on the
+graph-selecting route, which parsed once more for its own fields). One parse, whose fields
+every reader takes, is less than the base did.
+
+**Parent:** Attempt331 (`8d452661…e37566`). **Base:** `70f908c` (`560f1641…fb3342`).
+**Candidate:** `17a734e2…9add431`. **Method.** Attempt329's counting, on one kept connection
+(HTTP/1.1 keep-alive, three unmeasured requests, then seven counted), `zero/global-wide-four-
+properties` over every eighth graph of the corpus, by function; and the 64-graph, 73-case
+count of the cumulative candidate under Attempt333.
+
+| One request on a kept connection, 8 graphs | whole request (median of 7) | the handler, inclusive |
+| --- | ---: | ---: |
+| base | 230,800 | 26,984 |
+| parent | 255,334 | 33,454 |
+| candidate | 233,541 | 15,194 |
+
+**Change.** `BodyFields::parse` once per request in each of the three handlers; the four
+readers take the parsed fields. A body with no fields (blank, not JSON, JSON that is not an
+object) leaves every reader to the query string, as each parse did.
+
+**Correctness and stability.** `every_reader_takes_its_field_from_the_one_parse_or_from_the_query_string`
+holds the four readers to one body and to seven field-less ones, with a null field and a
+field of the wrong type; the readers' earlier tests are unchanged in what they assert. The
+1,103 workspace tests pass; `parity.py` (1,057 of 1,057 against the Kotlin server), the two
+CLI differentials (238 of 238 each), `mcp-smoke.py` (41) and `wiring-e2e.py` pass on the
+cumulative candidate.
+
+**Query p50/p95, end-to-end time, CPU, RSS:** on the cumulative candidate
+(`docs/pr-229-acceptance.md`, section 6).
+
+**Decision: kept.** The handler does less than half of what the base's did, for every
+request, kept connection or not.
+
+### Attempt333 — a branch that is read once gives its clauses to that read (2026-11-29)
+
+**Operation and workload:** Cypher execution, once per graph a request executes on; every
+request of the 73-case workload over the 64 graphs.
+
+**Hypothesis.** #229's UNION paging reads a deduplicating branch again with a larger window
+when its first window held too few distinct rows, so the branch loop clones the branch's
+clauses before each read. It does so for every query, UNION or not, and `execute` runs per
+graph: a copy and a drop of the whole query, WHERE tree included, for each of up to 64 graphs
+of a request, where the base moved the clauses into their one read. Only a branch the union
+deduplicates under a window can be read twice; every other one can give its clauses away.
+
+**Parent:** Attempt332 (`17a734e2…9add431`). **Base:** `70f908c`. **Candidate:**
+`ea2351fc…ae30816`. **Method:** Attempt332's kept-connection count by function, and
+Attempt329's 64-graph count of all 73 cases.
+
+| One request on a kept connection, 8 graphs | whole request (median of 7) | `Expr::clone`, inclusive |
+| --- | ---: | ---: |
+| base | 230,800 | 40,258 |
+| parent | 233,541 | 51,402 |
+| candidate | 219,444 | 40,258 |
+
+| 64 graphs, group (cases), median over its cases against the base | Attempt331 | parent | candidate |
+| --- | ---: | ---: | ---: |
+| `zero/*` (10) | −18.59% | −23.52% | −25.42% |
+| `targeted/*` (10) | −4.62% | −5.09% | −6.56% |
+| `dense/*` (10) | −1.89% | −2.10% | −1.74% |
+| other `shape-*`/`schema-*` under 100 M instructions (35) | −3.15% | −3.49% | −3.44% |
+| the four over 300 M | −0.45% | −0.46% | −0.45% |
+| all 73: median; cases above the base; sum of the medians (base 5,541.9 M) | −3.57%; 1; 5,494.0 M | −3.58%; 0; 5,492.8 M | −4.05%; 0; 5,493.1 M |
+
+The parent (Attempt332 alone) executes fewer instructions than Attempt331 for 61 of the 73
+cases, a median of 12,641 a request. The candidate executes fewer than the parent for 44, a
+median of 3,354, and 10,680 for the ten zero-hit cases. The sweeps do not show it: their five
+requests spread by up to 1.8% with the allocator's state, more than a clone of the query
+costs them, and the minimum of five is within 0.3% of the parent's for each of the eleven.
+
+**Change.** In `Executor::execute_clauses_seeded`'s branch loop, the clauses are cloned only
+for a branch that can be read again (`deduplicated[i]` under a page window); any other is
+moved into its read, as in the base.
+
+**Correctness and stability.** The UNION paging contract tests
+(`backend/cypher/tests/union_paging.rs`: every window a prefix of the unwindowed result, over
+generated queries with each operator chosen independently) exercise the branch that is read
+again: with its clone taken away they panic on the second read (two of the seven named in
+the first lines of the failure), and with it they pass. The 1,103 workspace tests, the
+238-case CLI differentials on both fixtures and `parity.py` pass. All 73 responses are byte-identical to the base's in
+every repeat.
+
+**Query p50/p95, end-to-end time, CPU, RSS.** The repeated pressure protocol with its A/A
+control, run a second time on this binary, the cumulative candidate
+(`docs/pr-229-acceptance.md`, section 6). No case is slower in all eight cells at p50 or at
+p95 in either stage; the control has one (`shape-null-check` at pressure p95: a binary
+against its own copy). Three cases are faster in all eight at the pressure stage (one at p50,
+two at p95) and two at isolated p50. Per round, the cases slower in both orders number 10, 6,
+11 and 19 at pressure p50 (control 6, 11, 8 and 8) and 12, 13, 20 and 14 at p95 (control 10,
+19, 12 and 10). The median over cases of the per-case median difference is −0.110 ms at
+pressure p50 and −0.025 ms at p95; the control's are −0.231 and −0.479 ms, so in this
+execution the copy of the base came out further ahead of the base than the candidate did,
+which is the size of what the protocol attributes to nothing. By the tolerance rules of
+`CLAUDE.md` every round passes all 73 cases at p50 and at p95. Load CPU differs between the
+arms of a run by −10.8% to +8.8% (control −11.8% to +5.0%); peak RSS by at most 0.6% in
+every run.
+
+**Decision: kept.** The clone is gone from every query but a windowed, deduplicating UNION,
+which needs it. With the five attempts every one of the 73 cases executes fewer instructions
+than the base (by 0.03% to 35.31%, median 4.05%), where #229 before them executed more for 67.
+
+### Attempt334 — the node data's length is kept beside it (2026-11-30)
+
+**Operation and workload:** Cypher execution; the six `complex` cases of the benchmark harness
+(`graphite-benchmark local-query --workload complex`: roll-ups over every CallSite, one- and
+two-hop DATAFLOW counts), each over every loaded graph. They are the slowest multi-graph
+queries the harness has (about 5 to 16 s over the 64 graphs at concurrency 1) and were outside the
+73-case counts of Attempts 329 to 333.
+
+**Hypothesis.** The review's comparison of release assets had `bi-dataflow-optional-sinks` 3
+to 4% slower on #229 than on the base, and the first matched local runs here did not rule it
+out. Counted per function, three of the six cases execute the same instructions as
+the base everywhere but in two functions: `partition_node_offset` (34 instructions a CallSite
+in the base, 45 in the parent) and `Graph::call_site_scalar_strings` (17, 22.4). Both call
+`Graph::node_offset`, which since Attempt329 bounds the stored offset by
+`self.nodedata.len()`. `nodedata` is a `Bytes`, and its length is only reachable by slicing
+the map again: the variant, the range check, the map's own length. Attempt331 made the lookup
+`#[inline(always)]`, which lets a scan's loop hoist that slice; a caller that is itself
+called once per node cannot, and pays it per node. The length never changes after load, so
+it is kept in a field beside the bytes and the bound is one load and one comparison.
+
+**Parent:** `2e68eda` (`d357b142…69eb2e07`). **Base:** `70f908c` (`560f1641…fb3342`).
+**Candidate:** `0e65b971…177af696`. All built here by
+`cargo build --release --locked -p graphite-cli`, rustc 1.97.0. **Method:** as Attempt329's,
+`graphite serve` under `valgrind --tool=callgrind --instr-atstart=no` over 8 of the 64
+legacy-layout graphs the base built (every eighth of `graphs.tsv` `0ff097e6…980eed`), each
+case requested once unmeasured and once between a zeroing of the counters and a dump, one
+callgrind process on the host at a time. That last condition is part of the method: the same
+binary counted 0.45% more for `bi-caller-dependency-rollup` while four callgrind processes
+and a release build shared the four cores, because a server that waits executes
+instructions too; those counts were set aside.
+
+| Case, 8 graphs, one request | base | parent | candidate |
+| --- | ---: | ---: | ---: |
+| `bi-caller-dependency-rollup` | 4,229,881,718 | 4,244,453,705 (+0.345%) | 4,236,816,994 (+0.164%) |
+| `bi-global-target-support` | 4,958,795,413 | 4,970,620,029 (+0.238%) | 4,963,751,204 (+0.100%) |
+| `bi-two-hop-dataflow` | 8,375,672,765 | 8,387,917,608 (+0.146%) | 8,395,803,688 (+0.240%) |
+| `bi-dataflow-degree-histogram` | 7,126,333,987 | 7,127,060,184 (+0.010%) | 7,139,838,776 (+0.190%) |
+| `bi-dataflow-optional-sinks` | 13,031,510,059 | 13,068,479,148 (+0.284%) | 13,068,528,755 (+0.284%) |
+| `bi-dependency-co-use` | 3,210,083,715 | 3,222,943,449 (+0.401%) | 3,215,027,478 (+0.154%) |
+
+| Function, instructions of its own in one request | base | parent | candidate |
+| --- | ---: | ---: | ---: |
+| `partition_node_offset`, in each of the three roll-ups (652,363 CallSites) | 22,180,342 | 29,356,335 | 22,180,342 |
+| `Graph::call_site_scalar_strings`, the same three | 11,090,464 | 14,619,248 | 11,090,464 |
+| `Graph::node_tag`, `bi-two-hop-dataflow` | 50,434,829 | 51,607,732 | 51,607,732 |
+| libc `memcmp`, `bi-caller-dependency-rollup` (the same calls in every arm) | 51,491,179 | 53,459,014 | 55,223,532 |
+| libc `memcmp`, `bi-two-hop-dataflow` (the same calls in every arm) | 141,735,089 | 150,263,901 | 158,132,317 |
+
+The two functions the hypothesis names are back at the base's count to the instruction, which
+is 10.7 M of the parent's 14.6 M over the base in the roll-up. `node_tag` keeps one
+instruction a call over the base, the comparison itself. The totals do not come back as far
+as the functions do, and the two traversal cases rise against the parent: by function, all of
+that is libc's `memcmp` and jemalloc's extent bookkeeping, which execute a different number of
+instructions for the same calls depending on the addresses the process happens to hold
+(`memcmp`: 3,905,760 calls from `add_provenance_id` in every arm of the two-hop case, 141.7 M
+to 158.1 M instructions). A total of these cases is therefore good to about 0.2% between two
+processes, and a per-function count is what attributes a change.
+
+**Change.** `Graph::nodedata` is a `NodeData { bytes, len }` built from the `Bytes` in one
+place (`From<Bytes>`); `node_offset` compares against `len`. Every other reader sees the same
+slice through `Deref`.
+
+**Correctness and stability.** The bound refuses what it refused: with the length 64 bytes
+too long `a_node_offset_past_the_node_data_names_no_record` fails, and with it 64 bytes short
+that test, the importer round trip and one more fail. The workspace tests (1,106 with the two
+Attempt335 adds), clippy and rustfmt pass; the six responses are byte-identical in every arm.
+
+**Loading.** Unchanged: four graphs loaded to readiness execute 44,034,068,262 instructions
+(parent 44,034,103,097, base 43,917,153,017) on the base-built graphs and 44,015,509,184
+(parent 44,015,363,464, base 43,896,961,426) on the same four as v2.15.0 built them.
+
+**Query p50/p95, end-to-end time, CPU, RSS.** Measured on the cumulative candidate of
+Attempts 334 to 336 by the declared four-arm protocol recorded with Attempt336.
+
+**Decision: kept.** It removes a per-node cost #229 added and the counts show nothing else
+moving in the engine.
+
+### Attempt335 — an optional count reads its short rows in order and finishes each group from a row that has the keys (2026-11-30)
+
+**Operation and workload:** Cypher execution of `OPTIONAL MATCH (a)-[:DATAFLOW]->(b) WITH
+a.graphId AS graph, a AS source, count(b) AS degree` over native graphs (the compact path of
+`optional_groups.rs`); `bi-dataflow-optional-sinks` of the harness's `complex` workload, the
+slowest query it has (about 15.5 s over the 64 graphs at concurrency 1), and the one the
+review's comparison had slower.
+
+**Hypothesis.** The source of this path is the base's, byte for byte, and Attempt334 leaves
+its count where the parent's was (+0.28% over the base, which by function is
+`indexmap`'s `insert_unique` no longer inlined into `consume`, libc and the allocator). What
+the path does per CallSite is the same in every arm, and most of it is not counting: 20,000
+instructions a CallSite for the request, of which the fused clause spends 3,676 finishing a
+group and 1,971 counting a row (the parent's figures). Three things in it are work the result
+does not need:
+
+- *Five hashed lookups a seed.* The rows it reads hold the source, the provenance and at
+  most the target, and an `IndexMap` of two or more entries hashes a name (SipHash) before
+  it compares one key: `contains_key(target)`, `contains_key(weight)` and `get(source)` at
+  admission, `get(source)` and `get(target)` at the count. A row this short answers by
+  comparing its keys in order.
+- *A row built from its pairs per group.* `Row::from` of three pairs hashes three names,
+  the provenance is then inserted (a fourth hash, and the table grows for it), and the
+  group's own provenance row is dropped. Every finished row has the same keys in the same
+  order, so a copy of a row that already has them hashes nothing; its values are set by
+  position and the provenance is moved out of the group, not cloned.
+- *A null written into every sink's row.* A seed no edge leaves had the target inserted as
+  null (a `String`, a hash, an insertion) so that the count could read it back as zero.
+
+**Parent:** Attempt334 (`0e65b971…177af696`). **Base:** `70f908c`. **Candidate:**
+`487d1610…263ae1ac` (`cargo build --release --locked -p graphite-cli`, rustc 1.97.0).
+**Method:** Attempt334's (8 graphs, one callgrind process at a time): 652,363 CallSites,
+392,918 of their DATAFLOW edges, 259,445 sinks.
+
+| `bi-dataflow-optional-sinks`, one request, 8 graphs | base | parent | candidate |
+| --- | ---: | ---: | ---: |
+| whole request | 13,031,510,059 | 13,068,528,755 | 10,926,139,460 |
+| the fused clause (`try_execute`, inclusive) | 7,842,067,984 | 7,872,194,668 | 5,748,227,403 |
+| of it, finishing the groups | 2,398,017,607 | 2,398,317,016 | 1,142,539,406 |
+| of it, counting the rows (both callers) | 1,265,767,475 | 1,286,088,113 | 957,851,196 |
+| a sink's null written into its row | 92,881,310 | 92,881,310 | 0 |
+| the seed match before the clause | 1,963,009,543 | 1,960,399,728 | 1,944,659,911 |
+| the projection after it | 3,224,068,361 | 3,233,637,158 | 3,231,644,375 |
+
+| Case, 8 graphs, one request | base | parent | candidate |
+| --- | ---: | ---: | ---: |
+| `bi-caller-dependency-rollup` | 4,229,881,718 | 4,236,816,994 (+0.164%) | 4,235,750,799 (+0.139%) |
+| `bi-global-target-support` | 4,958,795,413 | 4,963,751,204 (+0.100%) | 4,959,377,820 (+0.012%) |
+| `bi-two-hop-dataflow` | 8,375,672,765 | 8,395,803,688 (+0.240%) | 8,340,036,062 (−0.425%) |
+| `bi-dataflow-degree-histogram` | 7,126,333,987 | 7,139,838,776 (+0.190%) | 7,104,781,724 (−0.302%) |
+| `bi-dataflow-optional-sinks` | 13,031,510,059 | 13,068,528,755 (+0.284%) | 10,926,139,460 (−16.156%) |
+| `bi-dependency-co-use` | 3,210,083,715 | 3,215,027,478 (+0.154%) | 3,212,083,074 (+0.062%) |
+
+The request executes 2,105 M fewer instructions than the base, 16.2%: a group is finished in
+1,751 where it took 3,676, a row counted in 1,468 where it took 1,971, and the admission
+lookups (462.5 M in the base and the parent) no longer appear as calls. The two traversal
+cases move by 0.5 to 0.7% against the parent although nothing they execute was edited: with
+this change the compiler inlines the drop of a row into the matcher (`drop_glue` of a row,
+147.7 M of its own in the parent's two-hop request, is gone as a function and the matcher's
+functions hold 107 M more). That is the compiler's doing in either direction and is not
+claimed. What remains over the base in the three roll-ups is inside jemalloc and `memcmp`
+(Attempt334's record).
+
+**Change.** `short_get` (a row of at most four entries is compared key by key, a longer one
+asks the map) replaces the five lookups; `finish` copies one of two template rows (with and
+without the provenance key), sets `graph`, `source` and `degree` by position and moves the
+provenance out of the group with `swap_remove`; an unmatched seed is counted by
+`consume_unmatched` with an increment of zero, without touching its row. The generic path
+(any other projection, a property graph, a work budget) is untouched.
+
+**Correctness and stability.** The path's existing differentials compare it with the
+streaming path and with the original clause boundaries; two tests are added.
+`a_short_row_answers_a_lookup_as_the_map_does` holds `short_get` to the map on every length
+on both sides of the bound, every position and absent keys.
+`compact_counts_read_rows_of_any_width_and_decline_what_the_original_declines` runs seeds of
+one to seven bindings with the source first, in the middle and last, with and without
+provenance, duplicated, matched and sinks, against both references, checks the keys and
+their order in every finished row, and checks that a seed already binding the target or
+carrying a weight is declined wherever that key sits. Six mutations each fail at least two
+tests: a lookup that finds another key, a wide row that answers nothing, the provenance
+dropped, a sink counted as one, two columns exchanged, the provenance placed first. The
+1,106 workspace tests, clippy and rustfmt pass; so do the 991 tests of the four Rust crates
+in release with every fixture variable CI sets, `parity.py` (1,057 checks against the Kotlin
+server), `mcp-smoke.py` (41), the 238-case CLI differential on both fixtures and
+`completeness-e2e.py`. The six responses are byte-identical to the base's.
+
+**Loading.** Not on this path: 44,034,193,401 instructions for four base-built graphs
+(Attempt334 44,034,068,262) and 44,015,402,090 for the v2.15.0-built four (44,015,509,184).
+
+**Query p50/p95, end-to-end time, CPU, RSS.** Measured on the cumulative candidate of
+Attempts 334 to 336 by the declared four-arm protocol recorded with Attempt336.
+
+**Decision: kept.**
+
+### Attempt336 — the optional count's group table is sized once (2026-11-30)
+
+**Operation and workload:** as Attempt335: the compact optional count,
+`bi-dataflow-optional-sinks`.
+
+**Hypothesis.** The groups are an `IndexMap` keyed by the source node that starts empty and
+grows by doubling: each doubling rehashes the index table and moves every group into a
+vector twice the size, on fresh pages. A seed starts at most one group, and the seeds are
+counted before the first is read, so the table can be reserved once. The moves are `rep
+movs` copies an instruction count barely sees; the rehash and the page faults it does see.
+
+**Parent:** Attempt335 (`487d1610…263ae1ac`). **Base:** `70f908c`. **Candidate:**
+`835b0055…7cbe8a18`. **Method:** Attempt334's count on 8 graphs; and, as a diagnostic of
+what the count cannot see, one server per binary over the 64 base-built graphs answering the
+case four times at concurrency 1, with the server's minor faults and user and system time
+per request from `/proc/<pid>/stat` (the first request of a server also faults the graphs
+in and is listed apart).
+
+| `bi-dataflow-optional-sinks` | parent | candidate |
+| --- | ---: | ---: |
+| instructions, one request, 8 graphs | 10,926,139,460 | 10,877,420,833 (−0.446%) |
+| of them, rehashing the group table | 35,392,347 | 112 |
+| minor faults, 64 graphs, requests 2 to 4 | 1,275,666; 1,275,406; 1,254,919 | 1,220,055; 1,223,304; 1,168,635 |
+| system seconds, the same requests | 2.51; 2.52; 2.55 | 2.37; 2.20; 2.17 |
+| user seconds, the same requests | 12.89; 12.79; 12.49 | 12.68; 11.86; 12.52 |
+| first request: minor faults; system seconds | 1,567,057; 4.02 | 1,468,341; 3.72 |
+| VmHWM after the four requests, kB | 9,792,572 | 9,819,828 |
+
+| Case, 8 graphs, one request | base | parent | candidate |
+| --- | ---: | ---: | ---: |
+| `bi-caller-dependency-rollup` | 4,229,881,718 | 4,235,750,799 (+0.139%) | 4,233,033,380 (+0.075%) |
+| `bi-global-target-support` | 4,958,795,413 | 4,959,377,820 (+0.012%) | 4,959,140,517 (+0.007%) |
+| `bi-two-hop-dataflow` | 8,375,672,765 | 8,340,036,062 (−0.425%) | 8,358,768,055 (−0.202%) |
+| `bi-dataflow-degree-histogram` | 7,126,333,987 | 7,104,781,724 (−0.302%) | 7,109,772,224 (−0.232%) |
+| `bi-dataflow-optional-sinks` | 13,031,510,059 | 10,926,139,460 (−16.156%) | 10,877,420,833 (−16.530%) |
+| `bi-dependency-co-use` | 3,210,083,715 | 3,212,083,074 (+0.062%) | 3,203,190,398 (−0.215%) |
+
+The rehash is gone and a request touches 52,000 to 86,000 fewer pages (210 to 350 MB) and
+spends 0.14 to 0.38 s less in the kernel. The peak resident size of the server is 0.28%
+higher in this one pair, which one process against another does not attribute. The other
+five cases execute nothing that was edited; their totals move by up to 0.28% against the
+parent, as two processes do (Attempt334's record).
+
+**Change.** `try_execute` calls `try_reserve(rows.len())` on the group table before it reads
+the first seed. The reservation is a bound, not a size: pages the groups do not reach are
+never touched, and a reservation the allocator refuses leaves the table growing as it did.
+
+**Correctness and stability.** Nothing the path answers depends on a capacity; its
+differentials (Attempt335) include 2,051 seeds of two groups, a bound a thousand times the
+table. The 1,106 workspace tests, clippy and rustfmt pass, and the six responses are
+byte-identical to the base's.
+
+**Query p50/p95, end-to-end time, CPU, RSS.** Measured on the cumulative candidate (this
+binary, arm D) against the base (A), a byte-identical copy of the base (A') and the parent of
+Attempt334 (B, `2e68eda`), by protocols declared before their first runs;
+`docs/pr-229-acceptance.md`, section 6, has every table. The concurrency-1 protocol this
+record first named was declared and never run: the review's finding was at concurrency 4, so
+that was measured, on what this host can hold (15 GiB kills the base server in the six cases
+over 64 graphs).
+
+- *Concurrency 4, every fourth graph of the v2.15.0-built corpus, all six cases, 400 samples
+  per case and arm.* `bi-dataflow-optional-sinks`: p50 4796 → 4226 ms (−11.90%), p95 5373 →
+  4789 ms (−10.87%), below the base in all four blocks, PASS on both; the parent is +40 and
+  +165 ms. The other five: none FAIL, pooled p50 −41 to −8 ms, p95 −105 to +27 ms (the control
+  −38 to −4 and −111 to +39). Pressure-stage server CPU −7.18% to −2.81% per block (PASS at
+  5%), minor faults −6.68% to −6.22%.
+- *Peak anonymous RSS of that stage.* Above the base in all four blocks (+1.80% to +13.05%),
+  under the one request order all 16 runs shared; under four other orders, above it in one of
+  four (−6.76% to +4.76%, median −4.82%; INDETERMINATE at 5%, PASS at 10%). The excess does
+  not recur under other orders; why it occurred under the first is not shown.
+- *Concurrency 4, all 64 graphs, the four cases that fit four at a time, 240 samples per case
+  and arm, a different order per block.* D is below the base at the pooled p50 and p95 of all
+  four (p50 −237 to −63 ms, p95 −588 to −119 ms), PASS at p50, PASS or INDETERMINATE at p95;
+  server CPU and highest RssAnon PASS at 5%.
+- *The 73 cases, counted.* Every case below the base (median −4.30%); against Attempt333 the
+  two large traversals −1.75% and −1.76%, eight `dense/*` sweeps +0.6% to +1.6%, where the
+  sweep is now the base's to the instruction (Attempt334 changed what the compiler inlines
+  there).
+
+Not established: the review's own measurement of this binary on its host has three of the
+six cases slower than the base at concurrency 4 over 64 graphs with all six in the mix. None
+of the runs above shows it, and none of them is that run.
+
+**Decision: kept.** The rehash and the faults are gone, and under concurrency the path is
+about 11% faster than the base with nothing else slower beyond the tolerance on this host.
+
+### Attempt337 — a row of a few bindings is looked up in order wherever a query asks it by name (2026-11-30)
+
+**Operation and workload:** Cypher execution, every lookup of a variable in a binding row: the
+evaluator, the matcher, the provenance of a row, the two fused count paths and the
+projection. The six `complex` cases of the harness, each over every loaded graph.
+
+**Hypothesis.** The review's measurement of `649ab7f` on its host has
+`bi-caller-dependency-rollup`, `bi-global-target-support` and `bi-two-hop-dataflow` slower
+than the base at concurrency 4 over 64 graphs, which no run on this host shows and no count
+explains: at `649ab7f` those three execute the base's instructions to within 0.2%. Whatever
+that is, they execute a great deal that is not their answer: a binding row is an
+`IndexMap<String, Value>`, which hashes a name with SipHash before comparing a key once the
+row holds two entries, and every stage asks a row for its variables by name. By function, in
+one two-hop request over 8 graphs: 4.9 M `get` calls from the fused path and the provenance
+(3.5 M of them hashing), 1.2 M from the matcher, about 1.3 B of 8.4 B instructions in those
+lookups, for names of one to twenty bytes in rows of three or four entries. Attempt335 answered that for the optional count with
+a lookup that compares a short row's keys in order; the same lookup belongs wherever a row
+is asked by name.
+
+**Parent:** Attempt336 (`835b0055…7cbe8a18`, `649ab7f`; the two commits of documents after it
+change no code). **Base:** `70f908c`. **Candidate:** `9d2df4e5…f8c867c1`. **Method:**
+Attempt334's (8 graphs, one request a case, one callgrind process on the host at a time).
+
+| Case, 8 graphs, one request | base | parent | candidate |
+| --- | ---: | ---: | ---: |
+| `bi-caller-dependency-rollup` | 4,229,881,718 | 4,233,033,380 (+0.075%) | 3,854,147,145 (−8.883%) |
+| `bi-global-target-support` | 4,958,795,413 | 4,959,140,517 (+0.007%) | 4,557,476,793 (−8.093%) |
+| `bi-two-hop-dataflow` | 8,375,672,765 | 8,358,768,055 (−0.202%) | 7,355,039,505 (−12.186%) |
+| `bi-dataflow-degree-histogram` | 7,126,333,987 | 7,109,772,224 (−0.232%) | 6,398,399,880 (−10.215%) |
+| `bi-dataflow-optional-sinks` | 13,031,510,059 | 10,877,420,833 (−16.530%) | 9,507,877,525 (−27.039%) |
+| `bi-dependency-co-use` | 3,210,083,715 | 3,203,190,398 (−0.215%) | 3,042,957,217 (−5.206%) |
+
+In the two-hop request the candidate executes 1,003.7 M fewer instructions than the parent:
+SipHash's `write` falls from 854.4 M to 440.0 M and `IndexMap::get::<str>` and its
+`hash_one` (636.8 M together) are gone, against 111.5 M in `short_get`. What is left of the
+hashing is the insertion of a binding and the group tables, which this does not touch.
+
+**Change.** `short_get` and `short_get_mut` move from the optional path to
+`semantics.rs`, beside the row type, with the bound raised from four bindings to eight (a
+row of more asks the map, as before). They replace `get`/`get_mut` at: the evaluator's
+variable lookup and its two null checks of a pattern's variables; the matcher's three "is
+this variable already bound" checks; `add_provenance_id` and `merge_provenance`; the start
+and destination of the two-hop count; the source of the degree count; the provenance of a
+finished group; the projected columns a `WITH … WHERE` reads back. Nothing is inserted,
+removed or reordered through them.
+
+**Correctness and stability.** A row's keys are unique, so the first key equal to the name is
+the map's own answer; `a_short_row_answers_both_lookups_as_the_map_does` holds both lookups to
+the map for every length up to three past the bound, every position, and absent, prefix and
+other-case keys, and checks that the mutable one reaches the entry the map does and adds
+nothing. Five mutations of the two functions fail between 1 and 74 of the engine's 417 unit
+tests each: a lookup that finds another key (74), one that stops at the first entry (48), the
+mutable one finding another key (15), a wide row answering nothing (3), the mutable one
+answering nothing for a wide row (1, the test above). The 1,107 workspace tests, clippy and
+rustfmt pass; so do the 992 tests of the four Rust crates in release with every fixture
+variable CI sets, `parity.py` (1,057 checks against the Kotlin server), `mcp-smoke.py` (41),
+the 238-case CLI differential on both fixtures and `completeness-e2e.py`. The six responses
+are byte-identical to the base's.
+
+**The 73 cases, counted.** Every case below the base (median −6.74%, from −42.45% to −0.12%),
+all responses identical. Against the parent 32 cases fall by more than 1% and four rise by
+more than 1%: `shape-count-traversal` and `schema-relationship-histogram` by 1.69% each
+(36.8 M of 2,174 M instructions; both still 0.97% and 0.96% below the base) and two zero-hit
+cases by 1.2% (about 4,000 instructions). By function the two traversals' increase is the
+closure of `PartitionPlan::rows` (2,142.0 M → 2,180.9 M), which this attempt does not edit:
+the compiler laid its loop out differently. It is recorded, not chased; Attempt331 is what
+chasing one of these looked like. Loading is unchanged (44,034,271,883 instructions for four
+graphs; the parent 44,034,068,262 at Attempt334).
+
+**Query p50/p95, end-to-end time, CPU, RSS.** A four-arm protocol declared before its first
+run (`docs/pr-229-acceptance.md`, section 6): base A, its byte-identical copy A', the parent
+D, this binary E; the six cases at concurrency 4 over every fourth graph of the v2.15.0-built
+corpus; four blocks in Latin-square order with a request order per block; 400 samples per
+case and arm; no failed request.
+
+| Pooled, ms | A p50 / p95 | D | E | E against A, p50 | blocks E above A at p50 |
+| --- | --- | --- | --- | --- | ---: |
+| `bi-caller-dependency-rollup` | 1594 / 1920 | 1593 / 1892 | 1468 / 1769 | −126 ms (−7.90%) | 0/4 |
+| `bi-global-target-support` | 2017 / 2386 | 2022 / 2379 | 1851 / 2154 | −166 ms (−8.23%) | 0/4 |
+| `bi-two-hop-dataflow` | 1631 / 2006 | 1606 / 1952 | 1370 / 1750 | −261 ms (−15.99%) | 0/4 |
+| `bi-dataflow-degree-histogram` | 2488 / 2924 | 2486 / 2883 | 2264 / 2626 | −224 ms (−9.01%) | 0/4 |
+| `bi-dataflow-optional-sinks` | 5007 / 5604 | 4402 / 4918 | 3972 / 4521 | −1035 ms (−20.68%) | 0/4 |
+| `bi-dependency-co-use` | 1712 / 2038 | 1721 / 2029 | 1662 / 1984 | −50 ms (−2.91%) | 0/4 |
+
+E against A is PASS at p50 for all six and at p95 for five (`bi-dependency-co-use` p95
+INDETERMINATE, −54 ms). Pressure-stage server CPU −14.62% to −11.42% per block (PASS at 5%),
+wall −14.66% to −11.31%, minor faults −9.64% to −7.24%. Highest RssAnon −5.29% to +3.28%
+(INDETERMINATE at 5%, PASS at 10%; the control −0.94% to +3.31%).
+
+Not established: 64 graphs with all six cases, which this host cannot hold, and the review's
+host, where the parent had three cases slower than the base and this binary has not been
+measured.
+
+**Decision: kept.**
+
+### Attempt338 — a group's output row is filled from a row that has the keys, and reads its first row only when an item does (2026-11-30)
+
+**Operation and workload:** Cypher execution, the output of every aggregation that goes
+through the general grouping (`project_filtered` and the four fused paths that end in
+`finalize_groups`). The six `complex` cases of the harness, each over every loaded graph.
+
+**Hypothesis.** The review's measurement of `10c6474` on its host has
+`bi-global-target-support` p95 above the base in all four blocks at concurrency 4 over 64
+graphs, with every p50 below it; its own position analysis could not separate the binary
+from the company its requests keep, and no run on this host reproduces it. What the case
+itself spends is known: by function, on the parent, one request over 8 graphs is 4,557 M
+instructions, of which `finalize_groups` is 2,082 M for 164,648 groups, about 12,300
+instructions a group. The query is `WITH graph, caller, target, count(*) AS calls RETURN
+target, count(DISTINCT graph), count(*), sum(calls)`: every item is a group key or a bare
+aggregate. For each group the code cloned the group's first row, formatted a name for each
+aggregate and inserted its value under it, evaluated each aggregate item by looking that
+name up again, built the output row by inserting each column (one growth of the table and
+one SipHash per key), and then copied the whole output row back into the clone, key by key,
+for an ORDER BY stash that this query does not have. The copy alone was 517 M. The grouping
+loop before it cloned every row that opened a group (164,648 of 252,056 rows) and then
+merged that row's provenance into its own copy.
+
+**Parent:** Attempt337 (`9d2df4e5…f8c867c1`, `10c6474`; the two commits after it change no
+code). **Base:** `70f908c`. **Candidate:** `713acc6c…259d0baf`. **Method:** Attempt334's
+(8 graphs, one request a case, one callgrind process on the host at a time).
+
+| Case, 8 graphs, one request | base | parent | candidate | candidate against parent |
+| --- | ---: | ---: | ---: | ---: |
+| `bi-caller-dependency-rollup` | 4,229,881,718 | 3,854,147,145 (-8.883%) | 2,402,461,801 (-43.203%) | -37.67% |
+| `bi-global-target-support` | 4,958,795,413 | 4,557,476,793 (-8.093%) | 2,794,374,608 (-43.648%) | -38.69% |
+| `bi-two-hop-dataflow` | 8,375,672,765 | 7,355,039,505 (-12.186%) | 7,288,451,545 (-12.981%) | -0.91% |
+| `bi-dataflow-degree-histogram` | 7,126,333,987 | 6,398,399,880 (-10.215%) | 6,377,276,676 (-10.511%) | -0.33% |
+| `bi-dataflow-optional-sinks` | 13,031,510,059 | 9,507,877,525 (-27.039%) | 9,486,426,329 (-27.204%) | -0.23% |
+| `bi-dependency-co-use` | 3,210,083,715 | 3,042,957,217 (-5.206%) | 2,897,143,376 (-9.749%) | -4.79% |
+
+The three that group many rows fall by 37.7%, 38.7% and 4.8% against the parent; the other
+three end in the same code with far fewer groups and fall by 0.2% to 0.9%.
+
+**Change.** `GroupOutput` works out once per aggregation what every group shares: the output
+row with its keys and null values (once without and once with the provenance key), the
+position of each item's column in it, which items are a bare aggregate, and whether anything
+reads the group's scope at all (an expression around an aggregate, or an ORDER BY key that is
+not an output column). A group then clones the row that has the keys and writes its values by
+position; a bare aggregate takes its finished value; the first row is cloned and given the
+aggregates only when something reads it, and the output row is copied into it only for an
+ORDER BY key that needs it. In `project_filtered` a row that opens a group is kept as the
+group's first row instead of copied, when merging its provenance into a copy of itself would
+change nothing (`provenance_in_order`: absent, not a list, or ids in strictly ascending
+order, which is what `add_provenance_id` maintains); any other row takes the path it took.
+
+**Correctness and stability.** `group_output_tests.rs` keeps the replaced implementation word
+for word as a reference and compares the engine with it over 16 RETURN clauses (keys and
+bare aggregates, expressions around aggregates, ORDER BY on columns, on a variable that is
+no column, on an expression and on an aggregate, percentiles, a column named twice, two
+that fail) × 9 inputs (no rows, no provenance, one graph, several, weighted rows, a
+provenance list out of order, one naming a graph twice, one holding something that is no id,
+one that is no list) × both dialects: 288 comparisons of the complete rows, internal keys
+and their order included, more than 150 distinct answers, errors among them. A second test
+reads the shape off the plan (what needs the scope, what is stashed, which slots a column
+named twice gets), a third holds `provenance_in_order` to the merge it stands for.
+Fourteen mutations each fail between 1 and 24 of the engine's 420 unit tests: a bare
+aggregate taking another's value (10), the scope never built (1), the scope without the
+aggregates (1), the stash skipped (1), the stash scope without the output row (1), the
+provenance dropped (14), an untraced group given the key (6), a column named twice given two
+slots (23), every first row kept whatever its provenance (2), a later row's provenance not
+merged (10), the first row not aggregated (24), `provenance_in_order` accepting a repeated id
+(1) or a list of anything (1), group keys read in reverse (12). The first run of the
+ninth mutation failed only a test of another module: the comparison's out-of-order input put
+the odd list on a group whose later rows merged over it. The inputs now put it on the group
+of one row, and the comparison fails that mutation itself. The 1,110 workspace tests, clippy
+and rustfmt pass; the six responses are byte-identical to the base's. The release suites
+with CI's fixture variables, the Kotlin parity suite, the CLI differential, the 73-case
+count and the measurement under concurrency are run on the cumulative candidate and recorded
+with Attempt339.
+
+**Decision: kept.**
+
+### Attempt339 — two strings are ordered by their bytes unless the first difference is where UTF-16 disagrees (2026-11-30)
+
+**Operation and workload:** Cypher execution, every ordering of two strings (`ORDER BY`, the
+bounded top-k heap, ordered properties, sorted map keys, `min`/`max` of strings) and the
+key read of the full sort. The six `complex` cases of the harness and the 73 regression
+cases, each over every loaded graph.
+
+**Hypothesis.** After Attempt338 the sort of `bi-global-target-support` is the largest single
+piece of its request that is not hashing or allocation: `ORDER BY calls DESC, target` over
+every group, 369 M instructions on the parent's parent, 240 M of them in
+`EncodeUtf16::cmp_by`. `compare_utf16` orders strings as Kotlin's `String.compareTo` does, by
+UTF-16 code unit, and did it by encoding both strings unit by unit; class names share long
+prefixes. UTF-8 bytes order strings by code point, and code-unit order is code-point order
+except between a surrogate pair (U+10000 and above) and a code point of U+E000 to U+FFFF.
+Equal prefixes end on the same character boundary, so the first bytes that differ are two
+lead bytes or two bytes of characters of one length, and only two lead bytes, one 0xF0 or
+more and the other 0xEE or 0xEF, can be that exception. `order_rows` also formatted the
+name of an ORDER BY stash for every row and key and looked it up by hash.
+
+**Parent:** Attempt338 (`713acc6c…259d0baf`). **Base:** `70f908c`. **Candidate:**
+`9e4d84a1…35651601`. **Method:** Attempt334's (8 graphs, one request a case, one callgrind
+process on the host at a time).
+
+| Case, 8 graphs, one request | base | parent | candidate | against parent | against `10c6474` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `bi-caller-dependency-rollup` | 4,229,881,718 | 2,402,461,801 (-43.203%) | 2,302,581,147 (-45.564%) | -4.16% | -40.26% |
+| `bi-global-target-support` | 4,958,795,413 | 2,794,374,608 (-43.648%) | 2,569,923,484 (-48.174%) | -8.03% | -43.61% |
+| `bi-two-hop-dataflow` | 8,375,672,765 | 7,288,451,545 (-12.981%) | 7,338,391,740 (-12.384%) ¹ | +0.69% | -0.23% |
+| `bi-dataflow-degree-histogram` | 7,126,333,987 | 6,377,276,676 (-10.511%) | 6,393,525,386 (-10.283%) | +0.25% | -0.08% |
+| `bi-dataflow-optional-sinks` | 13,031,510,059 | 9,486,426,329 (-27.204%) | 9,483,718,383 (-27.225%) | -0.03% | -0.25% |
+| `bi-dependency-co-use` | 3,210,083,715 | 2,897,143,376 (-9.749%) | 2,637,755,204 (-17.829%) | -8.95% | -13.32% |
+
+¹ Two more requests of the same binary in two new processes: 7,288,469,237 and
+7,288,422,934, the parent's count. By function the 49.9 M are `HashTable::entry` of a binding
+row (+42.1 M, 202.6 → 222.7 instructions a call for the same 2,477,669 calls) and `memcmp`
+(+7.8 M, 779,985 calls from `entry` where the parent has none): 779,985 is the number of
+rows one stage of the matcher extends. Rows are cloned from one another and a clone keeps
+its hasher, so every row of a request has one SipHash key; in that process two variable
+names of one length fell on the same 7-bit tag, and every insertion compared them. The
+same shows as +0.45% in the unformatted build's one count. A count of a request that builds
+rows therefore has a second state about 0.5% above its usual one, taken by chance per
+process; it is told apart by function (`entry` and `memcmp` with equal call counts), not by
+repeating the total.
+
+**Change.** `compare_utf16` finds the first bytes that differ and compares them, unless both
+are 0xEE or more and one is 0xF0 or more, in which case it compares the code units as before;
+a string that is a prefix of the other is the smaller. `order_rows` formats the stash names
+once and reads them with `short_get`.
+
+**Correctness and stability.** `strings_compare_by_utf16_code_units_wherever_the_first_difference_is`
+compares the function with `encode_utf16().cmp` for every pair of the 343 strings of up to two
+characters over an alphabet with both ends of every UTF-8 length and both sides of the
+surrogate range (U+0000, `a`, `b`, U+007F, U+0080, U+00E9, U+07FF, U+0800, U+D7FF, U+E000,
+U+E001, U+EFFF, U+F000, U+FFFF, U+10000, U+10001, U+1F600, U+10FFFF), alone and behind three
+shared prefixes: 470,596 pairs, more than a thousand of which bytes alone order the other
+way. Seven mutations each fail between 1 and 10 of the engine's 421 unit tests: bytes
+deciding every pair (5), the exception starting above 0xEE (4) or above 0xF0 (5), a prefix
+equal to the longer string (1), the differing bytes compared the other way (10), a stashed
+key not read (3), the stash names off by one (4). On this candidate: the 1,111 workspace
+tests, clippy and rustfmt; the 996 tests of the four Rust crates in release with every
+fixture variable CI sets; `parity.py` (1,057 checks against the Kotlin server);
+`mcp-smoke.py` (41); the 238-case CLI differential on both fixtures; `completeness-e2e.py`
+(10 of 10). The six responses and the 73 are byte-identical to the base's in every repeat.
+
+**The 73 cases, counted** (64 graphs, five requests a case). Against the base: median −6.35%,
+from −41.28% to +0.11%, 65 cases more than 1% below it and none more than 1% above. Two are
+no longer below it: `shape-group-count` +0.11% (329.19 M → 329.55 M) and
+`shape-with-aggregate` +0.01%. On 8 graphs the first reads 52.96 M at `10c6474`, 53.06 M at
+Attempt338 and at this candidate, 53.10 M at the base: Attempt338's build added 0.75 M
+instructions (64 graphs) to the self cost of `bounded_call_site_groups`, a function neither
+attempt edits and whose calls are the same in number, and that is where both cases' rise
+is. Against `10c6474`: `shape-order-by` −35.5%, the two schema histograms −12.3% and −11.6%,
+`shape-count-traversal` −1.77% (2,171.6 M; 2,174 M before Attempt337), nine cases more than 1%
+lower in all; six more than 1% higher, all requests of 0.2 M to 3.3 M instructions rising by
+3,500 to 41,000 (`shape-count-label` +2.03%, `shape-collect` +1.79%,
+`localized-late/global-wide-four-properties` +1.34%, `shape-union` +1.11%, `shape-two-hop`
++1.05%, `shape-with-filter` +1.00%), and about twenty more of that size by 0.5% to 1%. By
+function (`shape-label-scan-callsite`, +16,024 of 2.6 M): `IndexMap::get::<str>` is a function
+of its own in this build (41,756 instructions) where it was inlined into `project_row`,
+`graph_ids` and a row's clone before, which shrink by less. These are the compiler's
+decisions about code these attempts do not touch; they are recorded, not chased.
+
+**Query p50/p95, end-to-end time, CPU, RSS** (the cumulative candidate, Attempts 338 and 339).
+A four-arm protocol declared before its first run (`docs/pr-229-acceptance.md`, section 6):
+base A, its byte-identical copy A', `10c6474` E, this binary F; the six cases at concurrency 4
+over every fourth graph of the v2.15.0-built corpus, in the harness's own request order (the
+cases in catalog order, 100 times, four workers); four blocks in Latin-square order; 400
+samples per case and arm; no failed request, every body hash equal.
+
+| Pooled, ms | A p50 / p95 | E | F | F against A, p50 | F against E, p50 | blocks F above A, p50 / p95 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `bi-caller-dependency-rollup` | 1524 / 1726 | 1407 / 1625 | 1074 / 1261 | −450 ms (−29.51%) | −333 ms (−23.64%) | 0/4, 0/4 |
+| `bi-global-target-support` | 1872 / 2130 | 1787 / 2096 | 1308 / 1524 | −564 ms (−30.12%) | −479 ms (−26.80%) | 0/4, 0/4 |
+| `bi-two-hop-dataflow` | 1460 / 1707 | 1326 / 1641 | 1417 / 1704 | −42 ms (−2.90%) | +91 ms (+6.87%) | 0/4, 2/4 |
+| `bi-dataflow-degree-histogram` | 2439 / 2747 | 2264 / 2550 | 2236 / 2538 | −203 ms (−8.31%) | −28 ms (−1.22%) | 0/4, 0/4 |
+| `bi-dataflow-optional-sinks` | 4726 / 5138 | 3789 / 4201 | 3920 / 4339 | −806 ms (−17.05%) | +130 ms (+3.43%) | 0/4, 0/4 |
+| `bi-dependency-co-use` | 1728 / 1971 | 1632 / 1887 | 1597 / 1839 | −131 ms (−7.56%) | −34 ms (−2.11%) | 0/4, 0/4 |
+
+F against A is PASS at p50 for all six and at p95 for five (`bi-two-hop-dataflow` p95
+INDETERMINATE, −3 ms, as the control is). `bi-global-target-support` in F took longer than the
+same queue position in A at 1 of 400 positions. Pressure-stage server CPU −18.15% to −14.02%
+per block (PASS at 5%), wall −18.17% to −14.05%, minor faults −7.79% to −7.35%. Highest
+RssAnon +5.23% to −2.72% against A (INDETERMINATE at 5%, PASS at 10%; the control +6.12% to
+−2.74%) and +0.54% to +6.90% against E, which had been below A.
+
+**Mixed against the parent, and what it is.** `bi-two-hop-dataflow` and
+`bi-dataflow-optional-sinks` have a higher p50 in F than in E in all four blocks (+91 ms and
++130 ms, both INDETERMINATE) with unchanged instruction counts. A diagnostic declared before
+its first run serves only the three cases these attempts do not change, 60 requests a case at
+concurrency 4 in catalog order, E F F E F E E F: two-hop 1355 → 1380 ms p50 (+1.87%; F above
+E in 2 pairs of 4), degree 2407 → 2333 ms (−3.07%; 1 of 4), optional 4000 → 3989 ms (−0.29%;
+2 of 4), wall −0.78%, server CPU −0.70%. With the same company the binary serves them no
+slower; in the six-case loop the two cases that take 30% less time leave the others beside
+heavier neighbours. The tradeoff as measured on this host: 450 ms and 564 ms off two cases,
+91 ms and 130 ms onto two others that remain 42 ms and 806 ms below the base, the stage's
+wall and CPU 6% below the parent's.
+
+Not established: 64 graphs with all six cases, which this host cannot hold, and the review's
+host under its frozen protocol.
+
+**Decision: kept.**
