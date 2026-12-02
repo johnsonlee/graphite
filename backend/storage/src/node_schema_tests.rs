@@ -826,11 +826,22 @@ fn the_required_files_are_the_ones_the_schema_lists() {
         .lines()
         .filter_map(|line| line.trim().strip_prefix("required "))
         .collect();
-    assert_eq!(listed.iter().copied().filter(|name| *name != "graph.nodeoffsets").collect::<Vec<_>>(), crate::container::REQUIRED_ENTRIES);
+    assert_eq!(
+        listed
+            .iter()
+            .copied()
+            .filter(|name| *name != "graph.nodeoffsets")
+            .collect::<Vec<_>>(),
+        crate::container::REQUIRED_ENTRIES
+    );
     assert_eq!(listed, crate::manifest::REQUIRED_FILES);
     // An optional entry is never also required, and every required file is a known graph file.
     for name in &listed {
-        assert_eq!(crate::container::OPTIONAL_ENTRIES.contains(name), *name == "graph.nodeoffsets", "{name}");
+        assert_eq!(
+            crate::container::OPTIONAL_ENTRIES.contains(name),
+            *name == "graph.nodeoffsets",
+            "{name}"
+        );
         assert!(crate::container::is_known_graph_file(name), "{name}");
     }
 }

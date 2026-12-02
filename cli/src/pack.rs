@@ -284,7 +284,10 @@ mod tests {
         graph_fixture(&src);
         std::fs::write(src.join("graph.nodeoffsets"), b"offsets").unwrap();
         let manifest = graphite_storage::manifest::GraphManifest::write_dir(&src).unwrap();
-        assert_eq!(manifest.entries.len(), graphite_storage::manifest::REQUIRED_FILES.len());
+        assert_eq!(
+            manifest.entries.len(),
+            graphite_storage::manifest::REQUIRED_FILES.len()
+        );
         let dir = |input: &Path| VerifyArgs {
             input: input.to_path_buf(),
             verbose: false,
