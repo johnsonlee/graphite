@@ -89,13 +89,7 @@ function writeRecords(fd: number, graph: SourceGraph): void {
       if (Object.values(remaining).some(n => n !== 0)) throw new Error('Incomplete qualification inventory');
       emit(']');
     }
-    if (graph.completeness) {
-    emit(',"completeness":{');
-    array('classes', graph.completeness.classes, JSON.stringify, '');
-    array('callSiteGaps', graph.completeness.callSiteGaps, JSON.stringify);
     emit('}');
-  }
-  emit('}');
   } else if (graph.facts || graph.requiredCapabilities) throw new Error('Facts require interchange v2');
   if (graph.completeness) {
     emit(',"completeness":{');

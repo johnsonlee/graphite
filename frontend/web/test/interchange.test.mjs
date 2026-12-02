@@ -135,3 +135,18 @@ test('third-party definitions stream exact widths and an unfamiliar opaque gramm
   assert.deepEqual(facts.spec, graph.facts.spec);
   assert.deepEqual(facts.records, [expected]);
 });
+
+for (const version of [2, 3]) test(`v${version} keeps completeness on the graph, outside the fact dataset`, async t => {
+  const { graph, expected } = await import('./open-dataset.mjs');
+  const completeness = records().completeness;
+  const input = { ...graph, version,
+    requiredCapabilities: [version === 2 ? 'graphite.dataset/1' : 'graphite.dataset/2'], completeness };
+  const output = temp(t);
+  writeInterchange(output, input);
+  const saved = JSON.parse(fs.readFileSync(output, 'utf8'));
+  assert.deepEqual(saved.completeness, completeness);
+  assert.deepEqual(Object.keys(saved.facts).sort(), ['producerNodeScope', 'records', 'spec']);
+  assert.deepEqual(saved.facts.spec, graph.facts.spec);
+  assert.deepEqual(saved.facts.records, [expected]);
+  assert.equal(saved.facts.producerNodeScope, graph.facts.producerNodeScope);
+});
