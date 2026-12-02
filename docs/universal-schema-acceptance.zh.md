@@ -19,9 +19,11 @@
 | 交付范围 | 当前候选按已记录的实现理由保留并冻结 064–069，其交付范围仍是待用户 review 的提议；移除 070 的独立 DISTINCT 入口，同时保留其历史候选和证据。不授权继续扩展通用查询优化。 |
 | 剩余完成工作 | 完成当前版本托管／平台／Kover 检查、累计资源／性能与构建／保存验收。本地格式边界正确性及已安装旧读取器验证已在下述范围内完成。逐项要求与证据核对确认了上述具体兼容性失败，不再是无边界的清单审计任务。快照迁移、前置依赖及待用户 review 的决定仍独立存在。 |
 
+第 104–106 次尝试均未证明预期的增量收益，已撤回。第 106 次尝试通过 780 项受影响测试；唯一一轮固定 all64/C4 对照的 16 份完整类型化响应及控制检查均通过，但 CPU 分别从 4.62 升到 4.66 秒、从 4.52 升到 5.22 秒，第一组慢查询的改善在第二组反转。校验扫描实现已精确恢复到 `14ef39fec`。全部观察及限制保留在[优化历史](cross-graph-cypher-optimization-attempts.md)中。这不代表性能恢复；相对已接受基线的上限及未通过项保持不变。
+
 ## `43c55bab0` 托管后续结果及本地覆盖率修复
 
-`43c55bab0` 的三个托管 JVM 覆盖率生产任务——Linux 单元测试、macOS 原生覆盖率、Windows 源文件保留——均通过，但合并 WebGraph Kover 仍失败：11,023/11,045行已覆盖（99.8008%），漏22行。Linux Rust 任务另暴露一项仅 Linux 执行的夹具断言：截断新写出的已封存节点数据，正确地先返回完整性错误，再进入头部解析。仅测试修复 `8ae5a3d53` 保留无效 UTF-8 事实文件名断言，检查该精确封存拒绝，再显式删除此夹具的 manifest，保留原有 legacy `BadHeader` 断言。六项 Linux 定向测试及格式检查通过；原失败保留在 `/private/tmp/graphite-linux-namespace-repair/receipt.json` 及其日志中。
+`43c55bab0` 的三个托管 JVM 覆盖率生产任务——Linux 单元测试、macOS 原生覆盖率、Windows 源文件保留——均通过，但合并 WebGraph Kover 仍失败：11,023/11,045行已覆盖（99.8008%），漏22行。Linux Rust 任务另暴露一项仅 Linux 执行的夹具断言：截断新写出的已封存节点数据，在进入头部解析前即正确返回完整性错误。仅测试修复 `8ae5a3d53` 保留无效 UTF-8 事实文件名断言，检查该精确封存拒绝，再显式删除此夹具的 manifest，保留原有 legacy `BadHeader` 断言。六项 Linux 定向测试及格式检查通过；原失败保留在 `/private/tmp/graphite-linux-namespace-repair/receipt.json` 及其日志中。
 
 本地清理 `748b5e308` 删除无实际调用者的旧发布器及过时辅助测试；真实发布路径测试继续验证回滚、固定读取代和目录身份。内部反向图加载辅助方法要求显式传入调用者原已提供的捕获身份，真实顺序 offset 回退测试覆盖现用适配器。组合验证48597成功执行670项 WebGraph 测试，10项既有平台跳过；Detekt 复用未变化的已通过定向任务。本地 Kover 显示适配器24行、邻接101行和 GraphStore318行可执行代码全部覆盖，已删除的发布器不再出现。分支／指令缺口继续记录；这不是全平台合并覆盖率通过，也不是清理后 HEAD 已通过托管验证。证据：`/private/tmp/graphite-combined-webgraph-coverage/{receipt.json,report.xml,independent-closure.json}` 及 `/private/tmp/graphite-43c55-hosted/{kover-final.log,webgraph-uncovered-lines.json}`。
 
