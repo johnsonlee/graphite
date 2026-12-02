@@ -707,15 +707,14 @@ fn bounded_distinct_preserves_complete_rows_and_second_source_provenance() {
     assert_eq!(cold.rows.len(), 2);
     assert!(cold.more);
     assert!(cold.compact.is_none());
-    // The full provenance replay intersects the original predicate with equality
-    // on selected caller_class values. Its checked ordered index proves all four
-    // scalar strings over this shared graph after consuming the first page.
+    // The unhinted scan may establish its checked scalar index during preparation;
+    // provenance replay still intersects WHERE with the selected caller classes.
     assert!(ex.graph(0).call_site_scalars_certified());
     assert_eq!(
         cold_access[0],
         Access::Stream {
             source: 0,
-            hinted: true,
+            hinted: false,
             want: SWEEP_CHUNK
         }
     );
@@ -749,19 +748,23 @@ fn bounded_distinct_preserves_complete_rows_and_second_source_provenance() {
         access[0],
         Access::Stream {
             source: 0,
-            hinted: true,
-            want: MERGE_FIRST_CHUNK
+            hinted: false,
+            want: SWEEP_CHUNK
         }
     );
     assert_eq!(
         access[1],
         Access::Refill {
             source: 0,
-            input: MERGE_FIRST_CHUNK
+            input: ex
+                .graph(0)
+                .ids_by_tag(TAG_CALL_SITE_NODE)
+                .len()
+                .min(SWEEP_CHUNK)
         }
     );
     // Reaching source 1 is mandatory provenance work, not the bounded first pass.
-    // Both sources' newly built second-pass streams have the hint disabled.
+    // Neither first-pass nor second-pass DISTINCT streams use the compact hint.
     let streams: Vec<_> = access
         .iter()
         .filter_map(|a| match a {
@@ -769,7 +772,7 @@ fn bounded_distinct_preserves_complete_rows_and_second_source_provenance() {
             _ => None,
         })
         .collect();
-    assert_eq!(streams, [(0, true), (0, false), (1, false)]);
+    assert_eq!(streams, [(0, false), (0, false), (1, false)]);
 
     // The same bounded scalar projection also preserves the non-cross result.
     let local = Executor::new(ex.sources.clone(), false).with_probe();
@@ -789,8 +792,8 @@ fn bounded_distinct_preserves_complete_rows_and_second_source_provenance() {
         local_access[0],
         Access::Stream {
             source: 0,
-            hinted: true,
-            want: MERGE_FIRST_CHUNK
+            hinted: false,
+            want: SWEEP_CHUNK
         }
     );
 }
