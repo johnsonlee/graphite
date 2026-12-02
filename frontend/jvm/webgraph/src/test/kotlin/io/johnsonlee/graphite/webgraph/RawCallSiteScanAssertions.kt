@@ -299,7 +299,13 @@ private fun assertSplitProjection(loaded: MappedWebGraphBackedGraph) {
 
 private fun assertProjectionFailures(loaded: MappedWebGraphBackedGraph) {
     loaded.resetCallSiteScanMetrics()
-    val projectionFailureClaimed = AtomicBoolean()
+    // Which worker fails and when the other one sees it is decided here, not by the scheduler. The inline worker finds its two
+    // rows within 81 nodes and fails when it accounts for them; the background worker accounts for its first 1,024 nodes in the
+    // middle of its range, waits there until the inline worker has failed and left, and meets the abort at its next poll. (A
+    // background worker that starts later meets it at its first.) When whichever worker accounted first failed, a background
+    // worker that got there first failed alone, the inline worker had already finished its range, no worker was aborted, and
+    // the count below was 0 once in twelve runs on a loaded host.
+    val inlineFailed = CountDownLatch(1)
     val projectionFailure =
         assertFailsWith<IllegalStateException> {
             loaded.distinctStringPropertyDisjunction(
@@ -312,15 +318,22 @@ private fun assertProjectionFailures(loaded: MappedWebGraphBackedGraph) {
                         override val segmentWorkerCount: Int = 1
 
                         override fun consume(workUnits: Long) {
-                            if (projectionFailureClaimed.compareAndSet(false, true)) {
+                            if (!Thread.currentThread().name.startsWith("graphite-callsite-segment-")) {
+                                inlineFailed.countDown()
                                 error("parallel projection budget failure")
+                            }
+                            check(inlineFailed.await(5, TimeUnit.SECONDS))
+                            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                            while (loaded.callSiteScanActiveWorkers() > 1) {
+                                check(System.nanoTime() < deadline) { "The failed inline worker never left its scan" }
+                                Thread.onSpinWait()
                             }
                         }
                     })
         }
     assertEquals("parallel projection budget failure", projectionFailure.message)
     assertEquals(0, loaded.callSiteScanActiveWorkers())
-    assertTrue(loaded.callSiteScanAbortedWorkers() >= 1L)
+    assertEquals(1L, loaded.callSiteScanAbortedWorkers())
 
     loaded.resetCallSiteScanMetrics()
     val projectionBackgroundStarted = CountDownLatch(1)
@@ -452,6 +465,10 @@ private fun assertParallelFailures(loaded: MappedWebGraphBackedGraph) {
         try {
             assertTrue(interruptionBatchReached.await(5, TimeUnit.SECONDS))
             interruptedRequest.interrupt()
+            // The workers are held at their first batch until the request has taken the interruption and raised the abort;
+            // released together with the interrupt, they could finish their ranges before the request thread ran again, and
+            // no worker was aborted (once in 124 runs on a loaded host).
+            awaitInterruptionTaken(interruptedRequest)
         } finally {
             releaseInterruptedWorkers.countDown()
         }
@@ -462,6 +479,19 @@ private fun assertParallelFailures(loaded: MappedWebGraphBackedGraph) {
             interruptedFailure.get()?.stackTraceToString() ?: "No failure was captured")
         assertEquals("Mapped string-property scan interrupted", interruptedFailure.get().message)
         assertTrue(interruptedFlag.get())
-        assertTrue(loaded.callSiteScanAbortedWorkers() in 1L..expectedWorkers.toLong())
+        assertEquals(expectedWorkers.toLong(), loaded.callSiteScanAbortedWorkers())
+    }
+}
+
+/**
+ * Waits until [request], interrupted while it waited for its workers, has taken the interruption: the wait clears the thread's
+ * interrupt flag as it throws, the request raises the abort, and it waits for its workers again. A request that is waiting with
+ * the flag cleared has therefore raised the abort.
+ */
+private fun awaitInterruptionTaken(request: Thread) {
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+    while (request.isInterrupted || request.state != Thread.State.WAITING) {
+        check(System.nanoTime() < deadline) { "The interrupted request never waited for its workers again: ${request.state}" }
+        Thread.onSpinWait()
     }
 }

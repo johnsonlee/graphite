@@ -25,8 +25,33 @@ graph-dir/
 ├── graph.declared-keys Optional declared-key summary per node kind, bound to graph.types and to the node layout
 ├── graph.declared-presence Optional per-node presence bits and per-method shape bytes, bound to graph.types and to the node layout
 ├── graph.completeness Optional build completeness evidence (artifact roles, class and method statuses), bound through forward.properties
-└── graph.comparisons  BranchComparison data for ControlFlowEdges
+├── graph.comparisons  BranchComparison data for ControlFlowEdges; a writer with none to record (the Rust importer) writes no file, and both readers read that as none
+└── graph.manifest     Written last: producer, storage format, and size + SHA-256 of every file above
 ```
+
+`graph.manifest` is the one inventory of a saved graph: `graphite-graph 1`, then
+`@producer <name> <version>` and `@storage-format <n>`, then `sha256  size  name` per file
+(the container manifest's line format, so a packed directory carries it as an ordinary
+entry and `pack` refuses files that no longer match it), and last `@seal <sha256>`, the
+SHA-256 of every byte before that line. The inventory must list every file each writer
+produces (`REQUIRED_FILES` in both readers: `forward.graph`, `forward.offsets`,
+`forward.properties`, `graph.labels`, `graph.metadata`, `graph.nodedata`,
+`graph.nodeoffsets`, `graph.strings`, `graph.typeindex`; the list is defined once, in
+`backend/storage/schema/graph-files.txt`, and both readers are tested against it), so a manifest cut at a line
+boundary, down to its header, fails instead of certifying the files it still names. Both
+readers check the seal and every listed file's presence and size before decoding, refuse a
+later storage format by name, and treat a directory without a manifest as a graph written
+before it. Files derived after
+the save are not listed: a persisted `backward.*` transpose records the manifest digest it
+was derived from (`graphite.graph.identity` in `backward.properties`) and is rebuilt when
+that is not the directory's current manifest, and a sealed CallSite index is never
+rewritten in place. `GraphStore.save` writes the whole directory into a sibling staging
+directory and swaps it in, so no file of an earlier graph survives beside a new one. A
+target that cannot be renamed (a mount point) is refused and keeps its graph: emptying it
+and moving files in one by one would delete the earlier graph first, and a directory left
+half way would have no manifest and read as a legacy graph. A new
+persisted file therefore needs no deletion list, only its writer, its readers, and a name
+in `OPTIONAL_ENTRIES` (`graphite-storage`'s list of graph file names).
 
 The following query-index and backward-adjacency behavior describes the JVM reader.
 The Rust reader builds forward/backward CSR in memory, does not use `backward.*` or
@@ -609,3 +634,36 @@ Adding precomputed caches to reduce time tends to increase memory — violating 
 ## Optimization Attempt Log
 
 The chronological record of each WebGraph optimization attempt now lives in [webgraph-optimization-attempts.md](webgraph-optimization-attempts.md).
+
+## The node record's definition
+
+The layout of a `graph.nodedata` record is stated once, in
+`backend/storage/schema/node-records.txt`: the tag and name of every node kind, its fields in
+order and the encoding of each, plus golden records against a fixed string table (one per
+kind, and variants that reach every tagged value and both cases of every optional field).
+Every codec of the record is generated from that file by `backend/storage/schema/generate.py`
+and checked in: the JVM writer, reader and string collection (`GeneratedNodeRecords.kt`), the
+build spill (`GeneratedNodeSpill.kt`), the Rust reader, tags and fixed-offset string fields
+(`schema_generated.rs`) and the JSON importer's writer (`interchange_generated.rs`).
+`graph-files.txt` beside it generates the required-file list of both languages.
+
+To add a field:
+
+1. add `name:encoding` to the kind's line in `node-records.txt` (and a golden record that holds
+   it);
+2. run `python3 backend/storage/schema/generate.py`;
+3. give the field to the models the compilers then name: the Kotlin node class, Rust's
+   `NodeKind`, and `InputNode` if the JSON interchange carries the kind. A model property whose
+   name is not the schema's (camelCase in Kotlin, the same name in Rust) is one line in
+   `bindings.kotlin.txt` or `bindings.rust.txt`.
+
+No codec is edited. CI fails when a generated file is not what the generator writes
+(`test_generate.py`), and both test suites still read each golden record by the schema alone,
+with interpreters of their own, and compare its fields, by name, type and value, to the node
+they spell out (`NodeRecordSchemaTest`, `node_schema_tests.rs`), so the generated codecs and
+the schema line itself are checked rather than trusted. A field a node carries that the record
+leaves to a sidecar is a `carried` line: the build spill keeps it, and `graph.nodedata`'s
+reader takes it from the expression its `sidecar` binding names.
+A change of layout is a change of storage format: bump
+`NodeSerializer.FORMAT_VERSION` and the version the Rust reader accepts, and keep reading the
+earlier one.

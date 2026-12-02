@@ -166,6 +166,9 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
         return this
     }
 
+    override fun hasMemberAnnotation(className: String, memberName: String, annotationFqn: String): Boolean =
+        memberAnnotations["$className#$memberName"]?.containsKey(annotationFqn) == true
+
     override fun addClassOrigin(className: String, source: String): FullGraphBuilder {
         classOrigins.putIfAbsent(className, source)
         return this
@@ -391,89 +394,9 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
         internal fun deserializeNode(bytes: ByteArray, nodeMethods: List<MethodDescriptor>): Node =
             deserializeNode(DataInputStream(ByteArrayInputStream(bytes)), nodeMethods, emptyList())
 
-        internal fun deserializeNode(s: DataInput, nodeMethods: List<MethodDescriptor>, nodeTypes: List<TypeDescriptor>): Node {
-            val id = NodeId(s.readInt())
-            val tag = s.readByte().toInt()
-            return readConstantNode(tag, id, s, nodeTypes)
-                ?: when (tag) {
-                    TAG_LOCAL_VARIABLE ->
-                        LocalVariable(id, readString(s), readTypeDescriptor(s, nodeTypes), readMethodDescriptor(s, nodeMethods))
-                    TAG_FIELD_NODE ->
-                        FieldNode(
-                            id,
-                            FieldDescriptor(readTypeDescriptor(s, nodeTypes), readString(s), readTypeDescriptor(s, nodeTypes)),
-                            s.readBoolean())
-                    TAG_PARAMETER_NODE ->
-                        ParameterNode(id, s.readInt(), readTypeDescriptor(s, nodeTypes), readMethodDescriptor(s, nodeMethods))
-                    TAG_RETURN_NODE -> {
-                        val method = readMethodDescriptor(s, nodeMethods)
-                        val hasActual = s.readBoolean()
-                        ReturnNode(id, method, if (hasActual) readTypeDescriptor(s, nodeTypes) else null)
-                    }
-                    TAG_RESOURCE_FILE_NODE -> {
-                        val path = readString(s)
-                        val source = readString(s)
-                        val format = readString(s)
-                        val profile = if (s.readBoolean()) readString(s) else null
-                        ResourceFileNode(id, path, source, format, profile)
-                    }
-                    TAG_RESOURCE_VALUE_NODE -> {
-                        val path = readString(s)
-                        val key = readString(s)
-                        val value = readAnyValue(s, nodeTypes)
-                        val format = readString(s)
-                        val profile = if (s.readBoolean()) readString(s) else null
-                        ResourceValueNode(id, path, key, value, format, profile)
-                    }
-                    TAG_CALL_SITE_NODE -> readCallSite(id, s, nodeMethods)
-                    TAG_ANNOTATION_NODE -> {
-                        val name = readString(s)
-                        val className = readString(s)
-                        val memberName = readString(s)
-                        val kvCount = s.readInt()
-                        val values = mutableMapOf<String, Any?>()
-                        repeat(kvCount) {
-                            val k = readString(s)
-                            val v = readAnyValue(s, nodeTypes)
-                            values[k] = v
-                        }
-                        AnnotationNode(id, name, className, memberName, values)
-                    }
-                    else -> error("Unknown node type tag: $tag")
-                }
-        }
-
-        private fun readCallSite(id: NodeId, s: DataInput, nodeMethods: List<MethodDescriptor>): CallSiteNode {
-            val caller = readMethodDescriptor(s, nodeMethods)
-            val callee = readMethodDescriptor(s, nodeMethods)
-            val line = s.readInt().let { if (it == -1) null else it }
-            val receiver = s.readInt().let { if (it == -1) null else NodeId(it) }
-            val argCount = s.readInt()
-            val args = (0 until argCount).map { NodeId(s.readInt()) }
-            val ordinal = s.readInt().let { if (it == Int.MIN_VALUE) null else it }
-            val origin = s.readInt().let { if (it == -1) null else NodeId(it) }
-            return CallSiteNode(id, caller, callee, line, receiver, args, ordinal, origin)
-        }
-
-        private fun readConstantNode(tag: Int, id: NodeId, s: DataInput, nodeTypes: List<TypeDescriptor>): ConstantNode? =
-            when (tag) {
-                TAG_INT_CONSTANT -> IntConstant(id, s.readInt())
-                TAG_STRING_CONSTANT -> StringConstant(id, readString(s))
-                TAG_LONG_CONSTANT -> LongConstant(id, s.readLong())
-                TAG_FLOAT_CONSTANT -> FloatConstant(id, s.readFloat())
-                TAG_DOUBLE_CONSTANT -> DoubleConstant(id, s.readDouble())
-                TAG_BOOLEAN_CONSTANT -> BooleanConstant(id, s.readBoolean())
-                TAG_NULL_CONSTANT -> NullConstant(id)
-                TAG_CLASS_CONSTANT -> ClassConstant(id, readString(s))
-                TAG_ENUM_CONSTANT -> {
-                    val enumType = readTypeDescriptor(s, nodeTypes)
-                    val enumName = readString(s)
-                    val argCount = s.readInt()
-                    val args = (0 until argCount).map { readAnyValue(s, nodeTypes) }
-                    EnumConstant(id, enumType, enumName, args)
-                }
-                else -> null
-            }
+        /** The node of a spilled record; the record's codec is generated from the schema (`GeneratedNodeSpill.kt`). */
+        internal fun deserializeNode(s: DataInput, nodeMethods: List<MethodDescriptor>, nodeTypes: List<TypeDescriptor>): Node =
+            readSpilledNode(s, nodeMethods, nodeTypes)
 
         /**
          * Deserialize an edge from a [RandomAccessFile] at its current position. The file pointer is advanced past the entire edge record.
@@ -624,64 +547,7 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
         baos.reset()
 
         dos.writeInt(node.id.value)
-        when (node) {
-            is ConstantNode -> writeConstantNode(dos, node)
-            is LocalVariable -> {
-                dos.writeByte(TAG_LOCAL_VARIABLE)
-                writeString(dos, node.name)
-                writeTypeDescriptor(dos, node.type)
-                writeMethodDescriptor(dos, node.method)
-            }
-            is FieldNode -> {
-                dos.writeByte(TAG_FIELD_NODE)
-                writeTypeDescriptor(dos, node.descriptor.declaringClass)
-                writeString(dos, node.descriptor.name)
-                writeTypeDescriptor(dos, node.descriptor.type)
-                dos.writeBoolean(node.isStatic)
-            }
-            is ParameterNode -> {
-                dos.writeByte(TAG_PARAMETER_NODE)
-                dos.writeInt(node.index)
-                writeTypeDescriptor(dos, node.type)
-                writeMethodDescriptor(dos, node.method)
-            }
-            is ReturnNode -> {
-                dos.writeByte(TAG_RETURN_NODE)
-                writeMethodDescriptor(dos, node.method)
-                dos.writeBoolean(node.actualType != null)
-                if (node.actualType != null) writeTypeDescriptor(dos, node.actualType)
-            }
-            is ResourceFileNode -> {
-                dos.writeByte(TAG_RESOURCE_FILE_NODE)
-                writeString(dos, node.path)
-                writeString(dos, node.source)
-                writeString(dos, node.format)
-                dos.writeBoolean(node.profile != null)
-                if (node.profile != null) writeString(dos, node.profile)
-            }
-            is CallSiteNode -> {
-                dos.writeByte(TAG_CALL_SITE_NODE)
-                writeMethodDescriptor(dos, node.caller)
-                writeMethodDescriptor(dos, node.callee)
-                dos.writeInt(node.lineNumber ?: -1)
-                dos.writeInt(node.receiver?.value ?: -1)
-                dos.writeInt(node.arguments.size)
-                node.arguments.forEach { dos.writeInt(it.value) }
-                dos.writeInt(node.ordinal ?: Int.MIN_VALUE)
-                dos.writeInt(node.origin?.value ?: -1)
-            }
-            is AnnotationNode -> {
-                dos.writeByte(TAG_ANNOTATION_NODE)
-                writeString(dos, node.name)
-                writeString(dos, node.className)
-                writeString(dos, node.memberName)
-                dos.writeInt(node.values.size)
-                for ((k, v) in node.values) {
-                    writeString(dos, k)
-                    writeAnyValue(dos, v)
-                }
-            }
-        }
+        writeSpilledNodeFields(dos, node, this)
         dos.flush()
         out.writeInt(baos.size())
         baos.writeTo(out)
@@ -693,58 +559,6 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
         if (capacity > MAX_REUSABLE_NODE_BUFFER_BYTES) {
             nodeBuffer = ReusableByteArrayOutputStream(NODE_SERIALIZATION_BUFFER_BYTES)
             nodeBufferDos = DataOutputStream(nodeBuffer)
-        }
-    }
-
-    private fun writeConstantNode(dos: DataOutputStream, node: ConstantNode) {
-        when (node) {
-            is IntConstant -> {
-                dos.writeByte(TAG_INT_CONSTANT)
-                dos.writeInt(node.value)
-            }
-            is StringConstant -> {
-                dos.writeByte(TAG_STRING_CONSTANT)
-                writeString(dos, node.value)
-            }
-            is LongConstant -> {
-                dos.writeByte(TAG_LONG_CONSTANT)
-                dos.writeLong(node.value)
-            }
-            is FloatConstant -> {
-                dos.writeByte(TAG_FLOAT_CONSTANT)
-                dos.writeFloat(node.value)
-            }
-            is DoubleConstant -> {
-                dos.writeByte(TAG_DOUBLE_CONSTANT)
-                dos.writeDouble(node.value)
-            }
-            is BooleanConstant -> {
-                dos.writeByte(TAG_BOOLEAN_CONSTANT)
-                dos.writeBoolean(node.value)
-            }
-            is NullConstant -> {
-                dos.writeByte(TAG_NULL_CONSTANT)
-            }
-            is ClassConstant -> {
-                dos.writeByte(TAG_CLASS_CONSTANT)
-                writeString(dos, node.value)
-            }
-            is EnumConstant -> {
-                dos.writeByte(TAG_ENUM_CONSTANT)
-                writeTypeDescriptor(dos, node.enumType)
-                writeString(dos, node.enumName)
-                dos.writeInt(node.constructorArgs.size)
-                node.constructorArgs.forEach { writeAnyValue(dos, it) }
-            }
-            is ResourceValueNode -> {
-                dos.writeByte(TAG_RESOURCE_VALUE_NODE)
-                writeString(dos, node.path)
-                writeString(dos, node.key)
-                writeAnyValue(dos, node.value)
-                writeString(dos, node.format)
-                dos.writeBoolean(node.profile != null)
-                if (node.profile != null) writeString(dos, node.profile)
-            }
         }
     }
 
@@ -782,11 +596,11 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
         }
     }
 
-    private fun writeMethodDescriptor(dos: DataOutput, md: MethodDescriptor) {
+    internal fun writeMethodDescriptor(dos: DataOutput, md: MethodDescriptor) {
         dos.writeInt(ensureNodeMethodId(md))
     }
 
-    private fun writeTypeDescriptor(dos: DataOutput, type: TypeDescriptor) {
+    internal fun writeTypeDescriptor(dos: DataOutput, type: TypeDescriptor) {
         dos.writeInt(ensureNodeTypeId(type))
     }
 
@@ -807,7 +621,7 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
         }
     }
 
-    private fun writeAnyValue(dos: DataOutput, value: Any?) {
+    internal fun writeAnyValue(dos: DataOutput, value: Any?) {
         when (value) {
             is Int -> {
                 dos.writeByte(VAL_INT)

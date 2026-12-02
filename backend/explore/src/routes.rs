@@ -38,6 +38,15 @@ pub struct AppState {
     // Test-only execution boundary: no hook or tuning surface exists in production.
     #[cfg(test)]
     pub(crate) cypher_before_execute: Option<CypherExecutionHook>,
+    /// Test-only: runs before a hierarchy walk with its cancellation token, as the Cypher hook does.
+    #[cfg(test)]
+    pub(crate) hierarchy_before_walk: Option<CypherExecutionHook>,
+    /// Test-only: the visit budget of one hierarchy request, [`MAX_HIERARCHY_VISITS`] by default.
+    #[cfg(test)]
+    pub(crate) hierarchy_visit_budget: usize,
+    /// The wiring view's visit budget; a test lowers it.
+    #[cfg(test)]
+    pub(crate) wiring_visit_budget: usize,
     pub registry: Arc<GraphRegistry>,
     pub guard: Arc<CypherGuard>,
     pub version: String,
@@ -65,6 +74,11 @@ pub struct AppState {
     /// has been idle for `C4_WARM_QUIET`, so it never takes cores from a query.
     last_request_millis: std::sync::atomic::AtomicU64,
     requests_in_flight: std::sync::atomic::AtomicUsize,
+    /// A test-held clock for idleness, in milliseconds since `started`: while set, time
+    /// moves only when a test advances it, so idleness assertions do not depend on how
+    /// quickly a loaded runner schedules the test.
+    #[cfg(test)]
+    manual_clock_millis: parking_lot::Mutex<Option<u64>>,
     /// Graph ids waiting to be warmed, and whether the one worker that drains them
     /// is alive (see `warm_c4_graphs`).
     c4_warm: parking_lot::Mutex<C4WarmQueue>,
@@ -95,6 +109,12 @@ impl AppState {
         AppState {
             #[cfg(test)]
             cypher_before_execute: None,
+            #[cfg(test)]
+            hierarchy_before_walk: None,
+            #[cfg(test)]
+            hierarchy_visit_budget: MAX_HIERARCHY_VISITS,
+            #[cfg(test)]
+            wiring_visit_budget: MAX_WIRING_VISITS,
             registry,
             guard,
             version,
@@ -112,6 +132,8 @@ impl AppState {
             )),
             last_request_millis: std::sync::atomic::AtomicU64::new(0),
             requests_in_flight: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            manual_clock_millis: parking_lot::Mutex::new(None),
             c4_warm: parking_lot::Mutex::new(C4WarmQueue::default()),
             #[cfg(test)]
             c4_warm_workers: parking_lot::Mutex::new(Vec::new()),
@@ -210,9 +232,32 @@ impl AppState {
         Ok(model)
     }
 
+    /// The time since `started` on the clock idleness is read from.
+    fn clock(&self) -> std::time::Duration {
+        #[cfg(test)]
+        if let Some(millis) = *self.manual_clock_millis.lock() {
+            return std::time::Duration::from_millis(millis);
+        }
+        self.started.elapsed()
+    }
+
+    /// Stops the idleness clock where it is; it then moves only by [`Self::advance_clock`].
+    #[cfg(test)]
+    pub(crate) fn freeze_clock(&self) {
+        let now = self.started.elapsed().as_millis() as u64;
+        self.manual_clock_millis.lock().get_or_insert(now);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance_clock(&self, by: std::time::Duration) {
+        let mut clock = self.manual_clock_millis.lock();
+        let now = clock.expect("freeze_clock first");
+        *clock = Some(now + by.as_millis() as u64);
+    }
+
     /// Record request activity now: the clock the warm-up's idleness is read from.
     fn note_request(&self) {
-        let millis = self.started.elapsed().as_millis() as u64;
+        let millis = self.clock().as_millis() as u64;
         self.last_request_millis
             .store(millis, std::sync::atomic::Ordering::Relaxed);
     }
@@ -230,8 +275,7 @@ impl AppState {
         let last = self
             .last_request_millis
             .load(std::sync::atomic::Ordering::Relaxed);
-        self.started
-            .elapsed()
+        self.clock()
             .saturating_sub(std::time::Duration::from_millis(last))
     }
 
@@ -406,11 +450,15 @@ pub fn router(state: Arc<AppState>) -> Router {
                 .delete(unload_graph),
         )
         .route("/api/topology", get(topology))
+        .route("/api/capabilities", get(capabilities))
+        .route("/api/hierarchy", get(all_hierarchy))
+        .route("/api/graphs/{graphId}/hierarchy", get(graph_hierarchy))
         // all-graph (grouped) routes
         .route("/api/annotations", get(all_annotations))
         .route("/api/resources", get(all_resources))
         .route("/api/resources/{*path}", get(all_resource_content))
         .route("/api/endpoints", get(all_endpoints))
+        .route("/api/injections", get(all_injections))
         .route("/api/architecture/c4", get(all_c4))
         .route("/api/overview", get(all_overview))
         .route("/api/schema", get(all_schema))
@@ -424,6 +472,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(graph_resource_content),
         )
         .route("/api/graphs/{graphId}/endpoints", get(graph_endpoints))
+        .route("/api/graphs/{graphId}/injections", get(graph_injections))
         .route("/api/graphs/{graphId}/architecture/c4", get(graph_c4))
         .route("/api/graphs/{graphId}/overview", get(graph_overview))
         .route("/api/graphs/{graphId}/schema", get(graph_schema))
@@ -522,6 +571,262 @@ async fn list_graphs(State(s): St) -> Response {
         "totals": s.registry.totals().to_api_map(),
         "graphs": graphs,
     }))
+}
+
+/// The optional files a graph may hold, as the facts a client can rely on: a client asks
+/// here instead of probing with queries and reading an empty answer as "none".
+const RECORDED_FACTS: [(&str, &str); 8] = [
+    ("completeness", "graph.completeness"),
+    ("declaredTypes", "graph.types"),
+    ("callSiteOrdinals", "graph.callsite-ordinals"),
+    ("branchDefinitions", "graph.branchdefs"),
+    ("comparisons", "graph.comparisons"),
+    ("resources", "graph.resources"),
+    ("callSiteStringIndex", "graph.callsite-string-index"),
+    ("classOverview", "graph.classoverview"),
+];
+
+/// `GET /api/capabilities`: what this server answers and what each loaded graph records.
+async fn capabilities(State(s): St) -> Response {
+    let graphs: Vec<J> = s
+        .registry
+        .acquire_all()
+        .iter()
+        .map(|lease| {
+            let files = lease.graph.recorded_files();
+            let manifest = lease.graph.manifest();
+            let facts: Map<String, J> = RECORDED_FACTS
+                .iter()
+                .map(|(fact, file)| (fact.to_string(), J::Bool(files.iter().any(|f| f == file))))
+                .collect();
+            json!({
+                "id": lease.id,
+                "sealed": manifest.is_some(),
+                "producer": manifest.and_then(|m| m.producer()),
+                "storageFormat": manifest.and_then(|m| m.attributes.get(graphite_storage::manifest::STORAGE_FORMAT)),
+                "facts": facts,
+            })
+        })
+        .collect();
+    ok_json(json!({
+        "server": {"name": "graphite", "version": env!("CARGO_PKG_VERSION")},
+        "storageFormat": graphite_storage::manifest::CURRENT_STORAGE_FORMAT,
+        "cypher": {
+            "dialects": ["graphite", "opencypher-m23"],
+            "modes": ["cross-graph", "fanout"],
+            "readOnly": true,
+            "pagination": {
+                "parameters": ["limit", "offset"],
+                "defaultLimit": DEFAULT_CYPHER_ROW_LIMIT,
+                "maxLimit": MAX_CYPHER_ROW_LIMIT,
+                "maxOffset": MAX_CYPHER_PAGE_WINDOW,
+                "maxWindow": MAX_CYPHER_PAGE_WINDOW,
+                "continuation": "nextOffset",
+                "fanout": false,
+            },
+            "graphiteFunctions": ["analysisStatus", "dispatchGap", "graphId", "qualifiedId"],
+        },
+        "hierarchy": {
+            "directions": ["subtypes", "supertypes"],
+            "maxDepth": MAX_HIERARCHY_DEPTH,
+            "maxLimit": MAX_HIERARCHY_LIMIT,
+            "maxVisits": MAX_HIERARCHY_VISITS,
+            "continuation": "nextOffset",
+        },
+        "frameworks": {
+            "views": ["endpoints", "injections"],
+            "containers": crate::wiring::FRAMEWORKS.iter().map(|f| f.name).collect::<Vec<_>>(),
+            "maxVisits": MAX_WIRING_VISITS,
+        },
+        "graphs": graphs,
+    }))
+}
+
+const DEFAULT_HIERARCHY_DEPTH: usize = 1;
+const MAX_HIERARCHY_DEPTH: usize = 64;
+const DEFAULT_HIERARCHY_LIMIT: usize = 200;
+const MAX_HIERARCHY_LIMIT: usize = 5000;
+/// Hierarchy entries one request may examine, across every graph it walks. A level is
+/// ordered whole before a page is cut from it, so the page size alone does not bound a
+/// walk through a wide level; this does, next to the guard's deadline and work budget.
+const MAX_HIERARCHY_VISITS: usize = 100_000;
+
+struct HierarchyRequest {
+    root: String,
+    subtypes: bool,
+    depth: usize,
+    limit: usize,
+    offset: usize,
+}
+
+#[allow(clippy::result_large_err)]
+fn hierarchy_request(q: &Params) -> Result<HierarchyRequest, Response> {
+    let root = match q.get("type") {
+        Some(t) if !t.trim().is_empty() => t.trim().to_string(),
+        _ => {
+            return Err(error_json(
+                StatusCode::BAD_REQUEST,
+                "Missing 'type' parameter",
+            ))
+        }
+    };
+    let subtypes = match q.get("direction").map(|d| d.as_str()) {
+        None | Some("subtypes") | Some("down") => true,
+        Some("supertypes") | Some("up") => false,
+        Some(other) => {
+            return Err(error_json(
+                StatusCode::BAD_REQUEST,
+                &format!("Invalid 'direction' '{other}'. Expected 'subtypes' or 'supertypes'"),
+            ))
+        }
+    };
+    #[allow(clippy::result_large_err)]
+    let number = |key: &str, default: usize, max: usize| -> Result<usize, Response> {
+        match q.get(key) {
+            None => Ok(default),
+            Some(raw) => match raw.parse::<usize>() {
+                Ok(v) => Ok(v.min(max)),
+                Err(_) => Err(error_json(
+                    StatusCode::BAD_REQUEST,
+                    &format!("'{key}' must be a non-negative integer"),
+                )),
+            },
+        }
+    };
+    Ok(HierarchyRequest {
+        root,
+        subtypes,
+        depth: number("depth", DEFAULT_HIERARCHY_DEPTH, MAX_HIERARCHY_DEPTH)?,
+        limit: number("limit", DEFAULT_HIERARCHY_LIMIT, MAX_HIERARCHY_LIMIT)?,
+        offset: number("offset", 0, MAX_HIERARCHY_VISITS)?,
+    })
+}
+
+/// One walk's visit budget: the guard's cancellation, deadline and work charge per entry,
+/// and at most [`MAX_HIERARCHY_VISITS`] entries for the whole request.
+struct HierarchyBudget<'a> {
+    cancel: &'a graphite_cypher::engine::CancelToken,
+    visits: usize,
+    max: usize,
+}
+
+impl HierarchyBudget<'_> {
+    fn visit(&mut self) -> graphite_cypher::CypherResult<()> {
+        self.visits += 1;
+        if self.visits > self.max {
+            return Err(graphite_cypher::CypherError::Runtime(format!(
+                "The hierarchy walk examined {} types without completing the page; \
+                 lower 'depth' or start from a narrower type",
+                self.max
+            )));
+        }
+        self.cancel.check()
+    }
+}
+
+fn hierarchy_payload(
+    lease: &GraphLease,
+    r: &HierarchyRequest,
+    budget: &mut HierarchyBudget,
+) -> graphite_cypher::CypherResult<J> {
+    let walk =
+        lease
+            .graph
+            .type_hierarchy(&r.root, r.subtypes, r.depth, r.offset, r.limit, &mut || {
+                budget.visit()
+            })?;
+    let known = walk.is_some();
+    let (types, more) = walk.unwrap_or_default();
+    Ok(json!({
+        "graphId": lease.id,
+        "type": r.root,
+        "direction": if r.subtypes { "subtypes" } else { "supertypes" },
+        "depth": r.depth,
+        "known": known,
+        "types": types
+            .iter()
+            .map(|(name, depth, parent)| json!({"type": name, "depth": depth, "parent": parent}))
+            .collect::<Vec<_>>(),
+        "offset": r.offset,
+        "truncated": more,
+        "nextOffset": if more { json!(r.offset + types.len()) } else { J::Null },
+    }))
+}
+
+/// Runs a hierarchy request as a Cypher request runs: under a guard permit, on the
+/// blocking pool, with the permit's deadline and cancellation, so concurrent walks
+/// share the service's concurrency limit instead of occupying its async workers.
+async fn run_hierarchy(
+    s: &AppState,
+    leases: Vec<GraphLease>,
+    r: HierarchyRequest,
+    single: bool,
+) -> Response {
+    let permit = match s.guard.try_acquire(None) {
+        Ok(p) => p,
+        Err(limit) => return concurrency_limit_response(limit),
+    };
+    let timeout_millis = permit.timeout_millis;
+    #[cfg(test)]
+    let (before_walk, max) = (s.hierarchy_before_walk.clone(), s.hierarchy_visit_budget);
+    #[cfg(not(test))]
+    let max = MAX_HIERARCHY_VISITS;
+    let result = crate::query_job::run(permit, move |permit| {
+        let cancel = permit.cancel.clone();
+        #[cfg(test)]
+        let cancel = {
+            let mut cancel = cancel;
+            if let Some(hook) = before_walk {
+                hook(&mut cancel, timeout_millis);
+            }
+            cancel
+        };
+        let mut budget = HierarchyBudget {
+            cancel: &cancel,
+            visits: 0,
+            max,
+        };
+        let payloads = leases
+            .iter()
+            .map(|lease| hierarchy_payload(lease, &r, &mut budget))
+            .collect::<graphite_cypher::CypherResult<Vec<J>>>()?;
+        let body = if single {
+            payloads.into_iter().next().unwrap_or(J::Null)
+        } else {
+            json!({ "graphs": payloads })
+        };
+        Ok(ok_json(body))
+    })
+    .await;
+    query_job_response(result, timeout_millis)
+}
+
+/// `GET /api/graphs/{graphId}/hierarchy?type=T&direction=subtypes&depth=N&limit=M&offset=K`:
+/// the type hierarchy as a bounded, resumable walk. A wide hierarchy (every subtype of
+/// `java.lang.Object`) answers its first page instead of running a path query into the
+/// timeout.
+async fn graph_hierarchy(
+    State(s): St,
+    AxPath(gid): AxPath<String>,
+    Query(q): Query<Params>,
+) -> Response {
+    let l = match lease(&s, &gid) {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    match hierarchy_request(&q) {
+        Ok(r) => run_hierarchy(&s, vec![l], r, true).await,
+        Err(response) => response,
+    }
+}
+
+/// `GET /api/hierarchy`: the same walk in every loaded graph, each graph paged on its own
+/// and the visit budget shared by all of them.
+async fn all_hierarchy(State(s): St, Query(q): Query<Params>) -> Response {
+    match hierarchy_request(&q) {
+        Ok(r) => run_hierarchy(&s, s.registry.acquire_all(), r, false).await,
+        Err(response) => response,
+    }
 }
 
 async fn describe_graph(State(s): St, AxPath(id): AxPath<String>) -> Response {
@@ -831,6 +1136,122 @@ async fn all_endpoints(State(s): St, Query(q): Query<Params>) -> Response {
     ok_json(grouped_envelope(leases.len(), results))
 }
 
+/// Annotated members, methods, fields, bean supertypes and injection points one wiring
+/// request may examine, across every graph it reads. The view passes over a graph's methods
+/// and field nodes, so its output limit does not bound its work; this does, next to the
+/// guard's deadline and cancellation.
+const MAX_WIRING_VISITS: usize = 10_000_000;
+
+struct WiringBudget<'a> {
+    cancel: &'a graphite_cypher::engine::CancelToken,
+    visits: usize,
+    max: usize,
+}
+
+impl WiringBudget<'_> {
+    fn visit(&mut self) -> graphite_cypher::CypherResult<()> {
+        self.visits += 1;
+        if self.visits > self.max {
+            return Err(graphite_cypher::CypherError::Runtime(format!(
+                "The wiring view examined {} members without completing; ask for one graph \
+                 (/api/graphs/{{graphId}}/injections)",
+                self.max
+            )));
+        }
+        self.cancel.check()
+    }
+}
+
+/// Runs the wiring view as a query runs: one of the guard's permits or 429, off the async
+/// executor, under the permit's deadline and cancellation, and within a visit budget shared
+/// by every graph of the request.
+async fn run_wiring(
+    s: &AppState,
+    leases: Vec<GraphLease>,
+    class: Option<String>,
+    limits: Vec<i64>,
+    single: bool,
+) -> Response {
+    let permit = match s.guard.try_acquire(None) {
+        Ok(p) => p,
+        Err(limit) => return concurrency_limit_response(limit),
+    };
+    let timeout_millis = permit.timeout_millis;
+    #[cfg(test)]
+    let (before_walk, max) = (s.hierarchy_before_walk.clone(), s.wiring_visit_budget);
+    #[cfg(not(test))]
+    let max = MAX_WIRING_VISITS;
+    let result = crate::query_job::run(permit, move |permit| {
+        let cancel = permit.cancel.clone();
+        #[cfg(test)]
+        let cancel = {
+            let mut cancel = cancel;
+            if let Some(hook) = before_walk {
+                hook(&mut cancel, timeout_millis);
+            }
+            cancel
+        };
+        let mut budget = WiringBudget {
+            cancel: &cancel,
+            visits: 0,
+            max,
+        };
+        let mut payloads = Vec::with_capacity(leases.len());
+        for (lease, limit) in leases.iter().zip(limits) {
+            let payload = crate::wiring::payload(
+                &lease.graph,
+                class.as_deref(),
+                limit.max(0) as usize,
+                &mut || budget.visit(),
+            )?;
+            payloads.push((lease.id.clone(), payload));
+        }
+        let body = if single {
+            payloads.into_iter().next().map_or(J::Null, |(_, p)| p)
+        } else {
+            let results: Vec<J> = payloads
+                .into_iter()
+                .map(|(id, payload)| grouped(&id, payload))
+                .collect();
+            grouped_envelope(results.len(), results)
+        };
+        Ok(ok_json(body))
+    })
+    .await;
+    query_job_response(result, timeout_millis)
+}
+
+/// `GET /api/graphs/{graphId}/injections`: the dependency-injection wiring one graph declares.
+async fn graph_injections(
+    State(s): St,
+    AxPath(gid): AxPath<String>,
+    Query(q): Query<Params>,
+) -> Response {
+    let l = match lease(&s, &gid) {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    let limit = bounded_limit(
+        q.get("limit").map(|s| s.as_str()),
+        DEFAULT_ENDPOINT_LIMIT,
+        MAX_ENDPOINT_LIMIT,
+    );
+    run_wiring(&s, vec![l], q.get("class").cloned(), vec![limit], true).await
+}
+
+/// `GET /api/injections`: the same, for every loaded graph, grouped by graph. Beans of one
+/// graph fill the injection points of that graph only.
+async fn all_injections(State(s): St, Query(q): Query<Params>) -> Response {
+    let leases = s.registry.acquire_all();
+    let total = bounded_limit(
+        q.get("limit").map(|s| s.as_str()),
+        DEFAULT_ENDPOINT_LIMIT,
+        MAX_ENDPOINT_LIMIT,
+    );
+    let limits = distributed_limits(leases.len(), total);
+    run_wiring(&s, leases, q.get("class").cloned(), limits, false).await
+}
+
 fn endpoints_payload(l: &GraphLease, limit: i64, class: Option<&str>) -> J {
     let all = crate::endpoints::extract_endpoints(&l.graph);
     let filtered: Vec<J> = all
@@ -989,7 +1410,7 @@ async fn schema_response(
     grouped_output: bool,
 ) -> Response {
     let limit = schema_pattern_limit(q);
-    let timeout = match read_timeout("", q) {
+    let timeout = match read_timeout(&BodyFields::none(), q) {
         Ok(t) => t,
         Err(r) => return r,
     };
@@ -1350,27 +1771,42 @@ async fn all_c4(State(s): St, Query(q): Query<Params>, headers: HeaderMap) -> Re
 // Cypher
 // ---------------------------------------------------------------------------
 
-/// POST prefers a JSON body field, falling back to the query parameter.
-fn read_query(body: &str, q: &Params) -> Option<String> {
-    if !body.trim().is_empty() {
-        if let Ok(J::Object(o)) = serde_json::from_str::<J>(body) {
-            if let Some(s) = o.get("query").and_then(|v| v.as_str()) {
-                return Some(s.to_string());
-            }
+/// The fields of a JSON request body, parsed once for every reader of them. An empty body,
+/// one that is not JSON and one that is not an object have none, and each reader then falls
+/// back to the query string. Each reader used to parse the body for itself: four parses of
+/// the query text per Cypher request once the page offset joined them (Attempt332).
+struct BodyFields(Option<Map<String, J>>);
+
+impl BodyFields {
+    fn parse(text: &str) -> Self {
+        match serde_json::from_str::<J>(text) {
+            Ok(J::Object(fields)) => Self(Some(fields)),
+            _ => Self(None),
         }
     }
-    q.get("query").cloned()
+
+    /// A request that has no body to read: only the query string speaks.
+    fn none() -> Self {
+        Self(None)
+    }
+
+    fn get(&self, field: &str) -> Option<&J> {
+        self.0.as_ref()?.get(field)
+    }
+}
+
+/// POST prefers a JSON body field, falling back to the query parameter.
+fn read_query(body: &BodyFields, q: &Params) -> Option<String> {
+    match body.get("query").and_then(|v| v.as_str()) {
+        Some(query) => Some(query.to_string()),
+        None => q.get("query").cloned(),
+    }
 }
 
 /// JSON dialect fields take precedence over URL parameters. Invalid values never execute.
 #[allow(clippy::result_large_err)]
-fn read_dialect(body: &str, q: &Params) -> Result<CypherDialect, Response> {
-    let parsed = serde_json::from_str::<J>(body).ok();
-    let value = parsed
-        .as_ref()
-        .and_then(|v| v.as_object())
-        .and_then(|o| o.get("dialect"));
-    let raw = match value {
+fn read_dialect(body: &BodyFields, q: &Params) -> Result<CypherDialect, Response> {
+    let raw = match body.get("dialect") {
         Some(J::String(s)) => Some(s.as_str()),
         Some(_) => {
             return Err(error_json(
@@ -1386,20 +1822,13 @@ fn read_dialect(body: &str, q: &Params) -> Result<CypherDialect, Response> {
 }
 
 #[allow(clippy::result_large_err)]
-fn read_timeout(body: &str, q: &Params) -> Result<Option<u64>, Response> {
+fn read_timeout(body: &BodyFields, q: &Params) -> Result<Option<u64>, Response> {
     const BAD: &str = "'timeoutMs' must be a positive integer";
-    let raw: Option<String> = if !body.trim().is_empty() {
-        match serde_json::from_str::<J>(body) {
-            Ok(J::Object(o)) => match o.get("timeoutMs") {
-                Some(J::Null) | None => q.get("timeoutMs").cloned(),
-                Some(J::Number(n)) => Some(n.to_string()),
-                Some(J::String(s)) => Some(s.clone()),
-                Some(_) => return Err(error_json(StatusCode::BAD_REQUEST, BAD)),
-            },
-            _ => q.get("timeoutMs").cloned(),
-        }
-    } else {
-        q.get("timeoutMs").cloned()
+    let raw: Option<String> = match body.get("timeoutMs") {
+        Some(J::Null) | None => q.get("timeoutMs").cloned(),
+        Some(J::Number(n)) => Some(n.to_string()),
+        Some(J::String(s)) => Some(s.clone()),
+        Some(_) => return Err(error_json(StatusCode::BAD_REQUEST, BAD)),
     };
     match raw {
         None => Ok(None),
@@ -1610,6 +2039,7 @@ async fn cypher_one(
     Query(q): Query<Params>,
     body: String,
 ) -> Response {
+    let body = BodyFields::parse(&body);
     let dialect = match read_dialect(&body, &q) {
         Ok(d) => d,
         Err(r) => return r,
@@ -1628,6 +2058,10 @@ async fn cypher_one(
         Err(r) => return r,
     };
     let limit = bounded_row_limit(q.get("limit").map(|s| s.as_str()));
+    let offset = match read_offset(&body, &q) {
+        Ok(o) => o,
+        Err(r) => return r,
+    };
     run_cypher(
         s,
         CypherSources::Leases(vec![l]),
@@ -1635,6 +2069,7 @@ async fn cypher_one(
         query,
         dialect,
         limit,
+        offset,
         timeout,
         vec![],
     )
@@ -1642,6 +2077,7 @@ async fn cypher_one(
 }
 
 async fn cypher_all(State(s): St, Query(q): Query<Params>, body: String) -> Response {
+    let body = BodyFields::parse(&body);
     let dialect = match read_dialect(&body, &q) {
         Ok(d) => d,
         Err(r) => return r,
@@ -1657,6 +2093,10 @@ async fn cypher_all(State(s): St, Query(q): Query<Params>, body: String) -> Resp
     let sources = s.registry.acquire_all_sources();
     let count = sources.len();
     let limit = bounded_row_limit(q.get("limit").map(|s| s.as_str()));
+    let offset = match read_offset(&body, &q) {
+        Ok(o) => o,
+        Err(r) => return r,
+    };
     run_cypher(
         s,
         CypherSources::Shared(sources),
@@ -1664,6 +2104,7 @@ async fn cypher_all(State(s): St, Query(q): Query<Params>, body: String) -> Resp
         query,
         dialect,
         limit,
+        offset,
         timeout,
         vec![("graphCount", json!(count))],
     )
@@ -1671,12 +2112,12 @@ async fn cypher_all(State(s): St, Query(q): Query<Params>, body: String) -> Resp
 }
 
 async fn cypher_graphs(State(s): St, Query(q): Query<Params>, body: String) -> Response {
+    let body = BodyFields::parse(&body);
     let dialect = match read_dialect(&body, &q) {
         Ok(d) => d,
         Err(r) => return r,
     };
-    let parsed: Option<J> = serde_json::from_str(&body).ok();
-    let obj = parsed.as_ref().and_then(|j| j.as_object());
+    let obj = body.0.as_ref();
     let query = match read_query(&body, &q) {
         Some(query) if !query.trim().is_empty() => query.trim().to_string(),
         _ => return cypher_request_error("Missing 'query' parameter"),
@@ -1767,6 +2208,10 @@ async fn cypher_graphs(State(s): St, Query(q): Query<Params>, body: String) -> R
             return cypher_request_error("includeGraphRows is only valid in fanout mode");
         }
         let count = leases.len();
+        let offset = match read_offset(&body, &q) {
+            Ok(o) => o,
+            Err(r) => return r,
+        };
         return run_cypher(
             s,
             CypherSources::Leases(leases),
@@ -1774,6 +2219,7 @@ async fn cypher_graphs(State(s): St, Query(q): Query<Params>, body: String) -> R
             query,
             dialect,
             limit,
+            offset,
             timeout,
             vec![
                 ("mode", json!("cross-graph")),
@@ -1783,6 +2229,11 @@ async fn cypher_graphs(State(s): St, Query(q): Query<Params>, body: String) -> R
             ],
         )
         .await;
+    }
+    // Fanout pages are per graph, which one offset cannot name: refuse it rather than
+    // answer the first page to a caller asking for a later one.
+    if obj.and_then(|o| o.get("offset")).is_some() || q.contains_key("offset") {
+        return cypher_request_error("offset is only valid in cross-graph mode");
     }
     let per_graph = obj
         .and_then(|o| o.get("perGraphLimit"))
@@ -1865,9 +2316,23 @@ async fn run_cypher(
     query: String,
     dialect: CypherDialect,
     limit: i64,
+    offset: usize,
     timeout: Option<u64>,
     extra: Vec<(&'static str, J)>,
 ) -> Response {
+    // Rows before the page are matched and held to be skipped, so the window, not the
+    // page, is what a request costs in memory; it is bounded before any work starts.
+    let page = limit.max(0) as usize;
+    let window = offset.saturating_add(page);
+    if window > MAX_CYPHER_PAGE_WINDOW {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "'offset' + 'limit' is {window}; a page must end within the first {MAX_CYPHER_PAGE_WINDOW} rows of a result. \
+                 Narrow the query instead, for example ORDER BY a key and WHERE key > the last one seen"
+            ),
+        );
+    }
     let permit = match s.guard.try_acquire(timeout) {
         Ok(p) => p,
         Err(limit) => return concurrency_limit_response(limit),
@@ -1900,13 +2365,31 @@ async fn run_cypher(
             .with_cancel(cancel)
             .with_compact()
             .with_probe();
-        let result = executor.execute(&query, Some(limit.max(0) as usize))?;
-        let returned = result
-            .compact
-            .as_ref()
-            .map_or(result.rows.len(), |compact| compact.values.len());
+        // A page runs the query to `offset + limit` rows and drops the first `offset`. The
+        // engine's probe matches one row past that window, the only lookahead: a row it finds
+        // is the next page's first when the window cut the rows (`window_cut`), and no page
+        // when the query's own LIMIT did. Pages of a query without ORDER BY follow the
+        // engine's row order, which is stable for one graph set.
+        let mut result = executor.execute(&query, Some(window))?;
+        // The rows this request consumed, counted rather than assumed from `offset`: a page
+        // past the end has consumed every row there is.
+        let consumed = row_count(&result);
+        drop_leading_rows(&mut result, offset);
+        let returned = row_count(&result);
         let mut extra = extra;
-        extra.push(("total", total_json(returned, result.more)));
+        extra.push(("total", total_json(consumed, result.more)));
+        let paged = page > 0 && executor.window_cut();
+        if offset > 0 || paged {
+            extra.push(("offset", json!(offset)));
+            extra.push((
+                "nextOffset",
+                if paged {
+                    json!(offset + returned)
+                } else {
+                    J::Null
+                },
+            ));
+        }
         Ok((
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/json")],
@@ -1917,6 +2400,58 @@ async fn run_cypher(
     .await;
     query_job_response(result, timeout_millis)
 }
+
+fn row_count(result: &graphite_cypher::engine::QueryResult) -> usize {
+    result
+        .compact
+        .as_ref()
+        .map_or(result.rows.len(), |compact| compact.values.len())
+}
+
+/// Removes the first `offset` rows of a result, in whichever representation it holds them.
+fn drop_leading_rows(result: &mut graphite_cypher::engine::QueryResult, offset: usize) {
+    if offset == 0 {
+        return;
+    }
+    if let Some(compact) = result.compact.as_mut() {
+        let n = offset.min(compact.values.len());
+        compact.values.drain(..n);
+        let m = offset.min(compact.graph_ids.len());
+        compact.graph_ids.drain(..m);
+    }
+    let n = offset.min(result.rows.len());
+    result.rows.drain(..n);
+}
+
+/// `offset`: the number of leading rows a page skips, from the JSON body or the query
+/// string; absent means the first page.
+#[allow(clippy::result_large_err)]
+fn read_offset(body: &BodyFields, q: &Params) -> Result<usize, Response> {
+    const BAD: &str = "'offset' must be a non-negative integer";
+    let raw = match body.get("offset") {
+        None | Some(J::Null) => q.get("offset").cloned(),
+        Some(J::Number(n)) => Some(n.to_string()),
+        Some(J::String(s)) => Some(s.clone()),
+        Some(_) => return Err(error_json(StatusCode::BAD_REQUEST, BAD)),
+    };
+    match raw {
+        None => Ok(0),
+        Some(s) => match s.parse::<u64>() {
+            Ok(v) if v <= MAX_CYPHER_PAGE_WINDOW as u64 => Ok(v as usize),
+            Ok(v) => Err(error_json(
+                StatusCode::BAD_REQUEST,
+                &format!(
+                    "'offset' is {v}; a page must end within the first {MAX_CYPHER_PAGE_WINDOW} rows of a result"
+                ),
+            )),
+            _ => Err(error_json(StatusCode::BAD_REQUEST, BAD)),
+        },
+    }
+}
+
+/// The last row a Cypher page may reach: ten times the largest page. Paging past it
+/// would hold every earlier row in memory to skip it.
+pub(crate) const MAX_CYPHER_PAGE_WINDOW: usize = 50_000;
 
 /// The `total` of a Cypher response, in the shape Elasticsearch gives `hits.total`:
 /// `{"value": n, "relation": "eq"}` when `returned` is every row, and
@@ -2252,6 +2787,610 @@ async fn style_css(headers: HeaderMap) -> Response {
 mod tests {
     use super::*;
 
+    /// A sealed graph with eight string constants and a hierarchy
+    /// `Base <- {Mid, Other}`, `Mid <- {LeafA, LeafB}`, `LeafA` also `implements Api`.
+    fn service_fixture() -> (Router, Arc<AppState>, std::path::PathBuf) {
+        let (app, state) = metrics_app();
+        let dir = std::env::temp_dir().join(format!("graphite-service-{}", uuid::Uuid::new_v4()));
+        let nodes: Vec<J> = (0..8)
+            .map(|i| json!({"id": i, "kind": "StringConstant", "value": format!("v{i}")}))
+            .collect();
+        let graph = json!({
+            "version": 1, "methods": [], "nodes": nodes, "edges": [],
+            "supertypes": [
+                {"type": "app.Mid", "supertypes": ["app.Base"]},
+                {"type": "app.Other", "supertypes": ["app.Base"]},
+                {"type": "app.LeafB", "supertypes": ["app.Mid"]},
+                {"type": "app.LeafA", "supertypes": ["app.Mid", "app.Api"]}
+            ]
+        });
+        graphite_storage::interchange::import_json(graph.to_string().as_bytes(), &dir).unwrap();
+        state.registry.load("g", &dir, None).unwrap();
+        (app, state, dir)
+    }
+
+    async fn get_json(app: &Router, uri: &str) -> (StatusCode, J) {
+        use tower::ServiceExt;
+        let response = app
+            .clone()
+            .oneshot(axum::http::Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(J::Null))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cypher_pages_concatenate_to_the_whole_result_and_say_where_the_next_starts() {
+        let (app, _state, dir) = service_fixture();
+        let query = "MATCH%20(n:StringConstant)%20RETURN%20n.value%20AS%20v%20ORDER%20BY%20v";
+        let values = |body: &J| -> Vec<String> {
+            body["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["v"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let mut pages = Vec::new();
+        let mut offset = Some(0u64);
+        while let Some(at) = offset {
+            let (status, body) = get_json(
+                &app,
+                &format!("/api/graphs/g/cypher?query={query}&limit=3&offset={at}"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            pages.push(values(&body));
+            offset = body["nextOffset"].as_u64();
+            if offset.is_some() {
+                assert_eq!(body["total"]["relation"], "gte");
+            } else {
+                assert_eq!(body["total"], json!({"value": 8, "relation": "eq"}));
+            }
+        }
+        assert_eq!(
+            pages,
+            vec![
+                vec!["v0", "v1", "v2"],
+                vec!["v3", "v4", "v5"],
+                vec!["v6", "v7"]
+            ]
+        );
+        // A row past the query's own LIMIT is no page: the same query at a later offset is empty.
+        let limited =
+            "MATCH%20(n:StringConstant)%20RETURN%20n.value%20AS%20v%20ORDER%20BY%20v%20LIMIT%202";
+        for page in [5, 2] {
+            let (_, own) =
+                get_json(&app, &format!("/api/cypher?query={limited}&limit={page}")).await;
+            assert_eq!(values(&own), ["v0", "v1"], "limit={page}");
+            assert_eq!(own["total"]["relation"], "gte");
+            assert!(own.get("nextOffset").is_none(), "limit={page}: {own}");
+            let (_, replay) = get_json(
+                &app,
+                &format!("/api/cypher?query={limited}&limit={page}&offset=2"),
+            )
+            .await;
+            assert_eq!(replay["rows"], json!([]), "limit={page}: {replay}");
+        }
+        // One lookahead only: the row past the page is matched (it is the probe), the one
+        // after it is not, so an error there cannot fail a page that ends before it. v7 is
+        // the eighth row and divides by zero. (With ORDER BY every row is projected first.)
+        let divide = "MATCH%20(n:StringConstant)%20RETURN%201%20/%20(7%20-%20toInteger(substring(n.value,%201)))%20AS%20v";
+        let (status, six) = get_json(&app, &format!("/api/cypher?query={divide}&limit=6")).await;
+        assert_eq!(status, StatusCode::OK, "{six}");
+        assert_eq!(six["rows"].as_array().unwrap().len(), 6);
+        assert_eq!(six["nextOffset"], 6);
+        assert_eq!(six["total"], json!({"value": 7, "relation": "gte"}));
+        // A LIMIT computed from literals pages as the literal would (review of #229: it read
+        // as the query's own limit, `total` said eq 2 and no next page was named).
+        let pages_of = |query: &'static str, limit: usize| {
+            let app = app.clone();
+            async move {
+                let mut all = Vec::new();
+                let mut offset = Some(0u64);
+                let mut last = J::Null;
+                while let Some(at) = offset {
+                    let (status, body) = get_json(
+                        &app,
+                        &format!("/api/cypher?query={query}&limit={limit}&offset={at}"),
+                    )
+                    .await;
+                    assert_eq!(status, StatusCode::OK, "{query} at {at}: {body}");
+                    all.extend(
+                        body["rows"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|r| r["v"].clone()),
+                    );
+                    offset = body["nextOffset"].as_u64();
+                    last = body;
+                }
+                (all, last)
+            }
+        };
+        let computed =
+            "MATCH%20(n:StringConstant)%20RETURN%20n.value%20AS%20v%20ORDER%20BY%20v%20LIMIT%202%2B6";
+        let (_, first) = get_json(&app, &format!("/api/cypher?query={computed}&limit=2")).await;
+        assert_eq!(values(&first), ["v0", "v1"]);
+        assert_eq!(first["nextOffset"], 2);
+        assert_eq!(first["total"]["relation"], "gte");
+        let (all, _) = pages_of(computed, 2).await;
+        assert_eq!(all.len(), 8, "{all:?}");
+        let short =
+            "MATCH%20(n:StringConstant)%20RETURN%20n.value%20AS%20v%20ORDER%20BY%20v%20LIMIT%202%2B1";
+        let (_, own) = get_json(&app, &format!("/api/cypher?query={short}&limit=3")).await;
+        assert_eq!(values(&own), ["v0", "v1", "v2"]);
+        assert!(own.get("nextOffset").is_none(), "{own}");
+        // The page window applies to a UNION's combined rows, not to each branch.
+        let union_all = "RETURN%201%20AS%20v%20UNION%20ALL%20RETURN%202%20AS%20v";
+        let (_, one) = get_json(&app, &format!("/api/cypher?query={union_all}&limit=1")).await;
+        assert_eq!(one["rows"].as_array().unwrap().len(), 1, "{one}");
+        assert_eq!(one["rows"][0]["v"], 1);
+        assert_eq!(one["nextOffset"], 1);
+        assert_eq!(one["total"]["relation"], "gte");
+        let (all, last) = pages_of(union_all, 1).await;
+        assert_eq!(all, [json!(1), json!(2)]);
+        assert_eq!(last["total"], json!({"value": 2, "relation": "eq"}));
+        // A deduplicating UNION whose first branch repeats rows: its distinct rows, in order,
+        // then the second branch's new ones, page for page.
+        let union = "UNWIND%20%5B1%2C1%2C1%2C2%2C3%5D%20AS%20x%20RETURN%20x%20AS%20v%20UNION%20UNWIND%20%5B3%2C4%5D%20AS%20x%20RETURN%20x%20AS%20v";
+        let (all, last) = pages_of(union, 2).await;
+        assert_eq!(all, [json!(1), json!(2), json!(3), json!(4)]);
+        assert_eq!(last["total"], json!({"value": 4, "relation": "eq"}));
+        let (whole, _) = pages_of(union, 50).await;
+        assert_eq!(whole, all, "pages concatenate to the whole result");
+        // A branch that repeats one row many times before its second distinct one (review of
+        // #229: past an 8x cap the pages lost 2 and repeated 3).
+        let repeated = "UNWIND%20%5B1%2C1%2C1%2C1%2C1%2C1%2C1%2C1%2C1%2C1%2C1%2C1%2C1%2C1%2C1%2C1%2C1%2C2%5D%20AS%20x%20RETURN%20x%20AS%20v%20UNION%20RETURN%203%20AS%20v";
+        let (whole, _) = pages_of(repeated, 50).await;
+        assert_eq!(whole, [json!(1), json!(2), json!(3)]);
+        for page in [1, 2] {
+            let (all, last) = pages_of(repeated, page).await;
+            assert_eq!(all, whole, "page size {page}");
+            assert_eq!(last["total"], json!({"value": 3, "relation": "eq"}));
+        }
+        // A duplicate past the page is no next page (review of #229: `nextOffset` 1 and a
+        // lower bound of 2, where the whole result is one row).
+        let tail =
+            "UNWIND%20%5B1%2C1%2C1%5D%20AS%20x%20RETURN%20x%20AS%20v%20UNION%20RETURN%201%20AS%20v";
+        let (_, only) = get_json(&app, &format!("/api/cypher?query={tail}&limit=1")).await;
+        assert_eq!(only["rows"].as_array().unwrap().len(), 1, "{only}");
+        assert!(only.get("nextOffset").is_none(), "{only}");
+        assert_eq!(only["total"], json!({"value": 1, "relation": "eq"}));
+        let (all, _) = pages_of(tail, 1).await;
+        assert_eq!(all, [json!(1)]);
+        // The distinct lookahead is the only one: no raw probe row past it (review of #229:
+        // v7 divides by zero, and the page of six ends at v5 with v6 proving the next).
+        let lookahead = "MATCH%20(n:StringConstant)%20RETURN%201.0%2F(7-toInteger(substring(n.value%2C1)))%20AS%20v%20UNION%20RETURN%2099.0%20AS%20v";
+        let (status, six) = get_json(&app, &format!("/api/cypher?query={lookahead}&limit=6")).await;
+        assert_eq!(status, StatusCode::OK, "{six}");
+        assert_eq!(six["rows"].as_array().unwrap().len(), 6);
+        assert_eq!(six["nextOffset"], 6);
+        // A branch whose distinct prefix cannot be established within its row cap fails
+        // rather than answering a page that lacks rows: `backend/cypher/tests/union_paging.rs`.
+        // A query LIMIT one past the page: the next page holds exactly that row.
+        let four =
+            "MATCH%20(n:StringConstant)%20RETURN%20n.value%20AS%20v%20ORDER%20BY%20v%20LIMIT%204";
+        let (_, first) = get_json(&app, &format!("/api/cypher?query={four}&limit=3")).await;
+        assert_eq!(values(&first), ["v0", "v1", "v2"]);
+        assert_eq!(first["nextOffset"], 3);
+        let (_, last) = get_json(&app, &format!("/api/cypher?query={four}&limit=3&offset=3")).await;
+        assert_eq!(values(&last), ["v3"]);
+        assert_eq!(last["nextOffset"], J::Null);
+        let (status, fanout) = get_json(
+            &app,
+            &format!("/api/cypher/graphs?query={query}&allGraphs=true&mode=fanout&offset=3"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{fanout}");
+        assert!(
+            fanout
+                .to_string()
+                .contains("offset is only valid in cross-graph mode"),
+            "{fanout}"
+        );
+        let (_, zero) = get_json(&app, &format!("/api/cypher?query={query}&limit=0")).await;
+        assert!(zero.get("nextOffset").is_none(), "{zero}");
+        // The first page of a result that fits says nothing about pages.
+        let (_, whole) = get_json(&app, &format!("/api/cypher?query={query}")).await;
+        assert_eq!(values(&whole).len(), 8);
+        assert!(whole.get("nextOffset").is_none() && whole.get("offset").is_none());
+        // A page past the end is empty and counts the rows there are, not the offset.
+        let (_, past) = get_json(&app, &format!("/api/cypher?query={query}&offset=20")).await;
+        assert_eq!(past["rows"], json!([]));
+        assert_eq!(past["nextOffset"], J::Null);
+        assert_eq!(past["total"], json!({"value": 8, "relation": "eq"}));
+        for bad in ["-1", "x"] {
+            let (status, body) =
+                get_json(&app, &format!("/api/cypher?query={query}&offset={bad}")).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+            assert_eq!(body["error"], "'offset' must be a non-negative integer");
+        }
+        // Skipped rows are held to be skipped: a page must end within the window.
+        let (status, deep) = get_json(
+            &app,
+            &format!("/api/cypher?query={query}&offset=10000000&limit=1"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{deep}");
+        assert_eq!(
+            deep["error"],
+            "'offset' is 10000000; a page must end within the first 50000 rows of a result"
+        );
+        let (status, edge) = get_json(
+            &app,
+            &format!("/api/cypher?query={query}&offset=49000&limit=2000"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{edge}");
+        assert!(
+            edge["error"].as_str().unwrap().starts_with(
+                "'offset' + 'limit' is 51000; a page must end within the first 50000 rows"
+            ),
+            "{edge}"
+        );
+        let (status, inside) = get_json(
+            &app,
+            &format!("/api/cypher?query={query}&offset=45000&limit=5000"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{inside}");
+        assert_eq!(inside["total"], json!({"value": 8, "relation": "eq"}));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn hierarchy_walks_share_the_query_guard_and_a_visit_budget() {
+        let (app, state, dir) = service_fixture();
+        let held: Vec<_> = (0..2)
+            .map(|_| match state.guard.try_acquire(None) {
+                Ok(permit) => permit,
+                Err(_) => panic!("the test guard has two permits"),
+            })
+            .collect();
+        for uri in [
+            "/api/graphs/g/hierarchy?type=app.Base",
+            "/api/hierarchy?type=app.Base",
+        ] {
+            let (status, body) = get_json(&app, uri).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{uri}: {body}");
+        }
+        drop(held);
+        let (status, body) = get_json(&app, "/api/hierarchy?type=app.Base").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["graphs"][0]["types"].as_array().unwrap().len(), 2);
+
+        // The budget counts every entry examined, across graphs, and stops at the cap.
+        let cancel = graphite_cypher::engine::CancelToken::new();
+        let mut budget = HierarchyBudget {
+            cancel: &cancel,
+            visits: MAX_HIERARCHY_VISITS - 1,
+            max: MAX_HIERARCHY_VISITS,
+        };
+        assert!(budget.visit().is_ok());
+        let err = budget.visit().unwrap_err().to_string();
+        assert!(
+            err.contains("examined 100000 types without completing the page"),
+            "{err}"
+        );
+        // A cancelled request stops at its next visit.
+        let cancelled = graphite_cypher::engine::CancelToken::new();
+        cancelled.cancel();
+        let mut budget = HierarchyBudget {
+            cancel: &cancelled,
+            visits: 0,
+            max: MAX_HIERARCHY_VISITS,
+        };
+        assert!(matches!(
+            budget.visit(),
+            Err(graphite_cypher::CypherError::Cancelled)
+        ));
+        let (_, caps) = get_json(&app, "/api/capabilities").await;
+        assert_eq!(caps["hierarchy"]["maxVisits"], 100_000);
+        assert_eq!(caps["cypher"]["pagination"]["maxWindow"], 50_000);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A service over one graph whose hierarchy is wide: `app.Root` has `width` subtypes
+    /// `app.Kid0000..`, each with one subtype `app.Kid0000Leaf`.
+    fn wide_hierarchy_app(
+        width: usize,
+        configure: impl FnOnce(&mut AppState),
+    ) -> (Router, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("graphite-wide-{}", uuid::Uuid::new_v4()));
+        let mut supertypes = Vec::new();
+        for i in 0..width {
+            supertypes.push(json!({"type": format!("app.Kid{i:04}"), "supertypes": ["app.Root"]}));
+            supertypes.push(
+                json!({"type": format!("app.Kid{i:04}Leaf"), "supertypes": [format!("app.Kid{i:04}")]}),
+            );
+        }
+        let graph = json!({
+            "version": 1, "methods": [], "edges": [], "supertypes": supertypes,
+            "nodes": [{"id": 0, "kind": "StringConstant", "value": "x"}]
+        });
+        graphite_storage::interchange::import_json(graph.to_string().as_bytes(), &dir).unwrap();
+        let registry = Arc::new(GraphRegistry::new(
+            dir.parent().unwrap().to_path_buf(),
+            LoadMode::Mapped,
+        ));
+        registry.load("w", &dir, None).unwrap();
+        let mut state = AppState::new(
+            registry,
+            Arc::new(CypherGuard::new(2, 1_000)),
+            "test".into(),
+            false,
+        );
+        configure(&mut state);
+        let state = Arc::new(state);
+        (instrumented(router(state.clone()), state), dir)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_wide_hierarchy_pages_to_completion_and_stops_at_its_budget_or_deadline() {
+        let width = 1500;
+        let (app, dir) = wide_hierarchy_app(width, |_| {});
+        let mut walked = Vec::new();
+        let mut offset = Some(0u64);
+        let mut pages = 0;
+        while let Some(at) = offset {
+            let (status, body) = get_json(
+                &app,
+                &format!("/api/graphs/w/hierarchy?type=app.Root&depth=2&limit=1000&offset={at}"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            walked.extend(body["types"].as_array().unwrap().iter().cloned());
+            offset = body["nextOffset"].as_u64();
+            assert_eq!(body["truncated"], offset.is_some());
+            pages += 1;
+        }
+        assert_eq!(pages, 3, "3,000 types in pages of 1,000");
+        assert_eq!(walked.len(), 2 * width);
+        // Level by level, by name, each type once, with the parent it was reached from.
+        assert_eq!(
+            walked[0],
+            json!({"type": "app.Kid0000", "depth": 1, "parent": "app.Root"})
+        );
+        assert_eq!(walked[width - 1]["type"], "app.Kid1499");
+        assert_eq!(
+            walked[width],
+            json!({"type": "app.Kid0000Leaf", "depth": 2, "parent": "app.Kid0000"})
+        );
+        let names: std::collections::HashSet<&str> =
+            walked.iter().map(|t| t["type"].as_str().unwrap()).collect();
+        assert_eq!(names.len(), 2 * width);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // The same walk under a small visit budget stops instead of walking the wide level.
+        let (app, dir) = wide_hierarchy_app(width, |state| state.hierarchy_visit_budget = 500);
+        let (status, body) = get_json(&app, "/api/graphs/w/hierarchy?type=app.Root&limit=1").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("examined 500 types without completing the page"),
+            "{body}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // And one whose deadline passed stops with the Cypher timeout response.
+        let (app, dir) = wide_hierarchy_app(width, |state| {
+            state.hierarchy_before_walk = Some(Arc::new(|cancel, _| {
+                *cancel = CancelToken::with_timeout(0);
+            }));
+        });
+        let (status, body) = get_json(&app, "/api/hierarchy?type=app.Root&depth=2").await;
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{body}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_hierarchy_walk_is_bounded_resumable_and_says_when_a_type_is_unknown() {
+        let (app, _state, dir) = service_fixture();
+        let (status, body) = get_json(
+            &app,
+            "/api/graphs/g/hierarchy?type=app.Base&depth=5&limit=2",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["known"], true);
+        assert_eq!(
+            body["types"],
+            json!([
+                {"type": "app.Mid", "depth": 1, "parent": "app.Base"},
+                {"type": "app.Other", "depth": 1, "parent": "app.Base"}
+            ])
+        );
+        assert_eq!(body["truncated"], true);
+        assert_eq!(body["nextOffset"], 2);
+        let (_, next) = get_json(
+            &app,
+            "/api/graphs/g/hierarchy?type=app.Base&depth=5&limit=2&offset=2",
+        )
+        .await;
+        assert_eq!(
+            next["types"],
+            json!([
+                {"type": "app.LeafA", "depth": 2, "parent": "app.Mid"},
+                {"type": "app.LeafB", "depth": 2, "parent": "app.Mid"}
+            ])
+        );
+        assert_eq!(next["truncated"], false);
+        assert_eq!(next["nextOffset"], J::Null);
+        // One level by default, and the other direction.
+        let (_, first) = get_json(&app, "/api/graphs/g/hierarchy?type=app.Base").await;
+        assert_eq!(first["types"].as_array().unwrap().len(), 2);
+        let (_, up) = get_json(
+            &app,
+            "/api/graphs/g/hierarchy?type=app.LeafA&direction=supertypes&depth=9",
+        )
+        .await;
+        let names: Vec<&str> = up["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["app.Api", "app.Mid", "app.Base"]);
+        let (_, unknown) = get_json(&app, "/api/hierarchy?type=app.Nope").await;
+        assert_eq!(unknown["graphs"][0]["known"], false);
+        assert_eq!(unknown["graphs"][0]["types"], json!([]));
+        for (uri, error) in [
+            ("/api/hierarchy", "Missing 'type' parameter"),
+            (
+                "/api/hierarchy?type=a&direction=sideways",
+                "Invalid 'direction' 'sideways'. Expected 'subtypes' or 'supertypes'",
+            ),
+            (
+                "/api/hierarchy?type=a&depth=x",
+                "'depth' must be a non-negative integer",
+            ),
+        ] {
+            let (status, body) = get_json(&app, uri).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(body["error"], error);
+        }
+        let (status, _) = get_json(&app, "/api/graphs/missing/hierarchy?type=a").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn capabilities_name_the_server_contract_and_each_graphs_recorded_facts() {
+        let (app, _state, dir) = service_fixture();
+        let (status, body) = get_json(&app, "/api/capabilities").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["cypher"]["pagination"]["continuation"], "nextOffset");
+        assert_eq!(
+            body["cypher"]["pagination"]["maxLimit"],
+            MAX_CYPHER_ROW_LIMIT
+        );
+        assert_eq!(body["storageFormat"], 1);
+        let graph = &body["graphs"][0];
+        assert_eq!(graph["id"], "g");
+        assert_eq!(graph["sealed"], true);
+        assert!(graph["producer"]
+            .as_str()
+            .unwrap()
+            .starts_with("graphite-rust "));
+        // The JSON importer records no completeness evidence: a client learns it here, not
+        // from analysisStatus answering null.
+        assert_eq!(graph["facts"]["completeness"], false);
+        assert_eq!(graph["facts"]["declaredTypes"], false);
+        // The framework views a client may ask for, and the containers the wiring view reads.
+        assert_eq!(
+            body["frameworks"]["views"],
+            json!(["endpoints", "injections"])
+        );
+        assert_eq!(
+            body["frameworks"]["containers"],
+            json!(["spring", "jsr-330", "cdi", "guice", "dagger"])
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A graph that carries no container's annotations (the JSON importer writes none) has no
+    /// wiring, and says so rather than failing: both shapes of the route, and an unknown graph.
+    /// The view over annotated bytecode is `backend/bench/wiring-e2e.py`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_graph_without_a_container_has_no_wiring() {
+        let (app, _state, dir) = service_fixture();
+        let empty = json!({
+            "frameworks": [], "beanCount": 0, "beans": [], "injectionCount": 0,
+            "resolutions": {}, "injections": [],
+        });
+        let (status, body) = get_json(&app, "/api/graphs/g/injections").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, empty);
+        let (status, body) = get_json(&app, "/api/injections?class=app.Orders&limit=5").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["results"][0]["graphId"], "g");
+        assert_eq!(body["results"][0]["data"]["injections"], json!([]));
+        let (status, _) = get_json(&app, "/api/graphs/missing/injections").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The wiring view runs as a query runs (review of #229: both routes answered 200 with
+    /// every permit held, on the async executor, with no budget and no cancellation).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_wiring_view_shares_the_query_guard_a_visit_budget_and_the_deadline() {
+        let (app, state, dir) = service_fixture();
+        let held: Vec<_> = (0..2)
+            .map(|_| match state.guard.try_acquire(None) {
+                Ok(permit) => permit,
+                Err(_) => panic!("the test guard has two permits"),
+            })
+            .collect();
+        for uri in [
+            "/api/graphs/g/injections?limit=1",
+            "/api/injections?limit=1",
+        ] {
+            let (status, body) = get_json(&app, uri).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{uri}: {body}");
+        }
+        drop(held);
+        let (status, body) = get_json(&app, "/api/injections?limit=1").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, caps) = get_json(&app, "/api/capabilities").await;
+        assert_eq!(caps["frameworks"]["maxVisits"], 10_000_000);
+        let _ = std::fs::remove_dir_all(dir);
+
+        // The budget counts what the view examines, across graphs, and stops at the cap: a
+        // request is charged before it reads anything.
+        let (app, dir) = wide_hierarchy_app(4, |state| state.wiring_visit_budget = 0);
+        for uri in ["/api/graphs/w/injections", "/api/injections"] {
+            let (status, body) = get_json(&app, uri).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+            assert!(
+                body["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("examined 0 members without completing"),
+                "{body}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let cancel = graphite_cypher::engine::CancelToken::new();
+        let mut budget = WiringBudget {
+            cancel: &cancel,
+            visits: MAX_WIRING_VISITS - 1,
+            max: MAX_WIRING_VISITS,
+        };
+        assert!(budget.visit().is_ok());
+        assert!(budget.visit().is_err());
+        // A cancelled request stops at its next visit, and one past its deadline answers as a
+        // query past its deadline does.
+        let cancelled = graphite_cypher::engine::CancelToken::new();
+        cancelled.cancel();
+        let mut budget = WiringBudget {
+            cancel: &cancelled,
+            visits: 0,
+            max: MAX_WIRING_VISITS,
+        };
+        assert!(matches!(
+            budget.visit(),
+            Err(graphite_cypher::CypherError::Cancelled)
+        ));
+        let (app, dir) = wide_hierarchy_app(4, |state| {
+            state.hierarchy_before_walk = Some(Arc::new(|cancel, _| {
+                *cancel = CancelToken::with_timeout(0);
+            }));
+        });
+        for uri in ["/api/graphs/w/injections", "/api/injections"] {
+            let (status, body) = get_json(&app, uri).await;
+            assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{uri}: {body}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn public_dialect_selection_and_validation_precede_execution() {
         use tower::ServiceExt;
@@ -2277,11 +3416,12 @@ mod tests {
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
         }
         for dialect in [json!(false), json!(null), json!(42)] {
-            assert!(read_dialect(&json!({"dialect":dialect}).to_string(), &Params::new()).is_err());
+            let body = BodyFields::parse(&json!({"dialect":dialect}).to_string());
+            assert!(read_dialect(&body, &Params::new()).is_err());
         }
         assert_eq!(
             read_dialect(
-                "{}",
+                &BodyFields::parse("{}"),
                 &Params::from([("dialect".into(), "opencypher-m23".into())])
             )
             .unwrap(),
@@ -2289,7 +3429,7 @@ mod tests {
         );
         assert_eq!(
             read_dialect(
-                "{\"dialect\":\"graphite\"}",
+                &BodyFields::parse("{\"dialect\":\"graphite\"}"),
                 &Params::from([("dialect".into(), "opencypher-m23".into())])
             )
             .unwrap(),
@@ -2452,6 +3592,7 @@ mod tests {
             query.into(),
             CypherDialect::Graphite,
             200,
+            0,
             None,
             vec![("graphCount", json!(2))],
         )
@@ -2798,24 +3939,31 @@ mod tests {
     #[tokio::test]
     async fn every_request_resets_the_idle_clock_the_c4_warm_up_waits_on() {
         let (app, state) = metrics_app();
-        // Fresh state counts as idle since start.
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        assert!(state.idle_for() >= std::time::Duration::from_millis(30));
+        let ms = std::time::Duration::from_millis;
+        // A frozen clock: idleness is exact, however slowly the runner schedules this test.
+        state.freeze_clock();
+        let start = state.idle_for();
+        state.advance_clock(ms(30));
+        assert_eq!(
+            state.idle_for(),
+            start + ms(30),
+            "fresh state is idle since start"
+        );
         assert_eq!(get(&app, "/no/such/route").await.0, StatusCode::NOT_FOUND);
-        assert!(state.idle_for() < std::time::Duration::from_millis(30));
+        assert_eq!(state.idle_for(), ms(0));
         assert!(state.idle_for() < C4_WARM_QUIET);
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        assert!(state.idle_for() >= std::time::Duration::from_millis(30));
+        state.advance_clock(ms(30));
+        assert_eq!(state.idle_for(), ms(30));
         // A request in flight, however long it runs, keeps the server busy.
         state
             .requests_in_flight
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        std::thread::sleep(std::time::Duration::from_millis(30));
+        state.advance_clock(ms(30));
         assert_eq!(state.idle_for(), std::time::Duration::ZERO);
         state
             .requests_in_flight
             .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-        assert!(state.idle_for() >= std::time::Duration::from_millis(60));
+        assert_eq!(state.idle_for(), ms(60));
         // An empty registry has nothing to warm, and starts no worker.
         assert_eq!(state.warm_c4(), 0);
         assert!(!state.c4_warm.lock().running);
@@ -3301,26 +4449,65 @@ mod tests {
     fn query_is_read_from_body_then_query_string() {
         let mut q = Params::new();
         q.insert("query".into(), "RETURN 2".into());
-        assert_eq!(
-            read_query(r#"{"query":"RETURN 1"}"#, &q).unwrap(),
-            "RETURN 1"
+        let read = |body: &str, q: &Params| read_query(&BodyFields::parse(body), q);
+        assert_eq!(read(r#"{"query":"RETURN 1"}"#, &q).unwrap(), "RETURN 1");
+        assert_eq!(read("", &q).unwrap(), "RETURN 2");
+        assert_eq!(read("not json", &q).unwrap(), "RETURN 2");
+        assert!(read("", &Params::new()).is_none());
+    }
+
+    /// The body is parsed once and every reader takes its field from that parse. A body
+    /// with no fields (blank, not JSON, JSON that is not an object) leaves each of them to
+    /// the query string, as each did when it parsed the body for itself.
+    #[test]
+    fn every_reader_takes_its_field_from_the_one_parse_or_from_the_query_string() {
+        let q = Params::from([
+            ("query".into(), "RETURN 2".into()),
+            ("timeoutMs".into(), "40".into()),
+            ("offset".into(), "7".into()),
+            ("dialect".into(), "opencypher-m23".into()),
+        ]);
+        let body = BodyFields::parse(
+            r#"{"query":"RETURN 1","timeoutMs":25,"offset":"3","dialect":"graphite"}"#,
         );
-        assert_eq!(read_query("", &q).unwrap(), "RETURN 2");
-        assert_eq!(read_query("not json", &q).unwrap(), "RETURN 2");
-        assert!(read_query("", &Params::new()).is_none());
+        assert_eq!(read_query(&body, &q).unwrap(), "RETURN 1");
+        assert_eq!(read_timeout(&body, &q).ok().unwrap(), Some(25));
+        assert_eq!(read_offset(&body, &q).ok().unwrap(), 3);
+        assert_eq!(read_dialect(&body, &q).unwrap(), CypherDialect::Graphite);
+        for fieldless in ["", "   ", "not json", "[1]", "\"text\"", "null", "{}"] {
+            let body = BodyFields::parse(fieldless);
+            assert_eq!(read_query(&body, &q).unwrap(), "RETURN 2", "{fieldless:?}");
+            assert_eq!(read_timeout(&body, &q).ok().unwrap(), Some(40));
+            assert_eq!(read_offset(&body, &q).ok().unwrap(), 7);
+            assert_eq!(
+                read_dialect(&body, &q).unwrap(),
+                CypherDialect::OpenCypherM23
+            );
+        }
+        // A null field is an absent one for the two that say so; a field of another type is refused.
+        let nulls = BodyFields::parse(r#"{"timeoutMs":null,"offset":null}"#);
+        assert_eq!(read_timeout(&nulls, &q).ok().unwrap(), Some(40));
+        assert_eq!(read_offset(&nulls, &q).ok().unwrap(), 7);
+        let wrong = BodyFields::parse(r#"{"timeoutMs":[1],"offset":{},"dialect":1,"query":2}"#);
+        assert!(read_timeout(&wrong, &q).is_err());
+        assert!(read_offset(&wrong, &q).is_err());
+        assert!(read_dialect(&wrong, &q).is_err());
+        assert_eq!(read_query(&wrong, &q).unwrap(), "RETURN 2");
+        assert_eq!(
+            read_timeout(&BodyFields::none(), &q).ok().unwrap(),
+            Some(40)
+        );
     }
 
     #[test]
     fn timeout_must_be_a_positive_integer() {
         let q = Params::new();
-        assert_eq!(read_timeout("", &q).ok().unwrap(), None);
-        assert_eq!(
-            read_timeout(r#"{"timeoutMs":25}"#, &q).ok().unwrap(),
-            Some(25)
-        );
-        assert!(read_timeout(r#"{"timeoutMs":0}"#, &q).is_err());
-        assert!(read_timeout(r#"{"timeoutMs":"x"}"#, &q).is_err());
-        assert!(read_timeout(r#"{"timeoutMs":true}"#, &q).is_err());
+        let read = |body: &str| read_timeout(&BodyFields::parse(body), &q).ok();
+        assert_eq!(read(""), Some(None));
+        assert_eq!(read(r#"{"timeoutMs":25}"#), Some(Some(25)));
+        assert_eq!(read(r#"{"timeoutMs":0}"#), None);
+        assert_eq!(read(r#"{"timeoutMs":"x"}"#), None);
+        assert_eq!(read(r#"{"timeoutMs":true}"#), None);
     }
 
     #[test]

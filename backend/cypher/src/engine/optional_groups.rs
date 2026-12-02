@@ -7,6 +7,9 @@
 use super::aggregate_state::DeferredCount;
 use super::*;
 use crate::ast::Direction;
+use crate::semantics::short_get;
+#[cfg(test)]
+use crate::semantics::SHORT_ROW;
 use crate::value::NodeRef;
 use std::collections::HashSet;
 
@@ -109,11 +112,13 @@ impl<'a> Plan<'a> {
             if index & 1023 == 0 {
                 ex.cancel.check()?;
             }
-            if row.contains_key(self.target) || row.contains_key(INTERNAL_WEIGHT_KEY) {
+            if short_get(row, self.target).is_some()
+                || short_get(row, INTERNAL_WEIGHT_KEY).is_some()
+            {
                 ex.cancel.check()?;
                 return Ok(false);
             }
-            let Some(Value::Node(node)) = row.get(self.source) else {
+            let Some(Value::Node(node)) = short_get(row, self.source) else {
                 ex.cancel.check()?;
                 return Ok(false);
             };
@@ -179,16 +184,28 @@ impl<'a> CompactGroups<'a> {
         })
     }
 
-    fn consume(&mut self, ev: &Evaluator, mut row: Row) -> CypherResult<bool> {
-        let Some(Value::Node(node)) = row.get(self.source) else {
-            unreachable!("proved source")
-        };
-        let node = *node;
-        let increment = match row.get(self.target) {
+    /// A row the matcher produced: its target is the node the edge reached.
+    fn consume(&mut self, ev: &Evaluator, row: Row) -> CypherResult<bool> {
+        let increment = match short_get(&row, self.target) {
             Some(Value::Node(_)) => 1,
             Some(Value::Null) => 0,
             _ => unreachable!("original matcher or unmatched optional row"),
         };
+        self.count(ev, row, increment)
+    }
+
+    /// A seed no edge leaves: the unmatched optional row, whose target is null. The group key,
+    /// the graph and the provenance are all the source's, so the null is counted without first
+    /// being written into the row under the target's name.
+    fn consume_unmatched(&mut self, ev: &Evaluator, seed: Row) -> CypherResult<bool> {
+        self.count(ev, seed, 0)
+    }
+
+    fn count(&mut self, ev: &Evaluator, mut row: Row, increment: i64) -> CypherResult<bool> {
+        let Some(Value::Node(node)) = short_get(&row, self.source) else {
+            unreachable!("proved source")
+        };
+        let node = *node;
         match self.groups.entry(node) {
             indexmap::map::Entry::Occupied(mut entry) => {
                 let group = entry.get_mut();
@@ -211,22 +228,41 @@ impl<'a> CompactGroups<'a> {
     }
 
     fn finish(self, ex: &Executor) -> CypherResult<(Vec<String>, Vec<Row>)> {
+        // Every finished row has the same keys in the same order: the three columns (distinct
+        // and not internal, or the plan was declined), then the provenance when the group has
+        // one. Building each from its pairs hashed three names, grew the table for the fourth
+        // and hashed that too; a copy of a row that already has the keys hashes nothing, and
+        // its values are then set by position (Attempt335).
+        let plain = Row::from([
+            (self.columns[0].clone(), Value::Null),
+            (self.columns[1].clone(), Value::Null),
+            (self.columns[2].clone(), Value::Null),
+        ]);
+        let mut traced = plain.clone();
+        traced.insert(INTERNAL_PROVENANCE_KEY.into(), Value::Null);
+        assert!(
+            plain.len() == 3 && traced.len() == 4,
+            "proved distinct columns"
+        );
         let mut rows = Vec::with_capacity(self.groups.len());
-        for (index, (node, group)) in self.groups.into_iter().enumerate() {
+        for (index, (node, mut group)) in self.groups.into_iter().enumerate() {
             if index & 1023 == 0 {
                 ex.cancel.check()?;
             }
             // All groups, including zero-degree sinks, finish in encounter order
             // before any subsequent LIMIT can discard a row or hide overflow.
             let count = group.count.finish();
-            let mut row = Row::from([
-                (self.columns[0].clone(), group.graph),
-                (self.columns[1].clone(), Value::Node(node)),
-                (self.columns[2].clone(), Value::Int(count)),
-            ]);
-            if let Some(value) = group.provenance.get(INTERNAL_PROVENANCE_KEY) {
-                row.insert(INTERNAL_PROVENANCE_KEY.into(), value.clone());
-            }
+            let mut row = match group.provenance.swap_remove(INTERNAL_PROVENANCE_KEY) {
+                Some(provenance) => {
+                    let mut row = traced.clone();
+                    row[3] = provenance;
+                    row
+                }
+                None => plain.clone(),
+            };
+            row[0] = group.graph;
+            row[1] = Value::Node(node);
+            row[2] = Value::Int(count);
             rows.push(row);
         }
         ex.cancel.check()?;
@@ -259,8 +295,14 @@ pub(super) fn try_execute(
     if let Some(mut groups) = CompactGroups::build(ex, &plan) {
         #[cfg(test)]
         COMPACT_HITS.with(|hits| hits.set(hits.get() + 1));
+        // A seed starts at most one group, so the seeds bound the table. Sized once, it is
+        // not copied into a table twice its size at every doubling on the way to millions
+        // of groups, each copy touching fresh pages; the pages of a bound the groups do not
+        // reach are never touched at all. A reservation the allocator refuses is not an
+        // error: the table then grows as it did before (Attempt336).
+        let _ = groups.groups.try_reserve(rows.len());
         // Keep seed polling even though the matcher polls edges: sinks have none.
-        for (index, mut seed) in std::mem::take(rows).into_iter().enumerate() {
+        for (index, seed) in std::mem::take(rows).into_iter().enumerate() {
             if index & 1023 == 0 {
                 ex.cancel.check()?;
             }
@@ -270,8 +312,7 @@ pub(super) fn try_execute(
                 groups.consume(ev, row)
             })?;
             if !produced {
-                seed.insert(plan.target.to_owned(), Value::Null);
-                groups.consume(ev, seed)?;
+                groups.consume_unmatched(ev, seed)?;
             }
         }
         ex.cancel.check()?;

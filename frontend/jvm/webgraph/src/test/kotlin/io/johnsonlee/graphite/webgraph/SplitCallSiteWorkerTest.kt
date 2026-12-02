@@ -20,6 +20,10 @@ import kotlin.test.assertTrue
 /** Verifies split call site worker. */
 class SplitCallSiteWorkerTest : GraphStoreTestFixture() {
 
+    private companion object {
+        const val STILL_LEAVING_MILLIS = 300L
+    }
+
     @Test
     fun `background task failure preserves its cause after all workers exit`() {
         val original = IllegalArgumentException("damaged posting")
@@ -49,6 +53,51 @@ class SplitCallSiteWorkerTest : GraphStoreTestFixture() {
                 assertEquals(0, splitCallSiteActiveWorkers.get())
             } finally { Thread.interrupted() }
         }
+    }
+
+    @Test
+    fun `a failed execution does not return while a worker is still leaving the count`() {
+        // The join waited for the worker's body and returned while the worker had yet to leave the count, so a caller saw one
+        // active worker after the call: the count was kept around the task the join waits for, not inside it. The window is a
+        // few instructions wide and opened on a busy host (one full check failed on the test above while another build ran).
+        // Here the worker leaves the count slowly, on the test's word.
+        val leaving = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val returned = CountDownLatch(1)
+        val failure = IllegalStateException("foreground failed")
+        val leavesSlowly: (Callable<IntArray>) -> Callable<IntArray> = { task ->
+            Callable {
+                try {
+                    trackedSplitCallSiteTask(task).call()
+                } finally {
+                    leaving.countDown()
+                    // The join cancels the worker; leaving takes as long as it takes all the same.
+                    while (release.count > 0) try { release.await() } catch (_: InterruptedException) { }
+                }
+            }
+        }
+        val thrown = AtomicReference<Throwable>()
+        val caller = Thread {
+            try {
+                executeSplitCallSiteTasks(
+                    listOf(Callable<IntArray> { check(leaving.await(5, TimeUnit.SECONDS)); throw failure }, Callable { intArrayOf(2) }),
+                    1, leavesSlowly)
+            } catch (error: Throwable) {
+                thrown.set(error)
+            } finally {
+                returned.countDown()
+            }
+        }
+        caller.start()
+        try {
+            assertTrue(leaving.await(5, TimeUnit.SECONDS))
+            assertFalse(returned.await(STILL_LEAVING_MILLIS, TimeUnit.MILLISECONDS), "returned while its worker was still leaving")
+        } finally {
+            release.countDown()
+        }
+        assertTrue(returned.await(5, TimeUnit.SECONDS))
+        assertTrue(thrown.get() === failure)
+        assertEquals(0, splitCallSiteActiveWorkers.get())
     }
 
     @Test

@@ -38,11 +38,11 @@ internal fun collectGraphValueString(value: Any?, dest: MutableSet<String>) {
 }
 
 internal fun writeGraphMethodDescriptor(dos: DataOutputStream, md: MethodDescriptor, strings: StringTable) {
-    dos.writeInt(strings.indexOf(md.declaringClass.className))
-    dos.writeInt(strings.indexOf(md.name))
+    dos.writeInt(strings.idOf(md.declaringClass.className))
+    dos.writeInt(strings.idOf(md.name))
     dos.writeInt(md.parameterTypes.size)
-    for (p in md.parameterTypes) dos.writeInt(strings.indexOf(p.className))
-    dos.writeInt(strings.indexOf(md.returnType.className))
+    for (p in md.parameterTypes) dos.writeInt(strings.idOf(p.className))
+    dos.writeInt(strings.idOf(md.returnType.className))
 }
 
 internal fun readGraphMethodDescriptor(dis: DataInput, strings: StringTable): MethodDescriptor {
@@ -66,7 +66,7 @@ internal fun writeGraphValue(dos: DataOutputStream, value: Any?, strings: String
         }
         is String -> {
             dos.writeByte(NodeSerializer.VAL_STRING)
-            dos.writeInt(strings.indexOf(value))
+            dos.writeInt(strings.idOf(value))
         }
         is Float -> {
             dos.writeByte(NodeSerializer.VAL_FLOAT)
@@ -85,8 +85,8 @@ internal fun writeGraphValue(dos: DataOutputStream, value: Any?, strings: String
         }
         is EnumValueReference -> {
             dos.writeByte(NodeSerializer.VAL_ENUM_REF)
-            dos.writeInt(strings.indexOf(value.enumClass))
-            dos.writeInt(strings.indexOf(value.enumName))
+            dos.writeInt(strings.idOf(value.enumClass))
+            dos.writeInt(strings.idOf(value.enumName))
         }
         is List<*> -> {
             dos.writeByte(NodeSerializer.VAL_LIST)
@@ -95,7 +95,7 @@ internal fun writeGraphValue(dos: DataOutputStream, value: Any?, strings: String
         }
         else -> {
             dos.writeByte(NodeSerializer.VAL_STRING)
-            dos.writeInt(strings.indexOf(value.toString()))
+            dos.writeInt(strings.idOf(value.toString()))
         }
     }
 }

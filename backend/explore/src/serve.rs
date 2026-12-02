@@ -468,7 +468,13 @@ pub fn serve(cli: ServeArgs) -> Result<(), String> {
             crate::mcp::with_mcp_route(api, policy, mcp_metrics, Some(opened.state.clone())),
             opened.state.clone(),
         );
-        axum::serve(listener, app).await.map_err(|e| e.to_string())
+        // A connection gets a clone of the router (one reference count). Handed the router
+        // itself, axum converts every route again for every connection, which a client that
+        // closes its connection per request pays per request, and more with every route
+        // added (Attempt330).
+        axum::serve(listener, app.into_make_service())
+            .await
+            .map_err(|e| e.to_string())
     })
 }
 
@@ -525,6 +531,40 @@ mod tests {
         }
     }
 
+    /// `EAFNOSUPPORT`: what a kernel built without IPv6 answers to an IPv6 socket. std gives it
+    /// no `ErrorKind` of its own, so a host without the address family failed the test below
+    /// instead of taking the branch written for it.
+    #[cfg(target_os = "linux")]
+    const ADDRESS_FAMILY_NOT_SUPPORTED: i32 = 97;
+    #[cfg(target_vendor = "apple")]
+    const ADDRESS_FAMILY_NOT_SUPPORTED: i32 = 47;
+    #[cfg(windows)]
+    const ADDRESS_FAMILY_NOT_SUPPORTED: i32 = 10047;
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple", windows)))]
+    const ADDRESS_FAMILY_NOT_SUPPORTED: i32 = i32::MIN;
+
+    /// Whether `error` says this host cannot bind an IPv6 address at all: no such address, or
+    /// no such address family. Any other failure to bind is the listener's.
+    fn ipv6_unavailable(error: &std::io::Error) -> bool {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::Unsupported
+        ) || error.raw_os_error() == Some(ADDRESS_FAMILY_NOT_SUPPORTED)
+    }
+
+    #[test]
+    fn only_a_missing_address_or_address_family_excuses_the_ipv6_listener() {
+        use std::io::{Error, ErrorKind};
+        assert!(ipv6_unavailable(&Error::from_raw_os_error(
+            ADDRESS_FAMILY_NOT_SUPPORTED
+        )));
+        assert!(ipv6_unavailable(&Error::from(ErrorKind::AddrNotAvailable)));
+        assert!(ipv6_unavailable(&Error::from(ErrorKind::Unsupported)));
+        // A port in use, a refused permission: the listener's own failures still fail the test.
+        assert!(!ipv6_unavailable(&Error::from(ErrorKind::AddrInUse)));
+        assert!(!ipv6_unavailable(&Error::from(ErrorKind::PermissionDenied)));
+    }
+
     #[tokio::test]
     async fn listener_binds_default_ipv4_and_explicit_ipv6_loopback() {
         for arguments in [
@@ -534,13 +574,7 @@ mod tests {
             let cli = ServeCli::try_parse_from(arguments).unwrap();
             let listener = match bind_listener(&cli.serve).await {
                 Ok(listener) => listener,
-                Err(error)
-                    if cli.serve.bind_address.is_ipv6()
-                        && matches!(
-                            error.kind(),
-                            std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::Unsupported
-                        ) =>
-                {
+                Err(error) if cli.serve.bind_address.is_ipv6() && ipv6_unavailable(&error) => {
                     eprintln!("IPv6 loopback unavailable; skipping IPv6 binding: {error}");
                     continue;
                 }

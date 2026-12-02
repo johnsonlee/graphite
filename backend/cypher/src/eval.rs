@@ -300,7 +300,7 @@ impl<'a> Evaluator<'a> {
                 map,
             } => {
                 for variable in pattern.nodes.iter().filter_map(|n| n.variable.as_ref()) {
-                    if row.get(variable).is_some_and(Value::is_null) {
+                    if crate::semantics::short_get(row, variable).is_some_and(Value::is_null) {
                         return Ok(Value::Null);
                     }
                 }
@@ -328,14 +328,16 @@ impl<'a> Evaluator<'a> {
                     .filter_map(|n| n.variable.as_ref())
                     .chain(pattern.rels.iter().filter_map(|r| r.variable.as_ref()))
                 {
-                    if row.get(variable).is_some_and(Value::is_null) {
+                    if crate::semantics::short_get(row, variable).is_some_and(Value::is_null) {
                         return Ok(Value::Null);
                     }
                 }
                 Ok(Value::Bool(self.ctx.pattern_exists(pattern, row)?))
             }
             Expr::Literal(l) => Ok(literal_value(l)),
-            Expr::Variable(name) => Ok(row.get(name).cloned().unwrap_or(Value::Null)),
+            Expr::Variable(name) => Ok(crate::semantics::short_get(row, name)
+                .cloned()
+                .unwrap_or(Value::Null)),
             Expr::Parameter(name) => Ok(self.params.get(name).cloned().unwrap_or(Value::Null)),
             Expr::Property { expr, key } => {
                 let base = self.eval(expr, row)?;
@@ -627,24 +629,22 @@ impl<'a> Evaluator<'a> {
                 (Value::Int(a), Value::Int(b)) => (*a, *b),
                 _ => unreachable!(),
             };
-            return Ok(match op {
-                BinOp::Add => Value::Int(a.wrapping_add(b)),
-                BinOp::Sub => Value::Int(a.wrapping_sub(b)),
-                BinOp::Mul => Value::Int(a.wrapping_mul(b)),
-                BinOp::Div => {
-                    if b == 0 {
-                        return Err(CypherError::Runtime("Division by zero".into()));
-                    }
-                    Value::Int(a.wrapping_div(b))
-                }
-                BinOp::Mod => {
-                    if b == 0 {
-                        return Err(CypherError::Runtime("Division by zero".into()));
-                    }
-                    Value::Int(a.wrapping_rem(b))
-                }
+            if b == 0 && matches!(op, BinOp::Div | BinOp::Mod) {
+                return Err(CypherError::Runtime("Division by zero".into()));
+            }
+            // An integer result that does not fit a long is an error in both engines, never
+            // a wrapped value (Kotlin's Math.addExact and friends say "long overflow").
+            let exact = match op {
+                BinOp::Add => a.checked_add(b),
+                BinOp::Sub => a.checked_sub(b),
+                BinOp::Mul => a.checked_mul(b),
+                BinOp::Div => a.checked_div(b),
+                BinOp::Mod => a.checked_rem(b).or(Some(0)),
                 BinOp::Pow => unreachable!(),
-            });
+            };
+            return exact
+                .map(Value::Int)
+                .ok_or_else(|| CypherError::Runtime("long overflow".into()));
         }
         if !l.is_number() || !r.is_number() {
             return Ok(Value::Null);

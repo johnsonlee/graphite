@@ -13,6 +13,7 @@ pub mod registry;
 pub mod routes;
 pub mod serve;
 pub mod topology;
+pub mod wiring;
 
 #[cfg(test)]
 mod query_job_tests;

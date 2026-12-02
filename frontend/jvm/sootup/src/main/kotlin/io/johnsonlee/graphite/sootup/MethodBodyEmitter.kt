@@ -117,10 +117,11 @@ internal class MethodBodyEmitter(private val context: SootUpAdapter) {
 
         try {
             // Process method body if available
-            if (method.hasBody()) {
-                analyzedBody = method.body
-                processMethodBody(method, methodDescriptor, analyzedBody)
-                if (activeControlFlowTruncated) status = AnalysisStatus.ANALYZED_WITHOUT_CONTROL_FLOW
+            if (method.hasBody() && declaresCode(method)) {
+                val read = readBody(method, methodDescriptor)
+                analyzedBody = read.body
+                failure = read.failure
+                status = emitReadBody(method, methodDescriptor, read.body)
             } else {
                 status = when {
                     method.isAbstract -> AnalysisStatus.ABSTRACT
@@ -161,6 +162,32 @@ internal class MethodBodyEmitter(private val context: SootUpAdapter) {
             ), analyzedBody, className in context.duplicateClasses)
         }
     }
+
+    private class BodyRead(val body: Body?, val failure: String?)
+
+    /**
+     * The body of [method], or why the frontend could not convert it. An unconvertible body fails its method alone: the
+     * method's node and its return exist, the evidence says the body was not read, and the rest of the class and of the
+     * build is. Running out of memory is not a conversion failure: it is left to the caller, which records INCOMPLETE.
+     */
+    private fun readBody(method: SootMethod, methodDescriptor: MethodDescriptor): BodyRead =
+        catchingMethodFailure({ BodyRead(method.body, null) }) { unreadable ->
+            if (unreadable is OutOfMemoryError) throw unreadable
+            val diagnostic = conversionDiagnostic(unreadable)
+            declarations.log { "Skipping the body of ${methodDescriptor.signature}: $diagnostic" }
+            BodyRead(null, diagnostic)
+        }
+
+    /** Emits [body] and says how far the method was analysed; a body that could not be read emits nothing. */
+    private fun emitReadBody(method: SootMethod, methodDescriptor: MethodDescriptor, body: Body?): AnalysisStatus {
+        if (body == null) return AnalysisStatus.RESOLUTION_FAILED
+        processMethodBody(method, methodDescriptor, body)
+        return if (activeControlFlowTruncated) AnalysisStatus.ANALYZED_WITHOUT_CONTROL_FLOW else AnalysisStatus.ANALYZED
+    }
+
+    /** What the frontend said and why: SootUp's wrapper names the method, its cause names the bytecode's fault. */
+    private fun conversionDiagnostic(failure: Throwable): String =
+        listOfNotNull(failure.message ?: failure.javaClass.name, failure.cause?.message).joinToString(": ")
 
     fun processMethodBody(method: SootMethod, methodDescriptor: MethodDescriptor, body: Body) {
         val stmtGraph = body.controlFlowGraph
