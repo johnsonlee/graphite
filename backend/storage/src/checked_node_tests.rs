@@ -3036,3 +3036,148 @@ fn traversal_inventory_keeps_historical_declines_and_oversized_tags_exact() {
     assert_eq!(result.occurrences, 1);
     assert!(result.current_unique);
 }
+
+#[test]
+fn traversal_resolved_miss_preserves_cold_warm_and_interleaved_publication_checks() {
+    for semantic in [false, true] {
+        for publish_during_entry in [false, true] {
+            let (_dir, mut graph) = fixture();
+            install(
+                &mut graph,
+                &[(3, record(90, TAG_INT_CONSTANT, &[11]))],
+                &[(8, 3)],
+            );
+            graph.checked_frames(&mut ok).unwrap();
+            let trace = std::cell::RefCell::new(Vec::new());
+            let mut fixed_calls = 0;
+            let fixed = || {
+                trace.borrow_mut().push('f');
+                fixed_calls += 1;
+                if publish_during_entry && fixed_calls == 2 {
+                    assert!(graph.validate_node_record(8, ok).unwrap());
+                }
+                ok()
+            };
+            let exact = || {
+                trace.borrow_mut().push('e');
+                ok()
+            };
+            if semantic {
+                assert!(graph.validate_traversal_node(3, fixed, exact).unwrap());
+            } else {
+                assert_eq!(
+                    graph.checked_endpoint_kind(3, fixed, exact).unwrap(),
+                    Some(TAG_INT_CONSTANT)
+                );
+            }
+            let expected = if publish_during_entry && !semantic {
+                vec!['f', 'f', 'e']
+            } else {
+                vec!['f', 'f', 'e', 'e']
+            };
+            assert_eq!(*trace.borrow(), expected);
+            trace.borrow_mut().clear();
+            let fixed = || {
+                trace.borrow_mut().push('f');
+                ok()
+            };
+            if semantic {
+                assert!(graph
+                    .validate_traversal_node(8, fixed, || Err("warm exact"))
+                    .unwrap());
+            } else {
+                assert_eq!(
+                    graph
+                        .checked_endpoint_kind(8, fixed, || Err("warm exact"))
+                        .unwrap(),
+                    Some(TAG_INT_CONSTANT)
+                );
+            }
+            assert_eq!(*trace.borrow(), ['f', 'f']);
+        }
+    }
+}
+
+#[test]
+fn traversal_resolved_extent_recovery_keeps_temporary_proofs_and_cancellation() {
+    for semantic in [false, true] {
+        for fake in [16, 18] {
+            // Repeated fresh generations and repeated reads must not publish a
+            // successful temporary-table proof into the original indexed table.
+            for _generation in 0..2 {
+                let (_dir, mut graph) = fixture();
+                install(
+                    &mut graph,
+                    &[
+                        (0, record(0, TAG_INT_CONSTANT, &[41])),
+                        (1, record(1, TAG_INT_CONSTANT, &[42])),
+                        (2, record(2, TAG_INT_CONSTANT, &[43])),
+                    ],
+                    &[],
+                );
+                shift_index_start(&mut graph, 1, fake);
+                graph.checked_frames(&mut ok).unwrap();
+                assert_eq!(
+                    graph.checked_endpoint_kind(2, ok, ok).unwrap(),
+                    Some(TAG_INT_CONSTANT)
+                );
+                for id in [0, 1] {
+                    let mut original_trace = Vec::new();
+                    for repeat in 0..2 {
+                        let trace = std::cell::RefCell::new(Vec::new());
+                        let fixed = || {
+                            trace.borrow_mut().push('f');
+                            ok()
+                        };
+                        let exact = || {
+                            trace.borrow_mut().push('e');
+                            ok()
+                        };
+                        if semantic {
+                            assert!(graph.validate_traversal_node(id, fixed, exact).unwrap());
+                        } else {
+                            assert_eq!(
+                                graph.checked_endpoint_kind(id, fixed, exact).unwrap(),
+                                Some(TAG_INT_CONSTANT)
+                            );
+                        }
+                        let trace = trace.into_inner();
+                        assert_eq!(&trace[..2], ['f', 'f']);
+                        assert!(trace.len() > 4, "recovery must retain exact checkpoints");
+                        if repeat == 0 {
+                            original_trace = trace;
+                        } else {
+                            assert_eq!(trace, original_trace);
+                        }
+                    }
+                    // Every callback remains interruptible, including recovery
+                    // and the final cold exit, without a cached success bypass.
+                    for stop in 1..=original_trace.len() {
+                        let trace = std::cell::RefCell::new(Vec::new());
+                        let check = |kind| {
+                            let mut t = trace.borrow_mut();
+                            t.push(kind);
+                            if t.len() == stop {
+                                Err("stop")
+                            } else {
+                                ok()
+                            }
+                        };
+                        let result = if semantic {
+                            graph
+                                .validate_traversal_node(id, || check('f'), || check('e'))
+                                .map(|_| ())
+                        } else {
+                            graph
+                                .checked_endpoint_kind(id, || check('f'), || check('e'))
+                                .map(|_| ())
+                        };
+                        assert!(matches!(result, Err(NodeReadError::Control("stop"))));
+                        assert_eq!(*trace.borrow(), original_trace[..stop]);
+                    }
+                    assert_eq!(graph.proven_node_domains(), 0);
+                }
+            }
+        }
+    }
+}

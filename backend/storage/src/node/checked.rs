@@ -600,13 +600,17 @@ impl FrameAttempt<'_> {
             return Ok(None);
         };
         let i = self.ordinal(graph, id, stored)?;
+        Ok(Some((i, self.frame_at_ordinal(graph, i))))
+    }
+
+    fn frame_at_ordinal<'a>(&self, graph: &'a Graph, i: usize) -> &'a [u8] {
         let pos = self.starts[i];
         let end = self
             .starts
             .get(i + 1)
             .copied()
             .unwrap_or(graph.nodedata().len());
-        Ok(Some((i, &graph.nodedata()[pos..end])))
+        &graph.nodedata()[pos..end]
     }
 }
 
@@ -721,7 +725,21 @@ impl Graph {
             frames: self.checked_frames(check)?,
             disputed: Cell::new(None),
         };
-        let original = match operation(&attempt, check) {
+        let result = operation(&attempt, check);
+        self.retry_required_frames(&attempt, result, check, operation)
+    }
+
+    fn retry_required_frames<T, E, F>(
+        &self,
+        attempt: &FrameAttempt<'_>,
+        result: Result<T, NodeReadError<E>>,
+        check: &mut F,
+        mut operation: impl FnMut(&FrameAttempt<'_>, &mut F) -> Result<T, NodeReadError<E>>,
+    ) -> Result<T, NodeReadError<E>>
+    where
+        F: FnMut() -> Result<(), E>,
+    {
+        let original = match result {
             Err(error @ NodeReadError::Invalid { .. }) if attempt.disputed.get().is_some() => error,
             result => return result,
         };
@@ -768,6 +786,18 @@ impl Graph {
         else {
             return Ok(None);
         };
+        self.checked_record_at(id, frames, ordinal, frame, check)
+            .map(Some)
+    }
+
+    fn checked_record_at<'a, E>(
+        &self,
+        id: NodeId,
+        frames: &FrameAttempt<'_>,
+        ordinal: usize,
+        frame: &'a [u8],
+        check: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<&'a [u8], NodeReadError<E>> {
         // The old two-checkpoint domain hit is safe only for this exact frame
         // in this table. A locally reconstructed table has its own proof bits.
         let tag = frames.tags[ordinal];
@@ -777,7 +807,7 @@ impl Graph {
         if !proven {
             self.validate_checked_frame(frame, ordinal, Some(id), frames, check)?;
         }
-        Ok(Some(frame))
+        Ok(frame)
     }
 
     /// Prove one legacy record without allocating a Node. False means an absent
@@ -891,6 +921,16 @@ impl Graph {
                         fixed().map_err(NodeReadError::Control)?;
                         return Ok(Some(frames.tags[ordinal]));
                     }
+                    fixed().map_err(NodeReadError::Control)?;
+                    let result =
+                        self.traversal_record_at::<VALUES, E>(id, &attempt, ordinal, exact);
+                    return self.retry_required_frames(&attempt, result, exact, |retry, check| {
+                        let (ordinal, _) = retry
+                            .frame_with_ordinal(self, id)
+                            .map_err(|e| decode_error(Some(id), e))?
+                            .expect("present immutable slot");
+                        self.traversal_record_at::<VALUES, E>(id, retry, ordinal, check)
+                    });
                 }
             }
             // Only the fixed-size entry uses the cadence. Delegate all variable
@@ -928,6 +968,31 @@ impl Graph {
             exact().map_err(NodeReadError::Control)?;
         }
         result
+    }
+
+    fn traversal_record_at<const VALUES: bool, E>(
+        &self,
+        id: NodeId,
+        attempt: &FrameAttempt<'_>,
+        ordinal: usize,
+        check: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<u8>, NodeReadError<E>> {
+        let frame = attempt.frame_at_ordinal(self, ordinal);
+        if VALUES {
+            self.checked_record_at(id, attempt, ordinal, frame, check)?;
+        } else {
+            let control = Control {
+                check: RefCell::new(&mut *check),
+                error: RefCell::new(None),
+            };
+            let result = attempt.check_framing(self, ordinal, frame, &control);
+            if let Some(error) = control.error.into_inner() {
+                return Err(NodeReadError::Control(error));
+            }
+            result.map_err(|e| decode_error(Some(id), e))?;
+        }
+        check().map_err(NodeReadError::Control)?;
+        Ok(Some(frame[4]))
     }
 
     fn read_record<E, T>(
