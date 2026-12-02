@@ -493,7 +493,10 @@ graph.resources.list("**/*.xml").forEach { entry ->
 
 ### 使用 Cypher 查询资源
 
-资源也会被索引到图中，因此可以通过 Cypher 查询，并与调用点交叉关联：
+资源查询取决于前端实际提取的内容。JVM 前端记录资源文件及其与调用点的文件级关联，
+不会从文件内容创建 `ResourceValue` 节点。Apple 前端会为选定资源输出值节点。
+下面前两条查询要求图中已有这些值节点（也可以由其他生产者提供）。
+除非键提取已经覆盖该资源，否则零行结果不能证明输入中不存在某个键。
 
 ```cypher
 // Structured resource values
@@ -505,8 +508,8 @@ MATCH (r:ResourceValue)
 WHERE r.key IN ["feature.enabled", "service.endpoint", "service.@enabled"]
 RETURN r.path, r.key, r.value
 
-// Which call sites read a specific key
-MATCH (r:ResourceValue {key: "feature.mode"})-[:RESOURCE_LOOKUP]->(cs:CallSiteNode)
+// Which call sites perform lookups against a resource file (JVM)
+MATCH (r:ResourceFile {path: "application.properties"})-[:RESOURCE_LOOKUP]->(cs:CallSiteNode)
 RETURN cs.caller_signature, cs.callee_signature
 
 // Resource files opened by code
@@ -514,16 +517,16 @@ MATCH (f:ResourceFile)-[e:RESOURCE_OPEN|RESOURCE_LOAD|RESOURCE_BUNDLE_CANDIDATE]
 RETURN f.path, e.kind, cs.caller_signature, cs.callee_signature
 ```
 
-资源关系以专用边类型表示：
+资源关系以专用边类型表示。`RESOURCE_CONTAINS` 尚未实现；文件与值具有相同路径，
+并不意味着它们之间存在这种边。
 
 | 类型 | 含义 |
 |------|------|
-| `RESOURCE_CONTAINS` | `ResourceFile -> ResourceValue` |
 | `RESOURCE_OPEN` | 代码直接打开的资源文件 |
 | `RESOURCE_LOAD` | 由解析器或资源包加载的资源内容 |
 | `RESOURCE_BUNDLE_CANDIDATE` | `ResourceBundle.getBundle(...)` 的候选资源解析 |
-| `RESOURCE_LOOKUP` | 具体的键值查找（`getProperty`、`getString`、`getObject`） |
-| `RESOURCE_KEYS` | 键枚举（`getKeys`） |
+| `RESOURCE_LOOKUP` | 指向查找操作（`getProperty`、`getString`、`getObject`）的文件级关联；不证明已提取键值 |
+| `RESOURCE_KEYS` | 指向键枚举调用（`getKeys`）的文件级关联 |
 
 目前，资源路径索引覆盖：
 

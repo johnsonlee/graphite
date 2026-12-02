@@ -764,8 +764,12 @@ graph.resources.list("**/*.xml").forEach { entry ->
 
 ### Query Resources With Cypher
 
-Resources are also indexed into the graph, so you can query them with Cypher and
-cross-reference them with call sites:
+Resource queries depend on what the frontend extracted. The JVM frontend records
+resource files and file-level links to call sites; it does not create
+`ResourceValue` nodes from file contents. The Apple frontend emits values for
+selected resources. The first two queries below require those value nodes (or
+values supplied by another producer). Zero rows do not establish that a key is
+absent from the input unless key extraction covered that resource.
 
 ```cypher
 // Structured resource values
@@ -777,8 +781,8 @@ MATCH (r:ResourceValue)
 WHERE r.key IN ["feature.enabled", "service.endpoint", "service.@enabled"]
 RETURN r.path, r.key, r.value
 
-// Which call sites read a specific key
-MATCH (r:ResourceValue {key: "feature.mode"})-[:RESOURCE_LOOKUP]->(cs:CallSiteNode)
+// Which call sites perform lookups against a resource file (JVM)
+MATCH (r:ResourceFile {path: "application.properties"})-[:RESOURCE_LOOKUP]->(cs:CallSiteNode)
 RETURN cs.caller_signature, cs.callee_signature
 
 // Resource files opened by code
@@ -786,16 +790,16 @@ MATCH (f:ResourceFile)-[e:RESOURCE_OPEN|RESOURCE_LOAD|RESOURCE_BUNDLE_CANDIDATE]
 RETURN f.path, e.kind, cs.caller_signature, cs.callee_signature
 ```
 
-Resource relationships are exposed as dedicated edge types:
+Resource relationships are exposed as dedicated edge types. `RESOURCE_CONTAINS`
+is not implemented; a file and a value sharing a path do not imply such an edge.
 
 | Type | Meaning |
 |------|---------|
-| `RESOURCE_CONTAINS` | `ResourceFile -> ResourceValue` |
 | `RESOURCE_OPEN` | Resource file opened directly by code |
 | `RESOURCE_LOAD` | Resource content loaded by parsers/bundles |
 | `RESOURCE_BUNDLE_CANDIDATE` | `ResourceBundle.getBundle(...)` candidate resolution |
-| `RESOURCE_LOOKUP` | Concrete key/value lookup (`getProperty`, `getString`, `getObject`) |
-| `RESOURCE_KEYS` | Key enumeration (`getKeys`) |
+| `RESOURCE_LOOKUP` | File-level link to a lookup (`getProperty`, `getString`, `getObject`); not proof of an extracted key/value |
+| `RESOURCE_KEYS` | File-level link to a key-enumeration call (`getKeys`) |
 
 Resource path indexing currently covers:
 - `.properties`

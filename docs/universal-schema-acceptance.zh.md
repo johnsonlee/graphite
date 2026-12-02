@@ -6,6 +6,10 @@
 
 ## 当前验收状态
 
+中英文 README 已修正 P4／#234 的资源文档缺口：值查询明确要求生产者提供 ResourceValue 节点，JVM 查找示例从 ResourceFile 出发，并明确 RESOURCE_CONTAINS 尚不支持。这是依据 `ResourceInventory`、`ResourceReads`、`ResourceConfigLinkingTest`、Apple 资源输出和共享边目录所作的文档修正；没有增加提取能力，也没有改变查询行为。
+
+已发布 `b80377a47` 的 JVM、Rust、Apple、JavaScript 和 TCK 工作流均已成功完成。Benchmark 运行 `46823416361` 仍在执行：harness 任务 `143272419885` 已通过，检查时 base/head 任务 `143272846915` 正在准备磁盘空间。这不是 benchmark 通过结论，也不覆盖后续本地候选。PR #239 仍以 `5a70adb7` 开放；GitHub 显示 #238 可合并，不代表验收通过或已准备好合并。
+
 本地候选 `0a2c2de2c` 让语义证明满足结构检查，并删除重复的结构证明发布。全部 967 项 Storage／Cypher／Explore 测试、定向别名／取消用例及严格 Clippy 通过。real64 首次批次比较中，冷 CPU 从 19.99 降至 17.77 s，延迟约从 5183 降至 4597 ms。但独立的冷图直接遍历比较中，CPU 从 6.78 升至 8.04 s，延迟约从 1772 升至 2070 ms；暖遍历基本持平。全部 48 份原始预期响应及两组输入／身份／恢复核对通过。保留目标负载收益作为中间候选；冷图直接遍历的增加仍未接受，不能用其他收益抵消。这不是相对 a65 的累计验收。精确样本与限制见[实验记录 Attempt 094](cross-graph-cypher-optimization-attempts.md#attempt-094--reuse-semantic-proof-for-structural-framing) 及两份保留的证据目录。
 
 已发布 `ce96d603b` 的 Rust Linux 任务在产品编译前安装失败：任务 `143257636960` 遭遇 Ubuntu 镜像连接超时，定向重跑 `143259556319` 再次失败。Windows Rust 检查通过。修复将独立且经过签名验证的 APT 来源切换到 Ubuntu 主 archive 与 security HTTPS 端点，保留严格索引刷新、安装失败及静态链接门禁。本地工作流解析和 Bash 语法检查通过；首次本地检查因缺少 PyYAML 未能运行，随后使用已安装的 Ruby YAML 解析器。随后运行 `46823416383` 中的托管任务 `143262461419` 通过 musl 安装并进入 Clippy。这证明修复后的安装在该 runner 上通过；随后 Linux 任务 `143262461419` 与 Windows 任务 `143262460995` 均成功完成，关闭该已发布版本的 Rust 门禁；不覆盖本地 094 候选。
