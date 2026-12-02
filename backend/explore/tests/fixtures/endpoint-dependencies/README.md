@@ -12,3 +12,42 @@ The good graph contains a DATAFLOW arc from node 0 to StringConstant 1 and a CAL
 | isolated | Node 2 has the out-of-range string ID and no incident arc. |
 
 The HTTP test exercises scalar and nested values, label filtering and observable errors. Its edge rows use the native endpoint's established JSON representation.
+
+## Regenerate and compare
+
+The checked-in `EndpointFixtureReproductionTest` in the JVM Explorer module retains
+this producer construction and the three deliberate byte mutations. It saves each
+variant into a fresh directory and compares the complete set of 17 component files,
+byte for byte, with this directory's archives. It does not replace these archives.
+The current HTTP regression remains the semantic oracle for the query outcomes.
+
+From the repository root, using JDK 17 and the existing JVM test configuration:
+
+```sh
+JAVA_HOME=/absolute/path/to/jdk-17 \
+JAVA_TOOL_OPTIONS="-Xmx4g -XX:+ExitOnOutOfMemoryError -Dgraphite.correctness.only=true" \
+GRAPHITE_ENDPOINT_FIXTURE_OUTPUT=/absolute/path/to/new-directory \
+  ./gradlew :explore:test --tests '*EndpointFixtureReproductionTest' --rerun
+```
+
+The output directory must not exist and its parent must exist. Without the environment
+variable, the same test uses and cleans a temporary directory. Explicit output is
+retained on failure for inspection. The original producer source was
+`9e566034fdb8e57aa917a8d9c6c9fe404ccc9afd`; the checked-in reproduction is tested
+against the preserved component bytes rather than assuming that future serializers
+remain byte-identical.
+
+After the component comparison succeeds, the existing CLI can pack the directories:
+
+```sh
+for variant in good sid missing frame isolated; do
+  graphite pack /absolute/path/to/new-directory/"$variant" \
+    -o /absolute/path/to/new-directory/"$variant.graphite"
+done
+```
+
+The native packer sorts entries and fixes ZIP timestamps, so matching components
+and the same packer can reproduce the archive bytes. The component comparison does
+not depend on ZIP padding, timestamps or other archive-envelope metadata; a future
+packer may change those without changing this fixture's graph data. No archive hash
+match is claimed merely from semantic query equivalence.

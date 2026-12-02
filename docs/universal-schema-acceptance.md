@@ -6,6 +6,17 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 
 ## Current acceptance status
 
+The fixture-reproducibility question in review `7315272537` is now covered by `EndpointFixtureReproductionTest` and the fixture README's generation/packing commands. The test uses the original JVM construction and deliberate mutations; all 85 components across five variants match the unchanged checked-in archives byte for byte. The complete Explore suite passed 278 tests without skips, and Detekt passed after extracting a comparison helper to fix its initial nesting finding. Root verified the final source/log hashes and XML counts. Evidence: `/private/tmp/graphite-endpoint-reproduction-receipt.json`. Archive-envelope byte reproduction is not claimed by this component comparison.
+
+For review `7315272537`, the retained `zero/global-wide-four-properties` samples give the following p50/p95 values in milliseconds. The query searches all 64 graphs for an absent string across four call-site properties and returns those properties with LIMIT 200.
+
+| Candidate run | a65 C4 (20 samples) | Candidate C4 (20 samples) | a65 C1 (40 samples) | Candidate C1 |
+| --- | --- | --- | --- | --- |
+| 4716 | 0.204 / 1.110 | 140.997 / 147.245 | 0.176 / 0.202 | Unavailable (0 samples) |
+| 6ba | 0.218 / 2.579 | 414.392 / 458.439 | 0.252 / 0.289 | Unavailable (0 samples) |
+
+The unchanged protocol selects each arm's C1 cases only when its own C4 p50 is below 100 ms; both candidates were excluded. Root recalculated these values from the original response records. This is a missing isolated comparison, not proof of isolated recovery or a diagnosis of the delay. Raw member paths and all samples are retained in `/private/tmp/graphite-zero-four-properties-c1-audit/`.
+
 Review `7315272537` raised two endpoint-check questions. Source tracing confirms that reverse Hop anchors pass through `matching_refs` and `sweep_prepared` record validation before reaching `flush`. Procedure and UNWIND values are not assumed to carry a framing proof: a bound standalone MATCH checks the record after its label gate, and a relationship MATCH checks both endpoints when consuming a selected arc. An unmatched label, absent arc or zero-hop path does not itself consume an endpoint frame; explicit value access and returned nodes retain their separate checks. The reverse-anchor comment now identifies its upstream validation. This is a source-level explanation of existing behavior, not new runtime evidence.
 
 The published revision's hosted benchmark run `46669322503` also completed successfully, including final gate job `142744696495`. Its correctness/OOM result does not establish formal performance acceptance. Apple remains the failed workflow, with both pre-build package-index failures retained below.
