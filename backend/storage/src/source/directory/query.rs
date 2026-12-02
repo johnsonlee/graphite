@@ -422,6 +422,18 @@ mod unix {
             }
             drop(loaded);
             fs::write(path.join("graph.nodedata"), []).unwrap();
+            let error = Graph::load(&path)
+                .err()
+                .expect("sealed truncation must fail");
+            assert!(
+                matches!(&error, crate::graph::GraphError::Integrity(message)
+                    if message.contains("graph.nodedata: 0 bytes")
+                        && message.contains("graph.manifest lists")),
+                "{error}"
+            );
+            // Keep the original parser-precedence check for historical, unsealed
+            // inputs, independently of the new writer's sealed-size admission.
+            fs::remove_file(path.join(crate::manifest::FILE_NAME)).unwrap();
             assert!(matches!(
                 Graph::load(&path),
                 Err(crate::graph::GraphError::BadHeader("graph.nodedata"))
