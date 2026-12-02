@@ -5,6 +5,7 @@ import com.sun.jna.NativeLibrary
 import com.sun.jna.Platform
 import java.io.IOException
 import java.nio.file.Path
+import java.nio.file.NoSuchFileException
 
 /** Linux/BSD flock belongs to this open file description. Another channel closing this inode cannot unlock it. */
 internal class LeaseFileLock private constructor(private var fd: Int) : AutoCloseable {
@@ -22,6 +23,7 @@ internal class LeaseFileLock private constructor(private var fd: Int) : AutoClos
         private const val LOCK_EX = 2
         private const val LOCK_NB = 4
         private const val O_RDWR = 2
+        private const val ENOENT = 2
         private const val DARWIN_O_CLOEXEC = 0x01000000
         private const val DARWIN_O_NOFOLLOW = 0x0100
         private const val LINUX_O_CLOEXEC = 0x00080000
@@ -41,7 +43,11 @@ internal class LeaseFileLock private constructor(private var fd: Int) : AutoClos
                 LINUX_O_CLOEXEC or noFollow
             }
             val fd = libc.getFunction("open").invokeInt(arrayOf(path.toString(), flags or O_RDWR))
-            if (fd < 0) throw IOException("Cannot open lease lock $path (errno ${Native.getLastError()})")
+            if (fd < 0) {
+                val errno = Native.getLastError()
+                throw if (errno == ENOENT) NoSuchFileException(path.toString())
+                else IOException("Cannot open lease lock $path (errno $errno)")
+            }
             val lock = LeaseFileLock(fd)
             if (libc.getFunction("flock").invokeInt(arrayOf(fd, LOCK_EX or LOCK_NB)) == 0) return lock
             val errno = Native.getLastError()

@@ -7,6 +7,7 @@ import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.nio.file.NoSuchFileException
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -121,7 +122,7 @@ internal object GraphLeaseRoots {
 
     private fun reclaimSessionIfRecognized(child: Path, uid: Int) {
         val id = sessionId(child) ?: return
-        try { reclaim(child, id, uid) }
+        try { reclaim(child, id, uid, LeaseFileLock::tryAcquire) }
         catch (error: IOException) { reportOnce("Kept lease session: $child (${error.message})") }
         catch (error: UncheckedIOException) { reportOnce("Kept lease session: $child (${error.message})") }
     }
@@ -145,10 +146,18 @@ internal object GraphLeaseRoots {
         }
     }
 
-    private fun reclaim(path: Path, id: String, uid: Int) {
-        if (!validMarker(path, id, uid)) return
-        val original = identity(path)
-        val lock = LeaseFileLock.tryAcquire(path.resolve(MARKER)) ?: return
+    private fun reclaim(path: Path, id: String, uid: Int, acquire: (Path) -> LeaseFileLock?) {
+        val admitted = try {
+            if (!validMarker(path, id, uid)) null else {
+                val original = identity(path)
+                acquire(path.resolve(MARKER))?.let { original to it }
+            }
+        } catch (_: NoSuchFileException) {
+            // A peer can retire this candidate between discovery and lock acquisition.
+            // No ownership was acquired; leave any replacement untouched.
+            null
+        }
+        val (original, lock) = admitted ?: return
         lock.use {
             if (validMarker(path, id, uid) && identity(path) == original) finish(path, id, uid)
         }
