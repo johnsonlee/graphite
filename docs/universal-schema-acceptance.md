@@ -14,7 +14,7 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 | Local correctness | The combined gate passed 342 Storage, 475 Cypher, 197 Explore and 149 CLI unit tests, plus integration/doc suites, strict four-package Clippy and formatting. No tests failed or were ignored in the final run. See native reader boundary evidence below. |
 | Hosted verification | The new cumulative candidate still needs its matching hosted checks. Earlier workflow passes are retained as revision-specific evidence, not current-head acceptance. |
 | Performance/resources | Exact `904499906` now has two complete real64 comparisons: all 73 warm p50/p95 verdicts, loading wall, pressure CPU and all phase RSS checks pass. First-use CPU/wall still fail; one pressure-wall pair fails. Subsequent local reader corrections remain unmeasured. The existing limits still apply; no waiver is assumed. |
-| Construction/save | A matched 5a70-harness pair on exact 904499906 completed correctness/OOM checks, but real64 build/save wall, descendant CPU and peak RSS regress substantially. It is one paired observation, not recovery or repeated-distribution evidence. |
+| Construction/save | Exact 9600a7fee completed one original 5a70 pair and all correctness/OOM checks. Real64 wall increased 67,010.296 ms and CPU 88.107 s (27.74%); acceptance still fails. Peak RSS increased 2.04% in this pair. Host background activity and single-shot sampling limit interpretation; neither adapter benefit nor recovery is established. |
 | Delivery scope | The candidate retains and freezes 064–069 as documented implementation choices; their delivery scope remains proposed for owner review. 070’s independent DISTINCT opt-in is removed while its historical candidate/evidence remain. No further general-query expansion is authorized. |
 | Remaining completion work | Finish current-revision CI, cumulative resource/performance and construction/save acceptance, and the full requirement-by-requirement delivery audit. Existing prerequisite and owner-review decisions remain separate. |
 
@@ -95,7 +95,7 @@ Review 7344130566 distinguishes the pressure-wall observation from a demonstrate
 
 Local `672895fff` implements Attempt 100 using the original `BVGraph.load` and a small dependency-package adapter for the complete prefix calculation. During exclusive loader ownership, freshly constructed offsets use a temporary sequential cursor; existing `.obl` caches and unknown implementations keep ordinary access. The original degree decoder, forward authority, overflow and lazy successor-error behavior remain, and `finally` restores the original offsets. There is no subclass loader, reflection, copied decoder, retained cache or input rewrite.
 
-The 12 focused tests passed. The complete local webgraph test task and Detekt passed: 615 tests executed, nine existing platform/environment skips, zero failures/errors. Independent review matched all four tested source hashes and 114 XML suites; the cherry-picked tree matches reviewed commit `3129a4386`. Evidence: `/private/tmp/graphite-offset-adapter-gate/`. No performance or hosted validation of this candidate has run. Real64 construction/save recovery, native first-use acceptance and final PR readiness remain unresolved.
+The 12 focused tests passed. The complete local webgraph test task and Detekt passed: 615 tests executed, nine existing platform/environment skips, zero failures/errors. Independent review matched all four tested source hashes and 114 XML suites; the cherry-picked tree matches reviewed commit `3129a4386`. Evidence: `/private/tmp/graphite-offset-adapter-gate/`. The candidate now has the single construction pair below, but no matching hosted validation. Real64 construction/save recovery, native first-use acceptance and final PR readiness remain unresolved.
 
 ## Rejected JVM offset-cursor experiment
 
@@ -104,6 +104,18 @@ Attempt 099 targeted the measured `buildCumulativeOutdeg` cost with a temporary 
 Reject this implementation; no candidate product code enters the PR. Do not rewrite input declarations, add reflection or copy the decoder to bypass the guard. No full suite or performance run was launched, and no speed, CPU or RSS benefit is established. The failed patch and all three original gate logs are retained in `/private/tmp/graphite-offset-cursor-gate/`; the ordinary isolated checkout is `/private/tmp/graphite-offset-cursor-checkout/`. Construction/save acceptance remains open.
 
 ## Current construction/save comparison
+
+Exact `9600a7fee` completed one original trusted-5a70 a65 → candidate pair with unchanged real64 and whole Tika/Hive/Kotlin checks, 4 GiB/G1 and measurement boundaries. Original observer 63257 and the user unit exited successfully. Independent audit verified all 59 compact artifacts, 31 consumed-artifact identities, 64 distinct matching shards per arm, all whole-JAR correctness checks and 15 successful 4 GiB heap receipts per arm.
+
+| Real64 operation | a65 → 9600a7fee | Absolute change | Observed conclusion |
+| --- | --- | --- | --- |
+| Build/save wall | 246,991.145 → 314,001.441 ms | +67,010.296 ms (+27.13%) | Regression remains |
+| Descendant CPU | 317.628 → 405.735 s | +88.107 s (+27.74%) | Exceeds 5% |
+| Peak process RSS | 4,238,479,360 → 4,324,765,696 bytes | +86,286,336 bytes (+2.04%) | Within 5% in this pair |
+
+This does not establish recovery or an isolated benefit from the offset adapter. The earlier 904 measurement is historical context, not a matched parent comparison. The 79 activity snapshots found no competing guest build, but host background activity was not uniformly idle or matched: examples during the baseline included Chrome, MauiAUSP and autopilot. Process CPU snapshots cannot quantify the impact or supply correction factors. This single pair has no uncertainty estimate; preserve the observed CPU overrun and do not replace it with a favorable run. Candidate code remains intermediate and unaccepted. Full graph outputs remain on the guest; compact evidence, activity review and independent audit are in `/private/tmp/graphite-offset-9600a7fe-run/`.
+
+### Earlier 904 construction pair
 
 A separate paired run used exact a65 / `904499906` products with the same trusted `5a70` frontend harness. Both JMH artifacts were rebuilt with identical seven validation overlays and passed a fast producer → save → mapped-consumer check, including candidate fact verification after deleting the tiny input. The original real64 single-shot workload and whole Tika/Hive/Kotlin correctness checks ran once, base then candidate, with 4 GiB/G1. A dedicated delegated fork cgroup captured user+system CPU including descendants; RSS is the fork process peak, not cgroup memory. Production save validation and mapped readback remain inside the measured boundary; trusted post-verification must also succeed for execution validity.
 
