@@ -924,8 +924,8 @@ impl GraphContext for Executor {
             .map(|s| s.map(Value::str).unwrap_or(Value::Null))
             .map_err(|e| CypherError::Integrity {
                 graph: match value {
-                    Value::Node(n) => self.sources[n.source as usize].id.clone(),
-                    Value::Method(m) => self.sources[m.source as usize].id.clone(),
+                    Value::Node(n) => self.sources[n.source as usize].id.to_string(),
+                    Value::Method(m) => self.sources[m.source as usize].id.to_string(),
                     _ => String::new(),
                 },
                 node: None,
