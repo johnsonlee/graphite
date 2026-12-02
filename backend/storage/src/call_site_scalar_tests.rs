@@ -36,7 +36,7 @@ fn fields(node: Node) -> CallSiteStrings {
 
 #[test]
 fn call_site_scalar_complete_framing_matches_all_versions_and_negative_counts() {
-    for version in 1..=3 {
+    for version in 1..=crate::io::CURRENT_FORMAT_VERSION {
         for counts in [[0, 0, 0], [2, 3, 4], [-1, -7, -2], [0, 1, -1]] {
             let mut data = vec![0x55; 7];
             data.extend(record(counts));
@@ -60,7 +60,7 @@ fn call_site_scalar_complete_framing_matches_all_versions_and_negative_counts() 
 fn call_site_scalar_rejects_every_truncated_prefix_including_unselected_tail() {
     for counts in [[0, 0, 0], [2, 3, 4]] {
         let data = record(counts);
-        for version in 1..=3 {
+        for version in 1..=crate::io::CURRENT_FORMAT_VERSION {
             for end in 0..data.len() {
                 assert!(Node::read(&data[..end], 0, version).is_err());
                 assert_eq!(

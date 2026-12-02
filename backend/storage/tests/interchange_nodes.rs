@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 #[test]
-fn original_json_node_families_keep_every_saved_file_byte_for_byte() {
+fn original_json_node_families_keep_v3_payload_bytes_under_v4_headers() {
     let tmp = tempfile::tempdir().unwrap();
     let graph = tmp.path().join("graph");
     import_json(
@@ -23,18 +23,38 @@ fn original_json_node_families_keep_every_saved_file_byte_for_byte() {
         })
         .collect();
     let source = graphite_storage::GraphSource::open(&graph).unwrap();
-    assert!(graphite_storage::manifest::check_sizes(&source).unwrap().is_some());
-    assert!(graphite_storage::manifest::verify(&source).unwrap().is_empty());
+    assert!(graphite_storage::manifest::check_sizes(&source)
+        .unwrap()
+        .is_some());
+    assert!(graphite_storage::manifest::verify(&source)
+        .unwrap()
+        .is_empty());
     let actual = std::fs::read_dir(graph)
         .unwrap()
         .filter(|entry| entry.as_ref().unwrap().file_name() != "graph.manifest")
         .map(|entry| {
             let entry = entry.unwrap();
-            let digest = Sha256::digest(std::fs::read(entry.path()).unwrap())
+            let name = entry.file_name().into_string().unwrap();
+            let mut bytes = std::fs::read(entry.path()).unwrap();
+            if [
+                "graph.metadata",
+                "graph.nodedata",
+                "graph.nodeindex",
+                "graph.nodeoffsets",
+                "graph.typeindex",
+            ]
+            .contains(&name.as_str())
+            {
+                assert_eq!(bytes[3], 4, "{name}: current common header");
+                // Compare the unchanged payload with the historical v3 hash oracle.
+                // Only this in-memory comparison copy changes; saved bytes stay sealed v4.
+                bytes[3] = 3;
+            }
+            let digest = Sha256::digest(bytes)
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>();
-            (entry.file_name().into_string().unwrap(), digest)
+            (name, digest)
         })
         .collect::<BTreeMap<_, _>>();
     assert_eq!(actual, expected);

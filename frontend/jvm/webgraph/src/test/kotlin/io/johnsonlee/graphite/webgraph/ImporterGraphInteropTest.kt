@@ -40,8 +40,8 @@ class ImporterGraphInteropTest {
     fun cleanup() { root.toFile().deleteRecursively() }
 
     /** A private copy: the reader writes derived files beside a graph it reads. */
-    private fun importerGraph(): Path {
-        val source = Path.of(javaClass.getResource("/importer-graph/graph.manifest")!!.toURI()).parent
+    private fun importerGraph(fixture: String = "importer-graph"): Path {
+        val source = Path.of(javaClass.getResource("/$fixture/graph.manifest")!!.toURI()).parent
         val copy = Files.createDirectory(root.resolve("graph-${System.nanoTime()}"))
         source.listDirectoryEntries().forEach { Files.copy(it, copy.resolve(it.name)) }
         return copy
@@ -62,6 +62,13 @@ class ImporterGraphInteropTest {
 
     @Test
     fun `the importer's graph loads mapped and answers queries`() = GraphStore.loadMapped(importerGraph()).use(::assertImporterGraph)
+
+    @Test
+    fun `current version importer graph retains all query semantics in both readers`() {
+        for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
+            GraphStore.load(importerGraph("importer-graph-v4"), mode).use(::assertImporterGraph)
+        }
+    }
 
     private fun assertImporterGraph(graph: Graph) {
         assertEquals(listOf("hello 🌍"), graph.nodes<StringConstant>().map { it.value }.toList())

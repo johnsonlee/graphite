@@ -184,6 +184,24 @@ def main():
     required = [line.split()[1] for line in (ROOT / "backend/storage/schema/graph-files.txt").read_text().splitlines() if line.startswith("required ")]
     outputs[ROOT / "backend/storage/src/required_files.rs"] = HEADER + "\npub const REQUIRED_FILES: [&str; " + str(len(required)) + "] = [\n" + "".join('    "' + name + '",\n' for name in required) + "];\n"
     outputs[ROOT / "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/RequiredGraphFiles.kt"] = HEADER + "\npackage io.johnsonlee.graphite.webgraph\n\ninternal val REQUIRED_GRAPH_FILES: List<String> = listOf(\n" + "".join('    "' + name + '",\n' for name in required) + ")\n"
+    storage_format = json.loads((ROOT / "schema/legacy-storage-format.json").read_text())
+    if set(storage_format) != {"currentVersion", "minReadableVersion"} or not all(
+        type(value) is int for value in storage_format.values()
+    ) or not 1 <= storage_format["minReadableVersion"] <= storage_format["currentVersion"] < 255:
+        raise ValueError("invalid common saved-graph format version range")
+    current, minimum = storage_format["currentVersion"], storage_format["minReadableVersion"]
+    format_header = "// Generated from schema/legacy-storage-format.json by schema/generate_legacy_nodes.py.\n"
+    outputs[ROOT / "backend/storage/src/io/storage_format.rs"] = (
+        format_header + f"pub const CURRENT_FORMAT_VERSION: u8 = {current};\n"
+        + f"pub const MIN_READABLE_VERSION: u8 = {minimum};\n"
+    )
+    outputs[ROOT / "frontend/jvm/core/src/main/kotlin/io/johnsonlee/graphite/core/LegacyStorageFormat.kt"] = (
+        format_header + "package io.johnsonlee.graphite.core\n\n"
+        + "/** Common saved-graph headers; independent sidecar and interchange versions are unchanged. */\n"
+        + "object LegacyStorageFormat {\n"
+        + f"    const val CURRENT_VERSION = {current}\n    const val MIN_READABLE_VERSION = {minimum}\n"
+        + "}\n"
+    )
     outputs.update(edge_outputs(ROOT))
     outputs.update(public_outputs(ROOT, nodes, symbol))
     outputs.update(legacy_projection_capabilities(ROOT, nodes))

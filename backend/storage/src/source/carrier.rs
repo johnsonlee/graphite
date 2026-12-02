@@ -32,7 +32,7 @@ fn header(file: File) -> io::Result<Header> {
         return Ok(Header::Opaque);
     }
     match bytes[3] {
-        1..=3 => Ok(Header::Flat),
+        crate::io::MIN_READABLE_VERSION..=crate::io::CURRENT_FORMAT_VERSION => Ok(Header::Flat),
         255 => {
             while n < bytes.len() {
                 let got = input.read(&mut bytes[n..])?;

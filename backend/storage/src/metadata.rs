@@ -73,7 +73,8 @@ impl Metadata {
         let mut c = Cursor::new(data);
         let version = check_header(c.i32()?, MAGIC_METADATA)
             .ok_or(MetadataError::BadHeader("graph.metadata"))?;
-        if !(1..=3).contains(&version) {
+        if !(crate::io::MIN_READABLE_VERSION..=crate::io::CURRENT_FORMAT_VERSION).contains(&version)
+        {
             return Err(MetadataError::BadVersion(version, "graph.metadata"));
         }
         let mut m = Metadata {

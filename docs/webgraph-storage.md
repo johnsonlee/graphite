@@ -279,21 +279,31 @@ in the file, so a value added by a later writer still reads as itself. It is rea
 | File | Magic | Header |
 |------|-------|--------|
 | graph.types | `GTY` | `0x47545905` (structural version 5; legacy fallback writes v4/v3; readers also accept v1–v4) |
-| graph.metadata | `GRM` | `0x47524D03` (trailer `GRX` `0x47525801`, synthetic identities `GRS` `0x47525301`, ordinal binding `GRB` `0x47524202`, last) |
-| graph.nodedata | `GRN` | `0x47524E03` |
-| graph.nodeindex | `GRI` | `0x47524903` |
-| graph.nodeoffsets | `GRL` | `0x47524C03` |
-| graph.typeindex | `GRT` | `0x47525403` |
-| graph.classoverview | `GRO` | `0x47524F03` |
-| graph.comparisons | `GRC` | `0x47524303` |
+| graph.metadata | `GRM` | `0x47524D04` (trailer `GRX` `0x47525801`, synthetic identities `GRS` `0x47525301`, ordinal binding `GRB` `0x47524202`, last) |
+| graph.nodedata | `GRN` | `0x47524E04` |
+| graph.nodeindex | `GRI` | `0x47524904` |
+| graph.nodeoffsets | `GRL` | `0x47524C04` |
+| graph.typeindex | `GRT` | `0x47525404` |
+| graph.classoverview | `GRO` | `0x47524F04` |
+| graph.comparisons | `GRC` | `0x47524304` |
 | graph.resources | `GRR` | `0x47525201` |
 | graph.callsite-string-index | `GRCS` | `0x47524353` |
 | graph.branchdefs | `GRD` | `0x47524401` |
 | graph.callsite-ordinals | `GRQ` | `0x47525104` |
 
-Current node and metadata writers emit version `3`. Their readers accept legacy version `1` and transitional
-version `2` data from stable releases and decode legacy annotation payloads, but any graph re-saved by a current
-build is upgraded to version `3`. The independent `graph.resources` format remains at version `1`.
+New construction, interchange import and ordinary graph reserialization emit common format `4`.
+The shared `schema/legacy-storage-format.json` generates the JVM and Rust writer version and reader bounds.
+Readers retain versions `1` through `3`; version `4` keeps version-3 payload and labelled-edge meanings,
+but requires a reader that explicitly supports the new boundary. Readers limited to version `3` must
+reject the new graph instead of silently omitting a node kind they do not understand. IR, fact catalogue,
+declared-type and independent sidecar versions do not change; `graph.resources` remains at version `1`.
+
+Physical snapshot preservation is distinct from reserialization. A fact-bearing loaded graph's preservation
+save and an archive copy retain its original bytes, format and bound identities; they do not upgrade a
+historical version-3 snapshot. Retagging those bytes would invalidate node-domain and snapshot references.
+Such preserved historical outputs retain their original reader limitations. An explicit migration of a
+bound snapshot would need to validate and preserve its own and external references; this format change
+does not implement that migration.
 
 `graph.callsite-ordinals` is an independent version `4` sidecar: `int32 header`, a copy of the 32-byte binding
 digest, then the index the binding is the SHA-256 of (`int32 count`, `int32 originCount`, the node id heading
@@ -335,14 +345,18 @@ whose only field is the string table index of the referenced type's JVM descript
 `[Lsample/Payload;`, `[[I`): the same layout as a `StringConstant`, a different tag. It carries the `ClassConstant`
 and `Constant` labels, `value` is the descriptor, and both engines read `value` from the record at a fixed offset
 (the Rust raw string column and the Kotlin mapped string index), so equality, `STARTS WITH`, `IN`, `CONTAINS` and
-`ENDS WITH` over it take the same paths as over a string's value. The tag is an addition, not a format version:
-the node data header stays at version `3`, and `graph.typeindex` simply holds one more (possibly empty) entry, which
-older readers skip.
+`ENDS WITH` over it take the same paths as over a string's value. The original tag addition kept the node-data
+header at version `3`, while `graph.typeindex` gained one more (possibly empty) entry. That historical choice
+did not make older readers safely reject the new kind. Newly serialized graphs now use common format `4`.
 
 Compatibility: graphs built before tag `16` existed hold each class literal as `IntConstant(0)` (the frontend's
 fallback for constants it did not model), so the type is not in the file and no reader can recover it; rebuild
-the graph to get `ClassConstant` nodes. A reader that predates the tag rejects a graph that contains one
-(`Unknown node tag: 16`), so read new graphs with a current CLI or library.
+the graph to get `ClassConstant` nodes. Compatibility differs between older implementations: the installed
+JVM 2.18 reader explicitly rejects tag 16 (`Unknown node tag: 16`), but the installed Rust 2.18 reader
+silently omits it from version-3 graphs and can return a successful, incorrect count. This was reproduced
+with both current native and JVM writers, including native directory/archive queries. Use a current
+reader for such historical graphs. The format-4 boundary addresses newly serialized output; it does not
+retroactively alter historical version-3 files or copies that preserve their bytes.
 
 Current builds always write `graph.resources`, including a valid zero-entry store when no supported text resources
 exist. Its absence therefore identifies a graph produced without resource persistence (for example by a legacy CLI),

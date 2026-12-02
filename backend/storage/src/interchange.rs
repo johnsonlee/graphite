@@ -405,7 +405,9 @@ fn signed(out: &mut Vec<u8>, n: i32) {
     out.extend(n.to_be_bytes());
 }
 fn header(magic: i32, count: usize) -> Vec<u8> {
-    let mut out = (magic | 3).to_be_bytes().to_vec();
+    let mut out = (magic | i32::from(CURRENT_FORMAT_VERSION))
+        .to_be_bytes()
+        .to_vec();
     int(&mut out, count);
     out
 }
@@ -467,7 +469,6 @@ fn encode_dictionary(
         .collect();
     Ok((dictionary, encode_strings(&encoded, total)))
 }
-
 
 fn encode(g: &InputGraph) -> Result<EncodedFiles, ImportError> {
     let (dictionary, string_file) = encode_dictionary(graph_strings(g))?;
@@ -760,7 +761,7 @@ mod tests {
     #[test]
     fn the_committed_importer_graph_is_what_the_importer_writes() {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-        let committed = fixtures.join("importer-graph");
+        let committed = fixtures.join("importer-graph-v4");
         let temp = Temp::new();
         let written = temp.0.join("graph");
         let json = std::fs::read(fixtures.join("importer-graph.json")).unwrap();
@@ -1008,7 +1009,7 @@ mod tests {
 
     fn assert_graph(g: &Graph) {
         assert_eq!(g.node_count(), 10);
-        assert_eq!(g.node_version(), 3);
+        assert_eq!(g.node_version(), CURRENT_FORMAT_VERSION);
         assert!(g.declared_types().is_none());
         assert!(g.declared_types_error().is_none());
         assert_eq!(g.forward.neighbors(3), (&[0, 3, 4][..], &[0, 17, 0][..]));
@@ -1132,6 +1133,61 @@ mod tests {
         assert!(
             matches!(crate::Graph::load(&dir), Err(crate::GraphError::TooManyEdges(n)) if n == overflow)
         );
+    }
+
+    #[test]
+    fn common_format_boundary_preserves_constants_and_rejects_unknown_future() {
+        let tmp = Temp::new();
+        let dir = tmp.0.join("saved");
+        let input = json!({"version":1,"methods":[],"nodes":[
+            {"id":0,"kind":"StringConstant","value":"text"},
+            {"id":1,"kind":"IntConstant","value":42},
+            {"id":2,"kind":"ClassConstant","value":"example/Type"}
+        ],"edges":[]});
+        import_json(input.to_string().as_bytes(), &dir).unwrap();
+        for (name, magic) in [
+            ("graph.nodedata", MAGIC_NODEDATA),
+            ("graph.nodeoffsets", MAGIC_NODEOFFSETS),
+            ("graph.nodeindex", MAGIC_NODEINDEX),
+            ("graph.typeindex", MAGIC_TYPEINDEX),
+            ("graph.metadata", MAGIC_METADATA),
+        ] {
+            let bytes = std::fs::read(dir.join(name)).unwrap();
+            assert_eq!(check_header(read_i32_at(&bytes, 0), magic), Some(4));
+        }
+        let archive = tmp.0.join("saved.graphite");
+        crate::container::pack(&dir, &archive).unwrap();
+        for path in [&dir, &archive] {
+            let graph = Graph::load(path).unwrap();
+            assert_eq!(graph.node_count(), 3);
+            let NodeKind::StringConstant(text) = graph.node(0).unwrap().kind else {
+                panic!("StringConstant expected");
+            };
+            assert_eq!(graph.str(text), "text");
+            assert_eq!(graph.node(1).unwrap().kind, NodeKind::IntConstant(42));
+            let NodeKind::ClassConstant(class) = graph.node(2).unwrap().kind else {
+                panic!("ClassConstant expected");
+            };
+            assert_eq!(graph.str(class), "example/Type");
+        }
+        // A valid seal must not make an unsupported common format admissible.
+        let path = dir.join("graph.nodedata");
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[3] = 5;
+        std::fs::write(path, bytes).unwrap();
+        crate::manifest::GraphManifest::write_dir(&dir).unwrap();
+        let future = tmp.0.join("future.graphite");
+        crate::container::pack(&dir, &future).unwrap();
+        for path in [&dir, &future] {
+            assert!(matches!(
+                Graph::load(path),
+                Err(crate::GraphError::BadVersion(5, "graph.nodedata"))
+            ));
+        }
+        let legacy = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/importer-graph");
+        let graph = Graph::load(&legacy).unwrap();
+        assert_eq!(graph.node_version(), 3);
+        assert_eq!(graph.node_count(), 11);
     }
 
     #[test]

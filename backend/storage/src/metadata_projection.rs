@@ -39,7 +39,7 @@ pub fn scan(
     let mut cursor = Cursor::new(data);
     let version = check_header(cursor.i32()?, MAGIC_METADATA)
         .ok_or_else(|| FactError::Integrity("invalid metadata header".into()))?;
-    if !(1..=3).contains(&version) {
+    if !(crate::io::MIN_READABLE_VERSION..=crate::io::CURRENT_FORMAT_VERSION).contains(&version) {
         return Err(FactError::Unsupported(format!(
             "metadata version {version}"
         )));

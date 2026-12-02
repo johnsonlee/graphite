@@ -12,7 +12,7 @@ fn graph_metadata(version: u8) -> Vec<u8> {
     words(&mut b, &[0x47524d00 + i32::from(version), -1]); // absent method inventory
     words(&mut b, &[2, 8, 2, 5, 5, 8, 0]); // duplicate key and repeated supertype
     words(&mut b, &[0, 0]); // subtypes, enums
-    if version == 3 {
+    if version >= 3 {
         words(&mut b, &[2, 17, 21, 17, 22]); // last origin wins in the lookup
         words(&mut b, &[1, 23, 2, 11, -7, 11, 6]);
     }
@@ -29,7 +29,7 @@ fn graph_metadata(version: u8) -> Vec<u8> {
 
 #[test]
 fn ordinary_metadata_keeps_version_order_duplicates_and_indexes() {
-    for version in 1..=3 {
+    for version in 1..=crate::io::CURRENT_FORMAT_VERSION {
         let bytes = graph_metadata(version);
         let metadata = Metadata::parse(&bytes).unwrap();
         assert_eq!(metadata.version, version);
@@ -46,7 +46,7 @@ fn ordinary_metadata_keeps_version_order_duplicates_and_indexes() {
             metadata.member_annotations,
             [(29, vec![(30, vec![(31, value)])])]
         );
-        if version == 3 {
+        if version >= 3 {
             assert_eq!(metadata.class_origins, [(17, 21), (17, 22)]);
             assert_eq!(metadata.class_origin_index[&17], 22);
             assert_eq!(

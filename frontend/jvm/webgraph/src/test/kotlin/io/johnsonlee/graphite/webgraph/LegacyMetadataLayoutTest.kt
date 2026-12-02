@@ -44,7 +44,7 @@ class LegacyMetadataLayoutTest {
                 fun ints(vararg values: Int) = values.forEach(out::writeInt)
                 fun id(text: String) = strings.indexOf(text)
                 fun method() = ints(id("A"), id("unused"), 0, id("void"))
-                ints(0x47524D03, 1)
+                ints(0x47524D04, 1)
                 method()
                 ints(1, id("A"), 0, 0, 1, id("A#Choice"), 0)
                 ints(1, id("A"), id("app"), 1, id("app"), 1, id("sdk"), 7)
@@ -72,10 +72,10 @@ class LegacyMetadataLayoutTest {
         try {
             val strings = StringTable.build(listOf("", "A", "B", "C", "member", "ann", "attr"), dir)
             fun id(value: String) = strings.indexOf(value)
-            for (version in 1..3) {
+            for (version in 1..4) {
                 val bytes = wire {
                     ints(0x47524d00 or version, 0, 2, id("A"), 1, id("B"), id("A"), 2, id("C"), id("C"), 0, 0)
-                    if (version == 3) ints(0, 0)
+                    if (version >= 3) ints(0, 0)
                     ints(1, id("member"), 1, id("ann"), 2, id("attr"))
                     if (version > 1) writeByte(2)
                     ints(id("B"), id("attr"))

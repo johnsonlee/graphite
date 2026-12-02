@@ -1,5 +1,8 @@
 //! Big-endian cursor over a byte slice, mirroring `java.io.DataInput`.
 
+mod storage_format;
+pub use storage_format::{CURRENT_FORMAT_VERSION, MIN_READABLE_VERSION};
+
 #[derive(Debug, thiserror::Error)]
 #[error("truncated data at offset {0}")]
 pub struct Truncated(pub usize);

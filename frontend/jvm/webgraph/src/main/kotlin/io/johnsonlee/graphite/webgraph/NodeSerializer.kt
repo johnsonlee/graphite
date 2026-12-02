@@ -8,6 +8,7 @@ import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.ControlFlowKind
 import io.johnsonlee.graphite.core.DataFlowKind
 import io.johnsonlee.graphite.core.Edge
+import io.johnsonlee.graphite.core.LegacyStorageFormat
 import io.johnsonlee.graphite.core.LegacySidecarLayout
 import io.johnsonlee.graphite.core.LegacyValueTags
 import io.johnsonlee.graphite.core.MethodDescriptor
@@ -107,8 +108,8 @@ internal object NodeSerializer {
     internal const val DIGEST_ALGORITHM: String = "SHA-256"
 
     /** Current format version (occupies the low byte of the 4-byte header int). */
-    const val FORMAT_VERSION: Int = 3
-    internal const val LEGACY_FORMAT_VERSION: Int = 1
+    const val FORMAT_VERSION: Int = LegacyStorageFormat.CURRENT_VERSION
+    internal const val LEGACY_FORMAT_VERSION: Int = LegacyStorageFormat.MIN_READABLE_VERSION
     internal const val TRANSITIONAL_FORMAT_VERSION: Int = 2
     /** Version 3 introduced the labelled edge families and the artifact metadata. */
     const val LABELLED_EDGE_FORMAT_VERSION: Int = 3

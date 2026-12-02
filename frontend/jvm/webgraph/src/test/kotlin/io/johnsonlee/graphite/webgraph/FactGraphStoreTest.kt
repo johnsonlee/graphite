@@ -58,6 +58,65 @@ class FactGraphStoreTest {
         )
     }
 
+    @Test
+    fun historicalFactSnapshotsKeepTheirBytesBindingAndOwnNodeReferences() {
+        val root = Files.createTempDirectory("historical-fact-preservation")
+        try {
+            for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
+                assertHistoricalFactPreservation(root, mode)
+            }
+        } finally { root.toFile().deleteRecursively() }
+    }
+
+    private fun assertHistoricalFactPreservation(root: Path, mode: GraphStore.LoadMode) {
+        val source = root.resolve("source-${mode.name}")
+        GraphStore.save(graph, source)
+        // Assemble a v3 fixture before binding facts: v4 uses the same payload layout.
+        for (name in listOf("graph.metadata", "graph.nodedata", "graph.nodeindex",
+            "graph.nodeoffsets", "graph.typeindex", "graph.comparisons", "graph.classoverview")) {
+            val file = source.resolve(name)
+            if (Files.exists(file)) {
+                val bytes = Files.readAllBytes(file)
+                assertEquals(4, bytes[3].toInt(), name)
+                bytes[3] = 3
+                Files.write(file, bytes)
+            }
+        }
+        val layout = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(Files.readAllBytes(source.resolve("graph.nodedata")))
+        ForwardProperties.write(source, mapOf(ForwardProperties.NODE_LAYOUT_KEY to
+            java.util.HexFormat.of().formatHex(layout)))
+        AnalysisCompletenessStore.save(source, graph.analysisCompleteness(), layout)
+        GraphManifest.write(source)
+        // An ordinary semantic save upgrades the format before any facts exist.
+        GraphStore.load(source, mode).let { loaded ->
+            try { GraphStore.save(loaded, root.resolve("ordinary-${mode.name}")) }
+            finally { (loaded as? AutoCloseable)?.close() }
+        }
+        assertEquals(4, Files.readAllBytes(root.resolve("ordinary-${mode.name}/graph.nodedata"))[3].toInt())
+        writeFactDataset(source, sample(), producer)
+        GraphManifest.write(source)
+        val before = Files.list(source).use { files ->
+            files.filter(Files::isRegularFile).toList().associate { it.fileName.toString() to Files.readAllBytes(it) }
+        }
+        GraphStore.openDataset(source, mode).use { loaded ->
+            val facts = assertNotNull(loaded.facts)
+            val expectedRecords = facts.records(family).toList()
+            val output = root.resolve("copy-${mode.name}")
+            GraphStore.save(loaded.graph, output)
+            for ((name, bytes) in before) {
+                kotlin.test.assertContentEquals(bytes, Files.readAllBytes(output.resolve(name)), name)
+            }
+            GraphStore.openDataset(output, mode).use { saved ->
+                assertEquals(loaded.snapshot, saved.snapshot)
+                val preserved = assertNotNull(saved.facts)
+                assertEquals(facts.baseBinding, preserved.baseBinding)
+                assertEquals(expectedRecords, preserved.records(family).toList())
+            }
+            assertInventory(output, mode)
+        }
+    }
+
     private fun wrapperSource(path: Path): ByteArray {
         val declarations = DefaultGraph.Builder().apply {
             addNode(IntConstant(NodeId(0), 17))

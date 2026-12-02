@@ -130,7 +130,9 @@ impl Edges {
                 MAGIC_COMPARISONS,
             )
             .ok_or_else(|| invalid("bad graph.comparisons magic"))?;
-            if !(1..=3).contains(&version) {
+            if !(crate::io::MIN_READABLE_VERSION..=crate::io::CURRENT_FORMAT_VERSION)
+                .contains(&version)
+            {
                 return Err(FactError::Unsupported(format!(
                     "graph.comparisons version {version}"
                 )));

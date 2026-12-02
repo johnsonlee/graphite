@@ -92,7 +92,7 @@ class IrDatasetImportTest {
     private fun verifyImport(input: Path, out: Path): String {
         assertEquals(0, import(input, out))
         DataInputStream(Files.newInputStream(out.resolve("graph.nodedata"))).use { raw ->
-            assertEquals(0x47524e03, raw.readInt())
+            assertEquals(0x47524e04, raw.readInt())
             assertEquals(3, raw.readInt())
             assertEquals(1, raw.readInt())
             assertEquals(16, raw.readUnsignedByte())

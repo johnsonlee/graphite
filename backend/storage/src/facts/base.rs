@@ -211,7 +211,9 @@ fn header(bytes: &[u8], magic: i32) -> Result<(u8, usize), FactError> {
     let invalid = || FactError::Integrity("invalid legacy node domain header".into());
     let head = bytes.get(..8).ok_or_else(invalid)?;
     let version = check_header(i32::from_be_bytes(head[..4].try_into().unwrap()), magic)
-        .filter(|v| (1..=3).contains(v))
+        .filter(|v| {
+            (crate::io::MIN_READABLE_VERSION..=crate::io::CURRENT_FORMAT_VERSION).contains(v)
+        })
         .ok_or_else(invalid)?;
     let count = i32::from_be_bytes(head[4..].try_into().unwrap())
         .try_into()

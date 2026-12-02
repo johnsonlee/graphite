@@ -99,7 +99,8 @@ impl Node {
             references,
             checked_strings_in_batch: 0,
         };
-        if !(1..=3).contains(&version) {
+        if !(crate::io::MIN_READABLE_VERSION..=crate::io::CURRENT_FORMAT_VERSION).contains(&version)
+        {
             return Err(walker.invalid("unsupported node record version"));
         }
         walker.cursor.u32()?;
@@ -157,7 +158,8 @@ impl Node {
             references: None,
             checked_strings_in_batch: 0,
         };
-        if !(1..=3).contains(&version) {
+        if !(crate::io::MIN_READABLE_VERSION..=crate::io::CURRENT_FORMAT_VERSION).contains(&version)
+        {
             return Err(frame.invalid("unsupported node record version"));
         }
         let id = frame.cursor.u32()?;
@@ -337,7 +339,8 @@ impl AnyValue {
         version: u8,
         annotation: bool,
     ) -> Result<Self, FactError> {
-        if !(1..=3).contains(&version) {
+        if !(crate::io::MIN_READABLE_VERSION..=crate::io::CURRENT_FORMAT_VERSION).contains(&version)
+        {
             return Err(FactError::Unsupported(format!(
                 "legacy literal format {version}"
             )));
@@ -645,6 +648,14 @@ mod tests {
                 }
             }
             Node::validate_frame(&record, version, 42).unwrap();
+            if version == 3 {
+                Node::validate_frame(&record, 4, 42).unwrap();
+                assert_eq!(
+                    Node::read(&record, 0, 4).unwrap(),
+                    Node::read(&record, 0, 3).unwrap()
+                );
+                assert!(Node::validate_frame(&record, 5, 42).is_err());
+            }
             let decoded = Node::read(&record, 0, version).unwrap();
             assert_eq!(decoded.tag(), tag);
             assert_eq!(decoded.kind, expected_kind(tag, version));

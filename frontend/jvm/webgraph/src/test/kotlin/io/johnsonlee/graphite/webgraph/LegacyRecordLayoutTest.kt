@@ -59,7 +59,11 @@ class LegacyRecordLayoutTest {
                 val expected = expectedNode(tag, version)
                 assertEquals(expected, readGraphNode(input, strings, version))
                 assertEquals(0, input.available())
-                if (version == NodeSerializer.FORMAT_VERSION) {
+                // Version 4 changes admission, not the version-3 record payload.
+                if (version == 3) {
+                    assertCurrentFrame(expected, bytes, strings, physical)
+                }
+                if (version == 3) {
                     val output = ByteArrayOutputStream()
                     assertEquals(tag, writeGraphNode(DataOutputStream(output), expected, strings))
                     assertContentEquals(bytes, output.toByteArray(), "tag $tag")
@@ -67,6 +71,14 @@ class LegacyRecordLayoutTest {
             }
         } finally {
             dir.toFile().deleteRecursively()
+        }
+    }
+
+    private fun assertCurrentFrame(expected: Node, bytes: ByteArray, strings: StringTable, physical: java.nio.file.Path) {
+        assertEquals(expected, readGraphNode(DataInputStream(bytes.inputStream()), strings, 4))
+        RandomAccessFile(physical.toFile(), "r").use { file ->
+            assertEquals(42, LegacyFrameReader(file, 4, strings.size()).readNodeId())
+            assertEquals(bytes.size.toLong(), file.filePointer)
         }
     }
 

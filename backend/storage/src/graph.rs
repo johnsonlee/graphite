@@ -309,7 +309,9 @@ impl Graph {
         }
         let node_version = check_header(read_i32_at(&nodedata, 0), MAGIC_NODEDATA)
             .ok_or(GraphError::BadHeader("graph.nodedata"))?;
-        if !(1..=3).contains(&node_version) {
+        if !(crate::io::MIN_READABLE_VERSION..=crate::io::CURRENT_FORMAT_VERSION)
+            .contains(&node_version)
+        {
             return Err(GraphError::BadVersion(node_version, "graph.nodedata"));
         }
         let node_count = read_i32_at(&nodedata, 4).max(0) as usize;

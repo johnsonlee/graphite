@@ -92,6 +92,7 @@ fn a_field_added_to_the_schema_is_imported_stored_and_read_back() {
     ]});
     graphite_storage::interchange::import_json(graph.to_string().as_bytes(), &dir).unwrap();
     let loaded = Graph::load(&dir).unwrap();
+    assert_eq!(loaded.node_version(), graphite_storage::io::CURRENT_FORMAT_VERSION);
     assert_eq!(parameter(&loaded, 0), (0, Some("orderIdentifier".to_string())));
     assert_eq!(parameter(&loaded, 1), (1, None));
     // The record after the evolved one still decodes: the new field has its place in the layout.
@@ -107,6 +108,7 @@ fn the_graph_the_evolved_jvm_writer_saved_is_read_by_the_evolved_rust_reader() {
         return; // The Rust-only rehearsal runs the other test by name and never this one.
     };
     let loaded = Graph::load(std::path::Path::new(&dir)).unwrap();
+    assert_eq!(loaded.node_version(), graphite_storage::io::CURRENT_FORMAT_VERSION);
     assert_eq!(parameter(&loaded, 1), (0, Some("orderIdentifier".to_string())));
     assert_eq!(parameter(&loaded, 2), (1, None));
     assert!(matches!(loaded.node(3).unwrap().kind, NodeKind::Return { actual_type: None, .. }));
@@ -119,6 +121,7 @@ JVM_DONE = "evolution-rehearsal-jvm: spilled, saved, read back, and the Rust imp
 JVM_TEST = r'''// Written by backend/storage/schema/rehearse-evolution.py: the evolved record on the JVM.
 package io.johnsonlee.graphite.cli
 
+import io.johnsonlee.graphite.core.LegacyStorageFormat
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.core.ParameterNode
@@ -127,6 +130,8 @@ import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.MmapGraphBuilder
 import io.johnsonlee.graphite.webgraph.GraphStore
+import java.io.DataInputStream
+import java.nio.file.Files
 import java.nio.file.Path
 
 private val EXPECTED = listOf(0 to "orderIdentifier", 1 to null)
@@ -153,6 +158,11 @@ fun main(args: Array<String>) {
     val spilled = builder.build()
     check(names(spilled, 1) == EXPECTED) { "the build spill: ${names(spilled, 1)}" }
     GraphStore.save(spilled, saved)
+    for (path in listOf(imported, saved)) {
+        DataInputStream(Files.newInputStream(path.resolve("graph.nodedata"))).use {
+            check(it.readInt() == (0x47524e00 or LegacyStorageFormat.CURRENT_VERSION))
+        }
+    }
     (spilled as? AutoCloseable)?.close()
     held("saved by the JVM, read eagerly", GraphStore.load(saved, GraphStore.LoadMode.EAGER), 1)
     held("saved by the JVM, read mapped", GraphStore.load(saved, GraphStore.LoadMode.MAPPED), 1)
@@ -236,6 +246,15 @@ def main():
     fields["name"] = {"field": 4, "wire": "uint32", "read": "string", "presence": "optional"}
     with open(ir_path, "w", encoding="utf-8") as f:
         json.dump(ir, f, indent=2)
+        f.write("\n")
+    # A changed physical record layout must not be published under the old header.
+    # This mutation belongs only to the isolated rehearsal, not the production schema.
+    format_path = os.path.join(source, "schema/legacy-storage-format.json")
+    with open(format_path, encoding="utf-8") as f:
+        storage_format = json.load(f)
+    storage_format["currentVersion"] += 1
+    with open(format_path, "w", encoding="utf-8") as f:
+        json.dump(storage_format, f, indent=2)
         f.write("\n")
     edit(source, EDITS + (JVM_EDITS if jvm else []))
     run([sys.executable, os.path.join(source, "schema/generate_legacy_nodes.py")])
