@@ -11,6 +11,27 @@ import it.unimi.dsi.sux4j.util.EliasFanoMonotoneLongBigList;
 public final class GraphiteDegreePrefix {
     private GraphiteDegreePrefix() {}
 
+    static final class SequentialOffsets extends AbstractLongBigList {
+        private final LongBigList original;
+        private final LongBigListIterator cursor;
+        private long next;
+
+        SequentialOffsets(LongBigList original) {
+            this.original = original;
+            this.cursor = original.listIterator();
+        }
+
+        @Override public long size64() { return original.size64(); }
+        @Override public long getLong(long index) {
+            if (index == next && cursor.hasNext()) {
+                long value = cursor.nextLong();
+                next++;
+                return value;
+            }
+            return original.getLong(index);
+        }
+    }
+
     /** Fresh offsets excludes any deserialized .obl cache, including a stale cache. */
     public static int[] build(ImmutableGraph graph, boolean freshOffsets) {
         int numNodes = graph.numNodes();
@@ -21,20 +42,7 @@ public final class GraphiteDegreePrefix {
         try {
             if (freshOffsets && original != null
                     && original.getClass() == EliasFanoMonotoneLongBigList.class) {
-                bv.offsets = new AbstractLongBigList() {
-                    private final LongBigListIterator cursor = original.listIterator();
-                    private long next;
-
-                    @Override public long size64() { return original.size64(); }
-                    @Override public long getLong(long index) {
-                        if (index == next && cursor.hasNext()) {
-                            long value = cursor.nextLong();
-                            next++;
-                            return value;
-                        }
-                        return original.getLong(index);
-                    }
-                };
+                bv.offsets = new SequentialOffsets(original);
             }
             for (int node = 0; node < numNodes; node++) {
                 long next = (long) cumulative[node] + graph.outdegree(node);

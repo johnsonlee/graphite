@@ -203,7 +203,7 @@ internal fun copyLegacyNodeIndexEntries(nodeIndexPath: Path, offsetWriter: NodeO
 internal data class LegacyNodeIndexStats(val maxNodeId: Int, val typeCounts: IntArray)
 
 internal fun persistAndLoadBackwardGraph(
-    dir: Path, backward: ImmutableGraph, identity: String? = GraphManifest.identity(dir)
+    dir: Path, backward: ImmutableGraph, identity: String?
 ): ImmutableGraph? {
     val tempDir = if (holdsGeneration(dir, identity)) {
         optionalBackwardCache { Files.createTempDirectory(dir, "$BACKWARD_GRAPH.") }

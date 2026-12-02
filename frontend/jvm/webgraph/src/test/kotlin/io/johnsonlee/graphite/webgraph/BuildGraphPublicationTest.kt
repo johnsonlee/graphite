@@ -202,10 +202,13 @@ class BuildGraphPublicationTest {
     fun publishesBuildAndReportTogetherAndKeepsPreviousReaderPinned() = atTarget { path ->
         GraphStore.newFactSession().use { GraphStore.saveBuild(graph(1), it, path, "first report") }
         assertEquals("first report", Files.readString(path.resolve("graph.folds.json")))
+        val directoryIdentity = DirectoryWriterLock.fileKey(path, true)
         val manifest = Files.createDirectories(path.resolve("META-INF")).resolve("graphite.manifest")
         Files.writeString(manifest, "old physical manifest")
         GraphStore.openDataset(path).use { prior ->
             GraphStore.newFactSession().use { GraphStore.saveBuild(graph(2), it, path, null) }
+            // Live publication replaces only the carrier, never the output directory itself.
+            assertEquals(directoryIdentity, DirectoryWriterLock.fileKey(path, true))
             assertEquals(1, (prior.graph.node(NodeId(0)) as IntConstant).value)
             assertTrue(Files.notExists(physical(path).resolve("graph.folds.json")))
             assertTrue(Files.notExists(physical(path).resolve("META-INF/graphite.manifest")))

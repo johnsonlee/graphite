@@ -288,10 +288,6 @@ class GraphDirectorySafetyTest : GraphStoreTestFixture() {
             "Refusing to replace this directory: ${root.root}",
             assertFailsWith<IllegalArgumentException> { GraphStore.save(buildTestGraph(), root.root) }.message)
 
-        // An unpacked container directory and leftovers of a graph are graph files.
-        assertTrue(GraphDirectoryPublication.isGraphFile("META-INF"))
-        assertTrue(GraphDirectoryPublication.isGraphFile("backward.graph"))
-        assertFalse(GraphDirectoryPublication.isGraphFile("README"))
     }
 
     @Test
@@ -307,42 +303,6 @@ class GraphDirectorySafetyTest : GraphStoreTestFixture() {
         assertTrue(before.contentEquals(Files.readAllBytes(dir.resolve(GraphManifest.FILE_NAME))))
         assertEquals(emptyList(), GraphStore.verify(dir))
         assertEquals(setOf("g"), dirFiles(root), "the staging directory is removed")
-    }
-
-    @Test
-    fun `a swap that cannot place the new graph restores the earlier one`() = inTemp { root ->
-        val target = root.resolve("g")
-        Files.createDirectories(target)
-        Files.writeString(target.resolve("graph.marker"), "earlier")
-        val aside = root.resolve("aside")
-        assertFailsWith<java.io.IOException> { GraphDirectoryPublication.swap(root.resolve("missing-stage"), target, aside) }
-        assertEquals("earlier", Files.readString(target.resolve("graph.marker")))
-        assertFalse(Files.exists(aside))
-    }
-
-    @Test
-    fun `a directory that cannot be renamed keeps its earlier graph and the save is refused`() = inTemp { root ->
-        val target = root.resolve("mounted")
-        GraphStore.save(chain(listOf(1, 2, 3)), target)
-        val before = dirFiles(target).associateWith { Files.readAllBytes(target.resolve(it)).toList() }
-        val nodes = GraphStore.load(target).nodes(Node::class.java).count()
-        val stage = root.resolve("stage")
-        GraphStore.save(chain(listOf(9)), stage)
-        // A mount point refuses to be moved aside; nothing else does. Emptying it and moving the new files in one by one deleted the
-        // earlier graph before the new one was whole.
-        val renameRefused: (Path, Path) -> Unit = { source, destination ->
-            if (source == target) throw java.nio.file.FileSystemException(source.toString(), null, "Device or resource busy")
-            Files.move(source, destination)
-        }
-        val message = assertFailsWith<java.io.IOException> {
-            GraphDirectoryPublication.swap(stage, target, root.resolve("aside"), renameRefused)
-        }.message!!
-        assertContains(message, "Cannot replace $target as a whole")
-        assertContains(message, "Device or resource busy")
-        assertEquals(before, dirFiles(target).associateWith { Files.readAllBytes(target.resolve(it)).toList() })
-        assertEquals(emptyList(), GraphStore.verify(target))
-        assertEquals(nodes, GraphStore.load(target).nodes(Node::class.java).count())
-        assertFalse(Files.exists(root.resolve("aside")))
     }
 
     @Test

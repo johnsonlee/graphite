@@ -109,7 +109,7 @@ internal inline fun <T> optionalBackwardCache(operation: () -> T): T? = try {
 
 /** Forward defines the inverse even when an older reader has published a backward BVGraph. */
 internal fun loadBackwardGraph(
-    dir: Path, forward: ImmutableGraph, identity: String? = GraphManifest.identity(dir)
+    dir: Path, forward: ImmutableGraph, identity: String?
 ): ImmutableGraph {
     checkAdjacencyInterrupted()
     val expected = buildBackwardGraphFromForward(forward)
