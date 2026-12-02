@@ -643,9 +643,29 @@ async fn node(State(s): St, AxPath((gid, id)): AxPath<(String, String)>) -> Resp
         Ok(v) => v,
         Err(_) => return text(StatusCode::BAD_REQUEST, "Invalid node ID"),
     };
-    match l.graph.node(node_id) {
-        Some(n) => ok_json(node_to_map(&l.graph, &n)),
-        None => text(StatusCode::NOT_FOUND, "Node not found"),
+    match l
+        .graph
+        .checked_node(node_id, || Ok::<_, std::convert::Infallible>(()))
+    {
+        Ok(Some(n)) => ok_json(node_to_map(&l.graph, &n)),
+        Ok(None) => text(StatusCode::NOT_FOUND, "Node not found"),
+        Err(error) => {
+            use graphite_storage::node::NodeReadError;
+            let error = match error {
+                NodeReadError::Invalid { node, reason } => CypherError::Integrity {
+                    graph: gid,
+                    node,
+                    reason,
+                },
+                NodeReadError::Unsupported { node, reason } => CypherError::UnsupportedData {
+                    graph: gid,
+                    node,
+                    reason,
+                },
+                NodeReadError::Control(never) => match never {},
+            };
+            cypher_error_response(&error, 0)
+        }
     }
 }
 

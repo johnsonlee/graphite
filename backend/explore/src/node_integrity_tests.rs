@@ -431,3 +431,163 @@ async fn relationship_answers_validate_only_the_endpoint_contents_they_use() {
         }
     }
 }
+
+async fn get_node_response(state: Arc<AppState>, id: &str) -> (StatusCode, String) {
+    let response = router(state)
+        .oneshot(
+            axum::http::Request::builder()
+                .uri(format!("/api/graphs/standalone/node/{id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    (status, String::from_utf8(body.to_vec()).unwrap())
+}
+
+fn get_node_fixture(variant: &str) -> Arc<AppState> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/endpoint-dependencies");
+    let state = Arc::new(AppState::new(
+        Arc::new(GraphRegistry::new(root.clone(), LoadMode::Mapped)),
+        Arc::new(CypherGuard::new(2, 60_000)),
+        "test".into(),
+        false,
+    ));
+    state
+        .registry
+        .load(
+            "standalone",
+            &root.join(format!("{variant}.graphite")),
+            None,
+        )
+        .unwrap();
+    state
+}
+
+// JVM ExploreNodeIntegrityTest already requires typed errors for direct node GETs.
+#[tokio::test]
+async fn get_node_rejects_malformed_frame() {
+    let (status, body) = get_node_response(get_node_fixture("frame"), "2").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let body: J = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["code"], "cypher_integrity_failed");
+    assert!(body.get("type").is_none());
+}
+
+#[tokio::test]
+async fn get_node_rejects_invalid_string_id() {
+    let (status, body) = get_node_response(get_node_fixture("sid"), "2").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let body: J = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["code"], "cypher_integrity_failed");
+    assert!(body.get("value").is_none());
+}
+
+#[tokio::test]
+async fn get_node_preserves_json_absence_and_invalid_id() {
+    let state = get_node_fixture("good");
+    let (status, body) = get_node_response(state.clone(), "2").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_str::<J>(&body).unwrap(),
+        json!({"id":2,"type":"StringConstant","value":"tested","label":"\"tested\""})
+    );
+    assert_eq!(
+        get_node_response(state, "invalid").await,
+        (StatusCode::BAD_REQUEST, "Invalid node ID".into())
+    );
+    assert_eq!(
+        get_node_response(get_node_fixture("missing"), "2").await,
+        (StatusCode::NOT_FOUND, "Node not found".into())
+    );
+}
+
+#[tokio::test]
+async fn get_node_rejects_unknown_kind_and_preserves_lookup_alias() {
+    let root =
+        Fixture(std::env::temp_dir().join(format!("graphite-node-get-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let input = br#"{"version":1,"methods":[],"nodes":[{"id":0,"kind":"IntConstant","value":42},{"id":1,"kind":"IntConstant","value":9}],"edges":[]}"#;
+    for unknown in [false, true] {
+        let path = root.0.join(if unknown { "unknown" } else { "alias" });
+        graphite_storage::interchange::import_json(&input[..], &path).unwrap();
+        let mut offsets = std::fs::read(path.join("graph.nodeoffsets")).unwrap();
+        let first = offsets[8..16].to_vec();
+        let start = u64::from_be_bytes(first.as_slice().try_into().unwrap()) as usize - 1;
+        if unknown {
+            let mut data = std::fs::read(path.join("graph.nodedata")).unwrap();
+            data[start + 4] = 255;
+            std::fs::write(path.join("graph.nodedata"), data).unwrap();
+        } else {
+            offsets[16..24].copy_from_slice(&first);
+            std::fs::write(path.join("graph.nodeoffsets"), offsets).unwrap();
+        }
+        let state = Arc::new(AppState::new(
+            Arc::new(GraphRegistry::new(root.0.clone(), LoadMode::Mapped)),
+            Arc::new(CypherGuard::new(2, 60_000)),
+            "test".into(),
+            false,
+        ));
+        state.registry.load("standalone", &path, None).unwrap();
+        let (status, body) = get_node_response(state, if unknown { "0" } else { "1" }).await;
+        let expected = if unknown {
+            StatusCode::UNPROCESSABLE_ENTITY
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!(status, expected, "{body}");
+        let body: J = serde_json::from_str(&body).unwrap();
+        if unknown {
+            assert_eq!(body["code"], "cypher_unsupported");
+            assert!(body.get("type").is_none());
+        } else {
+            // Legacy REST exposes the stored header ID, even through a lookup alias.
+            assert_eq!(
+                body,
+                json!({"id":0,"type":"IntConstant","value":42,"label":"42"})
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn get_node_all_kinds_match_original_http_responses() {
+    let root = Fixture(
+        std::env::temp_dir().join(format!("graphite-node-get-golden-{}", uuid::Uuid::new_v4())),
+    );
+    std::fs::create_dir_all(&root.0).unwrap();
+    let files: std::collections::BTreeMap<String, String> = serde_json::from_str(include_str!(
+        "../../../frontend/jvm/explore/src/test/resources/legacy-explore-graph.json"
+    ))
+    .unwrap();
+    for (name, hex) in files {
+        let bytes: Vec<_> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        std::fs::write(root.0.join(name), bytes).unwrap();
+    }
+    let state = Arc::new(AppState::new(
+        Arc::new(GraphRegistry::new(root.0.clone(), LoadMode::Mapped)),
+        Arc::new(CypherGuard::new(2, 60_000)),
+        "test".into(),
+        false,
+    ));
+    state.registry.load("standalone", &root.0, None).unwrap();
+    let expected: J = serde_json::from_str(include_str!(
+        "../../../frontend/jvm/explore/src/test/resources/legacy-explore-native.json"
+    ))
+    .unwrap();
+    for (id, oracle) in expected["nodes"].as_array().unwrap().iter().enumerate() {
+        let (status, body) = get_node_response(state.clone(), &id.to_string()).await;
+        assert_eq!(status, StatusCode::OK, "node {id}: {body}");
+        assert_eq!(
+            &serde_json::from_str::<J>(&body).unwrap(),
+            oracle,
+            "node {id}"
+        );
+    }
+}
