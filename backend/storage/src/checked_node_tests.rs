@@ -1249,6 +1249,39 @@ fn semantic_frame_proof_reuses_aliases_without_certifying_a_domain() {
 }
 
 #[test]
+fn semantic_proof_enables_alias_framing_only_after_successful_publication() {
+    let (_dir, mut graph) = fixture();
+    // No reference can independently publish this frame's proof during validation.
+    install(
+        &mut graph,
+        &[(3, record(3, TAG_INT_CONSTANT, &[17]))],
+        &[(8, 3)],
+    );
+    graph.checked_frames(&mut ok).unwrap();
+    assert!(matches!(
+        graph.validate_traversal_node(3, ok, || Err("before semantic publication")),
+        Err(NodeReadError::Control("before semantic publication"))
+    ));
+    assert!(matches!(
+        graph.checked_endpoint_kind(8, ok, || Err("alias still requires framing")),
+        Err(NodeReadError::Control("alias still requires framing"))
+    ));
+
+    assert!(graph.validate_node_record(3, ok).unwrap());
+    assert_eq!(
+        graph
+            .checked_endpoint_kind(8, ok, || Err("unexpected cold framing"))
+            .unwrap(),
+        Some(TAG_INT_CONSTANT)
+    );
+    assert!(matches!(
+        graph.checked_endpoint_kind(8, || Err("cancelled warm alias"), ok),
+        Err(NodeReadError::Control("cancelled warm alias"))
+    ));
+    assert_eq!(graph.proven_node_domains(), 0);
+}
+
+#[test]
 fn semantic_frame_final_checkpoint_cancellation_does_not_publish_success() {
     let (_dir, mut graph) = fixture();
     let records = [(3, call(3))];

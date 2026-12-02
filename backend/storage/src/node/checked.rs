@@ -462,7 +462,10 @@ impl PhysicalFrames {
     }
 
     fn framing_proven(&self, ordinal: usize) -> bool {
-        self.framed[ordinal / 64].load(Ordering::Acquire) & (1u64 << (ordinal % 64)) != 0
+        // Full record validation includes framing; publishing that stronger proof
+        // does not also need to update the framing-only bitmap.
+        self.semantic_proven(ordinal)
+            || self.framed[ordinal / 64].load(Ordering::Acquire) & (1u64 << (ordinal % 64)) != 0
     }
 
     fn semantic_proven(&self, ordinal: usize) -> bool {
@@ -1505,7 +1508,6 @@ impl Graph {
             return Err(NodeReadError::Control(error));
         }
         result.map_err(|e| decode_error(id, e))?;
-        frames.publish_framing(ordinal);
         frames.semantic[ordinal / 64].fetch_or(1u64 << (ordinal % 64), Ordering::Release);
         Ok(())
     }
