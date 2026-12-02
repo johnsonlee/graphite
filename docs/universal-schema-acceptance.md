@@ -6,7 +6,19 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 
 ## Current acceptance status
 
-Completed-domain reuse in `32ee6d951` passed its affected correctness gates while retaining the public Rust registry types. Its matched real64 histogram C4 pair against `964535593` passed all 16 complete oracle responses and recovery checks. Repeat-request latency fell from 892.055–894.844 to 207.223–209.740 ms and CPU from 3.55 to 0.82 s; cold CPU fell from 9.37 to 7.20 s. Lifetime peak RSS fell by 7,016,448 bytes. Retain this increment, but it does not establish cumulative acceptance against a65. Evidence: `/private/tmp/graphite-endpoint-091-pair/{paired-summary.json,root-audit.json,completed-evidence-seals.json}`. The latest cumulative verdict below remains a failure at `6ba50447`; no updated full-protocol verdict is claimed.
+The full original protocol at `32ee6d951` against a65 completed with **9,198 complete responses**, exact cross-arm answers and all eight correctness/scope/OOM/recovery checks passing. Each arm executed 73 first-use, 146 warmup, 1,460 C4 pressure and 2,920 C1 requests; all 73 cases met the unchanged C1 selection rule. Acceptance remains incomplete.
+
+| Boundary | a65 → 32ee6d | Result |
+| --- | --- | --- |
+| First-use CPU | 1.56 → 28.08 s | Over limit |
+| Pressure CPU | 8.27 → 10.54 s | Over limit (+27.45%) |
+| Load / first-use / pressure RSS | +0.130% / +3.790% / +3.048% | Each within 5% |
+| Histogram C4 p50 / p95 | 50.953 / 107.465 → 71.091 / 136.770 ms | Remaining latency increase |
+| Traversal count C4 p50 / p95 | 53.757 / 62.627 → 70.182 / 77.637 ms | Remaining latency increase |
+
+Histogram C1 p50/p95 is 34.308/35.483 → 53.667/55.364 ms; traversal count is 33.542/35.028 → 52.999/54.195 ms. The zero/four-properties case now has C1 evidence: 0.255/0.302 → 0.352/0.502 ms, versus C4 0.219/3.013 → 40.573/55.409 ms. These distinct boundaries do not identify a cause; prioritize attribution of the materially slower relationship sweeps rather than repeated optimization of sub-millisecond isolated queries. Loading CPU is 24.47 → 23.52 s; registry readiness 24,119.355 → 22,659.885 ms, and startup through first use 24,956.509 → 30,160.206 ms. This saved-input run does not establish construction performance. Evidence: `/private/tmp/graphite-091-a65-full-plan/{audit-summary.json,resource-comparison.json,selected-query-comparison.json,completed-evidence-seals.json,native-evidence.tar.gz}`.
+
+Completed-domain reuse in `32ee6d951` passed its affected correctness gates while retaining the public Rust registry types. Its matched real64 histogram C4 pair against `964535593` passed all 16 complete oracle responses and recovery checks. Repeat-request latency fell from 892.055–894.844 to 207.223–209.740 ms and CPU from 3.55 to 0.82 s; cold CPU fell from 9.37 to 7.20 s. Lifetime peak RSS fell by 7,016,448 bytes. Retain this increment, but it does not establish cumulative acceptance against a65. Evidence: `/private/tmp/graphite-endpoint-091-pair/{paired-summary.json,root-audit.json,completed-evidence-seals.json}`. The subsequent full comparison is recorded above; the `6ba50447` numbers later in this record remain historical evidence.
 
 The fixture-reproducibility question in review `7315272537` is now covered by `EndpointFixtureReproductionTest` and the fixture README's generation/packing commands. The test uses the original JVM construction and deliberate mutations; all 85 components across five variants match the unchanged checked-in archives byte for byte. The complete Explore suite passed 278 tests without skips, and Detekt passed after extracting a comparison helper to fix its initial nesting finding. Root verified the final source/log hashes and XML counts. Evidence: `/private/tmp/graphite-endpoint-reproduction-receipt.json`. Archive-envelope byte reproduction is not claimed by this component comparison.
 
@@ -29,7 +41,7 @@ The endpoint-dependency correction in `6ba50447` has the following local evidenc
 
 The superseded full-pattern predicate-deferral experiment passed its focused checks but broke the existing JVM reconvergent-path work-budget test. Contract review found no requirement for a new predicate schedule. R6 restores established predicate evaluation and work accounting while retaining structural endpoint references. The failed experiment and its static-analysis findings remain recorded at `/private/tmp/graphite-edge-jvm-gate/full-r4c-depth/receipt.json`; its test results are not evidence for R6.
 
-**Acceptance remains incomplete.** The latest cumulative comparison is `6ba50447` against accepted `a65c8cb6`. All 8,958 complete typed responses, exact cross-arm answers, actual 64-graph scope, input identity, OOM and declared error-recovery checks passed. The unchanged protocol used 73 first-use, 146 warmup and 1,460 pressure responses per arm; C1 selected 73 baseline and 67 candidate cases (2,920/2,680 responses). Each pressure case has 20 samples with nearest-rank p50/p95. No missing comparisons were synthesized.
+**Historical cumulative comparison:** `6ba50447` against accepted `a65c8cb6`. All 8,958 complete typed responses, exact cross-arm answers, actual 64-graph scope, input identity, OOM and declared error-recovery checks passed. The unchanged protocol used 73 first-use, 146 warmup and 1,460 pressure responses per arm; C1 selected 73 baseline and 67 candidate cases (2,920/2,680 responses). Each pressure case has 20 samples with nearest-rank p50/p95. No missing comparisons were synthesized.
 
 | Boundary | Accepted a65 → candidate 6ba | Conclusion |
 | --- | --- | --- |

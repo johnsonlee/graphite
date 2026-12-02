@@ -4945,3 +4945,19 @@ Exact candidate `32ee6d951e22104f23b3bd98973278fbdbb2eda9`, tree `05756823ba6049
 | Lifetime peak RSS | 5,383,741,440 bytes | 5,376,724,992 bytes (−7,016,448) |
 
 Retain the measured cold and warm benefit. This pair does not establish cumulative p50/p95 or CPU/RSS acceptance against a65, independent cold/warm RSS windows, the zero/four-properties query's cause, or construction performance. Evidence: `/private/tmp/graphite-endpoint-091-pair/{paired-summary.json,root-audit.json,completed-evidence-seals.json}` and both raw archives. No favorable rerun or workload change was used.
+
+#### Cumulative a65 comparison after Attempt 091
+
+Exact `32ee6d951` completed the unchanged full 73-query real64 protocol in unit `graphite-schema-native-32ee6d95` (MainPID 113171, final inactive/dead/PID 0/exit 0). Original monitor 1182 and archive/audit 65491 exited 0. All 9,198 complete typed responses, exact cross-arm answers, actual graph scope, input/source seals, OOM and declared recovery checks passed. Each arm executed 73 first-use, 146 warmup, 1,460 C4 pressure and 2,920 C1 requests. All 73 cases met the unchanged per-arm C4-p50-below-100-ms C1 rule; no missing samples were synthesized.
+
+| Boundary | Accepted a65 | Candidate 32ee6d |
+| --- | --- | --- |
+| Loading CPU / RSS bytes | 24.47 s / 3,959,005,184 | 23.52 s / 3,964,170,240 |
+| First-use CPU / RSS bytes | 1.56 s / 5,131,837,440 | 28.08 s / 5,326,319,616 |
+| Pressure CPU / RSS bytes | 8.27 s / 5,179,748,352 | 10.54 s / 5,337,649,152 |
+| Histogram C4 p50 / p95 | 50.953 / 107.465 ms | 71.091 / 136.770 ms |
+| Traversal count C4 p50 / p95 | 53.757 / 62.627 ms | 70.182 / 77.637 ms |
+| Histogram C1 p50 / p95 | 34.308 / 35.483 ms | 53.667 / 55.364 ms |
+| Traversal count C1 p50 / p95 | 33.542 / 35.028 ms | 52.999 / 54.195 ms |
+
+All RSS windows remain within 5%; first-use CPU and pressure CPU (+27.45%) do not. Registry readiness is 24,119.355 → 22,659.885 ms; startup through first use 24,956.509 → 30,160.206 ms. The zero/four-properties C4 p50/p95 is 0.219/3.013 → 40.573/55.409 ms, while its newly available C1 is 0.255/0.302 → 0.352/0.502 ms. Do not infer a cause from this contrast or make the sub-millisecond isolated query the optimization priority. Profile the remaining material relationship-sweep overhead before another change. No cumulative performance recovery or construction/save acceptance. Evidence: `/private/tmp/graphite-091-a65-full-plan/{audit-summary.json,resource-comparison.json,selected-query-comparison.json,completed-evidence-seals.json,native-evidence.tar.gz}`.
