@@ -91,7 +91,20 @@ Attempt 101 changes only when the existing cold-scan gate is acquired. An eligib
 
 Seven focused cases and independent review passed. Full gate 30752 passed 482 Cypher and 197 Explore unit tests, 62 integration tests, strict four-package Clippy and formatting; both doc-test suites completed with no tests. No failures or ignored tests were reported. The isolation fixture was enlarged after review showed the old small fixture no longer reached acquisition; both successful focused runs remain recorded. Independent audit matched the three source hashes across the full run. Evidence: `/private/tmp/graphite-deferred-cold-gate/`.
 
-This is an unmeasured intermediate candidate. Initial work is duplicated before coordination, and the new boundary branch also executes on some warm scans. Previous cold CPU improvements and warm p50/p95 passes do not establish this candidate's performance. Representative real64 validation remains required; no resource limit or accepted-baseline obligation changes.
+Exact `802cdf73d` subsequently completed the same uninstrumented two-order real64 screen (original session 31954 exit 0), directly against ungated `4d428e95b`. Independent audit passed all 16 complete responses, identities, input seals, CPU accounting, recovery and permits.
+
+| Boundary | Pair 1: 4d → 802 | Pair 2: 4d → 802 |
+| --- | --- | --- |
+| Zero query | 3948.594 → 3772.051 ms (−176.542) | 3486.423 → 4073.656 ms (+587.233) |
+| Targeted query | 3948.582 → 3773.424 ms (−175.157) | 3485.863 → 4075.403 ms (+589.540) |
+| Dense / four properties | 20.931 → 18.660 ms (−2.271) | 13.746 → 23.609 ms (+9.863) |
+| Dense / name pair | 22.362 → 18.367 ms (−3.995) | 13.180 → 20.665 ms (+7.485) |
+| Batch server CPU | 9.14 → 7.89 s (−1.25) | 7.56 → 9.33 s (+1.77) |
+| Process-lifetime peak RSS | 5,246,455,808 → 5,262,295,040 bytes | 5,264,498,688 → 5,257,666,560 bytes |
+
+Benefit is inconsistent, so this remains an unaccepted intermediate candidate; no full acceptance or favorable retry follows. Unmatched host activity limits attribution, and the inherited Unix-clock phase-duration discrepancy excludes that elapsed field from conclusions. Request timings use the unchanged monotonic clock. No cross-run subtraction from the earlier 7e0 results is used. Evidence: `/private/tmp/graphite-deferred-cold-screen/`.
+
+The actual input inventory also exposes a weak boundary choice: 28 of 64 graphs have at most 65,536 CallSites. Initial batches contain 3,983,916 of 5,051,914 CallSite occurrences (78.86%), before this candidate can coordinate their remaining work. This is a source/inventory coverage result, not an attribution of CPU seconds. The added warm-scan branch remains a separate validation obligation; previous warm passes do not cover it. No resource limit or accepted-baseline obligation changes.
 
 ## Current cumulative native comparison
 
