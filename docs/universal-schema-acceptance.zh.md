@@ -6,13 +6,13 @@
 
 ## 当前验收状态
 
-针对未改变的 095 产品代码，独立诊断已测出首次查询的重复工作：67,557,581 次成功语义校验中，48,119,482 次发布时同一物理表的证明已被发布。原始谓词只查询四个 CallSite 字段，但非 CallSite 类型占 48,138,920 次校验。全部 16 份原始 real64 响应及 17 条请求计数记录通过核对。这是插桩工作归因，不是性能改善或可节省 CPU 的估计。下一步审查完整 framing 与实际所需值检查的边界，明确损坏输入的前后行为并覆盖扫描／getter 两条路径；尚未整合新的协调机制或放宽语义检查。[详细证据与限制](cross-graph-cypher-optimization-attempts.md#first-use-duplication-and-node-kind-attribution-after-attempt-095)。
+针对未改变的 095 产品代码，独立诊断已测出首次查询的重复工作：67,557,581 次成功语义校验中，48,119,482 次发布时同一物理表的证明已被发布。原始谓词只查询四个 CallSite 字段，但非 CallSite 类型占 48,138,920 次校验。全部 16 份原始 real64 响应及 17 条请求计数记录通过核对。这是插桩工作归因，不是性能改善或可节省 CPU 的估计。Attempt 096 已据此在两端实现固定类型缺失字段修正：完整 framing 可证明不存在的字段，无需解码未使用的值；实际读取的值与 Annotation 动态键仍须校验。实现文档记录了损坏输入的行为变化与正确性证据。累计性能尚未测量。[详细证据与限制](cross-graph-cypher-optimization-attempts.md#first-use-duplication-and-node-kind-attribution-after-attempt-095)。
 
 本地 `29d3b5f13` 将两份证明位图合为每 32 个物理记录共用一个原子字，保留独立的 framing／语义位和全部 checkpoint。定向测试、全部 969 项受影响模块测试及严格 Clippy 通过。两组原始 real64 诊断的全部 48 份完整响应、身份、输入封存及恢复检查通过，但两个冷路径目标均未改善：首次批次 CPU 从 18.00 增至 18.41 s、延迟约从 4573 增至 4680 ms；冷直方图 CPU 从 7.34 增至 7.44 s、延迟约从 1891 增至 1921 ms。暖路径观察方向相反。首次批次的进程生命周期 RSS 峰值减少 51,916,800 字节，独立冷直方图则增加 999,424 字节；这不是分阶段 RSS，也未证明收益来自位图分配。保留候选作为混合、未接受的中间结果，继续厘清取舍，不据此再追加推测性优化或选择有利重跑。见 [Attempt 095](cross-graph-cypher-optimization-attempts.md#attempt-095--publish-framing-and-semantic-proof-in-one-atomic-word)。不宣称累计验收通过。
 
 中英文 README 已修正 P4／#234 的资源文档缺口：值查询明确要求生产者提供 ResourceValue 节点，JVM 查找示例从 ResourceFile 出发，并明确 RESOURCE_CONTAINS 尚不支持。这是依据 `ResourceInventory`、`ResourceReads`、`ResourceConfigLinkingTest`、Apple 资源输出和共享边目录所作的文档修正；没有增加提取能力，也没有改变查询行为。
 
-已发布 `b80377a47` 的 JVM、Rust、Apple、JavaScript 和 TCK 工作流均已成功完成。Benchmark 运行 `46823416361` 仍在执行：harness 任务 `143272419885` 已通过，检查时 base/head 任务 `143272846915` 正在准备磁盘空间。这不是 benchmark 通过结论，也不覆盖后续本地候选。PR #239 仍以 `5a70adb7` 开放；GitHub 显示 #238 可合并，不代表验收通过或已准备好合并。
+已发布 `b80377a47` 的 JVM、Rust、Apple、JavaScript 和 TCK 工作流均已成功完成。2026-12-02 再次核对，[benchmark 正确性与 OOM 工作流](https://github.com/johnsonlee/graphite/actions/runs/46823416361) 也已成功完成。这覆盖该已发布版本，不覆盖后续本地候选；托管环境计时仅作报告。前置依赖与累计验收义务仍未关闭。
 
 本地候选 `0a2c2de2c` 让语义证明满足结构检查，并删除重复的结构证明发布。全部 967 项 Storage／Cypher／Explore 测试、定向别名／取消用例及严格 Clippy 通过。real64 首次批次比较中，冷 CPU 从 19.99 降至 17.77 s，延迟约从 5183 降至 4597 ms。但独立的冷图直接遍历比较中，CPU 从 6.78 升至 8.04 s，延迟约从 1772 升至 2070 ms；暖遍历基本持平。全部 48 份原始预期响应及两组输入／身份／恢复核对通过。保留目标负载收益作为中间候选；冷图直接遍历的增加仍未接受，不能用其他收益抵消。这不是相对 a65 的累计验收。精确样本与限制见[实验记录 Attempt 094](cross-graph-cypher-optimization-attempts.md#attempt-094--reuse-semantic-proof-for-structural-framing) 及两份保留的证据目录。
 

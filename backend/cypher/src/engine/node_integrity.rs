@@ -394,6 +394,217 @@ mod tests {
         let graph = Arc::new(graphite_storage::Graph::load(&path).unwrap());
         (Saved(path), Executor::single("empty", graph))
     }
+
+    fn property_dependency_fixture(
+        edit: impl FnOnce(&mut Vec<u8>, &mut Vec<u8>, &mut Vec<u8>),
+    ) -> (Saved, Executor) {
+        let (saved, original) = empty();
+        drop(original);
+        std::fs::remove_dir_all(&saved.0).unwrap();
+        graphite_storage::interchange::import_json(
+            &br#"{"version":1,"methods":[],"nodes":[{"id":0,"kind":"StringConstant","value":"retained"}],"edges":[]}"#[..],
+            &saved.0,
+        ).unwrap();
+        let data_path = saved.0.join("graph.nodedata");
+        let offsets_path = saved.0.join("graph.nodeoffsets");
+        let index_path = saved.0.join("graph.nodeindex");
+        let mut data = std::fs::read(&data_path).unwrap();
+        let mut offsets = std::fs::read(&offsets_path).unwrap();
+        let mut index = std::fs::read(&index_path).unwrap();
+        edit(&mut data, &mut offsets, &mut index);
+        std::fs::write(data_path, data).unwrap();
+        std::fs::write(offsets_path, offsets).unwrap();
+        std::fs::write(index_path, index).unwrap();
+        let graph = Arc::new(graphite_storage::Graph::load(&saved.0).unwrap());
+        let mut ex = Executor::single("properties", graph);
+        ex.params
+            .insert("node".into(), Value::Node(NodeRef { source: 0, id: 0 }));
+        (saved, ex)
+    }
+
+    #[test]
+    fn fixed_property_applicability_keeps_common_declared_and_dynamic_keys() {
+        use graphite_storage::node::{
+            TAG_ANNOTATION_NODE, TAG_PARAMETER_NODE, TAG_STRING_CONSTANT,
+        };
+        for key in ["id", "type"] {
+            assert!(super::super::props::property_may_exist(
+                TAG_STRING_CONSTANT,
+                key,
+                false
+            ));
+        }
+        for key in ["graphId", "elementId", "qualifiedId"] {
+            assert!(!super::super::props::property_may_exist(
+                TAG_STRING_CONSTANT,
+                key,
+                false
+            ));
+            assert!(super::super::props::property_may_exist(
+                TAG_STRING_CONSTANT,
+                key,
+                true
+            ));
+        }
+        for key in ["generic_type", "type_info"] {
+            assert!(!super::super::props::property_may_exist(
+                TAG_STRING_CONSTANT,
+                key,
+                false
+            ));
+            assert!(super::super::props::property_may_exist(
+                TAG_PARAMETER_NODE,
+                key,
+                false
+            ));
+            assert!(super::super::props::property_may_exist(
+                TAG_ANNOTATION_NODE,
+                key,
+                false
+            ));
+        }
+        assert!(super::super::props::property_may_exist(
+            TAG_ANNOTATION_NODE,
+            "arbitrary-key",
+            false
+        ));
+        assert!(super::super::props::property_may_exist(
+            255,
+            "arbitrary-key",
+            false
+        ));
+    }
+
+    #[test]
+    fn fixed_absent_property_does_not_read_unused_values_in_any_scan_shape() {
+        let (_saved, ex) = property_dependency_fixture(|data, _, _| {
+            data[13..17].copy_from_slice(&i32::MAX.to_be_bytes());
+        });
+        for query in [
+            "RETURN $node.caller_class AS absent",
+            "RETURN $node.generic_type AS absent",
+            "RETURN $node.type_info AS absent",
+            "MATCH(n) WHERE n.generic_type IS NULL RETURN n.generic_type AS absent",
+            "MATCH(n:StringConstant) WHERE n.type_info IS NULL RETURN n.type_info AS absent",
+            "MATCH(n) WHERE n['generic_type'] IS NULL RETURN n['type_info'] AS absent",
+            "MATCH(n) WHERE id(n)=0 RETURN n.caller_class AS absent",
+            "MATCH(n:StringConstant) RETURN n.caller_class AS absent",
+            "MATCH(n) RETURN n.caller_class AS absent",
+            "MATCH(n:StringConstant) WHERE n.caller_class IS NULL RETURN n.caller_class AS absent",
+            "MATCH(n) WHERE n.caller_class IS NULL RETURN n.caller_class AS absent",
+        ] {
+            let result = ex
+                .execute(query, None)
+                .unwrap_or_else(|e| panic!("{query}: {e}"));
+            assert_eq!(result.rows.len(), 1, "{query}");
+            assert!(matches!(result.rows[0]["absent"], Value::Null), "{query}");
+        }
+        for query in [
+            "MATCH(n) WHERE n.caller_class CONTAINS 'absent' RETURN n",
+            "MATCH(n:StringConstant) WHERE n.caller_class CONTAINS 'absent' RETURN n",
+        ] {
+            assert!(ex.execute(query, None).unwrap().rows.is_empty(), "{query}");
+        }
+        for query in [
+            "RETURN $node.value",
+            "RETURN $node",
+            "RETURN properties($node)",
+            "MATCH(n:StringConstant) RETURN n.value",
+            "MATCH(n) RETURN n",
+        ] {
+            assert!(
+                matches!(ex.execute(query, None), Err(CypherError::Integrity { .. })),
+                "{query}"
+            );
+        }
+        for query in [
+            "MATCH(n) RETURN count(*) AS c",
+            "MATCH(n:StringConstant) RETURN count(n) AS c",
+        ] {
+            assert!(
+                matches!(ex.execute(query, None).unwrap().rows[0]["c"], Value::Int(1)),
+                "{query}"
+            );
+        }
+        let compact = Executor::single("properties", ex.sources[0].graph.clone()).with_compact();
+        for query in [
+            "MATCH(n) RETURN n.caller_class AS absent",
+            "MATCH(n:StringConstant) RETURN n.caller_class AS absent",
+        ] {
+            let result = compact.execute(query, None).unwrap();
+            if let Some(compact) = result.compact {
+                assert_eq!(compact.values.len(), 1, "{query}");
+                assert!(
+                    matches!(compact.values[0].as_slice(), [Value::Null]),
+                    "{query}"
+                );
+            } else {
+                assert_eq!(result.rows.len(), 1, "{query}");
+                assert!(matches!(result.rows[0]["absent"], Value::Null), "{query}");
+            }
+        }
+        assert!(matches!(
+            compact.execute("MATCH(n) RETURN n.value", None),
+            Err(CypherError::Integrity { .. })
+        ));
+    }
+
+    #[test]
+    fn absent_property_still_rejects_malformed_missing_and_unknown_records() {
+        for damage in 0..3 {
+            let (_saved, ex) = property_dependency_fixture(|data, offsets, index| match damage {
+                0 => {
+                    data.pop();
+                }
+                1 => offsets[8..16].fill(0),
+                _ => {
+                    data[12] = 255;
+                    index[12] = 255;
+                }
+            });
+            for query in [
+                "RETURN $node.caller_class",
+                "MATCH(n) WHERE id(n)=0 RETURN n.caller_class",
+            ] {
+                let result = ex.execute(query, None);
+                if damage == 2 && query.starts_with("RETURN") {
+                    assert!(
+                        matches!(result, Err(CypherError::UnsupportedData { .. })),
+                        "{query}: {result:?}"
+                    );
+                } else {
+                    assert!(
+                        matches!(result, Err(CypherError::Integrity { .. })),
+                        "{query}: {result:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dynamic_annotation_property_checks_corrupt_attribute_keys() {
+        let (_saved, ex) = property_dependency_fixture(|data, _, index| {
+            data.truncate(12);
+            data.push(graphite_storage::node::TAG_ANNOTATION_NODE);
+            for word in [0i32, 0, 0, 1, i32::MAX] {
+                data.extend(word.to_be_bytes());
+            }
+            data.push(6); // Null attribute value in the legacy value vocabulary.
+            index[12] = graphite_storage::node::TAG_ANNOTATION_NODE;
+        });
+        for query in [
+            "RETURN $node.caller_class",
+            "RETURN $node.generic_type",
+            "RETURN $node.type_info",
+        ] {
+            assert!(
+                matches!(ex.execute(query, None), Err(CypherError::Integrity { reason, .. }) if reason.contains("invalid string ID")),
+                "{query}"
+            );
+        }
+    }
+
     #[test]
     fn absent_storage_lookup_differs_from_explicit_missing_and_invalid_source_references() {
         let (_saved, mut ex) = empty();
@@ -670,6 +881,30 @@ mod occurrence_tests {
     }
     fn executor(cross_kind: bool) -> (Saved, Executor) {
         occurrence_fixture(cross_kind, |_, _| {})
+    }
+    #[test]
+    fn compact_value_projection_validates_call_site_values_after_framing_admission() {
+        let (_saved, ex) = occurrence_fixture(false, |path, _| {
+            let offsets = std::fs::read(path.join("graph.nodeoffsets")).unwrap();
+            let at = u64::from_be_bytes(offsets[8..16].try_into().unwrap()) as usize - 1;
+            let file = path.join("graph.nodedata");
+            let mut data = std::fs::read(&file).unwrap();
+            data[at + 5..at + 9].copy_from_slice(&i32::MAX.to_be_bytes());
+            std::fs::write(file, data).unwrap();
+        });
+        for query in [
+            "MATCH(n:CallSiteNode) RETURN n.caller_class",
+            "MATCH(n) RETURN n.caller_class",
+        ] {
+            assert!(
+                matches!(ex.execute(query, None), Err(CypherError::Integrity { .. })),
+                "{query}"
+            );
+        }
+        assert_eq!(
+            values(&ex, "MATCH(n:CallSiteNode) RETURN n.id"),
+            vec![vec!["0"], vec!["1"], vec!["0"]]
+        );
     }
     fn occurrence_fixture(
         cross_kind: bool,

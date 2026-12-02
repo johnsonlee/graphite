@@ -1,6 +1,7 @@
 package io.johnsonlee.graphite.cli
 
 import com.google.gson.JsonParser
+import io.johnsonlee.graphite.core.AnnotationNode
 import io.johnsonlee.graphite.core.CallEdge
 import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.DataFlowEdge
@@ -136,6 +137,8 @@ internal class ExploreNodeIntegrityTest : ExploreCommandTestSupport() {
                     assertEquals(200, valid.first, valid.second)
                     assertEquals(42.0, singleCypherValue(valid.second))
                     for (query in listOf(
+                        "MATCH (n:CallSiteNode) RETURN n.__absent_property__ LIMIT 1",
+                        "MATCH (n:CallSiteNode) WHERE n.__absent_property__ IS NULL RETURN 1 AS v",
                         "MATCH (n:CallSiteNode) RETURN n.caller_class, n.caller_name, n.callee_class, n.callee_name LIMIT 1",
                         "MATCH (n:CallSiteNode) WHERE n.callee_name = 'absent' RETURN DISTINCT n.caller_name")) {
                         val (code, body) = post(port, "/api/cypher?limit=1", gson.toJson(mapOf("query" to query)))
@@ -185,6 +188,7 @@ internal class ExploreNodeIntegrityTest : ExploreCommandTestSupport() {
                     withExploreApp(graph) { port ->
                         assertEquals(404, get(port, "/api/graphs/$STANDALONE_GRAPH_ID/node/1").first)
                         for (query in listOf(
+                            "MATCH (a:IntConstant)-[:DATA_FLOW]->(b) RETURN b.__absent_property__ LIMIT 1",
                             "MATCH (a:IntConstant)-[:DATA_FLOW]->(b:IntConstant) RETURN a.value LIMIT 1",
                             "MATCH (a:IntConstant)-[:DATA_FLOW {kind:'RETURN_VALUE'}]->(b) RETURN b LIMIT 1",
                             "MATCH (a:IntConstant)-[:DATA_FLOW]-(b:IntConstant) RETURN a.value",
@@ -292,8 +296,59 @@ internal class ExploreNodeIntegrityTest : ExploreCommandTestSupport() {
                 val cross = CrossGraphCypherExecutor(listOf(CypherGraph("one", it.graph), CypherGraph("two", it.graph)))
                 val qualified = cross.execute("$call RETURN elementId(t) AS i ORDER BY i")
                 assertEquals(listOf("one:2", "two:2"), qualified.rows.map { row -> row["i"] })
-                for (projection in listOf("t.value", "t", "{nested:[t]}")) {
+                for (projection in listOf("t.value", "t", "{nested:[t]}", "properties(t)")) {
                     assertFailsWith<GraphIntegrityException> { executor.execute("$call RETURN $projection") }
+                }
+                assertAbsentPropertyQueries(executor, cross, call)
+            }
+        } finally { root.toFile().deleteRecursively() }
+    }
+
+    private fun assertAbsentPropertyQueries(executor: CypherExecutor, cross: CrossGraphCypherExecutor, call: String) {
+        // Absence follows from the fixed kind, even though its unused value SID is corrupt.
+        for (match in listOf(call, "MATCH (t:StringConstant) WHERE id(t) = 2", "MATCH (t) WHERE id(t) = 2")) {
+            for (property in listOf("caller_class", "generic_type", "type_info")) {
+                for (access in listOf("t.$property", "t['$property']")) {
+                    assertEquals(listOf(null), executor.execute("$match RETURN $access AS v").rows.map { row -> row["v"] })
+                    assertEquals(listOf(null, null), cross.execute("$match RETURN $access AS v").rows.map { row -> row["v"] })
+                    assertEquals(0L, executor.execute("$match RETURN count($access) AS c").rows.single()["c"])
+                }
+                assertEquals(true, executor.execute("$match RETURN t.$property IS NULL AS v").rows.single()["v"])
+                assertEquals(listOf(false, false),
+                        cross.execute("$match RETURN t.$property IS NOT NULL AS v").rows.map { row -> row["v"] })
+            }
+        }
+        for (match in listOf("MATCH (t)", "MATCH (t:StringConstant)", call)) {
+            val predicate = "t.caller_class CONTAINS 'missing' OR t.caller_name CONTAINS 'missing' OR " +
+                "t.callee_class CONTAINS 'missing' OR t.callee_name CONTAINS 'missing'"
+            assertEquals(emptyList(), executor.execute("$match WHERE $predicate RETURN t.caller_class").rows)
+            assertEquals(emptyList(), cross.execute("$match WHERE $predicate RETURN t.caller_class").rows)
+            assertEquals(0L, executor.execute("$match WHERE $predicate RETURN count(*) AS c").rows.single()["c"])
+        }
+    }
+
+    @Test
+    fun `dynamic annotation property absence still reads and validates stored keys`() {
+        val root = Files.createTempDirectory("checked-annotation-key")
+        val dir = root.resolve("graph")
+        try {
+            GraphStore.save(DefaultGraph.Builder().addNode(
+                AnnotationNode(NodeId(0), "Example", "Owner", "member", mapOf("actual" to "value"))
+            ).build(), dir)
+            val offset = ByteBuffer.wrap(Files.readAllBytes(dir.resolve("graph.nodeoffsets"))).getLong(8) - 1
+            RandomAccessFile(dir.resolve("graph.nodedata").toFile(), "rw").use {
+                // Header, three scalar SIDs and the attribute count precede the first key SID.
+                it.seek(offset + Int.SIZE_BYTES + 1 + 3 * Int.SIZE_BYTES)
+                assertEquals(1, it.readInt())
+                it.writeInt(Int.MAX_VALUE)
+            }
+            GraphStore.openDataset(dir, GraphStore.LoadMode.MAPPED).use {
+                val executor = CypherExecutor(it.graph)
+                val cross = CrossGraphCypherExecutor(listOf(CypherGraph("one", it.graph), CypherGraph("two", it.graph)))
+                for (expression in listOf("n.caller_class", "n['caller_class']", "n.generic_type IS NULL", "n.type_info IS NOT NULL")) {
+                    val query = "MATCH (n:AnnotationNode) RETURN $expression AS v"
+                    assertFailsWith<GraphIntegrityException> { executor.execute(query) }
+                    assertFailsWith<GraphIntegrityException> { cross.execute(query) }
                 }
             }
         } finally { root.toFile().deleteRecursively() }
@@ -336,6 +391,10 @@ internal class ExploreNodeIntegrityTest : ExploreCommandTestSupport() {
                     val (code, body) = post(port, "/api/cypher", """{"query":"MATCH (n:EnumConstant) RETURN n.id LIMIT 0"}""")
                     assertEquals(422, code, body)
                     assertEquals("cypher_unsupported", JsonParser.parseString(body).asJsonObject["code"].asString)
+                    val absent = post(port, "/api/cypher", gson.toJson(mapOf("query" to
+                        "MATCH (n:EnumConstant) RETURN n.__absent_property__ AS v")))
+                    assertEquals(422, absent.first, absent.second)
+                    assertEquals("cypher_unsupported", JsonParser.parseString(absent.second).asJsonObject["code"].asString)
                 }
             }
         } finally {

@@ -2853,6 +2853,54 @@ fn checked_posting_sweep_requires_the_actual_sequence_and_a_successful_final_che
 }
 
 #[test]
+fn framing_posting_sweep_preserves_sequence_control_and_value_boundaries() {
+    let (_dir, mut graph) = fixture();
+    let tag = crate::node::TAG_STRING_CONSTANT;
+    install(
+        &mut graph,
+        &[
+            (1, record(1, tag, &[i32::MAX])),
+            (2, record(2, tag, &[i32::MAX])),
+        ],
+        &[(3, 1)],
+    );
+    graph.type_index[tag as usize] = vec![3, 2, 3];
+    for (ids, complete) in [
+        (vec![3, 2], true),
+        (vec![2, 3, 3], true),
+        (vec![3, 2, 3], false),
+    ] {
+        let mut sweep = graph.checked_posting_sweep();
+        for id in ids {
+            assert_eq!(sweep.check_framing(tag, id, ok, ok).unwrap(), Some(tag));
+        }
+        assert_eq!(
+            sweep.finish(|| if complete { ok() } else { Err("cancel") }),
+            if complete { ok() } else { Err("cancel") }
+        );
+        assert!(!graph.postings_retain_kind(tag));
+    }
+    let mut semantic = graph.checked_posting_sweep();
+    assert!(matches!(
+        semantic.check(tag, 3, ok, ok),
+        Err(NodeReadError::Invalid { .. })
+    ));
+    semantic.finish(ok).unwrap();
+    assert!(!graph.postings_retain_kind(tag));
+    let mut framing = graph.checked_posting_sweep();
+    for &id in graph.ids_by_tag(tag) {
+        assert_eq!(framing.check_framing(tag, id, ok, ok).unwrap(), Some(tag));
+    }
+    framing.finish(ok).unwrap();
+    assert!(graph.postings_retain_kind(tag));
+    assert_eq!(graph.proven_node_domains(), 0);
+    assert!(matches!(
+        graph.checked_node(3, ok),
+        Err(NodeReadError::Invalid { .. })
+    ));
+}
+
+#[test]
 fn checked_posting_sweep_returns_actual_kinds_and_never_publishes_a_failed_read() {
     let (_dir, mut graph) = fixture();
     install(

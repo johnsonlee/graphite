@@ -93,6 +93,28 @@ def kotlin_source(spec, nodes):
         lines.append(f'internal const val {key.upper()}_PROPERTY = "{key}"')
     supports = " || ".join("node is " + b["node"] for b in bindings if b.get("declaration"))
     lines += ["", f"internal fun supportsDeclaredNodeProperties(node: Node): Boolean = {supports}"]
+    lines += ["", "// False proves fixed-key absence without decoding a node's values.",
+              "internal fun propertyMayExist(type: Class<out Node>, key: String, crossGraph: Boolean): Boolean = when {",
+              f"    key == {json.dumps(common['scalarId'])} || key == {json.dumps(common['typeFallback'])} -> true",
+              "    crossGraph && when (key) {"]
+    qualified = common["qualifiedKeys"]
+    lines += ["        " + json.dumps(key) + (" -> true" if i == len(qualified) - 1 else ",")
+              for i, key in enumerate(qualified)]
+    lines += ["        else -> false", "    } -> true", "    else -> when (type) {"]
+    for b in bindings:
+        keys = [key for key, *_ in fields(nodes[b["node"]], b)]
+        if b.get("declaration"):
+            keys += list(common["declarationProperties"])
+        keys = [key for key in keys if key not in (common["scalarId"], common["typeFallback"])]
+        if b.get("attributeMap") or not keys:
+            expression = "true" if b.get("attributeMap") else "false"
+            lines.append(f"        {b['node']}::class.java -> {expression}")
+        else:
+            lines.append(f"        {b['node']}::class.java -> when (key) {{")
+            lines += ["            " + json.dumps(key) + (" -> true" if i == len(keys) - 1 else ",")
+                      for i, key in enumerate(keys)]
+            lines += ["            else -> false", "        }"]
+    lines += ["        else -> true", "    }", "}"]
     lines += ["", "internal val nodeLabelDescriptors = listOf("]
     for b in bindings:
         labels = ", ".join(json.dumps(v) for v in b["labels"])
@@ -286,6 +308,21 @@ def rust_source(spec, nodes, symbol):
     lines += ["", "#[rustfmt::skip]", "pub(in crate::engine) fn declaration_bearing(node: &Node) -> bool {"]
     variants = " | ".join("NodeKind::" + b["node"].removesuffix("Node") + " { .. }" for b in declarations)
     lines += [f"    matches!(node.kind, {variants})", "}"]
+    lines += ["", "// False proves fixed-key absence without decoding a node's values.",
+              "#[rustfmt::skip]",
+              "pub(in crate::engine) fn property_may_exist(tag: u8, key: &str, cross_graph: bool) -> bool {",
+              "    if matches!(key, " + " | ".join(json.dumps(common[k]) for k in ["scalarId", "typeFallback"]) + ") { return true; }",
+              "    if cross_graph && matches!(key, " + " | ".join(json.dumps(k) for k in common["qualifiedKeys"]) + ") { return true; }",
+              "    match tag {"]
+    for b in bindings:
+        keys = [key for key, *_ in fields(nodes[b["node"]], b)]
+        if b.get("declaration"):
+            keys += list(common["declarationProperties"])
+        keys = [key for key in keys if key not in (common["scalarId"], common["typeFallback"])]
+        expression = "true" if b.get("attributeMap") else (
+            "matches!(key, " + " | ".join(json.dumps(k) for k in keys) + ")" if keys else "false")
+        lines.append(f"        {symbol(nodes[b['node']])} => {expression},")
+    lines += ["        _ => true,", "    }", "}"]
     for role in ["scalarId", "typeFallback"]:
         lines.append(f'pub(super) const PUBLIC_{snake(role).upper()}: &str = "{common[role]}";')
     for key in common["qualifiedKeys"]:

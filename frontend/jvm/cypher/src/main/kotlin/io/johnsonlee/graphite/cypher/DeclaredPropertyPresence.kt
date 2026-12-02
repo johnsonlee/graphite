@@ -17,10 +17,16 @@ internal inline fun isPropertyPresent(
     val property = expression.propertyName
     val declaredPresence = when (receiver) {
         is Node -> DeclaredTypeProperties.nodePropertyPresent(receiver, property, graph)
-        is RelationshipEndpoint -> if (isDeclaredProperty(property)) {
+        is RelationshipEndpoint -> if (!propertyMayExist(receiver.type, property, crossGraph = false)) {
+            receiver.checkFrame()
+            false
+        } else if (isDeclaredProperty(property)) {
             DeclaredTypeProperties.nodePropertyPresent(receiver.read(), property, graph)
         } else null
-        is QualifiedNode -> if (isDeclaredProperty(property)) {
+        is QualifiedNode -> if (!propertyMayExist(receiver.endpoint.type, property, crossGraph = true)) {
+            receiver.endpoint.checkFrame()
+            false
+        } else if (isDeclaredProperty(property)) {
             DeclaredTypeProperties.nodePropertyPresent(receiver.node, property, receiver.graph)
         } else null
         is MethodValue -> {

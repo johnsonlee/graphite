@@ -1906,6 +1906,7 @@ fn sweep_edges(
         polled: 0,
     };
     for &tag_a in tags_a {
+        // The block permits the closure's inline attribute on stable Rust.
         let record = {
             #[inline(always)]
             |id, pos, other, label| {

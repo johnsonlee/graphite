@@ -13,6 +13,15 @@ The good graph contains a DATAFLOW arc from node 0 to StringConstant 1 and a CAL
 
 The HTTP test exercises scalar and nested values, label filtering and observable errors. Its edge rows use the native endpoint's established JSON representation.
 
+The CALL endpoint queries also project the fixed absent `caller_class` key using
+both property and subscript access, and evaluate `generic_type IS NULL`. The good
+and invalid-SID variants must produce null, null, and true values, respectively:
+these answers do not read the StringConstant value. The established HTTP format
+omits null-valued row keys while retaining `columns: ["v"]`, so the first two
+responses have `rows: [{}]`; the third has `rows: [{"v": true}]`. The isolated
+variant returns no rows. Missing and malformed endpoints must report an integrity
+error without publishing rows, even when the requested key would otherwise be absent.
+
 ## Regenerate and compare
 
 The checked-in `EndpointFixtureReproductionTest` in the JVM Explorer module retains

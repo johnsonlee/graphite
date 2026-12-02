@@ -620,6 +620,14 @@ impl GraphContext for Executor {
                 _ => Value::str(self.element_id(node)),
             };
         }
+        // A fixed-kind projection can prove absence without reading unrelated
+        // values. The complete frame must still be valid before returning null.
+        let Some(tag) = self.kind_for_access(node) else {
+            return Value::Null;
+        };
+        if !props::property_may_exist(tag, key, self.cross) {
+            return Value::Null;
+        }
         if !self.node_reference_valid(node) {
             return Value::Null;
         }
@@ -689,6 +697,12 @@ impl GraphContext for Executor {
             return self.node_property(node, key).is_null();
         }
         if matches!(key, "generic_type" | "type_info") {
+            let Some(tag) = self.kind_for_access(node) else {
+                return true;
+            };
+            if !props::property_may_exist(tag, key, self.cross) {
+                return true;
+            }
             return self.node(node).is_none_or(|n| {
                 let g = self.graph(node.source);
                 let null = props::node_property_is_null(g, &n, key);

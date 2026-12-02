@@ -33,6 +33,114 @@ internal const val TYPE_INFO_PROPERTY = "type_info"
 
 internal fun supportsDeclaredNodeProperties(node: Node): Boolean = node is FieldNode || node is ParameterNode || node is ReturnNode
 
+// False proves fixed-key absence without decoding a node's values.
+internal fun propertyMayExist(type: Class<out Node>, key: String, crossGraph: Boolean): Boolean = when {
+    key == "id" || key == "type" -> true
+    crossGraph && when (key) {
+        "graphId",
+        "elementId",
+        "qualifiedId" -> true
+        else -> false
+    } -> true
+    else -> when (type) {
+        CallSiteNode::class.java -> when (key) {
+            "callee_class",
+            "callee_name",
+            "callee_signature",
+            "callee_descriptor",
+            "caller_class",
+            "caller_name",
+            "caller_signature",
+            "caller_descriptor",
+            "line",
+            "ordinal" -> true
+            else -> false
+        }
+        IntConstant::class.java -> when (key) {
+            "value" -> true
+            else -> false
+        }
+        StringConstant::class.java -> when (key) {
+            "value" -> true
+            else -> false
+        }
+        LongConstant::class.java -> when (key) {
+            "value" -> true
+            else -> false
+        }
+        FloatConstant::class.java -> when (key) {
+            "value" -> true
+            else -> false
+        }
+        DoubleConstant::class.java -> when (key) {
+            "value" -> true
+            else -> false
+        }
+        BooleanConstant::class.java -> when (key) {
+            "value" -> true
+            else -> false
+        }
+        NullConstant::class.java -> when (key) {
+            "value" -> true
+            else -> false
+        }
+        EnumConstant::class.java -> when (key) {
+            "value",
+            "name",
+            "enum_type" -> true
+            else -> false
+        }
+        ClassConstant::class.java -> when (key) {
+            "value" -> true
+            else -> false
+        }
+        LocalVariable::class.java -> when (key) {
+            "name",
+            "method" -> true
+            else -> false
+        }
+        FieldNode::class.java -> when (key) {
+            "name",
+            "class",
+            "static",
+            "generic_type",
+            "type_info" -> true
+            else -> false
+        }
+        ParameterNode::class.java -> when (key) {
+            "index",
+            "method",
+            "generic_type",
+            "type_info" -> true
+            else -> false
+        }
+        ReturnNode::class.java -> when (key) {
+            "method",
+            "actual_type",
+            "generic_type",
+            "type_info" -> true
+            else -> false
+        }
+        ResourceFileNode::class.java -> when (key) {
+            "path",
+            "source",
+            "format",
+            "profile" -> true
+            else -> false
+        }
+        ResourceValueNode::class.java -> when (key) {
+            "path",
+            "key",
+            "value",
+            "format",
+            "profile" -> true
+            else -> false
+        }
+        AnnotationNode::class.java -> true
+        else -> true
+    }
+}
+
 internal val nodeLabelDescriptors = listOf(
     NodeLabelDescriptor(CallSiteNode::class.java, listOf("CallSiteNode")),
     NodeLabelDescriptor(IntConstant::class.java, listOf("IntConstant", "Constant")),

@@ -391,6 +391,9 @@ async fn relationship_answers_validate_only_the_endpoint_contents_they_use() {
                 }
                 "rebound_identity" if variant == "isolated" => vec![],
                 "rebound_identity" => vec![json!({"names":["StringConstant","Constant"],"node":2})],
+                "absent_property" | "absent_subscript" | "absent_declared" if variant == "isolated" => vec![],
+                "absent_property" | "absent_subscript" => vec![json!({})],
+                "absent_declared" => vec![json!({"v":true})],
                 "rebound_property" if variant == "isolated" => vec![],
                 "rebound_property" => vec![json!({"value":"tested"})],
                 "count" => vec![json!({"c":count})],
@@ -415,6 +418,14 @@ async fn relationship_answers_validate_only_the_endpoint_contents_they_use() {
                 other => panic!("unknown test query {other}"),
             };
             assert_eq!(status, StatusCode::OK, "{label}");
+            if matches!(
+                name.as_str(),
+                "absent_property" | "absent_subscript" | "absent_declared"
+            ) {
+                // Null projected values omit their row key under the existing HTTP
+                // contract, while the declared result column must remain present.
+                assert_eq!(body["columns"], json!(["v"]), "{label}");
+            }
             assert_eq!(body["rows"], json!(expected), "{label}");
             assert_eq!(body["rowCount"], expected.len(), "{label}");
         }

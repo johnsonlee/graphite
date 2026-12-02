@@ -341,6 +341,21 @@ The operator repair proposed at that review would separate candidate-ID prefetch
 
 ### Query dependency boundaries
 
+The fixed-kind absence correction applies the same dependency rule to property reads. A generated applicability function uses the shared public projection catalogue and the checked current kind; it is not a second handwritten list of fields. For a fixed kind that cannot expose a requested property, validate the entire physical frame and return null without decoding unused values. Annotation attributes remain dynamic: proving absence still requires reading their keys. Unknown kinds cannot establish absence. Ordinary and qualified access, indexed/fallback scans, and declared-property null predicates must agree. Membership or kind checks do not become evidence that payload values are valid.
+
+This deliberately changes malformed-input behavior; matching JVM/Rust regressions cover the following boundaries:
+
+| Input and operation | Before correction | Required result after correction |
+| --- | --- | --- |
+| Complete StringConstant frame with an invalid value SID; request caller_class | Integrity failure before applicability is known | Null after full frame/kind checks |
+| Same record; read value, properties(n), or return the whole node | Integrity failure | Integrity failure |
+| Malformed frame, unsupported kind, or consumed reference without a target | Error | Error |
+| Annotation property lookup with an invalid key SID | Integrity failure | Integrity failure |
+
+Affected Rust module validation passed: Cypher 466, Explore 173 and Storage 336 tests, 975 total, with no failures or ignored tests; strict Clippy passed. Final JVM Cypher 1,459 tests and reusable Explore 279 tests passed without skips; Detekt passed. The generated applicability function and changed JVM access methods have complete line/branch coverage; KoverVerify itself has no explicit thresholds. The ordinary JVM test task excludes FilteredRelationshipMemoryTest, which has a separate task. Local receipts are `/private/tmp/graphite-absent-properties-rust-gate/receipt.json` and `/private/tmp/graphite-absent-properties-jvm-receipt.json`. These establish affected-module correctness, not cumulative multi-graph performance acceptance. The shared persisted HTTP fixture additionally passes 135 case executions, including 15 new absence cases; Explore 173 tests and strict Clippy passed again. Logical null retains the existing wire representation: the column remains listed, but its null-valued row key is omitted.
+
+Existing inventory-count behavior already permits unused invalid string values; it remains unchanged. Value-dependent prefilters and ordered-property proofs retain their checks. The implementation must separate those proofs from a scan's membership-only “verified” flag, including TagPlan::All. This correction is not accepted merely because a null lookup passes: original corruption, control, multiplicity, projection and cross-implementation checks must pass, followed by representative multi-graph acceptance.
+
 The table defines the logical dependencies of each answer. The implementation and verification records below document which paths have been exercised. Checking a legacy record's complete physical frame does not require decoding every referenced property value. Binding an endpoint identity is distinct from materializing its node: counts, IDs, labels and edge-only results do not certify unused string values. Reading a property or returning a whole node, including a node nested in a collection or path, requires the corresponding value checks. A result does not certify every component of its graph. A failed required read remains an error; an accelerator may avoid that read only when its evidence establishes the same answer over the captured generation. JVM and Rust must share these boundaries, including historical occurrence multiplicity and graph attribution.
 
 | Query class | Data needed to justify the answer | Stop boundary and accelerator obligation | Work and source of evidence |

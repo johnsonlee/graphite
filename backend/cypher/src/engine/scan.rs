@@ -663,6 +663,15 @@ impl ScanPlan {
         // node id come straight off the record; anything else takes the general path.
         let fields: Vec<RawField> = keys.iter().map(|k| RawField::of(k, ex.cross)).collect();
         let all_raw = fields.iter().all(|f| !matches!(f, RawField::General));
+        let reads_call_site_values = fields.iter().any(|f| {
+            matches!(
+                f,
+                RawField::CallerClass
+                    | RawField::CallerName
+                    | RawField::CalleeClass
+                    | RawField::CalleeName
+            )
+        });
         let empty = Row::new();
         let where_clause = self.clause.as_ref().or(where_clause);
         self.run_inner(ex, &empty, &mut |value, _, verified| {
@@ -681,7 +690,11 @@ impl ScanPlan {
                 _ => return Ok(true),
             };
             let graph = ex.graph(node.source);
-            let raw = if all_raw {
+            let raw = if all_raw
+                && reads_call_site_values
+                && ex.reference_kind(node)? == TAG_CALL_SITE_NODE
+            {
+                ex.validate_node_reference(node)?;
                 graph.call_site_strings(node.id)
             } else {
                 None
@@ -702,6 +715,19 @@ impl ScanPlan {
                         RawField::General => unreachable!("all keys are raw fields"),
                     })
                     .collect(),
+                None if all_raw && !reads_call_site_values => {
+                    ex.reference_kind(node)?;
+                    fields
+                        .iter()
+                        .map(|field| match field {
+                            RawField::GraphId => {
+                                Value::str(ex.sources[node.source as usize].id.clone())
+                            }
+                            RawField::Id => Value::Int(node.id as i64),
+                            _ => unreachable!("all keys are identity fields"),
+                        })
+                        .collect()
+                }
                 None => {
                     let values = keys.iter().map(|k| ev.property(&value, k)).collect();
                     ex.check_access_failure()?;
@@ -1167,7 +1193,7 @@ impl ScanPlan {
                 let checked_kind = if let Some(tag) = *track {
                     let kind = sweep
                         .get_or_insert_with(|| graph.checked_posting_sweep())
-                        .check(
+                        .check_framing(
                             tag,
                             id,
                             || cadence.fixed(&ex.cancel),
@@ -1178,7 +1204,12 @@ impl ScanPlan {
                         })?
                         .ok_or_else(|| ex.missing_node_reference(source, id))?;
                     Some(kind)
+                } else if matches!(stream, TypeStream::Generic { .. } | TypeStream::All { .. }) {
+                    // Whole-list admission establishes identity and framing. A
+                    // predicate/getter decides which values are actually needed.
+                    Some(ex.endpoint_kind(NodeRef { source, id }, || cadence.fixed(&ex.cancel))?)
                 } else {
+                    // Column and CallSite streams consume values in their filters.
                     ex.validate_traversal_reference(source, id, || cadence.fixed(&ex.cancel))?;
                     None
                 };
@@ -1199,6 +1230,7 @@ impl ScanPlan {
                     } else if let Some(sp) = cs_plan.as_ref().filter(|sp| {
                         tag == TAG_CALL_SITE_NODE && sp.no_prefilter && !sp.call_site.is_empty()
                     }) {
+                        ex.validate_traversal_reference(source, id, || cadence.fixed(&ex.cancel))?;
                         let fields = graph.call_site_strings(id).expect("checked CallSite");
                         raw_fields_match(sp, fields).then_some(true)
                     } else {

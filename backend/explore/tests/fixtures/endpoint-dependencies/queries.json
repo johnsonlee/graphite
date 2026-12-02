@@ -94,5 +94,17 @@
   [
     "rel_residual",
     "MATCH (i:IntConstant)-[:CALL {virtual:true}]->(t) RETURN t AS result"
+  ],
+  [
+    "absent_property",
+    "MATCH (a:IntConstant)-[:CALL]->(b) RETURN b.caller_class AS v"
+  ],
+  [
+    "absent_subscript",
+    "MATCH (a:IntConstant)-[:CALL]->(b) RETURN b['caller_class'] AS v"
+  ],
+  [
+    "absent_declared",
+    "MATCH (a:IntConstant)-[:CALL]->(b) RETURN b.generic_type IS NULL AS v"
   ]
 ]

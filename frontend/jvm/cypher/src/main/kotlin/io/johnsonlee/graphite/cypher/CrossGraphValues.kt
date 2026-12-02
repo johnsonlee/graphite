@@ -59,8 +59,14 @@ internal data class MethodValue(
     }
 }
 
-internal fun RelationshipEndpoint.property(name: String, graph: Graph?): Any? =
-    if (name == "id") id.value else NodePropertyAccessor.getProperty(read(), name, graph)
+internal fun RelationshipEndpoint.property(name: String, graph: Graph?): Any? = when {
+    name == "id" -> id.value
+    !propertyMayExist(type, name, crossGraph = false) -> {
+        checkFrame()
+        null
+    }
+    else -> NodePropertyAccessor.getProperty(read(), name, graph)
+}
 
 /** A node value whose identity is qualified by its owning graph. */
 internal class QualifiedNode(

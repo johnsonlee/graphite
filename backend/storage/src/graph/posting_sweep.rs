@@ -38,9 +38,37 @@ impl CheckedPostingSweep<'_> {
         fixed: impl FnMut() -> Result<(), E>,
         exact: impl FnMut() -> Result<(), E>,
     ) -> Result<Option<u8>, NodeReadError<E>> {
-        match self.graph.validate_traversal_node(id, fixed, exact) {
-            Ok(true) => {
-                let kind = self.graph.node_tag(id).expect("validated immutable record");
+        let result = self
+            .graph
+            .validate_traversal_node(id, fixed, exact)
+            .map(|present| {
+                present.then(|| self.graph.node_tag(id).expect("validated immutable record"))
+            });
+        self.observe(tag, id, result)
+    }
+
+    /// Validate membership and complete framing without reading unrelated values.
+    /// This proves only that consumed postings retain their kind; callers must
+    /// validate any properties they actually read separately.
+    pub fn check_framing<E>(
+        &mut self,
+        tag: u8,
+        id: NodeId,
+        fixed: impl FnMut() -> Result<(), E>,
+        exact: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<u8>, NodeReadError<E>> {
+        let result = self.graph.checked_endpoint_kind(id, fixed, exact);
+        self.observe(tag, id, result)
+    }
+
+    fn observe<E>(
+        &mut self,
+        tag: u8,
+        id: NodeId,
+        result: Result<Option<u8>, NodeReadError<E>>,
+    ) -> Result<Option<u8>, NodeReadError<E>> {
+        match result {
+            Ok(Some(kind)) => {
                 if let Some(pos) = self.next.get_mut(usize::from(tag)) {
                     *pos = if kind == tag && self.graph.ids_by_tag(tag).get(*pos) == Some(&id) {
                         *pos + 1
@@ -52,7 +80,7 @@ impl CheckedPostingSweep<'_> {
             }
             other => {
                 self.failed = true;
-                other.map(|_| None)
+                other
             }
         }
     }

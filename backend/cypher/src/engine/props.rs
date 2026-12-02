@@ -9,7 +9,8 @@ use std::sync::Arc;
 mod public_bindings;
 mod relationship_fields;
 pub(super) use public_bindings::{
-    declaration_bearing, ELEMENT_ID_PROPERTY, GRAPH_ID_PROPERTY, QUALIFIED_ID_PROPERTY,
+    declaration_bearing, property_may_exist, ELEMENT_ID_PROPERTY, GRAPH_ID_PROPERTY,
+    QUALIFIED_ID_PROPERTY,
 };
 pub use public_bindings::{is_declaration_label, label_tags, node_labels, DECLARATION_PROPERTIES};
 pub(super) use relationship_fields::relationship_field;

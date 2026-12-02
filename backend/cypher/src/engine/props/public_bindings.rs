@@ -264,6 +264,33 @@ pub fn is_declaration_label(label: &str) -> bool {
 pub(in crate::engine) fn declaration_bearing(node: &Node) -> bool {
     matches!(node.kind, NodeKind::Field { .. } | NodeKind::Parameter { .. } | NodeKind::Return { .. })
 }
+
+// False proves fixed-key absence without decoding a node's values.
+#[rustfmt::skip]
+pub(in crate::engine) fn property_may_exist(tag: u8, key: &str, cross_graph: bool) -> bool {
+    if matches!(key, "id" | "type") { return true; }
+    if cross_graph && matches!(key, "graphId" | "elementId" | "qualifiedId") { return true; }
+    match tag {
+        TAG_CALL_SITE_NODE => matches!(key, "callee_class" | "callee_name" | "callee_signature" | "callee_descriptor" | "caller_class" | "caller_name" | "caller_signature" | "caller_descriptor" | "line" | "ordinal"),
+        TAG_INT_CONSTANT => matches!(key, "value"),
+        TAG_STRING_CONSTANT => matches!(key, "value"),
+        TAG_LONG_CONSTANT => matches!(key, "value"),
+        TAG_FLOAT_CONSTANT => matches!(key, "value"),
+        TAG_DOUBLE_CONSTANT => matches!(key, "value"),
+        TAG_BOOLEAN_CONSTANT => matches!(key, "value"),
+        TAG_NULL_CONSTANT => matches!(key, "value"),
+        TAG_ENUM_CONSTANT => matches!(key, "value" | "name" | "enum_type"),
+        TAG_CLASS_CONSTANT => matches!(key, "value"),
+        TAG_LOCAL_VARIABLE => matches!(key, "name" | "method"),
+        TAG_FIELD_NODE => matches!(key, "name" | "class" | "static" | "generic_type" | "type_info"),
+        TAG_PARAMETER_NODE => matches!(key, "index" | "method" | "generic_type" | "type_info"),
+        TAG_RETURN_NODE => matches!(key, "method" | "actual_type" | "generic_type" | "type_info"),
+        TAG_RESOURCE_FILE_NODE => matches!(key, "path" | "source" | "format" | "profile"),
+        TAG_RESOURCE_VALUE_NODE => matches!(key, "path" | "key" | "value" | "format" | "profile"),
+        TAG_ANNOTATION_NODE => true,
+        _ => true,
+    }
+}
 pub(super) const PUBLIC_SCALAR_ID: &str = "id";
 pub(super) const PUBLIC_TYPE_FALLBACK: &str = "type";
 pub(in crate::engine) const GRAPH_ID_PROPERTY: &str = "graphId";
