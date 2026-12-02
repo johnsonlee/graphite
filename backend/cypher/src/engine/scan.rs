@@ -115,7 +115,7 @@ fn is_synthetic_key(property: &str) -> bool {
     matches!(property, "graphId" | "elementId" | "qualifiedId")
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Transform {
     None,
     Lowercase,
@@ -123,7 +123,7 @@ enum Transform {
 
 /// Pushdown operators. `Equals` has no `StrOp` counterpart: equality arrives as a
 /// comparison expression, not a string predicate.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum PushOp {
     Equals,
     Contains,
@@ -136,7 +136,7 @@ enum PushOp {
 
 /// What a leaf compares. Every leaf is planned per node type by what the type exposes
 /// for its property; only a `Text` leaf is ever answered from a dictionary.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum LeafShape {
     /// `<property> <string op> "literal"`.
     Text,
@@ -210,10 +210,11 @@ impl StringPredicate {
     /// deliberately not part of this: it decides which records to look in, not which
     /// strings match.
     fn same_test(&self, other: &StringPredicate) -> bool {
-        self.shape == other.shape
-            && self.op == other.op
-            && self.transform == other.transform
-            && self.test_text() == other.test_text()
+        self.test_key() == other.test_key()
+    }
+
+    fn test_key(&self) -> (LeafShape, PushOp, Transform, &str) {
+        (self.shape, self.op, self.transform, self.test_text())
     }
 
     /// True when the dictionary's sort order lets us find matches without scanning.
@@ -2795,6 +2796,32 @@ fn checked_field_sets(
         .collect()
 }
 
+// Number pure dictionary tests locally: callers with synthetic leaves need not
+// have assigned plan-wide test IDs. Property is not part of same_test.
+fn shared_field_tests(
+    by_property: &[Vec<&StringPredicate>; 4],
+) -> Option<([Vec<usize>; 4], usize)> {
+    use std::collections::{hash_map::Entry, HashMap};
+    let mut unique = HashMap::new();
+    let mut shared = false;
+    let slots = std::array::from_fn(|i| {
+        by_property[i]
+            .iter()
+            .map(|p| {
+                let next = unique.len();
+                match unique.entry(p.test_key()) {
+                    Entry::Occupied(entry) => {
+                        shared = true;
+                        *entry.get()
+                    }
+                    Entry::Vacant(entry) => *entry.insert(next),
+                }
+            })
+            .collect()
+    });
+    shared.then_some((slots, unique.len()))
+}
+
 fn sweep_field_sets<E: Send>(
     graph: &Graph,
     preds: &[StringPredicate],
@@ -2840,6 +2867,7 @@ fn sweep_field_sets<E: Send>(
         }
     }
     if needs_linear_pass {
+        let shared_tests = shared_field_tests(&by_property);
         let needs_lowercase = preds
             .iter()
             .any(|p| p.transform == Transform::Lowercase && !(ordered && p.is_seekable()));
@@ -2854,7 +2882,11 @@ fn sweep_field_sets<E: Send>(
                 let end = (start + DICT_CHUNK).min(n);
                 let mut hits: [Vec<u32>; 4] = Default::default();
                 let mut lowered = String::new();
+                let mut results = shared_tests.as_ref().map(|(_, count)| vec![None; *count]);
                 for s in start..end {
+                    if let Some(results) = &mut results {
+                        results.fill(None);
+                    }
                     let text = graph.strings().get(s);
                     let cased: &str = if needs_lowercase && !is_lowercase_ascii(text) {
                         lowered.clear();
@@ -2875,12 +2907,20 @@ fn sweep_field_sets<E: Send>(
                         if by_property[i].is_empty() {
                             continue;
                         }
-                        let hit = by_property[i].iter().any(|p| {
-                            !(ordered && p.is_seekable())
-                                && match p.transform {
-                                    Transform::None => p.matches_raw(text),
-                                    Transform::Lowercase => p.matches_raw(cased),
+                        let hit = by_property[i].iter().enumerate().any(|(index, p)| {
+                            if ordered && p.is_seekable() {
+                                return false;
+                            }
+                            let evaluate = || match p.transform {
+                                Transform::None => p.matches_raw(text),
+                                Transform::Lowercase => p.matches_raw(cased),
+                            };
+                            match (&shared_tests, &mut results) {
+                                (Some((slots, _)), Some(results)) => {
+                                    *results[slots[i][index]].get_or_insert_with(evaluate)
                                 }
+                                _ => evaluate(),
+                            }
                         });
                         if hit {
                             hits[i].push(s as u32);
@@ -5372,6 +5412,137 @@ mod tests {
             PredTree::Leaf(p) => p,
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn shared_field_tests_distinguish_semantics_without_plan_ids() {
+        let a = synthetic_leaf("caller_class", PushOp::Contains, "Alpha");
+        let mut same = a.clone();
+        same.property = "callee_class".into();
+        let mut lower = same.clone();
+        lower.transform = Transform::Lowercase;
+        let different = synthetic_leaf("callee_name", PushOp::Contains, "Beta");
+        let equals = synthetic_leaf("caller_name", PushOp::Equals, "Alpha");
+        // Every synthetic test ID is zero; sharing is justified by semantics.
+        let grouped = [
+            vec![&a],
+            vec![&equals],
+            vec![&same, &lower],
+            vec![&different],
+        ];
+        let (slots, count) = shared_field_tests(&grouped).unwrap();
+        assert_eq!(count, 4);
+        assert_eq!(slots[0][0], slots[2][0]);
+        assert_ne!(slots[0][0], slots[1][0]);
+        assert_ne!(slots[0][0], slots[2][1]);
+        assert_ne!(slots[0][0], slots[3][0]);
+        assert!(
+            shared_field_tests(&[vec![&a], vec![&equals], vec![&lower], vec![&different]])
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn shared_field_sweep_keeps_ordered_unordered_and_regex_results() {
+        let path = std::env::temp_dir().join(format!(
+            "graphite-field-tests-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let texts = [
+            "",
+            "Alpha",
+            "alphabet",
+            "Beta",
+            "Älpha",
+            "prefixAlphaSuffix",
+        ];
+        let nodes: Vec<_> = texts
+            .iter()
+            .enumerate()
+            .map(|(id, value)| serde_json::json!({"id":id,"kind":"StringConstant","value":value}))
+            .collect();
+        graphite_storage::interchange::import_json(
+            serde_json::json!({"version":1,"methods":[],"nodes":nodes,"edges":[]})
+                .to_string()
+                .as_bytes(),
+            &path,
+        )
+        .unwrap();
+        let graph = Graph::load(&path).unwrap();
+        assert!(graph
+            .strings()
+            .try_canonical_dictionary(|| Ok::<_, ()>(()))
+            .unwrap());
+        let mut preds = Vec::new();
+        for property in CALL_SITE_PROPS {
+            for (op, literal) in [
+                (PushOp::Contains, "Alpha"),
+                (PushOp::Equals, "Beta"),
+                (PushOp::StartsWith, "pre"),
+                (PushOp::EndsWith, "bet"),
+            ] {
+                preds.push(synthetic_leaf(property, op, literal));
+            }
+            let mut lower = synthetic_leaf(property, PushOp::Contains, "älpha");
+            lower.transform = Transform::Lowercase;
+            preds.push(lower);
+            for pattern in ["A.*", "B.*"] {
+                let mut regex = synthetic_leaf(property, PushOp::Regex, "");
+                regex.regex = Some((pattern.into(), crate::eval::compile_regex(pattern)));
+                preds.push(regex);
+            }
+        }
+        let mut variants: Vec<_> = preds
+            .iter()
+            .filter(|p| p.prop() == CALL_SITE_PROPS[0])
+            .cloned()
+            .collect();
+        variants.push(synthetic_leaf(CALL_SITE_PROPS[0], PushOp::Contains, ""));
+        // Pair every distinct test with another, each shared across two properties.
+        // A broad OR cannot hide a falsely shared result in these cases.
+        let mut cases = Vec::new();
+        for a in &variants {
+            for b in &variants {
+                cases.push(
+                    CALL_SITE_PROPS
+                        .iter()
+                        .enumerate()
+                        .map(|(i, property)| {
+                            let mut p = if i % 2 == 0 { a.clone() } else { b.clone() };
+                            p.property = (*property).into();
+                            p
+                        })
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+        // Different per-property ordering makes first successful leaves differ.
+        preds.rotate_left(3);
+        cases.push(preds);
+        for preds in cases {
+            for ordered in [false, true] {
+                let sets = sweep_field_sets(&graph, &preds, ordered, || Ok::<_, ()>(())).unwrap();
+                for (i, property) in CALL_SITE_PROPS.iter().enumerate() {
+                    for id in 0..graph.strings().len() {
+                        let expected = preds
+                            .iter()
+                            .filter(|p| p.prop() == *property)
+                            .any(|p| predicate_matches(&graph, p, id as u32));
+                        assert_eq!(
+                            sets[i].as_ref().unwrap().get(id),
+                            expected,
+                            "{ordered} {property} {id}"
+                        );
+                    }
+                }
+            }
+        }
+        drop(graph);
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     /// `synthetic_truth` for a cross-graph executor over one source named `gid`.
