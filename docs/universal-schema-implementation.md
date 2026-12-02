@@ -341,6 +341,8 @@ The operator repair proposed at that review would separate candidate-ID prefetch
 
 ### Query dependency boundaries
 
+Present-field validation remains stronger than applicability. The public regression `raw_grouping_rejects_a_consumed_record_with_invalid_string_id` groups only `caller_class` but requires an integrity error when either that field or the unselected `caller_name` SID is invalid, including after the ordered index declines. Full-record validation is therefore protected observable behavior, not merely an incidental storage call. The shared field mappings do not authorize selected-field-only validation. Preserve this regression and the complete-frame, whole-node and generic-fact contracts; removing sibling checks to improve performance would require an explicit compatibility decision, not a test rewrite labeled optimization.
+
 The fixed-kind absence correction applies the same dependency rule to property reads. A generated applicability function uses the shared public projection catalogue and the checked current kind; it is not a second handwritten list of fields. For a fixed kind that cannot expose a requested property, validate the entire physical frame and return null without decoding unused values. Annotation attributes remain dynamic: proving absence still requires reading their keys. Unknown kinds cannot establish absence. Ordinary and qualified access, indexed/fallback scans, and declared-property null predicates must agree. Membership or kind checks do not become evidence that payload values are valid.
 
 This deliberately changes malformed-input behavior; matching JVM/Rust regressions cover the following boundaries:
