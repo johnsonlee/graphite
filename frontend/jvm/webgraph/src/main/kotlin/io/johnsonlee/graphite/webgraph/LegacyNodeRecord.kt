@@ -116,21 +116,21 @@ internal fun writeGraphNode(dos: DataOutputStream, node: Node, strings: StringTa
     dos.writeByte(tag)
     when (node) {
         is IntConstant -> dos.writeInt(node.value)
-        is StringConstant -> dos.writeInt(strings.indexOf(node.value))
+        is StringConstant -> dos.writeInt(strings.idOf(node.value))
         is LongConstant -> dos.writeLong(node.value)
         is FloatConstant -> dos.writeFloat(node.value)
         is DoubleConstant -> dos.writeDouble(node.value)
         is BooleanConstant -> dos.writeBoolean(node.value)
         is NullConstant -> Unit
         is EnumConstant -> {
-            dos.writeInt(strings.indexOf(node.enumType.className))
-            dos.writeInt(strings.indexOf(node.enumName))
+            dos.writeInt(strings.idOf(node.enumType.className))
+            dos.writeInt(strings.idOf(node.enumName))
             dos.writeInt(node.constructorArgs.size)
             for (arg in node.constructorArgs) writeGraphValue(dos, arg, strings)
         }
         is LocalVariable -> {
-            dos.writeInt(strings.indexOf(node.name))
-            dos.writeInt(strings.indexOf(node.type.className))
+            dos.writeInt(strings.idOf(node.name))
+            dos.writeInt(strings.idOf(node.type.className))
             writeGraphMethodDescriptor(dos, node.method, strings)
         }
         is FieldNode -> {
@@ -139,7 +139,7 @@ internal fun writeGraphNode(dos: DataOutputStream, node: Node, strings: StringTa
         }
         is ParameterNode -> {
             dos.writeInt(node.index)
-            dos.writeInt(strings.indexOf(node.type.className))
+            dos.writeInt(strings.idOf(node.type.className))
             writeGraphMethodDescriptor(dos, node.method, strings)
         }
         is ReturnNode -> {
@@ -155,25 +155,25 @@ internal fun writeGraphNode(dos: DataOutputStream, node: Node, strings: StringTa
             for (id in node.arguments) dos.writeInt(id.value)
         }
         is AnnotationNode -> {
-            dos.writeInt(strings.indexOf(node.name))
-            dos.writeInt(strings.indexOf(node.className))
-            dos.writeInt(strings.indexOf(node.memberName))
+            dos.writeInt(strings.idOf(node.name))
+            dos.writeInt(strings.idOf(node.className))
+            dos.writeInt(strings.idOf(node.memberName))
             writeAnnotationValues(dos, node.values, strings)
         }
         is ResourceValueNode -> {
-            dos.writeInt(strings.indexOf(node.path))
-            dos.writeInt(strings.indexOf(node.key))
+            dos.writeInt(strings.idOf(node.path))
+            dos.writeInt(strings.idOf(node.key))
             writeGraphValue(dos, node.value, strings)
-            dos.writeInt(strings.indexOf(node.format))
+            dos.writeInt(strings.idOf(node.format))
             writeOptionalString(dos, node.profile, strings)
         }
         is ResourceFileNode -> {
-            dos.writeInt(strings.indexOf(node.path))
-            dos.writeInt(strings.indexOf(node.source))
-            dos.writeInt(strings.indexOf(node.format))
+            dos.writeInt(strings.idOf(node.path))
+            dos.writeInt(strings.idOf(node.source))
+            dos.writeInt(strings.idOf(node.format))
             writeOptionalString(dos, node.profile, strings)
         }
-        is ClassConstant -> dos.writeInt(strings.indexOf(node.value))
+        is ClassConstant -> dos.writeInt(strings.idOf(node.value))
     }
     return tag
 }

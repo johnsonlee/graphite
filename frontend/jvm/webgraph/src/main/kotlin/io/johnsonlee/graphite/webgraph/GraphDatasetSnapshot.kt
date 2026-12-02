@@ -136,6 +136,7 @@ internal object GraphFactSnapshots {
             if (owner != null) WindowsIdentity.pin(source, directory = true).use {
                 require(it.id == owner.id) { "Graph generation changed during load" }
             }
+            GraphManifest.checkSizes(retained.generation)
             val seal = if (retained.factBearing) readSeal(retained.generation) else null
             GraphReaderCaches.register(view, source, if (retained.copied) null else key, retained.factBearing)
             val graph = loader(view)

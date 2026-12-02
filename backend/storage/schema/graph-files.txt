@@ -1,0 +1,15 @@
+# The files every graph writer produces: the one definition of the list.
+#
+# A sealed graph.manifest must name all of them. schema/generate_legacy_nodes.py
+# emits the Rust and JVM writer lists from this file. Legacy containers may omit
+# graph.nodeoffsets because the reader can recover it from retained node frames.
+
+required forward.graph
+required forward.offsets
+required forward.properties
+required graph.labels
+required graph.metadata
+required graph.nodedata
+required graph.nodeoffsets
+required graph.strings
+required graph.typeindex

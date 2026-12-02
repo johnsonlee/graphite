@@ -164,7 +164,7 @@ fn call_site_scalar_graph_holes_header_ids_and_same_sids_use_each_dictionary() {
         offsets.extend(stored.to_be_bytes());
     }
     graph.node_offsets = Bytes::owned(offsets);
-    graph.nodedata = Bytes::owned(record([2, 1, 2]));
+    graph.nodedata = Bytes::owned(record([2, 1, 2])).into();
     for values in [
         ["", "调用🙂", "é", "method", "void"],
         ["other", "", "类", "🚀", "void"],

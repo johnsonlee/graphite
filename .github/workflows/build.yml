@@ -127,6 +127,12 @@ jobs:
         bun test
         python3 -m unittest discover -s . -p "test*coverage.py" -v
 
+    # The node codecs of both languages are generated from one schema; a generated file that is
+    # not what the generator writes, or a generator that no longer carries a field to every
+    # codec, fails here before anything is compiled.
+    - name: Node codecs are what the schema generates
+      run: python3 backend/storage/schema/test_generate.py
+
     - name: Setup Gradle
       uses: gradle/actions/setup-gradle@v6
 

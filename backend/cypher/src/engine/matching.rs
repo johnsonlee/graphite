@@ -211,7 +211,7 @@ impl<'a> Matcher<'a> {
         let first = &pattern.nodes[0];
         let class = resolve_node_class(&first.labels);
         if let Some(v) = &first.variable {
-            if let Some(existing) = row.get(v) {
+            if let Some(existing) = crate::semantics::short_get(row, v) {
                 let ok = match (&class, existing) {
                     (NodeClass::Method, Value::Method(_)) => true,
                     (NodeClass::Tags(tags), Value::Node(n)) => {
@@ -608,7 +608,7 @@ impl<'a> Matcher<'a> {
             return Ok(false);
         }
         if let Some(v) = &rel.variable {
-            if let Some(existing) = row.get(v) {
+            if let Some(existing) = crate::semantics::short_get(row, v) {
                 let same = match existing {
                     Value::Rel(er) => er.source == source && er.edge == *e,
                     Value::List(l) => l.iter().any(
@@ -647,7 +647,7 @@ impl<'a> Matcher<'a> {
         }
         let tv = Value::Node(tgt);
         if let Some(v) = &np.variable {
-            if let Some(existing) = row.get(v) {
+            if let Some(existing) = crate::semantics::short_get(row, v) {
                 if !matches!(existing, Value::Node(n) if *n == tgt) {
                     return Ok(false);
                 }

@@ -72,7 +72,7 @@ fn ordered_graph_proof_refuses_duplicates_phantoms_omissions_unsorted_and_trunca
     graph.type_index[TAG_CALL_SITE_NODE as usize] = original.clone();
     graph.ordered_call_site_valid[0] = std::sync::OnceLock::new();
     let end = graph.node_offset(original[0]).unwrap() + 6;
-    graph.nodedata = Bytes::owned(graph.nodedata[..end].to_vec());
+    graph.nodedata = Bytes::owned(graph.nodedata[..end].to_vec()).into();
     assert!(graph
         .validated_ordered_call_site(0, || Ok::<_, ()>(()))
         .unwrap()
@@ -89,7 +89,7 @@ fn ordered_graph_proof_checks_unordered_projection_string_ids_too() {
     // must force fallback even if an ordered LIMIT would never project this row.
     data[offset + NODE_HEADER_BYTES + 4..offset + NODE_HEADER_BYTES + 8]
         .copy_from_slice(&u32::MAX.to_be_bytes());
-    graph.nodedata = Bytes::owned(data);
+    graph.nodedata = Bytes::owned(data).into();
     let fields = graph.call_site_scalar_strings(id).unwrap();
     assert_eq!(fields.caller_name, u32::MAX);
     assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
@@ -137,7 +137,7 @@ fn certificate_fixture(postings: &[(u32, [u32; 4])]) -> Option<Graph> {
     ] {
         offsets.extend(i64::to_be_bytes(stored));
     }
-    graph.nodedata = Bytes::owned(data);
+    graph.nodedata = Bytes::owned(data).into();
     graph.node_offsets = Bytes::owned(offsets);
     graph.node_capacity = 6;
     graph.type_index[TAG_CALL_SITE_NODE as usize] = vec![1, 3];
@@ -283,7 +283,7 @@ fn ordered_proof_without_scalar_certificate_keeps_complete_tail_validation() {
         return;
     };
     let end = graph.node_offset(5).unwrap() - 1;
-    graph.nodedata = Bytes::owned(graph.nodedata[..end].to_vec());
+    graph.nodedata = Bytes::owned(graph.nodedata[..end].to_vec()).into();
     assert!(
         graph.call_site_strings(3).is_some(),
         "selected prefix is present"
@@ -452,7 +452,7 @@ fn cold_ordered_proof_does_not_certify_malformed_records_or_other_scalar_fields(
                 .copy_from_slice(&u32::MAX.to_be_bytes()), // caller name, not sort key
             _ => bytes[offset + 4] = 0xff, // wrong/unknown node kind
         }
-        graph.nodedata = Bytes::owned(bytes);
+        graph.nodedata = Bytes::owned(bytes).into();
         assert!(graph
             .validated_ordered_call_site(0, || Ok::<_, ()>(()))
             .unwrap()
@@ -483,7 +483,7 @@ fn handoff_fixture_with_rows(rows: usize) -> Option<Graph> {
     for i in 0..rows {
         offsets.extend((1 + (i * record.len()) as i64).to_be_bytes());
     }
-    graph.nodedata = Bytes::owned(record.repeat(rows));
+    graph.nodedata = Bytes::owned(record.repeat(rows)).into();
     graph.node_offsets = Bytes::owned(offsets);
     graph.node_capacity = rows;
     let ids: Vec<_> = (0..rows as u32).collect();
@@ -554,7 +554,7 @@ fn scalar_scan_keeps_its_original_error_order_when_another_scan_publishes_false(
     let offset = graph.node_offset(bad_id as u32).unwrap() + NODE_HEADER_BYTES;
     let mut data = graph.nodedata.to_vec();
     data[offset..offset + 4].copy_from_slice(&u32::MAX.to_be_bytes());
-    graph.nodedata = Bytes::owned(data);
+    graph.nodedata = Bytes::owned(data).into();
 
     let mut polls = 0;
     let result = graph.call_site_scalar_records_valid(|| {

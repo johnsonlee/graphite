@@ -59,7 +59,7 @@ fn install(graph: &mut Graph, records: &[(u32, Vec<u8>)], aliases: &[(u32, u32)]
     graph.node_version = 3;
     graph.node_count = records.len();
     graph.node_capacity = capacity;
-    graph.nodedata = Bytes::owned(data);
+    graph.nodedata = Bytes::owned(data).into();
     graph.node_offsets = Bytes::owned(slots);
     graph.checked_frames = std::sync::OnceLock::new();
     graph.checked_node_domains = std::sync::atomic::AtomicU32::new(0);

@@ -107,7 +107,7 @@ pub fn add_provenance(row: &mut Row, ex: &Executor, v: &Value) {
 pub fn add_provenance_id(row: &mut Row, gid: Arc<str>) {
     // The list is kept sorted by id, so a new id goes in at its sorted position,
     // in place when the row owns the list.
-    if let Some(Value::List(ids)) = row.get_mut(INTERNAL_PROVENANCE_KEY) {
+    if let Some(Value::List(ids)) = crate::semantics::short_get_mut(row, INTERNAL_PROVENANCE_KEY) {
         let at = ids.partition_point(|x| x.as_str() < Some(&gid));
         if ids.get(at).and_then(|x| x.as_str()) == Some(&gid) {
             return;
@@ -121,8 +121,22 @@ pub fn add_provenance_id(row: &mut Row, gid: Arc<str>) {
     );
 }
 
+/// Whether a row's provenance is a list of ids in strictly ascending order, or absent:
+/// the state in which merging the row's provenance into a copy of the row changes nothing.
+fn provenance_in_order(row: &Row) -> bool {
+    match crate::semantics::short_get(row, INTERNAL_PROVENANCE_KEY) {
+        Some(Value::List(ids)) => {
+            ids.iter().all(|id| matches!(id, Value::Str(_)))
+                && ids
+                    .windows(2)
+                    .all(|pair| pair[0].as_str() < pair[1].as_str())
+        }
+        _ => true,
+    }
+}
+
 pub(crate) fn merge_provenance(into: &mut Row, from: &Row) {
-    if let Some(Value::List(l)) = from.get(INTERNAL_PROVENANCE_KEY) {
+    if let Some(Value::List(l)) = crate::semantics::short_get(from, INTERNAL_PROVENANCE_KEY) {
         for v in l.iter() {
             if let Value::Str(s) = v {
                 add_provenance_id(into, s.clone());
@@ -300,22 +314,110 @@ impl Executor {
         let mut result: Option<QueryResult> = None;
         let mut more = false;
         let mut seen: std::collections::HashSet<Vec<Key>> = std::collections::HashSet::new();
-        for (i, (mut seg, all)) in segments.into_iter().enumerate() {
-            if let Some(max) = max_rows {
-                inject_limit(&mut seg, max);
+        // A UNION that removes duplicates pages over distinct rows. It asks each branch for
+        // one distinct row past the page, and only the combined result says whether a next
+        // page exists. A branch it can deduplicate as it reads (`distinct_within_branch`)
+        // answers that in one read. Any other branch is cut at the window's row count, may
+        // then hold fewer distinct rows than the page needs, and is re-read with a larger
+        // window, up to a cap.
+        let deduplicating = segments.iter().skip(1).any(|(_, all)| !all);
+        // Which branches the union deduplicates. A UNION removes duplicates from everything
+        // before it and from its own branch; a UNION ALL appends its branch as it is. So a
+        // branch is deduplicated when its own operator or any later one is a UNION, and the
+        // branches after the last UNION keep every row: `a UNION b UNION ALL c` returns each
+        // of c's rows, however often c repeats one.
+        let deduplicated: Vec<bool> = (0..segments.len())
+            .map(|i| segments.iter().skip(i.max(1)).any(|(_, all)| !all))
+            .collect();
+        let branches = segments.len();
+        let page_rows = max_rows.map(|max| {
+            if deduplicating {
+                max.saturating_add(1)
+            } else {
+                max
             }
-            let keep = if self.probe {
-                probe_limit(&mut seg)
-            } else {
-                None
+        });
+        for (i, (original, all)) in segments.into_iter().enumerate() {
+            let mut factor = 1usize;
+            // A branch the union can deduplicate while it reads: every row its window holds
+            // is then a distinct one, so one read establishes the page.
+            // Only a branch the union deduplicates under a window is ever read again, with a
+            // larger one. Every other branch (every query that is not such a UNION) is read
+            // once and gives its clauses to that read: cloning them was a copy of the whole
+            // query for each graph a request executes on (Attempt333).
+            let reread = deduplicated[i] && page_rows.is_some();
+            let distinct_branch =
+                reread && distinct_within_branch(&mut original.clone(), self.dialect);
+            let mut original = Some(original);
+            let (r, cut) = loop {
+                let mut seg = match &original {
+                    Some(clauses) if reread => clauses.clone(),
+                    _ => original
+                        .take()
+                        .expect("a branch that cannot be read again is read once"),
+                };
+                if distinct_branch {
+                    distinct_within_branch(&mut seg, self.dialect);
+                }
+                self.fold_constant_limit(&mut seg);
+                let window = page_rows.map(|rows| rows.saturating_mul(factor));
+                let windowed = window.is_some_and(|max| inject_limit(&mut seg, max));
+                // A windowed deduplicating branch already reads one distinct row past the page;
+                // a raw probe on top would evaluate a row nothing needs (and whose error would
+                // fail a page that ends before it). It was cut only if it filled its window.
+                let keep = if self.probe && !(deduplicating && windowed) {
+                    probe_limit(&mut seg)
+                } else {
+                    None
+                };
+                let mut r = {
+                    let _first_occurrence = FirstOccurrence::set(self, distinct_branch);
+                    if let Some(row) = seed {
+                        self.run_segment_seeded(&seg, vec![row.clone()])?
+                    } else {
+                        self.run_segment(&seg)?
+                    }
+                };
+                let beyond = keep.is_some_and(|n| trim_probe(&mut r, n));
+                let cut = beyond && windowed;
+                // Without the probe, a branch that filled its window may have been cut.
+                let maybe_cut = cut
+                    || (windowed && keep.is_none() && window.is_some_and(|w| r.rows.len() >= w));
+                if let (true, true, Some(needed), Some(window)) =
+                    (deduplicated[i], maybe_cut, page_rows, window)
+                {
+                    let earlier = result
+                        .as_ref()
+                        .map(|acc| distinct_keys(&acc.rows))
+                        .unwrap_or_default();
+                    let fresh = distinct_keys(&r.rows)
+                        .into_iter()
+                        .filter(|key| !earlier.contains(key))
+                        .count();
+                    if fresh < needed.saturating_sub(earlier.len()) {
+                        // The branch's distinct prefix is not established yet: read more of
+                        // it, or refuse rather than answer a page that lacks rows.
+                        if window < union_branch_row_cap(needed) {
+                            factor *= 2;
+                            continue;
+                        }
+                        return Err(CypherError::Other(format!(
+                            "A UNION branch repeats its rows too often to page: {window} of its rows hold only \
+                             {fresh} new distinct rows, fewer than the page needs. Use UNION ALL with DISTINCT \
+                             inside the branch, or narrow the branch"
+                        )));
+                    }
+                }
+                // A deduplicating branch cut by the window proves no next page on its own:
+                // the combined, distinct result below decides. A row past the query's own
+                // LIMIT is reported as for any other query.
+                let cut = cut && !deduplicating;
+                more |= beyond && (cut || !windowed);
+                break (r, cut);
             };
-            let mut r = if let Some(row) = seed {
-                self.run_segment_seeded(&seg, vec![row.clone()])?
-            } else {
-                self.run_segment(&seg)?
-            };
-            if let Some(n) = keep {
-                more |= trim_probe(&mut r, n);
+            if cut {
+                self.window_cut
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
             }
             match &mut result {
                 None => {
@@ -327,23 +429,20 @@ impl Executor {
                     if all {
                         acc.rows.extend(r.rows);
                     } else {
-                        if acc.rows.len() > seen.len() {
-                            // lazily seed from existing rows
-                            let mut dedup = Vec::new();
-                            for row in acc.rows.drain(..) {
-                                let k = visible_key(&row);
-                                if seen.insert(k) {
-                                    dedup.push(row);
-                                }
-                            }
-                            acc.rows = dedup;
+                        // `seen` holds the keys of the accumulated rows only while those rows
+                        // are distinct: the first UNION, and any UNION after a UNION ALL
+                        // appended rows, starts over. Seeding on top of the keys of an
+                        // earlier UNION dropped every row that UNION had kept
+                        // (`1 UNION 2 UNION ALL 1 UNION 3` answered `3`).
+                        if seen.len() != acc.rows.len() {
+                            seen.clear();
+                            acc.rows.retain(|row| seen.insert(visible_key(row)));
                         }
-                        for row in r.rows {
-                            let k = visible_key(&row);
-                            if seen.insert(k) {
-                                acc.rows.push(row);
-                            }
-                        }
+                        acc.rows.extend(
+                            r.rows
+                                .into_iter()
+                                .filter(|row| seen.insert(visible_key(row))),
+                        );
                     }
                     if acc.columns.is_empty() {
                         acc.columns = r.columns;
@@ -372,6 +471,24 @@ impl Executor {
                 }
             }
         }
+        // Every branch got the window, so their union can exceed it: the page is the
+        // combined result's first `max_rows` rows, and a row past them is the next page's.
+        if let (Some(max), true) = (max_rows, branches > 1) {
+            let combined = res
+                .compact
+                .as_ref()
+                .map_or(res.rows.len(), |compact| compact.values.len());
+            if combined > max {
+                res.rows.truncate(max);
+                if let Some(compact) = res.compact.as_mut() {
+                    compact.values.truncate(max);
+                    compact.graph_ids.truncate(max);
+                }
+                more = true;
+                self.window_cut
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         self.check_access_failure()?;
         res.more = more;
         // Strip internal keys except provenance.
@@ -382,6 +499,25 @@ impl Executor {
         // A provider can also signal cancellation after the last scan tick.
         self.cancel.integrity_checkpoint()?;
         Ok(res)
+    }
+
+    /// Replaces a segment's trailing LIMIT expression that reads no row (literals,
+    /// parameters, arithmetic: `LIMIT 2 + 6`, `LIMIT $n`) by its value, so the window and
+    /// the probe see the limit a literal would give. An expression that does not evaluate
+    /// to a count is left for the pipeline, which reports it as before.
+    fn fold_constant_limit(&self, seg: &mut [Clause]) {
+        let Some(Clause::Limit(expr)) =
+            seg.iter_mut().rev().find(|c| matches!(c, Clause::Limit(_)))
+        else {
+            return;
+        };
+        if matches!(expr, Expr::Literal(_)) || !reads_no_row(expr) {
+            return;
+        }
+        let ev = Evaluator::new(self, &self.params);
+        if let Ok(n @ 0..) = eval_count(&ev, expr, None) {
+            *expr = Expr::Literal(Literal::Int(n));
+        }
     }
 
     fn run_segment(&self, clauses: &[Clause]) -> CypherResult<QueryResult> {
@@ -408,8 +544,12 @@ impl Executor {
             if let Some(r) = super::fastpath::grouped_call_site_property(self, clauses)? {
                 return Ok(r);
             }
-            if let Some(r) = super::fastpath::distinct_string_property(self, clauses)? {
-                return Ok(r);
+            // The dictionary fast path merges provenance and orders by value; a branch read
+            // by first occurrence takes the scan.
+            if !self.reads_first_occurrence() {
+                if let Some(r) = super::fastpath::distinct_string_property(self, clauses)? {
+                    return Ok(r);
+                }
             }
             if let Some(plan) = super::ordered_property::OrderedPropertyPlan::build(clauses) {
                 if let Some(result) = plan.run(self)? {
@@ -1091,7 +1231,8 @@ impl Executor {
         // The baseline keeps scanning for exactly this reason; stopping early produced
         // rows identical in every visible column but missing a contributing graph.
         let names = items.map(item_names).unwrap_or_default();
-        let distinct_provenance = shape.distinct && self.cross;
+        let first_occurrence = self.reads_first_occurrence();
+        let distinct_provenance = shape.distinct && self.cross && !first_occurrence;
         // Provenance completion runs as a targeted second pass where it can, so the
         // first pass may stop at the limit like any other.
         let targeted = distinct_provenance
@@ -1139,7 +1280,11 @@ impl Executor {
                 let k = visible_key(&projected);
                 match seen.get(&k) {
                     Some(&at) => {
-                        merge_provenance(&mut out[at], &projected);
+                        // A branch the union deduplicates by first occurrence keeps that
+                        // occurrence as it is.
+                        if !first_occurrence {
+                            merge_provenance(&mut out[at], &projected);
+                        }
                         return Ok(true);
                     }
                     None => {
@@ -1712,19 +1857,124 @@ impl FusedShape {
 // LIMIT injection and early limit
 // ---------------------------------------------------------------------------
 
-fn inject_limit(seg: &mut Vec<Clause>, max: usize) {
+/// Whether `expr` is computed without a row: literals and parameters combined by arithmetic.
+fn reads_no_row(expr: &Expr) -> bool {
+    match expr {
+        Expr::Literal(_) | Expr::Parameter(_) => true,
+        Expr::Binary { left, right, .. } => reads_no_row(left) && reads_no_row(right),
+        Expr::Unary { expr, .. } => reads_no_row(expr),
+        _ => false,
+    }
+}
+
+/// The most rows of one deduplicating UNION branch read to establish a page's distinct
+/// prefix: eight windows, and never fewer than this floor, so a small page over a
+/// branch that repeats its rows still completes. Past it the query fails; it never
+/// answers a page that lacks rows.
+const MIN_UNION_BRANCH_ROW_CAP: usize = 50_000;
+
+fn union_branch_row_cap(window: usize) -> usize {
+    window.saturating_mul(8).max(MIN_UNION_BRANCH_ROW_CAP)
+}
+
+/// The distinct visible rows of `rows`, as the UNION deduplication keys them.
+fn distinct_keys(rows: &[Row]) -> std::collections::HashSet<Vec<Key>> {
+    rows.iter().map(visible_key).collect()
+}
+
+/// Lowers a segment's LIMIT to `max`, or adds it; returns whether `max` is now the limit
+/// that binds the segment's trailing LIMIT (the query's own literal limit was larger, or it
+/// had none). A query limit equal to `max` binds itself: a row past it is no page.
+/// Makes a branch of a deduplicating UNION remove its own duplicates as it is read, and says
+/// whether it could. The union keeps the first occurrence of each row anyway, so a branch
+/// that keeps the first occurrence of each of its rows (`FirstOccurrence`) contributes the
+/// same rows in the same order; every row a window reads from it is then a distinct one, a
+/// branch that fills a window of `n` rows has established `n` distinct rows, and the read
+/// stops there however often the branch repeats a row.
+///
+/// Only a branch that ends in a plain RETURN and has no DISTINCT of its own:
+/// - with its own SKIP or LIMIT, DISTINCT would apply before them and choose other rows, and
+///   with ORDER BY it could name an expression DISTINCT does not allow;
+/// - a DISTINCT the query wrote (on the RETURN or on a WITH) merges the graphs its duplicates
+///   came from, and must keep doing so, so the first-occurrence reading may not be on while
+///   it runs;
+/// - an aggregating RETURN has one row per group already.
+///
+/// Such a branch is read by row count instead, and re-read with a larger window when its
+/// rows repeat.
+fn distinct_within_branch(seg: &mut [Clause], dialect: crate::CypherDialect) -> bool {
+    let own_distinct = seg
+        .iter()
+        .any(|clause| matches!(clause, Clause::With { distinct: true, .. }));
+    match seg.last_mut() {
+        Some(Clause::Return {
+            distinct: distinct @ false,
+            items,
+        }) if !own_distinct
+            && !items
+                .iter()
+                .flatten()
+                .any(|item| aggregation_in_mode(&item.expr, dialect)) =>
+        {
+            *distinct = true;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Turns the first-occurrence reading of DISTINCT on for one branch run, and off again when
+/// the run ends, however it ends.
+struct FirstOccurrence<'a>(Option<&'a Executor>);
+
+impl Executor {
+    fn reads_first_occurrence(&self) -> bool {
+        self.first_occurrence_distinct
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl<'a> FirstOccurrence<'a> {
+    fn set(executor: &'a Executor, on: bool) -> Self {
+        if on {
+            executor
+                .first_occurrence_distinct
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        Self(on.then_some(executor))
+    }
+}
+
+impl Drop for FirstOccurrence<'_> {
+    fn drop(&mut self) {
+        if let Some(executor) = self.0 {
+            executor
+                .first_occurrence_distinct
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+fn inject_limit(seg: &mut Vec<Clause>, max: usize) -> bool {
     let lit = Clause::Limit(Expr::Literal(Literal::Int(max as i64)));
     if let Some(pos) = seg.iter().rposition(|c| matches!(c, Clause::Limit(_))) {
         match &seg[pos] {
             Clause::Limit(Expr::Literal(Literal::Int(n))) => {
                 if *n > max as i64 {
                     seg[pos] = lit;
+                    return true;
                 }
+                false
             }
-            _ => seg.insert(pos, lit),
+            // A parameterised limit stays last and is never probed.
+            _ => {
+                seg.insert(pos, lit);
+                false
+            }
         }
     } else {
         seg.push(lit);
+        true
     }
 }
 
@@ -2619,56 +2869,149 @@ fn finalize_groups(
     groups: IndexMap<Vec<Key>, GroupAcc>,
 ) -> CypherResult<Vec<Row>> {
     let columns: Vec<String> = items.iter().map(|it| it.column_name()).collect();
+    let output = GroupOutput::new(plan, items, &columns);
     let mut out = Vec::with_capacity(groups.len());
-    let compute = |acc: GroupAcc| -> CypherResult<Row> {
-        let mut tmp = acc.first_row.clone();
-        for (ai, (agg, state)) in plan.aggs.iter().zip(acc.agg_states).enumerate() {
-            let percentile = agg
-                .percentile
-                .as_ref()
-                .map(|expr| ev.eval(expr, &acc.first_row))
-                .transpose()?;
-            let value = state.finish(agg, percentile.as_ref())?;
-            tmp.insert(format!("{AGG_PLACEHOLDER_PREFIX}{ai}"), value);
-        }
-        let mut row = Row::new();
-        let mut gi = 0;
-        for (idx, it) in items.iter().enumerate() {
-            let v = if aggregation_in_mode(&it.expr, plan.dialect) {
-                ev.eval(&plan.rewritten[idx], &tmp)?
-            } else {
-                let v = acc.group_values[gi].clone();
-                gi += 1;
-                v
-            };
-            row.insert(columns[idx].clone(), v);
-        }
-        if let Some(p) = acc.first_row.get(INTERNAL_PROVENANCE_KEY) {
-            row.insert(INTERNAL_PROVENANCE_KEY.to_string(), p.clone());
-        }
-        tmp.extend(row.iter().map(|(key, value)| (key.clone(), value.clone())));
-        stash_order_values(
-            ev,
-            &tmp,
-            &mut row,
-            plan.rewritten_order.as_deref(),
-            &columns,
-        )?;
-        Ok(row)
-    };
     if groups.is_empty() && plan.group_exprs.is_empty() {
         let acc = GroupAcc {
             first_row: Row::new(),
             group_values: vec![],
             agg_states: plan.states(),
         };
-        out.push(compute(acc)?);
+        out.push(output.row(ev, acc)?);
         return Ok(out);
     }
     for (_, acc) in groups {
-        out.push(compute(acc)?);
+        out.push(output.row(ev, acc)?);
     }
     Ok(out)
+}
+
+/// What every group of one aggregation has in common, worked out once: the output row's
+/// keys, which items are nothing but one aggregate, and whether anything is evaluated
+/// against the group's first row at all.
+struct GroupOutput<'a> {
+    plan: &'a AggPlan,
+    columns: &'a [String],
+    /// Per item: whether it holds an aggregate.
+    aggregated: Vec<bool>,
+    /// Per item: the aggregate it is, when it is that aggregate and nothing around it.
+    direct: Vec<Option<usize>>,
+    /// The name each aggregate's value has in the scope other expressions read.
+    placeholders: Vec<String>,
+    /// The ORDER BY keys, when one of them is not an output column and so has to be
+    /// evaluated while the group's scope still exists.
+    stash_order: Option<&'a [OrderItem]>,
+    /// Whether any expression reads the scope (the first row and the aggregates' values).
+    needs_scope: bool,
+    /// The output row with every value null, without and with the provenance key.
+    plain: Row,
+    traced: Row,
+    /// Per item: where its column is in the output row.
+    slots: Vec<usize>,
+    provenance_slot: usize,
+}
+
+impl<'a> GroupOutput<'a> {
+    fn new(plan: &'a AggPlan, items: &[ReturnItem], columns: &'a [String]) -> Self {
+        let aggregated: Vec<bool> = items
+            .iter()
+            .map(|it| aggregation_in_mode(&it.expr, plan.dialect))
+            .collect();
+        let placeholders: Vec<String> = (0..plan.aggs.len())
+            .map(|ai| format!("{AGG_PLACEHOLDER_PREFIX}{ai}"))
+            .collect();
+        let direct: Vec<Option<usize>> = plan
+            .rewritten
+            .iter()
+            .zip(&aggregated)
+            .map(|(expr, &aggregated)| match expr {
+                Expr::Variable(name) if aggregated => placeholders.iter().position(|p| p == name),
+                _ => None,
+            })
+            .collect();
+        let stash_order = plan.rewritten_order.as_deref().filter(|order| {
+            order.iter().any(
+                |item| !matches!(&item.expr, Expr::Variable(v) if columns.iter().any(|c| c == v)),
+            )
+        });
+        let needs_scope = stash_order.is_some()
+            || aggregated
+                .iter()
+                .zip(&direct)
+                .any(|(&aggregated, direct)| aggregated && direct.is_none());
+        // A column named twice is one key, as it is when the row is filled by insertion.
+        let mut plain = Row::with_capacity(columns.len());
+        let slots = columns
+            .iter()
+            .map(|column| plain.insert_full(column.clone(), Value::Null).0)
+            .collect();
+        let mut traced = plain.clone();
+        let provenance_slot = traced
+            .insert_full(INTERNAL_PROVENANCE_KEY.to_string(), Value::Null)
+            .0;
+        Self {
+            plan,
+            columns,
+            aggregated,
+            direct,
+            placeholders,
+            stash_order,
+            needs_scope,
+            plain,
+            traced,
+            slots,
+            provenance_slot,
+        }
+    }
+
+    /// One group's output row.
+    fn row(&self, ev: &Evaluator, acc: GroupAcc) -> CypherResult<Row> {
+        let plan = self.plan;
+        let mut finished = Vec::with_capacity(plan.aggs.len());
+        for (agg, state) in plan.aggs.iter().zip(acc.agg_states) {
+            let percentile = agg
+                .percentile
+                .as_ref()
+                .map(|expr| ev.eval(expr, &acc.first_row))
+                .transpose()?;
+            finished.push(state.finish(agg, percentile.as_ref())?);
+        }
+        // Only an expression around an aggregate, or an ORDER BY key that is not a
+        // column, reads the first row: a group whose items are its keys and bare
+        // aggregates copies nothing of it.
+        let mut scope = Row::new();
+        if self.needs_scope {
+            scope = acc.first_row.clone();
+            scope.extend(
+                self.placeholders
+                    .iter()
+                    .cloned()
+                    .zip(finished.iter().cloned()),
+            );
+        }
+        let provenance =
+            crate::semantics::short_get(&acc.first_row, INTERNAL_PROVENANCE_KEY).cloned();
+        let mut row = match provenance {
+            Some(_) => self.traced.clone(),
+            None => self.plain.clone(),
+        };
+        let mut group_values = acc.group_values.into_iter();
+        for (idx, &slot) in self.slots.iter().enumerate() {
+            row[slot] = match (self.aggregated[idx], self.direct[idx]) {
+                (true, Some(ai)) => finished[ai].clone(),
+                (true, None) => ev.eval(&plan.rewritten[idx], &scope)?,
+                (false, _) => group_values.next().unwrap_or(Value::Null),
+            };
+        }
+        if let Some(provenance) = provenance {
+            row[self.provenance_slot] = provenance;
+        }
+        if let Some(order) = self.stash_order {
+            scope.extend(row.iter().map(|(key, value)| (key.clone(), value.clone())));
+            stash_order_values(ev, &scope, &mut row, Some(order), self.columns)?;
+        }
+        Ok(row)
+    }
 }
 
 /// An explicit single-variable projection can transfer rows already in output order.
@@ -2765,20 +3108,45 @@ fn project_filtered(
                 keyv.push(value_key(&v));
                 vals.push(v);
             }
-            let acc = groups.entry(keyv).or_insert_with(|| GroupAcc {
-                first_row: row.clone(),
-                group_values: vals,
-                agg_states: plan.states(),
-            });
             let weight = row_weight(&row);
-            for (ai, agg) in plan.aggs.iter().enumerate() {
-                let v = match &agg.arg {
-                    Some(e) => ev.eval(e, &row)?,
-                    None => star_input(agg, &row),
-                };
-                acc.agg_states[ai].push(v, weight);
+            let push = |states: &mut [AggregateState]| -> CypherResult<()> {
+                for (ai, agg) in plan.aggs.iter().enumerate() {
+                    let v = match &agg.arg {
+                        Some(e) => ev.eval(e, &row)?,
+                        None => star_input(agg, &row),
+                    };
+                    states[ai].push(v, weight);
+                }
+                Ok(())
+            };
+            match groups.entry(keyv) {
+                indexmap::map::Entry::Occupied(entry) => {
+                    let acc = entry.into_mut();
+                    push(&mut acc.agg_states)?;
+                    merge_provenance(&mut acc.first_row, &row);
+                }
+                // A group's first row is the row that opens it. Merging its provenance
+                // into a copy of itself changes nothing while the list is in order, so
+                // the row is kept as it is, not copied.
+                indexmap::map::Entry::Vacant(entry) if provenance_in_order(&row) => {
+                    let mut agg_states = plan.states();
+                    push(&mut agg_states)?;
+                    entry.insert(GroupAcc {
+                        first_row: row,
+                        group_values: vals,
+                        agg_states,
+                    });
+                }
+                indexmap::map::Entry::Vacant(entry) => {
+                    let acc = entry.insert(GroupAcc {
+                        first_row: row.clone(),
+                        group_values: vals,
+                        agg_states: plan.states(),
+                    });
+                    push(&mut acc.agg_states)?;
+                    merge_provenance(&mut acc.first_row, &row);
+                }
             }
-            merge_provenance(&mut acc.first_row, &row);
         }
         out = finalize_groups(ev, &plan, items, groups)?;
     } else {
@@ -2800,8 +3168,7 @@ fn project_filtered(
             if let Some(predicate) = predicate {
                 let mut scope = row;
                 scope.extend(columns.iter().filter_map(|name| {
-                    projected
-                        .get(name)
+                    crate::semantics::short_get(&projected, name)
                         .map(|value| (name.clone(), value.clone()))
                 }));
                 if ev.eval(predicate, &scope)?.as_bool() != Some(true) {
@@ -2828,6 +3195,9 @@ fn project_filtered(
         for r in out {
             let k = visible_key(&r);
             match seen.get(&k) {
+                // A later duplicate adds the graph it came from, except to a branch the
+                // union deduplicates by first occurrence.
+                Some(_) if ev.context().first_occurrence_distinct() => {}
                 Some(&idx) => merge_provenance(&mut dedup[idx], &r),
                 None => {
                     seen.insert(k, dedup.len());
@@ -2846,11 +3216,13 @@ fn project_filtered(
 fn order_rows(ev: &Evaluator, rows: Vec<Row>, items: &[OrderItem]) -> CypherResult<Vec<Row>> {
     // Precompute sort keys.
     let mut keyed: Vec<(Vec<Value>, Row)> = Vec::with_capacity(rows.len());
+    let stashes: Vec<String> = (0..items.len())
+        .map(|i| format!("{ORDER_STASH_PREFIX}{i}"))
+        .collect();
     for r in rows {
         let mut keys = Vec::with_capacity(items.len());
-        for (i, it) in items.iter().enumerate() {
-            let stash = format!("{ORDER_STASH_PREFIX}{i}");
-            let v = match r.get(&stash) {
+        for (it, stash) in items.iter().zip(&stashes) {
+            let v = match crate::semantics::short_get(&r, stash) {
                 Some(v) => v.clone(),
                 None => ev.eval(&it.expr, &r)?,
             };
@@ -4222,6 +4594,10 @@ mod identity_projection_tests;
 #[cfg(test)]
 #[path = "owned_projection_tests.rs"]
 mod owned_projection_tests;
+
+#[cfg(test)]
+#[path = "group_output_tests.rs"]
+mod group_output_tests;
 
 #[cfg(test)]
 #[path = "pipeline_with_filter_tests.rs"]

@@ -300,6 +300,14 @@ class FactGraphStoreTest {
             val source = System.getenv("GRAPHITE_JVM_FACT_FIXTURE_OUT")?.let(Path::of) ?: dir.resolve("source")
             V3Fixture.write(source.resolveSibling("${source.fileName}.v3"))
             GraphStore.factSink(graph, source, producer).submit(sample())
+            val manifest = assertNotNull(GraphManifest.read(source))
+            val files = Files.list(source).use { entries ->
+                entries.filter(Files::isRegularFile).map { it.fileName.toString() }.toList().toSet()
+            }
+            assertEquals(files - GraphManifest.FILE_NAME, manifest.entries.keys)
+            assertTrue(FACT_CATALOG in manifest.entries)
+            assertTrue(FACT_CATALOG_SEAL in manifest.entries)
+            assertEquals(emptyList(), GraphStore.verify(source))
             assertInventory(source)
             GraphStore.openDataset(source).use {
                 val derivedPath = source.resolveSibling("${source.fileName}.derived")

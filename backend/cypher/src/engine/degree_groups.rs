@@ -107,7 +107,7 @@ impl<'a> DegreeGroups<'a> {
     }
 
     pub(super) fn consume(&mut self, ev: &Evaluator, mut row: Row) -> CypherResult<bool> {
-        let Some(Value::Node(node)) = row.get(self.variable) else {
+        let Some(Value::Node(node)) = crate::semantics::short_get(&row, self.variable) else {
             unreachable!("admitted single physical DATAFLOW match binds a source node")
         };
         let node = *node;

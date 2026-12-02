@@ -33,6 +33,14 @@ export interface SourceGraph<D extends FactDataset = FactDataset> {
   nodes: GraphNode[];
   edges: GraphEdge[];
   classOrigins: { className: string; origin: string }[];
+  /** What this frontend did with the code it was given (docs/analysis-completeness.md). */
+  completeness?: Completeness;
+}
+export interface Completeness {
+  /** Every module and class whose bodies were read (ANALYZED), and every artifact that did not parse (RESOLUTION_FAILED). */
+  classes: { className: string; status: 'ANALYZED' | 'RESOLUTION_FAILED' }[];
+  /** Calls whose callee resolved to no body in the artifacts and to no library binding. */
+  callSiteGaps: { id: number; gap: 'DISPATCH_UNRESOLVED' }[];
 }
 type UndefinedState = 'always' | 'never' | 'maybe';
 interface ArgumentValue { id: number; state: UndefinedState }
@@ -191,7 +199,7 @@ export function analyze(input: string, warn: (message: string) => void = console
 
 class Analyzer {
   private checker: ts.TypeChecker;
-  private graph: SourceGraph<WebDatasetResult>;
+  private graph: SourceGraph<WebDatasetResult> & { completeness: Completeness };
   private facts: WebDataset;
   private contexts = new Map<ts.Node, Context>();
   private descriptors = new Map<ts.SignatureDeclaration, Method>();
@@ -222,9 +230,11 @@ class Analyzer {
   private origins = new Set<string>();
   private methodKeys = new Set<string>();
   private sources: ts.SourceFile[];
+  private unparsed: string[];
   constructor(private program: ts.Program, private root: string, sources: ts.SourceFile[], inputs: SelectedInput[], private warn: (message: string) => void, version: 2 | 3) {
     this.facts = new WebDataset(root, inputs);
-    this.graph = { version, requiredCapabilities: [version === 3 ? QUALIFIED_DATASET_CAPABILITY : DATASET_CAPABILITY], methods: [], nodes: [], edges: [], classOrigins: [] };
+    this.unparsed = inputs.filter(input => input.status === 'syntax-errors').map(input => path.relative(root, input.source.fileName).split(path.sep).join('/'));
+    this.graph = { version, requiredCapabilities: [version === 3 ? QUALIFIED_DATASET_CAPABILITY : DATASET_CAPABILITY], methods: [], nodes: [], edges: [], classOrigins: [], completeness: { classes: [], callSiteGaps: [] } };
     this.checker = program.getTypeChecker();
     this.sources = sources.sort((a, b) => a.fileName.localeCompare(b.fileName, 'en'));
   }
@@ -332,6 +342,7 @@ class Analyzer {
     if (!this.origins.has(method.declaringClass)) {
       this.origins.add(method.declaringClass);
       this.graph.classOrigins.push({ className: encoded.declaringClass, origin: this.text(origin) });
+      this.graph.completeness.classes.push({ className: encoded.declaringClass, status: 'ANALYZED' });
     }
   }
   private name(n: ts.Node & { name: ts.DeclarationName }): string;
@@ -953,6 +964,8 @@ class Analyzer {
         ...(receiver === undefined ? {} : { receiver }), arguments: args });
       this.facts.evaluation(n, id, explicit, defaults, args, target.context?.declaration);
       this.edge(id, id, 'CALL', { isVirtual: receiver !== undefined, isDynamic: target.dynamic });
+      // A dynamic callee names no body: the graph holds nothing of what this call runs.
+      if (target.dynamic) this.graph.completeness.callSiteGaps.push({ id, gap: 'DISPATCH_UNRESOLVED' });
       const rest = target.context?.restIndex;
       args.forEach((argument, index) => {
         this.edge(argument, id, 'PARAMETER_PASS');
@@ -1059,6 +1072,8 @@ class Analyzer {
         if (updated !== undefined && updated !== context.parameters[index]) this.edge(updated, context.parameters[index]!, 'PARAMETER_PASS');
       });
     }
+    for (const module of [...this.unparsed].sort())
+      this.graph.completeness.classes.push({ className: this.text(module), status: 'RESOLUTION_FAILED' });
     if (this.droppedEdges.size) {
       this.warn(`Warning: conflicting v3 relationships on ${this.droppedEdges.size} node pair(s).`);
       for (const [index, dropped] of this.droppedEdges) {

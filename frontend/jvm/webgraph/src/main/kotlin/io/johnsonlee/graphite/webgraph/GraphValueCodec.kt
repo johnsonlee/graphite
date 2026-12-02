@@ -56,11 +56,11 @@ private fun collectScalarString(value: Any?, dest: MutableSet<String>) {
 }
 
 internal fun writeGraphMethodDescriptor(dos: DataOutputStream, md: MethodDescriptor, strings: StringTable) {
-    dos.writeInt(strings.indexOf(md.declaringClass.className))
-    dos.writeInt(strings.indexOf(md.name))
+    dos.writeInt(strings.idOf(md.declaringClass.className))
+    dos.writeInt(strings.idOf(md.name))
     dos.writeInt(md.parameterTypes.size)
-    for (p in md.parameterTypes) dos.writeInt(strings.indexOf(p.className))
-    dos.writeInt(strings.indexOf(md.returnType.className))
+    for (p in md.parameterTypes) dos.writeInt(strings.idOf(p.className))
+    dos.writeInt(strings.idOf(md.returnType.className))
 }
 
 internal fun readGraphMethodDescriptor(dis: DataInput, strings: StringTable): MethodDescriptor {

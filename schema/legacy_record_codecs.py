@@ -24,8 +24,8 @@ WIRES = {
     "f32": number("Float", "f32"),
     "f64": number("Double", "f64"),
     "bool": number("Boolean", "bool"),
-    "string": Wire(STRING, "dos.writeInt(strings.indexOf(@))", "c.u32()?", "dest.add(@)"),
-    "type": Wire(f"TypeDescriptor({STRING})", "dos.writeInt(strings.indexOf(@.className))",
+    "string": Wire(STRING, "dos.writeInt(strings.idOf(@))", "c.u32()?", "dest.add(@)"),
+    "type": Wire(f"TypeDescriptor({STRING})", "dos.writeInt(strings.idOf(@.className))",
                  "c.u32()?", "dest.add(@.className)"),
     "method": Wire("readGraphMethodDescriptor(dis, strings)", "writeGraphMethodDescriptor(dos, @, strings)",
                    "MethodDesc::read(c)?", "collectGraphMethodStrings(@, dest)"),
@@ -227,4 +227,23 @@ def kotlin_query_frame_validator(nodes, symbol, header):
         else:
             lines += [prefix + "{", *indent(ops, 12), "        }"]
     lines += ['        else -> unsupportedNode(tag)', "    }", "}"]
+    return "\n".join(lines) + "\n"
+
+
+def rust_bounded_codec(nodes, symbol):
+    """Optional declared summary: same fields, caller-bounded method decoding."""
+    lines = ["", "pub(crate) fn read_kind_bounded(", "    c: &mut Cursor<'_>,", "    tag: u8,", "    method: impl Fn(&mut Cursor<'_>) -> Option<MethodDesc>,", ") -> Option<NodeKind> {", "    Some(match tag {"]
+    for n in nodes:
+        if n["name"].removesuffix("Node") not in ("Field", "Parameter", "Return"):
+            continue
+        lines.append(f"        {symbol(n)} => NodeKind::{n['name'].removesuffix('Node')} {{")
+        for f in n["fields"]:
+            if f["wire"] == "field":
+                lines.extend(f"            {key}: c.u32().ok()?," for key in ("declaring_class", "name", "field_type"))
+            else:
+                key = f.get("rustName", snake(f["name"]))
+                expr = "method(c)?" if f["wire"] == "method" else WIRES[f["wire"]].rust_read.replace("?", ".ok()?")
+                lines.append(f"            {key}: {expr},")
+        lines.append("        },")
+    lines += ["        _ => return None,", "    })", "}"]
     return "\n".join(lines) + "\n"

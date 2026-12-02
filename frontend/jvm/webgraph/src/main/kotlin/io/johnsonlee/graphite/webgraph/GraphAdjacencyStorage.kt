@@ -6,7 +6,6 @@ import io.johnsonlee.graphite.core.checkThreadInterrupted
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.GraphIntegrityException
 import io.johnsonlee.graphite.graph.MmapGraph
-import it.unimi.dsi.webgraph.BVGraph
 import it.unimi.dsi.webgraph.ImmutableGraph
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -109,15 +108,17 @@ internal inline fun <T> optionalBackwardCache(operation: () -> T): T? = try {
 }
 
 /** Forward defines the inverse even when an older reader has published a backward BVGraph. */
-internal fun loadBackwardGraph(dir: Path, forward: ImmutableGraph): ImmutableGraph {
+internal fun loadBackwardGraph(
+    dir: Path, forward: ImmutableGraph, identity: String? = GraphManifest.identity(dir)
+): ImmutableGraph {
     checkAdjacencyInterrupted()
     val expected = buildBackwardGraphFromForward(forward)
     val files = listOf(BACKWARD_DATA, BACKWARD_OFFSETS, BACKWARD_PROPERTIES).map(dir::resolve)
     val compressed = when {
         files.all { Files.notExists(it, NOFOLLOW_LINKS) } ->
-            persistAndLoadBackwardGraph(dir, expected) ?: compressAndLoadTransientBackwardGraph(expected)
+            persistAndLoadBackwardGraph(dir, expected, identity) ?: compressAndLoadTransientBackwardGraph(expected)
         files.all { Files.isRegularFile(it, NOFOLLOW_LINKS) } -> optionalBackwardCache {
-            BVGraph.load(dir.resolve(BACKWARD_GRAPH).toString()).takeIf { sameAdjacency(expected, it) }
+            loadPersistedBackwardGraph(dir, identity)?.takeIf { sameAdjacency(expected, it) }
         }
         else -> null
     }

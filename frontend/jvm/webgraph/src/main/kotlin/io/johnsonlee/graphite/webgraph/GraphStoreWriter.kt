@@ -23,8 +23,9 @@ internal fun saveGraphFiles(
     prepareCallSiteStringIndex: Boolean,
     declaredTypeVersion: Int
 ) {
-    // A loaded graph reads its evidence on first use, from the directory this save may be
-    // rewriting: materialise it before any file of that directory is removed.
+    // A loaded graph reads its evidence on first use, from the directory this save will replace:
+    // materialise it before the new graph takes that directory's place. [dir] is a fresh staging
+    // directory supplied by the generation publisher.
     val completeness = graph.analysisCompleteness()
     Files.createDirectories(dir)
     // A concurrent exclusive fact publication either lost to mkdir or already owns this directory.
@@ -53,6 +54,7 @@ internal fun saveGraphFiles(
             if (node.ordinal != null) ordinalCount++
         }
     }
+    NodeIdSpace.requireBounded(nodeCount, maxNodeId)
     val classOverviewCounts = classOverviewBuilder.topClassCounts(ClassOverviewStore.MAX_PERSISTED_CLASSES)
     val classOverviewEdges = ClassOverviewEdgeBuilder(classOverviewCounts.keys)
     val prepareCallSiteIndex =

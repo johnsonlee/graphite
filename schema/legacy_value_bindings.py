@@ -74,12 +74,12 @@ def kotlin_values():
             name = NUMBERS[ty][0]
             host, read, write = "is "+name, f"dis.read{name}()", [f"dos.write{name}(value)"]
         elif ty == "string":
-            host, read, write = "is String", "strings.get(dis.readInt())", ["dos.writeInt(strings.indexOf(value))"]
+            host, read, write = "is String", "strings.get(dis.readInt())", ["dos.writeInt(strings.idOf(value))"]
         elif ty == "null":
             host, read, write = "null", "null", []
         elif ty == "enum-reference":
             host, read = "is EnumValueReference", "EnumValueReference(strings.get(dis.readInt()), strings.get(dis.readInt()))"
-            write = ["dos.writeInt(strings.indexOf(value.enumClass))", "dos.writeInt(strings.indexOf(value.enumName))"]
+            write = ["dos.writeInt(strings.idOf(value.enumClass))", "dos.writeInt(strings.idOf(value.enumName))"]
         elif ty == "list":
             host = "is List<*>"
             read = ("{\n" + f'            require(formatVersion >= {v["since"]}) {{\n'
@@ -90,7 +90,7 @@ def kotlin_values():
             lines += [f"        {host} -> {{", f"            dos.writeByte({symbol})", *["            "+w for w in write], "        }"]
         if ty != "list":
             reads.append(f"        {symbol} -> {read}")
-    lines += ["        else -> {", "            dos.writeByte(LegacyValueTags.VAL_STRING)", "            dos.writeInt(strings.indexOf(value.toString()))",
+    lines += ["        else -> {", "            dos.writeByte(LegacyValueTags.VAL_STRING)", "            dos.writeInt(strings.idOf(value.toString()))",
               "        }", "    }", "}", "", *kotlin_iterative_writer().splitlines(), "", "private class LegacyValueListFrame(val expected: Int, val values: ArrayList<Any?>)", "",
               "internal fun readGraphValue(dis: DataInput, strings: StringTable, formatVersion: Int): Any? {",
               "    var tag = dis.readByte().toInt()",

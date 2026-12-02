@@ -39,7 +39,8 @@ internal fun loadEagerGraph(dir: Path): Graph {
     val labelBytes = labelsFuture.join()
 
     val cumulativeOutdeg = buildCumulativeOutdeg(forward, dir.resolve(GraphStore.FORWARD_GRAPH).toString())
-    val backward = lazy { loadBackwardGraph(dir, forward) }
+    val identity = GraphManifest.identity(dir)
+    val backward = lazy { loadBackwardGraph(dir, forward, identity) }
 
     val comparisonLookup = loadBranchComparisonLookup(dir.resolve(GraphStore.COMPARISONS_FILE)) { path ->
         DataInputStream(BufferedInputStream(Files.newInputStream(path))).use { input ->
@@ -76,11 +77,16 @@ internal fun loadEagerGraph(dir: Path): Graph {
                     dir, metadata, nodeCount, eagerBranchDefinitionNodeTags(nodesById))
             },
             lazy { DeclaredTypeStore.load(dir, stringTable) },
-            lazy { AnalysisCompletenessStore.load(dir) }))
+            AnalysisCompletenessStore.bind(dir).let { bound -> lazy { bound() } }))
 }
 
 @Suppress("TooGenericExceptionCaught")
-internal fun loadMappedGraph(dir: Path, prepareCallSiteStringIndex: Boolean, persistentCallSiteStringIndex: Boolean): Graph {
+internal fun loadMappedGraph(
+    dir: Path,
+    prepareCallSiteStringIndex: Boolean,
+    persistentCallSiteStringIndex: Boolean,
+    closedMappings: ClosedGraphMappings = ClosedGraphMappings.process
+): Graph {
     require(Files.isDirectory(dir)) { graphNotDirectoryMessage(dir) }
 
     val (nodeDataVersion, nodeCount) = readGraphNodeDataHeader(dir)
@@ -105,7 +111,8 @@ internal fun loadMappedGraph(dir: Path, prepareCallSiteStringIndex: Boolean, per
     val nodeIndex = joinGraphLoad(nodeIndexFuture)
     val methodCount = joinGraphLoad(methodCountFuture)
     val comparisonLookup = joinGraphLoad(comparisonFuture)
-    val backward = lazy { loadBackwardGraph(dir, forward) }
+    val identity = GraphManifest.identity(dir)
+    val backward = lazy { loadBackwardGraph(dir, forward, identity) }
     val cumulativeOutdeg = buildCumulativeOutdeg(forward, dir.resolve(GraphStore.FORWARD_GRAPH).toString())
     val metadata = lazy { loadGraphMetadataWithTrailer(dir, stringTable) }
     val branchDefinitions = lazy {
@@ -131,8 +138,13 @@ internal fun loadMappedGraph(dir: Path, prepareCallSiteStringIndex: Boolean, per
                         // Query-only state: preserve the lazy reads, bindings and validation.
                         lazy { DeclaredTypeStore.load(dir, stringTable) },
                         lazy { DeclaredPresence.load(dir, nodeIndex.nodeOffsets.size, methodCount.toInt()) },
-                        lazy { AnalysisCompletenessStore.load(dir) })),
-            indexes = MappedIndexFiles(dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE), persistentCallSiteStringIndex))
+                        AnalysisCompletenessStore.bind(dir).let { bound -> lazy { bound() } })),
+            indexes =
+                MappedIndexFiles(
+                    dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE),
+                    persistentCallSiteStringIndex,
+                    ClosedGraphMappings.mappableBytes(dir),
+                    closedMappings))
     if (prepareCallSiteStringIndex) {
         try {
             if (graph.prepareCallSiteStringIndex()) graph.persistPreparedCallSiteStringIndex()

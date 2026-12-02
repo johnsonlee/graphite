@@ -15,13 +15,13 @@ internal fun collectGraphNodeStrings(nodes: Iterable<Node>, dest: MutableSet<Str
 
 internal fun writeOptionalString(dos: DataOutputStream, value: String?, strings: StringTable) {
     dos.writeBoolean(value != null)
-    if (value != null) dos.writeInt(strings.indexOf(value))
+    if (value != null) dos.writeInt(strings.idOf(value))
 }
 
 internal fun writeFieldDescriptor(dos: DataOutputStream, field: FieldDescriptor, strings: StringTable) {
-    dos.writeInt(strings.indexOf(field.declaringClass.className))
-    dos.writeInt(strings.indexOf(field.name))
-    dos.writeInt(strings.indexOf(field.type.className))
+    dos.writeInt(strings.idOf(field.declaringClass.className))
+    dos.writeInt(strings.idOf(field.name))
+    dos.writeInt(strings.idOf(field.type.className))
 }
 
 internal fun readFieldDescriptor(dis: DataInput, strings: StringTable): FieldDescriptor =
@@ -34,7 +34,7 @@ internal fun readFieldDescriptor(dis: DataInput, strings: StringTable): FieldDes
 internal fun writeAnnotationValues(dos: DataOutputStream, values: Map<String, Any?>, strings: StringTable) {
     dos.writeInt(values.size)
     for ((key, value) in values) {
-        dos.writeInt(strings.indexOf(key))
+        dos.writeInt(strings.idOf(key))
         writeGraphValue(dos, value, strings)
     }
 }

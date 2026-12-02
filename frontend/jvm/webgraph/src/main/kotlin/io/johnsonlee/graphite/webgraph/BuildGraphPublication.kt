@@ -128,7 +128,7 @@ internal val graphFiles = setOf(
     "graph.nodeoffsets", "graph.typeindex", "graph.comparisons", "graph.classoverview", "graph.resources", "graph.branchdefs",
     "graph.labelprefix", "graph.types", "graph.declared-keys", "graph.declared-presence", "graph.callsite-ordinals",
     "graph.callsite-string-index", "graph.callsite-string-content.identity", "graph.completeness", FOLD_REPORT_FILE, QUALIFICATION_FILE,
-    "graph.folds.plan.json", FACT_CATALOG, FACT_CATALOG_SEAL
+    "graph.folds.plan.json", GraphManifest.FILE_NAME, FACT_CATALOG, FACT_CATALOG_SEAL
 )
 
 private val factFile = Regex("""graph\.facts\.[0-9a-f]{8}""")

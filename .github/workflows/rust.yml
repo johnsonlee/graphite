@@ -105,6 +105,9 @@ jobs:
       with:
         workspaces: .
 
+    - name: Node codecs are what the schema generates
+      run: python3 backend/storage/schema/test_generate.py
+
     - name: Format
       run: cargo fmt --all --check
 
@@ -149,6 +152,15 @@ jobs:
       uses: gradle/actions/setup-gradle@v6
       with:
         cache-read-only: true
+
+    # One field added to the node schema, in a copy of the workspace: the generator runs, the
+    # two Rust models and the one Kotlin model take the field, and nothing else is edited.
+    # The evolved Rust importer stores it and reads it back; every JVM module compiles
+    # against the generated codecs, which spill, save and read it; and each language reads
+    # the graph the other wrote. A codec the generator does not write, or a string it does
+    # not collect, fails here in the language that missed it.
+    - name: Schema evolution rehearsal (one field, generated codecs in both languages, each reads the other's graph)
+      run: python3 backend/storage/schema/rehearse-evolution.py --jvm
 
     # `graphite build` is the Rust CLI driving the JVM frontend (graphite.jar), found
     # here through GRAPHITE_FRONTEND_JVM as the Homebrew wrapper sets it.
@@ -486,7 +498,8 @@ jobs:
         cargo test --release --locked -p graphite-explore --test c4_footprint -- --nocapture
 
     - name: Benchmark harness tests (fail-closed sampling and warmup)
-      run: python3 -m unittest discover -s backend/bench -p 'test_*.py' -v
+      run: |
+        python3 -m unittest discover -s backend/bench -p 'test_*.py' -v
     # The same persisted graph served by both servers, every parity check compared.
     - name: Kotlin-vs-Rust differential over the fixture
       run: |
@@ -541,6 +554,43 @@ jobs:
         fi
         kill ${KOTLIN} ${RUST} || true
         exit ${STATUS}
+
+    # Both query CLIs over the same graph, byte for byte: values, errors, exit codes and
+    # every output format, so a value or a message one engine changes alone fails here.
+    - name: Kotlin-vs-Rust CLI differential over the fixture
+      run: |
+        python3 backend/bench/parity-cli.py "${RUNNER_TEMP}/fixture-graph" \
+          frontend/jvm/query/build/libs/graphite.jar target/release/graphite
+
+    # The same differential over a graph the Rust importer wrote (what a JavaScript build
+    # persists): the jar must open a graph it did not write, and answer as the Rust CLI does.
+    - name: Kotlin-vs-Rust CLI differential over an importer-written graph
+      run: |
+        python3 backend/bench/parity-cli.py backend/storage/fixtures/importer-graph \
+          frontend/jvm/query/build/libs/graphite.jar target/release/graphite
+
+    - name: Completeness facts end to end (real frontend build, both engines)
+      run: |
+        # The acme graph was built from bytecode by the JVM frontend with --include com.acme:
+        # analysisStatus/dispatchGap must tell its JDK calls (never read) from its own.
+        python3 backend/bench/completeness-e2e.py "${RUNNER_TEMP}/acme-graph" \
+          frontend/jvm/query/build/libs/graphite.jar target/release/graphite
+
+    # The acme graph holds three statuses. This one compiles a fixture with one call per status
+    # (a body the frontend cannot convert, a method without code and a callee removed after
+    # compilation among them), builds it with the real frontend and asks both CLIs. A second
+    # build, under a 512 MB heap, is of a valid method that exhausts it inside its own body.
+    - name: Every completeness status end to end (real frontend build, both engines)
+      run: |
+        python3 backend/bench/completeness-states-e2e.py \
+          frontend/jvm/query/build/libs/graphite.jar target/release/graphite
+
+    # The framework layer reads what a graph persists: annotated bytecode, the JVM frontend, the
+    # saved graph, then the dependency-injection view through the MCP tool and its REST route.
+    - name: Dependency-injection wiring end to end (real frontend build, the Rust service)
+      run: |
+        python3 backend/bench/wiring-e2e.py \
+          frontend/jvm/query/build/libs/graphite.jar target/release/graphite
 
     - name: Retain JVM default-policy smoke evidence
       if: always()

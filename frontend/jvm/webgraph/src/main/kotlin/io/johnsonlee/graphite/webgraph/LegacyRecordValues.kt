@@ -20,7 +20,7 @@ private fun writeGraphValueLeaf(dos: DataOutputStream, value: Any?, strings: Str
         }
         is String -> {
             dos.writeByte(LegacyValueTags.VAL_STRING)
-            dos.writeInt(strings.indexOf(value))
+            dos.writeInt(strings.idOf(value))
         }
         is Float -> {
             dos.writeByte(LegacyValueTags.VAL_FLOAT)
@@ -39,12 +39,12 @@ private fun writeGraphValueLeaf(dos: DataOutputStream, value: Any?, strings: Str
         }
         is EnumValueReference -> {
             dos.writeByte(LegacyValueTags.VAL_ENUM_REF)
-            dos.writeInt(strings.indexOf(value.enumClass))
-            dos.writeInt(strings.indexOf(value.enumName))
+            dos.writeInt(strings.idOf(value.enumClass))
+            dos.writeInt(strings.idOf(value.enumName))
         }
         else -> {
             dos.writeByte(LegacyValueTags.VAL_STRING)
-            dos.writeInt(strings.indexOf(value.toString()))
+            dos.writeInt(strings.idOf(value.toString()))
         }
     }
 }

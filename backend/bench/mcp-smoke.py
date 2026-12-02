@@ -105,7 +105,8 @@ def main():
     listed = stdio.request("tools/list")["result"]["tools"]
     names = [t["name"] for t in listed]
     expected = ["graphs", "openapi", "cypher", "node", "outgoing", "incoming", "annotations",
-                "endpoints", "resources", "resource", "subgraph", "overview", "c4", "schema", "facts"]
+                "endpoints", "resources", "resource", "subgraph", "overview", "c4", "schema",
+                "capabilities", "hierarchy", "injections", "facts"]
     if names != expected:
         fail(f"tools/list: {names}")
 
@@ -146,6 +147,8 @@ def main():
     check("outgoing", {"id": 1, "graph_id": first}, "GET", f"/api/graphs/{first}/node/1/outgoing")
     check("incoming", {"id": 1, "graph_id": first}, "GET", f"/api/graphs/{first}/node/1/incoming")
     check("endpoints", {"graph_id": first}, "GET", f"/api/graphs/{first}/endpoints?limit=200")
+    check("injections", {"graph_id": first}, "GET", f"/api/graphs/{first}/injections?limit=200")
+    check("injections", {"class_name": "sample.Missing", "limit": 5}, "GET", "/api/injections?class=sample.Missing&limit=5")
     check("resources", {"pattern": "**", "limit": 5}, "GET", "/api/resources?pattern=**&limit=5")
     check("subgraph", {"center": 1, "depth": 1, "graph_id": first},
           "GET", f"/api/graphs/{first}/subgraph?center=1&depth=1")
@@ -157,13 +160,19 @@ def main():
           text=True)
     check("schema", {"graph_id": first, "limit": 5}, "GET", f"/api/graphs/{first}/schema?limit=5")
     check("schema", {}, "GET", "/api/schema?limit=50")
+    check("capabilities", {}, "GET", "/api/capabilities")
+    check("hierarchy", {"type": "java.lang.Object", "graph_id": first, "depth": 2, "limit": 3, "offset": 3},
+          "GET", f"/api/graphs/{first}/hierarchy?type=java.lang.Object&depth=2&limit=3&offset=3")
+    check("hierarchy", {"type": "java.lang.Object"}, "GET", "/api/hierarchy?type=java.lang.Object")
+    check("cypher", {"query": "MATCH (n:CallSite) RETURN n.callee_name AS m ORDER BY m", "limit": 4, "offset": 4},
+          "POST", "/api/cypher?limit=4&offset=4", {"query": "MATCH (n:CallSite) RETURN n.callee_name AS m ORDER BY m"})
 
     # The facts tool publishes the REST request schema and forwards the bounded response text.
     status, spec = http(base, "GET", "/openapi.json")
     if status != 200:
         fail(f"GET /openapi.json -> {status}")
     request_schema = json.loads(spec)["paths"]["/api/facts"]["post"]["requestBody"]["content"]["application/json"]["schema"]
-    if json.dumps(listed[-1]["inputSchema"], sort_keys=True) != json.dumps(request_schema, sort_keys=True):
+    if json.dumps(next(tool for tool in listed if tool["name"] == "facts")["inputSchema"], sort_keys=True) != json.dumps(request_schema, sort_keys=True):
         fail("facts tools/list inputSchema differs from the REST operation")
     for graph, expected_status in [(first, 200), ("no-such-graph", 404)]:
         arguments = {"graphs": [graph], "legacy": True, "operation": {"kind": "inventory"}}

@@ -21,6 +21,7 @@ import java.io.DataOutputStream
 import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Arrays
@@ -201,11 +202,16 @@ internal fun copyLegacyNodeIndexEntries(nodeIndexPath: Path, offsetWriter: NodeO
 
 internal data class LegacyNodeIndexStats(val maxNodeId: Int, val typeCounts: IntArray)
 
-internal fun persistAndLoadBackwardGraph(dir: Path, backward: ImmutableGraph): ImmutableGraph? {
+internal fun persistAndLoadBackwardGraph(
+    dir: Path, backward: ImmutableGraph, identity: String? = GraphManifest.identity(dir)
+): ImmutableGraph? {
+    if (!holdsGeneration(dir, identity)) return null
     val tempDir = optionalBackwardCache { Files.createTempDirectory(dir, "$BACKWARD_GRAPH.") } ?: return null
     return try {
         optionalBackwardCache {
             val loaded = storeAndLoadBackwardGraph(tempDir, backward)
+            if (identity != null) Files.writeString(
+                tempDir.resolve(BACKWARD_PROPERTIES), "$BACKWARD_IDENTITY_KEY=$identity\n", StandardOpenOption.APPEND)
             optionalBackwardCache {
                 linkBackwardFiles(tempDir, dir)
                 GraphReaderCaches.publishNewBackward(dir)
@@ -247,6 +253,24 @@ internal fun stripPropertiesComments(properties: Path) {
     if (kept.size != lines.size) {
         Files.write(properties, kept, Charsets.ISO_8859_1)
     }
+}
+
+internal const val BACKWARD_IDENTITY_KEY = "graphite.graph.identity"
+
+internal fun holdsGeneration(dir: Path, identity: String?): Boolean =
+    optionalBackwardCache { GraphManifest.identity(dir) == identity } ?: false
+
+internal fun backwardGraphIdentity(dir: Path): String? =
+    Files.newInputStream(selectedGraphDirectory(dir).resolve(BACKWARD_PROPERTIES)).use { input ->
+        java.util.Properties().apply { load(input) }.getProperty(BACKWARD_IDENTITY_KEY)
+    }
+
+internal fun hasPersistedBackwardGraph(dir: Path): Boolean =
+    listOf(BACKWARD_DATA, BACKWARD_OFFSETS, BACKWARD_PROPERTIES).all { Files.isRegularFile(selectedGraphDirectory(dir).resolve(it)) }
+
+internal fun loadPersistedBackwardGraph(dir: Path, identity: String?): ImmutableGraph? = optionalBackwardCache {
+    if (!hasPersistedBackwardGraph(dir) || !holdsGeneration(dir, identity) || backwardGraphIdentity(dir) != identity) null
+    else BVGraph.load(selectedGraphDirectory(dir).resolve(BACKWARD_GRAPH).toString())
 }
 
 internal fun linkBackwardFiles(sourceDir: Path, targetDir: Path) {
@@ -477,6 +501,7 @@ object GraphStore {
         publishBuildGraph(dir, allowExistingFacts = false) { stage ->
             saveGraphFiles(retained, stage, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION)
             GraphFactSnapshots.copyFoldReport(retained, stage)
+            GraphManifest.write(stage)
         }
     }
 
@@ -498,6 +523,7 @@ object GraphStore {
         publishFactGraph(dir) { stage ->
             saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION)
             writeFactDataset(stage, facts, producerNodeScope, supplied = dependencyStores(dependencies))
+            GraphManifest.write(stage)
         }
     }
 
@@ -529,6 +555,7 @@ object GraphStore {
             val binding = factBaseBinding(stage)
             writeFactDataset(stage, session.finish(binding), null, binding)
             if (foldReport != null) Files.writeString(stage.resolve(FOLD_REPORT_FILE), foldReport)
+            GraphManifest.write(stage)
         }
     }
 
@@ -560,12 +587,30 @@ object GraphStore {
 
     /** Explicit compatibility fixture path; ordinary saves always choose the current representation. */
     internal fun saveLegacyDeclaredTypesV3(graph: Graph, dir: Path, compressionThreads: Int = 2) =
-        saveGraphFiles(
-            graph, dir, compressionThreads, prepareCallSiteStringIndex = false, declaredTypeVersion = SHARED_DECLARED_TYPE_VERSION)
+        saveSealed(graph, dir, compressionThreads, prepareCallSiteStringIndex = false, SHARED_DECLARED_TYPE_VERSION)
 
     internal fun saveLegacyDeclaredTypesV4(graph: Graph, dir: Path, compressionThreads: Int = 2) =
-        saveGraphFiles(
-            graph, dir, compressionThreads, prepareCallSiteStringIndex = false, declaredTypeVersion = STRUCTURAL_DECLARED_TYPE_VERSION)
+        saveSealed(graph, dir, compressionThreads, prepareCallSiteStringIndex = false, STRUCTURAL_DECLARED_TYPE_VERSION)
+
+    /** Writes the graph into a staging directory, seals it with its manifest, and only then puts it in [dir]'s place. */
+    private fun saveSealed(
+        graph: Graph,
+        dir: Path,
+        compressionThreads: Int,
+        prepareCallSiteStringIndex: Boolean,
+        declaredTypeVersion: Int
+    ) {
+        publishBuildGraph(dir, allowExistingFacts = false) { stage ->
+            saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, declaredTypeVersion)
+            GraphManifest.write(stage)
+        }
+    }
+
+    /**
+     * Hashes every file the graph's manifest lists and returns one message per file that is missing or does not match; an empty list
+     * means the graph on disk is the graph that was saved. A load checks only sizes; this reads every byte.
+     */
+    fun verify(dir: Path): List<String> = DirectoryGeneration.capture(dir) { GraphManifest.verify(it) }
 
     internal const val CURRENT_DECLARED_TYPE_VERSION = 5
     internal const val STRUCTURAL_DECLARED_TYPE_VERSION = 4
@@ -580,6 +625,7 @@ object GraphStore {
 
     internal fun loadGeneration(dir: Path, mode: LoadMode): Graph {
         require(Files.isDirectory(dir)) { graphNotDirectoryMessage(dir) }
+        if (!GraphReaderCaches.isPinnedView(dir)) GraphManifest.checkSizes(dir)
         return when (mode) {
             LoadMode.EAGER -> loadEagerGraph(dir)
             LoadMode.MAPPED -> {
@@ -621,11 +667,13 @@ object GraphStore {
      */
     fun loadMapped(dir: Path): Graph = GraphFactSnapshots.load(dir, ::loadMappedGeneration)
 
-    private fun loadMappedGeneration(dir: Path): Graph =
-        loadMappedGraph(
+    private fun loadMappedGeneration(dir: Path): Graph {
+        if (!GraphReaderCaches.isPinnedView(dir)) GraphManifest.checkSizes(dir)
+        return loadMappedGraph(
             dir,
             prepareCallSiteStringIndex = mappedCallSiteStringIndexPreparationEnabled(),
             persistentCallSiteStringIndex = mappedCallSiteStringIndexPersistenceEnabled())
+    }
 
     /**
      * Flat sorted adjacency: targets[offsets[node]..offsets[node+1]] are the sorted, deduplicated successors of node. Zero per-node

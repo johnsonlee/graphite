@@ -90,7 +90,7 @@ def kotlin_field(spec, binding, item, level, collect=False):
             template = {"text":"dest.add({})", "method":"collectGraphMethodStrings({}, dest)",
                         "literal":"collectGraphValueString({}, dest)", "annotation_literal":"collectGraphValueString({}, dest)"}.get(spec)
         else:
-            template = {"text":"dos.writeInt(strings.indexOf({}))", "method":"writeGraphMethodDescriptor(dos, {}, strings)",
+            template = {"text":"dos.writeInt(strings.idOf({}))", "method":"writeGraphMethodDescriptor(dos, {}, strings)",
                         "literal":"writeGraphValue(dos, {}, strings)", "annotation_literal":"writeGraphValue(dos, {}, strings)",
                         "node":"dos.writeInt({})", "i32":"dos.writeInt({})", "comparison_operator":"dos.writeInt({})"}[spec]
         return [] if template is None else [template.format(value)]

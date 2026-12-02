@@ -324,7 +324,7 @@ private fun assertProjectionFailures(loaded: MappedWebGraphBackedGraph) {
         }
     assertEquals("parallel projection budget failure", projectionFailure.message)
     assertEquals(0, loaded.callSiteScanActiveWorkers())
-    assertTrue(loaded.callSiteScanAbortedWorkers() >= 1L)
+    assertEquals(1L, loaded.callSiteScanAbortedWorkers())
 
     loaded.resetCallSiteScanMetrics()
     val projectionBackgroundStarted = CountDownLatch(1)
@@ -454,6 +454,10 @@ private fun assertParallelFailures(loaded: MappedWebGraphBackedGraph) {
         try {
             assertTrue(interruptionBatchReached.await(5, TimeUnit.SECONDS))
             interruptedRequest.interrupt()
+            // The workers are held at their first batch until the request has taken the interruption and raised the abort;
+            // released together with the interrupt, they could finish their ranges before the request thread ran again, and
+            // no worker was aborted (once in 124 runs on a loaded host).
+            awaitInterruptionTaken(interruptedRequest)
         } finally {
             releaseInterruptedWorkers.countDown()
         }
@@ -464,7 +468,20 @@ private fun assertParallelFailures(loaded: MappedWebGraphBackedGraph) {
             interruptedFailure.get()?.stackTraceToString() ?: "No failure was captured")
         assertEquals("Mapped string-property scan interrupted", interruptedFailure.get().message)
         assertTrue(interruptedFlag.get())
-        assertTrue(loaded.callSiteScanAbortedWorkers() in 1L..expectedWorkers.toLong())
+        assertEquals(expectedWorkers.toLong(), loaded.callSiteScanAbortedWorkers())
+    }
+}
+
+/**
+ * Waits until [request], interrupted while it waited for its workers, has taken the interruption: the wait clears the thread's
+ * interrupt flag as it throws, the request raises the abort, and it waits for its workers again. A request that is waiting with
+ * the flag cleared has therefore raised the abort.
+ */
+private fun awaitInterruptionTaken(request: Thread) {
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+    while (request.isInterrupted || request.state != Thread.State.WAITING) {
+        check(System.nanoTime() < deadline) { "The interrupted request never waited for its workers again: ${request.state}" }
+        Thread.onSpinWait()
     }
 }
 

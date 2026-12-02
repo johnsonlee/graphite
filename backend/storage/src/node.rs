@@ -15,7 +15,7 @@ pub(crate) mod frame;
 pub use checked::{NodeEndpointLookup, NodeReadError, OccurrenceInventory};
 pub(crate) mod offsets;
 use frame::NodeFrame;
-mod legacy_record;
+pub(crate) mod legacy_record;
 pub use legacy_record::MethodStringField;
 mod legacy_tags;
 mod legacy_values;
@@ -765,6 +765,10 @@ impl CallSiteOrdinals {
 fn ordinal_entry_id(entry: &[u8; CALL_SITE_ORDINAL_ENTRY_BYTES]) -> NodeId {
     u32::from_be_bytes(entry[..4].try_into().unwrap())
 }
+
+#[cfg(test)]
+#[path = "node_schema_tests.rs"]
+mod schema_tests;
 
 #[cfg(test)]
 mod tests {

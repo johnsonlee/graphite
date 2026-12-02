@@ -1440,7 +1440,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn jvm_selection_flags_are_consumed_and_explicit_frontends_build_the_output() {
-        use std::os::unix::fs::PermissionsExt;
         let root =
             std::env::temp_dir().join(format!("graphite-jvm-selection-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
@@ -1452,8 +1451,7 @@ mod tests {
               shift\n\
             done\n";
         for path in [&launcher, &java] {
-            std::fs::write(path, script).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_stub::write_stub(path, script);
         }
         let output = root.join("graph");
         let jar = root.join("custom.jar");
@@ -1553,32 +1551,29 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn apple_build_prepares_nested_output_and_refuses_blocked_parent_before_building() {
-        use std::os::unix::fs::PermissionsExt;
         let root =
             std::env::temp_dir().join(format!("graphite-apple-output-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let apple = root.join("apple");
         let jvm = root.join("jvm");
-        std::fs::write(
+        // Written from a child process: this test runs both stubs at once, and another test
+        // thread forking while this process held one open for writing made the run fail with
+        // "Text file busy" once in CI (`test_stub::write_stub`).
+        crate::test_stub::write_stub(
             &apple,
             "#!/bin/sh\nset -eu\n\
             if [ \"$1\" = describe ]; then echo '{\"ir_schema\":[1]}'; exit; fi\n\
             echo \"$3\" > \"$0.log\"\n\
             [ \"$1\" = build ] && [ \"$2\" = --out ]\n\
             echo 'IR payload' > \"$3\"\n",
-        )
-        .unwrap();
-        std::fs::write(
+        );
+        crate::test_stub::write_stub(
             &jvm,
             "#!/bin/sh\nset -eu\n\
             [ \"$1\" = import ] && [ \"$3\" = -o ]\n\
             mkdir -p \"$4\"\n\
             cp \"$2\" \"$4/result\"\n",
-        )
-        .unwrap();
-        for path in [&apple, &jvm] {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        );
         let env = env_with(&[
             ("GRAPHITE_FRONTEND_APPLE", apple.to_str().unwrap()),
             ("GRAPHITE_FRONTEND_JVM", jvm.to_str().unwrap()),
@@ -1627,7 +1622,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_apple_build_describes_builds_and_imports() {
-        use std::os::unix::fs::PermissionsExt;
         let root =
             std::env::temp_dir().join(format!("graphite-apple-build-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
@@ -1636,21 +1630,16 @@ mod tests {
         let log = root.join("java.log");
         // The stub frontend: describe reports schema 1; build writes its --out and exits
         // with GRAPHITE_STUB_EXIT.
-        std::fs::write(
+        crate::test_stub::write_stub(
             &fe,
             "#!/bin/sh\nif [ \"$1\" = describe ]; then echo \"{\\\"ir_schema\\\": [${GRAPHITE_STUB_SCHEMA:-1}]}\"; exit 0; fi\n\
              shift; while [ $# -gt 0 ]; do if [ \"$1\" = --out ]; then echo ir > \"$2\"; fi; shift; done\n\
              exit ${GRAPHITE_STUB_EXIT:-0}\n",
-        )
-        .unwrap();
-        std::fs::write(
+        );
+        crate::test_stub::write_stub(
             &java,
-            format!("#!/bin/sh\necho \"$@\" >> {}\n[ \"$3\" = import ] && grep -qx ir \"$4\" && mkdir -p \"$6\" && echo imported > \"$6/result\"\n", log.display()),
-        )
-        .unwrap();
-        for f in [&fe, &java] {
-            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+            &format!("#!/bin/sh\necho \"$@\" >> {}\n[ \"$3\" = import ] && grep -qx ir \"$4\" && mkdir -p \"$6\" && echo imported > \"$6/result\"\n", log.display()),
+        );
         let jar = root.join("graphite.jar");
         std::fs::write(&jar, b"jar").unwrap();
         let env = env_with(&[

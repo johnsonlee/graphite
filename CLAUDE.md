@@ -985,8 +985,425 @@ package, whatever `includePackages` says (`jarInScope`). Lessons:
   wrong class's (review of #193); the resolved call seeds by `callSite.caller`. An APK beside its
   platform jar is a single-artifact input for the graph's origin index, which stays empty, but
   the evidence names the input location each class was read from, or the platform's classes read
-  as the APK's and no scope could name them. Not done: a Rust reader of the sidecar (no consumer,
-  and it would be a new gzip dependency for a file the Rust server never opens).
+  as the APK's and no scope could name them. The Rust reader (`graphite_storage::completeness`,
+  read on first use) answers `analysisStatus(x)`/`dispatchGap(c)` in both engines: without it the
+  production query path could not tell an unread body from one that calls nothing.
+
+### A Graph Directory Is Sealed, Saved Whole, and Numbered Per Build
+
+- `GraphStore.save` truncated files in place: `save(loadMapped(dir), dir)` left a graph with no
+  nodes, and a `backward.*` transpose derived from the previous graph in that directory answered
+  the new graph's `incoming()`. The save now fills a sibling staging directory and swaps it in
+  (`GraphDirectoryPublication`), refusing a target that holds anything but graph files, so no
+  writer keeps a list of stale files to delete.
+- Every writer seals the directory with `graph.manifest` (producer, storage format, size and
+  SHA-256 per file). Readers check sizes before decoding (one `stat` per file, so loading pays
+  nothing measurable); hashing is `verify`'s job, or `GRAPHITE_VERIFY_GRAPHS=1`'s. Before it, the
+  Rust reader padded a short `graph.labels` with zeros and decoded a truncated `forward.graph`,
+  answering queries from the wrong bytes. A file derived after the save names the manifest digest
+  it was derived from instead of being listed. A test that tampers with a file to reach a
+  reader's own validation unseals the directory first (`unsealGraph`).
+- `NodeId.next()` was one process-wide counter, and every persisted index is sized by the
+  largest id: the same input built twice in one JVM, with 1,000 ids allocated in between, wrote
+  a node offset index three times the size. `JavaProjectLoader` numbers each build from 1
+  (`NodeId.numbered`), and ids handed out afterwards stay above every built id.
+
+### Two Engines Drift Where Nothing Compares Them
+
+A differential probe of the same queries through `graphite query` and `graphite.jar query`
+found the Kotlin engine answering `7 / 2` with `3.5` and `2 ^ 3` with `8`, both engines
+mishandling `Long.MAX_VALUE + 1` (one wrapped, one widened to a double), Kotlin crashing in Gson
+on `sqrt(-1)`, printing a stack trace for `CREATE` and the last line (`^`) of a regex error, and
+Rust panicking on `substring('abc', 2, -1)`. Both now follow openCypher arithmetic, fail
+overflow with `long overflow`, and share one-line messages. Run such a probe whenever one engine
+changes a value or an error, and pin the agreed answer with a test in each engine.
+
+### A Test Must Be Able to Refute the Claim It Is Cited For
+
+Four review rounds of #229 found the same shape of defect: the test passed, and would have
+passed for a wrong implementation too.
+
+- The node schema's tests compared a record's length, so a schema that typed a field otherwise
+  or exchanged two fields of one encoding stayed green. Compare what a definition *says* (names,
+  types, values) to an independently written expectation, cover every variant the format has,
+  and commit the mutations that must fail (`a schema that names or types a field otherwise is
+  caught`). A claim like "every codec is held to the schema" is only as wide as the mutations
+  that refute it.
+- UNION paging was fixed three times from hand-picked cases. The contract ("every window is
+  a prefix of the unwindowed result, and reports a next page exactly when rows remain") written
+  first and checked over generated queries, with each operator chosen independently, found the
+  mixed `UNION`/`UNION ALL` defect and one `main` already had (`1 UNION 2 UNION ALL 1 UNION 3`
+  answered `3`: the merge seeded its keys on top of an earlier UNION's).
+- A write API needs its conflict rule before its first line: an extension's second annotation
+  of one name replaced the metadata entry and appended a second node. One fact in two
+  representations is written at one place, checked before either is touched. Note that the
+  metadata key is the member *name*: overloads carrying the same bytecode annotation share an
+  entry and have a node each, on `main` too.
+- A piped check reports the last command's status: `cargo clippy ... | tail` is green whatever
+  clippy said, and so is `gradlew ... | grep -v noise` red when nothing is left to print. Use
+  `set -o pipefail`, or write the log to a file and read the tool's own exit code; and read a
+  test report's timestamp and test count before calling it a pass (a failed compile or a
+  failed detekt leaves the previous run's XML in place).
+
+### A Join Must Cover Everything the Caller Can Observe
+
+`executeSplitCallSiteTasks` joined its background worker through a latch the worker released
+in its own `finally`, while the active-worker count was decremented by a wrapper *around* that
+task: the join returned with the worker still counted. The window is a few instructions wide
+and opens when waking the joiner takes the worker's processor, which a busy host does; it was
+on `main`, and one full local check failed on it while another build ran. Lessons:
+
+- When a join exists so that a caller sees no trace of the worker, everything the caller can
+  observe (a count, a metric, a released resource) belongs inside what the join waits for.
+- A stress test did not catch it: 20,000 rounds with every processor busy failed one run in
+  five. The test that does is a seam (the function takes how a worker is counted) and a
+  negative wait: the worker leaves the count on the test's word, and the call must not have
+  returned 300 ms later. A correct implementation can never fail that; a wrong one fails it
+  unless the host stalls, so the test has no false failures and near-certain detection.
+- A scheduling-sensitive failure in a test the change did not touch is still a finding. Read
+  the product code under the test before calling it a flake.
+
+### A Framework View Reads the Graph; It Is Not in the Graph
+
+The framework-semantic layer is a table (which annotations declare a bean, a factory, an
+injection point, a name, a preference, per container) and views that apply it to persisted
+annotations, methods, fields and the type hierarchy (`backend/explore/src/wiring.rs`, beside
+the endpoints view). No frontend learns a framework, a graph saved before a view existed
+answers it, and a new container is a row. Keep the resolution rules a pure function over
+beans and points (unit-tested without a graph) and prove the extraction with real annotated
+bytecode: the first real build listed an annotation type as a bean because it carried
+`@Service`. Append a new MCP tool after the existing ones; tests and clients index the list.
+
+### Count Instructions When the Host Cannot Hold Still
+
+Loading CPU came out 3% to 6% above the base in four pairs of the pressure protocol, on a
+host whose two base cells differed by 9%: a repeated direction and no decidable size. `valgrind
+--tool=callgrind` on one graph's load gave the answer in two runs: +1.27% instructions, every
+one of them in the forward adjacency build, where this PR's check that no arc points past the
+last node searched each row as it was decoded. Done once over the whole target array (the
+largest target decides; the offending row is looked up only to report it) it costs +0.30%
+and refuses the same graphs (Attempt328). When a difference repeats in direction and drowns
+in run-to-run spread, measure something the scheduler cannot move (instructions, allocations,
+bytes read), attribute it to a function, and only then go back to wall and CPU time. And a
+safety check belongs where the data is already in one array, not inside the loop that
+produces it.
+
+When a table and the sentence under it disagree, the table is right: an earlier version of
+the acceptance text said three cases were "not slower in either order" above a table that
+showed two cells slower. Generate such sentences from the numbers (the judging script now
+prints the no-tolerance reading: slower in both orders, faster in both, direction follows
+the order), and state the stricter reading next to the tolerant one when a reviewer holds
+you to it. The corrected section then said `shape-with-aggregate` was "faster in both orders
+on both" quantiles beside a table whose BA p50 was 257.0 → 265.2: a sentence typed from
+memory of a table is the same defect twice. Every such sentence is a line the analysis
+script printed.
+
+**Count per case, over the served workload.** One graph's load told nothing about queries.
+`graphite serve` over the 64 graphs under `valgrind --tool=callgrind --instr-atstart=no`,
+with `callgrind_control --zero` before a request and `--dump=<name>` after it (the short
+`-d name` reads the name as a process to control and dumps nothing), gives every case of the
+workload a count that five repeats reproduce to 0.0% for a heavy case and a few percent for
+a tiny one. It showed in one run what four pressure pairs could not: the three cases the
+review named execute the base's instructions to 0.02%, while 54 others executed 1% to 10%
+more, from two causes nobody was looking at.
+- An inlining decision is part of a change. The scan's source was byte-identical to the
+  base's and ran four instructions more per record: a bound added to `Graph::node_offset`
+  tipped the compiler into calling it from the sweep's closure and inlining the record read
+  instead. `#[inline]` is a hint; a lookup that sits in every hot loop is `#[inline(always)]`
+  (Attempt331). Attempt326 had tried the cheaper comparison alone, timed it on a case that
+  never reaches the function, and reverted it for showing nothing.
+- Read what a framework does per connection. `axum::serve(listener, router)` converts every
+  route again for every connection (`Router::with_state(())`), about 115,000 of the 459,000
+  instructions of a zero-hit request for a client that sends `Connection: close`, and more
+  with every route a PR adds; `router.into_make_service()` clones one reference count (Attempt330).
+  The base paid it too, which is why it looked like nothing.
+- Count the path a real client takes as well as the harness's. Removing the per-connection
+  cost left a request on a kept connection 10% above the base, which the harness, closing its
+  connection each time, could never show: the page offset was read by a fourth parse of the
+  request body (each reader parsed it for itself; one parse now serves all, Attempt332), and
+  UNION paging cloned the query's clauses before every read, for every query, once per graph
+  (only a branch that can be read again is cloned, Attempt333). A loop written for a rare
+  case must not charge the common one for the rare one's freedom to retry.
+- Give a judgement its null. "Slower in both orders of one AB/BA pair" was the review's count
+  against the candidate (18 cases at p50, 16 at p95). Run under the same protocol in the same
+  session, the base against a byte-identical copy of itself gives 6 to 21 of 73, one case
+  slower in all eight cells of four rounds, and a load CPU that differs by −12% to +12% and
+  follows the order the arms ran in. Declare the rounds and the statistics in a file before
+  the first run, run the control interleaved with the candidate, and print every sentence of
+  the write-up from the script that computed the table: the control can come out ahead of
+  the candidate (it did, in the second execution), and a write-up that says so is the only
+  kind a reviewer can check.
+
+**What a protocol holds fixed is part of what it measures** (Attempts 334 to 336).
+- A lookup fixed for the loop that showed it is not fixed for its other callers. Attempt331
+  inlined `Graph::node_offset` so a scan's loop could hoist the bound's operand; two functions
+  called once per node could not hoist it and paid ten instructions a node, in queries no
+  count had covered. When a hot lookup changes, count every caller's own instructions on a
+  workload that reaches it, and keep what the bound compares against where one load finds it.
+- A count is comparable only with one callgrind process on the host: four at once beside a
+  release build added 0.45% to the same binary's request, because a server that waits
+  executes instructions too. Totals of an allocating request also move by about 0.2% between
+  two processes (libc's `memcmp` and jemalloc's extents); attribute by function.
+- One shuffle seed for every run makes every run serve the same order, and an arm whose
+  requests take a different time then meets the same different coincidences each time: the
+  candidate's peak RSS was above the base's in four blocks of four, and above it in one of
+  four under four other orders, which shows the excess does not recur and not why it
+  occurred. Give each block its own order and every arm of a block the same one, so the
+  question does not arise.
+- Three rounds of a measurement that moves by 10% between rounds are an impression. "Slower
+  under concurrency in both heads" was reported from three, and twelve rounds showed nothing
+  for one case and overlapping ranges for the other. Say what the sample can carry, or wait.
+
+**A diff-relative count is blind to what the base wastes too** (Attempts 338 and 339).
+- Four attempts compared the candidate's instructions with the base's, function by function,
+  and brought every case below the base. The case the review still held above it spent 45% of
+  its request finishing groups: each group cloned its first row, renamed its aggregates,
+  rebuilt its output row by insertion and copied it back for an ORDER BY the query does not
+  have. The base does the same, so no comparison showed it. When a case is named and the diff
+  explains nothing, profile the case alone and read its largest inclusive costs against what
+  the query asks for.
+- Rows cloned from one another share one hasher, so a request has one SipHash key: in one
+  process in a few, two variable names fall on the same tag and every insertion compares
+  them, about 0.5% more instructions for the same binary. A count that differs only in
+  `HashTable::entry` and `memcmp`, with equal call counts, is that; repeat the process, do
+  not chase the function.
+- A mutation caught only by another module's test is a finding about your own test. The
+  comparison with the replaced implementation passed "every first row is kept" because the
+  out-of-order input sat on a group whose later rows merged over it. Put the distinguishing
+  input where nothing after it can restore the answer, and read which test failed, not only
+  that one did.
+- `rustfmt` changes a release binary (a panic's line number is in it). Count and name the
+  build of the tree that is committed, not the one from before formatting.
+- In a closed loop of a fixed number of requests a case's latency is also its neighbours'.
+  Attempt338 took 30% off two of six cases, and two cases whose instructions did not change
+  had a higher p50 than under the parent in four blocks of four (+91 ms, +130 ms); served
+  alone on both binaries, the unchanged cases did not differ. Before reading a
+  parent-relative slowdown of a case that executes the same instructions, serve the
+  unchanged cases by themselves on both binaries: equal there is company, slower there is
+  the binary.
+
+### "Infrastructure" That Only Your Head Hits Is Your Change
+
+Three of five benchmark attempts on #229's last heads lost the head's JMH build to an HTTP 429
+from Maven Central, each time on `error_prone_annotations-2.47.0.jar`, never on the base, and
+twice I wrote that it was not the PR's. It was the PR's exposure: `:sootup` had changed its
+dependency on `sootup.core` from `implementation` to `api` (its extension SPI names `SootClass`),
+which put `sootup.core`'s guava on `:webgraph`'s benchmark compile classpath, where it selected
+`2.47.0`; the runtime classpath, which also holds `:sootup`'s implementation dependencies,
+selects `2.48.0`. The benchmark job restores its dependency cache read-only from `main`, so the
+one artifact `main` had never resolved was one download per run from a host that rate-limits
+hosted runners. The benchmark's compile classpath now resolves consistently with its runtime
+classpath (`shouldResolveConsistentlyWith`), and needs nothing the runtime does not.
+
+- A transient failure that names the same file every time, and only on one side, is asking
+  what that side resolves that the other does not. `dependencyInsight` on the failing
+  configuration at both revisions answers it in a minute.
+- A dependency's scope is every dependent's classpath: `implementation` to `api` changes what
+  dependents compile against and which versions win there. Check that compile and runtime
+  still select the same versions.
+- Reproduce a cache miss without the network: copy the Gradle home, delete the artifact, build
+  with `--offline`. It fails on exactly the hosted file before the fix and builds after it,
+  also with the artifact's metadata removed. A fresh Gradle home that downloads everything is
+  rate-limited itself and proves nothing.
+
+### A Second Server Is a Contract: Run the Suite That Compares Them
+
+The wiring view passed its unit tests, its end-to-end script and the MCP smoke test, and
+failed CI on five pushes in a row, in the one step not run locally: `backend/bench/parity.py`
+starts the legacy Kotlin server beside the Rust one, compares their OpenAPI documents, and
+fails when the document declares a route the suite never calls. A route only the Rust server
+has goes in `RUST_ONLY_PATHS` with behaviour checks of its own in `check_service`. Three more
+things the review of that view found, all of one kind (a new surface that skipped what its
+neighbours do): it ran outside the execution guard (every route that walks a graph takes a
+permit, runs on a blocking thread, and counts its work against a budget and a deadline; an
+output limit is not a work bound when the work is a pass over the graph), it kept the first
+string of an annotation's array where the framework defines every element (`@Bean(name =
+{...})` are aliases of one bean), and the service-level check was never run. Before pushing
+a new route: build `:explore:shadowJar`, serve the same graphs from both servers, and run
+`parity.py` and `mcp-smoke.py`. Pick the fixture jar by name: `ls core-*.jar | head -1`
+found a javadoc jar a publication rehearsal had left in `build/libs`, and a graph of HTML
+files answered `known: false` for every type.
+
+A step's job status is also the status of everything after it: with the parity step red, the
+CLI differentials and three end-to-end checks after it were skipped, not passed.
+
+### One Definition Means Generated, and the Compiler Is the Checklist
+
+The node record had five hand-written codecs in two languages, then one schema the five were
+tested against. That turned a missed edit into a test failure and left the edits: a field was
+still seven changes (JVM writer, reader, string collection, spill writer and reader, Rust
+reader, importer writer), and the review did not accept "checked" as "defined once".
+`backend/storage/schema/generate.py` writes all of them from `node-records.txt`. Lessons:
+
+- Generate plain code shaped like the code it replaces (one function per kind, the same reads
+  in the same order, the Rust reader `#[inline(always)]` into `Node::read`), check the output
+  in, and fail CI when it is stale. A build-time generator in each build system would have
+  been two generators to keep in step and nothing to review in a diff.
+- Leave the models hand-written and let the generated code name every field in them: a model
+  that has not taken a field does not compile, which is the complete list of what is left to
+  edit. Where a model's name is not the schema's, that is data (a bindings file), not a
+  template per kind.
+- The schema has to say what the codecs disagree about. The spill writes a type by number and
+  a string inline, so `type` became an encoding of its own (a `sid` on disk); the spill keeps
+  two call-site fields the record leaves to a sidecar, so they are a `carried` line.
+- Keep the independent oracle. Both test suites read the golden records with interpreters of
+  their own; a generator checked only against its own output proves nothing.
+- A generated name is linted like any other (`class_` failed detekt's `VariableNaming`), and a
+  file `include!`d or declared `#[rustfmt::skip]` is still compiled under `-D warnings`.
+- "Every codec" has to be counted from the code, not from memory. The first version generated
+  seven and left two written by hand: the importer's string collection (its `match` used `..`,
+  so a new string field compiled and then panicked in the generated writer looking up a string
+  nobody collected) and a bounded decoder in `graph.rs`. Grep for every construction and
+  destructuring of the model before saying the list is complete, give generated patterns
+  every field by name (no `..`), and run the evolution for real: `rehearse-evolution.py` adds
+  a field in a copy of the workspace, compiles it and round-trips an import, which is the
+  check that would have caught it.
+- A rehearsal covers the languages it compiles. The first one evolved the Rust side only and
+  the Kotlin codecs it had just generated were never built; `--jvm` gives the field to the
+  Kotlin model, builds every JVM module, and has each language read the graph the other
+  wrote. Its mutation (the generator without the Kotlin string collection) then showed the
+  JVM writer storing −1 for a string nobody collected and sealing the graph: a lookup a
+  writer depends on must refuse at the write (`StringTable.idOf`), not hand back a sentinel
+  a reader trips over later.
+
+### A Status Needs a Real Input Behind It
+
+Completeness had a unit test per status, each on a graph built in memory or with a faked
+`JavaSootMethod`, and an end-to-end check over the three statuses the acme fixture happens to
+hold. A jar with one call per status (`backend/bench/completeness-states-e2e.py`) found two
+defects the same day: one method whose bytecode SootUp cannot convert ended the whole build,
+on `main` too (`AsmMethodSource` reports it as a bare `RuntimeException("Failed to convert
+...")`, and the method pass caught only `OutOfMemoryError`), and a method without a `Code`
+attribute, which SootUp says has a body, came out as `RESOLUTION_FAILED` with a
+`NullPointerException`'s text where the documented status is `NO_BODY`. A faked method
+returns what the test tells it to; only a class file exercises what the frontend does
+between the bytes and the status. For every value an enum of outcomes can take, either a real
+input produces it in CI, or the document says which one does not and why. "No input produces
+it" is a claim to test, not to reason out: `INCOMPLETE` (an out-of-memory error inside one
+body) was written off twice, once on the argument that which allocation fails is the
+allocator's choice, before a method that keeps 20,000 values on the operand stack across
+15,000 jumps (300 million stack slots for SootUp to copy, in 65 KB of valid bytecode) ran a
+512 MB frontend out of memory in that body every time, and converted normally in 6 GB. Find
+what the consumer holds per unit of input and multiply two things the format lets you make
+large; one large thing (4,000 handlers over 4,000 calls) had not been enough. Inputs no compiler emits are made from compiled ones
+(a patched opcode, a class rewritten by the ASM of the frontend's own jar, a class replaced
+after its caller was compiled), and the check fails when a status it exists to produce is no
+longer among the answers. When catching a library's failure, take its exact shape (the bare
+class and the message prefix): a `NullPointerException` of this frontend's own must still
+fail the build.
+
+### A Forked Child Holds Every Descriptor Until It Execs
+
+Two flaky tests had one cause. `fork` copies the descriptor table, `O_CLOEXEC` closes the
+copies only at `exec`, and tests of one binary run on threads of one process, so while one
+test spawns a process another test's descriptors live on in the child for a moment: a freshly
+written executable is still open for writing (`ETXTBSY` on the TCK probe), and an `flock`,
+which belongs to the open file description, is still held after its owner dropped it
+(`only_one_recoverer_repairs_a_killed_publishers_exact_files`: both racing recoverers found the
+lock taken). Running the test alone never reproduces it (0 of 336); sixteen threads spawning
+`/bin/true` beside it do (48 of 60). A test must not assume a lock, or a file's write access, is
+released the instant its holder is dropped; wait for it with a deadline, and assert the
+property that holds under interference (never two winners) separately from the one that needs
+the resource free (one winner).
+
+The executable case has a fix that needs no waiting: a test that writes a stub and runs it
+writes it from a child process (`cli/src/test_stub.rs`, a shell that redirects into the file
+and exits). The test process then never holds the stub open for writing, so no fork of it
+can, and the run cannot be busy. A third occurrence (`build.rs`, once in CI) is what it took
+to stop retrying per test and remove the descriptor from the process that forks.
+
+### The Build JDK Must Not Shape a Baseline's Bytecode
+
+`GraphParityRegressionTest` failed on JDK 21 with 41 facts missing, all of
+`SwitchExample$1`: javac up to 20 lowers a switch over an enum through a synthetic
+`$SwitchMap$` class, and javac 21 and later switch on `ordinal()` directly when the enum is
+nested in the switching class, with any `--release`. The baseline records what the bytecode
+holds, so it held only under CI's JDK. The sample's enum is now a compilation unit of its own,
+which every javac lowers the same way (`javap` identical under 17 and 21). A corpus compiled
+by the build's own JDK is an input the test does not control; give it shapes every supported
+compiler lowers alike, and check a suspected compiler difference with `javap` under both.
+
+### A File Outside the Required List Is Optional for Every Reader
+
+`graph-files.txt` is the one list of required files, and both languages test their own
+constant against it, yet the JVM loaders opened `graph.comparisons` unconditionally, so
+`graphite.jar query` failed on every graph the Rust importer wrote. A list both sides agree on
+proves nothing about the readers until one side reads what the other wrote:
+`backend/storage/fixtures/importer-graph` is the importer's real output (a Rust test fails when
+its bytes move), the JVM test loads it, and CI runs the CLI differential over it. Absent means
+"none" only for a file the manifest does not list; a sealed directory that lists it and lost
+it is refused by the size check.
+
+### Graph IR Grows by Fields, Not by Chunk Kinds
+
+The IR promises that a reader ignores unknown fields, and the reader refuses a chunk whose
+`oneof` it cannot name ("IR chunk carries nothing"): a new chunk kind breaks every released
+jar, a new field of an existing message does not. Completeness evidence therefore rides the
+`Trailer`. The Swift bindings are checked in; regenerate them with the protoc the Gradle build
+pins and `protoc-gen-swift` built from the `swift-protobuf` checkout of `Package.resolved`
+(`--swift_opt=Visibility=Public`), and first confirm that pair reproduces the committed file
+from the committed proto. The Apple frontend builds and tests on Linux with the swift.org
+toolchain (`frontend/apple/swift.sh`), which is how its completeness was verified outside
+macOS; an index role or relation the model already reads (`dynamic`, `overrideOf`) may be
+unused downstream, so read the model before concluding a fact is unavailable.
+
+### An Assertion About the Collector Holds Only for What the Test Still Holds
+
+`ClosedGraphMappingsTest` expected one collection request per close after the first, and
+failed once in a full check on a busy host with four of five. A close asks only on account of
+graphs closed before it that are still counted, and a collection of the JVM's own between two
+closes releases an unreachable graph first: the count was exact only while the collector did
+nothing by itself. With a collection forced between the closes the old assertion got zero.
+The test now holds each closed graph until the close after its own, so that close finds it
+counted whatever ran in between, and waits for the files of every graph it has let go. A test
+may assert what happens to an object it holds, or that an object it dropped is eventually
+released; never how many collections it took.
+
+### A Closed Mapping Is Released by the Collector, and Removed Garbage May Have Been What Ran It
+
+The review of #229 measured the 64-graph construction fork's peak RSS 27% above the base in one
+pair and 20% below it in the next. Both described their run: the fork's peak is G1's committed
+heap, which differed by 40% between two runs of the base alone, and beneath that draw the
+candidate carried a component the base did not have (Attempt327). The fork ends by opening and
+closing every graph twice; a mapped graph's `close()` cannot unmap (JDK 17 has no supported
+call, and unmapping by hand behind a live reader reads freed memory), so its files stay mapped
+until a collection reaches the buffers. The base had been releasing them by accident: every
+load allocated arrays sized by the process-wide largest node id, humongous garbage that started
+a concurrent cycle per graph. #229 numbered each build from 1, the arrays shrank, the cycles
+stopped, and up to 0.8 GiB of closed graphs stayed mapped beside a heap no remark shrank.
+`ClosedGraphMappings` counts the mapped bytes of closed graphs and asks for a collection past a
+budget, as `java.nio` does for direct buffers. Lessons:
+
+- Split a peak RSS by phase and into anonymous and file-backed memory (`RssAnon` and `RssFile`
+  of `/proc/<pid>/status`, sampled beside the GC log) before reading a pair's difference. The
+  totals of base and candidate overlapped; the split showed a component only one of them had.
+- A measurement that does not reproduce on another host is still a finding to explain. The
+  first pair was set aside as noise on the strength of two Linux pairs whose totals happened to
+  favour the candidate, and whose samples were never split by phase.
+- Removing waste can remove a side effect something depended on: when a change deletes
+  allocation, ask what the collections it caused were doing for everything else.
+- Count the object that holds the resource. The first version watched the graph's context,
+  which a young collection frees while it promotes the buffers, and asked for one collection in
+  a read-back that needed several; watching the node-data buffer bounded the mappings in every
+  run. A mutation that swaps the watched object must fail a test.
+- Watch the host as well as the arms. The session's host slowed by 7% between the first and the
+  last fork, and the fork leaves its spill directories in the temporary directory: fourteen
+  forks filled the disk and one run died of it. Compare a candidate with the parent run nearest
+  to it in time, and clean what the workload leaves behind between runs.
+- A request to the collector needs a rate limit of its own: a caller that keeps its closed
+  graphs reachable is asked once per budget it closes, never once per close.
+- A request to the collector is a pause in everything the process is doing, and query latency
+  outranks a batch job's RSS. The first pushed version asked whenever closed graphs passed the
+  budget, so a server replacing a graph would have paused every request it was serving to
+  release a file (review of #229). It asks only while no other mapped graph is open, and only
+  on account of graphs closed before the one being closed: a serving process behaves as it did
+  before the change, and a process that opens one graph and closes it is never asked. Decide
+  who pays for a release before deciding how to trigger it.
+- A guard decided under a lock and acted on after it is released is a guard on the past: the
+  first version of that rule found no graph open, released the monitor and then asked, and a
+  graph another thread had opened meanwhile was open at a third of the requests (review of
+  #229). The condition, the action and everything that can falsify the condition share one
+  critical section, and the test is the race itself, failing when either lock is removed.
 
 ### Why `buildGraph()` Is Not Parallelized
 

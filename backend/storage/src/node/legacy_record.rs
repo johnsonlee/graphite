@@ -95,6 +95,31 @@ pub(super) fn read_kind(
     })
 }
 
+pub(crate) fn read_kind_bounded(
+    c: &mut Cursor<'_>,
+    tag: u8,
+    method: impl Fn(&mut Cursor<'_>) -> Option<MethodDesc>,
+) -> Option<NodeKind> {
+    Some(match tag {
+        TAG_FIELD_NODE => NodeKind::Field {
+            declaring_class: c.u32().ok()?,
+            name: c.u32().ok()?,
+            field_type: c.u32().ok()?,
+            is_static: c.bool().ok()?,
+        },
+        TAG_PARAMETER_NODE => NodeKind::Parameter {
+            index: c.i32().ok()?,
+            param_type: c.u32().ok()?,
+            method: method(c)?,
+        },
+        TAG_RETURN_NODE => NodeKind::Return {
+            method: method(c)?,
+            actual_type: read_optional_string(c).ok()?,
+        },
+        _ => return None,
+    })
+}
+
 pub(super) fn validate_fields(tag: u8, frame: &mut NodeFrame<'_>) -> Result<(), NodeDecodeError> {
     match tag {
         TAG_INT_CONSTANT => {

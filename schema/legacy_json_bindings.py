@@ -11,6 +11,7 @@ JSON_WIRES = {
     "string": ("String", "string(@)"),
     "type": ("String", "string(@)"),
     "method": ("Method", "method(@)"),
+    "optional-string": ("Option<String>", "optional_string(@.as_deref())"),
     "optional-type": ("Option<String>", "optional_string(@.as_deref())"),
     "sentinel-i32": ("Option<i32>", "integer(@.unwrap_or(-1))"),
     "sentinel-id": ("Option<u32>", "integer(@.map_or(-1, |id| id as i32))"),

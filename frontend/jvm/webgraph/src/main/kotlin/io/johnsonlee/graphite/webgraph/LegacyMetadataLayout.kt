@@ -71,23 +71,23 @@ internal object LegacyMetadataLayout {
         }
         dos.writeInt(metadata.supertypes.entries.size)
         for (item0 in metadata.supertypes.entries) {
-            dos.writeInt(strings.indexOf(item0.key))
+            dos.writeInt(strings.idOf(item0.key))
             dos.writeInt(item0.value.size)
             for (item1 in item0.value) {
-                dos.writeInt(strings.indexOf(item1.className))
+                dos.writeInt(strings.idOf(item1.className))
             }
         }
         dos.writeInt(metadata.subtypes.entries.size)
         for (item0 in metadata.subtypes.entries) {
-            dos.writeInt(strings.indexOf(item0.key))
+            dos.writeInt(strings.idOf(item0.key))
             dos.writeInt(item0.value.size)
             for (item1 in item0.value) {
-                dos.writeInt(strings.indexOf(item1.className))
+                dos.writeInt(strings.idOf(item1.className))
             }
         }
         dos.writeInt(metadata.enumValues.entries.size)
         for (item0 in metadata.enumValues.entries) {
-            dos.writeInt(strings.indexOf(item0.key))
+            dos.writeInt(strings.idOf(item0.key))
             dos.writeInt(item0.value.size)
             for (item1 in item0.value) {
                 writeGraphValue(dos, item1, strings)
@@ -95,27 +95,27 @@ internal object LegacyMetadataLayout {
         }
         dos.writeInt(metadata.classOrigins.entries.size)
         for (item0 in metadata.classOrigins.entries) {
-            dos.writeInt(strings.indexOf(item0.key))
-            dos.writeInt(strings.indexOf(item0.value))
+            dos.writeInt(strings.idOf(item0.key))
+            dos.writeInt(strings.idOf(item0.value))
         }
         dos.writeInt(metadata.artifactDependencies.entries.size)
         for (item0 in metadata.artifactDependencies.entries) {
-            dos.writeInt(strings.indexOf(item0.key))
+            dos.writeInt(strings.idOf(item0.key))
             dos.writeInt(item0.value.entries.size)
             for (item1 in item0.value.entries) {
-                dos.writeInt(strings.indexOf(item1.key))
+                dos.writeInt(strings.idOf(item1.key))
                 dos.writeInt(item1.value)
             }
         }
         dos.writeInt(metadata.memberAnnotations.entries.size)
         for (item0 in metadata.memberAnnotations.entries) {
-            dos.writeInt(strings.indexOf(item0.key))
+            dos.writeInt(strings.idOf(item0.key))
             dos.writeInt(item0.value.entries.size)
             for (item1 in item0.value.entries) {
-                dos.writeInt(strings.indexOf(item1.key))
+                dos.writeInt(strings.idOf(item1.key))
                 dos.writeInt(item1.value.entries.size)
                 for (item2 in item1.value.entries) {
-                    dos.writeInt(strings.indexOf(item2.key))
+                    dos.writeInt(strings.idOf(item2.key))
                     writeGraphValue(dos, item2.value, strings)
                 }
             }

@@ -16,7 +16,7 @@ from legacy_value_bindings import value_outputs, kotlin_query_value_validator
 from legacy_ir_bindings import ir_outputs
 from legacy_sidecar_bindings import sidecar_outputs
 from legacy_metadata_bindings import metadata_outputs
-from legacy_record_codecs import WIRES, kotlin_codec, kotlin_frame_validator, kotlin_query_frame_validator, rust_codec, rust_frame_validator
+from legacy_record_codecs import WIRES, rust_bounded_codec, kotlin_codec, kotlin_frame_validator, kotlin_query_frame_validator, rust_codec, rust_frame_validator
 from legacy_semantic_projections import definitions, rust_projection, rust_method_string_visitor
 from legacy_string_projections import call_site_columns, kotlin_projections, projection_positions, rust_projections
 
@@ -173,7 +173,7 @@ def main():
         RUST.with_name("projection") / "generated.rs": rust_projection(nodes, HEADER),
         KOTLIN: kotlin_source(nodes),
         ROOT / "frontend/jvm/core/src/main/kotlin/io/johnsonlee/graphite/graph/SpillNodeCodec.kt": spill_codec(nodes, symbol, HEADER),
-        RUST.with_name("legacy_record.rs"): rust_codec(nodes, symbol, HEADER) + rust_frame_validator(nodes, symbol) + "\n" + rust_method_string_visitor(),
+        RUST.with_name("legacy_record.rs"): rust_codec(nodes, symbol, HEADER) + rust_bounded_codec(nodes, symbol) + rust_frame_validator(nodes, symbol) + "\n" + rust_method_string_visitor(),
         ROOT / "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/LegacyNodeRecord.kt":
             kotlin_codec(nodes, symbol, HEADER),
         ROOT / "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/LegacyStringProjections.kt":
@@ -181,6 +181,9 @@ def main():
     }
     outputs[ROOT / "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/LegacyFrameFields.kt"] = kotlin_frame_validator(nodes, symbol, HEADER)
     outputs[ROOT / "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/LegacyQueryFrameFields.kt"] = kotlin_query_frame_validator(nodes, symbol, HEADER) + "\n" + kotlin_query_value_validator()
+    required = [line.split()[1] for line in (ROOT / "backend/storage/schema/graph-files.txt").read_text().splitlines() if line.startswith("required ")]
+    outputs[ROOT / "backend/storage/src/required_files.rs"] = HEADER + "\npub const REQUIRED_FILES: [&str; " + str(len(required)) + "] = [\n" + "".join('    "' + name + '",\n' for name in required) + "];\n"
+    outputs[ROOT / "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/RequiredGraphFiles.kt"] = HEADER + "\npackage io.johnsonlee.graphite.webgraph\n\ninternal val REQUIRED_GRAPH_FILES: List<String> = listOf(\n" + "".join('    "' + name + '",\n' for name in required) + ")\n"
     outputs.update(edge_outputs(ROOT))
     outputs.update(public_outputs(ROOT, nodes, symbol))
     outputs.update(legacy_projection_capabilities(ROOT, nodes))

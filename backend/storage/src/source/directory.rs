@@ -42,6 +42,12 @@ pub(crate) enum Backing {
     File(Arc<File>),
 }
 impl Backing {
+    fn size(&self) -> io::Result<u64> {
+        match self {
+            Self::Mapped(bytes) | Self::MappedFile { bytes, .. } => Ok(bytes.len() as u64),
+            Self::File(file) => Ok(file.metadata()?.len()),
+        }
+    }
     fn bytes(&self) -> io::Result<Bytes> {
         match self {
             Self::Mapped(b) => Ok(b.clone()),
@@ -465,6 +471,12 @@ impl DirectorySnapshot {
     }
     fn entry(&self, name: &str) -> Option<&Backing> {
         self.entries.get(name).map(|e| &e.backing)
+    }
+    pub(super) fn size(&self, name: &str) -> io::Result<Option<u64>> {
+        if let Some(query) = &self.query {
+            query.check_name(name)?;
+        }
+        self.entry(name).map(Backing::size).transpose()
     }
     pub(super) fn bytes(&self, name: &str) -> io::Result<Option<Bytes>> {
         if let Some(query) = &self.query {

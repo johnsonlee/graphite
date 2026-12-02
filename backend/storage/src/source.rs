@@ -170,6 +170,25 @@ impl GraphSource {
         }
     }
 
+    /// The file's size without reading it, `None` when it is absent.
+    pub fn size(&self, name: &str) -> Result<Option<u64>, IoAt> {
+        match self {
+            GraphSource::Container(c) => Ok(c.bytes(name).map(|b| b.len() as u64)),
+            GraphSource::CapturedDirectory(d) => d.size(name).map_err(|e| (self.describe(name), e)),
+            GraphSource::Dir(d) => {
+                carrier::with_selected(d, |selected, _| {
+                    match std::fs::metadata(selected.join(name)) {
+                        Ok(meta) if meta.is_file() => Ok(Some(meta.len())),
+                        Ok(_) => Ok(None),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                        Err(e) => Err(e),
+                    }
+                })
+                .map_err(|e| (self.describe(name), e))
+            }
+        }
+    }
+
     /// The file's bytes; an absent file is a not-found error naming it.
     pub fn require(&self, name: &str) -> Result<Bytes, IoAt> {
         self.bytes(name)?.ok_or_else(|| {

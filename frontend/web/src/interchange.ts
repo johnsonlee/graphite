@@ -35,8 +35,8 @@ function writeRecords(fd: number, graph: SourceGraph): void {
       if (read < window.length || used === buffer.length) flush();
     }
   }
-  function array<T>(field: string, values: readonly T[], encode: (value: T) => string): void {
-    emit(`,"${field}":[`);
+  function array<T>(field: string, values: readonly T[], encode: (value: T) => string, separator = ','): void {
+    emit(`${separator}"${field}":[`);
     for (const [i, value] of values.entries()) {
       if (i) emit(',');
       emit(encode(value));
@@ -89,8 +89,20 @@ function writeRecords(fd: number, graph: SourceGraph): void {
       if (Object.values(remaining).some(n => n !== 0)) throw new Error('Incomplete qualification inventory');
       emit(']');
     }
+    if (graph.completeness) {
+    emit(',"completeness":{');
+    array('classes', graph.completeness.classes, JSON.stringify, '');
+    array('callSiteGaps', graph.completeness.callSiteGaps, JSON.stringify);
     emit('}');
+  }
+  emit('}');
   } else if (graph.facts || graph.requiredCapabilities) throw new Error('Facts require interchange v2');
+  if (graph.completeness) {
+    emit(',"completeness":{');
+    array('classes', graph.completeness.classes, JSON.stringify, '');
+    array('callSiteGaps', graph.completeness.callSiteGaps, JSON.stringify);
+    emit('}');
+  }
   emit('}');
   flush();
 }
