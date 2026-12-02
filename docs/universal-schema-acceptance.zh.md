@@ -6,6 +6,8 @@
 
 ## 当前验收状态
 
+针对未改变的 095 产品代码，独立诊断已测出首次查询的重复工作：67,557,581 次成功语义校验中，48,119,482 次发布时同一物理表的证明已被发布。原始谓词只查询四个 CallSite 字段，但非 CallSite 类型占 48,138,920 次校验。全部 16 份原始 real64 响应及 17 条请求计数记录通过核对。这是插桩工作归因，不是性能改善或可节省 CPU 的估计。下一步审查完整 framing 与实际所需值检查的边界，明确损坏输入的前后行为并覆盖扫描／getter 两条路径；尚未整合新的协调机制或放宽语义检查。[详细证据与限制](cross-graph-cypher-optimization-attempts.md#first-use-duplication-and-node-kind-attribution-after-attempt-095)。
+
 本地 `29d3b5f13` 将两份证明位图合为每 32 个物理记录共用一个原子字，保留独立的 framing／语义位和全部 checkpoint。定向测试、全部 969 项受影响模块测试及严格 Clippy 通过。两组原始 real64 诊断的全部 48 份完整响应、身份、输入封存及恢复检查通过，但两个冷路径目标均未改善：首次批次 CPU 从 18.00 增至 18.41 s、延迟约从 4573 增至 4680 ms；冷直方图 CPU 从 7.34 增至 7.44 s、延迟约从 1891 增至 1921 ms。暖路径观察方向相反。首次批次的进程生命周期 RSS 峰值减少 51,916,800 字节，独立冷直方图则增加 999,424 字节；这不是分阶段 RSS，也未证明收益来自位图分配。保留候选作为混合、未接受的中间结果，继续厘清取舍，不据此再追加推测性优化或选择有利重跑。见 [Attempt 095](cross-graph-cypher-optimization-attempts.md#attempt-095--publish-framing-and-semantic-proof-in-one-atomic-word)。不宣称累计验收通过。
 
 中英文 README 已修正 P4／#234 的资源文档缺口：值查询明确要求生产者提供 ResourceValue 节点，JVM 查找示例从 ResourceFile 出发，并明确 RESOURCE_CONTAINS 尚不支持。这是依据 `ResourceInventory`、`ResourceReads`、`ResourceConfigLinkingTest`、Apple 资源输出和共享边目录所作的文档修正；没有增加提取能力，也没有改变查询行为。
