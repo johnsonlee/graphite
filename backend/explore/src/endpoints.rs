@@ -1,5 +1,6 @@
 //! HTTP endpoint discovery from Spring Web annotations.
 
+use graphite_storage::metadata::MetadataReadError;
 use graphite_storage::{AnyValue, Graph, StrId};
 use serde_json::{json, Map, Value as J};
 
@@ -52,55 +53,64 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
     go(pattern.as_bytes(), path.as_bytes())
 }
 
-fn string_values(g: &Graph, v: Option<&AnyValue>) -> Vec<String> {
+fn string_values(g: &Graph, v: Option<&AnyValue>) -> Result<Vec<String>, MetadataReadError> {
     match v {
-        Some(AnyValue::Str(s)) => vec![g.str(*s).to_string()],
+        Some(AnyValue::Str(s)) => Ok(vec![g.metadata_string(*s)?.to_string()]),
         Some(AnyValue::List(items)) => items
             .iter()
             .filter_map(|i| match i {
-                AnyValue::Str(s) => Some(g.str(*s).to_string()),
+                AnyValue::Str(s) => Some(g.metadata_string(*s).map(str::to_string)),
                 _ => None,
             })
             .collect(),
-        _ => vec![],
+        _ => Ok(vec![]),
     }
 }
 
-fn attr<'a>(g: &Graph, attrs: &'a [(StrId, AnyValue)], name: &str) -> Option<&'a AnyValue> {
-    attrs
-        .iter()
-        .find(|(k, _)| g.str(*k) == name)
-        .map(|(_, v)| v)
+fn attr<'a>(
+    g: &Graph,
+    attrs: &'a [(StrId, AnyValue)],
+    name: &str,
+) -> Result<Option<&'a AnyValue>, MetadataReadError> {
+    for (key, value) in attrs {
+        if g.metadata_string(*key)? == name {
+            return Ok(Some(value));
+        }
+    }
+    Ok(None)
 }
 
-/// Paths declared by a mapping annotation; `["/"]` when it declares none.
-fn extract_paths(g: &Graph, attrs: &[(StrId, AnyValue)]) -> Vec<String> {
-    let mut out = string_values(g, attr(g, attrs, "path"));
-    out.extend(string_values(g, attr(g, attrs, "value")));
-    if out.is_empty() {
-        vec!["/".to_string()]
+fn extract_paths(g: &Graph, attrs: &[(StrId, AnyValue)]) -> Result<Vec<String>, MetadataReadError> {
+    let mut out = string_values(g, attr(g, attrs, "path")?)?;
+    out.extend(string_values(g, attr(g, attrs, "value")?)?);
+    Ok(if out.is_empty() {
+        vec!["/".into()]
     } else {
         out
-    }
+    })
 }
 
-fn extract_http_methods(g: &Graph, fqn: &str, attrs: &[(StrId, AnyValue)]) -> Vec<String> {
+fn extract_http_methods(
+    g: &Graph,
+    fqn: &str,
+    attrs: &[(StrId, AnyValue)],
+) -> Result<Vec<String>, MetadataReadError> {
     let simple = fqn.rsplit('.').next().unwrap_or(fqn);
-    match simple {
+    Ok(match simple {
         "GetMapping" => vec!["GET".into()],
         "PostMapping" => vec!["POST".into()],
         "PutMapping" => vec!["PUT".into()],
         "DeleteMapping" => vec!["DELETE".into()],
         "PatchMapping" => vec!["PATCH".into()],
         _ => {
-            let m = string_values(g, attr(g, attrs, "method"));
+            let m = string_values(g, attr(g, attrs, "method")?)?;
             if m.is_empty() {
                 vec!["REQUEST".into()]
             } else {
                 m
             }
         }
-    }
+    })
 }
 
 fn normalize_path(base: &str, method: &str) -> String {
@@ -135,64 +145,59 @@ fn combine_paths(bases: &[String], methods: &[String]) -> Vec<String> {
 }
 
 /// Every (method, annotation, path, HTTP verb) combination, sorted by path then verb then signature.
-pub fn extract_endpoints(g: &Graph) -> Vec<Map<String, J>> {
+pub fn extract_endpoints(g: &Graph) -> Result<Vec<Map<String, J>>, MetadataReadError> {
     let mut out: Vec<Map<String, J>> = Vec::new();
-    // Most graphs carry no Spring annotations at all. Resolving the mapping names once
-    // tells us immediately whether any method can be an endpoint, and lets the per-method
-    // loop skip the string formatting and dictionary lookup that dominate this scan.
-    let mapping_ids: Vec<StrId> = MAPPING_ANNOTATIONS
-        .iter()
-        .filter_map(|fqn| g.strings().index_of(fqn).map(|i| i as StrId))
-        .collect();
-    if mapping_ids.is_empty() {
-        return out;
+    let annotations = g.checked_annotations()?;
+    let mut annotated = std::collections::HashSet::new();
+    for (key, values) in annotations.raw_groups() {
+        for (fqn, _) in values {
+            if MAPPING_ANNOTATIONS.contains(&g.metadata_string(*fqn)?) {
+                annotated.insert(key);
+                break;
+            }
+        }
     }
-    // Keys ("class#member") whose annotations include a mapping annotation.
-    let annotated: std::collections::HashSet<StrId> = g
-        .metadata
-        .member_annotations
-        .iter()
-        .filter(|(_, anns)| anns.iter().any(|(fqn, _)| mapping_ids.contains(fqn)))
-        .map(|(key, _)| *key)
-        .collect();
     if annotated.is_empty() {
-        return out;
+        return Ok(out);
     }
     let mut key_buf = String::new();
     for m in g.methods() {
-        let class_name = g.str(m.declaring_class);
-        let method_name = g.str(m.name);
+        let class_name = g.metadata_string(m.declaring_class)?;
+        let method_name = g.metadata_string(m.name)?;
         key_buf.clear();
         key_buf.push_str(class_name);
         key_buf.push('#');
         key_buf.push_str(method_name);
-        // Skip the lookup entirely unless this member carries a mapping annotation.
-        match g.strings().index_of(&key_buf) {
-            Some(i) if annotated.contains(&(i as StrId)) => {}
-            _ => continue,
+        if !annotated.contains(key_buf.as_str()) {
+            continue;
         }
         let class_name = class_name.to_string();
         let method_name = method_name.to_string();
-        let class_annotations = g.member_annotations(&class_name, "<class>");
-        let class_bases: Vec<String> = class_annotations
-            .iter()
-            .find(|(fqn, _)| g.str(*fqn) == MAPPING_ANNOTATIONS[0])
-            .map(|(_, attrs)| extract_paths(g, attrs))
-            .unwrap_or_default();
-        let member = g.member_annotations(&class_name, &method_name);
+        let class_annotations = annotations.get(&class_name, "<class>");
+        let mut class_bases = Vec::new();
+        for (fqn, attrs) in class_annotations {
+            if g.metadata_string(*fqn)? == MAPPING_ANNOTATIONS[0] {
+                class_bases = extract_paths(g, attrs)?;
+                break;
+            }
+        }
+        let member = annotations.get(&class_name, &method_name);
         if member.is_empty() {
             continue;
         }
-        let mut all_names: Vec<String> =
-            member.iter().map(|(f, _)| g.str(*f).to_string()).collect();
+        let mut all_names: Vec<String> = member
+            .iter()
+            .map(|(f, _)| g.metadata_string(*f).map(str::to_string))
+            .collect::<Result<_, _>>()?;
         all_names.sort();
         for (fqn_id, attrs) in member {
-            let fqn = g.str(*fqn_id);
+            let fqn = g.metadata_string(*fqn_id)?;
             if !MAPPING_ANNOTATIONS.contains(&fqn) {
                 continue;
             }
-            let method_paths = extract_paths(g, attrs);
-            let verbs = extract_http_methods(g, fqn, attrs);
+            let method_paths = extract_paths(g, attrs)?;
+            let verbs = extract_http_methods(g, fqn, attrs)?;
+            g.validate_method_record(m, |_| true, || Ok::<_, std::convert::Infallible>(()))?;
             for path in combine_paths(&class_bases, &method_paths) {
                 for verb in &verbs {
                     let mut e = Map::new();
@@ -229,7 +234,7 @@ pub fn extract_endpoints(g: &Graph) -> Vec<Map<String, J>> {
             .then(k(a, "httpMethod").cmp(&k(b, "httpMethod")))
             .then(k(a, "signature").cmp(&k(b, "signature")))
     });
-    out
+    Ok(out)
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ use super::containers;
 use super::external::DependencyKind;
 use super::subject;
 use super::util::slugify;
+use graphite_storage::metadata::{CheckedOrigins, MetadataReadError};
 use graphite_storage::Graph;
 use serde_json::{json, Map, Value as J};
 
@@ -95,14 +96,20 @@ pub struct Inference {
 
 impl Inference {
     pub fn of(g: &Graph) -> Inference {
-        let inputs = Inputs::gather(g);
+        Self::try_of(g).expect("valid C4 metadata")
+    }
+
+    pub fn try_of(g: &Graph) -> Result<Inference, MetadataReadError> {
+        let mut origins = g.checked_origins();
+        let inputs = Inputs::gather(g, &mut origins)?;
         let capability_layout = containers::infer_layout(
             g,
+            &mut origins,
             &inputs.system_boundary,
             &inputs.endpoint_classes,
             &inputs.endpoint_paths,
             usize::MAX,
-        );
+        )?;
         let runtime_layout = containers::infer_operational_layout(
             &inputs.subject.role,
             &inputs.subject.name,
@@ -117,7 +124,7 @@ impl Inference {
             &capability_layout,
             usize::MAX,
         );
-        Inference {
+        Ok(Inference {
             system_boundary: inputs.system_boundary,
             subject: inputs.subject,
             endpoint_count: inputs.endpoint_classes.len(),
@@ -126,7 +133,7 @@ impl Inference {
             component_view,
             class_count: distinct_class_count(g),
             method_count: g.method_count(),
-        }
+        })
     }
 
     /// The Structurizr workspace at `level`, exactly as `build_model` builds it.
@@ -455,8 +462,8 @@ struct Inputs {
 }
 
 impl Inputs {
-    fn gather(g: &Graph) -> Inputs {
-        let endpoints = crate::endpoints::extract_endpoints(g);
+    fn gather(g: &Graph, origins: &mut CheckedOrigins<'_>) -> Result<Inputs, MetadataReadError> {
+        let endpoints = crate::endpoints::extract_endpoints(g)?;
         let endpoint_classes: Vec<String> = endpoints
             .iter()
             .filter_map(|e| {
@@ -491,13 +498,13 @@ impl Inputs {
             }
         }
         let system_boundary = boundary::derive(&primary_classes);
-        let subject = subject::infer(g, &system_boundary, endpoint_classes.len());
-        Inputs {
+        let subject = subject::infer(g, origins, &system_boundary, endpoint_classes.len())?;
+        Ok(Inputs {
             endpoint_classes,
             endpoint_paths,
             system_boundary,
             subject,
-        }
+        })
     }
 }
 

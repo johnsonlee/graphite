@@ -69,12 +69,18 @@ pub struct Ticket<T> {
 
 impl<T> Ticket<T> {
     /// Run the build and publish its result to every waiter.
-    pub fn build(mut self, build: impl FnOnce() -> T) -> Arc<T> {
+    pub fn build(self, build: impl FnOnce() -> T) -> Arc<T> {
+        self.try_build(|| Ok::<_, std::convert::Infallible>(build()))
+            .unwrap_or_else(|never| match never {})
+    }
+
+    /// Publish only a successful inference; errors release the ticket and wake waiters.
+    pub fn try_build<E>(mut self, build: impl FnOnce() -> Result<T, E>) -> Result<Arc<T>, E> {
         self.entry.set(State::Building);
-        let built = Arc::new(build());
+        let built = Arc::new(build()?);
         self.built = true;
         self.entry.set(State::Ready(built.clone()));
-        built
+        Ok(built)
     }
 }
 
@@ -254,6 +260,31 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Barrier;
     use std::time::Duration;
+
+    #[test]
+    fn failed_fallible_build_releases_waiters_and_allows_retry() {
+        let cache = C4Cache::<u8>::default();
+        let Claim::Build(ticket) = cache.claim(1) else {
+            panic!("first claim")
+        };
+        let Claim::Wait(waiter) = cache.claim(1) else {
+            panic!("concurrent claim")
+        };
+        let failed = ticket.try_build(|| {
+            assert!(cache.is_building(1));
+            assert!(!cache.is_warm(1));
+            Err::<u8, _>("invalid consumed metadata")
+        });
+        assert_eq!(failed.unwrap_err(), "invalid consumed metadata");
+        assert!(waiter.wait().is_none());
+        assert!(!cache.is_building(1));
+        assert!(!cache.is_warm(1));
+        let Claim::Build(ticket) = cache.claim(1) else {
+            panic!("retry claim")
+        };
+        assert_eq!(*ticket.try_build(|| Ok::<_, ()>(7)).unwrap(), 7);
+        assert!(cache.is_warm(1));
+    }
 
     /// One claim builds, the concurrent ones wait, and all of them get the result.
     #[test]

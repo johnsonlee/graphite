@@ -39,3 +39,19 @@ pub(super) fn optional(c: &mut Cursor<'_>, m: &mut Metadata) {
         if result.is_err() { break; }
     }
 }
+
+#[rustfmt::skip]
+impl Metadata {
+    pub(crate) fn visit_class_origins_keys<E>(&self, mut visit: impl FnMut(usize, StrId) -> Result<(), E>) -> Result<(), E> {
+        for (index, row) in self.class_origins.iter().enumerate() { visit(index, row.0)?; }
+        Ok(())
+    }
+}
+
+#[rustfmt::skip]
+impl Metadata {
+    pub(crate) fn visit_member_annotations_keys<E>(&self, mut visit: impl FnMut(usize, StrId) -> Result<(), E>) -> Result<(), E> {
+        for (index, row) in self.member_annotations.iter().enumerate() { visit(index, row.0)?; }
+        Ok(())
+    }
+}

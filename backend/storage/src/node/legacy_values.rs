@@ -47,3 +47,16 @@ impl NodeFrame<'_> {
         Ok(())
     }
 }
+
+#[rustfmt::skip]
+impl AnyValue {
+    pub(crate) fn visit_string_ids<E>(&self, visit: &mut impl FnMut(StrId) -> Result<(), E>) -> Result<(), E> {
+        match self {
+            Self::Str(id) => visit(*id)?,
+            Self::EnumRef { enum_class, enum_name } => { visit(*enum_class)?; visit(*enum_name)?; },
+            Self::List(items) => { for item in items { item.visit_string_ids(visit)?; } },
+            _ => {}
+        }
+        Ok(())
+    }
+}

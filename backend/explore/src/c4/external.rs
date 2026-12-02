@@ -2,7 +2,7 @@
 
 use super::boundary::*;
 use super::constants::*;
-use graphite_storage::Graph;
+use graphite_storage::metadata::{CheckedOrigins, MetadataReadError};
 use indexmap::IndexMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,22 +116,28 @@ pub fn namespace_group(name: &str) -> String {
 }
 
 /// Stable identity for an external class: artifact, then runtime, then namespace.
-pub fn key(g: &Graph, class_name: &str) -> String {
-    if let Some(origin) = g.class_origin(class_name) {
+pub fn key(
+    origins: &mut CheckedOrigins<'_>,
+    class_name: &str,
+) -> Result<String, MetadataReadError> {
+    if let Some(origin) = origins.get(class_name)? {
         if let Some(k) = artifact_key(origin) {
-            return format!("{ARTIFACT_ID_PREFIX}{k}");
+            return Ok(format!("{ARTIFACT_ID_PREFIX}{k}"));
         }
     }
     if is_java_runtime_class(class_name) {
-        return format!("{RUNTIME_ID_PREFIX}java");
+        return Ok(format!("{RUNTIME_ID_PREFIX}java"));
     }
     if class_name.starts_with("kotlin.") {
-        return format!("{RUNTIME_ID_PREFIX}kotlin");
+        return Ok(format!("{RUNTIME_ID_PREFIX}kotlin"));
     }
     if class_name.starts_with("scala.") {
-        return format!("{RUNTIME_ID_PREFIX}scala");
+        return Ok(format!("{RUNTIME_ID_PREFIX}scala"));
     }
-    format!("{NAMESPACE_ID_PREFIX}{}", namespace_group(class_name))
+    Ok(format!(
+        "{NAMESPACE_ID_PREFIX}{}",
+        namespace_group(class_name)
+    ))
 }
 
 fn namespace_family(k: &str) -> String {
@@ -172,33 +178,41 @@ fn confidence_of(k: &str) -> &'static str {
     }
 }
 
-fn name_of(g: &Graph, k: &str, class_names: &[String]) -> String {
+fn name_of(
+    origins: &mut CheckedOrigins<'_>,
+    k: &str,
+    class_names: &[String],
+) -> Result<String, MetadataReadError> {
     match k {
-        "runtime:java" => return "Java Runtime".into(),
-        "runtime:kotlin" => return "Kotlin Runtime".into(),
-        "runtime:scala" => return "Scala Runtime".into(),
+        "runtime:java" => return Ok("Java Runtime".into()),
+        "runtime:kotlin" => return Ok("Kotlin Runtime".into()),
+        "runtime:scala" => return Ok("Scala Runtime".into()),
         _ => {}
     }
     if let Some(rest) = k.strip_prefix(ARTIFACT_ID_PREFIX) {
-        return rest.to_string();
+        return Ok(rest.to_string());
     }
     if let Some(rest) = k.strip_prefix(NAMESPACE_ID_PREFIX) {
-        return rest.to_string();
+        return Ok(rest.to_string());
     }
-    class_names
-        .iter()
-        .find_map(|c| g.class_origin(c))
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| k.to_string())
+    for class in class_names {
+        if let Some(origin) = origins.get(class)? {
+            return Ok(origin.to_string());
+        }
+    }
+    Ok(k.to_string())
 }
 
 /// Collapse per-class weights into dependencies, merging namespace families that
 /// contribute more than one distinct namespace.
-pub fn summarize(g: &Graph, external_weights: &IndexMap<String, i64>) -> Vec<ExternalDependency> {
+pub fn summarize(
+    origins: &mut CheckedOrigins<'_>,
+    external_weights: &IndexMap<String, i64>,
+) -> Result<Vec<ExternalDependency>, MetadataReadError> {
     let mut grouped: IndexMap<String, Vec<(String, i64)>> = IndexMap::new();
     for (class_name, weight) in external_weights {
         grouped
-            .entry(key(g, class_name))
+            .entry(key(origins, class_name)?)
             .or_default()
             .push((class_name.clone(), *weight));
     }
@@ -227,21 +241,21 @@ pub fn summarize(g: &Graph, external_weights: &IndexMap<String, i64>) -> Vec<Ext
         .map(|(k, entries)| {
             let class_names: Vec<String> = entries.iter().map(|(c, _)| c.clone()).collect();
             let kind = dependency_kind(&k);
-            ExternalDependency {
+            Ok(ExternalDependency {
                 id: format!("{DEPENDENCY_ID_PREFIX}{k}"),
-                name: name_of(g, &k, &class_names),
+                name: name_of(origins, &k, &class_names)?,
                 weight: entries.iter().map(|(_, w)| *w).sum(),
                 source: source_of(&k).to_string(),
                 kind,
                 confidence: confidence_of(&k).to_string(),
                 responsibility: kind.responsibility().to_string(),
                 artifacts: Vec::new(),
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_, MetadataReadError>>()?;
     // Stable sort keeps insertion order for equal weights.
     out.sort_by_key(|d| std::cmp::Reverse(d.weight));
-    out
+    Ok(out)
 }
 
 #[cfg(test)]

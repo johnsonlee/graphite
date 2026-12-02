@@ -164,8 +164,11 @@ impl AppState {
             let graph_id = lease.id.to_string();
             return tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                validate_c4_inputs(&graph).map_err(|error| node_read_error(graph_id, error))?;
-                Ok(Arc::new(crate::c4::build_model(&graph, &level)))
+                validate_c4_inputs(&graph)
+                    .map_err(|error| node_read_error(graph_id.clone(), error))?;
+                let inference = crate::c4::Inference::try_of(&graph)
+                    .map_err(|error| node_read_error(graph_id, error))?;
+                Ok(Arc::new(inference.assemble(&level)))
             })
             .await
             .map_err(failed)?;
@@ -193,8 +196,10 @@ impl AppState {
                     break tokio::task::spawn_blocking(move || {
                         let _permit = permit;
                         validate_c4_inputs(&graph)
-                            .map_err(|error| node_read_error(graph_id, error))?;
-                        Ok(ticket.build(|| crate::c4::Inference::of(&graph)))
+                            .map_err(|error| node_read_error(graph_id.clone(), error))?;
+                        ticket
+                            .try_build(|| crate::c4::Inference::try_of(&graph))
+                            .map_err(|error| node_read_error(graph_id, error))
                     })
                     .await
                     .map_err(failed)??;
@@ -339,7 +344,12 @@ impl AppState {
                 // Dropping the unbuilt ticket wakes waiters without caching a model.
                 continue;
             }
-            ticket.build(|| crate::c4::Inference::of(&lease.graph));
+            if ticket
+                .try_build(|| crate::c4::Inference::try_of(&lease.graph))
+                .is_err()
+            {
+                continue;
+            }
             drop(permit);
             // Replaced or unloaded during the build: keep nothing for it.
             self.prune_c4();
@@ -808,15 +818,31 @@ fn annotations_payload(l: &GraphLease, q: &Params) -> Result<J, Response> {
         None => return Err(text(StatusCode::BAD_REQUEST, "Missing 'member' parameter")),
     };
     let mut out = Map::new();
-    for (fqn, attrs) in l.graph.member_annotations(class, member) {
+    let annotations = l
+        .graph
+        .checked_annotations()
+        .map_err(|e| node_read_error_response(l.id.to_string(), e))?;
+    for (fqn, attrs) in annotations.get(class, member) {
         let mut inner = Map::new();
         for (k, v) in attrs {
+            l.graph
+                .validate_metadata_value(v)
+                .map_err(|e| node_read_error_response(l.id.to_string(), e))?;
             inner.insert(
-                l.graph.str(*k).to_string(),
+                l.graph
+                    .metadata_string(*k)
+                    .map_err(|e| node_read_error_response(l.id.to_string(), e))?
+                    .to_string(),
                 crate::c4::any_value_json(&l.graph, v),
             );
         }
-        out.insert(l.graph.str(*fqn).to_string(), J::Object(inner));
+        out.insert(
+            l.graph
+                .metadata_string(*fqn)
+                .map_err(|e| node_read_error_response(l.id.to_string(), e))?
+                .to_string(),
+            J::Object(inner),
+        );
     }
     Ok(J::Object(out))
 }
@@ -835,11 +861,10 @@ async fn graph_endpoints(
         DEFAULT_ENDPOINT_LIMIT,
         MAX_ENDPOINT_LIMIT,
     );
-    ok_json(endpoints_payload(
-        &l,
-        limit,
-        q.get("class").map(|s| s.as_str()),
-    ))
+    match endpoints_payload(&l, limit, q.get("class").map(|s| s.as_str())) {
+        Ok(v) => ok_json(v),
+        Err(e) => node_read_error_response(l.id.to_string(), e),
+    }
 }
 
 async fn all_endpoints(State(s): St, Query(q): Query<Params>) -> Response {
@@ -851,16 +876,22 @@ async fn all_endpoints(State(s): St, Query(q): Query<Params>) -> Response {
     );
     let limits = distributed_limits(leases.len(), total);
     let class = q.get("class").map(|s| s.as_str());
-    let results: Vec<J> = leases
-        .iter()
-        .zip(limits)
-        .map(|(l, lim)| grouped(&l.id, endpoints_payload(l, lim, class)))
-        .collect();
+    let mut results = Vec::new();
+    for (l, lim) in leases.iter().zip(limits) {
+        match endpoints_payload(l, lim, class) {
+            Ok(v) => results.push(grouped(&l.id, v)),
+            Err(e) => return node_read_error_response(l.id.to_string(), e),
+        }
+    }
     ok_json(grouped_envelope(leases.len(), results))
 }
 
-fn endpoints_payload(l: &GraphLease, limit: i64, class: Option<&str>) -> J {
-    let all = crate::endpoints::extract_endpoints(&l.graph);
+fn endpoints_payload(
+    l: &GraphLease,
+    limit: i64,
+    class: Option<&str>,
+) -> Result<J, graphite_storage::metadata::MetadataReadError> {
+    let all = crate::endpoints::extract_endpoints(&l.graph)?;
     let filtered: Vec<J> = all
         .into_iter()
         .filter(|e| match class {
@@ -870,11 +901,11 @@ fn endpoints_payload(l: &GraphLease, limit: i64, class: Option<&str>) -> J {
         .take(limit.max(0) as usize)
         .map(J::Object)
         .collect();
-    json!({
+    Ok(json!({
         "framework": "spring-web",
         "count": filtered.len(),
         "endpoints": filtered,
-    })
+    }))
 }
 
 async fn graph_resources(

@@ -52,6 +52,13 @@ def rust_values():
               "        match self.cursor.u8()? {"]
     lines += [line.replace("frame.", "self.") for line in checks]
     lines += ['            _ if self.legacy => self.string_id()?,', '            _ => return Err(self.invalid("unknown value tag")),', "        }", "        Ok(())", "    }", "}"]
+    lines += ["", "#[rustfmt::skip]", "impl AnyValue {", "    pub(crate) fn visit_string_ids<E>(&self, visit: &mut impl FnMut(StrId) -> Result<(), E>) -> Result<(), E> {", "        match self {"]
+    for v in VARIANTS:
+        ty = v["payload"]
+        if ty == "string": lines.append("            Self::Str(id) => visit(*id)?,")
+        elif ty == "enum-reference": lines.append("            Self::EnumRef { enum_class, enum_name } => { visit(*enum_class)?; visit(*enum_name)?; },")
+        elif ty == "list": lines.append("            Self::List(items) => { for item in items { item.visit_string_ids(visit)?; } },")
+    lines += ["            _ => {}", "        }", "        Ok(())", "    }", "}"]
     return "\n".join(lines) + "\n"
 
 

@@ -938,3 +938,167 @@ async fn method_http_preserves_answers_that_do_not_read_the_invalid_field() {
         }
     }
 }
+
+fn explorer_annotation_fixture(bad: &str) -> (Fixture, Arc<AppState>) {
+    let root = Fixture(std::env::temp_dir().join(format!(
+        "graphite-explorer-annotation-{}",
+        uuid::Uuid::new_v4()
+    )));
+    let main = json!({"declaringClass":"example.app.Main","name":"main","parameterTypes":["java.lang.String[]"],"returnType":"void"});
+    let external = json!({"declaringClass":"vendor.client.Service","name":"call","parameterTypes":[],"returnType":"void"});
+    let literals = [
+        "example.app.Main#main",
+        "org.springframework.web.bind.annotation.GetMapping",
+        "value",
+        "/hello",
+    ];
+    let mut nodes = vec![
+        json!({"id":0,"kind":"CallSite","caller":main,"callee":external,"line":1,"receiver":null,"arguments":[]}),
+    ];
+    nodes.extend(
+        literals
+            .iter()
+            .enumerate()
+            .map(|(i, value)| json!({"id":i+1,"kind":"StringConstant","value":value})),
+    );
+    let input = json!({"version":1,"methods":[main],"nodes":nodes,"edges":[],"classOrigins":[{"className":"vendor.client.Service","origin":"service.jar"}]});
+    graphite_storage::interchange::import_json(input.to_string().as_bytes(), &root.0).unwrap();
+    let graph = graphite_storage::Graph::load(&root.0).unwrap();
+    let sid = |value: &str| graph.strings().index_of(value).unwrap() as i32;
+    let selected = |field: &str, value: &str| if bad == field { i32::MAX } else { sid(value) };
+    let mut bytes = Vec::new();
+    for word in [
+        0x47524d03i32,
+        1,
+        sid("example.app.Main"),
+        sid("main"),
+        1,
+        sid("java.lang.String[]"),
+        sid("void"),
+        0,
+        0,
+        0,
+        1,
+        sid("vendor.client.Service"),
+        selected("origin", "service.jar"),
+        0,
+        1,
+        selected("member-key", literals[0]),
+        1,
+        selected("fqn", literals[1]),
+        1,
+        sid("value"),
+    ] {
+        bytes.extend(word.to_be_bytes());
+    }
+    bytes.push(2);
+    bytes.extend(selected("value", "/hello").to_be_bytes());
+    bytes.extend(0i32.to_be_bytes());
+    drop(graph);
+    std::fs::write(root.0.join("graph.metadata"), bytes).unwrap();
+    let state = Arc::new(AppState::new(
+        Arc::new(GraphRegistry::new(root.0.clone(), LoadMode::Mapped)),
+        Arc::new(CypherGuard::new(2, 60_000)),
+        "test".into(),
+        false,
+    ));
+    state.registry.load("standalone", &root.0, None).unwrap();
+    (root, state)
+}
+
+async fn explorer_annotations_response(state: Arc<AppState>) -> (StatusCode, String) {
+    let response = router(state)
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/api/graphs/standalone/annotations?class=example.app.Main&member=main")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    (status, String::from_utf8(body.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn explorer_annotation_good_fixture_preserves_selected_data() {
+    let (_fixture, state) = explorer_annotation_fixture("good");
+    let (status, body) = explorer_annotations_response(state.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        serde_json::from_str::<J>(&body).unwrap(),
+        json!({"org.springframework.web.bind.annotation.GetMapping":{"value":"/hello"}})
+    );
+    let (status, body) = c4_response(state).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("artifact:service"), "{body}");
+}
+
+async fn assert_explorer_annotation_integrity(field: &str) {
+    let (_fixture, state) = explorer_annotation_fixture(field);
+    let (status, body) = explorer_annotations_response(state).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{field}: {body}");
+    assert_eq!(
+        serde_json::from_str::<J>(&body).unwrap()["code"],
+        "cypher_integrity_failed"
+    );
+}
+
+#[tokio::test]
+async fn explorer_annotation_invalid_member_key_is_not_absence() {
+    assert_explorer_annotation_integrity("member-key").await;
+}
+
+#[tokio::test]
+async fn explorer_annotation_invalid_fqn_is_typed_error() {
+    assert_explorer_annotation_integrity("fqn").await;
+}
+
+#[tokio::test]
+async fn explorer_annotation_invalid_selected_value_is_typed_error() {
+    assert_explorer_annotation_integrity("value").await;
+}
+
+#[tokio::test]
+async fn explorer_annotation_c4_selected_origin_is_typed_error() {
+    let (_fixture, state) = explorer_annotation_fixture("origin");
+    let (status, body) = c4_response(state).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(
+        serde_json::from_str::<J>(&body).expect(&body)["code"],
+        "cypher_integrity_failed"
+    );
+}
+
+#[tokio::test]
+async fn explorer_annotation_endpoint_selection_propagates_typed_errors() {
+    for variant in ["good", "member-key", "fqn", "value"] {
+        let (_fixture, state) = explorer_annotation_fixture(variant);
+        let response = router(state)
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/graphs/standalone/endpoints")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let body: J = serde_json::from_slice(&body).unwrap();
+        if variant == "good" {
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["count"], 1);
+            assert_eq!(body["endpoints"][0]["path"], "/hello");
+            assert_eq!(body["endpoints"][0]["httpMethod"], "GET");
+        } else {
+            assert_eq!(
+                status,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{variant}: {body}"
+            );
+            assert_eq!(body["code"], "cypher_integrity_failed");
+        }
+    }
+}

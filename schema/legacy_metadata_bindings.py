@@ -229,5 +229,20 @@ def rust_metadata(families):
         else:
             raise ValueError(f'unsupported ordinary metadata trailer binding: {family["name"]}')
         lines.append(f'            {family["header"]:#010x} => {operation},')
-    return "\n".join([*lines, "            _ => break,", "        };",
-                       "        if result.is_err() { break; }", "    }", "}", ""])
+    lines += ["            _ => break,", "        };", "        if result.is_err() { break; }", "    }", "}", ""]
+    # These borrowed lookup projections bind the canonical key role and retain
+    # stored encounter order; consumers decide which selected payload they need.
+    for family in families:
+        if family["name"] not in ("ClassOrigin", "MemberAnnotationInventory"):
+            continue
+        fields = family["fields"]
+        layout = family["rust"]["tupleFields"]
+        roles = [entry if isinstance(entry, str) else next(iter(entry)) for entry in layout]
+        key = next(iter(fields))
+        assert fields[key] == "text"
+        key_index = roles.index(key)
+        target = family["rust"]["target"]
+        lines += ["#[rustfmt::skip]", "impl Metadata {", f"    pub(crate) fn visit_{target}_keys<E>(&self, mut visit: impl FnMut(usize, StrId) -> Result<(), E>) -> Result<(), E> {{",
+                  f"        for (index, row) in self.{target}.iter().enumerate() {{ visit(index, row.{key_index})?; }}",
+                  "        Ok(())", "    }", "}", ""]
+    return "\n".join(lines)

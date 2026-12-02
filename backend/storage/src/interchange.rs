@@ -941,4 +941,91 @@ mod tests {
             assert_eq!(table.index_of(s), Some(i));
         }
     }
+    fn metadata_lookup_graph(strings: &[&str]) -> (Temp, Graph) {
+        let root = Temp::new();
+        let dir = root.0.join("graph");
+        import_json(
+            json!({"version":1,"methods":[],"nodes":[],"edges":[]})
+                .to_string()
+                .as_bytes(),
+            &dir,
+        )
+        .unwrap();
+        let encoded: Vec<_> = strings
+            .iter()
+            .map(|s| (*s, s.encode_utf16().collect::<Vec<_>>()))
+            .collect();
+        let total = encoded
+            .iter()
+            .map(|(_, s)| s.len() + 1 + usize::from(s.len() >= 0x8000))
+            .sum();
+        std::fs::write(dir.join("graph.strings"), encode_strings(&encoded, total)).unwrap();
+        let graph = Graph::load(&dir).unwrap();
+        (root, graph)
+    }
+
+    #[test]
+    fn checked_metadata_reordered_dictionary_uses_consumed_text_keys() {
+        let (_root, mut graph) =
+            metadata_lookup_graph(&["new", "b#x", "attr", "Fqn", "old", "a#x"]);
+        graph.metadata.member_annotations =
+            vec![(5, vec![(3, vec![(2, crate::AnyValue::Str(0))])])];
+        graph.metadata.class_origins = vec![(5, 0)];
+        let annotations = graph.checked_annotations().unwrap();
+        assert_eq!(annotations.get("a", "x").len(), 1);
+        assert!(annotations.get("missing", "x").is_empty());
+        assert_eq!(graph.checked_origins().get("a#x").unwrap(), Some("new"));
+    }
+
+    #[test]
+    fn checked_metadata_duplicate_decoded_keys_use_last_textual_row() {
+        let (_root, mut graph) = metadata_lookup_graph(&["a#x", "a#x", "new", "Fqn", "attr"]);
+        graph.metadata.member_annotations =
+            vec![(0, vec![(u32::MAX, vec![])]), (1, vec![(3, vec![])])];
+        graph.metadata.class_origins = vec![(0, u32::MAX), (1, 2)];
+        let annotations = graph.checked_annotations().unwrap();
+        assert_eq!(annotations.get("a", "x")[0].0, 3);
+        assert_eq!(annotations.raw_groups().count(), 2);
+        assert_eq!(graph.checked_origins().get("a#x").unwrap(), Some("new"));
+    }
+
+    #[test]
+    fn checked_metadata_same_sid_last_wins_and_unused_values_remain_unread() {
+        let (_root, mut graph) = metadata_lookup_graph(&["a#x", "b#x", "Fqn", "attr", "new"]);
+        graph.metadata.member_annotations = vec![
+            (0, vec![(u32::MAX, vec![])]),
+            (0, vec![(2, vec![(3, crate::AnyValue::Str(4))])]),
+            (1, vec![(u32::MAX, vec![])]),
+        ];
+        graph.metadata.class_origins = vec![(0, u32::MAX), (0, 4), (1, u32::MAX)];
+        let annotations = graph.checked_annotations().unwrap();
+        assert_eq!(annotations.get("a", "x")[0].0, 2);
+        assert!(annotations.get("absent", "x").is_empty());
+        let mut origins = graph.checked_origins();
+        assert_eq!(origins.get("a#x").unwrap(), Some("new"));
+        assert_eq!(origins.get("absent").unwrap(), None);
+        assert!(origins.get("b#x").is_err());
+    }
+
+    #[test]
+    fn checked_metadata_lookup_domain_and_literal_consumption_are_distinct() {
+        let (_root, mut graph) = metadata_lookup_graph(&["a#x"]);
+        graph.metadata.class_origins = vec![(u32::MAX, 0)];
+        graph.metadata.member_annotations = vec![(u32::MAX, vec![])];
+        let mut origins = graph.checked_origins(); // no key read until first lookup
+        assert!(origins.get("absent").is_err());
+        assert!(graph.checked_annotations().is_err());
+        assert!(graph
+            .validate_metadata_value(&crate::AnyValue::List(vec![crate::AnyValue::EnumRef {
+                enum_class: 0,
+                enum_name: u32::MAX
+            }]))
+            .is_err());
+        assert!(graph
+            .validate_metadata_value(&crate::AnyValue::List(vec![
+                crate::AnyValue::Str(0),
+                crate::AnyValue::Int(1)
+            ]))
+            .is_ok());
+    }
 }

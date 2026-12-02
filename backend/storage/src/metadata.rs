@@ -17,6 +17,8 @@ pub enum MetadataError {
     BadVersion(u8, &'static str),
 }
 
+mod checked;
+pub use checked::{CheckedAnnotations, CheckedOrigins, MetadataReadError};
 mod comparison_ops;
 mod layout;
 #[cfg(test)]
