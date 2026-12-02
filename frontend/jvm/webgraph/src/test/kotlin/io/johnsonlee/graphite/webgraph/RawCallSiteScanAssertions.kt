@@ -300,11 +300,12 @@ private fun assertSplitProjection(loaded: MappedWebGraphBackedGraph) {
 private fun assertProjectionFailures(loaded: MappedWebGraphBackedGraph) {
     loaded.resetCallSiteScanMetrics()
     val projectionFailureClaimed = AtomicBoolean()
+    val projectionWorkersStarted = CountDownLatch(2)
     val projectionFailure =
         assertFailsWith<IllegalStateException> {
             loaded.distinctStringPropertyDisjunction(
                 CallSiteNode::class.java,
-                listOf(StringPropertyPredicate("caller_class", null, StringMatchMode.CONTAINS, "Target")),
+                listOf(StringPropertyPredicate("caller_class", null, StringMatchMode.CONTAINS, "NeverMatches")),
                 projectedProperties = listOf("caller_class"),
                 limit = 2,
                 workConsumer =
@@ -312,9 +313,12 @@ private fun assertProjectionFailures(loaded: MappedWebGraphBackedGraph) {
                         override val segmentWorkerCount: Int = 1
 
                         override fun consume(workUnits: Long) {
-                            if (projectionFailureClaimed.compareAndSet(false, true)) {
-                                error("parallel projection budget failure")
-                            }
+                            val failThisWorker = projectionFailureClaimed.compareAndSet(false, true)
+                            projectionWorkersStarted.countDown()
+                            check(projectionWorkersStarted.await(5, TimeUnit.SECONDS))
+                            if (failThisWorker) error("parallel projection budget failure")
+                            // The peer must publish failure before this worker resumes its scan.
+                            awaitFailedWorkerExit(loaded, 2)
                         }
                     })
         }
@@ -412,9 +416,7 @@ private fun assertParallelFailures(loaded: MappedWebGraphBackedGraph) {
                                 firstBatchReached.countDown()
                                 check(firstBatchReached.await(5, TimeUnit.SECONDS))
                                 if (failThisWorker) error("parallel scan budget failure")
-                                while (loaded.callSiteScanActiveWorkers() == expectedWorkers) {
-                                    Thread.onSpinWait()
-                                }
+                                awaitFailedWorkerExit(loaded, expectedWorkers)
                             })
                     .orEmpty()
                     .toList()
@@ -463,5 +465,13 @@ private fun assertParallelFailures(loaded: MappedWebGraphBackedGraph) {
         assertEquals("Mapped string-property scan interrupted", interruptedFailure.get().message)
         assertTrue(interruptedFlag.get())
         assertTrue(loaded.callSiteScanAbortedWorkers() in 1L..expectedWorkers.toLong())
+    }
+}
+
+private fun awaitFailedWorkerExit(loaded: MappedWebGraphBackedGraph, expectedWorkers: Int) {
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+    while (loaded.callSiteScanActiveWorkers() == expectedWorkers) {
+        check(System.nanoTime() - deadline < 0) { "Failed CallSite worker did not exit" }
+        Thread.onSpinWait()
     }
 }
