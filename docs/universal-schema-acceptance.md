@@ -57,6 +57,22 @@ An isolated instrumented build of `4d428e95b` ran only the original first four r
 
 This distinguishes substantial duplicate same-table validation from directory initialization and background warming. Instrumentation can change racing frequency; counts are not avoidable CPU or a performance verdict. The 191,145,945 exact-token invocations include recursive parent calls, not just clock reads. Original diagnostic session 35282 exited successfully. Raw responses, counter-conservation audit and source/artifact identities are retained at `/private/tmp/graphite-cold-count-preparation/`. A coordinated-read candidate must still preserve required-data scope, work/error ordering, cancellation, bounded prefixes and reentrant consumers.
 
+## Cold coordination mixed-query diagnostic
+
+One predeclared parent `4d428e95b` → candidate `7e0bdc160` pair ran four existing queries concurrently, each selecting all 64 real graphs, in fresh server processes. All eight complete responses matched the original oracles; identity, input seals, permit release and recovery passed. Original session 22355 exited successfully.
+
+| Query / boundary | Parent → candidate | Absolute change |
+| --- | --- | --- |
+| zero / four properties | 3,380.258 → 2,703.492 ms | −676.766 ms |
+| targeted / four properties | 3,380.340 → 2,714.448 ms | −665.892 ms |
+| dense / four properties | 16.966 → 43.752 ms | +26.786 ms |
+| dense / name pair | 15.190 → 41.642 ms | +26.452 ms |
+| Server CPU for the batch | 7.33 → 4.22 s | −3.11 s |
+
+This is mixed diagnostic evidence, not acceptance: one request per case gives neither p50/p95 nor uncertainty, and scheduler capture can perturb timing. Both captures lost events (parent two chunks; candidate five chunks, with 10.11% sample loss reported). The capture-success flag records lifecycle completion, not lossless tracing. An actual sleeping thread was observed in `cold_scan_guard` → `RawMutex::lock_slow` → futex wait. This proves the new gate was exercised, but cannot identify the waiting request, its leader or exact wait duration. Missing stacks cannot establish absence of other waiting. Process-lifetime peak RSS was 5,266,653,184 → 5,192,507,392 bytes, not an independently measured request-phase peak.
+
+Retain the candidate as an unpublished intermediate experiment while evaluating this tradeoff. The CPU decrease does not offset the observed positive-query delays, and this pair does not establish their cause or resolve the scheduling risk. No full acceptance run or additional product mechanism is justified by these results alone. Raw responses, captures, original failed archive extraction and the regular-file extraction audit are retained in `/private/tmp/graphite-cold-mixed-preparation/`.
+
 ## Current cumulative native comparison
 
 Exact `904499906a7a8e68d84ead43ad533dac9097751b` was compared with accepted `a65c8cb6` using the unchanged trusted 5a70 driver and real64 inputs, in predeclared C1/B1/C2/B2 order. Both runs exited successfully. All 18,396 complete responses passed exact result, actual 64-graph scope, input/source identity, OOM and recovery checks. Each arm/cell contains 73 first-use, 146 warmup, 1,460 C4 pressure and 2,920 C1 isolated requests. Historical verdict functions give 73/73 warm p50 PASS and 73/73 tail PASS, without missing isolated evidence. First-use case verdicts are 58 PASS and 15 FAIL; this is process-first-use, not OS-cold or repeated-request percentiles.
