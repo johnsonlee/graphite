@@ -591,3 +591,59 @@ async fn get_node_all_kinds_match_original_http_responses() {
         );
     }
 }
+
+async fn subgraph_response(variant: &str, center: u32, depth: u32) -> (StatusCode, String) {
+    let response = router(get_node_fixture(variant)).oneshot(
+        axum::http::Request::builder()
+            .uri(format!("/api/graphs/standalone/subgraph?center={center}&depth={depth}&direction=outgoing"))
+            .body(Body::empty()).unwrap()).await.unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    (status, String::from_utf8(body.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn subgraph_rejects_consumed_malformed_frames_without_partial_nodes() {
+    for (center, depth) in [(2, 0), (0, 1)] {
+        let (status, body) = subgraph_response("frame", center, depth).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        let body: J = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["code"], "cypher_integrity_failed");
+        assert!(body.get("nodes").is_none());
+        assert!(body.get("edges").is_none());
+    }
+}
+
+#[tokio::test]
+async fn subgraph_rejects_consumed_invalid_string_ids_without_partial_nodes() {
+    for (center, depth) in [(2, 0), (0, 1)] {
+        let (status, body) = subgraph_response("sid", center, depth).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        let body: J = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["code"], "cypher_integrity_failed");
+        assert!(body.get("nodes").is_none());
+        assert!(body.get("edges").is_none());
+    }
+}
+
+#[tokio::test]
+async fn subgraph_preserves_absent_centers_good_json_and_depth_boundary() {
+    let (status, body) = subgraph_response("missing", 2, 0).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_str::<J>(&body).unwrap(),
+        json!({"nodes":[],"edges":[]})
+    );
+    let (status, body) = subgraph_response("good", 2, 0).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_str::<J>(&body).unwrap(),
+        json!({"nodes":[
+        {"id":2,"type":"StringConstant","value":"tested","label":"\"tested\""}],"edges":[]})
+    );
+    let good = subgraph_response("good", 0, 0).await;
+    assert_eq!(good.0, StatusCode::OK);
+    for variant in ["frame", "sid"] {
+        assert_eq!(subgraph_response(variant, 0, 0).await, good);
+    }
+}

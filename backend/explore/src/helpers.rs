@@ -116,7 +116,12 @@ impl Direction {
 
 /// Depth-first subgraph expansion. Edges are recorded even when the target is already
 /// visited or the node cap has been reached, matching the Kotlin traversal.
-pub fn build_subgraph(g: &Graph, center: NodeId, depth: i64, direction: Direction) -> J {
+pub fn build_subgraph(
+    g: &Graph,
+    center: NodeId,
+    depth: i64,
+    direction: Direction,
+) -> Result<J, NodeReadError<std::convert::Infallible>> {
     let mut nodes: Vec<J> = Vec::new();
     let mut edges: Vec<J> = Vec::new();
     let mut visited: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
@@ -128,8 +133,8 @@ pub fn build_subgraph(g: &Graph, center: NodeId, depth: i64, direction: Directio
         &mut nodes,
         &mut edges,
         &mut visited,
-    );
-    json!({ "nodes": nodes, "edges": edges })
+    )?;
+    Ok(json!({ "nodes": nodes, "edges": edges }))
 }
 
 fn visit(
@@ -140,17 +145,17 @@ fn visit(
     nodes: &mut Vec<J>,
     edges: &mut Vec<J>,
     visited: &mut std::collections::HashSet<NodeId>,
-) {
+) -> Result<(), NodeReadError<std::convert::Infallible>> {
     if nodes.len() >= MAX_SUBGRAPH_NODES || !visited.insert(id) || remaining < 0 {
-        return;
+        return Ok(());
     }
-    let node = match g.node(id) {
+    let node = match g.checked_node(id, || Ok::<_, std::convert::Infallible>(()))? {
         Some(n) => n,
-        None => return,
+        None => return Ok(()),
     };
     nodes.push(node_to_map(g, &node));
     if remaining <= 0 {
-        return;
+        return Ok(());
     }
     if direction.outgoing() {
         for e in g.outgoing(id) {
@@ -158,7 +163,7 @@ fn visit(
                 break;
             }
             edges.push(edge_to_map(&e));
-            visit(g, e.to, remaining - 1, direction, nodes, edges, visited);
+            visit(g, e.to, remaining - 1, direction, nodes, edges, visited)?;
         }
     }
     if direction.incoming() {
@@ -167,9 +172,10 @@ fn visit(
                 break;
             }
             edges.push(edge_to_map(&e));
-            visit(g, e.from, remaining - 1, direction, nodes, edges, visited);
+            visit(g, e.from, remaining - 1, direction, nodes, edges, visited)?;
         }
     }
+    Ok(())
 }
 
 /// `/api/overview` — class nodes sized by call-site count, edges by call weight.

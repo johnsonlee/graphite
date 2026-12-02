@@ -649,23 +649,7 @@ async fn node(State(s): St, AxPath((gid, id)): AxPath<(String, String)>) -> Resp
     {
         Ok(Some(n)) => ok_json(node_to_map(&l.graph, &n)),
         Ok(None) => text(StatusCode::NOT_FOUND, "Node not found"),
-        Err(error) => {
-            use graphite_storage::node::NodeReadError;
-            let error = match error {
-                NodeReadError::Invalid { node, reason } => CypherError::Integrity {
-                    graph: gid,
-                    node,
-                    reason,
-                },
-                NodeReadError::Unsupported { node, reason } => CypherError::UnsupportedData {
-                    graph: gid,
-                    node,
-                    reason,
-                },
-                NodeReadError::Control(never) => match never {},
-            };
-            cypher_error_response(&error, 0)
-        }
+        Err(error) => node_read_error_response(gid, error),
     }
 }
 
@@ -734,7 +718,10 @@ async fn subgraph(State(s): St, AxPath(gid): AxPath<String>, Query(q): Query<Par
         Some(d) => d,
         None => return text(StatusCode::BAD_REQUEST, "Invalid 'direction' parameter"),
     };
-    ok_json(build_subgraph(&l.graph, center, depth, direction))
+    match build_subgraph(&l.graph, center, depth, direction) {
+        Ok(body) => ok_json(body),
+        Err(error) => node_read_error_response(gid, error),
+    }
 }
 
 async fn graph_overview(
@@ -1456,6 +1443,27 @@ fn read_timeout(body: &str, q: &Params) -> Result<Option<u64>, Response> {
             _ => Err(error_json(StatusCode::BAD_REQUEST, BAD)),
         },
     }
+}
+
+fn node_read_error_response(
+    graph: String,
+    error: graphite_storage::node::NodeReadError<std::convert::Infallible>,
+) -> Response {
+    use graphite_storage::node::NodeReadError;
+    let error = match error {
+        NodeReadError::Invalid { node, reason } => CypherError::Integrity {
+            graph,
+            node,
+            reason,
+        },
+        NodeReadError::Unsupported { node, reason } => CypherError::UnsupportedData {
+            graph,
+            node,
+            reason,
+        },
+        NodeReadError::Control(never) => match never {},
+    };
+    cypher_error_response(&error, 0)
 }
 
 fn cypher_error_response(e: &CypherError, timeout_millis: u64) -> Response {
