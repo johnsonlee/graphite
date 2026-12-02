@@ -73,6 +73,18 @@ This is mixed diagnostic evidence, not acceptance: one request per case gives ne
 
 Retain the candidate as an unpublished intermediate experiment while evaluating this tradeoff. The CPU decrease does not offset the observed positive-query delays, and this pair does not establish their cause or resolve the scheduling risk. No full acceptance run or additional product mechanism is justified by these results alone. Raw responses, captures, original failed archive extraction and the regular-file extraction audit are retained in `/private/tmp/graphite-cold-mixed-preparation/`.
 
+### Uninstrumented cold-query check
+
+The fixed parent → candidate → candidate → parent sequence completed successfully (original session 46962), reusing the same binaries and four queries, each over all 64 graphs at concurrency four. Only profiler capture was removed. Independent audit verified all 16 complete oracle responses, source/input seals, PID/CPU arithmetic, recovery and permit release.
+
+| Boundary | Pair 1: parent → candidate | Pair 2: parent → candidate |
+| --- | --- | --- |
+| Dense / four properties | 31.443 → 46.412 ms (+14.969) | 12.365 → 69.806 ms (+57.441) |
+| Dense / name pair | 29.993 → 45.558 ms (+15.566) | 12.042 → 64.567 ms (+52.526) |
+| Batch server CPU | 8.08 → 4.93 s (−3.15) | 7.76 → 4.74 s (−3.02) |
+
+The lower CPU and slower dense positive-query observations recur in both orders. Keep the intermediate experiment and its evidence, but do not proceed directly to full acceptance: the scheduling risk remains open. These are two observations per case per revision, not repeated-request p50/p95. The 25 activity snapshots show unmatched host work and cannot establish exact overlap with the short request windows, so isolated causal attribution remains unproven. Parent1's Unix-clock phase duration is shorter than its enclosed monotonic request duration; that phase elapsed field is unreliable and is not used for performance conclusions. Monotonic request durations and CPU evidence remain separate, with no correction, sample replacement or retry. Evidence: `/private/tmp/graphite-cold-mixed-uninstrumented/`.
+
 ## Current cumulative native comparison
 
 Exact `904499906a7a8e68d84ead43ad533dac9097751b` was compared with accepted `a65c8cb6` using the unchanged trusted 5a70 driver and real64 inputs, in predeclared C1/B1/C2/B2 order. Both runs exited successfully. All 18,396 complete responses passed exact result, actual 64-graph scope, input/source identity, OOM and recovery checks. Each arm/cell contains 73 first-use, 146 warmup, 1,460 C4 pressure and 2,920 C1 isolated requests. Historical verdict functions give 73/73 warm p50 PASS and 73/73 tail PASS, without missing isolated evidence. First-use case verdicts are 58 PASS and 15 FAIL; this is process-first-use, not OS-cold or repeated-request percentiles.
