@@ -18,7 +18,7 @@ pub enum MetadataError {
 }
 
 mod checked;
-pub use checked::{CheckedAnnotations, CheckedOrigins, MetadataReadError};
+pub use checked::{CheckedAnnotations, CheckedMetadata, CheckedOrigins, MetadataReadError};
 mod comparison_ops;
 mod layout;
 #[cfg(test)]

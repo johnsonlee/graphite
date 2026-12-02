@@ -1,6 +1,6 @@
 use super::*;
 use crate::ast::Clause;
-use crate::engine::{QueryResult, Source};
+use crate::engine::{CancelToken, QueryResult, Source};
 use crate::materialize::materialize;
 use crate::parser::parse;
 use crate::CypherError;
@@ -753,4 +753,143 @@ fn selected_method_validation_propagates_control_before_invalid_sid() {
         },
     );
     assert!(matches!(result, Err(NodeReadError::Control("deadline"))));
+}
+
+#[test]
+fn bounded_method_fields_defer_deadlines_but_full_results_keep_exact_controls() {
+    use crate::engine::method_integrity::MethodRead;
+    use crate::value::MethodRef;
+    use graphite_storage::node::MethodStringField as Field;
+    let Some(graph) = fixture() else { return };
+    let ex = Executor::new(vec![source("g", Arc::new(graph))], false)
+        .with_cancel(CancelToken::with_timeout(0));
+    let method = MethodRef {
+        source: 0,
+        index: 0,
+    };
+    // An already elapsed but unsignalled deadline detects exact clock reads
+    // deterministically, without timing a workload or sleeping.
+    for read in [
+        MethodRead::Field(Field::DeclaringClass),
+        MethodRead::Field(Field::Name),
+        MethodRead::Field(Field::ReturnType),
+        MethodRead::Field(Field::ParameterTypes),
+        MethodRead::Signature,
+    ] {
+        assert!(ex.validate_method_read(method, read).is_ok());
+    }
+    assert_eq!(
+        ex.validate_result_nodes(&Value::list(vec![Value::list(vec![Value::Method(method)])])),
+        Err(CypherError::Timeout(0))
+    );
+}
+
+#[test]
+fn bounded_method_reads_preserve_signalled_control_and_error_precedence() {
+    use crate::engine::method_integrity::MethodRead;
+    use crate::value::MethodRef;
+    use graphite_storage::node::MethodStringField as Field;
+    let Some(mut graph) = fixture() else { return };
+    graph.metadata.methods[0].declaring_class = u32::MAX;
+    let graph = Arc::new(graph);
+    let method = MethodRef {
+        source: 0,
+        index: 0,
+    };
+    let expired = Executor::new(vec![source("g", graph.clone())], false)
+        .with_cancel(CancelToken::with_timeout(0));
+    assert!(expired
+        .validate_method_read(method, MethodRead::Field(Field::Name))
+        .is_ok());
+    assert_eq!(
+        expired.validate_method_read(method, MethodRead::Field(Field::DeclaringClass)),
+        Err(CypherError::Timeout(0)),
+        "a deadline still precedes corruption in a selected field"
+    );
+    let ordinary = Executor::new(vec![source("g", graph.clone())], false);
+    assert!(matches!(
+        ordinary.validate_method_read(method, MethodRead::Field(Field::DeclaringClass)),
+        Err(CypherError::Integrity { .. })
+    ));
+    let parent = CancelToken::new();
+    parent.cancel();
+    let cancelled = Executor::new(vec![source("g", graph)], false)
+        .with_cancel(CancelToken::child_with_limits(parent, 60_000, 100));
+    assert_eq!(
+        cancelled.validate_method_read(method, MethodRead::Field(Field::Name)),
+        Err(CypherError::Cancelled)
+    );
+}
+
+#[test]
+fn long_selected_method_parameters_retain_deadline_checks() {
+    use crate::engine::method_integrity::MethodRead;
+    use crate::value::MethodRef;
+    use graphite_storage::node::MethodStringField as Field;
+    let Some(mut graph) = fixture() else { return };
+    let valid = graph.methods()[0].declaring_class;
+    graph.metadata.methods[0].parameter_types = vec![valid; 1025];
+    let graph = Arc::new(graph);
+    let method = MethodRef {
+        source: 0,
+        index: 0,
+    };
+    for read in [
+        MethodRead::Signature,
+        MethodRead::Field(Field::ParameterTypes),
+    ] {
+        let ex = Executor::new(vec![source("g", graph.clone())], false)
+            .with_cancel(CancelToken::with_timeout(0));
+        assert!(
+            ex.validate_method_read(method, MethodRead::Field(Field::Name))
+                .is_ok(),
+            "an unselected parameter inventory is not consumed"
+        );
+        assert_eq!(
+            ex.validate_method_read(method, read),
+            Err(CypherError::Timeout(0))
+        );
+    }
+}
+
+#[test]
+fn scalar_procedure_result_cannot_publish_after_provider_cancellation() {
+    use crate::procedures::{ProcedureField, ProcedureRegistry, ProcedureSignature, ProcedureType};
+    for timeout in [false, true] {
+        let cancel = CancelToken::new();
+        let provider_cancel = cancel.clone();
+        let mut registry = ProcedureRegistry::new();
+        registry
+            .register(
+                ProcedureSignature {
+                    name: "app.finish".into(),
+                    inputs: vec![],
+                    outputs: vec![ProcedureField {
+                        name: "value".into(),
+                        value_type: ProcedureType::Integer,
+                        nullable: false,
+                    }],
+                },
+                move |_| {
+                    if timeout {
+                        provider_cancel.timeout(17);
+                    } else {
+                        provider_cancel.cancel();
+                    }
+                    Ok(vec![vec![Value::Int(7)]])
+                },
+            )
+            .unwrap();
+        let ex = Executor::new(vec![], false)
+            .with_cancel(cancel)
+            .with_procedures(Arc::new(registry));
+        assert_eq!(
+            ex.execute("CALL app.finish()", None).unwrap_err(),
+            if timeout {
+                CypherError::Timeout(17)
+            } else {
+                CypherError::Cancelled
+            }
+        );
+    }
 }

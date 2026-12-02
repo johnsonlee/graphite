@@ -1045,12 +1045,17 @@ impl ScanPlan {
                 {
                     continue;
                 }
+                let annotation_dictionary_ordered = tag == TAG_ANNOTATION_NODE
+                    && graph
+                        .strings()
+                        .try_canonical_dictionary(|| ex.cancel.integrity_checkpoint())?;
                 contextual_plan = tag_plan(
                     &self.tree,
                     tag,
                     &|key| {
                         if tag == TAG_ANNOTATION_NODE {
-                            !matches!(key, "name" | "class" | "member" | "values")
+                            annotation_dictionary_ordered
+                                && !matches!(key, "name" | "class" | "member" | "values")
                                 && graph.strings().index_of(key).is_none()
                         } else {
                             match key {

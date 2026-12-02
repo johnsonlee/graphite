@@ -124,12 +124,16 @@ impl GraphLease {
 pub(crate) struct RegisteredGraph {
     served: Arc<ServedGraph>,
     pub(crate) adjacency: Arc<CheckedAdjacency>,
+    pub(crate) metadata: Arc<graphite_storage::metadata::CheckedMetadata>,
 }
 
 impl RegisteredGraph {
     fn new(served: Arc<ServedGraph>) -> Self {
         Self {
             adjacency: Arc::new(CheckedAdjacency::new(served.graph.clone())),
+            metadata: Arc::new(graphite_storage::metadata::CheckedMetadata::new(
+                served.graph.clone(),
+            )),
             served,
         }
     }
@@ -621,6 +625,15 @@ mod tests {
         let generation = initial.generation;
         let old_graph = Arc::downgrade(&initial.graph);
         let old_lease = registry.query_graph("g").unwrap().unwrap();
+        let old_metadata = old_lease.metadata.clone();
+        assert!(Arc::ptr_eq(
+            &old_metadata,
+            &registry.query_graph("g").unwrap().unwrap().metadata
+        ));
+        assert!(old_metadata
+            .annotations("absent", "member")
+            .unwrap()
+            .is_empty());
         let (sources, old_owners) = registry.acquire_all_sources();
         drop(initial);
         let replacement = registry.load("g", &path, None).unwrap();
@@ -633,6 +646,12 @@ mod tests {
             Some(&replacement.generation)
         );
         let (fresh, fresh_owners) = registry.acquire_all_sources();
+        let fresh_metadata = registry.query_graph("g").unwrap().unwrap().metadata;
+        assert!(!Arc::ptr_eq(&fresh_metadata, &old_metadata));
+        assert!(old_metadata
+            .annotations("absent", "member")
+            .unwrap()
+            .is_empty());
         assert!(!Arc::ptr_eq(&fresh_owners[0], &old_owners[0]));
         assert!(Arc::ptr_eq(&old_lease.adjacency, &old_owners[0]));
         assert!(Arc::ptr_eq(&fresh[0].graph, &replacement.graph));
@@ -646,6 +665,11 @@ mod tests {
         drop(sources);
         drop(old_owners);
         assert!(
+            old_graph.upgrade().is_some(),
+            "metadata owner pins the retired graph"
+        );
+        drop(old_metadata);
+        assert!(
             old_graph.upgrade().is_none(),
             "Retired graph releases with last source"
         );
@@ -654,6 +678,10 @@ mod tests {
         assert!(registry.acquire("g").unwrap().is_none());
         assert!(Arc::ptr_eq(&fresh[0].graph, &removed.graph));
         registry.restore(removed);
+        assert!(!Arc::ptr_eq(
+            &fresh_metadata,
+            &registry.query_graph("g").unwrap().unwrap().metadata
+        ));
         let (restored, restored_owners) = registry.acquire_all_sources();
         assert!(
             !Arc::ptr_eq(&restored_owners[0], &fresh_owners[0]),

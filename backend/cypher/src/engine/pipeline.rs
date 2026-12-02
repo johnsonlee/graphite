@@ -378,6 +378,9 @@ impl Executor {
         for row in &mut res.rows {
             row.retain(|k, _| !is_internal_key(k) || k == INTERNAL_PROVENANCE_KEY);
         }
+        // Bounded scalar metadata reads use the enclosing query's deadline.
+        // A provider can also signal cancellation after the last scan tick.
+        self.cancel.integrity_checkpoint()?;
         Ok(res)
     }
 

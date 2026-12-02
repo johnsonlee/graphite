@@ -257,6 +257,17 @@ fn display_oracle(mut full: IndexMap<String, Value>, local: bool) -> IndexMap<St
 }
 
 fn assert_views(g: &Graph, node: &Node) {
+    // Actual generated map keys are the lower bound of applicability, even
+    // when the corresponding stored value happens to be null.
+    for cross in [false, true] {
+        for key in node_properties(g, node).keys() {
+            assert!(
+                property_may_exist(node.tag(), key, cross),
+                "tag {} key {key} cross {cross}",
+                node.tag()
+            );
+        }
+    }
     assert_eq!(
         node_keys(g, node),
         node_properties(g, node).into_keys().collect::<Vec<_>>(),
@@ -758,6 +769,10 @@ fn display_and_result_filter_oracle_covers_every_node_kind() {
             values: vec![(ty, AnyValue::Int(7)), (name, AnyValue::Null)],
         },
     ];
+    let layouts: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../schema/legacy-nodes.json")).unwrap();
+    let public: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../schema/legacy-public-nodes.json")).unwrap();
     let mut tags = std::collections::BTreeSet::new();
     for (id, kind) in kinds.into_iter().enumerate() {
         let node = Node {
@@ -765,6 +780,57 @@ fn display_and_result_filter_oracle_covers_every_node_kind() {
             kind,
         };
         tags.insert(node.tag());
+        // Read getter-only and nullable/declaration keys from the canonical
+        // public model, not a second handwritten list of property names.
+        let layout = layouts
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["tag"].as_u64() == Some(u64::from(node.tag())))
+            .unwrap();
+        let binding = public["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["node"] == layout["name"])
+            .unwrap();
+        let mut keys = binding["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|property| property["key"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        keys.extend([
+            public["common"]["scalarId"].as_str().unwrap(),
+            public["common"]["typeFallback"].as_str().unwrap(),
+        ]);
+        if binding["declaration"].as_bool() == Some(true) {
+            keys.extend(
+                public["common"]["declarationProperties"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(String::as_str),
+            );
+        }
+        for cross in [false, true] {
+            for key in keys.iter().copied().chain(
+                public["common"]["qualifiedKeys"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|_| cross)
+                    .map(|key| key.as_str().unwrap()),
+            ) {
+                assert!(
+                    property_may_exist(node.tag(), key, cross),
+                    "tag {} getter {key} cross {cross}",
+                    node.tag()
+                );
+                // Exercise the actual scalar getter as well as its schema key.
+                let _ = node_property(&g, &node, key);
+            }
+        }
         assert_views(&g, &node);
         if matches!(node.kind, NodeKind::LocalVariable { .. }) {
             assert_eq!(
@@ -781,7 +847,7 @@ fn display_and_result_filter_oracle_covers_every_node_kind() {
             );
         }
     }
-    assert_eq!(tags, (0..17).collect());
+    assert_eq!(tags, (0..TAG_COUNT as u8).collect());
 }
 
 #[test]

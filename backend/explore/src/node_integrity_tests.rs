@@ -1102,3 +1102,115 @@ async fn explorer_annotation_endpoint_selection_propagates_typed_errors() {
         }
     }
 }
+
+fn overview_fixture(variant: &str) -> (Fixture, Arc<AppState>) {
+    let (root, initial) = c4_main_fixture(match variant {
+        "frame" => "frame",
+        "sid" => "sid",
+        _ => "good",
+    });
+    if !variant.starts_with("cached") {
+        assert!(initial
+            .registry
+            .acquire("standalone")
+            .unwrap()
+            .unwrap()
+            .graph
+            .class_overview
+            .is_none());
+        return (root, initial);
+    }
+    drop(initial);
+    let graph = graphite_storage::Graph::load(&root.0).unwrap();
+    let main = graph.strings().index_of("example.app.Main").unwrap() as i32;
+    let worker = graph.strings().index_of("example.app.Worker").unwrap() as i32;
+    drop(graph);
+    let second = if variant == "cached-unselected" {
+        i32::MAX
+    } else {
+        worker
+    };
+    let first = if variant == "cached-class" {
+        i32::MAX
+    } else {
+        main
+    };
+    let mut words = vec![0x4752_4f00, 1, 2, first, 1, second, 1];
+    if variant == "cached-unselected" {
+        words.push(0);
+    } else {
+        words.extend([
+            1,
+            main,
+            if variant == "cached-edge" {
+                i32::MAX
+            } else {
+                worker
+            },
+            1,
+        ]);
+    }
+    let bytes: Vec<_> = words.into_iter().flat_map(i32::to_be_bytes).collect();
+    std::fs::write(root.0.join("graph.classoverview"), bytes).unwrap();
+    let state = Arc::new(AppState::new(
+        Arc::new(GraphRegistry::new(root.0.clone(), LoadMode::Mapped)),
+        Arc::new(CypherGuard::new(2, 60_000)),
+        "test".into(),
+        false,
+    ));
+    state.registry.load("standalone", &root.0, None).unwrap();
+    (root, state)
+}
+
+async fn overview_response(state: Arc<AppState>, uri: &str) -> (StatusCode, J) {
+    let response = router(state)
+        .oneshot(
+            axum::http::Request::builder()
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test]
+async fn overview_rejects_consumed_corruption_without_partial_grouped_success() {
+    for variant in ["frame", "sid", "cached-class", "cached-edge"] {
+        let (_fixture, state) = overview_fixture(variant);
+        for uri in ["/api/graphs/standalone/overview", "/api/overview"] {
+            let (status, body) = overview_response(state.clone(), uri).await;
+            assert_eq!(
+                status,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{variant} {uri}: {body}"
+            );
+            assert_eq!(body["code"], "cypher_integrity_failed", "{body}");
+            assert!(
+                body.get("nodes").is_none() && body.get("results").is_none(),
+                "{body}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn overview_preserves_cached_fallback_answers_and_unconsumed_class_rows() {
+    let expected = json!({"nodes":[
+        {"id":"example.app.Main","type":"Class","label":"Main","fullName":"example.app.Main","callSites":1},
+        {"id":"example.app.Worker","type":"Class","label":"Worker","fullName":"example.app.Worker","callSites":1}
+    ],"edges":[{"from":"example.app.Main","to":"example.app.Worker","type":"Call","weight":1}]});
+    for variant in ["good", "cached-good"] {
+        let (_fixture, state) = overview_fixture(variant);
+        let (status, body) = overview_response(state, "/api/graphs/standalone/overview").await;
+        assert_eq!(status, StatusCode::OK, "{variant}: {body}");
+        assert_eq!(body, expected, "{variant}");
+    }
+    let (_fixture, state) = overview_fixture("cached-unselected");
+    let (status, body) = overview_response(state, "/api/graphs/standalone/overview?limit=1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"nodes":[expected["nodes"][0]],"edges":[]}));
+}

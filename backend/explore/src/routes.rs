@@ -761,7 +761,10 @@ async fn graph_overview(
         DEFAULT_OVERVIEW_LIMIT,
         MAX_OVERVIEW_LIMIT,
     );
-    ok_json(build_class_overview(&l.graph, limit))
+    match build_class_overview(&l.graph, limit) {
+        Ok(body) => ok_json(body),
+        Err(error) => node_read_error_response(gid, error),
+    }
 }
 
 async fn all_overview(State(s): St, Query(q): Query<Params>) -> Response {
@@ -772,11 +775,13 @@ async fn all_overview(State(s): St, Query(q): Query<Params>) -> Response {
         MAX_OVERVIEW_LIMIT,
     );
     let limits = distributed_limits(leases.len(), total);
-    let results: Vec<J> = leases
-        .iter()
-        .zip(limits)
-        .map(|(l, lim)| grouped(&l.id, build_class_overview(&l.graph, lim)))
-        .collect();
+    let mut results = Vec::with_capacity(leases.len());
+    for (l, lim) in leases.iter().zip(limits) {
+        match build_class_overview(&l.graph, lim) {
+            Ok(body) => results.push(grouped(&l.id, body)),
+            Err(error) => return node_read_error_response(l.id.to_string(), error),
+        }
+    }
     ok_json(grouped_envelope(leases.len(), results))
 }
 
@@ -785,9 +790,10 @@ async fn graph_annotations(
     AxPath(gid): AxPath<String>,
     Query(q): Query<Params>,
 ) -> Response {
-    let l = match lease(&s, &gid) {
-        Ok(l) => l,
-        Err(r) => return r,
+    let l = match s.registry.query_graph(&gid) {
+        Ok(Some(l)) => l,
+        Ok(None) => return error_json(StatusCode::NOT_FOUND, &format!("Graph not loaded: {gid}")),
+        Err(e) => return error_json(StatusCode::BAD_REQUEST, &e),
     };
     match annotations_payload(&l, &q) {
         Ok(v) => ok_json(v),
@@ -796,7 +802,7 @@ async fn graph_annotations(
 }
 
 async fn all_annotations(State(s): St, Query(q): Query<Params>) -> Response {
-    let leases = s.registry.acquire_all();
+    let leases = s.registry.query_graphs();
     let mut results = Vec::with_capacity(leases.len());
     for l in &leases {
         match annotations_payload(l, &q) {
@@ -808,7 +814,7 @@ async fn all_annotations(State(s): St, Query(q): Query<Params>) -> Response {
 }
 
 #[allow(clippy::result_large_err)]
-fn annotations_payload(l: &GraphLease, q: &Params) -> Result<J, Response> {
+fn annotations_payload(l: &RegisteredGraph, q: &Params) -> Result<J, Response> {
     let class = match q.get("class") {
         Some(c) => c,
         None => return Err(text(StatusCode::BAD_REQUEST, "Missing 'class' parameter")),
@@ -819,10 +825,10 @@ fn annotations_payload(l: &GraphLease, q: &Params) -> Result<J, Response> {
     };
     let mut out = Map::new();
     let annotations = l
-        .graph
-        .checked_annotations()
+        .metadata
+        .annotations(class, member)
         .map_err(|e| node_read_error_response(l.id.to_string(), e))?;
-    for (fqn, attrs) in annotations.get(class, member) {
+    for (fqn, attrs) in annotations {
         let mut inner = Map::new();
         for (k, v) in attrs {
             l.graph

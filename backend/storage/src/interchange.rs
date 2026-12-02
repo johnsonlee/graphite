@@ -1008,6 +1008,56 @@ mod tests {
     }
 
     #[test]
+    fn pinned_annotation_domain_reuses_success_without_consuming_other_values() {
+        use crate::metadata::CheckedMetadata;
+        use std::sync::Arc;
+        let (_root, mut graph) = metadata_lookup_graph(&["a#x", "a#x", "Fqn", "b#x"]);
+        graph.metadata.member_annotations = vec![
+            (0, vec![(u32::MAX, vec![])]),
+            (1, vec![(2, vec![])]),
+            (3, vec![(u32::MAX, vec![])]),
+        ];
+        let mut graph = Arc::new(graph);
+        let owner = CheckedMetadata::new(graph.clone());
+        assert_eq!(owner.annotation_builds(), 0);
+        assert_eq!(owner.annotations("a", "x").unwrap()[0].0, 2);
+        assert_eq!(owner.annotation_builds(), 1);
+        assert!(owner.annotations("absent", "x").unwrap().is_empty());
+        assert_eq!(owner.annotations("a", "x").unwrap()[0].0, 2);
+        assert_eq!(
+            owner.annotation_builds(),
+            1,
+            "warm lookups do not rebuild keys"
+        );
+        assert!(
+            Arc::get_mut(&mut graph).is_none(),
+            "the proof pins immutable metadata"
+        );
+        drop(owner);
+        Arc::get_mut(&mut graph)
+            .unwrap()
+            .metadata
+            .member_annotations[1]
+            .1[0]
+            .0 = 0;
+        let replacement = CheckedMetadata::new(graph);
+        assert_eq!(replacement.annotations("a", "x").unwrap()[0].0, 0);
+        assert_eq!(replacement.annotation_builds(), 1);
+    }
+
+    #[test]
+    fn pinned_annotation_domain_does_not_publish_failed_keys() {
+        use crate::metadata::CheckedMetadata;
+        let (_root, mut graph) = metadata_lookup_graph(&["a#x"]);
+        graph.metadata.member_annotations = vec![(0, vec![]), (u32::MAX, vec![])];
+        let owner = CheckedMetadata::new(std::sync::Arc::new(graph));
+        for expected_builds in 1..=2 {
+            assert!(owner.annotations("a", "x").is_err());
+            assert_eq!(owner.annotation_builds(), expected_builds);
+        }
+    }
+
+    #[test]
     fn checked_metadata_lookup_domain_and_literal_consumption_are_distinct() {
         let (_root, mut graph) = metadata_lookup_graph(&["a#x"]);
         graph.metadata.class_origins = vec![(u32::MAX, 0)];

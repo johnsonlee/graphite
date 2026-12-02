@@ -179,7 +179,10 @@ fn visit(
 }
 
 /// `/api/overview` — class nodes sized by call-site count, edges by call weight.
-pub fn build_class_overview(g: &Graph, limit: i64) -> J {
+pub fn build_class_overview(
+    g: &Graph,
+    limit: i64,
+) -> Result<J, graphite_storage::metadata::MetadataReadError> {
     let limit = limit.max(0) as usize;
     match g.class_overview.as_ref() {
         Some(o) => {
@@ -187,24 +190,19 @@ pub fn build_class_overview(g: &Graph, limit: i64) -> J {
                 .classes
                 .iter()
                 .take(limit)
-                .map(|(s, c)| (g.str(*s).to_string(), *c))
-                .collect();
+                .map(|(s, c)| Ok((g.metadata_string(*s)?.to_string(), *c)))
+                .collect::<Result<_, graphite_storage::metadata::MetadataReadError>>()?;
             let top: std::collections::HashSet<&str> =
                 classes.iter().map(|(c, _)| c.as_str()).collect();
-            let edges: Vec<J> = o
-                .edges
-                .iter()
-                .filter_map(|(from, to, count)| {
-                    let f = g.str(*from);
-                    let t = g.str(*to);
-                    if top.contains(f) && top.contains(t) {
-                        Some(json!({"from": f, "to": t, "type": "Call", "weight": count}))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            overview_json(classes, edges)
+            let mut edges = Vec::new();
+            for (from, to, count) in &o.edges {
+                let f = g.metadata_string(*from)?;
+                let t = g.metadata_string(*to)?;
+                if top.contains(f) && top.contains(t) {
+                    edges.push(json!({"from": f, "to": t, "type": "Call", "weight": count}));
+                }
+            }
+            Ok(overview_json(classes, edges))
         }
         None => build_class_overview_from_call_sites(g, limit),
     }
@@ -226,7 +224,10 @@ fn overview_json(classes: Vec<(String, i32)>, edges: Vec<J>) -> J {
     json!({ "nodes": nodes, "edges": edges })
 }
 
-fn build_class_overview_from_call_sites(g: &Graph, limit: usize) -> J {
+fn build_class_overview_from_call_sites(
+    g: &Graph,
+    limit: usize,
+) -> Result<J, graphite_storage::metadata::MetadataReadError> {
     use std::collections::HashMap;
     let mut class_counts: HashMap<String, i32> = HashMap::new();
     let mut edge_counts: HashMap<(String, String), i32> = HashMap::new();
@@ -235,10 +236,21 @@ fn build_class_overview_from_call_sites(g: &Graph, limit: usize) -> J {
         .iter()
         .take(MAX_OVERVIEW_CALL_SITES)
     {
-        let s = match g.call_site_strings(id) {
-            Some(s) => s,
-            None => continue,
+        let missing = || NodeReadError::Invalid {
+            node: Some(id),
+            reason: "overview posting references a missing node".into(),
         };
+        let tag = g
+            .checked_endpoint_kind(id, || Ok(()), || Ok(()))?
+            .ok_or_else(missing)?;
+        // A historical posting may refer to a replacement of another kind.
+        if tag != TAG_CALL_SITE_NODE {
+            continue;
+        }
+        if !g.validate_node_record(id, || Ok(()))? {
+            return Err(missing());
+        }
+        let s = g.call_site_strings(id).ok_or_else(missing)?;
         let caller = g.str(s.caller_class).to_string();
         let callee = g.str(s.callee_class).to_string();
         increment_bounded(&mut class_counts, caller.clone(), MAX_OVERVIEW_CLASSES);
@@ -260,7 +272,7 @@ fn build_class_overview_from_call_sites(g: &Graph, limit: usize) -> J {
         .into_iter()
         .map(|((f, t), c)| json!({"from": f, "to": t, "type": "Call", "weight": c}))
         .collect();
-    overview_json(classes, edges)
+    Ok(overview_json(classes, edges))
 }
 
 /// Only add a new key while under the cap; existing keys always increment.
