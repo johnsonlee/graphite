@@ -49,7 +49,8 @@ fn certified_dense_prefix_refills_in_order_and_keeps_the_original_fallbacks() {
         .unwrap();
     let mut cold = CallSiteStream::new(graph, &cold_plan, plan.small_bounded_prefix).unwrap();
     assert_eq!(cold.next(&ex).unwrap(), Some(ids[0]));
-    assert_eq!(cold.offset, ids.len().min(SWEEP_CHUNK));
+    assert!(cold_plan.no_prefilter && cold_plan.call_site_candidates.is_none());
+    assert_eq!(cold.offset, MERGE_FIRST_CHUNK);
     assert!(!graph.call_site_scalars_certified());
     assert!(graph
         .call_site_scalar_records_valid(|| ex.cancel.check())
@@ -90,10 +91,60 @@ fn certified_dense_prefix_refills_in_order_and_keeps_the_original_fallbacks() {
     );
     source.dense_indexed_or = false;
     source.no_prefilter = true;
+    source.call_site_candidates = Some(Candidates::Nodes(ids.to_vec()));
     assert_eq!(
         CallSiteStream::new(graph, &source, true).unwrap().want,
         SWEEP_CHUNK
     );
+    source.call_site_candidates = None;
+    let mut raw = CallSiteStream::new(graph, &source, true).unwrap();
+    assert_eq!(raw.want, MERGE_FIRST_CHUNK);
+    for &id in &ids[..MERGE_FIRST_CHUNK] {
+        assert_eq!(raw.next(&ex).unwrap(), Some(id));
+    }
+    assert_eq!(raw.offset, MERGE_FIRST_CHUNK);
+    assert_eq!(raw.next(&ex).unwrap(), Some(ids[MERGE_FIRST_CHUNK]));
+    assert_eq!(raw.offset, MERGE_FIRST_CHUNK * 3);
+    for bound in [None, Some(0), Some(MERGE_FIRST_CHUNK + 1), Some(usize::MAX)] {
+        plan.set_bounded_prefix(&ex, bound);
+        assert!(!plan.small_bounded_prefix);
+        assert_eq!(
+            CallSiteStream::new(graph, &source, plan.small_bounded_prefix)
+                .unwrap()
+                .want,
+            SWEEP_CHUNK
+        );
+    }
+    plan.relaxed = true;
+    plan.set_bounded_prefix(&ex, Some(1));
+    assert!(!plan.small_bounded_prefix);
+    assert_eq!(
+        CallSiteStream::new(graph, &source, plan.small_bounded_prefix)
+            .unwrap()
+            .want,
+        SWEEP_CHUNK
+    );
+    plan.relaxed = false;
+    for inherited in [false, true] {
+        let budget = CancelToken::child_with_limits(CancelToken::new(), 60_000, 100);
+        let token = if inherited {
+            Arc::new(CancelToken {
+                parent: Some(budget),
+                ..CancelToken::default()
+            })
+        } else {
+            budget
+        };
+        let budgeted = Executor::single("budgeted", ex.sources[0].graph.clone()).with_cancel(token);
+        plan.set_bounded_prefix(&budgeted, Some(1));
+        assert!(!plan.small_bounded_prefix);
+        assert_eq!(
+            CallSiteStream::new(graph, &source, plan.small_bounded_prefix)
+                .unwrap()
+                .want,
+            SWEEP_CHUNK
+        );
+    }
 }
 
 #[test]

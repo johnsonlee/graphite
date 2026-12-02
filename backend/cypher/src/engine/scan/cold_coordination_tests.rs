@@ -175,7 +175,7 @@ fn cold_scan_waiter_reuses_completed_scheduling_after_actual_contention() {
 
 #[test]
 fn cold_scan_completion_is_scheduling_only_and_partial_owners_can_retry() {
-    let (_saved, graph) = fixture_with_calls(SWEEP_CHUNK + 1, false, true);
+    let (_saved, graph) = fixture_with_calls(MERGE_FIRST_CHUNK + 1, false, true);
     let owner = Arc::new(CheckedAdjacency::new(graph.clone()));
     drop(owner.cold_scan_guard(|| Ok(())).unwrap().unwrap());
     assert!(owner.cold_scan_guard(|| Ok(())).unwrap().is_some());
@@ -196,7 +196,7 @@ fn cold_scan_completion_is_scheduling_only_and_partial_owners_can_retry() {
 
 #[test]
 fn cold_scan_releases_before_reentrant_emit_and_keeps_prefix_laziness() {
-    let (_saved, graph) = fixture_records(SWEEP_CHUNK + 2, true, false, SWEEP_CHUNK);
+    let (_saved, graph) = fixture_records(MERGE_FIRST_CHUNK + 2, true, false, MERGE_FIRST_CHUNK);
     let owner = Arc::new(CheckedAdjacency::new(graph.clone()));
     let ex = executor(&graph, &owner);
     let checks = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -225,12 +225,12 @@ fn cold_scan_releases_before_reentrant_emit_and_keeps_prefix_laziness() {
             nested_ids.push(node.id);
             Ok(false)
         })?);
-        assert_eq!(nested_ids, [SWEEP_CHUNK as u32 + 1]);
+        assert_eq!(nested_ids, [MERGE_FIRST_CHUNK as u32 + 1]);
         Ok(false)
     })
     .unwrap());
     GATE_CHECK.with_borrow_mut(|hook| *hook = None);
-    assert_eq!(emitted, [SWEEP_CHUNK as u32 + 1]);
+    assert_eq!(emitted, [MERGE_FIRST_CHUNK as u32 + 1]);
     assert!(owner.cold_scan_guard(|| Ok(())).unwrap().is_some());
     // A later full read consumes the damaged second call and must still fail.
     for _ in 0..2 {
@@ -244,7 +244,7 @@ fn cold_scan_releases_before_reentrant_emit_and_keeps_prefix_laziness() {
 
 #[test]
 fn cold_scan_generation_ownership_and_work_budget_fallback_remain_independent() {
-    let (_saved, graph) = fixture_with_calls(SWEEP_CHUNK + 1, false, false);
+    let (_saved, graph) = fixture_with_calls(MERGE_FIRST_CHUNK + 1, false, false);
     let owner = Arc::new(CheckedAdjacency::new(graph.clone()));
     let held = owner.cold_scan_guard(|| Ok(())).unwrap().unwrap();
     let ordinary = executor(&graph, &owner);
@@ -260,7 +260,7 @@ fn cold_scan_generation_ownership_and_work_budget_fallback_remain_independent() 
         )),
         Err(CypherError::BudgetExceeded(0))
     ));
-    let (_other_saved, other_graph) = fixture_with_calls(SWEEP_CHUNK + 1, false, false);
+    let (_other_saved, other_graph) = fixture_with_calls(MERGE_FIRST_CHUNK + 1, false, false);
     let mismatched = executor(&other_graph, &owner).with_cancel(CancelToken::with_timeout(1_000));
     assert!(sweep(&mismatched, "missing", &mut |_, _, _| panic!("no match")).unwrap());
     drop(held);
@@ -306,7 +306,7 @@ fn cold_scan_short_positive_never_waits_on_an_occupied_gate() {
 
 #[test]
 fn cold_scan_waits_only_after_the_initial_batch_and_cancellation_can_retry() {
-    let (_saved, graph) = fixture_with_calls(SWEEP_CHUNK + 1, false, false);
+    let (_saved, graph) = fixture_with_calls(MERGE_FIRST_CHUNK + 1, false, false);
     let owner = Arc::new(CheckedAdjacency::new(graph.clone()));
     let held = owner.cold_scan_guard(|| Ok(())).unwrap().unwrap();
     let token = CancelToken::new();
@@ -327,14 +327,14 @@ fn cold_scan_waits_only_after_the_initial_batch_and_cancellation_can_retry() {
                         // has neither been decoded nor granted a semantic proof.
                         assert!(proof_graph
                             .validate_traversal_node(
-                                SWEEP_CHUNK as u32,
+                                MERGE_FIRST_CHUNK as u32,
                                 || Ok(()),
                                 || Err("unexpected cold read")
                             )
                             .unwrap());
                         assert!(matches!(
                             proof_graph.validate_traversal_node(
-                                SWEEP_CHUNK as u32 + 1,
+                                MERGE_FIRST_CHUNK as u32 + 1,
                                 || Ok(()),
                                 || Err("still cold")
                             ),

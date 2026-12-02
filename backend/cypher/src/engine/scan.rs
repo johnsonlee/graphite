@@ -1361,9 +1361,11 @@ impl<'a> CallSiteStream<'a> {
         if slice.is_none() && merge.is_none() {
             return None;
         }
-        // A dense raw sweep normally touches its whole first chunk, including malformed
-        // late records. Only a previously completed proof permits omitting that tail.
+        // A filtering sweep touches its whole chunk, including malformed late
+        // records. A no-prefilter slice only copies IDs; selected occurrences
+        // retain their checked reads in the merged sweep before any emission.
         let want = if merge.is_some()
+            || (small_prefix && indexed.is_none() && sp.no_prefilter)
             || (small_prefix && sp.dense_indexed_or && graph.call_site_scalars_certified())
         {
             MERGE_FIRST_CHUNK

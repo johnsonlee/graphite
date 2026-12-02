@@ -106,6 +106,12 @@ Benefit is inconsistent, so this remains an unaccepted intermediate candidate; n
 
 The actual input inventory also exposes a weak boundary choice: 28 of 64 graphs have at most 65,536 CallSites. Initial batches contain 3,983,916 of 5,051,914 CallSite occurrences (78.86%), before this candidate can coordinate their remaining work. This is a source/inventory coverage result, not an attribution of CPU seconds. The added warm-scan branch remains a separate validation obligation; previous warm passes do not cover it. No resource limit or accepted-baseline obligation changes.
 
+### Bounded raw-ID prefix candidate
+
+Attempt 102 reuses the existing 256-entry adaptive first batch only for bounded, unindexed, no-prefilter scans. That path copies IDs and validates each selected occurrence later; indexed/filtering proof rules are unchanged. The existing deferred gate can therefore coordinate the next batch after 256 occurrences, unless a result callback has already permanently disabled it. No new lock, cache, timeout, batch constant or work budget is introduced. Refill cancellation checks become earlier/more frequent; this does not promise identical race timing.
+
+The 7 coordination and 21 dense-prefix focused tests passed. Full gate 88338 passed 482 Cypher and 197 Explore unit tests, 62 integration tests, strict four-package Clippy and formatting; both zero-test doc suites completed. Source hashes matched before and after, with no failures or ignored tests. Tests retain malformed-tail, merged-order, cancellation, generation and acquired-guard reentry coverage and verify the actual 256/257 boundary. Evidence: `/private/tmp/graphite-small-prefix-gate/`. This candidate has no performance evidence yet; previous results do not establish its acceptance.
+
 ## Current cumulative native comparison
 
 Exact `904499906a7a8e68d84ead43ad533dac9097751b` was compared with accepted `a65c8cb6` using the unchanged trusted 5a70 driver and real64 inputs, in predeclared C1/B1/C2/B2 order. Both runs exited successfully. All 18,396 complete responses passed exact result, actual 64-graph scope, input/source identity, OOM and recovery checks. Each arm/cell contains 73 first-use, 146 warmup, 1,460 C4 pressure and 2,920 C1 isolated requests. Historical verdict functions give 73/73 warm p50 PASS and 73/73 tail PASS, without missing isolated evidence. First-use case verdicts are 58 PASS and 15 FAIL; this is process-first-use, not OS-cold or repeated-request percentiles.
