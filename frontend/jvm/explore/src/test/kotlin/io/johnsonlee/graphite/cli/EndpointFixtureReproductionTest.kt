@@ -4,6 +4,7 @@ import io.johnsonlee.graphite.core.CallEdge
 import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.DataFlowEdge
 import io.johnsonlee.graphite.core.DataFlowKind
+import io.johnsonlee.graphite.core.LegacyStorageFormat
 import io.johnsonlee.graphite.core.IntConstant
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.core.StringConstant
@@ -13,6 +14,8 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.HexFormat
 import java.util.zip.ZipFile
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -54,6 +57,33 @@ internal class EndpointFixtureReproductionTest : ExploreCommandTestSupport() {
         }
     }
 
+    private fun restoreHistoricalFormat(dir: Path) {
+        // These archives predate format 4. Assemble their format-3 fixture before
+        // corrupting endpoints; keep their independent byte oracle unchanged.
+        fun layoutDigest() = HexFormat.of().formatHex(
+            MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(dir.resolve("graph.nodedata")))
+        )
+        val propertiesPath = dir.resolve("forward.properties")
+        val properties = Files.readString(propertiesPath)
+        val currentBinding = "graphite.nodeLayout.sha256=${layoutDigest()}"
+        assertEquals(1, properties.lineSequence().count { it == currentBinding })
+        val headers = mapOf(
+            "metadata" to 'M', "nodedata" to 'N', "nodeindex" to 'I', "nodeoffsets" to 'L',
+            "typeindex" to 'T', "comparisons" to 'C', "classoverview" to 'O'
+        )
+        for ((name, magic) in headers) {
+            val path = dir.resolve("graph.$name")
+            val bytes = Files.readAllBytes(path)
+            assertContentEquals(
+                byteArrayOf('G'.code.toByte(), 'R'.code.toByte(), magic.code.toByte(), LegacyStorageFormat.CURRENT_VERSION.toByte()),
+                bytes.copyOfRange(0, 4), name
+            )
+            bytes[3] = 3
+            Files.write(path, bytes)
+        }
+        Files.writeString(propertiesPath, properties.replace(currentBinding, "graphite.nodeLayout.sha256=${layoutDigest()}"))
+    }
+
     private fun produce(variant: String, dir: Path) {
         val data = DefaultGraph.Builder().apply {
             addNode(IntConstant(NodeId(0), 7))
@@ -69,6 +99,7 @@ internal class EndpointFixtureReproductionTest : ExploreCommandTestSupport() {
         GraphStore.save(data, dir)
         // Reproduce the historical unsealed layout exactly before injecting its endpoint faults.
         Files.delete(dir.resolve("graph.manifest"))
+        restoreHistoricalFormat(dir)
         if (variant in setOf("frame", "sid", "isolated")) {
             val offset = ByteBuffer.wrap(Files.readAllBytes(dir.resolve("graph.nodeoffsets")))
                 .getLong(8 + 2 * Long.SIZE_BYTES) - 1
