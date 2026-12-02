@@ -80,6 +80,7 @@ impl super::Source {
         self.neighbor_slices(id, incoming)
     }
 
+    #[inline(always)]
     pub(super) fn neighbor_slices(&self, id: u32, incoming: bool) -> CypherResult<(&[u32], &[u8])> {
         let csr = if incoming {
             &self.graph.backward
