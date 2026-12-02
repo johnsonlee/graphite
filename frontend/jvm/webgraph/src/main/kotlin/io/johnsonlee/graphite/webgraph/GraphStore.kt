@@ -10,6 +10,7 @@ import io.johnsonlee.graphite.schema.FactDataset
 import io.johnsonlee.graphite.schema.FactSink
 import it.unimi.dsi.fastutil.io.BinIO
 import it.unimi.dsi.webgraph.BVGraph
+import it.unimi.dsi.webgraph.GraphiteDegreePrefix
 import it.unimi.dsi.webgraph.ImmutableGraph
 import it.unimi.dsi.webgraph.LazyIntIterator
 import it.unimi.dsi.webgraph.LazyIntIterators
@@ -257,17 +258,17 @@ internal fun linkBackwardFiles(sourceDir: Path, targetDir: Path) {
 /**
  * Build a cumulative outdegree array for O(1) label offset lookup. `cumulativeOutdeg[i]` = sum of outdegree(0..i-1), so the labels for node
  * `i` start at `forwardLabels[cumulativeOutdeg[i]]`.
+ *
+ * The private reader view excludes .obl; direct callers with a cache use ordinary offset access.
+ * The basename check assumes loader ownership, not concurrent external directory mutation.
  */
-internal fun buildCumulativeOutdeg(forward: ImmutableGraph): IntArray {
-    val numNodes = forward.numNodes()
-    val cumOutdeg = IntArray(numNodes + 1)
-    for (i in 0 until numNodes) {
-        val next = cumOutdeg[i].toLong() + forward.outdegree(i).toLong()
-        require(next <= Int.MAX_VALUE) { "Graph has too many edges for byte-addressed labels: $next" }
-        cumOutdeg[i + 1] = next.toInt()
-    }
-    return cumOutdeg
-}
+internal fun buildCumulativeOutdeg(forward: ImmutableGraph, basename: String? = null): IntArray =
+    GraphiteDegreePrefix.build(
+        forward,
+        basename != null && !Files.exists(
+            Path.of(basename + BVGraph.OFFSETS_BIG_LIST_EXTENSION)
+        )
+    )
 
 internal class NodeDataWriteContext(
     val dataDos: DataOutputStream,

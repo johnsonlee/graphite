@@ -38,7 +38,7 @@ internal fun loadEagerGraph(dir: Path): Graph {
     val stringTable = stringTableFuture.join()
     val labelBytes = labelsFuture.join()
 
-    val cumulativeOutdeg = buildCumulativeOutdeg(forward)
+    val cumulativeOutdeg = buildCumulativeOutdeg(forward, dir.resolve(GraphStore.FORWARD_GRAPH).toString())
     val backward = lazy { loadBackwardGraph(dir, forward) }
 
     val comparisonLookup = loadBranchComparisonLookup(dir.resolve(GraphStore.COMPARISONS_FILE)) { path ->
@@ -106,7 +106,7 @@ internal fun loadMappedGraph(dir: Path, prepareCallSiteStringIndex: Boolean, per
     val methodCount = joinGraphLoad(methodCountFuture)
     val comparisonLookup = joinGraphLoad(comparisonFuture)
     val backward = lazy { loadBackwardGraph(dir, forward) }
-    val cumulativeOutdeg = buildCumulativeOutdeg(forward)
+    val cumulativeOutdeg = buildCumulativeOutdeg(forward, dir.resolve(GraphStore.FORWARD_GRAPH).toString())
     val metadata = lazy { loadGraphMetadataWithTrailer(dir, stringTable) }
     val branchDefinitions = lazy {
         loadPersistedBranchDefinitions(
