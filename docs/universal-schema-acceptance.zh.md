@@ -6,6 +6,8 @@
 
 ## 当前验收状态
 
+`32ee6d951` 的完整域校验复用通过了受影响的正确性检查，并保留公开 Rust 注册表类型。它与 `964535593` 的 real64 关系直方图 C4 配对通过全部 16 份完整预期响应及恢复检查。重复请求延迟从 892.055–894.844 降至 207.223–209.740 ms，CPU 从 3.55 降至 0.82 s；冷 CPU 从 9.37 降至 7.20 s。生命周期峰值 RSS 减少 7,016,448 字节。保留此增量，但它不证明相对 a65 的累计验收。证据为 `/private/tmp/graphite-endpoint-091-pair/{paired-summary.json,root-audit.json,completed-evidence-seals.json}`。下文最新累计结论仍是 `6ba50447` 的失败结果，尚无更新的完整协议验收结论。
+
 Review `7315272537` 的夹具可复现性问题现由 `EndpointFixtureReproductionTest` 和夹具 README 中的生成／打包命令覆盖。测试采用原始 JVM 构造和有意损坏操作；五个变体的全部 85 个组件与未改动的已提交归档逐字节一致。完整 Explore 套件通过 278 项测试，无跳过；提取比较辅助函数修正首次嵌套层数问题后，Detekt 也通过。主代理已核对最终源码／日志哈希及 XML 计数。证据为 `/private/tmp/graphite-endpoint-reproduction-receipt.json`。组件比较不代表已经验证整个归档封装的字节再生。
 
 针对 review `7315272537`，保留的 `zero/global-wide-four-properties` 样本给出以下 p50／p95，单位为毫秒。该查询在全部 64 个图的四个调用点属性中搜索一个不存在的字符串，返回这四个属性并限定 LIMIT 200。

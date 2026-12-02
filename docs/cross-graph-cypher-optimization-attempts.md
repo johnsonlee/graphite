@@ -4931,3 +4931,17 @@ Root reviewed the five-file candidate against the current Graph ownership and tr
 The first tested candidate passed 461 Cypher, 173 Explore and 332 Storage tests, the focused boundaries and 120 HTTP queries, and strict Clippy (session 86151). API review nevertheless found that adding a private field to the publicly constructible `ServedGraph` and `GraphLease` would break external Rust struct literals. The final candidate keeps both public declarations unchanged and owns the proof in a private registry entry. Query handles capture the graph and proof under the same registry lock; restoring a public handle starts a new empty proof. Existing entries retain their proof across catalog updates only when the served Arc is identical.
 
 The compatibility correction's first compilation failed because two internal tests still supplied the old private query input type; those inputs were updated without changing their assertions. Final session 16645 exited 0: all 173 Explore tests, 120 HTTP queries, formatting and three-package all-target/all-feature strict Clippy passed. The three Cypher source files are byte-identical to the first tested candidate, so its 461 Cypher and 332 Storage results are reused. Final patch SHA-256 `ebd78454dcc2f8657cc0aa5a1ea5124d2014c039cbe3a64e2767c069a47eb921`. Root independently compared all six integrated source files with the tested normal clone and verified both receipts' log hashes. Evidence: `/private/tmp/graphite-complete-sweep-091-gate/receipt.json` and `/private/tmp/graphite-private-registry-091-gate/receipt.json`, including the retained compilation failure. Performance remains unmeasured for this increment.
+
+#### Attempt 091 parent comparison
+
+Exact candidate `32ee6d951e22104f23b3bd98973278fbdbb2eda9`, tree `05756823ba6049cc190a8e0de54f0c9fd4b37acd`, ELF `cf9bce79b4fd5eb127e19a4abd5571ea49da65d3e54289ca8f0ca0e6da6cdb82` completed the unchanged real64 histogram C4 cold/repeat pair against Attempt 090. Build session 82678 exited 0 (49.20 s); measurement session 66790 exited 0. All 16 complete original-oracle responses, actual 64-graph scope, 3,557 pre/post seals, identities and permits/recovery checks passed. Root reran the raw audit and verified the guest had no remaining workload process. The scoped host preflight exception covered only the unchanged idle user server; the three previously observed JVM processes had exited naturally. The original preflight refusals and identity review are retained.
+
+| Boundary | Parent 964535 | Candidate 32ee6d |
+| --- | --- | --- |
+| Cold request latencies | 2417.613–2420.940 ms | 1861.237–1862.678 ms |
+| Cold CPU | 9.37 s | 7.20 s (−2.17 s) |
+| Immediate-repeat latencies | 892.055–894.844 ms | 207.223–209.740 ms |
+| Immediate-repeat CPU | 3.55 s | 0.82 s (−2.73 s) |
+| Lifetime peak RSS | 5,383,741,440 bytes | 5,376,724,992 bytes (−7,016,448) |
+
+Retain the measured cold and warm benefit. This pair does not establish cumulative p50/p95 or CPU/RSS acceptance against a65, independent cold/warm RSS windows, the zero/four-properties query's cause, or construction performance. Evidence: `/private/tmp/graphite-endpoint-091-pair/{paired-summary.json,root-audit.json,completed-evidence-seals.json}` and both raw archives. No favorable rerun or workload change was used.
