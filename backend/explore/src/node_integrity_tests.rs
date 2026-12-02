@@ -110,6 +110,7 @@ async fn reloading_a_dangling_relationship_validates_the_new_generation_and_keep
     // Read the original generation via both registry access paths.
     check("/api/cypher", true).await;
     check("/api/cypher/graphs", true).await;
+    graphite_storage::manifest::GraphManifest::write_dir(&replacement).unwrap();
     let new = state.registry.load("g", &replacement, None).unwrap();
     // Failure must come from relationship validation, not a damaged node domain.
     new.graph
@@ -816,6 +817,7 @@ fn c4_method_metadata_fixture(
         bytes.extend(0i32.to_be_bytes()); // branch scopes
     }
     std::fs::write(root.0.join("graph.metadata"), bytes).unwrap();
+    graphite_storage::manifest::GraphManifest::write_dir(&root.0).unwrap();
     let state = Arc::new(AppState::new(
         Arc::new(GraphRegistry::new(root.0.clone(), LoadMode::Mapped)),
         Arc::new(CypherGuard::new(2, 60_000)),
@@ -997,6 +999,7 @@ fn explorer_annotation_fixture(bad: &str) -> (Fixture, Arc<AppState>) {
     bytes.extend(0i32.to_be_bytes());
     drop(graph);
     std::fs::write(root.0.join("graph.metadata"), bytes).unwrap();
+    graphite_storage::manifest::GraphManifest::write_dir(&root.0).unwrap();
     let state = Arc::new(AppState::new(
         Arc::new(GraphRegistry::new(root.0.clone(), LoadMode::Mapped)),
         Arc::new(CypherGuard::new(2, 60_000)),

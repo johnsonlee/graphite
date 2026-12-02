@@ -395,6 +395,7 @@ fn variant(graph: &Graph, ids: &[u32], damage: Damage) -> (Variant, Arc<Graph>) 
             std::fs::write(path.0.join("graph.nodedata"), &bytes[..end]).unwrap();
         }
     }
+    graphite_storage::manifest::GraphManifest::write_dir(&path.0).unwrap();
     let graph = Arc::new(Graph::load(&path.0).unwrap());
     (path, graph)
 }

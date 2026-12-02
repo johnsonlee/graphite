@@ -241,6 +241,7 @@ fn variant_with_history(
         bytes[at..at + 4].copy_from_slice(&u32::MAX.to_be_bytes());
         std::fs::write(path.0.join("graph.nodedata"), bytes).unwrap();
     }
+    graphite_storage::manifest::GraphManifest::write_dir(&path.0).unwrap();
     let loaded = Arc::new(Graph::load(&path.0).unwrap());
     (path, loaded)
 }
@@ -255,6 +256,7 @@ fn valid_subset(graph: &Graph, ids: &mut [u32]) -> (Variant, Arc<Graph>) {
     if optional.exists() {
         std::fs::remove_file(optional).unwrap();
     }
+    graphite_storage::manifest::GraphManifest::write_dir(&path.0).unwrap();
     let loaded = Arc::new(Graph::load(&path.0).unwrap());
     assert!(loaded
         .validated_ordered_call_site(2, || Ok::<_, ()>(()))

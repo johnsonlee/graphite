@@ -250,6 +250,7 @@ fn variant(
         bytes[at..at + 4].copy_from_slice(&u32::MAX.to_be_bytes());
         std::fs::write(path.0.join("graph.nodedata"), bytes).unwrap();
     }
+    graphite_storage::manifest::GraphManifest::write_dir(&path.0).unwrap();
     let loaded = Arc::new(Graph::load(&path.0).unwrap());
     (path, loaded)
 }
@@ -578,6 +579,7 @@ fn text_variant(graph: &Graph, texts: &[&str], extra: &[&str]) -> (Variant, Arc<
         }
     }
     std::fs::write(path.0.join("graph.nodedata"), data).unwrap();
+    graphite_storage::manifest::GraphManifest::write_dir(&path.0).unwrap();
     let loaded = Arc::new(Graph::load(&path.0).unwrap());
     for (&id, text) in ids.iter().zip(texts) {
         use graphite_storage::node::NodeKind;

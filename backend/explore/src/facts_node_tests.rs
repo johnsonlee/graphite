@@ -46,6 +46,7 @@ impl Fixture {
         let target = json!({"kind":"node_ref","value":{"scope":binding,"id":0}});
         let row = json!({"reference":{"scope":name,"definition":definition(),"id":"C7"},"roles":{"sites":{"kind":"list","value":[{"kind":"list","value":[target,target]}]}}});
         FactWriter::write(&dir, spec, [Ok(serde_json::from_value(row).unwrap())]).unwrap();
+        graphite_storage::manifest::GraphManifest::write_dir(&dir).unwrap();
         binding
     }
 

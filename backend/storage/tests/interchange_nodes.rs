@@ -22,8 +22,12 @@ fn original_json_node_families_keep_every_saved_file_byte_for_byte() {
             (name.to_owned(), digest.to_owned())
         })
         .collect();
+    let source = graphite_storage::GraphSource::open(&graph).unwrap();
+    assert!(graphite_storage::manifest::check_sizes(&source).unwrap().is_some());
+    assert!(graphite_storage::manifest::verify(&source).unwrap().is_empty());
     let actual = std::fs::read_dir(graph)
         .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().file_name() != "graph.manifest")
         .map(|entry| {
             let entry = entry.unwrap();
             let digest = Sha256::digest(std::fs::read(entry.path()).unwrap())

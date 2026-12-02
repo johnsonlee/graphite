@@ -71,6 +71,7 @@ pub(super) fn write(path: &Path, records: &[(u32, Value)]) {
     ] {
         std::fs::write(stage.join(name), bytes).unwrap();
     }
+    graphite_storage::manifest::GraphManifest::write_dir(&stage).unwrap();
     // Install exactly the generated fixture inventory. In particular, never carry
     // original-graph CSR, ordinal, declaration, backward-edge or identity sidecars
     // into a fixture whose records/IDs/dictionary have changed. The importer emits

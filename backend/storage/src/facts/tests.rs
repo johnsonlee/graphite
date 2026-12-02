@@ -838,6 +838,8 @@ fn native_graph_and_fact_readers_open_the_same_offsetless_directory_and_archive(
     let original = Graph::load(&dir).unwrap();
     let offset_path = dir.join("graph.nodeoffsets");
     fs::remove_file(&offset_path).unwrap();
+    assert!(Graph::load(&dir).is_err());
+    fs::remove_file(dir.join("graph.manifest")).unwrap();
     let def = family("use", 1, [("node", ValueType::NodeRef)]);
     let spec = spec(&dir, vec![def]);
     let row = fact(
@@ -1284,6 +1286,7 @@ pub(crate) fn verify_type_fixture(bytes: &[u8], strings: Option<&[u8]>) {
             bytes[3] < 5
         );
     }
+    crate::manifest::GraphManifest::write_dir(&dir).unwrap();
     let packed = tmp.path().join("fixture.graphite");
     crate::container::pack(&dir, &packed).unwrap();
     let archived = LegacyFactStore::open(&GraphSource::open(&packed).unwrap()).unwrap();
@@ -1662,6 +1665,7 @@ fn recursive_archive_requires_unpack_for_semantic_access_and_preserves_the_selec
         [b"GRN\xffGDIR\x01".as_slice(), &[0x34; 16]].concat(),
     )
     .unwrap();
+    crate::manifest::GraphManifest::write_dir(&root).unwrap();
     let mut files = Vec::new();
     for dir in [&root, &generation] {
         for entry in fs::read_dir(dir).unwrap() {

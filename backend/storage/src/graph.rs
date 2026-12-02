@@ -286,7 +286,7 @@ impl Graph {
         let dir = src.location().to_owned();
         // Before anything is decoded: a file the manifest lists at another size is not the
         // file that was saved, and decoding it would answer from the wrong bytes.
-        let manifest = crate::manifest::check_sizes(&src).map_err(GraphError::Integrity)?;
+        let manifest = crate::manifest::check_sizes_checked(&src)?;
         // Same-size damage needs every byte hashed: opt in where startup time allows it.
         if crate::manifest::verify_on_load() {
             let failures = crate::manifest::verify(&src).map_err(GraphError::Integrity)?;

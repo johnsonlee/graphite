@@ -16,6 +16,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class BuildGraphPublicationTest {
@@ -69,6 +70,43 @@ class BuildGraphPublicationTest {
         assertEquals(before.keys, after)
         before.forEach { (name, bytes) -> assertContentEquals(bytes, Files.readAllBytes(path.resolve(name))) }
         assertEquals(siblings, Files.list(path.parent).use { it.toList().toSet() })
+    }
+
+    @Test
+    fun independentSourceCanReplaceAStaleDestinationSealButReadersStillRejectIt() = atTarget { path ->
+        GraphStore.save(graph(1), path)
+        val destination = physical(path)
+        Files.writeString(destination.resolve(FOLD_REPORT_FILE), "old report")
+        GraphManifest.write(destination)
+        Files.writeString(destination.resolve(FOLD_REPORT_FILE), "changed destination report")
+        for (mode in GraphStore.LoadMode.entries) {
+            assertFailsWith<GraphIntegrityException> { GraphStore.openDataset(path, mode).close() }
+        }
+        GraphStore.save(graph(2), path)
+        assertTrue(GraphStore.verify(path).isEmpty())
+        GraphStore.openDataset(path).use { assertEquals(2, (it.graph.node(NodeId(0)) as IntConstant).value) }
+    }
+
+    @Test
+    fun staleNewGenerationSealCannotReplaceAnIntactDestination() = atTarget { path ->
+        GraphStore.save(graph(1), path)
+        val source = path.resolveSibling("source")
+        GraphStore.save(graph(2), source)
+        val before = Files.walk(path).use { entries -> entries.filter(Files::isRegularFile).toList() }
+            .associate { path.relativize(it) to Files.readAllBytes(it) }
+        val selection = DirectoryGeneration.read(path)
+        assertFailsWith<GraphIntegrityException> {
+            publishBuildGraph(path) { stage ->
+                copyGraphEntries(source, stage)
+                Files.writeString(stage.resolve(FOLD_REPORT_FILE), "original report")
+                GraphManifest.write(stage)
+                Files.writeString(stage.resolve(FOLD_REPORT_FILE), "changed new-generation report")
+            }
+        }
+        assertEquals(selection, DirectoryGeneration.read(path))
+        before.forEach { (name, bytes) -> assertContentEquals(bytes, Files.readAllBytes(path.resolve(name))) }
+        assertTrue(GraphStore.verify(path).isEmpty())
+        GraphStore.openDataset(path).use { assertEquals(1, (it.graph.node(NodeId(0)) as IntConstant).value) }
     }
 
     @Test

@@ -29,7 +29,7 @@ internal fun publishBuildGraph(output: Path, allowExistingFacts: Boolean = true,
     require(allowExistingFacts || previous.files.keys.none { it.startsWith(FACT_PREFIX) }) {
         "Ordinary graph save would discard facts from $target"
     }
-    previous.verifyGraph(current)
+    previous.verifyGraph(current, verifyManifest = false)
     DirectoryWriterLock.withLock(target) { lockPath, lockKey ->
         require(DirectoryWriterLock.fileKey(target, true) == rootKey && (lockBefore == null || lockBefore == lockKey))
         require(DirectoryGeneration.read(target)?.child == selection?.child) { "Output changed before publication" }
@@ -169,11 +169,14 @@ private data class BuildGeneration(val directory: Any, val files: Map<String, Bu
         }
     }
 
-    fun verifyGraph(path: Path) {
+    fun verifyGraph(path: Path, verifyManifest: Boolean = true) {
         if (files.isEmpty() && directories.isEmpty()) return
         require(GraphStore.NODE_DATA_FILE in files) { "Nonempty graph output has no node data: $path" }
         // Readers may rebuild indexes. A private byte copy keeps inspection independent of the previous generation.
         withBuildVerificationCopy(path, files.keys, directories.keys) { view ->
+            // An independently produced replacement may repair a stale destination seal. Only its disposable
+            // classification copy omits that seal; original entry identities and new-generation admission remain checked.
+            if (!verifyManifest) Files.deleteIfExists(view.resolve(GraphManifest.FILE_NAME))
             if (hasFactMarker(view)) FactDatasetFiles.open(view).validateAll()
             GraphDatasetSnapshot(GraphStore.loadGeneration(view, GraphStore.LoadMode.MAPPED), null).close()
         }

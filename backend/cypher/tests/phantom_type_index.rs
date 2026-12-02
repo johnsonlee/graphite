@@ -1,15 +1,14 @@
-//! A type index may name ids the graph does not hold (a hand-made index, or a flipped bit
-//! the manifest's size check cannot see). Queries skip them, as the id candidate paths
-//! already do, instead of indexing past the per-node arrays sized by the offset index.
+//! Consumed phantom references are typed integrity failures, never rows or panics.
 use graphite_cypher::engine::Executor;
 use graphite_cypher::materialize::materialize;
+use graphite_cypher::CypherError;
 use graphite_storage::node::TAG_STRING_CONSTANT;
 use graphite_storage::Graph;
 use serde_json::json;
 use std::sync::Arc;
 
 #[test]
-fn edge_and_label_aggregates_skip_ids_past_the_offset_index() {
+fn edge_and_label_aggregates_reject_consumed_ids_past_the_offset_index() {
     let dir = std::env::temp_dir().join(format!("graphite-phantom-ids-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let graph = json!({
@@ -22,6 +21,34 @@ fn edge_and_label_aggregates_skip_ids_past_the_offset_index() {
         "edges": [{"from": 0, "to": 1, "kind": "ASSIGN"}]
     });
     graphite_storage::interchange::import_json(graph.to_string().as_bytes(), &dir).unwrap();
+    let valid = Executor::single("g", Arc::new(Graph::load(&dir).unwrap()));
+    for (query, expected) in [
+        (
+            "MATCH (a)-[r]->(b) RETURN type(r) AS t, labels(a)[0] AS l, count(*) AS n",
+            vec![json!(["DATAFLOW", "StringConstant", 1])],
+        ),
+        (
+            "MATCH (n:StringConstant) RETURN n.value AS v ORDER BY v",
+            vec![json!(["a"]), json!(["b"])],
+        ),
+    ] {
+        let result = valid.execute(query, None).unwrap();
+        let rows: Vec<_> = result
+            .rows
+            .iter()
+            .map(|row| {
+                serde_json::Value::Array(
+                    result
+                        .columns
+                        .iter()
+                        .map(|c| materialize(&row[c], &valid))
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(rows, expected);
+    }
+    drop(valid);
     // One tag, three ids: the two nodes and one past the offset index.
     let mut index = (graphite_storage::io::MAGIC_TYPEINDEX | 3)
         .to_be_bytes()
@@ -37,31 +64,13 @@ fn edge_and_label_aggregates_skip_ids_past_the_offset_index() {
     // A hand-made index is a graph written before manifests.
     std::fs::remove_file(dir.join("graph.manifest")).unwrap();
     let executor = Executor::single("g", Arc::new(Graph::load(&dir).unwrap()));
-    let rows = |query: &str| -> Vec<serde_json::Value> {
-        let result = executor.execute(query, None).unwrap();
-        result
-            .rows
-            .iter()
-            .map(|row| {
-                serde_json::Value::Array(
-                    result
-                        .columns
-                        .iter()
-                        .map(|c| materialize(&row[c], &executor))
-                        .collect(),
-                )
-            })
-            .collect()
-    };
-    assert_eq!(
-        rows("MATCH (a)-[r]->(b) RETURN type(r) AS t, labels(a)[0] AS l, count(*) AS n"),
-        vec![json!(["DATAFLOW", "StringConstant", 1])]
-    );
-    // A label scan keeps the phantom as a row without properties, the contract the id
-    // candidate paths already pin (`..._preserve_unsorted_duplicates_phantoms_...`).
-    assert_eq!(
-        rows("MATCH (n:StringConstant) RETURN n.value AS v ORDER BY v"),
-        vec![json!(["a"]), json!(["b"]), json!([null])]
-    );
+    for query in [
+        "MATCH (a)-[r]->(b) RETURN type(r) AS t, labels(a)[0] AS l, count(*) AS n",
+        "MATCH (n:StringConstant) RETURN n.value AS v ORDER BY v",
+    ] {
+        assert!(
+            matches!(executor.execute(query, None), Err(CypherError::Integrity { graph, node: Some(u32::MAX), reason }) if graph == "g" && reason.contains("absent node"))
+        );
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }

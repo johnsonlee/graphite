@@ -208,6 +208,8 @@ mod tests {
         ]);
         std::fs::write(path.join("graph.nodedata"), data).unwrap();
         std::fs::remove_file(path.join("graph.nodeoffsets")).unwrap();
+        assert!(crate::Graph::load(&path).is_err());
+        std::fs::remove_file(path.join("graph.manifest")).unwrap();
         let graph = crate::Graph::load(&path).unwrap();
         assert_eq!(graph.node_offset(0), Some(17));
         assert!(matches!(

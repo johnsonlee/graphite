@@ -988,6 +988,7 @@ mod tests {
             metadata.extend(binding);
             std::fs::write(dir.join("graph.metadata"), metadata).unwrap();
         }
+        graphite_storage::manifest::GraphManifest::write_dir(&dir).unwrap();
         let graph = graphite_storage::Graph::load(&dir).unwrap();
         (root, graph)
     }

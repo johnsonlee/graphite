@@ -1415,6 +1415,7 @@ mod tests {
             .map(|(_, s)| s.len() + 1 + usize::from(s.len() >= 0x8000))
             .sum();
         std::fs::write(dir.join("graph.strings"), encode_strings(&encoded, total)).unwrap();
+        crate::manifest::GraphManifest::write_dir(&dir).unwrap();
         let graph = Graph::load(&dir).unwrap();
         (root, graph)
     }

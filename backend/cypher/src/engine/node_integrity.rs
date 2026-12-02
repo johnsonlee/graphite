@@ -464,6 +464,7 @@ mod tests {
         std::fs::write(data_path, data).unwrap();
         std::fs::write(offsets_path, offsets).unwrap();
         std::fs::write(index_path, index).unwrap();
+        graphite_storage::manifest::GraphManifest::write_dir(&saved.0).unwrap();
         let graph = Arc::new(graphite_storage::Graph::load(&saved.0).unwrap());
         let mut ex = Executor::single("properties", graph);
         ex.params
@@ -1026,7 +1027,10 @@ mod occurrence_tests {
             }
         }
         std::fs::write(path.join("graph.typeindex"), index).unwrap();
+        // The missing optional index exercises legacy record recovery.
         std::fs::remove_file(path.join("graph.nodeindex")).unwrap();
+        assert!(graphite_storage::Graph::load(&path).is_err());
+        std::fs::remove_file(path.join("graph.manifest")).unwrap();
         let graph = Arc::new(graphite_storage::Graph::load(&path).unwrap());
         (
             Saved(path),
@@ -1194,6 +1198,7 @@ mod occurrence_tests {
         assert_eq!(&bytes[offset..offset + 4], &0i32.to_be_bytes());
         bytes[offset..offset + 4].copy_from_slice(&i32::MAX.to_be_bytes());
         std::fs::write(path, bytes).unwrap();
+        graphite_storage::manifest::GraphManifest::write_dir(&saved.0).unwrap();
         let graph = Arc::new(graphite_storage::Graph::load(&saved.0).unwrap());
         // Only the intact id1 occurrence enters the optional rebuilt accelerator.
         assert_eq!(graph.call_site_index().unwrap().call_site_count(), 1);

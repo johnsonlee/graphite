@@ -280,6 +280,7 @@ fn variant_with_history(
             std::fs::write(path.0.join("graph.nodedata"), &bytes[..end]).unwrap();
         }
     }
+    graphite_storage::manifest::GraphManifest::write_dir(&path.0).unwrap();
     let loaded = Arc::new(Graph::load(&path.0).unwrap());
     (path, loaded)
 }

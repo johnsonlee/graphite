@@ -1975,6 +1975,8 @@ fn offset_scan_preserves_container_and_recovered_offset_backings() {
         crate::NodeKind::StringConstant(_)
     ));
     std::fs::remove_file(graph.dir.join("graph.nodeoffsets")).unwrap();
+    assert!(Graph::load(&graph.dir).is_err());
+    std::fs::remove_file(graph.dir.join("graph.manifest")).unwrap();
     let recovered = Graph::load(&graph.dir).unwrap();
     assert_eq!(
         &*recovered.offset_scan_bytes().unwrap(),

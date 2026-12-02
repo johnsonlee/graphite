@@ -55,6 +55,7 @@ fn generation(dir: &Path, declared: &str, marker: &str) {
     .unwrap();
     let row=serde_json::from_value(json!({"reference":{"scope":"output","definition":id,"id":"0"},"roles":{"value":{"kind":"string","value":marker}}})).unwrap();
     FactWriter::write(dir, spec, [Ok(row)]).unwrap();
+    graphite_storage::manifest::GraphManifest::write_dir(dir).unwrap();
 }
 fn assert_view(lease: &GraphLease, declared: &str, marker: &str, fp: &str) {
     assert_eq!(lease.graph.declared_types().unwrap().render(0), declared);
