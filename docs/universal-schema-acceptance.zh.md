@@ -1150,3 +1150,11 @@ Attempt 073 暂时纳入，供下一轮 real64 检查。其完全相同的 stora
 [196f benchmark](https://github.com/johnsonlee/graphite/actions/runs/46535731309) 的七项前端、八项原生正确性／OOM 检查通过。产品配对为 `5a70adb7` → `196f110b`，可信 harness 为 `5a70adb7`，并非已接受的 a65 性能基线。审计确认 64 图源输入一致，全部 73 份首用完整类型化响应一致，并核对响应长度及 SHA。两侧各完成 146 次预热和 1,460 次压力请求；按既定 isolated 选择器，基线完成 2,720 次、候选完成 2,760 次请求。两侧各保留四项图范围断言、十份容量回执、四项 JMH 正确性用例及七份 4 GiB 堆回执；原生 OOM 计数未变化。后续响应回执仅核对状态／数量，未独立重新散列全部响应。
 
 Hosted 资源观察仍仅作报告：首用服务进程 CPU 为 3.21 → 63.41 秒（增加 60.20 秒），进程峰值 RSS 为 5,161,570,304 → 5,486,804,992 字节（增加 325,234,688 字节，约 6.30%）。这些结果不代表性能恢复。该已发布提交仍实施全域准入，不包含隔离的按依赖校验替代方案。原始证据 artifact 15435674865 的 ZIP SHA-256 为 `4068bf3036874f8c5684db05049bfa0f29ad658f935508d4964bbd955d7b47ed`。
+
+### 与 main 和 #239 的本地集成
+
+本地集成将 main 的 `b197` 和为 #239 准备的本地冲突解决提交 `d110` 纳入 universal-schema 分支，保留绑定到图代次的 seal 与缓存、分析覆盖证据、统一事实编解码器，以及工作线程失败同步修复。集成修复区分新封存代次的校验与旧目标的分类：独立且有效的数据源可以替换 seal 已过期的目标，同时保留输入及新输出的准入检查和原文件身份保护。映射图的 Cypher 端点恢复了 `analysisStatus`/`dispatchGap` 语义，映射加载也恢复了先检查目录前提、再检查 manifest 的顺序。历史夹具明确保留旧布局；合法组装的夹具在最后封存。原先 13 项 JVM 失败、Rust 夹具失败及准备阶段失败均保留在证据中。
+
+JVM `1018dfb8d` 的四个受影响完整套件报告 2,489 项测试：2,479 项实际执行成功，10 项因平台条件跳过。四个受影响的 SootUp 消费者测试类另行执行了 10 项测试；无关的 SootUp 覆盖及 core/IR 结果沿用之前源码匹配的证据。定向门禁执行了 131 项测试，新 JVM 生产者导出执行了 16 项；这些重复执行不增加完整套件覆盖数。JVM 验证的堆上限为 4 GiB。Rust `7f85c7db` 的全部 774 项受影响 Cypher/Explore 套件测试通过，并复用前一门禁中源码匹配的 626 项 CLI/storage/schema 测试；此前被过滤的 SootUp 消费者随后使用新 JVM 导出通过。六个包、全部 target、全部 feature 的严格 Clippy 通过。修正后的原生导出器 `b39aeefb` 通过其测试及对应 target 的严格 Clippy。新 JVM→Rust 消费者通过；精确 `1018dfb8d` 的 JVM 反向消费者也通过了 `b39aeefb` 的四种夹具（有索引、无偏移索引、派生及 v3），实际执行一项测试，未跳过。源码哈希与全部 58 个反向夹具文件的封存一致。证据：`/private/tmp/graphite-jvm-final-fixes-gate/`、`/private/tmp/graphite-integration-rust-7f85/`、`/private/tmp/graphite-integration-rust-7f5/reused-counts.json` 及 `/private/tmp/graphite-integration-fresh-handoff-b39/`。
+
+这补齐了上述本地集成正确性检查，不代表 hosted 或全平台验证通过，也不引入新的性能验收规则或资源豁免。此前记录的首用、压力及构建验收失败仍是阻塞项；这些正确性与生产者—消费者检查不能证明性能恢复。
