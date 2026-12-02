@@ -1249,6 +1249,107 @@ fn semantic_frame_proof_reuses_aliases_without_certifying_a_domain() {
 }
 
 #[test]
+fn packed_proof_boundaries_preserve_aliases_and_separate_semantics() {
+    let (_dir, mut graph) = fixture();
+    let records: Vec<_> = (0..66)
+        .map(|id| {
+            (
+                id,
+                record(id, crate::node::TAG_STRING_CONSTANT, &[i32::MAX]),
+            )
+        })
+        .collect();
+    let aliases: Vec<_> = (0..66).map(|id| (id + 100, id)).collect();
+    install(&mut graph, &records, &aliases);
+    graph.checked_frames(&mut ok).unwrap();
+    for id in [31, 32, 63, 64] {
+        assert!(matches!(
+            graph.checked_endpoint_kind(id, ok, || Err("still cold")),
+            Err(NodeReadError::Control("still cold"))
+        ));
+        assert_eq!(
+            graph.checked_endpoint_kind(id, ok, ok).unwrap(),
+            Some(crate::node::TAG_STRING_CONSTANT)
+        );
+        assert_eq!(
+            graph
+                .checked_endpoint_kind(id + 100, ok, || Err("unexpected cold alias"))
+                .unwrap(),
+            Some(crate::node::TAG_STRING_CONSTANT)
+        );
+        assert!(matches!(
+            graph.validate_node_record(id + 100, ok),
+            Err(NodeReadError::Invalid { .. })
+        ));
+    }
+    for id in (0..66).filter(|id| ![31, 32, 63, 64].contains(id)) {
+        assert!(matches!(
+            graph.checked_endpoint_kind(id, ok, || Err("neighbor remains cold")),
+            Err(NodeReadError::Control("neighbor remains cold"))
+        ));
+    }
+    assert_eq!(graph.proven_node_domains(), 0);
+}
+
+#[test]
+fn packed_proof_concurrent_publications_preserve_each_record_state() {
+    let (_dir, mut graph) = fixture();
+    let records: Vec<_> = (0..66)
+        .map(|id| {
+            let (tag, value) = if id % 2 == 0 || [31, 63].contains(&id) {
+                (TAG_INT_CONSTANT, 17)
+            } else {
+                (crate::node::TAG_STRING_CONSTANT, i32::MAX)
+            };
+            (id, record(id, tag, &[value]))
+        })
+        .collect();
+    let aliases: Vec<_> = (0..66).map(|id| (id + 100, id)).collect();
+    install(&mut graph, &records, &aliases);
+    graph.checked_frames(&mut ok).unwrap();
+    let start = std::sync::Barrier::new(3);
+    std::thread::scope(|scope| {
+        let graph = &graph;
+        let start = &start;
+        scope.spawn(move || {
+            start.wait();
+            for id in (0..66).filter(|id| id % 2 == 0 || [31, 63].contains(id)) {
+                assert!(graph.validate_node_record(id, ok).unwrap());
+            }
+        });
+        for parity in [0, 1] {
+            scope.spawn(move || {
+                start.wait();
+                for id in (parity..66).step_by(2) {
+                    assert!(graph.checked_endpoint_kind(id, ok, ok).unwrap().is_some());
+                }
+            });
+        }
+    });
+    for id in 0..66 {
+        let tag = if id % 2 == 0 || [31, 63].contains(&id) {
+            assert!(graph
+                .validate_traversal_node(id + 100, ok, || Err("semantic proof lost"))
+                .unwrap());
+            TAG_INT_CONSTANT
+        } else {
+            assert!(matches!(
+                graph.validate_node_record(id + 100, ok),
+                Err(NodeReadError::Invalid { .. })
+            ));
+            crate::node::TAG_STRING_CONSTANT
+        };
+        assert_eq!(
+            graph
+                .checked_endpoint_kind(id + 100, ok, || Err("framing proof lost"))
+                .unwrap(),
+            Some(tag)
+        );
+    }
+    assert_eq!(graph.proven_node_domains(), 0);
+}
+
+#[test]
 fn semantic_proof_enables_alias_framing_only_after_successful_publication() {
     let (_dir, mut graph) = fixture();
     // No reference can independently publish this frame's proof during validation.

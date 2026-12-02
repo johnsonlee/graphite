@@ -97,8 +97,8 @@ pub(crate) struct PhysicalFrames {
     starts: Vec<usize>,
     ids: OwnerIds,
     tags: Vec<u8>,
-    framed: Vec<AtomicU64>,
-    semantic: Vec<AtomicU64>,
+    // Two bits per physical occurrence: framing, then full semantic validation.
+    proofs: Vec<AtomicU64>,
     canonical: AtomicU32,
     membership: AtomicU32,
 }
@@ -154,8 +154,7 @@ impl PhysicalFrames {
             starts: Vec::new(),
             ids: OwnerIds::Explicit(Vec::new()),
             tags: Vec::new(),
-            framed: Vec::new(),
-            semantic: Vec::new(),
+            proofs: Vec::new(),
             canonical: AtomicU32::new(0),
             membership: AtomicU32::new(0),
             lookup_boundaries: AtomicBool::new(false),
@@ -186,10 +185,7 @@ impl PhysicalFrames {
             ));
         }
         frames.ids = OwnerIds::Explicit(ids);
-        frames.semantic = (0..frames.starts.len().div_ceil(64))
-            .map(|_| AtomicU64::new(0))
-            .collect();
-        frames.framed = (0..frames.starts.len().div_ceil(64))
+        frames.proofs = (0..frames.starts.len().div_ceil(32))
             .map(|_| AtomicU64::new(0))
             .collect();
         check().map_err(NodeReadError::Control)?;
@@ -223,8 +219,7 @@ impl PhysicalFrames {
             starts: Vec::with_capacity(count),
             ids: OwnerIds::Explicit(Vec::new()),
             tags: Vec::with_capacity(count),
-            framed: (0..count.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
-            semantic: (0..count.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
+            proofs: (0..count.div_ceil(32)).map(|_| AtomicU64::new(0)).collect(),
             canonical: AtomicU32::new(0),
             membership: AtomicU32::new(0),
             lookup_boundaries: AtomicBool::new(false),
@@ -462,18 +457,15 @@ impl PhysicalFrames {
     }
 
     fn framing_proven(&self, ordinal: usize) -> bool {
-        // Full record validation includes framing; publishing that stronger proof
-        // does not also need to update the framing-only bitmap.
-        self.semantic_proven(ordinal)
-            || self.framed[ordinal / 64].load(Ordering::Acquire) & (1u64 << (ordinal % 64)) != 0
+        self.proofs[ordinal / 32].load(Ordering::Acquire) & (1u64 << (2 * (ordinal % 32))) != 0
     }
 
     fn semantic_proven(&self, ordinal: usize) -> bool {
-        self.semantic[ordinal / 64].load(Ordering::Acquire) & (1u64 << (ordinal % 64)) != 0
+        self.proofs[ordinal / 32].load(Ordering::Acquire) & (2u64 << (2 * (ordinal % 32))) != 0
     }
 
     fn publish_framing(&self, ordinal: usize) {
-        self.framed[ordinal / 64].fetch_or(1u64 << (ordinal % 64), Ordering::Release);
+        self.proofs[ordinal / 32].fetch_or(1u64 << (2 * (ordinal % 32)), Ordering::Release);
     }
 }
 type OccurrenceCounts = std::collections::HashMap<(u8, NodeId), usize>;
@@ -1508,7 +1500,8 @@ impl Graph {
             return Err(NodeReadError::Control(error));
         }
         result.map_err(|e| decode_error(id, e))?;
-        frames.semantic[ordinal / 64].fetch_or(1u64 << (ordinal % 64), Ordering::Release);
+        // Full validation proves framing too; publish both states atomically.
+        frames.proofs[ordinal / 32].fetch_or(3u64 << (2 * (ordinal % 32)), Ordering::Release);
         Ok(())
     }
 }
