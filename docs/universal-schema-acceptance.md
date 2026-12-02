@@ -91,6 +91,12 @@ Independent audit rechecked every complete body, percentile, candidate/input ide
 
 Review 7344130566 distinguishes the pressure-wall observation from a demonstrated interval regression. With the original strict per-pair rule, A passes and B fails. Applying the unchanged interval helper with zero tolerance to both baseline cells and both candidate cells yields **INDETERMINATE**: the intervals overlap. This diagnostic does not replace the predeclared per-pair gate or establish recovery. Pressure p50/p95 and CPU conclusions are unchanged; no additional warm-query optimization follows from this ambiguous wall observation. Recalculation and source hash: `/private/tmp/graphite-review-7344130566/pressure-wall.json`.
 
+## JVM ordinary-loader offset candidate
+
+Local `672895fff` implements Attempt 100 using the original `BVGraph.load` and a small dependency-package adapter for the complete prefix calculation. During exclusive loader ownership, freshly constructed offsets use a temporary sequential cursor; existing `.obl` caches and unknown implementations keep ordinary access. The original degree decoder, forward authority, overflow and lazy successor-error behavior remain, and `finally` restores the original offsets. There is no subclass loader, reflection, copied decoder, retained cache or input rewrite.
+
+The 12 focused tests passed. The complete local webgraph test task and Detekt passed: 615 tests executed, nine existing platform/environment skips, zero failures/errors. Independent review matched all four tested source hashes and 114 XML suites; the cherry-picked tree matches reviewed commit `3129a4386`. Evidence: `/private/tmp/graphite-offset-adapter-gate/`. No performance or hosted validation of this candidate has run. Real64 construction/save recovery, native first-use acceptance and final PR readiness remain unresolved.
+
 ## Rejected JVM offset-cursor experiment
 
 Attempt 099 targeted the measured `buildCumulativeOutdeg` cost with a temporary sequential offsets cursor, preserving the original degree decoder. The isolated candidate based on `f83d73dab` failed the first executed correctness gate: 13 tests ran, 10 failed, none skipped. `BVGraph.loadInternal` compares the runtime class name with the persisted `graphclass`; the proposed private subclass cannot load ordinary BVGraph artifacts. The earlier assumption that protected constructor/load access implied equivalent loading was wrong. The three passing tests bypass this load path and do not establish that the cursor works on normal saved graphs.
