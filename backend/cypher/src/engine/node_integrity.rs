@@ -12,6 +12,9 @@ use graphite_storage::node::NodeReadError;
 pub struct CheckedAdjacency {
     graph: std::sync::Arc<graphite_storage::Graph>,
     complete: std::sync::atomic::AtomicU64,
+    // Scheduling only: this gate grants no authority to omit record checks.
+    cold_scan: parking_lot::Mutex<()>,
+    cold_scan_finished: std::sync::atomic::AtomicBool,
 }
 
 const _: () = assert!(graphite_storage::node::TAG_COUNT * 2 <= u64::BITS as usize);
@@ -21,6 +24,35 @@ impl CheckedAdjacency {
         Self {
             graph,
             complete: std::sync::atomic::AtomicU64::new(0),
+            cold_scan: parking_lot::Mutex::new(()),
+            cold_scan_finished: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Coordinate an initial fallback prefix, never an evaluator or emitted row.
+    /// Completion disables scheduling only; existing checked reads remain mandatory.
+    pub(super) fn cold_scan_guard(
+        &self,
+        mut check: impl FnMut() -> CypherResult<()>,
+    ) -> CypherResult<Option<ColdScanGuard<'_>>> {
+        use std::sync::atomic::Ordering;
+        if self.cold_scan_finished.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        loop {
+            check()?;
+            if let Some(guard) = self
+                .cold_scan
+                .try_lock_for(std::time::Duration::from_millis(10))
+            {
+                check()?;
+                return Ok(
+                    (!self.cold_scan_finished.load(Ordering::Acquire)).then_some(ColdScanGuard {
+                        owner: self,
+                        _guard: guard,
+                    }),
+                );
+            }
         }
     }
 
@@ -31,6 +63,20 @@ impl CheckedAdjacency {
     pub(super) fn publish(&self, mask: u64) {
         self.complete
             .fetch_or(mask, std::sync::atomic::Ordering::Release);
+    }
+}
+
+pub(super) struct ColdScanGuard<'a> {
+    owner: &'a CheckedAdjacency,
+    _guard: parking_lot::MutexGuard<'a, ()>,
+}
+
+impl ColdScanGuard<'_> {
+    /// Call only after source exhaustion and its existing final control check.
+    pub(super) fn finish(self) {
+        self.owner
+            .cold_scan_finished
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 }
 

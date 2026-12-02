@@ -44,6 +44,8 @@ use rayon::prelude::*;
 
 mod annotation;
 #[cfg(test)]
+mod cold_coordination_tests;
+#[cfg(test)]
 pub(super) mod dense_prefix_tests;
 #[cfg(test)]
 mod descriptor_tests;
@@ -1139,6 +1141,24 @@ impl ScanPlan {
         let provenance: Option<Value> = (ex.cross
             && !row.contains_key(super::pipeline::INTERNAL_PROVENANCE_KEY))
         .then(|| Value::list(vec![Value::Str(ex.sources[source as usize].id.clone())]));
+        // Only the serial fallback prefix is coordinated: no column worker or
+        // evaluator callback may run while holding a generation's gate. A waiter
+        // keeps its prepared streams and original per-request work/error order.
+        let coordinate = self.checks_current_filters(ex)
+            && self.tags.len() == graphite_storage::node::TAG_COUNT
+            && prepared.cs_plan.as_ref().is_some_and(|sp| sp.no_prefilter)
+            && prepared
+                .streams
+                .iter()
+                .all(|stream| !matches!(stream, PreparedStream::Column { .. }));
+        let mut cold_guard = if coordinate {
+            ex.adjacency_owner(source)
+                .map(|owner| owner.cold_scan_guard(|| ex.cancel.integrity_checkpoint()))
+                .transpose()?
+                .flatten()
+        } else {
+            None
+        };
         let cs_plan = prepared.cs_plan;
         let checked_filters = self.checks_current_filters(ex);
         let mut sweep = None;
@@ -1244,6 +1264,9 @@ impl ScanPlan {
                 };
                 if let Some(matches) = matches {
                     let value = Value::Node(NodeRef { source, id });
+                    // emit includes ordinary WHERE evaluation and can recursively
+                    // query this same graph. Release permanently before entering it.
+                    drop(cold_guard.take());
                     if !emit(value, provenance.as_ref(), self.verified(matches))? {
                         ex.cancel.integrity_checkpoint()?;
                         return Ok(false);
@@ -1259,6 +1282,9 @@ impl ScanPlan {
             sweep.finish(|| ex.cancel.integrity_checkpoint())?;
         } else {
             ex.cancel.integrity_checkpoint()?;
+        }
+        if let Some(guard) = cold_guard {
+            guard.finish();
         }
         Ok(true)
     }
