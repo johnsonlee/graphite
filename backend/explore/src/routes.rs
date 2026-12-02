@@ -143,10 +143,14 @@ impl AppState {
     /// answering pings and other tools meanwhile. Once built it is cached for the
     /// graph's generation, so only the first request (or `warm_c4`) pays for it, and
     /// concurrent requests for the same graph wait for that one build.
-    async fn c4_model(self: &Arc<Self>, lease: &GraphLease, level: &str) -> Result<Arc<J>, String> {
+    async fn c4_model(
+        self: &Arc<Self>,
+        lease: &GraphLease,
+        level: &str,
+    ) -> Result<Arc<J>, CypherError> {
         let generation = lease.generation;
         let failed = |e: tokio::task::JoinError| {
-            format!("C4 inference failed for graph '{}': {e}", lease.id)
+            CypherError::Other(format!("C4 inference failed for graph '{}': {e}", lease.id))
         };
         if graphite_cypher::engine::optimizations_disabled() {
             // The parity path builds every time, still one build per core.
@@ -155,14 +159,16 @@ impl AppState {
                 .clone()
                 .acquire_owned()
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| CypherError::Other(e.to_string()))?;
             let (graph, level) = (lease.graph.clone(), level.to_string());
+            let graph_id = lease.id.to_string();
             return tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                Arc::new(crate::c4::build_model(&graph, &level))
+                validate_c4_calls(&graph).map_err(|error| node_read_error(graph_id, error))?;
+                Ok(Arc::new(crate::c4::build_model(&graph, &level)))
             })
             .await
-            .map_err(failed);
+            .map_err(failed)?;
         }
         // The inference first. The cache elects exactly one builder per generation
         // (see `crate::c4::cache::C4Cache::claim`), and only that caller takes a build
@@ -181,14 +187,17 @@ impl AppState {
                         .clone()
                         .acquire_owned()
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| CypherError::Other(e.to_string()))?;
                     let graph = lease.graph.clone();
+                    let graph_id = lease.id.to_string();
                     break tokio::task::spawn_blocking(move || {
                         let _permit = permit;
-                        ticket.build(|| crate::c4::Inference::of(&graph))
+                        validate_c4_calls(&graph)
+                            .map_err(|error| node_read_error(graph_id, error))?;
+                        Ok(ticket.build(|| crate::c4::Inference::of(&graph)))
                     })
                     .await
-                    .map_err(failed)?;
+                    .map_err(failed)??;
                 }
                 crate::c4::cache::Claim::Wait(waiter) => {
                     // Parked on the slot, not on a blocking-pool thread: those are
@@ -326,6 +335,10 @@ impl AppState {
                     Err(_) => std::thread::sleep(C4_WARM_POLL),
                 }
             };
+            if validate_c4_calls(&lease.graph).is_err() {
+                // Dropping the unbuilt ticket wakes waiters without caching a model.
+                continue;
+            }
             ticket.build(|| crate::c4::Inference::of(&lease.graph));
             drop(permit);
             // Replaced or unloaded during the build: keep nothing for it.
@@ -1305,7 +1318,7 @@ async fn graph_c4(
     };
     match s.c4_model(&l, &level).await {
         Ok(workspace) => render_c4(&workspace, &format),
-        Err(e) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        Err(e) => c4_error_response(&e),
     }
 }
 
@@ -1341,7 +1354,7 @@ async fn all_c4(State(s): St, Query(q): Query<Params>, headers: HeaderMap) -> Re
     while let Some(next) = pending.join_next().await {
         match next {
             Ok((i, Ok(model))) => built[i] = Some(model),
-            Ok((_, Err(e))) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            Ok((_, Err(e))) => return c4_error_response(&e),
             Err(e) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         }
     }
@@ -1445,12 +1458,38 @@ fn read_timeout(body: &str, q: &Params) -> Result<Option<u64>, Response> {
     }
 }
 
+fn validate_c4_calls(
+    graph: &graphite_storage::Graph,
+) -> Result<(), graphite_storage::node::NodeReadError<std::convert::Infallible>> {
+    // C4 materializes every CallSite on the JVM. Validate that same inventory
+    // before any native raw-field consumer or successful inference publication.
+    graph.validate_node_records(Some(&[graphite_storage::node::TAG_CALL_SITE_NODE]), || {
+        Ok(())
+    })
+}
+
+fn c4_error_response(error: &CypherError) -> Response {
+    match error {
+        CypherError::Integrity { .. } | CypherError::UnsupportedData { .. } => {
+            cypher_error_response(error, 0)
+        }
+        _ => error_json(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+    }
+}
+
 fn node_read_error_response(
     graph: String,
     error: graphite_storage::node::NodeReadError<std::convert::Infallible>,
 ) -> Response {
+    cypher_error_response(&node_read_error(graph, error), 0)
+}
+
+fn node_read_error(
+    graph: String,
+    error: graphite_storage::node::NodeReadError<std::convert::Infallible>,
+) -> CypherError {
     use graphite_storage::node::NodeReadError;
-    let error = match error {
+    match error {
         NodeReadError::Invalid { node, reason } => CypherError::Integrity {
             graph,
             node,
@@ -1462,8 +1501,7 @@ fn node_read_error_response(
             reason,
         },
         NodeReadError::Control(never) => match never {},
-    };
-    cypher_error_response(&error, 0)
+    }
 }
 
 fn cypher_error_response(e: &CypherError, timeout_millis: u64) -> Response {

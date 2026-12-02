@@ -647,3 +647,141 @@ async fn subgraph_preserves_absent_centers_good_json_and_depth_boundary() {
         assert_eq!(subgraph_response(variant, 0, 0).await, good);
     }
 }
+
+fn c4_main_fixture(variant: &str) -> (Fixture, Arc<AppState>) {
+    let root = Fixture(
+        std::env::temp_dir().join(format!("graphite-c4-integrity-{}", uuid::Uuid::new_v4())),
+    );
+    let main = json!({"declaringClass":"example.app.Main","name":"main","parameterTypes":["java.lang.String[]"],"returnType":"void"});
+    let work = json!({"declaringClass":"example.app.Worker","name":"run","parameterTypes":[],"returnType":"void"});
+    let input = json!({"version":1,"methods":[main, work],"nodes":[
+        {"id":0,"kind":"CallSite","caller":main,"callee":work,"line":1,"receiver":null,"arguments":[]}],"edges":[]});
+    graphite_storage::interchange::import_json(input.to_string().as_bytes(), &root.0).unwrap();
+    if variant != "good" {
+        let graph = graphite_storage::Graph::load(&root.0).unwrap();
+        let start = graph.node_offset(0).unwrap();
+        drop(graph);
+        let mut data = std::fs::read(root.0.join("graph.nodedata")).unwrap();
+        let at = if variant == "frame" {
+            start + 49
+        } else {
+            start + 5
+        };
+        if variant == "frame" {
+            assert_eq!(&data[at..at + 4], &0i32.to_be_bytes());
+        }
+        data[at..at + 4].copy_from_slice(&i32::MAX.to_be_bytes());
+        std::fs::write(root.0.join("graph.nodedata"), data).unwrap();
+    }
+    let state = Arc::new(AppState::new(
+        Arc::new(GraphRegistry::new(root.0.clone(), LoadMode::Mapped)),
+        Arc::new(CypherGuard::new(2, 60_000)),
+        "test".into(),
+        false,
+    ));
+    state.registry.load("standalone", &root.0, None).unwrap();
+    (root, state)
+}
+
+async fn c4_response(state: Arc<AppState>) -> (StatusCode, String) {
+    let response = router(state)
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/api/graphs/standalone/architecture/c4?level=context&format=json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    (status, String::from_utf8(body.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn c4_rejects_consumed_malformed_callsite_instead_of_omitting_reachability() {
+    let (_good, state) = c4_main_fixture("good");
+    let (status, good) = c4_response(state).await;
+    assert_eq!(status, StatusCode::OK, "{good}");
+    let good: J = serde_json::from_str(&good).unwrap();
+    // Without the main-to-worker call, only one internal class is reachable and
+    // the subject is a library. Two reachable classes establish an application.
+    assert!(
+        good["model"]["softwareSystems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|system| system["id"] == "system:application"),
+        "{good}"
+    );
+    let (_bad, state) = c4_main_fixture("frame");
+    let generation = state
+        .registry
+        .acquire("standalone")
+        .unwrap()
+        .unwrap()
+        .generation;
+    let permits = state.c4_builds.available_permits();
+    let (status, body) = c4_response(state.clone()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let body: J = serde_json::from_str(&body).unwrap_or_else(|error| panic!("{error}: {body}"));
+    assert_eq!(body["code"], "cypher_integrity_failed", "{body}");
+    assert!(body.get("model").is_none());
+    assert!(!state.c4.is_warm(generation));
+    assert_eq!(state.c4_builds.available_permits(), permits);
+    let (status, again) = c4_response(state.clone()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{again}");
+    assert_eq!(
+        serde_json::from_str::<J>(&again).unwrap()["code"],
+        "cypher_integrity_failed"
+    );
+    assert!(!state.c4.is_warm(generation));
+    let loaded = state.registry.load("standalone", &_good.0, None).unwrap();
+    let (status, recovered) = c4_response(state.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{recovered}");
+    assert_eq!(serde_json::from_str::<J>(&recovered).unwrap(), good);
+    assert!(state.c4.is_warm(loaded.generation));
+    assert_eq!(state.c4_builds.available_permits(), permits);
+}
+
+#[tokio::test]
+async fn c4_rejects_invalid_caller_sid_with_typed_error() {
+    let (_bad, state) = c4_main_fixture("sid");
+    let (status, body) = c4_response(state).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let body: J = serde_json::from_str(&body).unwrap_or_else(|error| panic!("{error}: {body}"));
+    assert_eq!(body["code"], "cypher_integrity_failed", "{body}");
+    assert!(body.get("model").is_none());
+}
+
+#[tokio::test]
+async fn c4_warm_failure_does_not_cache_and_queue_continues_to_valid_graph() {
+    let (_bad, mut state) = c4_main_fixture("frame");
+    Arc::get_mut(&mut state).unwrap().c4_warm_quiet = std::time::Duration::ZERO;
+    let bad_generation = state
+        .registry
+        .acquire("standalone")
+        .unwrap()
+        .unwrap()
+        .generation;
+    let (good, _unused_state) = c4_main_fixture("good");
+    let valid = state.registry.load("zz-valid", &good.0, None).unwrap();
+    let permits = state.c4_builds.available_permits();
+    state.warm_c4_graphs(["standalone".to_string(), "zz-valid".to_string()]);
+    let workers: Vec<_> = state.c4_warm_workers.lock().drain(..).collect();
+    assert_eq!(workers.len(), 1);
+    tokio::task::spawn_blocking(move || {
+        for worker in workers {
+            worker
+                .join()
+                .expect("warm queue must survive invalid CallSite");
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!state.c4.is_warm(bad_generation));
+    assert!(state.c4.is_warm(valid.generation));
+    assert_eq!(state.c4_builds.available_permits(), permits);
+    assert!(!state.c4_warm.lock().running);
+    assert!(state.c4_warm.lock().pending.is_empty());
+}
