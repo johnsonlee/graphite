@@ -1180,3 +1180,12 @@ Attempt103（`530b1abea`）仅在处理当前字典字符串时复用等价条�
 Apple `80a1fd6d` 实际通过 97 项测试，零跳过，包含 Objective-C 编译器索引和真实 Signal 资源。新的 AcmeShop 编译器索引 → IR → JVM 保存图 → 原生目录／归档交接保留 13 个事实族、244 条记录和 41 个资格项。Dispatch 完整性在两个引擎中均符合精确的调用／方法预期结果。验证使用 Swift 6.1.3、已提交的 Package.resolved 依赖版本（包括 SwiftProtobuf 1.38.1）及源码匹配的消费者产物。最初的 PCH 路径准备失败和 `/tmp` 与 `/private/tmp` 测试路径失败均保留；最终运行改用无路径别名的 checkout，没有削弱断言。证据：`/private/tmp/graphite-current-apple-gate/receipt.json`。这些 macOS 本地结果不证明托管 Linux、发布打包、全产品基线等价或性能验收通过。
 
 确切 `80a1fd6d` 的 GitHub Checks 页面显示零项检查及“Workflow runs completed with no jobs”，与精确 HEAD 的空 API 结果一致。此前概览页的绿色摘要不是当前版本证据。未观察到隐藏的审批提示；工作流缺失的原因仍未确定。
+
+
+### 当前本地 HTTP 与 MCP 差分验证
+
+`80a1fd6d` 的生产原生 CLI 与 `1018dfb8d` 的 JVM 产物在 `0fa47355c` 上具有未变更的相关源码依赖闭包；`26492661d` 只修改文档。现有工作流检查器使用新生成的 core 类库与 Java Acme 保存图，注册为 `app`、`app2` 和 `acme`（两个不同图对应三个句柄）。原始会话 88365 的全部 1,060 项真实 JVM／原生 HTTP 差分检查通过，保留已记录的 20 项内部 `single` 来源标记例外及现有归一化规则。
+
+随后的 MCP 阶段在首次图列表比较时失败：验证脚本从用户 checkout 启动 HTTP 服务器，却从复制的检查器目录启动 stdio 客户端／服务器，导致默认 `data` 路径不同。原始失败已保留。修正后的会话 30404 对齐服务器工作目录，仅重跑 MCP 与指标检查，保留原产品二进制、夹具字节和检查预期。stdio 与 `/mcp` 的全部 45 项检查通过，现有指标与图身份检查也通过。没有重跑 HTTP 差分。
+
+独立审计确认脚本／产物封印匹配，并逐项比较原始归档组件与实际服务目录。JVM 生产过程使用 4 GiB，HTTP 服务器使用 3 GiB；原生二进制为仅用于正确性的 debug 构建。证据：`/private/tmp/graphite-current-http-mcp-gate/{receipt.json,audit.json,run-receipt.json,mcp-corrected/run-receipt.json}`。这些结果关闭上述源码闭包的本地接口检查，不覆盖后续产品变更、托管／跨平台验证、完整 real64 工作负载或性能验收。现有性能失败和评审决定保持不变。
