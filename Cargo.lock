@@ -585,6 +585,7 @@ dependencies = [
  "chrono-tz",
  "graphite-storage",
  "indexmap",
+ "memchr",
  "parking_lot",
  "rayon",
  "regex",

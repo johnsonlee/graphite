@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 graphite-storage = { path = "../storage" }
 indexmap.workspace = true
+memchr = "2"
 regex.workspace = true
 thiserror.workspace = true
 parking_lot.workspace = true

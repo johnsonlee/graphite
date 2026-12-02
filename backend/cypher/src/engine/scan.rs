@@ -2868,6 +2868,16 @@ fn sweep_field_sets<E: Send>(
     }
     if needs_linear_pass {
         let shared_tests = shared_field_tests(&by_property);
+        // The needle stays fixed across dictionary entries. Reuse its searcher,
+        // while keeping haystack transformation and first-evaluation order unchanged.
+        let contains: [Vec<Option<memchr::memmem::Finder<'_>>>; 4] = std::array::from_fn(|i| {
+            by_property[i]
+                .iter()
+                .map(|p| {
+                    (p.op == PushOp::Contains).then(|| memchr::memmem::Finder::new(&p.literal))
+                })
+                .collect()
+        });
         let needs_lowercase = preds
             .iter()
             .any(|p| p.transform == Transform::Lowercase && !(ordered && p.is_seekable()));
@@ -2911,9 +2921,15 @@ fn sweep_field_sets<E: Send>(
                             if ordered && p.is_seekable() {
                                 return false;
                             }
-                            let evaluate = || match p.transform {
-                                Transform::None => p.matches_raw(text),
-                                Transform::Lowercase => p.matches_raw(cased),
+                            let evaluate = || {
+                                let candidate = match p.transform {
+                                    Transform::None => text,
+                                    Transform::Lowercase => cased,
+                                };
+                                match &contains[i][index] {
+                                    Some(finder) => finder.find(candidate.as_bytes()).is_some(),
+                                    None => p.matches_raw(candidate),
+                                }
                             };
                             match (&shared_tests, &mut results) {
                                 (Some((slots, _)), Some(results)) => {
@@ -5459,6 +5475,10 @@ mod tests {
             "Beta",
             "Älpha",
             "prefixAlphaSuffix",
+            "İSTANBUL",
+            "i\u{307}",
+            "🦀é\0tail",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab",
         ];
         let nodes: Vec<_> = texts
             .iter()
@@ -5481,6 +5501,14 @@ mod tests {
         for property in CALL_SITE_PROPS {
             for (op, literal) in [
                 (PushOp::Contains, "Alpha"),
+                (PushOp::Contains, "\0"),
+                (PushOp::Contains, "🦀é"),
+                (PushOp::Contains, "é\0"),
+                (PushOp::Contains, "aaaaaaaaaaaaaaaaab"),
+                (
+                    PushOp::Contains,
+                    "a needle longer than every dictionary entry in this fixture",
+                ),
                 (PushOp::Equals, "Beta"),
                 (PushOp::StartsWith, "pre"),
                 (PushOp::EndsWith, "bet"),
@@ -5490,6 +5518,9 @@ mod tests {
             let mut lower = synthetic_leaf(property, PushOp::Contains, "älpha");
             lower.transform = Transform::Lowercase;
             preds.push(lower);
+            let mut expanded = synthetic_leaf(property, PushOp::Contains, "i\u{307}");
+            expanded.transform = Transform::Lowercase;
+            preds.push(expanded);
             for pattern in ["A.*", "B.*"] {
                 let mut regex = synthetic_leaf(property, PushOp::Regex, "");
                 regex.regex = Some((pattern.into(), crate::eval::compile_regex(pattern)));
@@ -5523,10 +5554,20 @@ mod tests {
         // Different per-property ordering makes first successful leaves differ.
         preds.rotate_left(3);
         cases.push(preds);
+        // No shared test slots: exercise the direct evaluation path as well.
+        cases.push(vec![synthetic_leaf(
+            CALL_SITE_PROPS[0],
+            PushOp::Contains,
+            "é\0",
+        )]);
         for preds in cases {
             for ordered in [false, true] {
                 let sets = sweep_field_sets(&graph, &preds, ordered, || Ok::<_, ()>(())).unwrap();
                 for (i, property) in CALL_SITE_PROPS.iter().enumerate() {
+                    if !preds.iter().any(|p| p.prop() == *property) {
+                        assert!(sets[i].is_none());
+                        continue;
+                    }
                     for id in 0..graph.strings().len() {
                         let expected = preds
                             .iter()
