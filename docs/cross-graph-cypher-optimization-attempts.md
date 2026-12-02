@@ -4979,3 +4979,19 @@ Session 24063 subsequently exited 0: two focused sweep tests, registry lifecycle
 The first Linux build (session 86913, exit 0; candidate `e19312c7b`, ELF `3c4887ea6fbc6b06a947fe6d4383b953ff56415c8ddb408a4c0fc2846ece137c`) did not implement the hypothesis: the actual partition source-loop disassembly still contains two calls to `neighbor_slices`. No performance run was launched for this ordinary-inline hint. Preserve its source/build/test evidence in `/private/tmp/graphite-neighbor-inline-092-pair/candidate/`. The same one-line experiment is being revised to `#[inline(always)]`; its generated code and affected correctness gates must pass before measurement. This is not a measured gain or rejection of a measured positive increment.
 
 The forced-inline revision passed the same focused and HTTP checks, all 966 library tests with none ignored, and strict Clippy in original session 47548 (exit 0). Root matched the final source against the tested clone; `/private/tmp/graphite-inline-neighbors-092-forced-gate/receipt.json` seals the exact patch and logs. The unpushed experiment commit is amended to this validated revision, preserving the ordinary-hint build and source evidence. Linux code generation and the declared multi-graph performance comparison remain pending.
+
+#### Attempt 092 mixed parent comparison
+
+Exact forced-inline candidate `8807f84d9ae72a0f2d16baba8d061529e76ff12a`, tree `475ce27b81dfaed3262665b258d3fb8c2755c893`, ELF `be15137453cec615e684e66c0390836dd315f280e0c0d93d9b06b66418910098`, built successfully in session 86621 (47.95 s). Exact-symbol disassembly confirms the source-loop helper calls are gone; two range-error construction closures remain. The first overly broad symbol assertion counted those closures as helper calls, and its shell continued into the declared pair; exact-symbol and branch inspection during parent preparation corrected that diagnosis. The original inspection record is retained. No workload was restarted or altered.
+
+Pair session 55983 exited 0. All 16 complete typed responses, actual 64-graph scope, 3,557 pre/post input seals, identities and permits/recovery passed. Root reran the raw audit; the guest had no remaining workload process.
+
+| Boundary | Parent 32ee6d | Candidate 8807f8 |
+| --- | --- | --- |
+| Cold request latency | 2407.757–2409.149 ms | 3203.810–3204.671 ms |
+| Cold CPU | 8.85 s | 12.55 s (+3.70 s) |
+| Immediate-repeat latency | 206.911–208.927 ms | 169.590–170.987 ms |
+| Immediate-repeat CPU | 0.80 s | 0.66 s (−0.14 s) |
+| Lifetime peak RSS | 5,381,152,768 bytes | 5,384,216,576 bytes (+3,063,808) |
+
+Retain the verified warm benefit as an intermediate candidate, with the cold increase unresolved and unaccepted. Do not claim cumulative recovery or offset the cold cost with the warm gain. Attribute the cold path before changing it or repeating acceptance; no favorable rerun. This pair establishes neither accepted-a65 p50/p95 nor independent phase RSS or construction performance. Evidence: `/private/tmp/graphite-neighbor-inline-092-forced-pair/{paired-summary.json,root-audit.json,completed-evidence-seals.json}` and both raw archives.

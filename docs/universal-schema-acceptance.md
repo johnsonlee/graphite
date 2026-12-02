@@ -6,6 +6,10 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 
 ## Current acceptance status
 
+The later local inline experiment `8807f84d9` has mixed evidence. Against `32ee6d951` on the unchanged real64 histogram C4 pair, repeat latency improved from 206.911–208.927 to 169.590–170.987 ms and CPU from 0.80 to 0.66 s, but cold latency increased from 2407.757–2409.149 to 3203.810–3204.671 ms and CPU from 8.85 to 12.55 s. All 16 responses, input seals and recovery checks passed; lifetime RSS increased by 3,063,808 bytes. Retain the verified warm benefit as an intermediate candidate, with the cold increase unresolved and unaccepted. This is not a new cumulative performance verdict. Evidence: `/private/tmp/graphite-neighbor-inline-092-forced-pair/paired-summary.json`.
+
+Published `8a69a6ac5` passed JVM run `46816247171`, including all three platform producers and the final source/class-bound coverage merge (`143244587631`, merge checkout `aa5e3eb8847ca3f5923ac7553df4615d5202fec1`). All seven modules reached 100%: Core 4,378; Cypher 6,928; Explore 5,507; IR 239; Query 436; SootUp 6,320; WebGraph 10,807 covered lines. Apple, JavaScript and TCK also passed on this revision; Rust and benchmark were still running at this update. This does not cover the later local inline experiment. The aggregate log excerpt is `/private/tmp/graphite-8a69-ci-jvm-aggregate-excerpt.txt`.
+
 The full original protocol at `32ee6d951` against a65 completed with **9,198 complete responses**, exact cross-arm answers and all eight correctness/scope/OOM/recovery checks passing. Each arm executed 73 first-use, 146 warmup, 1,460 C4 pressure and 2,920 C1 requests; all 73 cases met the unchanged C1 selection rule. Acceptance remains incomplete.
 
 | Boundary | a65 → 32ee6d | Result |
