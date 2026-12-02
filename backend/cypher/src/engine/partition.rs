@@ -1906,25 +1906,28 @@ fn sweep_edges(
         polled: 0,
     };
     for &tag_a in tags_a {
-        let record = |id, pos, other, label| {
-            let tag_b = tag_of.get(other);
-            if tag_b == NO_TAG {
-                return;
-            }
-            let slot = (tag_a as usize * 256 + label as usize) * TAG_COUNT + tag_b as usize;
-            let first_hit = counts[slot] == 0;
-            counts[slot] += 1;
-            if first_hit {
-                met.push(slot);
-            } else if rank.is_none() {
-                // The slot includes tag_a. Its source IDs are strictly ascending
-                // in this path, and positions increase within each source.
-                return;
-            }
-            let node = rank.map_or(id, |r| r[id as usize]);
-            let first = ((node as u64 + 1) << 32) | pos as u64;
-            if first_hit || first < firsts[slot] {
-                firsts[slot] = first;
+        let record = {
+            #[inline(always)]
+            |id, pos, other, label| {
+                let tag_b = tag_of.get(other);
+                if tag_b == NO_TAG {
+                    return;
+                }
+                let slot = (tag_a as usize * 256 + label as usize) * TAG_COUNT + tag_b as usize;
+                let first_hit = counts[slot] == 0;
+                counts[slot] += 1;
+                if first_hit {
+                    met.push(slot);
+                } else if rank.is_none() {
+                    // The slot includes tag_a. Its source IDs are strictly ascending
+                    // in this path, and positions increase within each source.
+                    return;
+                }
+                let node = rank.map_or(id, |r| r[id as usize]);
+                let first = ((node as u64 + 1) << 32) | pos as u64;
+                if first_hit || first < firsts[slot] {
+                    firsts[slot] = first;
+                }
             }
         };
         let bit = 1u64 << (u32::from(tag_a) * 2 + u32::from(incoming));
