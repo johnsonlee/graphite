@@ -1195,9 +1195,14 @@ impl ScanPlan {
             *head = stream.next(ex, graph)?;
         }
         streams.retain(|(head, _, _)| head.is_some());
-        // Ties follow current Vec positions, including moves by swap_remove.
-        let mut frontier = SweepFrontier::new(streams.iter().map(|(head, _, _)| *head));
-        while let Some((_, best)) = frontier.first() {
+        // The smallest head across streams is the next node in id order.
+        while let Some(best) = streams
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (h, _, _))| h.map(|id| (id, i)))
+            .min()
+            .map(|(_, i)| i)
+        {
             let (head, stream, track) = &mut streams[best];
             let id = head.take().expect("a head");
             let verified = match &*stream {
@@ -1280,11 +1285,8 @@ impl ScanPlan {
                 }
             }
             *head = stream.next(ex, graph)?;
-            if let Some(id) = *head {
-                frontier.replace_first(id, best);
-            } else {
+            if head.is_none() {
                 streams.swap_remove(best);
-                frontier.rebuild(streams.iter().map(|(head, _, _)| *head));
             }
         }
         if let Some(sweep) = sweep {
@@ -1298,42 +1300,6 @@ impl ScanPlan {
         Ok(true)
     }
 }
-
-/// Current heads only: no ownership, validation, or advance of a stream.
-struct SweepFrontier(std::collections::BinaryHeap<std::cmp::Reverse<(u32, usize)>>);
-
-impl SweepFrontier {
-    fn new(heads: impl Iterator<Item = Option<u32>>) -> Self {
-        Self(
-            heads
-                .enumerate()
-                .filter_map(|(index, head)| head.map(|id| std::cmp::Reverse((id, index))))
-                .collect(),
-        )
-    }
-
-    fn first(&self) -> Option<(u32, usize)> {
-        self.0.peek().map(|head| head.0)
-    }
-
-    fn replace_first(&mut self, id: u32, index: usize) {
-        // Drop the mutable root before any evaluator or stream callback.
-        *self.0.peek_mut().expect("selected head") = std::cmp::Reverse((id, index));
-    }
-
-    fn rebuild(&mut self, heads: impl Iterator<Item = Option<u32>>) {
-        self.0.clear();
-        self.0.extend(
-            heads
-                .enumerate()
-                .filter_map(|(index, head)| head.map(|id| std::cmp::Reverse((id, index)))),
-        );
-    }
-}
-
-#[cfg(test)]
-#[path = "sweep_frontier_tests.rs"]
-mod sweep_frontier_tests;
 
 /// The CallSite candidates of one planned source, produced one at a time in ascending
 /// id order, so that they can be merged with other types' candidates by id.
