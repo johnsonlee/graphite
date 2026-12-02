@@ -83,6 +83,8 @@ class ForwardAuthorityTest {
             GraphStore.save(graph(), source)
             val labels = source.resolve(GraphStore.LABELS_FILE)
             Files.write(labels, Files.readAllBytes(labels).copyOf(1))
+            // Exercise consumed-arc validation on historical input; sealed truncation is rejected at load.
+            unsealGraph(source)
             GraphStore.openDataset(source, mode).use { snapshot ->
                 val graph = snapshot.graph
                 assertEquals(2L, graph.edgeCount())
@@ -125,6 +127,8 @@ class ForwardAuthorityTest {
             val labels = source.resolve(GraphStore.LABELS_FILE)
             val original = Files.readAllBytes(labels) + byteArrayOf(0)
             Files.write(labels, original)
+            // Historical unsealed inputs can carry unused trailing label bytes, which preservation retains.
+            unsealGraph(source)
             val binding = factBaseBinding(source)
             GraphStore.newFactSession().use { writeFactDataset(source, it.finish(binding), null, binding) }
             val copy = parent.resolve("copy")

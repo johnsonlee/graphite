@@ -129,6 +129,7 @@ async fn reloading_a_dangling_relationship_validates_the_new_generation_and_keep
         query.into(),
         CypherDialect::Graphite,
         10,
+        0,
         None,
         vec![],
     )

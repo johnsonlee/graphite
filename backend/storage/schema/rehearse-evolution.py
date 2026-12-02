@@ -42,9 +42,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 WORK = os.path.join(ROOT, "target", "schema-rehearsal")
-MEMBERS = ["Cargo.toml", "Cargo.lock", "backend", "cli", "benchmark", "tck", "schema", "frontend/native", "ir"]
-JVM_MEMBERS = ["settings.gradle.kts", "build.gradle.kts", "gradle.properties", "gradlew", "gradle", "detekt.yml",
-               "frontend/jvm", "ir"]
+MEMBERS = ["Cargo.toml", "Cargo.lock", "backend", "cli", "benchmark", "tck", "schema", "frontend/native", "ir", "frontend/jvm"]
+JVM_MEMBERS = ["settings.gradle.kts", "build.gradle.kts", "gradle.properties", "gradlew", "gradle", "detekt.yml"]
 
 EDITS = [
     # The models: what a developer writes by hand after the catalogue field.

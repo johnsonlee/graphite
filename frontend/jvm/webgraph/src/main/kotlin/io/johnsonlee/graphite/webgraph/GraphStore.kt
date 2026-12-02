@@ -205,8 +205,10 @@ internal data class LegacyNodeIndexStats(val maxNodeId: Int, val typeCounts: Int
 internal fun persistAndLoadBackwardGraph(
     dir: Path, backward: ImmutableGraph, identity: String? = GraphManifest.identity(dir)
 ): ImmutableGraph? {
-    if (!holdsGeneration(dir, identity)) return null
-    val tempDir = optionalBackwardCache { Files.createTempDirectory(dir, "$BACKWARD_GRAPH.") } ?: return null
+    val tempDir = if (holdsGeneration(dir, identity)) {
+        optionalBackwardCache { Files.createTempDirectory(dir, "$BACKWARD_GRAPH.") }
+    } else null
+    if (tempDir == null) return null
     return try {
         optionalBackwardCache {
             val loaded = storeAndLoadBackwardGraph(tempDir, backward)
@@ -592,20 +594,6 @@ object GraphStore {
     internal fun saveLegacyDeclaredTypesV4(graph: Graph, dir: Path, compressionThreads: Int = 2) =
         saveSealed(graph, dir, compressionThreads, prepareCallSiteStringIndex = false, STRUCTURAL_DECLARED_TYPE_VERSION)
 
-    /** Writes the graph into a staging directory, seals it with its manifest, and only then puts it in [dir]'s place. */
-    private fun saveSealed(
-        graph: Graph,
-        dir: Path,
-        compressionThreads: Int,
-        prepareCallSiteStringIndex: Boolean,
-        declaredTypeVersion: Int
-    ) {
-        publishBuildGraph(dir, allowExistingFacts = false) { stage ->
-            saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, declaredTypeVersion)
-            GraphManifest.write(stage)
-        }
-    }
-
     /**
      * Hashes every file the graph's manifest lists and returns one message per file that is missing or does not match; an empty list
      * means the graph on disk is the graph that was saved. A load checks only sizes; this reads every byte.
@@ -722,4 +710,18 @@ object GraphStore {
         nodeCount: Int,
         nodeTags: BranchDefinitionNodeTags
     ): PersistedBranchDefinitions = loadPersistedBranchDefinitions(dir, metadata, nodeCount, nodeTags)
+}
+
+/** Writes the graph into a staging directory, seals it with its manifest, and only then puts it in [dir]'s place. */
+private fun saveSealed(
+    graph: Graph,
+    dir: Path,
+    compressionThreads: Int,
+    prepareCallSiteStringIndex: Boolean,
+    declaredTypeVersion: Int
+) {
+    publishBuildGraph(dir, allowExistingFacts = false) { stage ->
+        saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, declaredTypeVersion)
+        GraphManifest.write(stage)
+    }
 }

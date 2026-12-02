@@ -205,7 +205,7 @@ class GraphDirectorySafetyTest : GraphStoreTestFixture() {
             body.replace("@storage-format 1", "@storage-format 2").replace(Regex("@producer [^\\n]*"), "@producer graphite-jvm 9.0.0")
         Files.writeString(path, sealed(newer))
         assertEquals(
-            "$path: storage format 2 was written by graphite-jvm 9.0.0; this reader supports format 1",
+            "${path.toRealPath()}: storage format 2 was written by graphite-jvm 9.0.0; this reader supports format 1",
             assertFailsWith<GraphIntegrityException> { GraphStore.load(dir) }.message)
         Files.writeString(path, sealed("${GraphManifest.HEADER}\n@storage-format 2\n"))
         assertContains(assertFailsWith<GraphIntegrityException> { GraphStore.load(dir) }.message!!, "written by an unknown producer")
@@ -274,15 +274,19 @@ class GraphDirectorySafetyTest : GraphStoreTestFixture() {
         Files.createDirectories(dir)
         Files.writeString(dir.resolve("notes.txt"), "keep me")
         val message = assertFailsWith<IllegalArgumentException> { GraphStore.save(buildTestGraph(), dir) }.message!!
-        assertContains(message, "holds files that are not part of a graph (notes.txt)")
+        assertEquals("Nonempty graph output has no node data: $dir", message)
         assertEquals("keep me", Files.readString(dir.resolve("notes.txt")))
         assertEquals(setOf("mine"), dirFiles(root))
 
         val file = root.resolve("file")
         Files.writeString(file, "x")
-        assertContains(assertFailsWith<IllegalArgumentException> { GraphStore.save(buildTestGraph(), file) }.message!!, "Not a directory")
-        assertContains(
-            assertFailsWith<IllegalArgumentException> { GraphStore.save(buildTestGraph(), root.root) }.message!!, "file system root")
+        assertEquals(
+            "Refusing to replace this directory: $file",
+            assertFailsWith<IllegalArgumentException> { GraphStore.save(buildTestGraph(), file) }.message)
+        assertEquals("x", Files.readString(file), "the rejected file destination retains its bytes")
+        assertEquals(
+            "Refusing to replace this directory: ${root.root}",
+            assertFailsWith<IllegalArgumentException> { GraphStore.save(buildTestGraph(), root.root) }.message)
 
         // An unpacked container directory and leftovers of a graph are graph files.
         assertTrue(GraphDirectoryPublication.isGraphFile("META-INF"))

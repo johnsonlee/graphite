@@ -84,6 +84,8 @@ class FactGraphStoreTest {
         Files.write(path.resolve("graph.resources"), resources)
         Files.writeString(path.resolve(FOLD_REPORT_FILE), "retained report")
         writeFactDataset(path, sample(), producer)
+        // Seal the complete assembled fixture, including its replacement resources and producer facts.
+        GraphManifest.write(path)
         return resources
     }
 
@@ -359,6 +361,8 @@ class FactGraphStoreTest {
             val base = dir.resolve("base")
             GraphStore.save(graph, base)
             Files.delete(base.resolve(NODE_OFFSETS_FILE))
+            // Model a historical unsealed graph whose physical domain has no offset sidecar.
+            unsealGraph(base)
             writeFactDataset(base, sample(), producer)
             GraphStore.openDataset(base, GraphStore.LoadMode.MAPPED).use { loaded ->
                 assertEquals(1, assertNotNull(loaded.facts).records(family).count())
@@ -409,6 +413,9 @@ class FactGraphStoreTest {
                 val bytes = future.toString().toByteArray()
                 Files.write(base.resolve(FACT_CATALOG), bytes)
                 Files.writeString(base.resolve(FACT_CATALOG_SEAL), factDigest().digest(bytes).factHex() + "\n")
+                // A structurally intact sealed future catalogue must reach the unsupported-version check.
+                GraphManifest.write(base)
+                assertEquals(emptyList(), GraphStore.verify(base))
                 assertFailsWith<UnsupportedOperationException> { GraphStore.openDataset(base) }
 
             } finally {
