@@ -5005,3 +5005,20 @@ Inspection of the exact ELF hashes above confirms actual branch instructions fro
 A second shared `Control::checkpoint` address also calls the cancellation token. Its monomorphized symbols alias scan and endpoint implementations, so the symbol chosen by the recovery script cannot establish a unique scan attribution. Preserve that ambiguity instead of assigning its samples to a guessed caller. Source inspection confirms that cold framing validation uses exact checkpoints, while already-proven fixed-size traversal uses the existing bounded cadence. The next design question is whether control placement within required record validation causes avoidable repeated work while preserving cancellation, deadlines and corruption detection. This evidence does not justify another general query-engine optimization or removal of validation.
 
 No product code changed during this attribution review. Keep the warm increment intermediate and cold causality unresolved. Evidence: `/private/tmp/graphite-092-cold-attribution/{attribution-review.json,attribution-review-seals.json}`, both exact-binary disassemblies, captured mappings, recovered stacks and original perf data.
+
+#### Attempt 092 cumulative a65 comparison
+
+The first full cumulative comparison of `8807f84d9` against accepted a65 is now complete. The original 73-query real64 protocol produced 9,198 complete responses; exact cross-arm answers and all eight correctness/scope/OOM/recovery checks passed. Each arm completed 73 first-use, 146 warmup, 1,460 C4 pressure and 2,920 C1 requests. The original systemd unit exited 0; raw-response and percentile audit also passed.
+
+| Boundary | a65 → 8807f84d | Result |
+| --- | --- | --- |
+| Loading CPU | 24.09 → 23.59 s | Within limit |
+| First-use CPU | 1.50 → 28.29 s (+26.79 s) | Over limit |
+| Pressure CPU | 8.09 → 9.26 s (+1.17 s; +14.46%) | Over limit |
+| Load / first-use / pressure RSS | +0.218% / +3.781% / +3.152% | Each within 5% |
+| Histogram C4 p50 / p95 | 59.166 / 103.566 → 60.953 / 116.292 ms | Remaining latency increase |
+| Traversal count C4 p50 / p95 | 51.740 / 60.109 → 62.120 / 68.093 ms | Remaining latency increase |
+| Histogram C1 p50 / p95 | 34.299 / 36.478 → 44.143 / 45.635 ms | Remaining latency increase |
+| Traversal count C1 p50 / p95 | 33.499 / 34.342 → 44.052 / 48.771 ms | Remaining latency increase |
+
+Keep the previously verified warm increment, but cumulative acceptance still fails. The earlier 092 mixed parent comparison and instrumented cold captures remain separate evidence; this run does not resolve their causal uncertainty. The zero/four-properties C4 p50/p95 is 0.212/2.394 → 34.721/50.107 ms; its C1 p50 is 0.246 → 0.278 ms. Do not chase the sub-millisecond isolated percentage or infer a contention cause from that contrast. Startup through first use is 23,996.900 → 30,254.531 ms. No construction/save performance claim. Exact identities, all samples and audit are retained under `/private/tmp/graphite-092-a65-full-plan/`, with `completed-evidence-seals.json`.

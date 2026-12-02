@@ -6,6 +6,21 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 
 ## Current acceptance status
 
+The first full cumulative comparison of `8807f84d9` against accepted a65 is now complete. The original 73-query real64 protocol produced 9,198 complete responses; exact cross-arm answers and all eight correctness/scope/OOM/recovery checks passed. Each arm completed 73 first-use, 146 warmup, 1,460 C4 pressure and 2,920 C1 requests. The original systemd unit exited 0; raw-response and percentile audit also passed.
+
+| Boundary | a65 → 8807f84d | Result |
+| --- | --- | --- |
+| Loading CPU | 24.09 → 23.59 s | Within limit |
+| First-use CPU | 1.50 → 28.29 s (+26.79 s) | Over limit |
+| Pressure CPU | 8.09 → 9.26 s (+1.17 s; +14.46%) | Over limit |
+| Load / first-use / pressure RSS | +0.218% / +3.781% / +3.152% | Each within 5% |
+| Histogram C4 p50 / p95 | 59.166 / 103.566 → 60.953 / 116.292 ms | Remaining latency increase |
+| Traversal count C4 p50 / p95 | 51.740 / 60.109 → 62.120 / 68.093 ms | Remaining latency increase |
+| Histogram C1 p50 / p95 | 34.299 / 36.478 → 44.143 / 45.635 ms | Remaining latency increase |
+| Traversal count C1 p50 / p95 | 33.499 / 34.342 → 44.052 / 48.771 ms | Remaining latency increase |
+
+Keep the previously verified warm increment, but cumulative acceptance still fails. The earlier 092 mixed parent comparison and instrumented cold captures remain separate evidence; this run does not resolve their causal uncertainty. The zero/four-properties C4 p50/p95 is 0.212/2.394 → 34.721/50.107 ms; its C1 p50 is 0.246 → 0.278 ms. Do not chase the sub-millisecond isolated percentage or infer a contention cause from that contrast. Startup through first use is 23,996.900 → 30,254.531 ms. No construction/save performance claim. Exact identities, all samples and audit are retained under `/private/tmp/graphite-092-a65-full-plan/`, with `completed-evidence-seals.json`.
+
 The later local inline experiment `8807f84d9` has mixed evidence. Against `32ee6d951` on the unchanged real64 histogram C4 pair, repeat latency improved from 206.911–208.927 to 169.590–170.987 ms and CPU from 0.80 to 0.66 s, but cold latency increased from 2407.757–2409.149 to 3203.810–3204.671 ms and CPU from 8.85 to 12.55 s. All 16 responses, input seals and recovery checks passed; lifetime RSS increased by 3,063,808 bytes. Retain the verified warm benefit as an intermediate candidate, with the cold increase unresolved and unaccepted. This is not a new cumulative performance verdict. Evidence: `/private/tmp/graphite-neighbor-inline-092-forced-pair/paired-summary.json`.
 
 Published `8a69a6ac5` passed JVM run `46816247171`, including all three platform producers and the final source/class-bound coverage merge (`143244587631`, merge checkout `aa5e3eb8847ca3f5923ac7553df4615d5202fec1`). All seven modules reached 100%: Core 4,378; Cypher 6,928; Explore 5,507; IR 239; Query 436; SootUp 6,320; WebGraph 10,807 covered lines. Apple, JavaScript and TCK also passed on this revision; Rust run `46816247149` subsequently passed; benchmark job `143238924940` was still running at this review. This does not cover the later local inline experiment. The aggregate log excerpt is `/private/tmp/graphite-8a69-ci-jvm-aggregate-excerpt.txt`.
