@@ -43,6 +43,8 @@ class RecordedResourcePreservationTest {
             val empty = DefaultGraph.Builder().build()
             GraphStore.save(empty, source)
             Files.write(file(source), original)
+            // Seal the assembled valid resource inventory before taking a reader snapshot.
+            GraphManifest.write(source.graphFiles())
             GraphStore.openDataset(source, mode).use { snapshot ->
                 // The legacy query projection resolves by path; raw persistence retains both occurrences.
                 assertEquals("second", snapshot.graph.resources.list("same.txt").single().source)

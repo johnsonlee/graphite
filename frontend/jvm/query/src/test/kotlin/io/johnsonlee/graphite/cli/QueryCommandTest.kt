@@ -64,13 +64,13 @@ class QueryCommandTest {
         val errBaos = ByteArrayOutputStream()
         val oldOut = System.out
         val oldErr = System.err
-        System.setOut(PrintStream(outBaos))
-        System.setErr(PrintStream(errBaos))
+        System.setOut(PrintStream(outBaos, false, Charsets.UTF_8))
+        System.setErr(PrintStream(errBaos, false, Charsets.UTF_8))
         val code = try { cmd.call() } finally {
             System.setOut(oldOut)
             System.setErr(oldErr)
         }
-        return Triple(outBaos.toString(), errBaos.toString(), code)
+        return Triple(outBaos.toString(Charsets.UTF_8), errBaos.toString(Charsets.UTF_8), code)
     }
 
     @Test

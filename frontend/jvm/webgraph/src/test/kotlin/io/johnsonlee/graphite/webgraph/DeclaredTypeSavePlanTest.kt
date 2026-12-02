@@ -147,8 +147,8 @@ class DeclaredTypeSavePlanTest {
 
     private fun saveVersion(graph: Graph, dir: Path, version: Int) {
         when (version) {
-            3 -> GraphStore.saveLegacyDeclaredTypesV3(graph, dir.graphFiles())
-            4 -> GraphStore.saveLegacyDeclaredTypesV4(graph, dir.graphFiles())
+            3 -> GraphStore.saveLegacyDeclaredTypesV3(graph, dir)
+            4 -> GraphStore.saveLegacyDeclaredTypesV4(graph, dir)
             else -> GraphStore.save(graph, dir)
         }
     }

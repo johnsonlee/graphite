@@ -67,6 +67,8 @@ internal class EndpointFixtureReproductionTest : ExploreCommandTestSupport() {
             if (variant != "isolated") addEdge(CallEdge(NodeId(0), NodeId(2), isVirtual = false))
         }.build()
         GraphStore.save(data, dir)
+        // Reproduce the historical unsealed layout exactly before injecting its endpoint faults.
+        Files.delete(dir.resolve("graph.manifest"))
         if (variant in setOf("frame", "sid", "isolated")) {
             val offset = ByteBuffer.wrap(Files.readAllBytes(dir.resolve("graph.nodeoffsets")))
                 .getLong(8 + 2 * Long.SIZE_BYTES) - 1

@@ -237,6 +237,8 @@ class GraphStructureRoundTripTest : GraphStoreTestFixture() {
         val source = root.resolve(mode.name)
         val copy = root.resolve("${mode.name}-copy")
         GraphStore.save(DefaultGraph.Builder().build(), source)
+        // This fixture predates both the resource inventory and the graph seal.
+        unsealGraph(source)
         Files.delete(source.graphFile("graph.resources"))
         GraphStore.openDataset(source, mode).use { snapshot ->
             GraphStore.save(snapshot.graph, copy)

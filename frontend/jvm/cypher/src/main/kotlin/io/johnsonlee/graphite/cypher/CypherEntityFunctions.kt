@@ -33,6 +33,7 @@ internal fun analysisStatusValue(value: Any?, graph: io.johnsonlee.graphite.grap
     when (value) {
         is MethodValue -> (value.graph ?: graph)?.analysisStatus(value.method)?.name
         is QualifiedNode -> analysisStatusValue(value.node, value.graph)
+        is RelationshipEndpoint -> analysisStatusValue(value.read(), graph)
         is io.johnsonlee.graphite.core.CallSiteNode -> graph?.analysisStatus(value.callee)?.name
         else -> null
     }
@@ -41,6 +42,7 @@ internal fun analysisStatusValue(value: Any?, graph: io.johnsonlee.graphite.grap
 internal fun dispatchGapValue(value: Any?, graph: io.johnsonlee.graphite.graph.Graph?): String? =
     when (value) {
         is QualifiedNode -> dispatchGapValue(value.node, value.graph)
+        is RelationshipEndpoint -> dispatchGapValue(value.read(), graph)
         is io.johnsonlee.graphite.core.CallSiteNode -> graph?.analysisCompleteness()?.callSiteGaps?.get(value.id.value)?.name
         else -> null
     }

@@ -77,6 +77,9 @@ class PublishedDatasetContractTest {
             val bytes = catalog.toString().toByteArray()
             Files.write(path.resolve(FACT_CATALOG), bytes)
             Files.writeString(path.resolve(FACT_CATALOG_SEAL), factDigest().digest(bytes).factHex() + "\n")
+            // A valid physical seal must not mask the incompatible catalogue capability version.
+            GraphManifest.write(path)
+            assertTrue(GraphStore.verify(path).isEmpty())
             assertFailsWith<UnsupportedOperationException> { GraphStore.openDataset(path).close() }
         } finally { deleteFactDirectory(root) }
     }

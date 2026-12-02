@@ -642,6 +642,7 @@ object GraphStore {
     fun loadMapped(dir: Path): Graph = GraphFactSnapshots.load(dir, ::loadMappedGeneration)
 
     private fun loadMappedGeneration(dir: Path): Graph {
+        require(Files.isDirectory(dir)) { graphNotDirectoryMessage(dir) }
         if (!GraphReaderCaches.isPinnedView(dir)) GraphManifest.checkSizes(dir)
         return loadMappedGraph(
             dir,

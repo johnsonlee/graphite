@@ -37,6 +37,8 @@ class MappedNodeOccurrenceTest {
                 for (i in owners.indices) addNode(node(i))
             }
             GraphStore.save(nodes.build(), dir)
+            // Historical alias layouts have no producer seal; their occurrence semantics are tested below.
+            unsealGraph(dir)
             val starts = mutableListOf<Long>()
             RandomAccessFile(dir.graphFile(NODE_INDEX_FILE).toFile(), "rw").use { index ->
                 index.seek(Int.SIZE_BYTES.toLong())
