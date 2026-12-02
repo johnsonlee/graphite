@@ -174,17 +174,34 @@ pub(super) fn validate_fields(tag: u8, frame: &mut NodeFrame<'_>) -> Result<(), 
 }
 
 // Method fields derive from TYPES["method"] in schema/legacy_semantic_projections.py.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MethodStringField {
+    DeclaringClass,
+    Name,
+    ParameterTypes,
+    ReturnType,
+}
+
 impl MethodDesc {
     pub(crate) fn visit_string_ids<E>(
         &self,
+        mut selected: impl FnMut(MethodStringField) -> bool,
         mut visit: impl FnMut(StrId) -> Result<(), E>,
     ) -> Result<(), E> {
-        visit(self.declaring_class)?;
-        visit(self.name)?;
-        for &id in &self.parameter_types {
-            visit(id)?;
+        if selected(MethodStringField::DeclaringClass) {
+            visit(self.declaring_class)?;
         }
-        visit(self.return_type)?;
+        if selected(MethodStringField::Name) {
+            visit(self.name)?;
+        }
+        if selected(MethodStringField::ParameterTypes) {
+            for &id in &self.parameter_types {
+                visit(id)?;
+            }
+        }
+        if selected(MethodStringField::ReturnType) {
+            visit(self.return_type)?;
+        }
         Ok(())
     }
 }

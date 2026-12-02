@@ -1188,6 +1188,15 @@ impl PartitionPlan {
                 // Also poll absent-table scans: skipping identity lookup does
                 // not skip the logical metadata traversal or cancellation.
                 ex.tick()?;
+                if table.is_some() {
+                    ex.validate_method_read(
+                        MethodRef {
+                            source: si as SourceIdx,
+                            index: index as u32,
+                        },
+                        super::method_integrity::MethodRead::All,
+                    )?;
+                }
                 let bound = table.is_some_and(|t| t.method(method, graph.strings()).is_some());
                 let part = partitions[usize::from(bound)].get_or_insert((index as u32, 0));
                 part.1 += 1;

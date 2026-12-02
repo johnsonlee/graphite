@@ -864,3 +864,77 @@ async fn c4_independent_method_metadata_does_not_consume_unrelated_annotation_va
     let (_unrelated, state) = c4_method_metadata_fixture(None, true);
     assert_eq!(c4_response(state).await, baseline);
 }
+
+async fn method_cypher_response(state: Arc<AppState>, query: &str) -> (StatusCode, J) {
+    let response = router(state)
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/cypher/graphs")
+                .body(Body::from(
+                    json!({"graphs":["standalone"],"query":query}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let json = serde_json::from_slice(&body).unwrap_or_else(|error| {
+        panic!("HTTP {status}: {error}: {}", String::from_utf8_lossy(&body))
+    });
+    (status, json)
+}
+
+#[tokio::test]
+async fn method_http_rejects_corruption_in_consumed_values_and_nested_results() {
+    for (field, projections) in [
+        (
+            8,
+            vec!["m", "[m]", "properties(m)", "m.class", "elementId(m)"],
+        ),
+        (12, vec!["m.name"]),
+        (20, vec!["m.parameter_types"]),
+        (24, vec!["m.return_type", "elementId(m)"]),
+    ] {
+        let (_fixture, state) = c4_method_metadata_fixture(Some(field), false);
+        for projection in projections {
+            let query = format!("MATCH (m:Method) RETURN {projection} AS v");
+            let (status, body) = method_cypher_response(state.clone(), &query).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{query}: {body}");
+            assert_eq!(body["code"], "cypher_integrity_failed", "{query}: {body}");
+            assert!(
+                body.get("rows").is_none() && body.get("results").is_none(),
+                "{body}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn method_http_preserves_answers_that_do_not_read_the_invalid_field() {
+    for (field, projection, expected) in [
+        (8, "count(*)", json!(1)),
+        (8, "m.graphId", json!("standalone")),
+        (8, "m.unknown_property", J::Null),
+        (8, "m.generic_return_type IS NULL", json!(true)),
+        (8, "m.name", json!("main")),
+        (
+            24,
+            "m.signature",
+            json!("example.app.Main.main(java.lang.String[])"),
+        ),
+    ] {
+        let (_fixture, state) = c4_method_metadata_fixture(Some(field), false);
+        let query = format!("MATCH (m:Method) RETURN {projection} AS v");
+        let (status, body) = method_cypher_response(state, &query).await;
+        assert_eq!(status, StatusCode::OK, "{query}: {body}");
+        assert_eq!(body["columns"], json!(["v"]), "{body}");
+        assert_eq!(body["rowCount"], 1, "{body}");
+        if expected.is_null() {
+            assert!(body["rows"][0].get("v").is_none(), "{body}");
+        } else {
+            assert_eq!(body["rows"][0]["v"], expected, "{query}: {body}");
+        }
+    }
+}

@@ -131,21 +131,31 @@ def rust_projection(nodes, header):
 
 
 def rust_method_string_visitor():
-    """Walk parsed descriptor IDs using the same field contract as portable definitions."""
+    """Walk selected descriptor fields from the canonical method contract."""
+    fields = TYPES["method"]["fields"]
+    variant = lambda name: "".join(part.capitalize() for part in name.split("_"))
     lines = [
         '// Method fields derive from TYPES["method"] in schema/legacy_semantic_projections.py.',
+        '#[derive(Clone, Copy, Debug, PartialEq, Eq)]',
+        'pub enum MethodStringField {',
+        *[f'    {variant(name)},' for name in fields],
+        '}',
+        '',
         'impl MethodDesc {',
         '    pub(crate) fn visit_string_ids<E>(',
         '        &self,',
+        '        mut selected: impl FnMut(MethodStringField) -> bool,',
         '        mut visit: impl FnMut(StrId) -> Result<(), E>,',
         '    ) -> Result<(), E> {',
     ]
-    for name, field in TYPES["method"]["fields"].items():
+    for name, field in fields.items():
+        lines.append(f'        if selected(MethodStringField::{variant(name)}) {{')
         value_type = field["value_type"]
         if value_type == TEXT:
-            lines.append(f'        visit(self.{name})?;')
+            lines.append(f'            visit(self.{name})?;')
         elif value_type == ordered(TEXT):
-            lines += [f'        for &id in &self.{name} {{', '            visit(id)?;', '        }']
+            lines += [f'            for &id in &self.{name} {{', '                visit(id)?;', '            }']
         else:
             raise ValueError(f"Unsupported method string traversal field: {name}")
+        lines.append('        }')
     return "\n".join([*lines, '        Ok(())', '    }', '}']) + "\n"

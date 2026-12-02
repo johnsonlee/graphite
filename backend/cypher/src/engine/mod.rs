@@ -4,6 +4,7 @@ pub mod fastpath;
 pub mod hop;
 mod id_candidate;
 pub mod matching;
+mod method_integrity;
 mod method_source_guard;
 mod node_integrity;
 mod ordered_property;
@@ -820,6 +821,9 @@ impl GraphContext for Executor {
         rel.edge.rel_type()
     }
     fn method_property(&self, m: MethodRef, key: &str) -> Value {
+        if !self.method_readable(m, self.method_property_read(m, key)) {
+            return Value::Null;
+        }
         let g = self.graph(m.source);
         match g.methods().get(m.index as usize) {
             Some(md) => {
@@ -833,6 +837,9 @@ impl GraphContext for Executor {
         }
     }
     fn method_properties(&self, m: MethodRef) -> IndexMap<String, Value> {
+        if !self.method_readable(m, method_integrity::MethodRead::All) {
+            return IndexMap::new();
+        }
         let g = self.graph(m.source);
         match g.methods().get(m.index as usize) {
             Some(md) => {
@@ -844,6 +851,9 @@ impl GraphContext for Executor {
         }
     }
     fn method_property_is_null(&self, method: MethodRef, key: &str) -> bool {
+        if !self.method_readable(method, self.method_property_read(method, key)) {
+            return true;
+        }
         let g = self.graph(method.source);
         g.methods().get(method.index as usize).is_none_or(|md| {
             let null = props::method_property_is_null(g, md, key, self.graph_id_opt(method.source));
@@ -854,6 +864,9 @@ impl GraphContext for Executor {
         })
     }
     fn method_signature(&self, m: MethodRef) -> String {
+        if !self.method_readable(m, method_integrity::MethodRead::Signature) {
+            return String::new();
+        }
         let g = self.graph(m.source);
         g.methods()
             .get(m.index as usize)
@@ -861,6 +874,9 @@ impl GraphContext for Executor {
             .unwrap_or_default()
     }
     fn method_identity(&self, m: MethodRef) -> String {
+        if !self.method_readable(m, method_integrity::MethodRead::All) {
+            return String::new();
+        }
         let g = self.graph(m.source);
         g.methods()
             .get(m.index as usize)

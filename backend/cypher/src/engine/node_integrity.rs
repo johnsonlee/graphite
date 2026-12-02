@@ -300,6 +300,9 @@ impl Executor {
             return Ok(());
         }
         match value {
+            Value::Method(method) if materialize => {
+                self.validate_method_read(*method, super::method_integrity::MethodRead::All)?;
+            }
             Value::Node(node) => {
                 if materialize {
                     self.validate_node_reference(*node)?;

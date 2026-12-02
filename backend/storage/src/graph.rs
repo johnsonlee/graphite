@@ -1184,19 +1184,38 @@ impl Graph {
         check().map_err(NodeReadError::Control)?;
         for (index, method) in self.metadata.methods.iter().enumerate() {
             check().map_err(NodeReadError::Control)?;
-            method.visit_string_ids(|id| {
-                check().map_err(NodeReadError::Control)?;
-                // Match ordinary checked-node string semantics. strict_get adds
-                // portable binding/text requirements that legacy reads do not have.
-                if id as usize >= self.strings.len() {
-                    return Err(NodeReadError::Invalid {
-                        node: None,
-                        reason: format!("method metadata record {index}: invalid string ID {id}"),
-                    });
-                }
-                Ok(())
-            })?;
+            self.validate_method_record(method, |_| true, &mut check)
+                .map_err(|error| match error {
+                    NodeReadError::Invalid { node, reason } => NodeReadError::Invalid {
+                        node,
+                        reason: format!("method metadata record {index}: {reason}"),
+                    },
+                    other => other,
+                })?;
         }
+        check().map_err(NodeReadError::Control)
+    }
+
+    /// Validate only the descriptor fields required by a consumer, retaining ordinary
+    /// legacy string semantics rather than portable text/binding restrictions.
+    pub fn validate_method_record<E>(
+        &self,
+        method: &MethodDesc,
+        selected: impl FnMut(crate::node::MethodStringField) -> bool,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<(), crate::node::NodeReadError<E>> {
+        use crate::node::NodeReadError;
+        check().map_err(NodeReadError::Control)?;
+        method.visit_string_ids(selected, |id| {
+            check().map_err(NodeReadError::Control)?;
+            if id as usize >= self.strings.len() {
+                return Err(NodeReadError::Invalid {
+                    node: None,
+                    reason: format!("invalid method string ID {id}"),
+                });
+            }
+            Ok(())
+        })?;
         check().map_err(NodeReadError::Control)
     }
 

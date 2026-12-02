@@ -16,6 +16,7 @@ pub use checked::{NodeEndpointLookup, NodeReadError, OccurrenceInventory};
 pub(crate) mod offsets;
 use frame::NodeFrame;
 mod legacy_record;
+pub use legacy_record::MethodStringField;
 mod legacy_tags;
 mod legacy_values;
 pub mod projection;
