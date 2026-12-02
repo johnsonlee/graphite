@@ -412,6 +412,7 @@ fn malformed_later_records_and_indexes_decline_before_zero_or_full_prefix() {
         .to_vec();
     std::fs::remove_file(path.0.join("graph.nodedata")).unwrap();
     std::fs::write(path.0.join("graph.nodedata"), bytes).unwrap();
+    graphite_storage::manifest::GraphManifest::write_dir(&path.0).unwrap();
     let changed = Arc::new(Graph::load(&path.0).unwrap());
     let ex = Executor::new(
         vec![

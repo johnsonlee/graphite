@@ -370,6 +370,7 @@ async fn persisted_projection_cannot_treat_dangling_node_constant_as_a_successfu
     let bytes = serde_json::to_vec(&catalog).unwrap();
     fs::write(dir.join(CATALOG_NAME), &bytes).unwrap();
     fs::write(dir.join(SEAL_NAME), format!("{}\n", digest(&bytes))).unwrap();
+    graphite_storage::manifest::GraphManifest::write_dir(&dir).unwrap();
     let app = work.app(&["one"]);
     let query = json!({"graphs":["one"],"operation":{"kind":"project","projection":projection_id,"limit":0}});
     let (status, body) = request(&app, &query).await;
@@ -618,6 +619,7 @@ async fn gcp1_qualifies_only_local_recorded_body_facts_of_the_exact_stored_metho
             hex(&digest)
         )
         .unwrap();
+        graphite_storage::manifest::GraphManifest::write_dir(&dir).unwrap();
     }
     let app = work.app(&["body", "copy", "old"]);
     let discovery = both(
