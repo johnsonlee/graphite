@@ -15,6 +15,46 @@ import kotlin.test.assertFailsWith
 
 class CanonicalFactJsonTest {
     @Test
+    fun sessionEncoderProducesIndependentCanonicalUtf8Records() {
+        val encode = FactJson.canonicalRecordEncoder()
+        val records = listOf(
+            linkedMapOf("z" to listOf(null, "é😀"), "a" to mapOf("中" to "\n${'$'}")),
+            mapOf("v" to "é".repeat(DEFAULT_BUFFER_SIZE + 1)),
+            mapOf("null" to null, "v" to "<>&\"\\"),
+            emptyMap()
+        )
+        val encoded = records.map(encode)
+        records.zip(encoded).forEach { (record, bytes) -> assertContentEquals(previousBytes(record), bytes) }
+    }
+
+    @Test
+    fun sessionEncoderRecoversFromIncompleteJsonAndFailedUtf8Encoding() {
+        val encode = FactJson.canonicalRecordEncoder()
+        val valid = mapOf("v" to listOf(null, "ok", 42))
+        val expected = previousBytes(valid)
+        assertContentEquals(expected, encode(valid))
+        assertFailsWith<IllegalArgumentException> { encode(mapOf("v" to listOf(1, Double.NaN))) }
+        assertContentEquals(expected, encode(valid))
+        assertFailsWith<MalformedInputException> { encode(mapOf("v" to "\uD800")) }
+        assertContentEquals(expected, encode(valid))
+    }
+
+    @Test
+    fun sessionReaderPreservesStrictUtf8AndDoesNotBorrowReturnedStrings() {
+        val read = FactJson.recordReader()
+        val small = """{"key":"é😀","number":42}""".toByteArray()
+        val large = FactJson.bytes(mapOf("key" to "é".repeat(DEFAULT_BUFFER_SIZE + 1)))
+        val first = read(small)
+        assertEquals(FactJson.read(large), read(large))
+        assertFailsWith<MalformedInputException> { read(byteArrayOf(0xC3.toByte())) }
+        assertFails { read("""{"key":1,"key":2}""".toByteArray()) }
+        assertFails { read("""{"key":1} {"extra":1}""".toByteArray()) }
+        assertEquals(FactJson.read("{}".toByteArray()), read("{}".toByteArray()))
+        assertEquals(FactJson.read(small), first)
+        assertEquals(first, read(small))
+    }
+
+    @Test
     fun nestedObjectsAndListsMatchGoldenBytesRegardlessOfInsertionOrder() {
         val left = linkedMapOf(
             "z" to listOf(null, linkedMapOf("β" to "x", "a" to "<>&='")),

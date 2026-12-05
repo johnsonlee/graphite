@@ -94,8 +94,7 @@ message Trailer {
   // a chunk it cannot name.
   optional Completeness completeness = 4;
   optional uint64 qualification_count = 5; // Required only for v3, including zero.
-  // Canonical fact count. Readers also accept historical v2/v3 field 4 VARINT counts;
-  // field 4 LENGTH_DELIMITED remains completeness. Conflicting aliases are invalid.
+  // Fact count uses field 6; field 4 is completeness.
   optional uint64 fact_count = 6; // Required for v2 and v3, including zero.
 }
 

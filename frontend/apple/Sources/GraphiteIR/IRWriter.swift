@@ -389,11 +389,7 @@ public enum IRStream {
             }
             guard length <= UInt64(data.endIndex - offset) else { throw IRError.truncated }
             let end = offset + Int(length)
-            var chunk = try GraphiteIRChunk(serializedBytes: data[offset..<end])
-            if case .trailer(var trailer) = chunk.chunk {
-                try trailer.normalizeLegacyFactCount()
-                chunk.trailer = trailer
-            }
+            let chunk = try GraphiteIRChunk(serializedBytes: data[offset..<end])
             chunks.append(chunk)
             offset = end
         }

@@ -136,8 +136,20 @@ impl FactStore {
     ) -> Result<(), FactError> {
         let family = &self.catalog.spec.families[i];
         let seal = &self.catalog.payloads[i];
+        let compact = if self.catalog.version == super::COMPACT_CATALOG_VERSION {
+            Some(graphite_schema::CompactFactRecord::new(
+                &self.catalog.spec.scope,
+                &family.definition,
+            )?)
+        } else {
+            None
+        };
         frames(&self.files[i], seal, family.count, control, |bytes| {
-            let row = decode_record(bytes)?;
+            let row = if let Some(codec) = &compact {
+                codec.decode(bytes)?
+            } else {
+                decode_record(bytes)?
+            };
             if row.reference.scope != self.catalog.spec.scope
                 || row.reference.definition != family.definition.id
             {

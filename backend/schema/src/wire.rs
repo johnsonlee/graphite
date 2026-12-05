@@ -209,3 +209,5 @@ string_number!(f32_bits, u32, |n: u32| format!("{n:08x}"), |s: &str| {
 string_number!(f64_bits, u64, |n: u64| format!("{n:016x}"), |s: &str| {
     u64::from_str_radix(s, 16)
 });
+
+pub(crate) mod compact;

@@ -11,13 +11,16 @@ import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.core.NullConstant
 import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.graph.DefaultGraph
+import io.johnsonlee.graphite.graph.GraphIntegrityException
 import io.johnsonlee.graphite.webgraph.GraphStore
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import org.junit.AfterClass
 import org.junit.BeforeClass
@@ -54,9 +57,9 @@ class QueryCommandTest {
         }
     }
 
-    private fun runCommand(vararg args: String): Triple<String, String, Int> {
+    private fun runCommand(vararg args: String, directory: Path = graphDir): Triple<String, String, Int> {
         val cmd = QueryCommand()
-        cmd.graphDir = graphDir
+        cmd.graphDir = directory
         cmd.query = args[0]
         if (args.size > 1) cmd.format = args[1]
 
@@ -100,6 +103,44 @@ class QueryCommandTest {
     fun `query csv format`() {
         val (stdout, _, code) = runCommand("MATCH (n:IntConstant) RETURN n.value", "csv")
         assertEquals(0, code)
+    }
+
+    @Test
+    fun `queries consume selected fields even when a legacy graph needs its node index rebuilt`() {
+        val root = Files.createTempDirectory("query-dependencies")
+        try {
+            val directory = root.resolve("graph")
+            val caller = MethodDescriptor(TypeDescriptor("Owner"), "call", emptyList(), TypeDescriptor("void"))
+            val callee = MethodDescriptor(TypeDescriptor("Target"), "run", emptyList(), TypeDescriptor("void"))
+            val builder = DefaultGraph.Builder()
+            builder.addNode(CallSiteNode(NodeId(0), caller, callee, null, null, emptyList()))
+            GraphStore.save(builder.build(), directory)
+            val query = "MATCH (n:CallSite) RETURN n.caller_class AS owner, count(*) AS count"
+            val control = runCommand(query, "json", directory = directory)
+            assertEquals(0, control.third, control.second)
+            assertTrue(control.first.contains("Owner"))
+
+            // Unsealed legacy admission. File and node headers precede the caller's four words.
+            Files.delete(directory.resolve("graph.manifest"))
+            RandomAccessFile(directory.resolve("graph.nodedata").toFile(), "rw").use { file ->
+                val calleeClassOffset = (7 * Int.SIZE_BYTES + Byte.SIZE_BYTES).toLong()
+                file.seek(calleeClassOffset)
+                file.writeInt(-1)
+            }
+            assertEquals(control, runCommand(query, "json", directory = directory))
+            Files.delete(directory.resolve("graph.nodeindex"))
+            assertFailsWith<GraphIntegrityException> { GraphStore.ensureNodeIndex(directory) }
+            assertEquals(control, runCommand(query, "json", directory = directory))
+
+            for (expression in listOf("n.callee_class", "n", "properties(n)")) {
+                val (stdout, stderr, code) = runCommand("MATCH (n:CallSite) RETURN $expression", "json", directory = directory)
+                assertEquals(1, code, expression)
+                assertTrue(stdout.isBlank(), stdout)
+                assertTrue(stderr.contains("String reference -1"), stderr)
+            }
+        } finally {
+            root.toFile().deleteRecursively()
+        }
     }
 
     @Test

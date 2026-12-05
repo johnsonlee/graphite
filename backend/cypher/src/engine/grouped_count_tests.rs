@@ -339,11 +339,16 @@ fn raw_grouping_rejects_a_consumed_record_with_invalid_string_id() {
             ],
             true,
         );
-        assert!(
-            matches!(ex.execute(query, None), Err(crate::CypherError::Integrity {
+        if field == 1 {
+            compare(&ex, query);
+            assert!(ex.execute(query, None).is_ok());
+        } else {
+            assert!(
+                matches!(ex.execute(query, None), Err(crate::CypherError::Integrity {
             graph, node: Some(id), reason,
         }) if graph == "b-bad" && id == *ids.last().unwrap() && reason.contains("4294967295"))
-        );
+            );
+        }
     }
 }
 

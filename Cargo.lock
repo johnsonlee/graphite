@@ -584,6 +584,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "graphite-storage",
+ "hashbrown",
  "indexmap",
  "parking_lot",
  "rayon",

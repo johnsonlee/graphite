@@ -58,6 +58,8 @@ internal class MappedGraphContext(
     internal val declaredTypeTable = sidecars.declarations.declaredTypeTable
     internal val declaredPresence = sidecars.declarations.declaredPresence
     internal val analysisCompleteness = sidecars.declarations.analysisCompleteness
+    // Published only after a complete derivation, and only reused for an immutable retained generation.
+    @Volatile internal var checkedCallSiteStringIdentity: ByteArray? = null
     internal val callSiteStringIndexFile = indexes.callSiteStringIndexFile
     internal val persistentCallSiteStringIndexEnabled = indexes.persistentCallSiteStringIndexEnabled
     internal val mappedBytes = indexes.mappedBytes

@@ -9,6 +9,24 @@ pub(crate) trait FrameReferences {
     fn node(&self, id: u32) -> Result<(), NodeDecodeError>;
 }
 
+/// End of a legacy field comprising fixed IDs, a signed count, the counted
+/// IDs, and a fixed suffix. The ordinary walker reports precise errors on miss.
+#[inline]
+pub(super) fn legacy_counted_field_end(
+    frame: &[u8],
+    start: usize,
+    prefix: usize,
+    suffix: usize,
+) -> Option<usize> {
+    let count_at = start.checked_add(prefix)?;
+    let items_at = count_at.checked_add(4)?;
+    let raw = frame.get(count_at..items_at)?;
+    let count = i32::from_be_bytes(raw.try_into().unwrap()).max(0) as usize;
+    items_at
+        .checked_add(count.checked_mul(4)?)?
+        .checked_add(suffix)
+}
+
 impl Node {
     /// Validate the payload of one indexed node. The caller supplies its exact frame boundary.
     pub fn validate_frame(
@@ -66,7 +84,23 @@ impl Node {
         references: Option<&dyn FrameReferences>,
         control: &dyn FactControl,
     ) -> Result<(), NodeDecodeError> {
-        let end = Self::walk_legacy(frame, version, references, control)?;
+        // Simple method-bearing records can prove their complete physical
+        // extent without walking each fixed field. No values or references
+        // are inspected here, so other policies use the ordinary walker.
+        if references.is_none()
+            && (crate::io::MIN_READABLE_VERSION..=crate::io::CURRENT_FORMAT_VERSION)
+                .contains(&version)
+            && legacy_record::legacy_method_frame_extent(frame) == Some(frame.len())
+        {
+            return Ok(());
+        }
+        // Select once for the whole record. Structural walkers never resolve
+        // references, so their generated field handlers can skip them in bulk.
+        let end = if references.is_some() {
+            Self::walk_legacy::<true>(frame, version, references, control)?
+        } else {
+            Self::walk_legacy::<false>(frame, version, None, control)?
+        };
         if end != frame.len() {
             return Err(NodeDecodeError::InvalidFrame {
                 offset: end,
@@ -81,16 +115,16 @@ impl Node {
         version: u8,
         control: &dyn FactControl,
     ) -> Result<usize, NodeDecodeError> {
-        Self::walk_legacy(data, version, None, control)
+        Self::walk_legacy::<false>(data, version, None, control)
     }
 
-    fn walk_legacy(
+    fn walk_legacy<const CHECK_REFERENCES: bool>(
         data: &[u8],
         version: u8,
         references: Option<&dyn FrameReferences>,
         control: &dyn FactControl,
     ) -> Result<usize, NodeDecodeError> {
-        let mut walker = NodeFrame {
+        let mut walker = NodeFrame::<CHECK_REFERENCES> {
             cursor: Cursor::new(data),
             version,
             remaining_elements: None,
@@ -149,7 +183,7 @@ impl Node {
         remaining_elements: Option<usize>,
         control: &dyn FactControl,
     ) -> Result<usize, NodeDecodeError> {
-        let mut frame = NodeFrame {
+        let mut frame = NodeFrame::<false> {
             cursor: Cursor::new(data),
             version,
             remaining_elements,
@@ -172,7 +206,7 @@ impl Node {
     }
 }
 
-pub(super) struct NodeFrame<'a> {
+pub(super) struct NodeFrame<'a, const CHECK_REFERENCES: bool> {
     pub(super) cursor: Cursor<'a>,
     control: &'a dyn FactControl,
     pub(super) version: u8,
@@ -183,7 +217,7 @@ pub(super) struct NodeFrame<'a> {
     checked_strings_in_batch: u16,
 }
 
-impl NodeFrame<'_> {
+impl<const CHECK_REFERENCES: bool> NodeFrame<'_, CHECK_REFERENCES> {
     pub(super) fn invalid(&self, reason: &'static str) -> NodeDecodeError {
         NodeDecodeError::InvalidFrame {
             offset: self.cursor.position(),
@@ -214,7 +248,7 @@ impl NodeFrame<'_> {
     }
 
     pub(super) fn string_ids(&mut self, count: usize) -> Result<(), NodeDecodeError> {
-        if let Some(references) = self.references {
+        if let Some(references) = self.references.filter(|_| CHECK_REFERENCES) {
             for _ in 0..count {
                 if self.checked_strings_in_batch == 0 {
                     self.poll()?;
@@ -237,7 +271,7 @@ impl NodeFrame<'_> {
     pub(super) fn optional_node(&mut self) -> Result<(), NodeDecodeError> {
         let raw = self.cursor.i32()?;
         if raw != -1 {
-            if let Some(references) = self.references {
+            if let Some(references) = self.references.filter(|_| CHECK_REFERENCES) {
                 references.node(raw as u32)?;
             }
         }
@@ -251,7 +285,24 @@ impl NodeFrame<'_> {
         Ok(())
     }
 
+    #[inline]
     pub(super) fn method(&mut self) -> Result<(), NodeDecodeError> {
+        if !CHECK_REFERENCES && self.legacy && self.remaining_elements.is_none() {
+            // Structural legacy scans only need the extent. Check the two
+            // leading IDs and count together, then the parameters and return ID.
+            // Fall through on failure to keep the original error and byte offset.
+            let mut cursor = self.cursor.clone();
+            if let Ok(header) = cursor.bytes(12) {
+                let parameters =
+                    i32::from_be_bytes(header[8..].try_into().unwrap()).max(0) as usize;
+                if let Some(bytes) = (parameters + 1).checked_mul(4) {
+                    if cursor.skip(bytes).is_ok() {
+                        self.cursor = cursor;
+                        return Ok(());
+                    }
+                }
+            }
+        }
         self.string_ids(2)?;
         let count = self.count(4)?;
         self.string_ids(count)?;
@@ -260,7 +311,7 @@ impl NodeFrame<'_> {
 
     pub(super) fn node_ids(&mut self) -> Result<(), NodeDecodeError> {
         let count = self.count(4)?;
-        if let Some(references) = self.references {
+        if let Some(references) = self.references.filter(|_| CHECK_REFERENCES) {
             for i in 0..count {
                 if i % 1024 == 0 {
                     self.poll()?;
@@ -317,7 +368,7 @@ fn primitive_error(error: NodeDecodeError) -> FactError {
 impl MethodDesc {
     /// Bound the parameter count before constructing a portable projection's method value.
     pub(crate) fn read_for_projection(cursor: &mut Cursor<'_>) -> Result<Self, FactError> {
-        let mut check = NodeFrame {
+        let mut check = NodeFrame::<false> {
             cursor: cursor.clone(),
             control: &(),
             version: 3,
@@ -348,7 +399,7 @@ impl AnyValue {
         if annotation && version == 1 {
             return Ok(Self::read_annotation(cursor, version)?);
         }
-        let mut check = NodeFrame {
+        let mut check = NodeFrame::<false> {
             cursor: cursor.clone(),
             control: &(),
             version,
@@ -405,14 +456,17 @@ mod tests {
             }
         }
     }
-    fn sid_frame<'a>(data: &'a [u8], probe: &'a SidProbe, resolve: bool) -> NodeFrame<'a> {
+    fn sid_frame<'a, const CHECK_REFERENCES: bool>(
+        data: &'a [u8],
+        probe: &'a SidProbe,
+    ) -> NodeFrame<'a, CHECK_REFERENCES> {
         NodeFrame {
             cursor: Cursor::new(data),
             control: probe,
             version: 3,
             remaining_elements: None,
             legacy: true,
-            references: resolve.then_some(probe as &dyn FrameReferences),
+            references: CHECK_REFERENCES.then_some(probe as &dyn FrameReferences),
             checked_strings_in_batch: 0,
         }
     }
@@ -421,10 +475,35 @@ mod tests {
     }
 
     #[test]
+    fn structural_legacy_method_preserves_extent_and_truncation_offsets() {
+        let probe = SidProbe::new(Some(0));
+        for count in [i32::MIN, -1, 0, 1, 3, i32::MAX] {
+            let bytes: Vec<_> = [99i32, 0, 1, count, 2, 3, 4, 5, 6]
+                .into_iter()
+                .flat_map(i32::to_be_bytes)
+                .collect();
+            for end in 4..=bytes.len() {
+                let data = &bytes[..end];
+                let mut structural = sid_frame::<false>(data, &probe);
+                let mut ordinary = sid_frame::<true>(data, &probe);
+                ordinary.references = None;
+                structural.cursor.skip(4).unwrap();
+                ordinary.cursor.skip(4).unwrap();
+                let result = structural.method().map_err(|error| error.to_string());
+                let expected = ordinary.method().map_err(|error| error.to_string());
+                assert_eq!(result, expected, "count={count}, length={end}");
+                assert_eq!(structural.cursor.position(), ordinary.cursor.position());
+            }
+        }
+        assert!(probe.seen.borrow().is_empty());
+        assert!(probe.polls.borrow().is_empty());
+    }
+
+    #[test]
     fn sid_batches_span_fixed_helpers_and_reset_for_each_record() {
         let data = sid_bytes(2049);
         let probe = SidProbe::new(None);
-        let mut frame = sid_frame(&data, &probe, true);
+        let mut frame = sid_frame::<true>(&data, &probe);
         frame.string_ids(2).unwrap();
         for _ in 0..1021 {
             frame.string_id().unwrap();
@@ -434,7 +513,7 @@ mod tests {
         assert_eq!(*probe.seen.borrow(), (0..2049).collect::<Vec<_>>());
         assert_eq!(*probe.polls.borrow(), vec![0, 1024, 2048]);
         assert_eq!(frame.cursor.position(), data.len());
-        let mut next = sid_frame(&data, &probe, true);
+        let mut next = sid_frame::<true>(&data, &probe);
         next.string_id().unwrap();
         assert_eq!(*probe.polls.borrow(), vec![0, 1024, 2048, 2049]);
         assert_eq!(probe.seen.borrow().last(), Some(&0));
@@ -444,7 +523,7 @@ mod tests {
     fn sid_batch_cancellation_precedes_the_next_boundary_sid_across_helpers() {
         let data = sid_bytes(2049);
         let probe = SidProbe::new(Some(1024));
-        let mut frame = sid_frame(&data, &probe, true);
+        let mut frame = sid_frame::<true>(&data, &probe);
         frame.string_ids(1023).unwrap();
         frame.string_id().unwrap();
         assert!(matches!(
@@ -455,7 +534,7 @@ mod tests {
         assert_eq!(*probe.polls.borrow(), vec![0, 1024]);
         assert_eq!(frame.cursor.position(), 4096);
         let cancelled = SidProbe::new(Some(0));
-        let mut frame = sid_frame(&data, &cancelled, true);
+        let mut frame = sid_frame::<true>(&data, &cancelled);
         assert!(matches!(
             frame.string_id(),
             Err(NodeDecodeError::Interrupted)
@@ -470,7 +549,7 @@ mod tests {
             let mut data = sid_bytes(2049);
             data[bad * 4..bad * 4 + 4].copy_from_slice(&u32::MAX.to_be_bytes());
             let probe = SidProbe::new(None);
-            let mut frame = sid_frame(&data, &probe, true);
+            let mut frame = sid_frame::<true>(&data, &probe);
             let result = (|| {
                 frame.string_id()?;
                 frame.string_ids(1023)?;
@@ -493,7 +572,7 @@ mod tests {
     fn sid_batch_does_not_poll_without_a_reference_resolver() {
         let data = sid_bytes(2049);
         let probe = SidProbe::new(Some(0));
-        let mut frame = sid_frame(&data, &probe, false);
+        let mut frame = sid_frame::<false>(&data, &probe);
         frame.string_id().unwrap();
         frame.string_ids(2048).unwrap();
         assert_eq!(frame.cursor.position(), data.len());
@@ -510,7 +589,7 @@ mod tests {
         data.push(2);
         data.extend(1024u32.to_be_bytes());
         let probe = SidProbe::new(None);
-        let mut frame = sid_frame(&data, &probe, true);
+        let mut frame = sid_frame::<true>(&data, &probe);
         frame.string_ids(1023).unwrap();
         frame.value(0).unwrap();
         assert_eq!(*probe.seen.borrow(), (0..1025).collect::<Vec<_>>());
@@ -648,6 +727,14 @@ mod tests {
                 }
             }
             Node::validate_frame(&record, version, 42).unwrap();
+            Node::validate_legacy_frame(&record, version, None, &()).unwrap();
+            if let Some(extent) = legacy_record::legacy_method_frame_extent(&record) {
+                assert_eq!(
+                    extent,
+                    Node::walk_legacy::<false>(&record, version, None, &()).unwrap()
+                );
+                assert_eq!(extent, record.len());
+            }
             if version == 3 {
                 Node::validate_frame(&record, 4, 42).unwrap();
                 assert_eq!(
@@ -663,6 +750,7 @@ mod tests {
             seen[usize::from(tag)] = true;
             for end in 0..record.len() {
                 assert!(Node::validate_frame(&record[..end], version, 42).is_err());
+                assert!(Node::validate_legacy_frame(&record[..end], version, None, &()).is_err());
             }
             assert!(Node::validate_frame(&record, version, 43).is_err());
             let end = record.len();
@@ -673,6 +761,7 @@ mod tests {
                 5
             );
             assert!(Node::validate_frame(&record, version, 42).is_err());
+            assert!(Node::validate_legacy_frame(&record, version, None, &()).is_err());
         }
         assert!(seen.into_iter().all(|present| present));
     }

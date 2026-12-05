@@ -1049,11 +1049,28 @@ impl PartitionPlan {
                 types,
                 direction,
             } => {
-                let swept: Vec<CypherResult<Vec<EdgeSlot>>> = ex
+                // Both a wildcard count and a relationship histogram consume
+                // the same structural slots. The owner pins their graph generation;
+                // ordinals, predicates and graph IDs remain specific to each query.
+                let reuse_slots = *direction == Direction::Outgoing
+                    && types.is_empty()
+                    && tags_a.iter().copied().eq(0..TAG_COUNT as u8)
+                    && tags_b.iter().copied().eq(0..TAG_COUNT as u8)
+                    && !ex.has_work_budget();
+                let swept: Vec<CypherResult<std::borrow::Cow<'_, [EdgeSlot]>>> = ex
                     .sources
                     .par_iter()
                     .enumerate()
                     .map(|(si, s)| {
+                        let owner = if reuse_slots {
+                            ex.adjacency_owner(si as SourceIdx)
+                        } else {
+                            None
+                        };
+                        if let Some(slots) = owner.and_then(|owner| owner.full_outgoing_slots()) {
+                            ex.cancel.integrity_checkpoint()?;
+                            return Ok(std::borrow::Cow::Borrowed(slots));
+                        }
                         // Edges in the order the matcher meets them: its walk over the
                         // pattern's first node, then each node's edges in position order.
                         // Ascending type lists make that walk id order, so a slot's
@@ -1080,22 +1097,43 @@ impl PartitionPlan {
                                 Some((rank, ids))
                             };
                         let mut cadence = TraversalPoll::default();
-                        let mut slots = sweep_edges(
-                            ex,
-                            si as SourceIdx,
-                            (tags_a, tags_b),
-                            types,
-                            *direction,
-                            walk.as_ref().map(|(rank, _)| rank.as_slice()),
-                            || cadence.fixed(&ex.cancel),
-                        )?;
+                        let rank = walk.as_ref().map(|(rank, _)| rank.as_slice());
+                        let mut slots = if ex.cancel.parent.is_none() {
+                            // The token's parent cannot change during this sweep.
+                            sweep_edges(
+                                ex,
+                                si as SourceIdx,
+                                (tags_a, tags_b),
+                                types,
+                                *direction,
+                                rank,
+                                || cadence.fixed_without_parent(&ex.cancel),
+                            )
+                        } else {
+                            sweep_edges(
+                                ex,
+                                si as SourceIdx,
+                                (tags_a, tags_b),
+                                types,
+                                *direction,
+                                rank,
+                                || cadence.fixed(&ex.cancel),
+                            )
+                        }?;
                         slots.sort_by_key(|slot| slot.first);
                         if let Some((_, ids)) = &walk {
                             for slot in &mut slots {
                                 slot.first.0 = ids[slot.first.0 as usize];
                             }
                         }
-                        Ok(slots)
+                        if let Some(owner) = owner {
+                            ex.cancel.integrity_checkpoint()?;
+                            Ok(std::borrow::Cow::Borrowed(
+                                owner.remember_full_outgoing_slots(slots),
+                            ))
+                        } else {
+                            Ok(std::borrow::Cow::Owned(slots))
+                        }
                     })
                     .collect();
                 let mut out = Vec::new();
@@ -1104,7 +1142,7 @@ impl PartitionPlan {
                     let source = si as SourceIdx;
                     let graph = &ex.sources[si].graph;
                     let v2 = graph.node_version() < 3;
-                    for slot in slots? {
+                    for slot in slots?.iter() {
                         if self.merge {
                             if let Some(joined) = shared.get(&slot.slot) {
                                 if let Some(at) = *joined {
@@ -1264,12 +1302,16 @@ impl PartitionPlan {
                     return Ok(Vec::new());
                 }
                 let offset = ex.sources[source].checked_offset(ex, id)?;
-                Ok(columns[tag as usize]
+                columns[tag as usize]
                     .iter()
                     .enumerate()
                     .filter(|(i, _)| mask & (1 << i) != 0)
-                    .map(|(_, (_, f))| read_string_field(graph.nodedata(), offset, *f))
-                    .collect())
+                    .map(|(_, (_, f))| {
+                        let sid = read_string_field(graph.nodedata(), offset, *f);
+                        ex.sources[source].check_string(ex, id, sid)?;
+                        Ok(sid)
+                    })
+                    .collect::<CypherResult<Vec<_>>>()
             };
             let (ids, keys) = match self.strategies[source][tag as usize] {
                 Strategy::Whole => (Vec::new(), KeySet::Fixed),
@@ -1384,7 +1426,7 @@ impl PartitionPlan {
                                 );
                             }
                             _ => {
-                                ex.validate_node_reference(NodeRef {
+                                ex.reference_kind(NodeRef {
                                     source: si as SourceIdx,
                                     id,
                                 })?;
@@ -1494,6 +1536,7 @@ fn scalar_column_groups(
         }
         let offset = source.checked_offset(ex, id)?;
         let sid = read_string_field(graph.nodedata(), offset, *field);
+        source.check_string(ex, id, sid)?;
         counts.entry(sid).or_insert((id, 0)).1 += 1;
     }
     Ok(Some(counts))
@@ -1534,6 +1577,9 @@ fn pair_column_groups(
             read_string_field(graph.nodedata(), offset, *left),
             read_string_field(graph.nodedata(), offset, *right),
         ];
+        for sid in key {
+            source.check_string(ex, id, sid)?;
+        }
         counts.entry(key).or_insert((id, 0)).1 += 1;
     }
     Ok(Some(counts))
@@ -1757,7 +1803,8 @@ fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 
 /// A non-empty slot of a graph's edge table: its count and the earliest
 /// (node, position) that opened it.
-struct EdgeSlot {
+#[derive(Clone)]
+pub(super) struct EdgeSlot {
     /// Its index in the (source tag, label, target tag) table.
     slot: usize,
     count: i64,
@@ -1768,12 +1815,12 @@ const NO_TAG: u8 = u8::MAX;
 
 /// Tags for the node IDs a hop can reach. A sorted type index tells us which
 /// leading IDs cannot match, without walking the list just to find its minimum.
-struct TargetTags {
+struct TargetTags<T> {
     start: usize,
-    tags: Vec<u8>,
+    tags: T,
 }
 
-impl TargetTags {
+impl TargetTags<Vec<u8>> {
     fn new<'a>(
         capacity: usize,
         lists: impl Iterator<Item = (u8, &'a [u32], bool)> + Clone,
@@ -1802,10 +1849,12 @@ impl TargetTags {
         }
         Self { start, tags }
     }
+}
 
+impl<T: AsRef<[u8]>> TargetTags<T> {
     fn get(&self, id: u32) -> u8 {
         match (id as usize).checked_sub(self.start) {
-            Some(i) => self.tags[i], // Keep the original upper bound at node_capacity.
+            Some(i) => self.tags.as_ref()[i], // Keep the original upper bound at node_capacity.
             None => NO_TAG,
         }
     }
@@ -1825,6 +1874,27 @@ impl RowSweep<'_> {
         &mut self,
         tag: u8,
         fixed: &mut impl FnMut() -> CypherResult<()>,
+        visit: impl FnMut(u32, usize, u32, u8),
+    ) -> CypherResult<()> {
+        let ex = self.ex;
+        let endpoint = |node, fixed: &mut _| ex.endpoint_kind(node, fixed).map(|_| ());
+        // A wildcard matches every label. Select that loop before walking the row.
+        if self.types.is_empty() {
+            self.visit_with_endpoint::<CHECK, false, _>(tag, fixed, endpoint, visit)
+        } else {
+            self.visit_with_endpoint::<CHECK, true, _>(tag, fixed, endpoint, visit)
+        }
+    }
+
+    fn visit_with_endpoint<
+        const CHECK: bool,
+        const FILTER_TYPES: bool,
+        F: FnMut() -> CypherResult<()>,
+    >(
+        &mut self,
+        tag: u8,
+        fixed: &mut F,
+        mut endpoint: impl FnMut(NodeRef, &mut F) -> CypherResult<()>,
         mut visit: impl FnMut(u32, usize, u32, u8),
     ) -> CypherResult<()> {
         let ex = self.ex;
@@ -1843,38 +1913,115 @@ impl RowSweep<'_> {
             }
             let mut checked_origin = false;
             fixed()?;
-            let (targets, labels) = src.neighbor_slices(id, self.incoming)?;
+            let (targets, labels) = if CHECK {
+                src.neighbor_slices(id, self.incoming)?
+            } else {
+                // A completed wildcard sweep already validated these exact rows
+                // on this immutable graph, tag, and direction.
+                let csr = if self.incoming {
+                    &graph.backward
+                } else {
+                    &graph.forward
+                };
+                csr.neighbors(id as usize)
+            };
             for (pos, (&other, &label)) in targets.iter().zip(labels).enumerate() {
                 fixed()?;
-                let ok = &mut self.type_ok[label as usize];
-                if *ok == 0 {
-                    let probe = Edge {
-                        from: id,
-                        to: other,
-                        label,
-                        v2,
-                    };
-                    *ok = if rel_type_matches(self.types, &probe) {
-                        1
-                    } else {
-                        2
-                    };
-                }
-                if *ok == 2 {
-                    continue;
+                if FILTER_TYPES {
+                    let ok = &mut self.type_ok[label as usize];
+                    if *ok == 0 {
+                        let probe = Edge {
+                            from: id,
+                            to: other,
+                            label,
+                            v2,
+                        };
+                        *ok = if rel_type_matches(self.types, &probe) {
+                            1
+                        } else {
+                            2
+                        };
+                    }
+                    if *ok == 2 {
+                        continue;
+                    }
                 }
                 if CHECK && !checked_origin {
-                    ex.endpoint_kind(origin, &mut *fixed)?;
+                    endpoint(origin, fixed)?;
                     checked_origin = true;
                 }
                 if CHECK {
-                    ex.endpoint_kind(NodeRef { source, id: other }, &mut *fixed)?;
+                    endpoint(NodeRef { source, id: other }, fixed)?;
                 }
                 visit(id, pos, other, label);
             }
         }
         Ok(())
     }
+}
+
+/// Prepare the outgoing wildcard partition proof for the registered source.
+pub fn prepare_outgoing_adjacency(ex: &Executor, source: SourceIdx) -> CypherResult<()> {
+    if ex.sources.get(source as usize).is_none() {
+        return Ok(());
+    }
+    let Some(owner) = ex.adjacency_owner(source) else {
+        return Ok(());
+    };
+    let checked = prepare_outgoing_mask(ex, source)?;
+    owner.publish(checked);
+    Ok(())
+}
+
+// A mask never crosses the executor's module boundary or becomes caller-provided authority.
+pub(super) fn prepare_outgoing_mask(ex: &Executor, source: SourceIdx) -> CypherResult<u64> {
+    let Some(src) = ex.sources.get(source as usize) else {
+        return Ok(0);
+    };
+    src.membership(ex, None)?;
+    // Startup has no projection work and may encounter the same logical endpoint
+    // many times. Remember only full endpoint checks from this sweep. Bound the
+    // scratch space by the occurrence count even for a sparse lookup table.
+    let graph = &src.graph;
+    let words = graph.node_capacity().min(graph.node_count()).div_ceil(64);
+    let mut verified = Vec::new();
+    if verified.try_reserve_exact(words).is_ok() {
+        verified.resize(words, 0u64);
+    }
+    let mut endpoint = |node: NodeRef, fixed: &mut _| {
+        let bit = 1u64 << (node.id % 64);
+        let word = verified.get_mut(node.id as usize / 64);
+        if word.as_deref().is_some_and(|seen| seen & bit != 0) {
+            return Ok(());
+        }
+        ex.endpoint_kind(node, fixed)?;
+        if let Some(word) = word {
+            *word |= bit;
+        }
+        Ok(())
+    };
+    let mut cadence = TraversalPoll::default();
+    let mut fixed = || cadence.fixed(&ex.cancel);
+    let mut sweep = RowSweep {
+        ex,
+        source,
+        incoming: false,
+        types: &[],
+        type_ok: [0; 256],
+        polled: 0,
+    };
+    let mut checked = 0;
+    for tag in 0..TAG_COUNT as u8 {
+        sweep.visit_with_endpoint::<true, false, _>(
+            tag,
+            &mut fixed,
+            &mut endpoint,
+            |_, _, _, _| {},
+        )?;
+        checked |= 1u64 << (u32::from(tag) * 2);
+    }
+    ex.cancel.integrity_checkpoint()?;
+    Ok(checked)
 }
 
 /// Count one graph's edges by (source tag, label byte, target tag) in a flat table
@@ -1906,12 +2053,26 @@ fn sweep_edges(
     let mut counts: Vec<i64> = vec![0; SLOTS];
     let mut firsts: Vec<u64> = vec![0; SLOTS];
     let mut met: Vec<usize> = Vec::new();
-    let tag_of = TargetTags::new(
-        graph.node_capacity(),
-        tags_b
-            .iter()
-            .map(|&tag| (tag, graph.ids_by_tag(tag), graph.ids_by_tag_sorted(tag))),
-    );
+    let allocated;
+    let dense = if tags_b.iter().copied().eq(0..TAG_COUNT as u8) {
+        graph.proven_dense_posting_tags()
+    } else {
+        None
+    };
+    let tag_of = if let Some((start, tags)) = dense {
+        TargetTags { start, tags }
+    } else {
+        allocated = TargetTags::new(
+            graph.node_capacity(),
+            tags_b
+                .iter()
+                .map(|&tag| (tag, graph.ids_by_tag(tag), graph.ids_by_tag_sorted(tag))),
+        );
+        TargetTags {
+            start: allocated.start,
+            tags: allocated.tags.as_slice(),
+        }
+    };
     let incoming = direction != Direction::Outgoing;
     let owner = ex.adjacency_owner(source);
     let complete = owner.map_or(0, |o| o.observed());
@@ -1987,6 +2148,149 @@ mod tests {
             .join("../explore/tests/fixtures/endpoint-dependencies")
             .join(format!("{name}.graphite"));
         Arc::new(Graph::load(&path).unwrap())
+    }
+
+    #[test]
+    fn full_outgoing_slots_are_shared_by_counts_and_histograms_in_the_same_generation() {
+        use crate::engine::CheckedAdjacency;
+        let graph = endpoint_fixture("good");
+        let owner = Arc::new(CheckedAdjacency::new(graph.clone()));
+        let executor = |id: &str| {
+            Executor::new(
+                vec![Source {
+                    id: Arc::from(id),
+                    graph: graph.clone(),
+                }],
+                true,
+            )
+            .with_checked_adjacency(vec![owner.clone()])
+        };
+        let histogram = "MATCH (a)-[r]->(b) RETURN labels(a) AS a, type(r) AS t, labels(b) AS b, count(*) AS c ORDER BY c DESC LIMIT 40";
+        let count = "MATCH (a)-[r]->(b) RETURN count(*) AS c";
+        assert!(owner.full_outgoing_slots().is_none());
+        let cold = executor("first").execute(histogram, None).unwrap();
+        assert!(owner.full_outgoing_slots().is_some());
+        assert!(!cold.rows.is_empty());
+        let warm = executor("second").execute(histogram, None).unwrap();
+        let expected = executor("second")
+            .without_partitioning()
+            .execute(histogram, None)
+            .unwrap();
+        assert_eq!(format!("{:?}", warm.rows), format!("{:?}", expected.rows));
+        for row in &warm.rows {
+            assert_eq!(QueryResult::graph_ids(row), ["second"]);
+        }
+        let warm_count = executor("second").execute(count, None).unwrap();
+        let raw_count = executor("second")
+            .without_partitioning()
+            .execute(count, None)
+            .unwrap();
+        assert_eq!(
+            format!("{:?}", warm_count.rows),
+            format!("{:?}", raw_count.rows)
+        );
+
+        let foreign = endpoint_fixture("missing");
+        let invalid = Executor::single("first", foreign).with_checked_adjacency(vec![owner]);
+        assert!(matches!(
+            invalid.execute(count, None),
+            Err(crate::CypherError::Integrity { .. })
+        ));
+    }
+
+    #[test]
+    fn incomplete_filtered_incoming_and_budgeted_hops_leave_outgoing_slots_unpopulated() {
+        use crate::engine::{CancelToken, CheckedAdjacency};
+        let graph = endpoint_fixture("good");
+        let owner = Arc::new(CheckedAdjacency::new(graph.clone()));
+        let executor =
+            || Executor::single("g", graph.clone()).with_checked_adjacency(vec![owner.clone()]);
+        let count = "MATCH (a)-[r]->(b) RETURN count(*) AS c";
+
+        let cancelled = executor();
+        cancelled.cancel.cancel();
+        assert!(matches!(
+            cancelled.execute(count, None),
+            Err(crate::CypherError::Cancelled)
+        ));
+        for query in [
+            "MATCH (a)-[r:DATA_FLOW]->(b) RETURN count(*) AS c",
+            "MATCH (a)<-[r]-(b) RETURN count(*) AS c",
+        ] {
+            executor().execute(query, None).unwrap();
+            assert!(owner.full_outgoing_slots().is_none());
+        }
+        let budget = CancelToken::child_with_limits(CancelToken::new(), 60_000, 1_000_000);
+        executor().with_cancel(budget).execute(count, None).unwrap();
+        assert!(owner.full_outgoing_slots().is_none());
+
+        let missing = endpoint_fixture("missing");
+        let invalid_owner = Arc::new(CheckedAdjacency::new(missing.clone()));
+        let invalid =
+            Executor::single("g", missing).with_checked_adjacency(vec![invalid_owner.clone()]);
+        assert!(matches!(
+            invalid.execute(count, None),
+            Err(crate::CypherError::Integrity { .. })
+        ));
+        assert!(invalid_owner.full_outgoing_slots().is_none());
+        executor().execute(count, None).unwrap();
+        assert!(
+            owner.full_outgoing_slots().is_some(),
+            "cancelled attempts are retryable"
+        );
+
+        // A deliberately empty warm cache for a graph with edges makes cache
+        // use observable even when the small fixture would fit both budgets.
+        let bypassed_owner = Arc::new(CheckedAdjacency::new(graph.clone()));
+        bypassed_owner.remember_full_outgoing_slots(Vec::new());
+        let expected = executor().execute(count, None).unwrap();
+        assert!(matches!(expected.rows[0]["c"], Value::Int(n) if n > 0));
+        for inherited in [false, true] {
+            let budget = CancelToken::child_with_limits(CancelToken::new(), 60_000, 1_000_000);
+            let token = if inherited {
+                Arc::new(CancelToken {
+                    parent: Some(budget),
+                    ..CancelToken::default()
+                })
+            } else {
+                budget
+            };
+            let result = Executor::single("g", graph.clone())
+                .with_checked_adjacency(vec![bypassed_owner.clone()])
+                .with_cancel(token)
+                .execute(count, None)
+                .unwrap();
+            assert_eq!(format!("{:?}", result.rows), format!("{:?}", expected.rows));
+        }
+    }
+
+    #[test]
+    fn preparation_only_publishes_complete_outgoing_proofs() {
+        use crate::engine::CheckedAdjacency;
+
+        let graph = endpoint_fixture("sid");
+        let owner = Arc::new(CheckedAdjacency::new(graph.clone()));
+        let ex = Executor::single("same", graph).with_checked_adjacency(vec![owner.clone()]);
+        ex.cancel.cancel();
+        assert_eq!(
+            prepare_outgoing_adjacency(&ex, 0),
+            Err(crate::CypherError::Cancelled)
+        );
+        assert_eq!(owner.observed(), 0);
+
+        let missing = endpoint_fixture("missing");
+        let bad_owner = Arc::new(CheckedAdjacency::new(missing.clone()));
+        let bad = Executor::single("same", missing).with_checked_adjacency(vec![bad_owner.clone()]);
+        assert!(matches!(
+            prepare_outgoing_adjacency(&bad, 0),
+            Err(crate::CypherError::Integrity { node: Some(2), .. })
+        ));
+        assert_eq!(bad_owner.observed(), 0);
+
+        let ready = ex.with_cancel(crate::engine::CancelToken::new());
+        prepare_outgoing_adjacency(&ready, 0).unwrap();
+        let outgoing = (0..TAG_COUNT).fold(0, |mask, tag| mask | (1 << (tag * 2)));
+        assert_eq!(owner.observed(), outgoing);
     }
 
     #[test]
@@ -2087,6 +2391,30 @@ mod tests {
             cadence.fixed(&pending),
             Err(crate::CypherError::Timeout(0))
         ));
+    }
+
+    #[test]
+    fn root_traversal_cadence_preserves_signal_and_deadline() {
+        let token = super::super::CancelToken::new();
+        let mut cadence = TraversalPoll::default();
+        cadence.fixed_without_parent(&token).unwrap();
+        token.cancel();
+        assert_eq!(
+            cadence.fixed_without_parent(&token),
+            Err(crate::CypherError::Cancelled),
+        );
+
+        let live = super::super::CancelToken::new();
+        let expired = super::super::CancelToken::with_timeout(0);
+        let mut cadence = TraversalPoll::default();
+        cadence.fixed_without_parent(&live).unwrap();
+        for _ in 1..1024 {
+            cadence.fixed_without_parent(&expired).unwrap();
+        }
+        assert_eq!(
+            cadence.fixed_without_parent(&expired),
+            Err(crate::CypherError::Timeout(0)),
+        );
     }
 
     #[test]
@@ -2248,6 +2576,20 @@ mod tests {
             (unsorted.get(0), unsorted.get(1), unsorted.get(8)),
             (NO_TAG, 4, 4)
         );
+    }
+
+    #[test]
+    fn borrowed_wildcard_target_tags_match_a_shifted_owned_table() {
+        let borrowed = TargetTags {
+            start: 1,
+            tags: [4, 3, 4].as_slice(),
+        };
+        let owned = TargetTags::new(4, [(3, &[2][..], true), (4, &[1, 3], true)].into_iter());
+        assert_eq!(borrowed.get(0), NO_TAG);
+        for id in 0..4 {
+            assert_eq!(borrowed.get(id), owned.get(id));
+        }
+        assert!(std::panic::catch_unwind(|| borrowed.get(4)).is_err());
     }
 
     #[test]

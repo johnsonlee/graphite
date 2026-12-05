@@ -499,10 +499,11 @@ impl Executor {
         property: usize,
         poll: impl FnMut() -> CypherResult<()>,
     ) -> CypherResult<Option<&'g graphite_storage::callsite_index::CallSiteStringIndex>> {
+        let integrity = || self.cancel.integrity_checkpoint();
         if self.has_work_budget() {
-            graph.validated_ordered_call_site(property, poll)
+            graph.query_ordered_call_site(property, poll, integrity)
         } else {
-            graph.validated_ordered_call_site_reusing_positive(property, poll)
+            graph.coordinated_query_ordered_call_site(property, poll, integrity)
         }
     }
 
@@ -645,8 +646,24 @@ impl GraphContext for Executor {
         if !props::property_may_exist(tag, key, self.cross) {
             return Value::Null;
         }
-        if !self.node_reference_valid(node) {
-            return Value::Null;
+        if tag == graphite_storage::node::TAG_ANNOTATION_NODE
+            && !matches!(key, "name" | "class" | "member" | "values")
+        {
+            let strings = self.graph(node.source).strings();
+            match strings.try_canonical_dictionary(|| self.cancel.integrity_checkpoint()) {
+                Ok(true) if strings.index_of(key).is_none() => {
+                    return if key == "type" {
+                        Value::str(graphite_storage::node::tag_type_name(tag))
+                    } else {
+                        Value::Null
+                    };
+                }
+                Err(error) => {
+                    self.note_access_failure(error);
+                    return Value::Null;
+                }
+                _ => {}
+            }
         }
         if key == "value" {
             if let Some(value) = self.graph(node.source).int_constant_value(node.id) {
@@ -665,10 +682,14 @@ impl GraphContext for Executor {
                     "callee_class" => fields.callee_class,
                     _ => fields.callee_name,
                 };
+                if let Err(error) = self.check_selected_string(node, id) {
+                    self.note_access_failure(error);
+                    return Value::Null;
+                }
                 return Value::str(graph.str(id));
             }
         }
-        match self.node(node) {
+        match self.selected_node(node, key) {
             Some(n) => {
                 let g = self.graph(node.source);
                 let value = props::node_property(g, &n, key);
@@ -720,7 +741,7 @@ impl GraphContext for Executor {
             if !props::property_may_exist(tag, key, self.cross) {
                 return true;
             }
-            return self.node(node).is_none_or(|n| {
+            return self.selected_node(node, key).is_none_or(|n| {
                 let g = self.graph(node.source);
                 let null = props::node_property_is_null(g, &n, key);
                 if props::declaration_bearing(&n) {
@@ -738,8 +759,15 @@ impl GraphContext for Executor {
                 .map(|n| n.properties.into_keys().collect())
                 .unwrap_or_default();
         }
-        let Some(record) = self.node(node) else {
-            return Vec::new();
+        let record = match self.framed_for_access(node).and_then(|record| {
+            props::check_keys(self, node, &record)?;
+            Ok(record)
+        }) {
+            Ok(record) => record,
+            Err(error) => {
+                self.note_access_failure(error);
+                return Vec::new();
+            }
         };
         let g = self.graph(node.source);
         let mut keys = props::node_keys(g, &record);
@@ -910,9 +938,11 @@ impl GraphContext for Executor {
             }
             Value::Node(n) => {
                 let g = self.graph(n.source);
-                self.validate_node_reference(*n)?;
-                match g.node(n.id).map(|node| node.kind) {
-                    Some(graphite_storage::NodeKind::CallSite { callee, .. }) => {
+                // This query function consumes the callee identity, not the
+                // caller or argument references. The completeness reader owns
+                // identity validation, and reads no identity without evidence.
+                match self.framed_for_access(*n)?.kind {
+                    graphite_storage::NodeKind::CallSite { callee, .. } => {
                         g.analysis_status(&callee)
                     }
                     _ => Ok(None),
@@ -966,3 +996,6 @@ mod property_graph_tests;
 
 #[cfg(test)]
 mod legacy_fixture;
+
+#[cfg(test)]
+mod used_dependencies_tests;

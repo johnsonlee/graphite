@@ -3,6 +3,7 @@ package io.johnsonlee.graphite.cli
 import com.google.gson.GsonBuilder
 import io.johnsonlee.graphite.cypher.CypherExecutor
 import io.johnsonlee.graphite.webgraph.GraphStore
+import java.io.Closeable
 import java.nio.file.Path
 import java.util.concurrent.Callable
 import picocli.CommandLine.Command
@@ -36,10 +37,12 @@ class QueryCommand : Callable<Int> {
 
     private fun executeQuery(): Int {
         if (verbose) System.err.println("Loading graph from $graphDir...")
-        val graph = GraphStore.load(graphDir)
-        if (verbose) System.err.println("Executing: $query")
-        val result = CypherExecutor(graph).execute(query)
-        QueryResultPrinter(gson).print(result, format)
-        return 0
+        val graph = GraphStore.load(graphDir, GraphStore.LoadMode.MAPPED)
+        return (graph as Closeable).use {
+            if (verbose) System.err.println("Executing: $query")
+            val result = CypherExecutor(graph).execute(query)
+            QueryResultPrinter(gson).print(result, format)
+            0
+        }
     }
 }

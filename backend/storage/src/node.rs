@@ -368,6 +368,17 @@ pub fn read_call_site_strings(data: &[u8], record_pos: usize) -> CallSiteStrings
 /// Counts retain Node::read's negative-as-zero behavior. No parameter/argument
 /// vectors are constructed; invalid or other-kind records keep the caller's fallback.
 pub fn read_call_site_scalar_strings(data: &[u8], record_pos: usize) -> Option<CallSiteStrings> {
+    parse_call_site_scalar_strings(&mut Cursor::new(data.get(record_pos..)?))
+}
+
+/// Scalar strings from one exact, independently bounded physical frame.
+pub(crate) fn read_call_site_scalar_frame(frame: &[u8]) -> Option<CallSiteStrings> {
+    let mut cursor = Cursor::new(frame);
+    let fields = parse_call_site_scalar_strings(&mut cursor)?;
+    (cursor.remaining() == 0).then_some(fields)
+}
+
+fn parse_call_site_scalar_strings(c: &mut Cursor<'_>) -> Option<CallSiteStrings> {
     fn ids(c: &mut Cursor<'_>) -> Option<()> {
         let count = c.i32().ok()?.max(0) as usize;
         c.skip(count.checked_mul(4)?).ok()
@@ -379,16 +390,15 @@ pub fn read_call_site_scalar_strings(data: &[u8], record_pos: usize) -> Option<C
         c.u32().ok()?; // return type
         Some((class, name))
     }
-    let mut c = Cursor::new(data.get(record_pos..)?);
     c.u32().ok()?; // Like Node::read, do not require header id == lookup id.
     if c.u8().ok()? != TAG_CALL_SITE_NODE {
         return None;
     }
-    let (caller_class, caller_name) = method(&mut c)?;
-    let (callee_class, callee_name) = method(&mut c)?;
+    let (caller_class, caller_name) = method(c)?;
+    let (callee_class, callee_name) = method(c)?;
     c.i32().ok()?; // line
     c.i32().ok()?; // receiver
-    ids(&mut c)?;
+    ids(c)?;
     Some(CallSiteStrings {
         caller_class,
         caller_name,

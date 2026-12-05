@@ -29,10 +29,31 @@ internal class LegacyPhysicalFrames private constructor(
         return index >= 0 && isCurrentOccurrence(index)
     }
 
-    fun checkTag(start: Long, actual: Int) {
-        val i = starts.binarySearch(start)
-        integrity(i >= 0 && tags[i].toUByte().toInt() == actual) { "Invalid physical occurrence at $start for tag $actual" }
+    fun checkTag(start: Long, actual: Int, lookupId: Int = -1) = checkTagAt(findIndex(start, lookupId), start, actual)
+
+    private fun checkTagAt(index: Int, start: Long, actual: Int) {
+        integrity(index >= 0 && tags[index].toUByte().toInt() == actual) { "Invalid physical occurrence at $start for tag $actual" }
     }
+
+    private fun findIndex(start: Long, lookupId: Int): Int {
+        if (lookupId >= 0 && ids.isNotEmpty()) {
+            // The ID only predicts an ordinal. The authoritative lookup offset
+            // still has to equal the physical frame at that ordinal.
+            val hint = lookupId - ids[0]
+            if (hint in starts.indices && starts[hint] == start) return hint
+        }
+        return starts.binarySearch(start)
+    }
+
+    fun requireIndex(start: Long, lookupId: Int = -1): Int {
+        val index = findIndex(start, lookupId)
+        integrity(index >= 0) { "Node offset $start is outside the physical inventory" }
+        return index
+    }
+
+    fun end(start: Long): Long = endAt(requireIndex(start))
+
+    private fun endAt(index: Int): Long = if (index == starts.lastIndex) length else starts[index + 1]
 
     fun validate(
         start: Long,
@@ -40,11 +61,24 @@ internal class LegacyPhysicalFrames private constructor(
         version: Int,
         strings: StringTable?,
         check: () -> Unit = {},
+        lookupId: Int = -1,
         member: ((Int) -> Boolean)?
+    ): Pair<Int, Int> = validateAt(requireIndex(start, lookupId), input, version, strings, check, member)
+
+    fun validateOccurrence(
+        index: Int, input: DataInput, version: Int, strings: StringTable?,
+        check: () -> Unit, member: ((Int) -> Boolean)?
+    ) {
+        val (_, actual) = validateAt(index, input, version, strings, check, member)
+        checkTagAt(index, starts[index], actual)
+    }
+
+    private fun validateAt(
+        index: Int, input: DataInput, version: Int, strings: StringTable?,
+        check: () -> Unit, member: ((Int) -> Boolean)?
     ): Pair<Int, Int> {
-        val index = starts.binarySearch(start)
-        integrity(index >= 0) { "Node offset $start is outside the physical inventory" }
-        val end = if (index == starts.lastIndex) length else starts[index + 1]
+        val start = starts[index]
+        val end = endAt(index)
         val frame = LegacyQueryFrame(input, start, end, version, strings?.size(), member, check)
         val header = frame.read()
         integrity(frame.position == end) { "Node at $start ends at ${frame.position}, expected $end" }
@@ -56,10 +90,14 @@ internal class LegacyPhysicalFrames private constructor(
             integrity(if (starts.isEmpty()) length == DATA_START else starts.first() == DATA_START) { "Unindexed leading node bytes" }
         }
 
-        private fun fromLegacyIndex(path: Path, length: Long, count: Int, check: () -> Unit): LegacyPhysicalFrames {
+        private fun fromLegacyIndex(
+            path: Path, length: Long, count: Int, check: () -> Unit, currentLookup: ((Int) -> Long)?
+        ): LegacyPhysicalFrames {
             val width = Int.SIZE_BYTES + 1 + Long.SIZE_BYTES
             integrity(Files.size(path) == DATA_START + count.toLong() * width) { "Invalid legacy node index size" }
-            val lookup = Int2LongOpenHashMap().apply { defaultReturnValue(-1L) }
+            // Persisted offsets already supply the authoritative lookup. Keep the
+            // historical last-wins map only when that component is absent.
+            val lookup = if (currentLookup == null) Int2LongOpenHashMap().apply { defaultReturnValue(-1L) } else null
             val starts = LongArray(count)
             val ids = IntArray(count)
             val tags = ByteArray(count)
@@ -78,7 +116,7 @@ internal class LegacyPhysicalFrames private constructor(
                     starts[i] = offset
                     ids[i] = id
                     tags[i] = tag
-                    lookup.put(id, offset)
+                    lookup?.put(id, offset)
                 }
             }
             if (!starts.isSorted(check)) reorder(starts, ids, tags, check)
@@ -87,7 +125,7 @@ internal class LegacyPhysicalFrames private constructor(
                 check()
                 integrity(starts[i] - starts[i - 1] >= HEADER_BYTES) { "Overlapping node headers at ${starts[i]}" }
             }
-            return LegacyPhysicalFrames(starts, length, ids, tags, null, lookup::get)
+            return LegacyPhysicalFrames(starts, length, ids, tags, null, currentLookup ?: requireNotNull(lookup)::get)
         }
 
         private fun LongArray.isSorted(check: () -> Unit): Boolean {
@@ -132,7 +170,10 @@ internal class LegacyPhysicalFrames private constructor(
         ): LegacyPhysicalFrames {
             integrity(count >= 0 && count.toLong() <= (length - DATA_START) / HEADER_BYTES) { "Invalid node record count $count" }
             val index = dir.resolve(NODE_INDEX_FILE)
-            val physical = if (Files.exists(index)) fromLegacyIndex(index, length, count, check)
+            val currentLookup: ((Int) -> Long)? = offsets?.let { offsetIndex ->
+                { id -> if (id in 0 until offsetIndex.size) offsetIndex.offset(id) else -1L }
+            }
+            val physical = if (Files.exists(index)) fromLegacyIndex(index, length, count, check, currentLookup)
                 else scan(length, version, count, check, inputAt)
             if (offsets == null) return physical
             val reachable = BooleanArray(count)
@@ -140,14 +181,14 @@ internal class LegacyPhysicalFrames private constructor(
                 if ((id and NODE_ID_SCAN_CANCELLATION_MASK) == 0) check()
                 val start = offsets.offset(id)
                 if (start != -1L) {
-                    val i = physical.starts.binarySearch(start)
+                    val i = physical.findIndex(start, id)
                     integrity(i >= 0) { "Invalid node offset $start for $id" }
                     reachable[i] = true
                 }
             }
-            return LegacyPhysicalFrames(physical.starts, length, physical.ids, physical.tags, reachable) { id ->
-                if (id in 0 until offsets.size) offsets.offset(id) else -1L
-            }
+            return LegacyPhysicalFrames(
+                physical.starts, length, physical.ids, physical.tags, reachable, requireNotNull(currentLookup)
+            )
         }
 
         private fun scan(

@@ -1,6 +1,7 @@
 package io.johnsonlee.graphite.cypher
 
 import io.johnsonlee.graphite.core.CallSiteNode
+import io.johnsonlee.graphite.core.IntConstant
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.core.TypeDescriptor
@@ -79,6 +80,12 @@ class AnalysisStatusCypherTest {
         val noEvidence = DefaultGraph.Builder().apply { addNode(node) }.build()
         assertNull(analysisStatusValue(endpoint, noEvidence))
         assertNull(dispatchGapValue(endpoint, noEvidence))
+
+        val replaced = object : RelationshipEndpoint by endpoint {
+            override val type = IntConstant::class.java
+            override fun read(): IntConstant = error("Dispatch gaps need only the endpoint kind and ID")
+        }
+        assertNull(dispatchGapValue(replaced, graph), "a gap on the reused ID does not apply to another kind")
     }
 
     @Test

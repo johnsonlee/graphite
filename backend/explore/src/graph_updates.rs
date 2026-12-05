@@ -1,6 +1,6 @@
 //! Stage graph changes and their derived topology before publishing one catalog snapshot.
 use crate::guard::CancelOnDrop;
-use crate::registry::{validate_graph_id, GraphStats, LoadMode, ServedGraph};
+use crate::registry::{validate_graph_id, GraphStats, LoadMode, RegisteredGraph, ServedGraph};
 use crate::routes::AppState;
 use graphite_cypher::engine::{CancelToken, Executor, Source};
 use graphite_cypher::materialize::materialize;
@@ -14,7 +14,7 @@ use std::sync::Arc;
 /// These limits apply only to topology construction, never to ordinary queries or
 /// to the preceding file load/fingerprint/declared-table preparation.
 pub(crate) const DEFAULT_TOPOLOGY_WORK_LIMIT: u64 = 10_000_000;
-type Catalog = BTreeMap<String, Arc<ServedGraph>>;
+type Catalog = BTreeMap<String, RegisteredGraph>;
 
 pub(crate) struct ServedTopology {
     pub graph: crate::topology::TopologyGraph,
@@ -155,15 +155,16 @@ impl AppState {
         let mut next = expected.clone();
         let (id, served) = match update {
             GraphUpdate::Load { id, path, mode } => {
-                let graph = self.registry.prepare(&id, &path, mode)?;
+                let graph = self.registry.prepare(&id, &path, mode, Some(cancel))?;
                 if !graphite_cypher::engine::optimizations_disabled() {
                     graph.graph.declared_types();
                     if let Some(error) = graph.graph.declared_types_failure() {
                         return Err(error.to_string());
                     }
                 }
-                next.insert(graph.id.clone(), graph.clone());
-                (graph.id.clone(), Some(graph))
+                let served = graph.served.clone();
+                next.insert(graph.id.clone(), graph);
+                (served.id.clone(), Some(served))
             }
             GraphUpdate::Unload { id } => {
                 let id = validate_graph_id(&id)?;
@@ -171,7 +172,7 @@ impl AppState {
                 if removed.is_none() {
                     return Ok(None);
                 }
-                (id, removed)
+                (id, removed.map(|graph| graph.served))
             }
         };
         #[cfg(test)]

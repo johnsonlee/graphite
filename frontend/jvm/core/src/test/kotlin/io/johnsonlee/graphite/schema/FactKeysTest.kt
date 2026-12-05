@@ -1,8 +1,11 @@
 package io.johnsonlee.graphite.schema
 
+import java.nio.channels.ClosedByInterruptException
+import java.nio.channels.ClosedChannelException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
@@ -66,6 +69,96 @@ class FactKeysTest {
             keys.verifyTargets()
             keys.requireTarget("same-prefix-133".toByteArray())
             assertFails { keys.verifyTargets() }
+        }
+    }
+
+    @Test
+    fun bufferedKeysAndTargetsStayExactAcrossWritesAndOversizedKeys() {
+        val keysToCheck = listOf(
+            ByteArray(0),
+            ByteArray(64 * 1024 - Int.SIZE_BYTES) { 7 },
+            ByteArray(64 * 1024 + 1) { 9 },
+            byteArrayOf(42)
+        )
+        FactKeys { 1 }.use { keys ->
+            for (key in keysToCheck) {
+                keys.requireTarget(key)
+                assertTrue(keys.add(key))
+                assertTrue(keys.contains(key))
+            }
+            for (key in keysToCheck) assertFalse(keys.add(key))
+            keys.verifyTargets()
+            keys.requireTarget(byteArrayOf(43))
+            assertFails { keys.verifyTargets() }
+        }
+    }
+
+    @Test
+    fun comparesCollidingKeysAtTheFileBoundaryAndAcrossComparisonChunks() {
+        FactKeys { 1 }.use { keys ->
+            val short = byteArrayOf(1, 2)
+            val large = ByteArray(64 * 1024 - Int.SIZE_BYTES) { 7 }
+            assertTrue(keys.add(short))
+            assertTrue(keys.add(large)) // Flushes only the short key.
+            assertFalse(keys.contains(short + byteArrayOf(3)))
+            assertTrue(keys.contains(large))
+            assertTrue(keys.add(byteArrayOf(42))) // Flushes the large key for chunked comparison.
+            val differentLastByte = large.copyOf().apply { this[lastIndex] = 8 }
+            assertFalse(keys.contains(differentLastByte))
+            assertFalse(keys.contains(large.copyOf(large.size + 1)))
+            assertFalse(keys.add(large))
+            keys.requireTarget(short)
+            keys.requireTarget(large)
+            keys.verifyTargets()
+        }
+    }
+
+    @Test
+    fun replaysAdjacentDuplicateTargetsOnlyAfterAnExactSuccessfulLookup() {
+        var checked = 0
+        FactKeys {
+            checked++
+            1
+        }.use { keys ->
+            val first = byteArrayOf(1)
+            val second = byteArrayOf(2)
+            assertTrue(keys.add(first))
+            assertTrue(keys.add(second))
+            listOf(first, first, second, second, first).forEach(keys::requireTarget)
+            checked = 0
+            keys.verifyTargets()
+            assertEquals(3, checked)
+            keys.requireTarget(byteArrayOf(3))
+            assertFails { keys.verifyTargets() }
+        }
+    }
+
+    @Test
+    fun hugeInventoryHintPreservesExactCollisionsAndReferenceChecks() {
+        FactKeys(slotCachePages = 1, expectedKeys = ULong.MAX_VALUE) { 1 }.use { keys ->
+            val target = byteArrayOf(1, 2)
+            val collision = byteArrayOf(1, 3)
+            keys.requireTarget(target)
+            assertTrue(keys.add(collision))
+            assertFalse(keys.contains(target))
+            assertFails { keys.verifyTargets() }
+            assertTrue(keys.add(target))
+            assertFalse(keys.add(target))
+            keys.verifyTargets()
+        }
+    }
+
+    @Test
+    fun interruptedTargetAppendClosesTheScratchChannelEvenWhenTheKeyFitsInMemory() {
+        FactKeys().use { keys ->
+            Thread.currentThread().interrupt()
+            try {
+                assertFailsWith<ClosedByInterruptException> { keys.requireTarget(byteArrayOf(1)) }
+            } finally {
+                Thread.interrupted()
+            }
+            assertFailsWith<ClosedChannelException> { keys.requireTarget(byteArrayOf(2)) }
+            assertFailsWith<ClosedChannelException> { keys.verifyTargets() }
         }
     }
 

@@ -362,6 +362,7 @@ fn raw_call_site_property_counts(
             cs.callee_class,
             cs.callee_name,
         ][field];
+        source.check_string(ex, id, key)?;
         *counts.entry(key).or_insert(0) += 1;
     }
     Ok(counts)
@@ -563,6 +564,7 @@ fn raw_distinct_string_ids(
         ex.tick()?;
         let offset = source.checked_offset(ex, id)?;
         let key = read_string_field(data, offset, field);
+        source.check_string(ex, id, key)?;
         if seen.insert(key) {
             ids.push(key);
             // Without ORDER BY, the first k distinct values in scan order suffice.

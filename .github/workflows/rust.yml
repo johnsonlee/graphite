@@ -153,6 +153,12 @@ jobs:
       with:
         cache-read-only: true
 
+    # Resolve dependencies before the isolated evolution build reuses the same Gradle user home.
+    - name: Build the JVM frontend and Kotlin explorer
+      env:
+        JAVA_TOOL_OPTIONS: -Xmx4g
+      run: ./gradlew :query:shadowJar :explore:shadowJar :core:jar --no-daemon -q
+
     # One field added to the node schema, in a copy of the workspace: the generator runs, the
     # two Rust models and the one Kotlin model take the field, and nothing else is edited.
     # The evolved Rust importer stores it and reads it back; every JVM module compiles
@@ -160,16 +166,15 @@ jobs:
     # the graph the other wrote. A codec the generator does not write, or a string it does
     # not collect, fails here in the language that missed it.
     - name: Schema evolution rehearsal (one field, generated codecs in both languages, each reads the other's graph)
-      run: python3 backend/storage/schema/rehearse-evolution.py --jvm
+      run: python3 backend/storage/schema/rehearse-evolution.py --jvm --gradle-offline
 
     # `graphite build` is the Rust CLI driving the JVM frontend (graphite.jar), found
     # here through GRAPHITE_FRONTEND_JVM as the Homebrew wrapper sets it.
-    - name: Build the JVM frontend, the Kotlin explorer and a persisted fixture graph
+    - name: Build persisted fixture graphs with the JVM frontend
       env:
         GRAPHITE_FRONTEND_JVM: ${{ github.workspace }}/frontend/jvm/query/build/libs/graphite.jar
         JAVA_TOOL_OPTIONS: -Xmx4g
       run: |
-        ./gradlew :query:shadowJar :explore:shadowJar :core:jar --no-daemon -q
         # Exercise the documented producer and both archive consumers before larger fixtures.
         bun .github/scripts/checks/quickstart.ts ./target/release/graphite
         ./target/release/graphite frontend list

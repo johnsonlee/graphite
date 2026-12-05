@@ -28,6 +28,11 @@ private fun MappedGraphContext.mappedEndpoint(frames: LegacyPhysicalFrames, offs
         override fun checkFrame() {
             frames.validate(offset, ByteBufferDataInput(mappedNodeData, offset.toInt()), nodeDataVersion, null, check, member = null)
         }
+        override fun property(name: String, fallback: () -> Any?): Any? =
+            readSelectedProperty(frames, offset, name, check, fallback)
+        override fun propertyKeys(fixed: List<String>, declared: List<String>, fallback: () -> List<String>): List<String> =
+            readSelectedKeys(frames, offset, fixed, declared, check)
+        override fun callSiteCallee() = readSelectedCallee(frames, offset, check)
         override fun toString(): String = read().toString()
         override fun read(): Node = readNodeAt(offset, check)
     }

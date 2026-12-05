@@ -25580,3 +25580,32 @@ Not established: 64 graphs with all six cases, which this host cannot hold, and 
 host under its frozen protocol.
 
 **Decision: kept.**
+
+### Attempt340 — share the writer's manifest hashes with staged fact readback (2026-12-05)
+
+**Hypothesis and scope.** The writer's initial fact binding keeps its independent read. After all producer callbacks, the writer seals the manifest from the staged files and uses the just-computed file hashes to recheck that binding during fact readback. Fact payload and federation validation, existing-output publication checks, and ordinary readers retain their checks. The corrected candidate writes the explicit fold report after producer callbacks and computes the manifest inside the staged readback entry point.
+
+**Feedback and correctness.** Cached JAR packaging and 31 focused tests completed before real64. Tests exercise the rejection of a same-size base mutation during producer enumeration and explicit fold-report precedence. The full WebGraph gate passed 687 tests, skipped 10, and passed Detekt. Both build arms used the same 64 shards, JDK 17 and 4 GiB G1. Both JVM readback checks passed. The production Rust CLI verified the candidate's 64 graph manifests and compared all 64 complete fact inventories. The native server matched 146 complete responses to the retained 73-case oracle across both writers, each request scoped to all 64 graphs.
+
+| Operation | Parent | Candidate | Absolute change |
+|---|---:|---:|---:|
+| Real64 build/save invocation, s | 329.967 | 324.026 | −5.941 (−1.80%) |
+| JVM fork CPU through mapped readback, s | 432.990 | 425.998 | −6.992 (−1.61%) |
+| Peak JVM fork RSS, bytes | 2,987,917,312 | 3,020,128,256 | +32,210,944 (+1.08%) |
+
+**Disposition.** Retain the incremental CPU and wall-time improvement. The single parent-relative pair preserves the existing 5% resource constraints and does not establish cumulative performance acceptance. The old writer was measured before compilation of the corrected candidate, with no processes from the candidate build sharing the measured baseline interval. The readback cases validate correctness only. Evidence under `/private/tmp/graphite-macos-real64-11e/shared-writer-seals` includes both complete saved graph sets, raw JMH and Darwin receipts, the source revision and jar seal, test logs, and Rust manifest and query results.
+
+### Attempt341 — write compact family frames on the actual JVM build path (2026-12-05)
+
+**Hypothesis and scope.** The prior recoded-corpus prototype proved a 64.94% reduction in saved family payload bytes. The dual-runtime candidate exercises the same encoding from ordinary JVM construction, private staging, manifest publication and mapped readback. Rust can import and produce the same version. Both writers use the full-frame representation when the conservative expansion estimate would exceed 4 MiB. The earlier versions retain their existing decoder. The candidate used the explicit scratch rollout flag, with no default format change in the integration tree.
+
+**Fast checks and interoperation.** The first Gradle launch selected a nonexistent project path and the corrected command packaged the expected JMH artifact. The first compact publication suite identified a scope tampering assertion whose string replacement no longer mutated the bytes. The revised test mutates the explicit, bound node scope in both physical encodings and checks that the mutation actually occurred. All 33 JVM codec, publication and graph fact tests then passed. The checks include complete JVM readback of a Rust-imported Android directory, retention of the old dataset identity, and a full frame at the 4 MiB limit. Three Rust codec tests passed. A separate Rust check validated the new JVM output's graph manifests, full fact inventories and qualifications, comparing framed public-wire digests with the baseline for all 1,596,342 typed records and 896 qualification items across 64 freshly built graphs.
+
+| Measurement | Legacy writer | Compact writer | Absolute change |
+| --- | ---: | ---: | ---: |
+| JMH build/save/readback, ms | 330,317.582 | 316,157.864 | −14,159.718 |
+| JMH fork CPU through readback, s | 431.960 | 416.489 | −15.471 |
+| Peak fork RSS, bytes | 2,936,782,848 | 3,005,399,040 | +68,616,192 |
+| Framed family payload, bytes | 988,485,154 | 346,546,760 | −641,938,394 |
+
+Both native macOS arms used JDK 17, a single fork and 4 GiB G1. The source JAR and shard hashes, class counts, and existing graph fingerprints match. The run includes mapped readback. The fork receipt lists zero reaped-child CPU in each arm. The candidate source is `ca8c37a14`, and the exact JMH JAR identity is `e96ff7509f98573e9a11fb54f6bd57912dd0e1989b499626ae5169746031fc8e`. The parent source and benchmark artifact are the retained Attempt 340 writer and JAR. Peak fork RSS rose 2.34%, within 5% of the local product parent. The experiment uses one ordered pair and has no repeat estimate. A macOS media analysis process used one core in a candidate-stage snapshot. Preserve the writer and storage reduction in the isolated candidate. Cumulative build/save acceptance against main remains open. Evidence is under `/private/tmp/graphite-macos-real64-11e/compact-fact-codec/`, including `production-summary.log` and `fresh-jvm-rust-readback.log`.

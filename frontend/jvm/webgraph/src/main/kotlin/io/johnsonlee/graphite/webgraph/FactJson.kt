@@ -10,7 +10,10 @@ import com.google.gson.Strictness
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import com.google.gson.stream.JsonWriter
+import java.io.CharArrayReader
+import java.io.Reader
 import java.nio.ByteBuffer
+import java.nio.CharBuffer
 
 internal const val FACT_ITEM_BYTES = 4 * 1024 * 1024
 private const val MAX_INTEGER_DIGITS = 21
@@ -27,15 +30,37 @@ internal object FactJson {
 
     /** Same canonical bytes without building a second, recursively sorted object tree. */
     fun canonicalBytes(value: Map<String, Any?>): ByteArray = FactJsonWriter().let { text ->
-        writer.newJsonWriter(text).use { output ->
-            // Gson.toJson uses LENIENT for serialization when no explicit strictness is set.
-            // Keep its leaf adapters too: numbers, escaping and nulls retain the same rules.
-            output.strictness = Strictness.LENIENT
-            writeCanonical(value, output)
-        }
+        canonicalWriter(text).use { output -> writeCanonical(value, output) }
         text.bytes()
     }
 
+    /** One producer traversal uses one encoder across its separately framed records. */
+    fun canonicalRecordEncoder(): (Map<String, Any?>) -> ByteArray = recordEncoder(::writeCanonical)
+
+    fun <T> recordEncoder(write: (T, JsonWriter) -> Unit): (T) -> ByteArray {
+        val text = FactJsonWriter()
+        val utf8 = Charsets.UTF_8.newEncoder()
+        val encodedScratch = ByteBuffer.allocate(DEFAULT_BUFFER_SIZE)
+        var previous: JsonWriter? = null
+        return { value ->
+            val output = previous ?: canonicalWriter(text)
+            // Lenient writers allow successive complete roots. A failed write
+            // can leave the document incomplete, so only reuse successful writers.
+            previous = null
+            try {
+                write(value, output)
+                text.bytes(utf8.reset(), encodedScratch).also { previous = output }
+            } finally {
+                text.reset()
+            }
+        }
+    }
+
+    private fun canonicalWriter(text: FactJsonWriter): JsonWriter = writer.newJsonWriter(text).apply {
+        // Gson.toJson uses LENIENT by default. Keep its leaf adapters and canonical
+        // configuration so escaping, numbers and nulls retain the same rules.
+        strictness = Strictness.LENIENT
+    }
     private fun writeCanonical(value: Any?, output: JsonWriter) {
         when (value) {
             is Map<*, *> -> {
@@ -58,10 +83,30 @@ internal object FactJson {
     fun read(bytes: ByteArray): JsonElement {
         require(bytes.size <= FACT_ITEM_BYTES) { "Oversized fact JSON item" }
         val input = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
-        return JsonReader(input.reader()).use { reader ->
-            reader.strictness = Strictness.STRICT
-            readItem(reader, 0).also { require(reader.peek() == JsonToken.END_DOCUMENT) { "Trailing fact JSON bytes" } }
+        return readJson(input.reader())
+    }
+
+    /** One reader per record traversal; large records use the existing bounded path. */
+    fun recordReader(): (ByteArray) -> JsonElement {
+        val scratch = CharBuffer.allocate(DEFAULT_BUFFER_SIZE)
+        val decoder = Charsets.UTF_8.newDecoder()
+        return { bytes ->
+            if (bytes.size > scratch.capacity()) {
+                read(bytes)
+            } else {
+                scratch.clear()
+                // UTF-8 decodes to at most one UTF-16 code unit per input byte.
+                val result = decoder.reset().decode(ByteBuffer.wrap(bytes), scratch, true)
+                if (result.isError) result.throwException()
+                check(result.isUnderflow)
+                readJson(CharArrayReader(scratch.array(), 0, scratch.position()))
+            }
         }
+    }
+
+    private fun readJson(input: Reader): JsonElement = JsonReader(input).use { reader ->
+        reader.strictness = Strictness.STRICT
+        readItem(reader, 0).also { require(reader.peek() == JsonToken.END_DOCUMENT) { "Trailing fact JSON bytes" } }
     }
 
     private fun validText(text: String): String = text.also {

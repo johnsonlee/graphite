@@ -141,6 +141,14 @@ fn certificate_fixture(postings: &[(u32, [u32; 4])]) -> Option<Graph> {
     graph.node_offsets = Bytes::owned(offsets);
     graph.node_capacity = 6;
     graph.type_index[TAG_CALL_SITE_NODE as usize] = vec![1, 3];
+    assert!(graph
+        .checked_frames
+        .set(crate::node::checked::PhysicalFrames::test_directory(
+            &graph,
+            vec![0, record.len(), record.len() * 2],
+            vec![1, 3, 5],
+        ))
+        .is_ok());
     graph.call_site_index = Some(
         crate::callsite_index::CallSiteStringIndex::build(
             graph.strings.len(),
@@ -183,6 +191,66 @@ fn certified_ordered_proof_preserves_negative_counts_and_lookup_ids() {
             .map(|(sid, nodes)| (sid, nodes.collect::<Vec<_>>()))
             .collect();
         assert_eq!(groups, [(property as u32, vec![1, 3])]);
+    }
+}
+
+fn write_dense_call_site_fixture(path: &std::path::Path) {
+    let method = |class| {
+        serde_json::json!({
+            "declaringClass": class, "name": "f", "parameterTypes": [], "returnType": "void"
+        })
+    };
+    let fixture = serde_json::json!({
+        "version": 1, "methods": [], "edges": [],
+        "nodes": [
+            {"id": 0, "kind": "IntConstant", "value": 0},
+            {"id": 1, "kind": "CallSite", "caller": method("A"), "callee": method("B"),
+                "line": null, "receiver": null, "arguments": []},
+            {"id": 2, "kind": "CallSite", "caller": method("B"), "callee": method("A"),
+                "line": null, "receiver": null, "arguments": []},
+        ]
+    });
+    crate::interchange::import_json(fixture.to_string().as_bytes(), path).unwrap();
+}
+
+#[test]
+fn dense_ordered_coverage_rejects_cross_row_duplicates_and_nonmembers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("graph");
+    write_dense_call_site_fixture(&path);
+    let poll = || Ok::<_, ()>(());
+    for (second_id, should_pass) in [(2, true), (1, false), (0, false), (3, false)] {
+        let mut graph = Graph::load(&path).unwrap();
+        assert!(graph.check_dense_outgoing_registration(poll, poll).unwrap());
+        assert!(graph.call_site_scalar_records_valid(poll).unwrap());
+        assert!(graph.proven_dense_posting_tags().is_some());
+        assert!(graph.call_site_scalars_certified());
+        let fields = |id| {
+            let fields = graph.call_site_strings(id).unwrap();
+            [
+                fields.caller_class,
+                fields.caller_name,
+                fields.callee_class,
+                fields.callee_name,
+            ]
+        };
+        let mut postings = [(1, fields(1)), (second_id, fields(2))].into_iter();
+        graph.call_site_index = Some(
+            crate::callsite_index::CallSiteStringIndex::build(
+                graph.strings.len(),
+                &|id| graph.str(id as u32).to_owned(),
+                &mut postings,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            graph
+                .validated_ordered_call_site(0, poll)
+                .unwrap()
+                .is_some(),
+            should_pass,
+            "unexpected coverage verdict for second posting {second_id}",
+        );
     }
 }
 
@@ -495,6 +563,20 @@ fn handoff_fixture_with_rows(rows: usize) -> Option<Graph> {
         )
         .unwrap(),
     );
+    assert!(graph
+        .checked_frames
+        .set(crate::node::checked::PhysicalFrames::test_directory(
+            &graph,
+            (0..rows).map(|row| row * record.len()).collect(),
+            ids.clone(),
+        ))
+        .is_ok());
+    for &id in &ids {
+        assert!(matches!(
+            graph.validate_node_record(id, || Ok::<_, ()>(())),
+            Ok(true)
+        ));
+    }
     graph.type_index[TAG_CALL_SITE_NODE as usize] = ids;
     Some(graph)
 }
@@ -575,198 +657,79 @@ fn scalar_scan_keeps_its_original_error_order_when_another_scan_publishes_false(
     assert_eq!(graph.call_site_scalar_validity.get(), Some(&false));
 }
 
-fn ordered_handoff_checkpoint(graph: &Graph, scalar: bool) -> usize {
-    assert!(graph.strings.canonical_dictionary());
-    if scalar {
-        assert!(graph
-            .call_site_scalar_records_valid(|| Ok::<_, ()>(()))
-            .unwrap());
-    }
-    let n = graph.count_by_tag(TAG_CALL_SITE_NODE);
-    // Entry, cached dictionary, sorted pairs, optional expected-member bitmap,
-    // then the first CSR checkpoint before reading any posting.
-    3 + (n - 1).div_ceil(1024) + if scalar { n.div_ceil(1024) } else { 0 }
-}
-
 #[test]
-fn ordered_handoff_checks_before_reuse_and_before_return_in_both_reader_modes() {
-    const ROWS: usize = 3_100;
-    for scalar in [false, true] {
-        let Some(reference) = handoff_fixture_with_rows(ROWS) else {
-            return;
-        };
-        let first = ordered_handoff_checkpoint(&reference, scalar);
-        let mut full = 0;
-        reference
-            .validated_ordered_call_site(0, || {
-                full += 1;
-                Ok::<_, ()>(())
-            })
-            .unwrap()
-            .unwrap();
-        // The second CSR checkpoint follows 1,024 successful postings.
-        for offset in [0, 1] {
-            for stop in [None, Some(0), Some(1)] {
-                let Some(graph) = handoff_fixture_with_rows(ROWS) else {
-                    return;
-                };
-                assert_eq!(ordered_handoff_checkpoint(&graph, scalar), first);
-                let checkpoint = first + offset;
-                let mut polls = 0;
-                let result = graph.validated_ordered_call_site_reusing_positive(0, || {
-                    polls += 1;
-                    if polls == checkpoint {
-                        assert!(graph
-                            .validated_ordered_call_site(0, || Ok::<_, ()>(()))
-                            .unwrap()
-                            .is_some());
-                    }
-                    if stop.is_some_and(|delta| polls == checkpoint + delta) {
-                        Err("cancelled")
-                    } else {
-                        Ok(())
-                    }
-                });
-                assert_eq!(polls, checkpoint + stop.unwrap_or(1));
-                assert!(polls < full);
-                if stop.is_some() {
-                    assert!(matches!(result, Err("cancelled")));
-                } else {
-                    assert!(std::ptr::eq(
-                        result.unwrap().unwrap(),
-                        graph.call_site_index().unwrap()
-                    ));
-                }
-                assert_eq!(graph.ordered_call_site_valid[0].get(), Some(&true));
-                assert_eq!(graph.call_site_scalar_validity.get(), Some(&true));
-            }
-        }
-    }
-}
-
-#[test]
-fn ordered_handoff_requires_this_graph_and_property_and_a_finished_positive_proof() {
-    let Some(reference) = scalar_handoff_fixture() else {
-        return;
-    };
-    let checkpoint = ordered_handoff_checkpoint(&reference, false);
-    let mut full = 0;
-    reference
-        .validated_ordered_call_site(0, || {
-            full += 1;
-            Ok::<_, ()>(())
-        })
+fn coordinated_selected_proof_checks_waiter_cancellation_and_can_retry() {
+    let Some(graph) = fixture() else { return };
+    let busy = graph.query_ordered_call_site_gates[0].lock();
+    assert!(graph
+        .coordinated_query_ordered_call_site(1, || Ok::<_, &str>(()), || Ok(()))
         .unwrap()
-        .unwrap();
-    assert!(full > checkpoint + 1);
-    for source in [
-        "other graph",
-        "other property",
-        "scalar only",
-        "cancelled publisher",
-        "same field via original API",
-    ] {
-        let Some(graph) = scalar_handoff_fixture() else {
-            return;
-        };
-        let Some(other) = scalar_handoff_fixture() else {
-            return;
-        };
-        assert_eq!(ordered_handoff_checkpoint(&graph, false), checkpoint);
-        let mut polls = 0;
-        let poll = || {
-            polls += 1;
-            if polls == checkpoint {
-                match source {
-                    "other graph" => {
-                        other
-                            .validated_ordered_call_site(0, || Ok::<_, ()>(()))
-                            .unwrap()
-                            .unwrap();
-                    }
-                    "other property" => {
-                        graph
-                            .validated_ordered_call_site(2, || Ok::<_, ()>(()))
-                            .unwrap()
-                            .unwrap();
-                    }
-                    "scalar only" => {
-                        assert!(graph
-                            .call_site_scalar_records_valid(|| Ok::<_, ()>(()))
-                            .unwrap());
-                    }
-                    "cancelled publisher" => {
-                        let mut publisher = 0;
-                        let cancelled = graph.validated_ordered_call_site(0, || {
-                            publisher += 1;
-                            if publisher == checkpoint {
-                                Err("publisher cancelled")
-                            } else {
-                                Ok(())
-                            }
-                        });
-                        assert!(matches!(cancelled, Err("publisher cancelled")));
-                    }
-                    "same field via original API" => {
-                        graph
-                            .validated_ordered_call_site(0, || Ok::<_, ()>(()))
-                            .unwrap()
-                            .unwrap();
-                    }
-                    _ => unreachable!(),
-                }
-                assert_eq!(
-                    graph.ordered_call_site_valid[0].get().is_some(),
-                    source == "same field via original API"
-                );
-            }
-            Ok::<_, ()>(())
-        };
-        let result = if source == "same field via original API" {
-            graph.validated_ordered_call_site(0, poll)
-        } else {
-            graph.validated_ordered_call_site_reusing_positive(0, poll)
-        };
-        result.unwrap().unwrap();
-        assert_eq!(polls, full);
-        assert!(graph
-            .validated_ordered_call_site(0, || Ok::<_, ()>(()))
-            .unwrap()
-            .is_some());
-    }
-}
+        .is_some());
 
-#[test]
-fn ordered_handoff_ignores_a_negative_published_during_the_csr_scan() {
-    // The second posting's field does not match its node. Both validators
-    // must reach that posting and their original final cancellation check.
-    for stop in [false, true] {
-        let Some(graph) = certificate_fixture(&[(1, [0, 1, 2, 3]), (3, [1, 1, 2, 3])]) else {
-            return;
-        };
-        let checkpoint = ordered_handoff_checkpoint(&graph, false);
-        let mut polls = 0;
-        let result = graph.validated_ordered_call_site_reusing_positive(0, || {
+    let mut polls = 0;
+    let result = graph.coordinated_query_ordered_call_site(
+        0,
+        || {
             polls += 1;
-            if polls == checkpoint {
-                assert!(graph
-                    .validated_ordered_call_site(0, || Ok::<_, ()>(()))
-                    .unwrap()
-                    .is_none());
-                assert_eq!(graph.ordered_call_site_valid[0].get(), Some(&false));
-            }
-            if stop && polls == checkpoint + 1 {
-                Err("final")
+            if polls == 2 {
+                Err("waiting request cancelled")
             } else {
                 Ok(())
             }
-        });
-        assert_eq!(polls, checkpoint + 1);
-        if stop {
-            assert!(matches!(result, Err("final")));
-        } else {
-            assert!(result.unwrap().is_none());
-        }
-        assert!(graph.call_site_scalar_validity.get().is_none());
-    }
+        },
+        || panic!("waiting request cannot read the index"),
+    );
+    assert!(matches!(result, Err("waiting request cancelled")));
+    assert!(graph.query_ordered_call_site_valid[0].get().is_none());
+    drop(busy);
+
+    let mut polls = 0;
+    assert!(matches!(
+        graph.coordinated_query_ordered_call_site(
+            0,
+            || {
+                polls += 1;
+                if polls == 3 {
+                    Err("validating request cancelled")
+                } else {
+                    Ok(())
+                }
+            },
+            || Ok(()),
+        ),
+        Err("validating request cancelled")
+    ));
+    assert!(graph.query_ordered_call_site_valid[0].get().is_none());
+    assert!(graph
+        .coordinated_query_ordered_call_site(0, || Ok::<_, &str>(()), || Ok(()))
+        .unwrap()
+        .is_some());
+    assert_eq!(graph.query_ordered_call_site_valid[0].get(), Some(&true));
+    assert!(!graph.call_site_scalars_certified());
+}
+
+#[test]
+fn coordinated_selected_proof_reuses_the_result_after_waiting() {
+    let Some(graph) = fixture() else { return };
+    let mut busy = Some(graph.query_ordered_call_site_gates[0].lock());
+    let mut polls = 0;
+    assert!(graph
+        .coordinated_query_ordered_call_site(
+            0,
+            || {
+                polls += 1;
+                if polls == 2 {
+                    assert!(graph
+                        .query_ordered_call_site(0, || Ok::<_, ()>(()), || Ok(()))?
+                        .is_some());
+                    drop(busy.take());
+                }
+                Ok::<_, ()>(())
+            },
+            || panic!("a waiter must reuse the completed proof"),
+        )
+        .unwrap()
+        .is_some());
+    assert_eq!(polls, 3);
+    assert!(!graph.call_site_scalars_certified());
 }

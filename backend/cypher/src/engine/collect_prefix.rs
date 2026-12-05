@@ -1,9 +1,8 @@
-//! A bounded collect prefix over a completely certified scalar CallSite domain.
+//! A bounded collect prefix over a verified CallSite occurrence domain.
 //!
-//! The existing cap proof establishes that the remaining query cannot inspect the
-//! discarded suffix. All sources must additionally prove every matching record
-//! and scalar SID valid before any row is omitted. Other aggregate arguments and
-//! domains retain the original eager evaluation and its first-error order.
+//! The cap proof makes suffix values unnecessary. Every source still contributes
+//! match membership and provenance, and the retained prefix checks its fields
+//! as they are read.
 use super::*;
 use crate::value::{NodeRef, SourceIdx};
 use graphite_storage::node::CALL_SITE_PROPERTY_NAMES;
@@ -86,15 +85,19 @@ impl<'a> CollectPrefixPlan<'a> {
     }
 
     fn run(&self, ex: &Executor, ev: &Evaluator) -> CypherResult<Option<(Vec<String>, Vec<Row>)>> {
-        // Certify later graphs even for an empty prefix. A later invalid SID or
-        // truncated CallSite must restore the original complete scan, not vanish
-        // behind an already-full prefix or a zero-length slice.
+        // The ordinary walk preserves error order when a source cannot prove
+        // the occurrence domain needed by this shortcut.
         for source in &ex.sources {
-            if !source
-                .graph
-                .call_site_scalar_records_valid(|| ex.cancel.check())?
-            {
-                return Ok(None);
+            match source.inventory(ex, Some(&[TAG_CALL_SITE_NODE])) {
+                Ok(inventory) if inventory.current_unique => {}
+                Ok(_)
+                | Err(
+                    crate::CypherError::Integrity { .. }
+                    | crate::CypherError::UnsupportedData { .. },
+                ) => {
+                    return Ok(None);
+                }
+                Err(control) => return Err(control),
             }
         }
         let mut plan = AggPlan::new(self.items, None, ex.dialect)?;

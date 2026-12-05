@@ -360,6 +360,7 @@ fn raw_distinct_checks_the_consumed_record_in_each_required_source() {
         Damage::Truncated(true),
         Damage::Truncated(false),
     ] {
+        let unused_sibling = matches!(damage, Damage::BadSid(1));
         let (_path, changed) = variant(&graph, ids, damage);
         assert!(changed
             .validated_ordered_call_site(0, || Ok::<_, ()>(()))
@@ -381,9 +382,13 @@ fn raw_distinct_checks_the_consumed_record_in_each_required_source() {
             ],
             true,
         );
-        assert!(
-            matches!(ex.execute(query, None), Err(crate::CypherError::Integrity { graph, .. }) if graph == "later-malformed")
-        );
+        if unused_sibling {
+            assert_eq!(ex.execute(query, None).unwrap().rows.len(), 1);
+        } else {
+            assert!(
+                matches!(ex.execute(query, None), Err(crate::CypherError::Integrity { graph, .. }) if graph == "later-malformed")
+            );
+        }
     }
 }
 

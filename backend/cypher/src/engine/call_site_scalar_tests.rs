@@ -58,7 +58,18 @@ fn call_site_scalar_executor_matches_full_decode_and_complete_projections() {
                 Value::map(ex.node_result_properties(nr)),
                 Value::map(props::node_result_properties(&graph, &decoded)),
             );
-            assert_eq!(*ex.node(nr).unwrap(), decoded);
+            let actual = ex.node(nr).unwrap();
+            assert_eq!(actual.id, decoded.id);
+            // IEEE equality cannot establish that a stored NaN survived decoding.
+            match (&actual.kind, &decoded.kind) {
+                (NodeKind::FloatConstant(actual), NodeKind::FloatConstant(expected)) => {
+                    assert_eq!(actual.to_bits(), expected.to_bits());
+                }
+                (NodeKind::DoubleConstant(actual), NodeKind::DoubleConstant(expected)) => {
+                    assert_eq!(actual.to_bits(), expected.to_bits());
+                }
+                _ => assert_eq!(*actual, decoded),
+            }
         }
     }
     assert!(call_sites > 0 && other_kinds > 0);

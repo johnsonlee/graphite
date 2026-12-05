@@ -93,6 +93,10 @@ def kotlin_source(spec, nodes):
         lines.append(f'internal const val {key.upper()}_PROPERTY = "{key}"')
     supports = " || ".join("node is " + b["node"] for b in bindings if b.get("declaration"))
     lines += ["", f"internal fun supportsDeclaredNodeProperties(node: Node): Boolean = {supports}"]
+    supported_classes = [b["node"] for b in bindings if b.get("declaration")]
+    lines += ["", "internal fun supportsDeclaredNodeProperties(type: Class<out Node>): Boolean = when (type) {",
+              "    " + ", ".join(name + "::class.java" for name in supported_classes) + " -> true",
+              "    else -> false", "}"]
     lines += ["", "// False proves fixed-key absence without decoding a node's values.",
               "internal fun propertyMayExist(type: Class<out Node>, key: String, crossGraph: Boolean): Boolean = when {",
               f"    key == {json.dumps(common['scalarId'])} || key == {json.dumps(common['typeFallback'])} -> true",
@@ -115,6 +119,14 @@ def kotlin_source(spec, nodes):
                       for i, key in enumerate(keys)]
             lines += ["            else -> false", "        }"]
     lines += ["        else -> true", "    }", "}"]
+    lines += ["", "// Ordered erased keys are schema metadata; only Annotation contributes dynamic keys.",
+              "internal fun publicNodePropertyNames(type: Class<out Node>): List<String>? = when (type) {"]
+    for b in bindings:
+        keys = [common["scalarId"]] + [key for key, *_ in fields(nodes[b["node"]], b)]
+        lines.append(f"    {b['node']}::class.java -> listOf(")
+        lines.extend("        " + json.dumps(key) + "," for key in keys)
+        lines.append("    )")
+    lines += ["    else -> null", "}"]
     lines += ["", "internal val nodeLabelDescriptors = listOf("]
     for b in bindings:
         labels = ", ".join(json.dumps(v) for v in b["labels"])
@@ -174,6 +186,59 @@ def rust_pattern(node, dispatch):
         return variant
     keys = sorted(dispatch)
     return variant + " { " + ", ".join(k + ": p_" + k for k in keys) + ", .. }"
+
+
+def rust_dependency(node, path):
+    role, _, part = path.partition(".")
+    field = next((f for f in node["fields"] if f["role"]["name"] == role), None)
+    if field is None:
+        return "Ok(())"
+    _, _, name = projected_field(node, path)
+    arg = "p_" + name
+    wire = field["wire"]
+    if wire == "field" or wire in {"string", "type"}:
+        return f"read.string(*{arg})"
+    if wire == "method":
+        if part in {"declaring_class", "name"}:
+            return f"read.string({arg}.{part})"
+        return f'read.method({arg}, "{part}")'
+    if wire in {"optional-string", "optional-type"}:
+        return f"{arg}.map_or(Ok(()), |id| read.string(id))"
+    if wire == "value":
+        return f"read.any({arg})"
+    if wire == "values" and part == "first":
+        return f"{arg}.first().map_or(Ok(()), |value| read.any(value))"
+    return "Ok(())"
+
+
+def rust_dependencies(spec, nodes):
+    lines = ["", "#[rustfmt::skip]",
+             "pub(super) fn check_property_dependencies(node: &Node, key: &str, read: &mut super::selected::SelectedRead<'_>) -> crate::CypherResult<()> {",
+             "    match &node.kind {"]
+    for b in spec["nodes"]:
+        node = nodes[b["node"]]
+        props = [(f["key"], rust_dependency(node, f["from"])) for f in b["properties"]]
+        names = {name for key, _, expr, name in fields(node, b)
+                 if name and next(expr for k, expr in props if k == key) != "Ok(())"}
+        if b.get("attributeMap"):
+            names.add("values")
+        pat = rust_pattern(node, names)
+        if not names:
+            pat = pat.replace("(p_value)", "(_)")
+            lines.append(f"        {pat} => Ok(()),")
+            continue
+        lines.append(f"        {pat} => match key {{")
+        lines.extend(f'            "{key}" => {expr},' for key, expr in props)
+        if b.get("declaration"):
+            decl = " | ".join(json.dumps(k) for k in spec["common"]["declarationProperties"])
+            lines.append(f"            {decl} => read.declaration(node),")
+        if b.get("attributeMap"):
+            lines.append(f'            "{b["attributeMap"]["scalarText"]}" => read.annotations(p_values, None),')
+            lines.append("            _ => read.annotations(p_values, Some(key)),")
+        else:
+            lines.append("            _ => Ok(()),")
+        lines.append("        },")
+    return "\n".join(lines + ["    }", "}", ""])
 
 
 def rust_source(spec, nodes, symbol):
@@ -334,14 +399,14 @@ def rust_source(spec, nodes, symbol):
     lines += [
         "",
         "#[rustfmt::skip]",
-        "pub(super) fn declared_base_keys(tag: u8) -> &'static [&'static str] {",
+        "pub(super) fn node_base_keys(tag: u8) -> &'static [&'static str] {",
         "    match tag {",
     ]
-    for b in declarations:
+    for b in bindings:
         keys = ", ".join(json.dumps(k) for k in [common["scalarId"], *[f["key"] for f in b["properties"]]])
         lines.append(f"        {symbol(nodes[b['node']])} => &[{keys}],")
     lines += ["        _ => &[],", "    }", "}"]
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n" + rust_dependencies(spec, nodes)
 
 
 def public_outputs(root, node_catalogue, symbol):

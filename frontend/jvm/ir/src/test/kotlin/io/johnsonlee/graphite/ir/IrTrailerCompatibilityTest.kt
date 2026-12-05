@@ -14,7 +14,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 
-/** Both pre-merge trailer dialects remain inputs; new writers use an unambiguous field 6. */
+/** Completeness and dataset counts use independent fields across supported IR versions. */
 class IrTrailerCompatibilityTest {
     private class Sink : IrExtendedDatasetSink {
         var records = 0
@@ -25,11 +25,10 @@ class IrTrailerCompatibilityTest {
         override fun qualification(bytes: ByteArray, savedNodeId: (UInt) -> UInt) { qualifications++ }
     }
 
-    private fun trailer(legacy: List<Long> = emptyList(), canonical: List<Long> = emptyList(), completeness: Boolean = false,
+    private fun trailer(canonical: List<Long> = emptyList(), completeness: Boolean = false,
                         qualifications: Long? = null): Trailer {
         val bytes = ByteArrayOutputStream()
         val wire = CodedOutputStream.newInstance(bytes)
-        legacy.forEach { wire.writeUInt64(4, it) }
         if (completeness) wire.writeMessage(4, Completeness.getDefaultInstance())
         qualifications?.let { wire.writeUInt64(5, it) }
         canonical.forEach { wire.writeUInt64(6, it) }
@@ -58,32 +57,25 @@ class IrTrailerCompatibilityTest {
     }
 
     @Test
-    fun legacyAndCanonicalCountsCoexistWithMainCompleteness() {
+    fun canonicalCountsCoexistWithMainCompleteness() {
         read(trailer(completeness = true), version = 1)
         for (version in listOf(2, 3)) {
             val qualifications = if (version == 3) 1L else null
             for (count in listOf(0L, 1L)) {
-                val tails = listOf(
-                    trailer(legacy = listOf(count), completeness = true, qualifications = qualifications),
-                    trailer(canonical = listOf(count), completeness = true, qualifications = qualifications),
-                    trailer(legacy = listOf(count), canonical = listOf(count), completeness = true, qualifications = qualifications))
-                for (tail in tails) read(tail, version, count.toInt(), qualifications?.toInt() ?: 0)
+                val tail = trailer(canonical = listOf(count), completeness = true, qualifications = qualifications)
+                read(tail, version, count.toInt(), qualifications?.toInt() ?: 0)
             }
         }
     }
 
     @Test
-    fun repeatedSingularCountsKeepLastValueButConflictingAliasesFail() {
-        read(trailer(legacy = listOf(7, 0), qualifications = 0))
+    fun repeatedSingularCountsKeepLastValue() {
         read(trailer(canonical = listOf(7, 0), qualifications = 0))
-        assertFailsWith<IrFormatException> { read(trailer(legacy = listOf(1), canonical = listOf(0), qualifications = 0)) }
-        assertFailsWith<IrFormatException> { read(trailer(legacy = listOf(0), canonical = listOf(1), qualifications = 0)) }
     }
 
     @Test
     fun explicitZeroIsRequiredAndLegacyStreamsCannotCarryFacts() {
         assertFailsWith<IrFormatException> { read(trailer(qualifications = 0)) }
-        assertFailsWith<IrFormatException> { read(trailer(legacy = listOf(0)), version = 1) }
         assertFailsWith<IrFormatException> { read(trailer(canonical = listOf(0)), version = 1) }
         assertFailsWith<IrFormatException> { read(trailer(canonical = listOf(0), qualifications = 0), records = 1) }
     }

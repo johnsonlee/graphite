@@ -138,6 +138,37 @@ class LegacyQueryFrameTest {
     }
 
     @Test
+    fun `physical directory keeps historical lookup order and honors an authoritative offset index`() = saved { dir ->
+        val entries = listOf(3 to 18L, 7 to 13L, 3 to 8L)
+        val index = dir.graphFile(NODE_INDEX_FILE)
+        DataOutputStream(Files.newOutputStream(index)).use { output ->
+            NodeSerializer.writeHeader(output, NodeSerializer.MAGIC_NODEINDEX)
+            output.writeInt(entries.size)
+            for ((id, start) in entries) {
+                output.writeInt(id)
+                output.writeByte(LegacyNodeTags.TAG_INT_CONSTANT)
+                output.writeLong(start)
+            }
+        }
+        fun inventory(offsets: NodeOffsetIndex?) =
+            LegacyPhysicalFrames.inventory(index.parent, 23L, NodeSerializer.FORMAT_VERSION, entries.size, offsets, {}) {
+                error("The persisted physical directory supplies every boundary")
+            }
+        val historical = inventory(null)
+        assertEquals(listOf(8L, 13L, 18L), historical.starts.toList())
+        assertEquals(8L, historical.offset(3))
+        assertFalse(historical.isCurrentStart(18L))
+        val offsets = IntNodeOffsetIndex(8).apply {
+            set(3, 18L)
+            set(7, 13L)
+        }
+        val current = inventory(offsets)
+        assertEquals(historical.starts.toList(), current.starts.toList())
+        assertEquals(18L, current.offset(3))
+        assertFalse(current.isCurrentStart(8L))
+    }
+
+    @Test
     fun `only complete selected domains publish and cached checks preserve cancellation`() = saved { dir ->
         (GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph).use { mapped ->
             val integers = setOf<Class<out io.johnsonlee.graphite.core.Node>>(IntConstant::class.java)

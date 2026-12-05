@@ -1,6 +1,7 @@
 package io.johnsonlee.graphite.cypher
 
 import io.johnsonlee.graphite.graph.RelationshipEndpoint
+import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.core.LegacyEdgeVocabulary
 import io.johnsonlee.graphite.core.Node
@@ -32,8 +33,12 @@ internal fun elementId(value: Any?): String? =
 internal fun analysisStatusValue(value: Any?, graph: io.johnsonlee.graphite.graph.Graph?): String? =
     when (value) {
         is MethodValue -> (value.graph ?: graph)?.analysisStatus(value.method)?.name
-        is QualifiedNode -> analysisStatusValue(value.node, value.graph)
-        is RelationshipEndpoint -> analysisStatusValue(value.read(), graph)
+        is QualifiedNode -> analysisStatusValue(value.endpoint, value.graph)
+        is RelationshipEndpoint -> {
+            value.checkFrame()
+            if (graph?.analysisCompleteness() == null || value.type != CallSiteNode::class.java) null
+            else value.callSiteCallee()?.let { graph.analysisStatus(it)?.name }
+        }
         is io.johnsonlee.graphite.core.CallSiteNode -> graph?.analysisStatus(value.callee)?.name
         else -> null
     }
@@ -41,8 +46,12 @@ internal fun analysisStatusValue(value: Any?, graph: io.johnsonlee.graphite.grap
 /** `dispatchGap(callSite)`: why a call on a function value does not dispatch to every body it runs, or null. */
 internal fun dispatchGapValue(value: Any?, graph: io.johnsonlee.graphite.graph.Graph?): String? =
     when (value) {
-        is QualifiedNode -> dispatchGapValue(value.node, value.graph)
-        is RelationshipEndpoint -> dispatchGapValue(value.read(), graph)
+        is QualifiedNode -> dispatchGapValue(value.endpoint, value.graph)
+        is RelationshipEndpoint -> {
+            value.checkFrame()
+            if (value.type == CallSiteNode::class.java) graph?.analysisCompleteness()?.callSiteGaps?.get(value.id.value)?.name
+            else null
+        }
         is io.johnsonlee.graphite.core.CallSiteNode -> graph?.analysisCompleteness()?.callSiteGaps?.get(value.id.value)?.name
         else -> null
     }

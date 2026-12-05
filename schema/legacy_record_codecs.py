@@ -167,8 +167,9 @@ def rust_frame_validator(nodes, symbol):
         "values": "frame.values(0)?;",
         "annotation-values": "frame.annotation_values()?;",
     }
-    lines = ["", "pub(super) fn validate_fields(tag: u8, frame: &mut NodeFrame<'_>) -> Result<(), NodeDecodeError> {",
-             "    match tag {"]
+    lines = ["", "pub(super) fn validate_fields<const CHECK_REFERENCES: bool>(",
+             "    tag: u8,", "    frame: &mut NodeFrame<'_, CHECK_REFERENCES>,",
+             ") -> Result<(), NodeDecodeError> {", "    match tag {"]
     for n in nodes:
         statements = [steps[f["wire"]] for f in n["fields"]]
         if statements:
@@ -176,6 +177,50 @@ def rust_frame_validator(nodes, symbol):
         else:
             lines.append(f"        {symbol(n)} => {{}}")
     lines += ["        other => return Err(NodeDecodeError::UnknownTag(other)),", "    }", "    Ok(())", "}"]
+    return "\n".join(lines) + "\n"
+
+
+def rust_method_frame_extent(nodes, symbol):
+    """Compute complete structural extents for method-bearing legacy records."""
+    fixed_widths = {
+        **dict.fromkeys(("string", "type", "i32", "f32", "sentinel-id", "sentinel-i32"), 4),
+        **dict.fromkeys(("i64", "f64"), 8),
+        "bool": 1,
+        "field": 12,
+    }
+    counted = {"method": (8, 4), "ids": (0, 0)}
+    optional = {"optional-type", "optional-string"}
+    cases = {}
+    for node in nodes:
+        wires = [field["wire"] for field in node["fields"]]
+        if "method" not in wires or any(
+            wire not in fixed_widths and wire not in counted and wire not in optional for wire in wires
+        ):
+            continue
+        fixed = 0
+        pos = "NODE_HEADER_BYTES"
+        operations = []
+        for wire in wires:
+            if wire in fixed_widths:
+                fixed += fixed_widths[wire]
+                continue
+            if fixed:
+                operations.append(f"let pos = {pos}.checked_add({fixed})?;")
+                pos, fixed = "pos", 0
+            if wire in counted:
+                prefix, suffix = counted[wire]
+                operations.append(f"let pos = legacy_counted_field_end(frame, {pos}, {prefix}, {suffix})?;")
+            else:
+                operations.append(f"let pos = {pos}.checked_add(if *frame.get({pos})? == 0 {{ 1 }} else {{ 5 }})?;")
+            pos = "pos"
+        operations.append(f"{pos}.checked_add({fixed})" if fixed else f"Some({pos})")
+        cases.setdefault(tuple(operations), []).append(symbol(node))
+    lines = ["", "#[inline]", "pub(super) fn legacy_method_frame_extent(frame: &[u8]) -> Option<usize> {",
+             "    use super::frame::legacy_counted_field_end;",
+             "    match *frame.get(NODE_HEADER_BYTES - 1)? {"]
+    for operations, tags in cases.items():
+        lines += [f"        {' | '.join(tags)} => {{", *indent(operations, 12), "        }"]
+    lines += ["        _ => None,", "    }", "}"]
     return "\n".join(lines) + "\n"
 
 

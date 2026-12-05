@@ -9,6 +9,11 @@ import io.johnsonlee.graphite.core.ResourceFileNode
 import io.johnsonlee.graphite.core.IntConstant
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.graph.DefaultGraph
+import io.johnsonlee.graphite.schema.DefinitionId
+import io.johnsonlee.graphite.schema.FactDataset
+import io.johnsonlee.graphite.schema.FactDefinition
+import io.johnsonlee.graphite.schema.FactRecord
+import io.johnsonlee.graphite.schema.RecordRef
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
@@ -20,6 +25,19 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class BuildGraphPublicationTest {
+    @Test
+    fun missingVerifiedEntryPreventsWritingPublicationManifest() = atTarget { target ->
+        Files.createDirectories(target)
+        val entry = Files.writeString(target.resolve("verified"), "data")
+        val seal = factSeal(entry)
+        Files.delete(entry)
+        val failure = assertFailsWith<IllegalArgumentException> {
+            GraphManifest.writeVerified(target, mapOf("verified" to GraphManifest.Entry(seal.bytes, seal.sha256)))
+        }
+        assertEquals("A verified graph file is missing from the publication stage", failure.message)
+        assertTrue(Files.notExists(target.resolve(GraphManifest.FILE_NAME)))
+    }
+
     private fun physical(path: Path): Path = DirectoryGeneration.read(path)?.locate(path) ?: path
 
     private fun atTarget(block: (Path) -> Unit) {
@@ -54,6 +72,94 @@ class BuildGraphPublicationTest {
             assertEquals("original", Files.readString(payload))
             assertTrue(Files.notExists(requireNotNull(observed)))
         }
+    }
+
+    @Test
+    fun freshPublicationRechecksBaseAfterProducerCallbacks() = atTarget { path ->
+        GraphStore.newFactSession().use { session ->
+            val producer = object : FactBuildSession by session {
+                override fun finish(binding: String): FactDataset {
+                    val facts = session.finish(binding)
+                    return object : FactDataset by facts {
+                        override fun qualificationItems() = sequence {
+                            val stage = Files.list(path.parent).use { dirs ->
+                                dirs.toList().single { it.fileName.toString().startsWith(".graphite-publish-") }
+                            }.resolve("graph")
+                            val nodes = stage.resolve(GraphStore.NODE_DATA_FILE)
+                            val bytes = Files.readAllBytes(nodes)
+                            bytes[bytes.lastIndex] = (bytes.last().toInt() xor 1).toByte()
+                            Files.write(nodes, bytes)
+                            yieldAll(facts.qualificationItems())
+                        }
+                    }
+                }
+            }
+            val failure = assertFailsWith<IllegalArgumentException> {
+                GraphStore.saveBuild(graph(7), producer, path, null)
+            }
+            assertEquals("Fact catalogue belongs to a different base", failure.message)
+        }
+        assertTrue(Files.notExists(path))
+        assertTrue(Files.list(path.parent).use { it.toList().isEmpty() })
+
+        GraphStore.newFactSession().use { session ->
+            val producer = object : FactBuildSession by session {
+                override fun finish(binding: String): FactDataset {
+                    val facts = session.finish(binding)
+                    return object : FactDataset by facts {
+                        override fun qualificationItems() = sequence {
+                            val stage = Files.list(path.parent).use { dirs ->
+                                dirs.toList().single { it.fileName.toString().startsWith(".graphite-publish-") }
+                            }.resolve("graph")
+                            Files.writeString(stage.resolve(FOLD_REPORT_FILE), "producer report")
+                            yieldAll(facts.qualificationItems())
+                        }
+                    }
+                }
+            }
+            GraphStore.saveBuild(graph(7), producer, path, "fold")
+        }
+        assertTrue(GraphStore.verify(path).isEmpty())
+        assertEquals("fold", Files.readString(path.resolve(FOLD_REPORT_FILE)))
+        GraphStore.openDataset(path).use { snapshot ->
+            assertEquals(7, (snapshot.graph.node(NodeId(0)) as IntConstant).value)
+        }
+    }
+
+    @Test
+    fun freshPublicationRejectsAChangedFactPayloadBeforeSealingTheManifest() = atTarget { path ->
+        GraphStore.newFactSession().use { session ->
+            val family = DefinitionId("test", "record", "1")
+            session.declare(FactDefinition(family, "Fact sealed before the last producer callback", emptyMap()))
+            session.expect(family, 1u)
+            session.emit(FactRecord(RecordRef(session.scope, family, "r"), emptyMap()))
+            val producer = object : FactBuildSession by session {
+                override fun finish(binding: String): FactDataset {
+                    val facts = session.finish(binding)
+                    return object : FactDataset by facts {
+                        override fun qualificationItems() = sequence {
+                            val stage = Files.list(path.parent).use { dirs ->
+                                dirs.toList().single { it.fileName.toString().startsWith(".graphite-publish-") }
+                            }.resolve("graph")
+                            val payload = stage.resolve("graph.facts.00000000")
+                            val bytes = Files.readAllBytes(payload)
+                            val body = bytes.decodeToString(Int.SIZE_BYTES).replace(""" "id":"r" """.trim(), """ "id":"s" """.trim())
+                            val changed = bytes.copyOfRange(0, Int.SIZE_BYTES) + body.toByteArray()
+                            assertEquals(bytes.size, changed.size)
+                            assertTrue(!changed.contentEquals(bytes))
+                            Files.write(payload, changed)
+                            yieldAll(facts.qualificationItems())
+                        }
+                    }
+                }
+            }
+            val failure = assertFailsWith<IllegalArgumentException> {
+                GraphStore.saveBuild(graph(7), producer, path, null)
+            }
+            assertEquals("Fact payload digest, length or count mismatch", failure.message)
+        }
+        assertTrue(Files.notExists(path))
+        assertTrue(Files.list(path.parent).use { it.toList().isEmpty() })
     }
 
     @Test

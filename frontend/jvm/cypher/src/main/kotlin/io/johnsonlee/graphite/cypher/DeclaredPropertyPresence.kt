@@ -21,13 +21,13 @@ internal inline fun isPropertyPresent(
             receiver.checkFrame()
             false
         } else if (isDeclaredProperty(property)) {
-            DeclaredTypeProperties.nodePropertyPresent(receiver.read(), property, graph)
+            endpointDeclaredPresence(receiver, property, graph)
         } else null
         is QualifiedNode -> if (!propertyMayExist(receiver.endpoint.type, property, crossGraph = true)) {
             receiver.endpoint.checkFrame()
             false
         } else if (isDeclaredProperty(property)) {
-            DeclaredTypeProperties.nodePropertyPresent(receiver.node, property, receiver.graph)
+            endpointDeclaredPresence(receiver.endpoint, property, receiver.graph)
         } else null
         is MethodValue -> {
             var kind = expression.declaredMethodKind
@@ -43,3 +43,14 @@ internal inline fun isPropertyPresent(
 }
 
 private fun isDeclaredProperty(property: String) = property == GENERIC_TYPE_PROPERTY || property == TYPE_INFO_PROPERTY
+
+/** Presence needs a declaration binding, not unrelated erased node values. Keep PRESENT's table validation. */
+private fun endpointDeclaredPresence(endpoint: RelationshipEndpoint, property: String, graph: Graph?): Boolean? {
+    if (!supportsDeclaredNodeProperties(endpoint.type)) return null
+    val keys = endpoint.propertyKeys(emptyList(), listOf(property)) {
+        if (DeclaredTypeProperties.nodePropertyPresent(endpoint.read(), property, graph) == true) listOf(property) else emptyList()
+    }
+    val present = property in keys
+    if (present) graph?.declaredTypes()?.validate()
+    return present
+}

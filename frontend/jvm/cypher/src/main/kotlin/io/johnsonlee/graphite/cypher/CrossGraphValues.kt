@@ -65,7 +65,7 @@ internal fun RelationshipEndpoint.property(name: String, graph: Graph?): Any? = 
         checkFrame()
         null
     }
-    else -> NodePropertyAccessor.getProperty(read(), name, graph)
+    else -> property(name) { NodePropertyAccessor.getProperty(read(), name, graph) }
 }
 
 /** A node value whose identity is qualified by its owning graph. */

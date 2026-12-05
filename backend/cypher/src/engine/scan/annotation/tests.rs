@@ -1244,3 +1244,51 @@ fn unordered_dictionary_does_not_prove_annotation_keys_absent_after_domain_valid
         );
     }
 }
+
+#[test]
+fn selected_annotation_value_keeps_unused_siblings_and_contextual_key_absence() {
+    let (_control, original) = fixture_with_callsite(true);
+    let (saved, target) = fixture_with_callsite(true);
+    let path = saved.0.join("graph.nodedata");
+    let offset = target.node_offset(0).unwrap();
+    drop(target);
+    let mut bytes = std::fs::read(&path).unwrap();
+    assert_eq!(bytes[offset + 25], 2); // first attribute alpha is a string
+    bytes[offset + 26..offset + 30].copy_from_slice(&u32::MAX.to_be_bytes());
+    std::fs::write(&path, bytes).unwrap();
+    let broken = Arc::new(Graph::load(&saved.0).unwrap());
+    for query in [
+        "MATCH (n:Annotation) RETURN n.beta AS value",
+        "MATCH (n:Annotation) WHERE n.beta CONTAINS 'y' RETURN n.beta AS value",
+        "MATCH (n:Annotation) RETURN n.absentKey AS value",
+        "MATCH (n) WHERE n.absentKey CONTAINS 'never-present' RETURN n.id AS value",
+        "MATCH (n:Annotation) RETURN keys(n) AS value",
+    ] {
+        let rendered = |graph: &Arc<Graph>| {
+            let ex = Executor::single("annotations", graph.clone());
+            let result = ex.execute(query, None).unwrap();
+            let rows: Vec<_> = result
+                .rows
+                .into_iter()
+                .map(|row| materialize(&Value::map(row), &ex))
+                .collect();
+            ex.check_access_failure().unwrap();
+            rows
+        };
+        assert_eq!(rendered(&broken), rendered(&original), "{query}");
+    }
+    for query in [
+        "MATCH (n:Annotation) RETURN n.alpha",
+        "MATCH (n:Annotation) WHERE n.alpha CONTAINS 'x' RETURN n.id",
+        "MATCH (n:Annotation) RETURN n.values",
+        "MATCH (n:Annotation) RETURN properties(n)",
+    ] {
+        assert!(
+            matches!(
+                Executor::single("annotations", broken.clone()).execute(query, None),
+                Err(crate::CypherError::Integrity { node: Some(0), .. })
+            ),
+            "{query}"
+        );
+    }
+}

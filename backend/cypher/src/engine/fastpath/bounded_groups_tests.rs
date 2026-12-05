@@ -61,6 +61,41 @@ fn raw(ex: &Executor, field: usize, bound: usize, descending: bool) -> QueryResu
 }
 
 #[test]
+fn cached_hashes_keep_distinct_strings_after_table_growth() {
+    let texts: Vec<_> = (0..128).map(|i| format!("group-{i}")).collect();
+    let mut groups = HashTable::new();
+    for (i, text) in texts.iter().enumerate() {
+        insert_hashed_group(
+            &mut groups,
+            7,
+            text,
+            Group {
+                count: 1,
+                first: (i, 1),
+            },
+        )
+        .unwrap();
+    }
+    insert_hashed_group(
+        &mut groups,
+        7,
+        &texts[5],
+        Group {
+            count: 3,
+            first: (0, 8),
+        },
+    )
+    .unwrap();
+
+    assert_eq!(groups.len(), texts.len());
+    for (i, text) in texts.iter().enumerate() {
+        let group = groups.find(7, |entry| entry.text == text).unwrap();
+        assert_eq!(group.count, if i == 5 { 4 } else { 1 });
+        assert_eq!(group.first, if i == 5 { (0, 8) } else { (i as u32, 1) });
+    }
+}
+
+#[test]
 fn bounded_rows_match_raw_global_counts_order_ties_and_complete_provenance() {
     let Some(graph) = fixture() else { return };
     for cross in [false, true] {
@@ -429,6 +464,8 @@ fn empty_domains_have_no_fictional_groups_and_unproved_sources_fall_back_even_at
                 let result = bounded_call_site_groups(&ex, 0, &columns(), limit, None, true);
                 if chosen.len() != ids.len() || chosen.contains(&u32::MAX) {
                     assert!(matches!(result, Err(CypherError::Integrity { .. })));
+                } else if bad_field == Some(1) {
+                    assert!(result.unwrap().is_some());
                 } else {
                     assert!(result.unwrap().is_none());
                 }
@@ -662,6 +699,25 @@ fn merge_unicode_dictionaries_with_different_ids_and_interleaved_exhaustion() {
             },
         ],
         true,
+    );
+    let ids = graph.ids_by_tag(TAG_CALL_SITE_NODE);
+    let mut merged = Vec::new();
+    assert!(merge_groups(&ex, 2, &mut |value, group| {
+        merged.push((value, group.count, group.first));
+        Ok(())
+    })
+    .unwrap()
+    .is_some());
+    // Java orders the supplementary character before U+E000. Counts and
+    // first positions still come from the original per-source postings.
+    assert_eq!(
+        merged,
+        [
+            ("a", 2, (0, ids[1])),
+            ("z", 3, (1, ids[1])),
+            ("\u{10000}", 3, (0, ids[2])),
+            ("\u{e000}", 3, (0, ids[0])),
+        ]
     );
     for descending in [false, true] {
         for limit in [0, 1, 2, 10] {

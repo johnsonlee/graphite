@@ -4,7 +4,9 @@
 //! their lease and run to completion against the old snapshot, while new requests see
 //! the replacement. The old graph is released when its last lease closes.
 
-use graphite_cypher::engine::{CheckedAdjacency, Source};
+use graphite_cypher::engine::{CancelToken, CheckedAdjacency, Source};
+#[cfg(test)]
+use graphite_storage::node::TAG_CALL_SITE_NODE;
 use graphite_storage::Graph;
 use parking_lot::Mutex;
 use serde_json::{json, Value as J};
@@ -122,7 +124,7 @@ impl GraphLease {
 /// The registry and its query handles pin the proof with the same served graph.
 #[derive(Clone)]
 pub(crate) struct RegisteredGraph {
-    served: Arc<ServedGraph>,
+    pub(crate) served: Arc<ServedGraph>,
     pub(crate) adjacency: Arc<CheckedAdjacency>,
     pub(crate) metadata: Arc<graphite_storage::metadata::CheckedMetadata>,
 }
@@ -215,8 +217,10 @@ impl GraphRegistry {
         path: &Path,
         mode: Option<LoadMode>,
     ) -> Result<Arc<ServedGraph>, String> {
-        let served = self.prepare(id, path, mode)?;
-        self.restore(served.clone());
+        let registered = self.prepare(id, path, mode, None)?;
+        let served = registered.served.clone();
+        let retired = self.graphs.lock().insert(served.id.clone(), registered);
+        drop(retired);
         Ok(served)
     }
 
@@ -226,7 +230,8 @@ impl GraphRegistry {
         id: &str,
         path: &Path,
         mode: Option<LoadMode>,
-    ) -> Result<Arc<ServedGraph>, String> {
+        cancel: Option<&Arc<CancelToken>>,
+    ) -> Result<RegisteredGraph, String> {
         let id = validate_graph_id(id)?;
         let resolved = self.resolve_path(path);
         // A directory or a .graphite container; the message is the Kotlin server's,
@@ -243,9 +248,10 @@ impl GraphRegistry {
         let stats = GraphStats::of(&graph);
         // Hashes every file once per load; what `graphite_graph_info` reports.
         let fingerprint = graph.source().fingerprint().ok();
-        let graph = Arc::new(graph);
+        let (graph, adjacency) = CheckedAdjacency::prepare_registration(&id, graph, cancel)
+            .map_err(|error| error.to_string())?;
         let served = Arc::new(ServedGraph {
-            id: id.clone(),
+            id,
             path: resolved,
             load_mode: mode,
             loaded_at: now_iso8601(),
@@ -254,7 +260,14 @@ impl GraphRegistry {
             graph,
             fingerprint,
         });
-        Ok(served)
+        let metadata = Arc::new(graphite_storage::metadata::CheckedMetadata::new(
+            served.graph.clone(),
+        ));
+        Ok(RegisteredGraph {
+            served,
+            adjacency: Arc::new(adjacency),
+            metadata,
+        })
     }
 
     pub fn unload(&self, id: &str) -> Result<bool, String> {
@@ -391,20 +404,16 @@ impl GraphRegistry {
             .fold(GraphStats::default(), |acc, s| acc.plus(s.stats))
     }
 
-    pub(crate) fn snapshot(&self) -> BTreeMap<String, Arc<ServedGraph>> {
-        self.graphs
-            .lock()
-            .iter()
-            .map(|(id, entry)| (id.clone(), entry.served.clone()))
-            .collect()
+    pub(crate) fn snapshot(&self) -> BTreeMap<String, RegisteredGraph> {
+        self.graphs.lock().clone()
     }
 
     /// Publish the topology and catalog under one catalog lock, only if all generations
     /// still match the snapshot that was validated. Retired graphs drop outside the lock.
     pub(crate) fn commit_snapshot<T>(
         &self,
-        expected: &BTreeMap<String, Arc<ServedGraph>>,
-        next: BTreeMap<String, Arc<ServedGraph>>,
+        expected: &BTreeMap<String, RegisteredGraph>,
+        next: BTreeMap<String, RegisteredGraph>,
         publish: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         let mut graphs = self.graphs.lock();
@@ -418,16 +427,6 @@ impl GraphRegistry {
             return Err("Graph catalog changed while preparing update; retry the request".into());
         }
         let result = publish()?;
-        let next = next
-            .into_iter()
-            .map(|(id, served)| {
-                let entry = match graphs.get(&id) {
-                    Some(entry) if Arc::ptr_eq(&entry.served, &served) => entry.clone(),
-                    _ => RegisteredGraph::new(served),
-                };
-                (id, entry)
-            })
-            .collect();
         let retired = std::mem::replace(&mut *graphs, next);
         drop(graphs);
         drop(retired);
@@ -505,6 +504,169 @@ mod tests {
         };
         let path = PathBuf::from(path);
         Some((GraphRegistry::new(path.clone(), LoadMode::Mapped), path))
+    }
+
+    struct FixtureCopy(PathBuf);
+
+    impl FixtureCopy {
+        fn new(path: &Path) -> Self {
+            let copy = Self(
+                std::env::temp_dir()
+                    .join(format!("graphite-registry-proof-{}", uuid::Uuid::new_v4())),
+            );
+            std::fs::create_dir(&copy.0).unwrap();
+            for entry in std::fs::read_dir(path).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_file() {
+                    std::fs::copy(entry.path(), copy.0.join(entry.file_name())).unwrap();
+                }
+            }
+            copy
+        }
+
+        fn replace_u32(&self, offset: usize, value: u32) {
+            let path = self.0.join("graph.nodedata");
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
+            std::fs::write(path, bytes).unwrap();
+        }
+    }
+
+    impl Drop for FixtureCopy {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn catalog_commit_keeps_the_prepared_owner_with_its_generation() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/endpoint-dependencies");
+        let registry = GraphRegistry::new(path, LoadMode::Mapped);
+        registry.load("g", Path::new("sid.graphite"), None).unwrap();
+        let original = registry.query_graph("g").unwrap().unwrap();
+        let snapshot = registry.snapshot();
+        let prepared = registry
+            .prepare("g", Path::new("missing.graphite"), None, None)
+            .unwrap();
+        let mut next = snapshot.clone();
+        next.insert("g".into(), prepared.clone());
+        registry
+            .commit_snapshot(&snapshot, next, || Ok(()))
+            .unwrap();
+
+        let current = registry.query_graph("g").unwrap().unwrap();
+        assert_eq!(current.generation, prepared.generation);
+        assert!(Arc::ptr_eq(&current.adjacency, &prepared.adjacency));
+        assert!(!Arc::ptr_eq(&original.adjacency, &current.adjacency));
+    }
+
+    #[test]
+    fn call_site_proofs_follow_the_registered_generation_and_decline_damaged_values() {
+        let Some((registry, path)) = fixture_registry() else {
+            return;
+        };
+        use graphite_cypher::{engine::Executor, CypherError};
+        let original = registry.load("service", &path, None).unwrap();
+        assert!(!original.graph.call_site_scalars_certified());
+        assert!(original
+            .graph
+            .query_ordered_call_site(0, || Ok::<_, ()>(()), || Ok(()))
+            .unwrap()
+            .is_some());
+        let ids = original.graph.ids_by_tag(TAG_CALL_SITE_NODE);
+        let offset = original.graph.node_offset(ids[0]).unwrap();
+
+        let dir = FixtureCopy::new(&path);
+        dir.replace_u32(offset + 5, u32::MAX);
+        let replacement = registry.load("service", &dir.0, None).unwrap();
+        assert_ne!(original.generation, replacement.generation);
+        assert!(!replacement.graph.call_site_scalars_certified());
+        assert!(!original.graph.call_site_scalars_certified());
+        assert!(replacement
+            .graph
+            .query_ordered_call_site(0, || Ok::<_, ()>(()), || Ok(()))
+            .unwrap()
+            .is_none());
+
+        let query =
+            "MATCH (n) WHERE n.caller_class CONTAINS '__graphite_absent__' RETURN n.caller_class LIMIT 1";
+        assert!(Executor::single("service", original.graph.clone())
+            .execute(query, None)
+            .unwrap()
+            .rows
+            .is_empty());
+        assert!(matches!(
+            Executor::single("service", replacement.graph.clone()).execute(query, None),
+            Err(CypherError::Integrity { .. })
+        ));
+
+        for graph in [
+            Arc::new(Graph::load(&path).unwrap()),
+            original.graph.clone(),
+        ] {
+            // A proven-empty query can finish within a positive budget. Check
+            // its entry checkpoint and use a full projection to exercise work.
+            let scan = "MATCH (n:CallSite) RETURN n.caller_class, n.callee_class";
+            for (text, limit) in [(query, 0), (scan, 16)] {
+                let parent = CancelToken::child_with_limits(CancelToken::new(), 10_000, limit);
+                let child = CancelToken::child_with_limits(parent, 10_000, 100_000);
+                assert!(matches!(
+                    Executor::single("service", graph.clone())
+                        .with_cancel(child)
+                        .execute(text, None),
+                    Err(CypherError::BudgetExceeded(exceeded)) if exceeded == limit
+                ));
+            }
+        }
+
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        assert_eq!(
+            registry
+                .prepare("service", &path, None, Some(&cancelled))
+                .err(),
+            Some(CypherError::Cancelled.to_string())
+        );
+        assert_eq!(
+            registry.describe("service").unwrap().unwrap().generation,
+            replacement.generation
+        );
+    }
+
+    #[test]
+    fn registration_does_not_validate_unread_records_but_queries_reject_used_bad_frames() {
+        let Some((registry, path)) = fixture_registry() else {
+            return;
+        };
+        use graphite_cypher::{engine::Executor, CypherError};
+        use graphite_storage::node::TAG_RETURN_NODE;
+        let original = Graph::load(&path).unwrap();
+        let id = original.ids_by_tag(TAG_RETURN_NODE)[0];
+        let offset = original.node_offset(id).unwrap();
+        let copy = FixtureCopy::new(&path);
+        // The return's method descriptor starts after the record header. Its
+        // parameter count follows the class and name string IDs.
+        copy.replace_u32(offset + 13, i32::MAX as u32);
+        let cold = Arc::new(Graph::load(&copy.0).unwrap());
+        let loaded = registry.load("service", &copy.0, None).unwrap();
+        assert!(!loaded.graph.postings_retain_kind(TAG_RETURN_NODE));
+        assert!(!loaded.graph.call_site_scalars_certified());
+        let absent = "MATCH (n) WHERE n.caller_class CONTAINS '__graphite_absent__' RETURN n.caller_class LIMIT 1";
+        let required = format!("MATCH (n) WHERE id(n) = {id} RETURN properties(n)");
+        let control = Executor::single("service", Arc::new(original));
+        assert!(control.execute(absent, None).unwrap().rows.is_empty());
+        assert_eq!(control.execute(&required, None).unwrap().rows.len(), 1);
+        let check = |graph| {
+            let executor = Executor::single("service", graph);
+            assert!(executor.execute(absent, None).unwrap().rows.is_empty());
+            let error = executor.execute(&required, None).unwrap_err();
+            assert!(
+                matches!(&error, CypherError::Integrity { node: Some(node), .. } if *node == id)
+            );
+            error
+        };
+        assert_eq!(check(cold), check(loaded.graph.clone()));
     }
 
     #[test]

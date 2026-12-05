@@ -600,22 +600,11 @@ object GraphStore {
     internal fun loadGeneration(dir: Path, mode: LoadMode): Graph {
         require(Files.isDirectory(dir)) { graphNotDirectoryMessage(dir) }
         if (!GraphReaderCaches.isPinnedView(dir)) GraphManifest.checkSizes(dir)
-        return when (mode) {
-            LoadMode.EAGER -> loadEagerGraph(dir)
-            LoadMode.MAPPED -> {
-                ensureGraphNodeIndex(dir)
-                loadMappedGeneration(dir)
-            }
-            LoadMode.AUTO -> {
-                val (_, nodeCount) = readGraphNodeDataHeader(dir)
-                if (nodeCount < MAPPED_THRESHOLD) {
-                    loadEagerGraph(dir)
-                } else {
-                    ensureGraphNodeIndex(dir)
-                    loadMappedGeneration(dir)
-                }
-            }
+        if (mode == LoadMode.EAGER || (mode == LoadMode.AUTO && readGraphNodeDataHeader(dir).second < MAPPED_THRESHOLD)) {
+            return loadEagerGraph(dir)
         }
+        ensureGraphNodeIndex(dir, validateValues = false)
+        return loadMappedGeneration(dir)
     }
 
     /** Loading strategy for [load]. */
@@ -686,7 +675,7 @@ object GraphStore {
 
     internal fun collectMetadata(graph: Graph): GraphMetadata = GraphMetadataCollector(graph).collect()
 
-    fun ensureNodeIndex(dir: Path) = DirectoryGeneration.capture(dir, ::ensureGraphNodeIndex)
+    fun ensureNodeIndex(dir: Path) = DirectoryGeneration.capture(dir) { ensureGraphNodeIndex(it) }
 
     internal fun buildNodeIndex(nodeDataPath: Path, nodeIndexPath: Path, stringTable: StringTable) =
         buildGraphNodeIndex(nodeDataPath, nodeIndexPath, stringTable)
@@ -721,8 +710,6 @@ private fun buildWithSession(
     publish { stage ->
         saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, GraphStore.CURRENT_DECLARED_TYPE_VERSION)
         val binding = factBaseBinding(stage)
-        writeFactDataset(stage, session.finish(binding), null, binding)
-        if (foldReport != null) Files.writeString(stage.resolve(FOLD_REPORT_FILE), foldReport)
-        GraphManifest.write(stage)
+        writeFactDataset(stage, session.finish(binding), null, binding, writeManifest = true, foldReport = foldReport)
     }
 }

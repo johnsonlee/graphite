@@ -31,6 +31,10 @@ internal fun MappedGraphContext.mappedCallSiteStringIndexView(workConsumer: Grap
                     mappedCallSiteStringIndexViewUnavailable = true
                     return@synchronized null
                 }
+                if (!supportsCheckedStringColumns(CallSiteNode::class.java, ::checkCallSiteIndexPersistenceInterrupted)) {
+                    mappedCallSiteStringIndexViewUnavailable = true
+                    return@synchronized null
+                }
                 val loaded =
                     MappedCallSiteStringIndexView.load(
                         callSiteStringIndexFile,
@@ -168,6 +172,7 @@ internal fun MappedGraphContext.callSiteStringIndex(
             }
             val nodeCount = nodeTypeIndex.count(CallSiteNode::class.java)
             if (nodeCount <= 0L || nodeCount > Int.MAX_VALUE) return@synchronized null
+            if (!supportsCheckedStringColumns(type, check ?: ::checkCallSiteIndexPersistenceInterrupted)) return@synchronized null
             if (persistentCallSiteStringIndexEnabled) {
                 loadPersistedCallSiteStringIndex(nodeCount.toInt(), workConsumer)?.let { persisted ->
                     callSiteStringIndex = persisted
@@ -178,7 +183,6 @@ internal fun MappedGraphContext.callSiteStringIndex(
             }
             val stringCount = stringTable.size()
             val countBytes = estimatedMappedCallSiteStringIndexCountBytes(stringCount) ?: return@synchronized null
-            check?.let { validateNodeRecords(setOf(type), it) }
             val reservation = MappedCallSiteStringIndexMemoryBudget.tryReserve(countBytes) ?: return@synchronized null
             buildSerialCallSiteStringIndex(nodeCount, stringCount, reservation, workConsumer)
         }
@@ -194,16 +198,23 @@ private fun MappedGraphContext.buildSerialCallSiteStringIndex(
     return try {
         val capacity = nodeCount.toInt()
         val endsByStringId = Array(CALL_SITE_STRING_PROPERTY_COUNT) { IntArray(stringCount) }
+        var invalidStrings = false
         forEachRawCallSiteStringIds(workConsumer) { _, callerClass, callerName, calleeClass, calleeName ->
-            endsByStringId[CALLER_CLASS_PROPERTY_INDEX][callerClass]++
-            endsByStringId[CALLER_NAME_PROPERTY_INDEX][callerName]++
-            endsByStringId[CALLEE_CLASS_PROPERTY_INDEX][calleeClass]++
-            endsByStringId[CALLEE_NAME_PROPERTY_INDEX][calleeName]++
+            // This optional accelerator covers all four columns. Decline it rather than consume an unrelated bad column.
+            val validCaller = callerClass in 0 until stringCount && callerName in 0 until stringCount
+            val validCallee = calleeClass in 0 until stringCount && calleeName in 0 until stringCount
+            if (validCaller && validCallee) {
+                endsByStringId[CALLER_CLASS_PROPERTY_INDEX][callerClass]++
+                endsByStringId[CALLER_NAME_PROPERTY_INDEX][callerName]++
+                endsByStringId[CALLEE_CLASS_PROPERTY_INDEX][calleeClass]++
+                endsByStringId[CALLEE_NAME_PROPERTY_INDEX][calleeName]++
+            } else invalidStrings = true
         }
         val uniqueCounts =
             IntArray(CALL_SITE_STRING_PROPERTY_COUNT) { propertyIndex -> endsByStringId[propertyIndex].count { count -> count > 0 } }
         val retainedBytes =
-            estimatedMappedCallSiteStringIndexRetainedBytes(nodeCount, stringCount, uniqueCounts)?.takeIf(reservation::tryGrowTo)
+            estimatedMappedCallSiteStringIndexRetainedBytes(nodeCount, stringCount, uniqueCounts)
+                    .takeUnless { invalidStrings }?.takeIf(reservation::tryGrowTo)
                 ?: run {
                     reservation.close()
                     return null
@@ -293,10 +304,11 @@ internal fun MappedGraphContext.loadPersistedCallSiteStringIndex(
     workConsumer: GraphWorkConsumer?
 ): MappedCallSiteStringIndex? {
     callSiteStringIndexPersistenceBudgetDenied = false
-    if (!Files.isRegularFile(callSiteStringIndexFile)) return null
+    if (!Files.isRegularFile(callSiteStringIndexFile) ||
+        !supportsCheckedStringColumns(CallSiteNode::class.java, ::checkCallSiteIndexPersistenceInterrupted)) return null
     // Identity validation is part of the first relevant query and must obey the same
-    // cancellation/work budget as the index lookup it enables. New stores persist the
-    // full build-time identity; legacy stores derive it from mapped graph content once.
+    // cancellation/work budget as the index lookup it enables. Derive it from the retained
+    // graph content once; a saved identity sidecar alone is not evidence about current bytes.
     val contentIdentity = persistedCallSiteStringIndexContentIdentity(workConsumer)
     return try {
         DataInputStream(BufferedInputStream(Files.newInputStream(callSiteStringIndexFile), CALL_SITE_INDEX_IO_BUFFER_BYTES)).use { input ->
@@ -341,13 +353,13 @@ private fun validateIndexEnd(input: DataInputStream, loaded: MappedCallSiteStrin
 }
 
 internal fun MappedGraphContext.persistedCallSiteStringIndexContentIdentity(workConsumer: GraphWorkConsumer?): ByteArray {
-    val persisted =
-        runCatching { Files.readAllBytes(callSiteStringIndexIdentityFile) }
-            .getOrNull()
-            ?.takeIf { identity -> identity.size == CALL_SITE_STRING_INDEX_IDENTITY_BYTES }
-    if (persisted != null) {
+    checkedCallSiteStringIdentity?.let {
         consumeGraphWork(workConsumer, 1L)
-        return persisted
+        return it
     }
-    return callSiteStringIndexContentIdentity(workConsumer)
+    // A sidecar asserts an identity; it cannot prove that the current dictionary and records still have that identity.
+    // Raw sibling IDs participate in the index binding without becoming semantic dependencies of a selected-property query.
+    return callSiteStringIndexContentIdentity(workConsumer).also {
+        if (nodeProofs != null) checkedCallSiteStringIdentity = it
+    }
 }

@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 internal fun MappedGraphContext.callSiteStringIndexContentIdentity(workConsumer: GraphWorkConsumer?): ByteArray {
     val digest = MessageDigest.getInstance("SHA-256")
-    digest.update(stringTable.contentIdentity(workConsumer))
+    digest.update(stringTable.checkedContentIdentity(workConsumer))
     digest.updateIdentityInt(nodeTypeIndex.count(CallSiteNode::class.java).toInt())
     forEachRawCallSiteStringIds(workConsumer) { nodeId, callerClass, callerName, calleeClass, calleeName ->
         digest.updateIdentityInt(nodeId)
@@ -39,6 +39,7 @@ internal fun MappedGraphContext.buildAndPublishCallSiteStringIndex(
         val stringCount = stringTable.size()
         val endsByStringId = Array(CALL_SITE_STRING_PROPERTY_COUNT) { IntArray(stringCount) }
         val uniqueCounts = IntArray(CALL_SITE_STRING_PROPERTY_COUNT)
+        val invalidStrings = AtomicBoolean()
         forEachCallSiteStringProperty(workConsumer) { propertyIndex, abort ->
             val countAccounting = BufferedGraphWorkConsumer(workConsumer.takeIf { propertyIndex == 0 })
             val ends = endsByStringId[propertyIndex]
@@ -48,7 +49,8 @@ internal fun MappedGraphContext.buildAndPublishCallSiteStringIndex(
                     repeat(result.scannedCount) { index ->
                         checkCallSiteIndexBuildWorker(index, abort)
                         countAccounting.consume()
-                        ends[stringIds[index]]++
+                        val stringId = stringIds[index]
+                        if (stringId in ends.indices) ends[stringId]++ else invalidStrings.set(true)
                     }
                 }
             } finally {
@@ -56,8 +58,9 @@ internal fun MappedGraphContext.buildAndPublishCallSiteStringIndex(
             }
             uniqueCounts[propertyIndex] = ends.count { count -> count > 0 }
         }
+        // This optional all-column accelerator must not turn an unselected sibling into a query dependency.
         val retainedBytes =
-            estimatedMappedCallSiteStringIndexRetainedBytes(nodeCount, stringCount, uniqueCounts)
+            estimatedMappedCallSiteStringIndexRetainedBytes(nodeCount, stringCount, uniqueCounts).takeUnless { invalidStrings.get() }
                 ?: run {
                     reservation.close()
                     return
@@ -155,7 +158,8 @@ internal fun MappedGraphContext.callSiteStringIndexContentIdentity(
 }
 
 internal fun MappedGraphContext.prepareCallSiteStringIndexInParallel(workConsumer: GraphWorkConsumer?): Boolean {
-    if (callSiteScanParallelism <= 1 || workConsumer !is ParallelGraphWorkBatchConsumer) return false
+    if (callSiteScanParallelism <= 1 || workConsumer !is ParallelGraphWorkBatchConsumer ||
+        !supportsCheckedStringColumns(CallSiteNode::class.java, ::checkCallSiteIndexPersistenceInterrupted)) return false
     val nodeCount = nodeTypeIndex.count(CallSiteNode::class.java)
     return if (nodeCount < MIN_PARALLEL_CALL_SITE_SCAN_NODES || nodeCount > Int.MAX_VALUE) false
     else
@@ -308,9 +312,30 @@ internal fun MappedGraphContext.callSitePredicatesCannotMatch(
             checkThreadInterrupted { CancellationException(MAPPED_STRING_PROPERTY_SCAN_INTERRUPTED) }
             if (dictionaryContains(predicate, accounting)) return false
         }
+        certifyPredicateDictionaryReferences(predicates, accounting)
         return true
     } finally {
         accounting.flush()
+    }
+}
+
+/** Dictionary absence is conclusive only for values certified to reference that dictionary. */
+private fun MappedGraphContext.certifyPredicateDictionaryReferences(
+    predicates: List<StringPropertyPredicate>, accounting: BufferedGraphWorkConsumer
+) {
+    if (nodeProofs?.includes(1 shl io.johnsonlee.graphite.core.LegacyNodeTags.TAG_CALL_SITE_NODE) == true) return
+    val properties = predicates.map { requiredCallSiteStringPropertyIndex(it.property) }.distinct()
+    val check = { checkThreadInterrupted { CancellationException(MAPPED_STRING_PROPERTY_SCAN_INTERRUPTED) } }
+    verifyOccurrenceMembers(CallSiteNode::class.java, check)
+    for (id in nodeTypeIndex.ids(CallSiteNode::class.java)) {
+        accounting.consume()
+        validatePostingFrame(id, check)
+        for (property in properties) {
+            val stringId = rawCallSiteStringPropertyId(id, property)
+            integrity(stringId in 0 until stringTable.size()) {
+                "String reference $stringId outside dictionary of size ${stringTable.size()}"
+            }
+        }
     }
 }
 

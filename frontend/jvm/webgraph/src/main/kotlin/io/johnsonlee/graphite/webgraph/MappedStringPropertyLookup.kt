@@ -86,7 +86,7 @@ private class StringPropertyLookupRequest<T : Node>(
     private fun retainedCallSiteNodes(): Sequence<T>? =
         if (type == CallSiteNode::class.java) {
             context.callSiteStringIndex?.let { index ->
-                check?.let { context.validateNodeRecords(setOf(type), it) }
+                check?.let { context.supportsCheckedStringColumns(type, it) }
                 val predicate = StringPropertyPredicate(property, transform, mode, expected)
                 index.matchingNodeIds(listOf(predicate), workConsumer).take(limit).mapNotNull { context.node(NodeId(it)) as? T }
             }
@@ -104,7 +104,7 @@ private class StringPropertyLookupRequest<T : Node>(
 
     private fun buildIndex(): MappedStringPropertyIndex? =
         run {
-            check?.let { context.validateNodeRecords(setOf(type), it) }
+            check?.let { context.supportsCheckedStringColumns(type, it) }
             context.buildStringPropertyIndex(type, property, workConsumer)
         }?.also {
             context.stringPropertyIndexes[key] = it
@@ -119,7 +119,7 @@ private class StringPropertyLookupRequest<T : Node>(
         if (limit == Int.MAX_VALUE) null else context.rawStringPropertyScan(type, admission, workConsumer, check)
 
     private fun indexed(index: MappedStringPropertyIndex): Sequence<T> {
-        check?.let { context.validateNodeRecords(setOf(type), it) }
+        check?.let { context.supportsCheckedStringColumns(type, it) }
         return context.indexedNodes(index, transform, mode, expected, limit, workConsumer)
     }
 }

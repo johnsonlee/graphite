@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const CATALOG_NAME: &str = "graph.facts.catalog.json";
 pub const SEAL_NAME: &str = "graph.facts.catalog.sha256";
+const COMPACT_CATALOG_VERSION: u32 = 4;
 pub(super) fn payload_name(i: usize) -> String {
     format!("graph.facts.{i:08x}")
 }
@@ -339,7 +340,9 @@ impl FactStore {
             return Err(FactError::Integrity("catalogue digest mismatch".into()));
         }
         let catalog: Catalog = decode_item(&bytes)?;
-        if !(1..=3).contains(&catalog.version) || catalog.version < catalog.spec.catalog_version() {
+        if !(1..=COMPACT_CATALOG_VERSION).contains(&catalog.version)
+            || catalog.version < catalog.spec.catalog_version()
+        {
             return Err(FactError::Unsupported(format!(
                 "catalogue version {}",
                 catalog.version

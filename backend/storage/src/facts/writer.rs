@@ -3,7 +3,7 @@ use super::{
     FactInventory, FactStore, Seal, CATALOG_NAME, SEAL_NAME,
 };
 use crate::GraphSource;
-use graphite_schema::{encode_record, FactRecord, MAX_WIRE_BYTES};
+use graphite_schema::{CompactFactRecord, FactRecord, MAX_WIRE_BYTES};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -88,6 +88,11 @@ impl FactWriter {
             let file = outputs.create(stage.join(payload_name(i)))?;
             writers.push(FrameWriter::new(file));
         }
+        let codecs = spec
+            .families
+            .iter()
+            .map(|family| CompactFactRecord::new(&spec.scope, &family.definition))
+            .collect::<Result<Vec<_>, _>>()?;
         for result in rows {
             control.checkpoint(1, 0)?;
             let row = result?;
@@ -100,7 +105,8 @@ impl FactWriter {
                 ));
             }
             registry.validate_structure(&row)?;
-            writers[i].append(&encode_record(&row)?, control)?;
+            let encoded = codecs[i].encode(row)?;
+            writers[i].append(&encoded, control)?;
         }
         let mut payloads = Vec::new();
         for (w, f) in writers.into_iter().zip(&spec.families) {
@@ -152,7 +158,7 @@ impl FactWriter {
         serde_json::to_writer(
             &mut bounded,
             &Catalog {
-                version: spec.catalog_version(),
+                version: super::COMPACT_CATALOG_VERSION,
                 qualification_payload,
                 spec,
                 payloads,

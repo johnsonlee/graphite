@@ -460,7 +460,7 @@ class NodePropertyAccessorTest {
     @Test
     fun `lazy property access preserves present values dynamic keys and unknown kinds`() {
         val constant = ClassConstant(NodeId(7), "[[I")
-        val annotation = AnnotationNode(NodeId(8), "Example", "Owner", "member", mapOf("custom" to "kept"))
+        val annotation = AnnotationNode(NodeId(8), "Example", "Owner", "member", mapOf("custom" to "kept", "generic_type" to "dynamic"))
         for ((node, endpointType) in listOf(
             constant to ClassConstant::class.java,
             constant to Node::class.java,
@@ -481,6 +481,11 @@ class NodePropertyAccessorTest {
             if (node is AnnotationNode) {
                 assertNull(endpoint.property("unknown_dynamic_key", null))
                 assertEquals(3, reads)
+                val evaluator = ExpressionEvaluator({ null }, null, null)
+                val generic = CypherExpr.Property(CypherExpr.Literal(endpoint), "generic_type")
+                assertEquals(false, evaluator.evaluate(CypherExpr.IsNull(generic), emptyMap()))
+            } else {
+                assertEquals(listOf("id", "value"), dynamicPropertyKeys(endpoint, null), endpointType.simpleName)
             }
         }
     }

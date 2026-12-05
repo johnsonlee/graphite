@@ -637,3 +637,52 @@ fn independent_wire_projects_and_reopens_portable_graph_facts() {
     let wire = shared_wire(&full_table());
     crate::facts::tests::verify_type_fixture(&wire.bytes, Some(&wire.strings));
 }
+
+#[test]
+fn loaded_dictionary_cannot_be_bound_to_rewritten_serialized_bytes() {
+    let root = tempfile::tempdir().unwrap();
+    for name in crate::container::REQUIRED_ENTRIES {
+        std::fs::write(root.path().join(name), b"metadata").unwrap();
+    }
+    let wire = shared_wire(&full_table());
+    let mut dictionary = wire.dictionary.clone();
+    let id = dictionary
+        .iter()
+        .position(|value| value == "java.util.List")
+        .unwrap();
+    dictionary[id] = "java.util.Mist".into();
+    let initial_bytes = serialized(
+        &dictionary
+            .iter()
+            .map(|value| value.encode_utf16().collect())
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(initial_bytes.len(), wire.strings.len());
+    let strings_path = root.path().join("graph.strings");
+    std::fs::write(&strings_path, &initial_bytes).unwrap();
+    std::fs::write(root.path().join("graph.types"), &wire.bytes).unwrap();
+    super::super::tests::bind(root.path(), &wire.bytes);
+
+    let source = GraphSource::open(root.path())
+        .unwrap()
+        .into_query_source()
+        .unwrap();
+    let strings = StringTable::load(&source).unwrap();
+    let bound = StringTable::load_with_serialized_digest(&source, true).unwrap();
+    assert_eq!(strings.get(id), "java.util.Mist");
+    assert_eq!(
+        bound.serialized_digest(),
+        Some(&Sha256::digest(&initial_bytes).into())
+    );
+    // Restore the intended persisted bytes in the same inode after the arena
+    // has been decoded. These bytes do not describe the loaded arena.
+    std::fs::write(&strings_path, &wire.strings).unwrap();
+    assert!(crate::types::DeclaredTypes::load_bound(&source, &strings).is_err());
+    assert!(strings.serialized_digest().is_none());
+    assert!(crate::types::DeclaredTypes::load_bound(&source, &bound).is_err());
+
+    let reread = StringTable::load(&source).unwrap();
+    assert!(crate::types::DeclaredTypes::load_bound(&source, &reread)
+        .unwrap()
+        .is_some());
+}

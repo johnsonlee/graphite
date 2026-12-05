@@ -24,7 +24,7 @@ pub(super) fn read(c: &mut Cursor<'_>, version: u8, depth: usize) -> Result<AnyV
     })
 }
 
-impl NodeFrame<'_> {
+impl<const CHECK_REFERENCES: bool> NodeFrame<'_, CHECK_REFERENCES> {
     pub(super) fn value(&mut self, depth: usize) -> Result<(), NodeDecodeError> {
         match self.cursor.u8()? {
             0 => self.cursor.skip(4)?,

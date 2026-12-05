@@ -341,10 +341,12 @@ fn any_unproved_source_declines_entire_plan_preserving_original_malformed_and_li
                         recognized,
                         Err(crate::CypherError::Integrity { .. })
                     ));
+                } else if matches!(damage, Damage::BadSid(1)) {
+                    assert!(recognized.unwrap().is_some());
                 } else {
                     assert!(recognized.unwrap().is_none());
                 }
-                if matches!(damage, Damage::BadSid(_) | Damage::Truncated(_))
+                if matches!(damage, Damage::BadSid(0) | Damage::Truncated(_))
                     || ids.contains(&u32::MAX)
                     || ids.len() != graph.ids_by_tag(TAG_CALL_SITE_NODE).len()
                 {

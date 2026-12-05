@@ -38,7 +38,7 @@ internal class OrderedPropertyQueryExecutor(
         val collector = ProjectionCollector(query, cancellation)
         val streamed = storage?.let {
             // The streaming capability owns its charged, cached preflight for historical cross-kind postings.
-            (sources.single().graph as? PersistedNodeIntegrity)?.validateNodeRecords(setOf(query.nodeClass)) { tracker?.checkCancelled() }
+            (sources.single().graph as? PersistedNodeIntegrity)?.validateNodeMembers(query.nodeClass) { tracker?.checkCancelled() }
             collector.stream(it, workConsumer, checkNotNull(cancellation))
         } == true
         if (!streamed) {

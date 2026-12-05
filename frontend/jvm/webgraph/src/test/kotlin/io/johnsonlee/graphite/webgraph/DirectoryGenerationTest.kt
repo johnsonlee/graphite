@@ -177,7 +177,8 @@ class DirectoryGenerationTest {
             writeGraph(source, 2)
             publishBuildGraph(target) { copyGraphEntries(source, it) }
             checkGraph(target, 2)
-            V3Fixture.check(target)
+            val generation = requireNotNull(DirectoryGeneration.read(target)).locate(target)
+            V3Fixture.check(generation, expectedVersion = COMPACT_RECORD_CATALOG_VERSION)
             assertEquals("original attachment", Files.readString(note))
             kotlin.test.assertTrue(Files.isDirectory(attachment))
             assertContentEquals(wire, Files.readAllBytes(pending))

@@ -289,7 +289,7 @@ internal fun MappedGraphContext.projectStringPropertyDisjunction(
             }
     return preferred
         ?: callSiteStringIndex?.let { index ->
-            if (check != null && workConsumer is PreferredRawGraphWorkBatchConsumer) validateNodeRecords(setOf(type), check)
+            if (check != null && workConsumer is PreferredRawGraphWorkBatchConsumer) supportsCheckedStringColumns(type, check)
             callSiteStringIndexLookupCount.incrementAndGet()
             index.projectRows(predicates, projectedProperties, limit, workConsumer)
         }

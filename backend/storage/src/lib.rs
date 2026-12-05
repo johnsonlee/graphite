@@ -5,6 +5,7 @@ pub mod bvgraph;
 pub mod callsite_index;
 pub mod columns;
 pub mod completeness;
+mod component_digest;
 pub mod container;
 pub mod edge_projection;
 pub mod facts;

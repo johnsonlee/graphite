@@ -114,7 +114,7 @@ final class IRWriterTests: XCTestCase {
         XCTAssertEqual(IRError.malformedLength.description, "IR stream has a malformed chunk length")
     }
 
-    func testLegacyTrailerCountsRemainVisibleBesideCompleteness() throws {
+    func testCanonicalTrailerCountsRemainVisibleBesideCompleteness() throws {
         func read(_ trailer: [UInt8]) throws -> GraphiteIRTrailer {
             // A trailer-only carrier exercises the inspection API, not full stream validation.
             var chunk = Data([0x7a])
@@ -127,19 +127,14 @@ final class IRWriterTests: XCTestCase {
             return try XCTUnwrap(chunks.first).trailer
         }
         for count: UInt8 in [0, 1] {
-            for fields: [UInt8] in [[0x20, count], [0x30, count], [0x20, count, 0x30, count]] {
-                let trailer = try read(fields + [0x22, 0, 0x28, 0, 0x40, 9])
-                XCTAssertTrue(trailer.hasFactCount)
-                XCTAssertEqual(trailer.factCount, UInt64(count))
-                XCTAssertTrue(trailer.hasCompleteness)
-                XCTAssertTrue(trailer.hasQualificationCount)
-                XCTAssertTrue(trailer.unknownFields.data.suffix(2).elementsEqual([0x40, 9]))
-            }
+            let trailer = try read([0x30, count, 0x22, 0, 0x28, 0, 0x40, 9])
+            XCTAssertTrue(trailer.hasFactCount)
+            XCTAssertEqual(trailer.factCount, UInt64(count))
+            XCTAssertTrue(trailer.hasCompleteness)
+            XCTAssertTrue(trailer.hasQualificationCount)
+            XCTAssertTrue(trailer.unknownFields.data.suffix(2).elementsEqual([0x40, 9]))
         }
-        XCTAssertEqual(try read([0x20, 7, 0x20, 0]).factCount, 0)
         XCTAssertEqual(try read([0x30, 7, 0x30, 0]).factCount, 0)
-        XCTAssertThrowsError(try read([0x20, 1, 0x30, 0]))
-        XCTAssertThrowsError(try read([0x20, 0, 0x30, 1]))
         XCTAssertFalse(try read([0x22, 0]).hasFactCount)
     }
 

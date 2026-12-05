@@ -499,7 +499,7 @@ impl DeclaredTypes {
         source: &GraphSource,
         strings: &StringTable,
     ) -> Result<Option<Self>, TypeError> {
-        if Self::needs_shared_strings(source)? && strings.serialized_digest().is_none() {
+        if strings.serialized_digest().is_none() && Self::needs_shared_strings(source)? {
             let bytes = source
                 .require("graph.strings")
                 .map_err(|(p, e)| TypeError(format!("{p}: {e}")))?;

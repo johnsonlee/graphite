@@ -49,9 +49,16 @@ fn certified_dense_prefix_refills_in_order_and_keeps_the_original_fallbacks() {
         .unwrap();
     let mut cold = CallSiteStream::new(graph, &cold_plan, plan.small_bounded_prefix).unwrap();
     assert_eq!(cold.next(&ex).unwrap(), Some(ids[0]));
-    assert!(cold_plan.no_prefilter && cold_plan.call_site_candidates.is_none());
+    assert!(cold_plan.dense_indexed_or);
     assert_eq!(cold.offset, MERGE_FIRST_CHUNK);
     assert!(!graph.call_site_scalars_certified());
+    // The alternate source replan has not certified selected columns itself.
+    // Its raw filtering keeps the original full-chunk prerequisite.
+    let unchecked_plan = plan.prepare_source(&ex, 0).unwrap().cs_plan.unwrap();
+    assert!(!unchecked_plan.dense_indexed_or);
+    let mut unchecked = CallSiteStream::new(graph, &unchecked_plan, true).unwrap();
+    assert_eq!(unchecked.next(&ex).unwrap(), Some(ids[0]));
+    assert_eq!(unchecked.offset, ids.len().min(SWEEP_CHUNK));
     assert!(graph
         .call_site_scalar_records_valid(|| ex.cancel.check())
         .unwrap());
@@ -748,6 +755,111 @@ fn rows_snapshot(rows: &[super::super::pipeline::Row]) -> Vec<Vec<(String, serde
         .collect()
 }
 
+#[test]
+fn distinct_prefix_completes_provenance_when_its_first_column_is_not_text() {
+    use crate::semantics::value_key;
+    let Some(ex) = executor() else { return };
+    for key in ["unrecorded_property", "id"] {
+        let projection = format!("MATCH (n:CallSite) WHERE n.caller_name STARTS WITH '' RETURN DISTINCT n.{key} AS value, n.callee_name");
+        let full = ex.execute(&projection, None).unwrap();
+        let limited = ex.execute(&format!("{projection} LIMIT 1"), None).unwrap();
+        assert_eq!(limited.rows.len(), 1);
+        let row = &limited.rows[0];
+        let expected = full
+            .rows
+            .iter()
+            .find(|candidate| {
+                value_key(&candidate["value"]) == value_key(&row["value"])
+                    && candidate["n.callee_name"].as_str() == row["n.callee_name"].as_str()
+            })
+            .expect("limited row is one of the complete results");
+        assert_eq!(
+            super::super::pipeline::QueryResult::graph_ids(expected),
+            ["first", "second"]
+        );
+        assert_eq!(
+            super::super::pipeline::QueryResult::graph_ids(&limited.rows[0]),
+            ["first", "second"],
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn shared_distinct_projection_checks_only_selected_strings_in_projection_order() {
+    let saved = SavedCalls::new(2);
+    let offset = Graph::load(&saved.0).unwrap().node_offset(0).unwrap();
+    let path = saved.0.join("graph.nodedata");
+    let mut bytes = std::fs::read(&path).unwrap();
+    for (field, sid) in [(21, u32::MAX), (25, u32::MAX - 1)] {
+        bytes[offset + field..offset + field + 4].copy_from_slice(&sid.to_be_bytes());
+    }
+    std::fs::write(path, bytes).unwrap();
+    let graph = Arc::new(Graph::load(&saved.0).unwrap());
+    let ex = Executor::new(
+        ["first", "second"]
+            .map(|id| Source {
+                id: Arc::from(id),
+                graph: graph.clone(),
+            })
+            .into(),
+        true,
+    );
+    let run = |projection| {
+        ex.execute(
+            &format!("MATCH (n:CallSite) WHERE n.caller_name STARTS WITH 'sm' RETURN DISTINCT {projection} LIMIT 1"),
+            None,
+        )
+    };
+    let result = run("n.caller_class AS owner, n.caller_name AS method").unwrap();
+    assert_eq!(result.rows[0]["owner"].as_str(), Some("Small"));
+    assert_eq!(result.rows[0]["method"].as_str(), Some("small"));
+    assert_eq!(
+        crate::engine::QueryResult::graph_ids(&result.rows[0]),
+        ["first", "second"]
+    );
+    for (projection, sid) in [
+        ("n.callee_name, n.callee_class", u32::MAX - 1),
+        ("n.callee_class, n.callee_name", u32::MAX),
+    ] {
+        let error = run(projection).expect_err("selected malformed string");
+        assert!(matches!(
+            error,
+            CypherError::Integrity { node: Some(0), reason, .. } if reason == format!("invalid string ID {sid}")
+        ));
+    }
+}
+
+#[test]
+fn limited_distinct_uses_the_projection_that_owns_the_duplicate_alias() {
+    let saved = SavedCalls::new(2);
+    let graph = Arc::new(Graph::load(&saved.0).unwrap());
+    let ex = Executor::new(
+        ["first", "second"]
+            .map(|id| Source {
+                id: Arc::from(id),
+                graph: graph.clone(),
+            })
+            .into(),
+        true,
+    );
+    for effective in ["n.callee_name", "toLower(n.callee_name)"] {
+        let query = format!(
+            "MATCH (n:CallSite) WHERE n.caller_name STARTS WITH 'sm' RETURN DISTINCT n.caller_class AS shared, {effective} AS shared"
+        );
+        let full = ex.execute(&query, None).unwrap();
+        let limited = ex.execute(&format!("{query} LIMIT 1"), None).unwrap();
+        assert_eq!(limited.columns, full.columns);
+        assert_eq!(limited.rows.len(), 1);
+        assert_eq!(limited.rows[0]["shared"].as_str(), Some("small"));
+        assert_eq!(rows_snapshot(&limited.rows), rows_snapshot(&full.rows));
+        assert_eq!(
+            crate::engine::QueryResult::graph_ids(&limited.rows[0]),
+            ["first", "second"]
+        );
+    }
+}
+
 const DISTINCT_QUERY: &str = "MATCH (n:CallSite) WHERE n.caller_name STARTS WITH '' RETURN DISTINCT n.caller_class AS owner, n.caller_name AS method, n.callee_class, n.callee_name SKIP 1 LIMIT 2";
 
 #[test]
@@ -758,9 +870,9 @@ fn bounded_distinct_preserves_complete_rows_and_second_source_provenance() {
     assert_eq!(cold.rows.len(), 2);
     assert!(cold.more);
     assert!(cold.compact.is_none());
-    // The unhinted scan may establish its checked scalar index during preparation;
+    // Selected-column proofs never publish the stronger all-scalar certificate;
     // provenance replay still intersects WHERE with the selected caller classes.
-    assert!(ex.graph(0).call_site_scalars_certified());
+    assert!(!ex.graph(0).call_site_scalars_certified());
     assert_eq!(
         cold_access[0],
         Access::Stream {
@@ -1055,8 +1167,8 @@ fn checked_posting_sweep_skips_only_completed_sources_and_preserves_results_on_r
     };
     assert!(has_string(&ex));
     assert_eq!(scan_ids(&ex, WHOLE_SKIP_QUERY, 1).unwrap(), [1]);
-    // String 0 was visited before the first match. The source was not exhausted.
-    assert!(has_string(&ex));
+    // Exact dense tag ownership already proves String cannot expose caller_name.
+    assert!(!has_string(&ex));
     assert_eq!(scan_ids(&ex, WHOLE_SKIP_QUERY, usize::MAX).unwrap(), [1, 2]);
     assert!(!has_string(&ex));
     assert_eq!(scan_ids(&ex, WHOLE_SKIP_QUERY, usize::MAX).unwrap(), [1, 2]);
@@ -1128,7 +1240,7 @@ fn checked_posting_sweep_keeps_failed_sources_unproved_and_honors_warm_cancellat
         scan_ids(&ex, WHOLE_SKIP_QUERY, usize::MAX).unwrap(),
         [1, 2, 3]
     );
-    assert!(ex.graph(0).postings_retain_kind(TAG_STRING_CONSTANT));
+    assert!(ex.graph(0).proven_dense_posting_tags().is_some());
     ex.cancel.cancel();
     assert!(matches!(
         scan_ids(&ex, WHOLE_SKIP_QUERY, usize::MAX),
@@ -1149,7 +1261,7 @@ fn checked_posting_sweep_preserves_cold_and_warm_work_charges_with_parent_budget
                 [1, 2, 3, 4]
             );
         }
-        assert_eq!(graph.postings_retain_kind(TAG_STRING_CONSTANT), warm);
+        assert!(!graph.postings_retain_kind(TAG_STRING_CONSTANT));
         let budget = CancelToken::child_with_limits(CancelToken::new(), 60_000, limit);
         let token = if parent_only {
             Arc::new(CancelToken {

@@ -34,11 +34,11 @@ internal fun dynamicPropertyKeys(value: Any?, graph: Graph? = null): List<String
             } else {
                 if (value.graphId == null) methodPropertyNames else qualifiedMethodPropertyNames
             }
-        is RelationshipEndpoint -> dynamicPropertyKeys(value.read(), graph)
+        is RelationshipEndpoint -> endpointPropertyKeys(value, graph)
         is Node -> NodePropertyAccessor.getPropertyNames(value, graph)
         is QualifiedNode -> {
-            val names = NodePropertyAccessor.getPropertyNames(value.node, value.graph)
-            if (value.node is AnnotationNode) {
+            val names = endpointPropertyKeys(value.endpoint, value.graph)
+            if (value.endpoint.type == AnnotationNode::class.java) {
                 // Annotation values can override metadata keys without changing their position.
                 (names + graphPropertyNames).distinct()
             } else {
@@ -47,6 +47,13 @@ internal fun dynamicPropertyKeys(value: Any?, graph: Graph? = null): List<String
         }
         else -> null
     }
+
+private fun endpointPropertyKeys(endpoint: RelationshipEndpoint, graph: Graph?): List<String> {
+    val fixed = publicNodePropertyNames(endpoint.type) ?: return NodePropertyAccessor.getPropertyNames(endpoint.read(), graph)
+    return endpoint.propertyKeys(fixed, DeclaredTypeProperties.nodePropertyNames) {
+        NodePropertyAccessor.getPropertyNames(endpoint.read(), graph)
+    }
+}
 
 internal class DynamicPropertyContainsPlan private constructor(val nodeVariable: String, val keyVariable: String, val term: CypherExpr) {
     fun evaluate(

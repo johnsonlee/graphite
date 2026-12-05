@@ -11,6 +11,7 @@ import io.johnsonlee.graphite.schema.FactRecord
 import io.johnsonlee.graphite.schema.FactRole
 import io.johnsonlee.graphite.schema.FactType
 import io.johnsonlee.graphite.schema.FactValue
+import io.johnsonlee.graphite.schema.FactWire
 import io.johnsonlee.graphite.schema.FamilyInventory
 import io.johnsonlee.graphite.schema.RecordRef
 import io.johnsonlee.graphite.schema.TreeToken
@@ -25,6 +26,7 @@ import io.johnsonlee.graphite.schema.qualification.DomainKey
 import io.johnsonlee.graphite.schema.qualification.Item
 import io.johnsonlee.graphite.schema.qualification.QualificationCounts
 import io.johnsonlee.graphite.schema.qualification.QualificationInventory
+import java.io.DataOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
@@ -58,8 +60,32 @@ internal object V3Fixture {
         override fun records(family: DefinitionId) = names.asSequence().map { FactRecord(RecordRef(scope, id, it),
             mapOf("text" to FactValue.Text(it))) }
     }
-    fun write(path: Path) = GraphStore.save(graph, dataset(), path, producerNodeScope = domain)
-    fun check(path: Path) {
+    fun write(path: Path) {
+        val data = dataset()
+        GraphStore.save(graph, data, path, producerNodeScope = domain)
+        // The fixture is a historical full-frame catalogue even when the
+        // production writer emits compact records for new datasets.
+        val payload = path.resolve("graph.facts.00000000")
+        DataOutputStream(Files.newOutputStream(payload)).use { out ->
+            for (record in data.records(id)) {
+                val frame = FactWire.encodeRecord(record, FactJson::bytes)
+                out.writeInt(frame.size)
+                out.write(frame)
+            }
+        }
+        val cataloguePath = path.resolve(FACT_CATALOG)
+        val catalogue = FactJson.read(Files.readAllBytes(cataloguePath)).asJsonObject
+        catalogue.addProperty("version", 3)
+        catalogue.getAsJsonArray("payloads").set(0, FactJson.read(FactJson.bytes(factSeal(payload).wire())))
+        val bytes = FactJson.bytes(catalogue)
+        Files.write(cataloguePath, bytes)
+        Files.writeString(path.resolve(FACT_CATALOG_SEAL), factDigest().digest(bytes).factHex() + "\n")
+        GraphManifest.write(path)
+    }
+
+    fun check(path: Path, expectedVersion: Int = 3) {
+        val catalogue = FactJson.read(Files.readAllBytes(path.resolve(FACT_CATALOG))).asJsonObject
+        assertEquals(expectedVersion, catalogue.get("version").asInt)
         GraphStore.openDataset(path).use { snapshot ->
             val data = assertNotNull(snapshot.facts)
             assertEquals(listOf(future), data.projections)

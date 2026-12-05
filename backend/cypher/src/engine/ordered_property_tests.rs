@@ -431,13 +431,116 @@ fn late_invalid_extra_projection_id_reports_same_integrity_error_as_generic() {
 }
 
 #[test]
+fn ordered_limit_rejects_a_malformed_losing_call_site() {
+    let directory = std::env::temp_dir().join(format!(
+        "graphite-ordered-crossing-frame-{}",
+        std::process::id()
+    ));
+    let method = |class| {
+        serde_json::json!({
+            "declaringClass": class, "name": "m", "parameterTypes": [], "returnType": "void"
+        })
+    };
+    let site = |class, arguments| {
+        serde_json::json!({
+            "kind": "CallSite", "caller": method(class), "callee": method(class),
+            "line": 1, "receiver": null, "arguments": arguments
+        })
+    };
+    for (description, arguments, word_before_next_frame, expected_word, corrupt_word, framing) in [
+        (
+            "argument count crosses frame",
+            vec![],
+            1,
+            Some(0u32),
+            1u32,
+            true,
+        ),
+        (
+            "argument count leaves trailing bytes",
+            vec![2],
+            2,
+            Some(1),
+            0,
+            true,
+        ),
+        ("missing argument target", vec![2], 1, Some(2), 42, false),
+        ("invalid return type", vec![], 4, None, u32::MAX, false),
+    ] {
+        std::fs::create_dir(&directory).unwrap();
+        crate::engine::legacy_fixture::write(
+            &directory,
+            &[
+                (0, site("a.First", vec![])),
+                (1, site("z.Last", arguments)),
+                (2, serde_json::json!({"kind": "IntConstant", "value": 1})),
+            ],
+        );
+        let graph = Graph::load(&directory).unwrap();
+        let next_frame = graph.node_offset(2).unwrap();
+        let query = "MATCH (n:CallSite) RETURN n.caller_class AS key ORDER BY key LIMIT 1";
+        let control = Executor::single("broken", Arc::new(graph))
+            .execute(query, None)
+            .unwrap();
+        let data_path = directory.join("graph.nodedata");
+        let mut data = std::fs::read(&data_path).unwrap();
+        let start = next_frame - 4 * word_before_next_frame;
+        let word = &mut data[start..start + 4];
+        if let Some(expected_word) = expected_word {
+            assert_eq!(word, &expected_word.to_be_bytes(), "{description}");
+        }
+        word.copy_from_slice(&corrupt_word.to_be_bytes());
+        std::fs::write(data_path, data).unwrap();
+        graphite_storage::manifest::GraphManifest::write_dir(&directory).unwrap();
+
+        let broken = Arc::new(Graph::load(&directory).unwrap());
+        let ex = Executor::single("broken", Arc::clone(&broken));
+        let actual = ex.execute(query, None);
+        let mut oracle = parse(query).unwrap();
+        oracle.insert(1, Clause::Where(Expr::Literal(Literal::Bool(true))));
+        let expected = ex.execute_clauses(&oracle, None);
+        let scalar_valid = broken.call_site_scalar_records_valid(|| Ok::<_, ()>(()));
+        drop(ex);
+        drop(broken);
+        std::fs::remove_dir_all(&directory).unwrap();
+
+        if framing {
+            let expected = expected.expect_err(description);
+            assert!(matches!(expected, CypherError::Integrity { .. }));
+            assert_eq!(actual.expect_err(description), expected, "{description}");
+        } else {
+            for result in [actual, expected] {
+                let result = result.expect(description);
+                assert_eq!(format!("{:?}", result.rows), format!("{:?}", control.rows));
+                assert_eq!(result.more, control.more);
+            }
+        }
+        assert_eq!(scalar_valid, Ok(false), "{description}");
+    }
+}
+
+#[test]
 fn ordered_handoff_preserves_direct_and_inherited_work_budget_checkpoints() {
+    let Some(control) = fixture() else { return };
+    assert!(control.strings().canonical_dictionary());
+    assert!(control.count_by_tag(TAG_CALL_SITE_NODE) > 1024);
+    let mut cold_polls = 0;
+    control
+        .query_ordered_call_site(
+            2,
+            || {
+                cold_polls += 1;
+                Ok::<_, ()>(())
+            },
+            || Ok(()),
+        )
+        .unwrap()
+        .unwrap();
+    let checkpoint = cold_polls / 2;
+    assert!(checkpoint > 1 && checkpoint + 2 < cold_polls);
     for mode in ["unbudgeted", "direct", "inherited"] {
         let Some(graph) = fixture() else { return };
         assert!(graph.strings().canonical_dictionary());
-        let n = graph.count_by_tag(TAG_CALL_SITE_NODE);
-        assert!(n > 1024);
-        let checkpoint = 3 + (n - 1).div_ceil(1024);
         let limit = (checkpoint + 1) as u64;
         let budget = CancelToken::child_with_limits(CancelToken::new(), 60_000, limit);
         let token = match mode {
@@ -462,7 +565,7 @@ fn ordered_handoff_preserves_direct_and_inherited_work_budget_checkpoints() {
             ex.cancel.check()?;
             if polls == checkpoint {
                 graph
-                    .validated_ordered_call_site(2, || Ok::<_, ()>(()))
+                    .query_ordered_call_site(2, || Ok::<_, ()>(()), || Ok(()))
                     .unwrap()
                     .unwrap();
             }
@@ -471,7 +574,7 @@ fn ordered_handoff_preserves_direct_and_inherited_work_budget_checkpoints() {
         let result = ex.validated_ordered_call_site(&graph, 2, poll);
         if mode == "unbudgeted" {
             assert!(result.unwrap().is_some());
-            assert_eq!(polls, checkpoint + 1);
+            assert_eq!(polls, cold_polls);
         } else {
             assert!(matches!(result, Err(CypherError::BudgetExceeded(n)) if n == limit));
             assert_eq!(polls, checkpoint + 2);

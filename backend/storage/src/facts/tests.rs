@@ -137,6 +137,7 @@ fn forward_references_across_shards_include_zero_families_and_duplicate_argument
     crate::container::pack(&dir, &packed).unwrap();
     for source in [src(&dir), GraphSource::open(&packed).unwrap()] {
         let store = FactStore::open(&source).unwrap().unwrap();
+        assert_eq!(store.catalog.version, COMPACT_CATALOG_VERSION);
         assert_eq!(store.spec(), &data);
         let mut rows = vec![];
         assert_eq!(
@@ -1705,4 +1706,99 @@ fn recursive_archive_requires_unpack_for_semantic_access_and_preserves_the_selec
         .unwrap()
         .unwrap();
     assert_eq!(text_values(&store), [Value::String("nested".into())]);
+}
+
+#[test]
+#[ignore = "requires the two real64 JVM output manifests"]
+fn real64_production_compact_payloads_preserve_every_fact() {
+    let legacy = std::env::var_os("GRAPHITE_LEGACY_64_MANIFEST").expect("legacy corpus manifest");
+    let compact =
+        std::env::var_os("GRAPHITE_COMPACT_64_MANIFEST").expect("compact corpus manifest");
+    let load = |path| {
+        fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(|line| {
+                let fields: Vec<_> = line.split('\t').collect();
+                assert_eq!(fields.len(), 6);
+                (
+                    fields[0].to_owned(),
+                    fields[1].to_owned(),
+                    fields[5].to_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let legacy = load(legacy);
+    let compact = load(compact);
+    assert_eq!(legacy.len(), 64);
+    assert_eq!(compact.len(), 64);
+    let mut rows = 0u64;
+    let mut qualified = 0u64;
+    let mut ids = BTreeSet::new();
+    for ((legacy_id, legacy_path, legacy_input), (compact_id, compact_path, compact_input)) in
+        legacy.into_iter().zip(compact)
+    {
+        assert_eq!(legacy_id, compact_id);
+        assert!(ids.insert(legacy_id.clone()));
+        assert_eq!(legacy_input, compact_input);
+        let legacy = FactStore::open(&src(Path::new(&legacy_path)))
+            .unwrap()
+            .unwrap();
+        let compact_source = src(Path::new(&compact_path));
+        let compact = FactStore::open(&compact_source).unwrap().unwrap();
+        assert!((1..COMPACT_CATALOG_VERSION).contains(&legacy.catalog.version));
+        assert_eq!(compact.catalog.version, COMPACT_CATALOG_VERSION);
+        assert_eq!(legacy.spec(), compact.spec(), "{legacy_id}");
+        compact.validate_all().unwrap();
+        assert!(crate::manifest::verify(&compact_source).unwrap().is_empty());
+        for (i, family) in legacy.spec().families.iter().enumerate() {
+            let checksum = |store: &FactStore| {
+                let mut digest = Sha256::new();
+                store
+                    .walk(i, &(), &mut |record| {
+                        let frame = graphite_schema::encode_record(record)?;
+                        digest.update((frame.len() as u64).to_be_bytes());
+                        digest.update(frame);
+                        Ok(())
+                    })
+                    .unwrap();
+                digest.finalize()
+            };
+            assert_eq!(
+                checksum(&legacy),
+                checksum(&compact),
+                "{legacy_id} {:?}",
+                family.definition.id
+            );
+            rows += family.count;
+        }
+        let checksum_qualifications = |store: &FactStore| {
+            let mut digest = Sha256::new();
+            let count = store
+                .scan_qualification_controlled(&(), &mut |item| {
+                    let frame = graphite_schema::qualification::encode_item(item)?;
+                    digest.update((frame.len() as u64).to_be_bytes());
+                    digest.update(frame);
+                    Ok(())
+                })
+                .unwrap()
+                .unwrap();
+            (count, digest.finalize())
+        };
+        let (count, digest) = checksum_qualifications(&legacy);
+        assert_eq!(
+            (count, digest),
+            checksum_qualifications(&compact),
+            "{legacy_id}"
+        );
+        qualified += count;
+        eprintln!("validated fresh compact JVM output for {legacy_id}");
+    }
+    assert_eq!(rows, 1_596_342);
+    assert!(qualified > 0);
+    eprintln!(
+        "verified {rows} complete typed facts and {qualified} qualifications across 64 graphs"
+    );
 }

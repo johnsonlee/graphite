@@ -688,8 +688,7 @@ public nonisolated struct GraphiteIRTrailer: Sendable {
   /// Clears the value of `qualificationCount`. Subsequent reads from it will return its default value.
   public mutating func clearQualificationCount() {self._qualificationCount = nil}
 
-  /// Canonical fact count. Readers also accept historical v2/v3 field 4 VARINT counts;
-  /// field 4 LENGTH_DELIMITED remains completeness. Conflicting aliases are invalid.
+  /// Fact count uses field 6; field 4 is completeness.
   public var factCount: UInt64 {
     get {_factCount ?? 0}
     set {_factCount = newValue}

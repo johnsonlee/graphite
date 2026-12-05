@@ -1,5 +1,6 @@
 //! Captured file objects survive removal and replacement of their directory generation.
 use super::{map_file, Bytes};
+use crate::component_digest::ComponentDigest;
 use crate::container::{Manifest, ManifestEntry, MANIFEST_NAME};
 use same_file::Handle;
 use sha2::{Digest, Sha256};
@@ -530,29 +531,19 @@ impl DirectorySnapshot {
             if !entry.fingerprinted || name == MANIFEST_NAME {
                 continue;
             }
-            let mut sha = HashWriter(Sha256::new());
+            let mut sha = ComponentDigest::new()?;
             let size = entry.backing.copy_to(&mut sha)?;
             manifest.entries.insert(
                 name.clone(),
                 ManifestEntry {
                     size,
-                    sha256: crate::container::hex(&sha.0.finalize()),
+                    sha256: crate::container::hex(&sha.finish()?),
                 },
             );
         }
         Ok(crate::container::hex(&Sha256::digest(
             manifest.render().as_bytes(),
         )))
-    }
-}
-struct HashWriter(Sha256);
-impl Write for HashWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.update(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }
 fn changed() -> io::Error {

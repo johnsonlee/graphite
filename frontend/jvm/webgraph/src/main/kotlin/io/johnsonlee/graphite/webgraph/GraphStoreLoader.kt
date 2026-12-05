@@ -92,7 +92,9 @@ internal fun loadMappedGraph(
     val (nodeDataVersion, nodeCount) = readGraphNodeDataHeader(dir)
     val metadataFile = dir.resolve(GraphStore.METADATA_FILE)
     val forwardFuture = CompletableFuture.supplyAsync { BVGraph.load(dir.resolve(GraphStore.FORWARD_GRAPH).toString()) }
-    val stringTableFuture = CompletableFuture.supplyAsync { StringTable.load(dir, DeclaredTypeStore.needsSerializedStrings(dir)) }
+    val stringTableFuture = CompletableFuture.supplyAsync {
+        StringTable.loadMapped(dir, DeclaredTypeStore.needsSerializedStrings(dir))
+    }
     val nodeIndexFuture = CompletableFuture.supplyAsync { readMappedNodeIndex(dir) }
     val labelsFuture = CompletableFuture.supplyAsync { BinIO.loadBytes(dir.resolve(GraphStore.LABELS_FILE).toString()) }
     val methodCountFuture = CompletableFuture.supplyAsync { readPersistedMetadataMethodCount(metadataFile) }

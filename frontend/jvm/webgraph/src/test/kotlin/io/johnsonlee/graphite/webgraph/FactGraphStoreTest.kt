@@ -361,6 +361,8 @@ class FactGraphStoreTest {
             val source = System.getenv("GRAPHITE_JVM_FACT_FIXTURE_OUT")?.let(Path::of) ?: dir.resolve("source")
             V3Fixture.write(source.resolveSibling("${source.fileName}.v3"))
             GraphStore.factSink(graph, source, producer).submit(sample())
+            val catalogue = FactJson.read(Files.readAllBytes(source.resolve(FACT_CATALOG))).asJsonObject
+            assertEquals(COMPACT_RECORD_CATALOG_VERSION, catalogue.get("version").asInt)
             val manifest = assertNotNull(GraphManifest.read(source))
             val files = Files.list(source).use { entries ->
                 entries.filter(Files::isRegularFile).map { it.fileName.toString() }.toList().toSet()
@@ -451,8 +453,12 @@ class FactGraphStoreTest {
                 val content = Files.readAllBytes(payload)
                 Files.write(payload, content.copyOf(content.size - 1))
                 assertFails { GraphStore.save(pinned, dir.resolve("failed")) }
-                val alternate = String(content, Charsets.ISO_8859_1).replace("interchange-output", "interchange-outpux")
+                // The node reference retains an explicit base binding in both encodings.
+                val binding = factBaseBinding(base)
+                val wrongBinding = binding.dropLast(1) + if (binding.last() == '0') '1' else '0'
+                val alternate = String(content, Charsets.ISO_8859_1).replace(binding, wrongBinding)
                     .toByteArray(Charsets.ISO_8859_1)
+                assertFalse(alternate.contentEquals(content))
                 // Change a syntactically valid field without changing frame length or scope.
                 val typed = String(content, Charsets.ISO_8859_1).replace(""""id":"r"""", """"id":"s"""").toByteArray(Charsets.ISO_8859_1)
                 Files.write(payload, typed)
@@ -466,8 +472,8 @@ class FactGraphStoreTest {
                 assertFails { GraphStore.save(pinned, dir.resolve("wrong-generation")) }
                 assertFalse(Files.exists(dir.resolve("failed")))
                 val future = FactJson.read(catalogue).asJsonObject.also {
-                    it.addProperty("version", 4)
-                    it.addProperty("new_wire_feature", "v4")
+                    it.addProperty("version", COMPACT_RECORD_CATALOG_VERSION + 1)
+                    it.addProperty("new_wire_feature", "future")
                 }
                 val bytes = future.toString().toByteArray()
                 Files.write(base.resolve(FACT_CATALOG), bytes)

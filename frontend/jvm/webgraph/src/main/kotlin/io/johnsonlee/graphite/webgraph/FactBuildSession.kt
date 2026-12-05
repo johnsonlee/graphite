@@ -59,6 +59,7 @@ internal class SpoolingFactBuildSession(
     private var qualifications: QualificationSubmission? = null
     private val applicability = mutableListOf<ProjectionApplicability>()
     private val projections = mutableListOf<PublishedProjection>()
+    private val encodeRecord = FactJson.canonicalRecordEncoder()
     private var open = true
 
     override fun declareQualification(inventory: QualificationInventory) {
@@ -97,7 +98,7 @@ internal class SpoolingFactBuildSession(
         val frozen = FactWireReader.definition(FactJson.read(FactJson.bytes(FactWire.definition(definition))))
         val old = families[frozen.id]
         if (old == null) {
-            families[frozen.id] = Submission(frozen, directory.resolve(families.size.toString()))
+            families[frozen.id] = Submission(frozen, directory.resolve(families.size.toString()), encodeRecord)
         } else require(old.definition == frozen) { "Conflicting producer definition: ${definition.id}" }
     }
 
@@ -111,15 +112,17 @@ internal class SpoolingFactBuildSession(
     override fun emit(record: FactRecord) {
         checkOpen()
         val submission = families.getValue(record.reference.definition)
-        submission.definition.validateShape(record)
-        try {
-            if (active.put(submission, Unit) == null && active.size > MAX_OPEN_SPOOLS) {
-                active.keys.iterator().let { oldest -> oldest.next().close(); oldest.remove() }
+        submission.withCapturedRecord(record) { captured ->
+            submission.definition.validateShape(captured)
+            try {
+                if (active.put(submission, Unit) == null && active.size > MAX_OPEN_SPOOLS) {
+                    active.keys.iterator().let { oldest -> oldest.next().close(); oldest.remove() }
+                }
+                submission.append(captured, normalize)
+            } catch (failure: java.io.IOException) {
+                abort()
+                throw failure
             }
-            submission.append(normalize.record(record))
-        } catch (failure: java.io.IOException) {
-            abort()
-            throw failure
         }
     }
 
@@ -173,24 +176,17 @@ internal class SpoolingFactBuildSession(
             override val coverage = coverage
             override val runs = history.toList()
             override fun records(family: DefinitionId) =
-                framedFacts(families.getValue(family).path, declared.getValue(family), sealed.getValue(family), LOCAL_RECORDS)
+                families.getValue(family).records(declared.getValue(family), sealed.getValue(family).replay)
         }
         val digest = factDigest()
         digest.update("graphite.producer-output.v1\u0000".toByteArray())
         digest.component(canonicalBytes(FactWire.spec(metadata)))
         // Hash one digest per framed family in definition-ID order, including empty families.
-        sealed.values.forEach { digest.component(java.util.HexFormat.of().parseHex(it.sha256)) }
+        sealed.values.forEach { digest.component(java.util.HexFormat.of().parseHex(it.producerHash)) }
         qSeal?.let { digest.component(java.util.HexFormat.of().parseHex(it.sha256)) }
-        val scope = "graphite-output-v1:${digest.digest().factHex()}"
-        val bind = LocalDomains(LOCAL_RECORDS, LOCAL_NODES, scope, binding)
-        return object : FactDataset by metadata {
-            override val scope = scope
-            override val projectionApplicability = metadata.projectionApplicability.map { it.copy(scope = scope) }
-            override val projections = metadata.projections.map(bind.qualification::projection)
-            override fun qualificationItems() = metadata.qualificationItems().map(bind.qualification::item)
-            override val coverage = metadata.coverage.map { it.copy(scope = scope) }
-            override fun records(family: DefinitionId) = metadata.records(family).map(bind::record)
-        }
+        val scope = PRODUCER_SCOPE_PREFIX + digest.digest().factHex()
+        val payloads = sealed.mapNotNull { (id, seal) -> seal.prepared?.let { id to it } }.toMap()
+        return FinishedFactDataset(metadata, scope, payloads)
     }
 
     private fun checkOpen() {
@@ -208,28 +204,93 @@ internal class SpoolingFactBuildSession(
         }
     }
 
-    private class Submission(val definition: FactDefinition, val path: Path) : AutoCloseable {
-        private val digest = factDigest()
+    private data class SpoolSeal(val replay: FactSeal, val producerHash: String, val prepared: PreparedFactPayload?)
+
+    private class Submission(
+        val definition: FactDefinition, private val path: Path, private val encode: (Map<String, Any?>) -> ByteArray
+    ) : AutoCloseable {
+        private val flat = FlatFactSpool.forDefinition(definition)
+        private var flatRoles = flat?.let { LinkedHashMap<String, FactValue>(definition.roles.size) }
+        private val encodeFlatIdentity = flat?.let { layout ->
+            FactJson.recordEncoder<FactRecord> { row, output -> layout.writeCanonical(row, output, LOCAL_RECORDS) }
+        }
+        private val encodeCompact = flat?.let { FactJson.recordEncoder(it::writeCompact) }
+        private val codec = flat?.let { CompactFactRecord(LOCAL_RECORDS, definition, REPRESENTATIVE_OUTPUT_SCOPE) }
+        private val replayDigest = factDigest()
+        private val producerDigest = flat?.let { factDigest() }
+        private val prefix = ByteBuffer.allocate(Int.SIZE_BYTES)
+        private var allCompact = flat != null
         private var output: DataOutputStream? = null
         init { Files.createFile(path) }
         var expected = 0uL
         private var actual = 0uL
 
 
-        fun append(record: FactRecord) {
+        inline fun withCapturedRecord(record: FactRecord, consume: (FactRecord) -> Unit) {
+            if (flat == null) {
+                consume(record)
+                return
+            }
+            val reusable = flatRoles
+            val roles = reusable ?: LinkedHashMap(definition.roles.size)
+            // A caller-provided Map can reenter emit while its entries are being read.
+            flatRoles = null
+            try {
+                for ((name, value) in record.roles) {
+                    require(name in definition.roles) { "Unknown role: $name" }
+                    roles[name] = value
+                }
+                consume(record.copy(roles = roles))
+            } finally {
+                roles.clear()
+                flatRoles = reusable
+            }
+        }
+
+        fun append(record: FactRecord, domains: LocalDomains) {
+            // Flat rows contain only text and direct references. Check their original scope
+            // before writing the local scope, without copying each reference.
+            val spoolRecord = if (flat == null) domains.record(record) else {
+                domains.checkFlatRecord(record, flat.localReferences)
+                record
+            }
             require(actual < expected) { "Row exceeds expected source count for ${definition.id}" }
-            val bytes = FactWire.encodeRecord(record, ::canonicalBytes)
+            val canonical = encodeFlatIdentity?.invoke(spoolRecord) ?: FactWire.encodeRecord(spoolRecord, encode)
+            val bytes = if (flat == null) canonical else compactFrame(spoolRecord, canonical)
             val stream = output ?: DataOutputStream(DigestOutputStream(
-                Files.newOutputStream(path, java.nio.file.StandardOpenOption.APPEND).buffered(), digest)).also { output = it }
+                Files.newOutputStream(path, java.nio.file.StandardOpenOption.APPEND).buffered(), replayDigest)).also { output = it }
             stream.writeInt(bytes.size)
             stream.write(bytes)
             actual++
         }
 
-        fun seal(): FactSeal {
+        private fun compactFrame(record: FactRecord, canonical: ByteArray): ByteArray {
+            val digest = requireNotNull(producerDigest)
+            digest.update(prefix.clear().putInt(canonical.size).array())
+            digest.update(canonical)
+            val bytes = requireNotNull(encodeCompact)(record)
+            val layout = requireNotNull(flat)
+            val presentRoles = record.roles.takeIf { layout.hasOptionalReference }
+            if (requireNotNull(codec).withinExpansionLimit(bytes.size, layout.localReferences, presentRoles)) {
+                return bytes
+            }
+            allCompact = false
+            return canonical
+        }
+
+        fun seal(): SpoolSeal {
             require(actual == expected) { "Missing declared rows for ${definition.id}" }
             close()
-            return FactSeal(Files.size(path), digest.digest().factHex())
+            val replay = FactSeal(Files.size(path), replayDigest.digest().factHex())
+            val prepared = if (allCompact) PreparedFactPayload(path, definition, actual, replay) else null
+            return SpoolSeal(replay, producerDigest?.digest()?.factHex() ?: replay.sha256, prepared)
+        }
+
+        fun records(entry: FamilyInventory, seal: FactSeal): Sequence<FactRecord> {
+            val decoder = codec ?: return framedFacts(path, entry, seal, LOCAL_RECORDS)
+            return framedItems(path, entry.count, seal) { bytes ->
+                decoder.decode(bytes).let { it.copy(roles = it.roles.toSortedMap()) }
+            }
         }
 
         override fun close() {
@@ -239,6 +300,46 @@ internal class SpoolingFactBuildSession(
     }
 }
 
+/** Only the finished session can supply bytes previously encoded in the publication format. */
+internal fun FactDataset.copyPreparedPayload(family: FamilyInventory, binding: String, target: Path): FactSeal? =
+    (this as? FinishedFactDataset)?.copyPayload(family, binding, target)
+
+private class FinishedFactDataset(
+    private val metadata: FactDataset,
+    override val scope: String,
+    private val payloads: Map<DefinitionId, PreparedFactPayload>
+) : FactDataset by metadata {
+    private val bind = LocalDomains(LOCAL_RECORDS, LOCAL_NODES, scope, metadata.baseBinding)
+    override val projectionApplicability = metadata.projectionApplicability.map { it.copy(scope = scope) }
+    override val projections = metadata.projections.map(bind.qualification::projection)
+    override val coverage = metadata.coverage.map { it.copy(scope = scope) }
+    override fun qualificationItems() = metadata.qualificationItems().map(bind.qualification::item)
+    override fun records(family: DefinitionId) = metadata.records(family).map(bind::record)
+
+    fun copyPayload(family: FamilyInventory, binding: String, target: Path): FactSeal? =
+        if (baseBinding == binding) payloads[family.definition.id]?.copyTo(family, target) else null
+}
+
+private class PreparedFactPayload(
+    private val path: Path,
+    definition: FactDefinition,
+    private val count: ULong,
+    private val seal: FactSeal
+) {
+    private val declaration = canonicalBytes(FactWire.definition(definition))
+
+    fun copyTo(family: FamilyInventory, target: Path): FactSeal? {
+        if (family.count != count || !declaration.contentEquals(canonicalBytes(FactWire.definition(family.definition)))) return null
+        Files.copy(path, target)
+        // The caller verifies the staged bytes against this original seal before publishing.
+        return seal
+    }
+}
+
+private const val PRODUCER_SCOPE_PREFIX = "graphite-output-v1:"
+private const val SHA256_HEX_LENGTH = 64
+// ASCII hexadecimal has a fixed JSON-encoded width for every final producer scope.
+private val REPRESENTATIVE_OUTPUT_SCOPE = PRODUCER_SCOPE_PREFIX + "0".repeat(SHA256_HEX_LENGTH)
 private const val DEFAULT_MAP_LOAD_FACTOR = 0.75f
 private const val MAX_OPEN_SPOOLS = 16
 private const val LOCAL_RECORDS = "graphite.session.local-records"
@@ -259,9 +360,21 @@ private class LocalDomains(val from: String, val fromNodes: String, val to: Stri
         return n.copy(scope = toNodes)
     }
 
-    private fun ref(ref: RecordRef): RecordRef {
+    private fun checkScope(ref: RecordRef) {
         require(ref.scope == from) { "Reference outside the producer's declared scope: ${ref.scope}" }
+    }
+
+    private fun ref(ref: RecordRef): RecordRef {
+        checkScope(ref)
         return ref.copy(scope = to)
+    }
+
+    fun checkFlatRecord(record: FactRecord, references: Set<String>) {
+        checkScope(record.reference)
+        for (name in references) {
+            val value = record.roles[name] ?: continue
+            checkScope((value as FactValue.Ref).reference)
+        }
     }
 
     fun record(record: FactRecord) = record.copy(reference = ref(record.reference), roles = record.roles.mapValues { value(it.value) })

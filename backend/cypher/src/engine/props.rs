@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 mod public_bindings;
 mod relationship_fields;
+mod selected;
 pub(super) use public_bindings::{
     declaration_bearing, property_may_exist, ELEMENT_ID_PROPERTY, GRAPH_ID_PROPERTY,
     QUALIFIED_ID_PROPERTY,
@@ -122,39 +123,19 @@ pub(super) fn has_declared_node_type(g: &Graph, node: &Node) -> bool {
 /// Declaration-bearing nodes have two possible key sets. Reading those sets
 /// requires member binding, never rendering or expanding the bound type tree.
 pub fn node_keys(g: &Graph, node: &Node) -> Vec<String> {
-    match &node.kind {
-        NodeKind::Field {
-            declaring_class,
-            name,
-            field_type,
-            ..
-        } => {
-            for id in [name, field_type, declaring_class] {
-                let _ = g.str(*id);
-            }
-        }
-        NodeKind::Parameter {
-            method, param_type, ..
-        } => {
-            let _ = g.str(*param_type);
-            check_method_signature_strings(g, method);
-        }
-        NodeKind::Return {
-            method,
-            actual_type,
-        } => {
-            check_method_signature_strings(g, method);
-            if let Some(id) = actual_type {
-                let _ = g.str(*id);
-            }
-        }
-        _ => return node_properties(g, node).into_keys().collect(),
-    };
-    let mut keys: Vec<String> = public_bindings::declared_base_keys(node.tag())
+    let mut keys: Vec<String> = public_bindings::node_base_keys(node.tag())
         .iter()
         .map(|key| (*key).to_owned())
         .collect();
-    if has_declared_node_type(g, node) {
+    if let NodeKind::Annotation { values, .. } = &node.kind {
+        for (id, _) in values {
+            let key = g.str(*id);
+            if !keys.iter().any(|existing| existing == key) {
+                keys.push(key.to_owned());
+            }
+        }
+    }
+    if declaration_bearing(node) && has_declared_node_type(g, node) {
         keys.extend(
             DECLARATION_PROPERTIES
                 .iter()
@@ -162,14 +143,6 @@ pub fn node_keys(g: &Graph, node: &Node) -> Vec<String> {
         );
     }
     keys
-}
-
-fn check_method_signature_strings(g: &Graph, method: &MethodDesc) {
-    let _ = g.str(method.declaring_class);
-    let _ = g.str(method.name);
-    for parameter in &method.parameter_types {
-        let _ = g.str(*parameter);
-    }
 }
 
 fn declared_node_property(g: &Graph, node: &Node, key: &str) -> Value {
@@ -422,3 +395,30 @@ mod tests;
 #[cfg(test)]
 #[path = "method_map_tests.rs"]
 mod method_map_tests;
+
+/// Validate exactly the dictionary entries dereferenced by this projection.
+pub(super) fn check_property(
+    ex: &super::Executor,
+    reference: crate::value::NodeRef,
+    node: &Node,
+    key: &str,
+) -> crate::CypherResult<()> {
+    let mut read = selected::SelectedRead::new(ex, reference);
+    public_bindings::check_property_dependencies(node, key, &mut read)?;
+    ex.cancel.integrity_checkpoint()
+}
+
+pub(super) fn check_keys(
+    ex: &super::Executor,
+    reference: crate::value::NodeRef,
+    node: &Node,
+) -> crate::CypherResult<()> {
+    let mut read = selected::SelectedRead::new(ex, reference);
+    if let NodeKind::Annotation { values, .. } = &node.kind {
+        for (key, _) in values {
+            read.string(*key)?;
+        }
+    }
+    read.declaration(node)?;
+    ex.cancel.integrity_checkpoint()
+}

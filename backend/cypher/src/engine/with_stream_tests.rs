@@ -261,7 +261,7 @@ fn real_declared_access_and_aliased_getters_keep_later_source_failures() {
 }
 
 #[test]
-fn late_invalid_scalar_sids_report_integrity_even_before_zero_limit() {
+fn consumed_scalar_sids_fail_but_zero_and_unread_later_sources_succeed() {
     let Some(sources) = sources() else { return };
     let source = std::env::var_os("GRAPHITE_INDEX_FIXTURE")
         .or_else(|| std::env::var_os("GRAPHITE_TYPES_FIXTURE"))
@@ -339,9 +339,20 @@ fn late_invalid_scalar_sids_report_integrity_even_before_zero_limit() {
                     Executor::new(inputs.clone(), true).execute_clauses(clauses, None)
                 }))
             };
+            if first_bad && limit > 0 {
+                assert_eq!(
+                    integrity_error(run(&clauses)),
+                    integrity_error(run(&reference(&clauses)))
+                );
+            } else {
+                assert_eq!(run(&clauses).unwrap().unwrap().rows.len(), limit);
+            }
+            let complete =
+                parse("MATCH (n:CallSite) WITH n.caller_class AS c WHERE c IS NOT NULL RETURN c")
+                    .unwrap();
             assert_eq!(
-                integrity_error(run(&clauses)),
-                integrity_error(run(&reference(&clauses)))
+                integrity_error(run(&complete)),
+                integrity_error(run(&reference(&complete)))
             );
         }
     }

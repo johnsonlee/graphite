@@ -25,14 +25,10 @@ internal fun factSeal(path: Path): FactSeal {
     return FactSeal(bytes, digest.digest().factHex())
 }
 
-internal fun factBaseBinding(dir: Path): String {
-    val components = listOf(
-        "forward.graph", ForwardProperties.FILE_NAME, "graph.branchdefs", "graph.callsite-ordinals", "graph.comparisons",
-        "graph.completeness", "graph.labels", "graph.metadata", "graph.nodedata", "graph.nodeoffsets",
-        "graph.resources", "graph.strings", "graph.types"
-    )
-    val required = setOf("forward.graph", ForwardProperties.FILE_NAME, "graph.labels", "graph.metadata", "graph.nodedata",
-        "graph.strings")
+internal fun factBaseBinding(dir: Path, sealOf: ((Path) -> FactSeal)? = null): String =
+    if (sealOf == null) withFactFileSeals { bindFactBase(dir, it) } else bindFactBase(dir, sealOf)
+
+private fun bindFactBase(dir: Path, sealOf: (Path) -> FactSeal): String {
     val digest = factDigest()
     DataOutputStream(DigestOutputStream(OutputStream.nullOutputStream(), digest)).use { output ->
         val version = if (Files.notExists(dir.resolve(NODE_OFFSETS_FILE))) {
@@ -40,15 +36,15 @@ internal fun factBaseBinding(dir: Path): String {
             2
         } else 1
         output.write("graphite.fact-base.v$version\u0000".toByteArray())
-        for (name in components) {
+        for ((name, required) in FACT_BASE_COMPONENTS) {
             output.writeInt(name.length)
             output.writeBytes(name)
             val path = dir.resolve(name)
             if (Files.notExists(path)) {
-                require(name !in required) { "Missing fact base component: $name" }
+                require(!required) { "Missing fact base component: $name" }
                 output.writeByte(0)
             } else {
-                val seal = factSeal(path)
+                val seal = sealOf(path)
                 output.writeByte(1)
                 output.writeLong(seal.bytes)
                 output.write(HexFormat.of().parseHex(seal.sha256))

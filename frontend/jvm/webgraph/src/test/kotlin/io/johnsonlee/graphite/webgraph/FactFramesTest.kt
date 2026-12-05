@@ -6,6 +6,7 @@ import java.io.EOFException
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.HexFormat
 import kotlin.test.Test
@@ -61,6 +62,26 @@ class FactFramesTest {
             Files.write(path, frames(values.take(2)))
             assertFailsWith<EOFException> { items.next() }
             assertEquals(2, decoded)
+        }
+    }
+
+    @Test
+    fun truncationDuringDecodeRejectsTheBatchBeforeYield() {
+        val values = listOf(byteArrayOf(7), byteArrayOf(8))
+        val complete = frames(values)
+        withPayload(complete) { path, seal ->
+            val items = framedItems(path, 2uL, seal) { bytes ->
+                if (bytes.contentEquals(values.last())) {
+                    Files.newByteChannel(path, StandardOpenOption.WRITE).use { channel ->
+                        channel.truncate(complete.size.toLong() - 1)
+                    }
+                }
+                bytes
+            }.iterator()
+            val failure = assertFailsWith<IllegalArgumentException> { items.hasNext() }
+            assertEquals("Fact payload length changed during the batch", failure.message)
+            Files.write(path, complete)
+            assertEquals(values.size, framedItems(path, 2uL, seal) { it }.count())
         }
     }
 

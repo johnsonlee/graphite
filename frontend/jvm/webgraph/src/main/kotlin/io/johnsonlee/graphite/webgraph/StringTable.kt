@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicReferenceArray
 
 /**
  * A string table backed by [FrontCodedStringList] (LAW/dsiutils).
@@ -27,8 +28,12 @@ internal class StringTable private constructor(
     private val list: FrontCodedStringList,
     private val indexMap: Map<String, Int>?,
     contentIdentity: ByteArray?,
-    serializedDigest: Lazy<ByteArray>?
+    serializedDigest: Lazy<ByteArray>?,
+    cacheDecodedStrings: Boolean = false
 ) {
+    private class DecodedString(val index: Int, val value: String)
+    private val decodedStrings = if (cacheDecodedStrings) AtomicReferenceArray<DecodedString>(DECODED_STRING_SLOTS) else null
+
 
     /** SHA-256 of the serialized file, available when the table was built or loaded for a shared-string type table. */
     private val serializedIdentity = serializedDigest
@@ -72,15 +77,35 @@ internal class StringTable private constructor(
     /**
      * Returns the string at the given [index].
      */
-    fun get(index: Int): String = list.get(index).toString()
+    fun get(index: Int): String {
+        integrity(index in 0 until size()) { "String reference $index outside dictionary of size ${size()}" }
+        val cache = decodedStrings ?: return list.get(index).toString()
+        val slot = index and (DECODED_STRING_SLOTS - 1)
+        val cached = cache.get(slot)
+        return if (cached?.index == index) {
+            cached.value
+        } else {
+            val value = list.get(index).toString()
+            if (value.length <= DECODED_STRING_MAX_CHARS) {
+                cache.set(slot, DecodedString(index, value))
+            }
+            value
+        }
+    }
 
     /** Decodes into a reusable buffer for allocation-sensitive table scans. */
-    internal fun get(index: Int, target: MutableString) = list.get(index, target)
+    internal fun get(index: Int, target: MutableString) {
+        integrity(index in 0 until size()) { "String reference $index outside dictionary of size ${size()}" }
+        list.get(index, target)
+    }
 
     /**
      * Returns the number of strings in the table.
      */
     fun size(): Int = list.size
+
+    /** Recompute from the retained dictionary rather than accepting a persisted identity assertion. */
+    internal fun checkedContentIdentity(workConsumer: GraphWorkConsumer?): ByteArray = semanticContentIdentity(list, workConsumer)
 
     /** Stable semantic identity of every ordered string-table entry. */
     internal fun contentIdentity(workConsumer: GraphWorkConsumer? = null): ByteArray {
@@ -99,6 +124,11 @@ internal class StringTable private constructor(
         private const val FILE_NAME = "graph.strings"
         internal const val CONTENT_IDENTITY_FILE_NAME = "graph.strings.identity"
         private const val CONTENT_IDENTITY_BYTES = 32
+
+        // Mapped node scans revisit method names and descriptors. Bound the
+        // retained values per graph independently of dictionary cardinality.
+        private const val DECODED_STRING_SLOTS = 256
+        private const val DECODED_STRING_MAX_CHARS = 128
 
         /**
          * Build a [StringTable] from a collection of strings and persist it to disk.
@@ -130,7 +160,13 @@ internal class StringTable private constructor(
         /**
          * Load a previously persisted [StringTable] from disk.
          */
-        fun load(dir: Path, verifySerializedDigest: Boolean = false): StringTable {
+        fun load(dir: Path, verifySerializedDigest: Boolean = false): StringTable =
+            loadTable(dir, verifySerializedDigest, cacheDecodedStrings = false)
+
+        fun loadMapped(dir: Path, verifySerializedDigest: Boolean): StringTable =
+            loadTable(dir, verifySerializedDigest, cacheDecodedStrings = true)
+
+        private fun loadTable(dir: Path, verifySerializedDigest: Boolean, cacheDecodedStrings: Boolean): StringTable {
             val path = dir.resolve(FILE_NAME)
             val fcl = Files.newInputStream(path).use { BinIO.loadObject(it) as FrontCodedStringList }
             // The digest binds a shared-string type table to the file this list was decoded
@@ -144,7 +180,7 @@ internal class StringTable private constructor(
             val contentIdentity = dir.resolve(CONTENT_IDENTITY_FILE_NAME).takeIf(Files::isRegularFile)
                 ?.let(Files::readAllBytes)
                 ?.takeIf { identity -> identity.size == CONTENT_IDENTITY_BYTES }
-            return StringTable(fcl, null, contentIdentity, serializedDigest)
+            return StringTable(fcl, null, contentIdentity, serializedDigest, cacheDecodedStrings)
         }
 
         private fun semanticContentIdentity(strings: List<String>): ByteArray {

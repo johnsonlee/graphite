@@ -120,7 +120,10 @@ pub(crate) fn read_kind_bounded(
     })
 }
 
-pub(super) fn validate_fields(tag: u8, frame: &mut NodeFrame<'_>) -> Result<(), NodeDecodeError> {
+pub(super) fn validate_fields<const CHECK_REFERENCES: bool>(
+    tag: u8,
+    frame: &mut NodeFrame<'_, CHECK_REFERENCES>,
+) -> Result<(), NodeDecodeError> {
     match tag {
         TAG_INT_CONSTANT => {
             frame.cursor.skip(4)?;
@@ -196,6 +199,31 @@ pub(super) fn validate_fields(tag: u8, frame: &mut NodeFrame<'_>) -> Result<(), 
         other => return Err(NodeDecodeError::UnknownTag(other)),
     }
     Ok(())
+}
+
+#[inline]
+pub(super) fn legacy_method_frame_extent(frame: &[u8]) -> Option<usize> {
+    use super::frame::legacy_counted_field_end;
+    match *frame.get(NODE_HEADER_BYTES - 1)? {
+        TAG_LOCAL_VARIABLE | TAG_PARAMETER_NODE => {
+            let pos = NODE_HEADER_BYTES.checked_add(8)?;
+            let pos = legacy_counted_field_end(frame, pos, 8, 4)?;
+            Some(pos)
+        }
+        TAG_RETURN_NODE => {
+            let pos = legacy_counted_field_end(frame, NODE_HEADER_BYTES, 8, 4)?;
+            let pos = pos.checked_add(if *frame.get(pos)? == 0 { 1 } else { 5 })?;
+            Some(pos)
+        }
+        TAG_CALL_SITE_NODE => {
+            let pos = legacy_counted_field_end(frame, NODE_HEADER_BYTES, 8, 4)?;
+            let pos = legacy_counted_field_end(frame, pos, 8, 4)?;
+            let pos = pos.checked_add(8)?;
+            let pos = legacy_counted_field_end(frame, pos, 0, 0)?;
+            Some(pos)
+        }
+        _ => None,
+    }
 }
 
 // Method fields derive from TYPES["method"] in schema/legacy_semantic_projections.py.

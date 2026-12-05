@@ -3,6 +3,7 @@ package io.johnsonlee.graphite.webgraph
 import java.io.Writer
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
+import java.nio.charset.CharsetEncoder
 
 /** Buffer Gson's tokens without allocating an encoder or a temporary array for each token. */
 internal class FactJsonWriter : Writer() {
@@ -31,16 +32,27 @@ internal class FactJsonWriter : Writer() {
     override fun flush() = Unit
     override fun close() = Unit
 
-    fun bytes(): ByteArray {
-        val encoder = Charsets.UTF_8.newEncoder()
-        val output = ByteBuffer.allocate(minOf(FACT_ITEM_BYTES, count * MAX_BYTES_PER_CHAR))
+    fun reset() {
+        count = 0
+        if (chars.size > DEFAULT_BUFFER_SIZE) chars = CharArray(INITIAL_CAPACITY)
+    }
+
+    fun bytes(encoder: CharsetEncoder = Charsets.UTF_8.newEncoder(), scratch: ByteBuffer? = null): ByteArray {
+        val maximum = minOf(FACT_ITEM_BYTES, count * MAX_BYTES_PER_CHAR)
+        val output = if (scratch != null && maximum <= scratch.capacity()) {
+            scratch.clear().limit(maximum)
+        } else {
+            ByteBuffer.allocate(maximum)
+        }
         val encoded = encoder.encode(CharBuffer.wrap(chars, 0, count), output, true)
         if (!encoded.isUnderflow) {
             require(!encoded.isOverflow) { "Oversized fact JSON item" }
             encoded.throwException()
         }
         // UTF-8 has no shift state or trailing bytes to flush after end-of-input.
-        return output.array().let { if (output.position() == it.size) it else it.copyOf(output.position()) }
+        val data = output.array()
+        // Each record owns its bytes after the next call reuses the scratch buffer.
+        return if (output !== scratch && output.position() == data.size) data else data.copyOf(output.position())
     }
 
     private fun reserve(length: Int) {

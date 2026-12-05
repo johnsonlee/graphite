@@ -1,10 +1,12 @@
 package io.johnsonlee.graphite.graph
 
 import io.johnsonlee.graphite.core.FieldNode
+import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.IntConstant
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
+import io.johnsonlee.graphite.core.TypeDescriptor
 import preservation.abi.OldApiCalls
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -12,6 +14,28 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 
 class GraphWorkDefaultsTest {
+    @Test
+    fun `endpoint compatibility bridge preserves fallback values and callee identity`() {
+        val method = MethodDescriptor(TypeDescriptor("Example"), "run", emptyList(), TypeDescriptor("void"))
+        val call = CallSiteNode(NodeId(1), method, method, null, null, emptyList())
+        var reads = 0
+        val endpoint = object : RelationshipEndpoint {
+            override val id = call.id
+            override val type = CallSiteNode::class.java
+            override fun checkFrame() = Unit
+            override fun read(): Node { reads++; return call }
+        }
+        val api = RelationshipEndpoint::class.java
+        val bridge = Class.forName("${api.name}\$DefaultImpls")
+        val selected = bridge.getMethod("property", api, String::class.java, Function0::class.java)
+        val keys = bridge.getMethod("propertyKeys", api, List::class.java, List::class.java, Function0::class.java)
+        assertEquals("value", selected.invoke(null, endpoint, "name", { "value" }))
+        assertEquals(listOf("fallback"), keys.invoke(null, endpoint, listOf("id"), emptyList<String>(), { listOf("fallback") }))
+        assertEquals(0, reads)
+        assertSame(method, bridge.getMethod("callSiteCallee", api).invoke(null, endpoint))
+        assertEquals(1, reads)
+    }
+
     @Test
     fun `work aware extensions refuse graphs without capabilities without charging`() {
         val graph = DefaultGraph.Builder().addNode(IntConstant(NodeId(1), 7)).build()

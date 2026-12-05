@@ -56,7 +56,7 @@ class NodeRecordSchemaTest {
      * not: every tagged value, an absent and a present case of every optional field, empty lists. The Rust test expects the
      * same values.
      */
-    private val samples: List<Node> = listOf(
+    internal val samples: List<Node> = listOf(
         IntConstant(NodeId(0), -42),
         StringConstant(NodeId(1), "hello"),
         LongConstant(NodeId(2), 1234567890123L),
@@ -370,7 +370,7 @@ class NodeRecordSchemaTest {
     @Test
     fun `the required files are the ones the schema lists`() {
         val listed = javaClass.getResourceAsStream("/graph-files.txt")!!.bufferedReader().readLines()
-            .map(String::trim).filter { it.startsWith("required ") }.map { it.removePrefix("required ") }
+            .map(String::trim).filter { it.startsWith("required ") }.map { it.removePrefix("required ").substringBefore(' ') }
         assertEquals(listed, GraphManifest.REQUIRED_FILES)
     }
 

@@ -1236,7 +1236,7 @@ impl Executor {
         // Provenance completion runs as a targeted second pass where it can, so the
         // first pass may stop at the limit like any other.
         let targeted = distinct_provenance
-            .then(|| provenance_property(items))
+            .then(|| provenance_property(items, &names))
             .flatten();
         let needs_all = shape.order.is_some() || (distinct_provenance && targeted.is_none());
         // The baseline streams `MATCH .. WHERE .. RETURN DISTINCT .. ORDER BY .. LIMIT n`
@@ -1253,17 +1253,60 @@ impl Executor {
                     .iter()
                     .any(|it| matches!(&it.expr, Expr::Variable(v) if v == "*"))
             });
-        let mut consume = |row: Row| -> CypherResult<bool> {
-            let projected = project_row(
+        let scalar_projection = if distinct_provenance
+            && shape.order.is_none()
+            && matches!(rows.as_slice(), [row] if row.is_empty())
+            && !self.has_work_budget()
+        {
+            scan.as_ref().and_then(|plan| {
+                let keys = simple_property_keys(items?, plan.variable())?;
+                let fields: Vec<_> = keys
+                    .iter()
+                    .map(|key| super::scan::RawField::of(key, self.cross))
+                    .collect();
+                ((2..=4).contains(&fields.len())
+                    && fields.iter().all(|field| field.is_call_site_string()))
+                .then_some((plan.variable(), fields))
+            })
+        } else {
+            None
+        };
+        let project = |row: &Row, columns: &mut Vec<String>| -> CypherResult<Row> {
+            if let Some((variable, fields)) = &scalar_projection {
+                if let Some(Value::Node(node)) = crate::semantics::short_get(row, variable) {
+                    if let Some(strings) = super::scan::checked_call_site_projection(self, *node)? {
+                        let bound = self.graph(node.source).strings().len();
+                        // Use the evaluator's deferred error path when a selected ID is invalid.
+                        if fields.iter().all(|field| {
+                            (field.call_site_sid(strings).expect("string field") as usize) < bound
+                        }) {
+                            let values = super::scan::call_site_projection_values(
+                                self, *node, fields, strings,
+                            );
+                            let mut out = Row::with_capacity(names.len() + 1);
+                            for (name, value) in names.iter().zip(values) {
+                                out.insert(name.clone(), value);
+                            }
+                            copy_projection_metadata(row, &mut out);
+                            self.cancel.integrity_checkpoint()?;
+                            return Ok(out);
+                        }
+                    }
+                }
+            }
+            project_row(
                 ev,
-                &row,
+                row,
                 items,
                 &names,
                 shape.order.as_deref(),
                 shape.distinct,
                 order_before_distinct,
-                &mut columns,
-            )?;
+                columns,
+            )
+        };
+        let mut consume = |row: Row| -> CypherResult<bool> {
+            let projected = project(&row, &mut columns)?;
             if !accepts(&projected)? {
                 return Ok(true);
             }
@@ -1355,40 +1398,39 @@ impl Executor {
         // on every DISTINCT query whose distinct values were fewer than its LIMIT, and
         // those are most of them.
         if let Some((column, property, variable)) = targeted.filter(|_| cut_short) {
-            if let Some(filter) = selected_value_filter(&out, &column, &property, &variable) {
-                let combined = match shape.where_clause.clone() {
+            let combined = selected_value_filter(&out, &column, &property, &variable).map(
+                |filter| match shape.where_clause.clone() {
                     Some(w) => Expr::And(Box::new(w), Box::new(filter)),
                     None => filter,
-                };
-                let scan2 = super::scan::ScanPlan::build(patterns, Some(&combined));
-                let mut merge = |row: Row| -> CypherResult<bool> {
-                    let projected = project_row(
-                        ev,
-                        &row,
-                        items,
-                        &names,
-                        shape.order.as_deref(),
-                        shape.distinct,
-                        order_before_distinct,
-                        &mut columns,
-                    )?;
-                    if let Some(&at) = seen.get(&visible_key(&projected)) {
-                        merge_provenance(&mut out[at], &projected);
-                    }
-                    Ok(true)
-                };
-                for r in &seeds {
-                    self.stream_match(
-                        matcher,
-                        ev,
-                        r,
-                        patterns,
-                        Some(&combined),
-                        &scan2,
-                        &None,
-                        &mut merge,
-                    )?;
+                },
+            );
+            let narrowed_scan;
+            let (where_clause, scan, hop) = if let Some(combined) = combined.as_ref() {
+                narrowed_scan = super::scan::ScanPlan::build(patterns, Some(combined));
+                (Some(combined), &narrowed_scan, &None)
+            } else {
+                // The captured values cannot be expressed by the string filter.
+                // Replay the original matches to complete the selected rows' provenance.
+                (shape.where_clause.as_ref(), scan, hop)
+            };
+            let mut merge = |row: Row| -> CypherResult<bool> {
+                let projected = project(&row, &mut columns)?;
+                if let Some(&at) = seen.get(&visible_key(&projected)) {
+                    merge_provenance(&mut out[at], &projected);
                 }
+                Ok(true)
+            };
+            for r in &seeds {
+                self.stream_match(
+                    matcher,
+                    ev,
+                    r,
+                    patterns,
+                    where_clause,
+                    scan,
+                    hop,
+                    &mut merge,
+                )?;
             }
         }
         Ok((columns, out))
@@ -2017,50 +2059,17 @@ fn keep_projected(_: &Row) -> CypherResult<bool> {
     Ok(true)
 }
 
-/// Shape/schema admission alone cannot prove a CallSite getter total: a later
-/// source may contain a malformed record or out-of-range scalar string ID. Keep
-/// the same all-source certificate as WITH streaming before allowing early stop,
-/// including LIMIT 0. A failed proof restores the original eager WITH boundary.
+/// Selected-property readers validate each consumed row of the bounded prefix.
 fn validated_projected_filter_limit(
-    ex: &Executor,
+    _ex: &Executor,
     clauses: &[Clause],
     seeds: &[Row],
 ) -> CypherResult<Option<usize>> {
     let Some(limit) = projected_filter_limit(clauses, seeds) else {
         return Ok(None);
     };
-    let Clause::Match { patterns, .. } = &clauses[0] else {
-        unreachable!()
-    };
-    if matches!(resolve_node_class(&patterns[0].nodes[0].labels),
-        NodeClass::Tags(tags) if tags.as_slice() == [TAG_CALL_SITE_NODE])
-    {
-        for source in &ex.sources {
-            if !source
-                .graph
-                .call_site_scalar_records_valid(|| ex.cancel.check())?
-            {
-                return Ok(None);
-            }
-        }
-    } else {
-        let Clause::With {
-            items: Some(items), ..
-        } = &clauses[1]
-        else {
-            unreachable!()
-        };
-        // Other domains have no complete record/string certificate. Their raw
-        // getters can still fail on a later SID, so retain eager evaluation.
-        // The id getter only checks the bounded node-offset slot, without decoding
-        // a record or string; literals likewise need no property validation.
-        if items
-            .iter()
-            .any(|item| matches!(&item.expr, Expr::Property { key, .. } if key != "id"))
-        {
-            return Ok(None);
-        }
-    }
+    // A bounded prefix consumes only its requested rows. Selected-property
+    // readers validate those rows; unread siblings cannot invalidate the prefix.
     Ok(Some(limit))
 }
 
@@ -2377,12 +2386,7 @@ pub(super) fn project_row(
             }
         }
     }
-    if let Some(p) = row.get(INTERNAL_PROVENANCE_KEY) {
-        out.insert(INTERNAL_PROVENANCE_KEY.to_string(), p.clone());
-    }
-    if let Some(wt) = row.get(INTERNAL_WEIGHT_KEY) {
-        out.insert(INTERNAL_WEIGHT_KEY.to_string(), wt.clone());
-    }
+    copy_projection_metadata(row, &mut out);
     if !distinct || order_before_distinct {
         stash_order_values(ev, row, &mut out, order, columns)?;
     } else if let (crate::CypherDialect::OpenCypherM23, Some(order), Some(items)) =
@@ -2403,6 +2407,15 @@ pub(super) fn project_row(
         }
     }
     Ok(out)
+}
+
+fn copy_projection_metadata(row: &Row, out: &mut Row) {
+    if let Some(p) = row.get(INTERNAL_PROVENANCE_KEY) {
+        out.insert(INTERNAL_PROVENANCE_KEY.to_string(), p.clone());
+    }
+    if let Some(wt) = row.get(INTERNAL_WEIGHT_KEY) {
+        out.insert(INTERNAL_WEIGHT_KEY.to_string(), wt.clone());
+    }
 }
 
 struct AggCall {
@@ -3243,20 +3256,19 @@ fn order_rows(ev: &Evaluator, rows: Vec<Row>, items: &[OrderItem]) -> CypherResu
     Ok(keyed.into_iter().map(|(_, r)| r).collect())
 }
 
-/// The projected column a provenance second pass can filter on: the first item that is
-/// a plain `<variable>.<property>`, with its output column name.
-///
-/// Anything else — a function, a literal, an expression — cannot be turned back into a
-/// predicate over the graph, and those queries complete provenance by scanning instead.
-fn provenance_property(items: Option<&[ReturnItem]>) -> Option<(String, String, String)> {
-    for it in items? {
-        if let Expr::Property { expr, key } = &it.expr {
-            if let Expr::Variable(v) = expr.as_ref() {
-                let column = it
-                    .alias
-                    .clone()
-                    .unwrap_or_else(|| to_cypher_string(&it.expr));
-                return Some((column, key.clone(), v.clone()));
+/// Find a surviving projected property that the second pass can filter on.
+/// Projection is last-write-wins for repeated output names. If no surviving
+/// item is a plain property, provenance completion scans instead.
+fn provenance_property(
+    items: Option<&[ReturnItem]>,
+    names: &[String],
+) -> Option<(String, String, String)> {
+    for (index, (item, column)) in items?.iter().zip(names).enumerate() {
+        if let Expr::Property { expr, key } = &item.expr {
+            if let Expr::Variable(variable) = expr.as_ref() {
+                if !names[index + 1..].contains(column) {
+                    return Some((column.clone(), key.clone(), variable.clone()));
+                }
             }
         }
     }

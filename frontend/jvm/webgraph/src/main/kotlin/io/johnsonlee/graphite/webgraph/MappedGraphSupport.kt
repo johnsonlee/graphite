@@ -172,12 +172,14 @@ internal class BoundedStringMatcher(
     private val values = if (dense == null) ByteArray(capacity) else null
     private val actual = MutableString()
 
-    fun matches(stringId: Int): Boolean =
-        when (state(stringId)) {
+    fun matches(stringId: Int): Boolean {
+        integrity(stringId in 0 until stringCount) { "String reference $stringId outside dictionary of size $stringCount" }
+        return when (state(stringId)) {
             RAW_STRING_MATCH -> true
             RAW_STRING_MISS -> false
             else -> matchUncached(stringId)
         }
+    }
 
     private fun matchUncached(stringId: Int): Boolean {
         stringTable.get(stringId, actual)
@@ -611,6 +613,7 @@ internal fun trigramHash(value: String, position: Int): Int =
 
 /** Adapts a [ByteBuffer] as [DataInput] for node deserialization. No system calls -- reads directly from mapped memory. */
 internal class ByteBufferDataInput(private val buf: ByteBuffer, private var position: Int) : DataInput {
+    val currentPosition: Int get() = position
 
     override fun readFully(bytes: ByteArray) {
         readFully(bytes, 0, bytes.size)

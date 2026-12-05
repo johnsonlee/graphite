@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A schema evolution, rehearsed for real: one field added, compiled, and round-tripped.
 
-    rehearse-evolution.py [--jvm] [--keep]
+    rehearse-evolution.py [--jvm] [--gradle-offline] [--keep]
 
 `test_generate.py` shows that one schema line reaches the text of every generated codec.
 This runs it. In a copy of the Rust workspace it
@@ -32,6 +32,8 @@ Rust steps cannot show (review of #229: "evolved Kotlin is not compiled by this 
 
 The copy lives under the workspace's `target/` so its builds are reused between runs;
 `--keep` leaves the sources in place for inspection.
+Use `--gradle-offline` with `--jvm` after a normal JVM build has resolved dependencies
+into the same Gradle user home.
 """
 import os
 import json
@@ -212,6 +214,7 @@ def clear_sources(source):
 
 def main():
     keep, jvm = "--keep" in sys.argv[1:], "--jvm" in sys.argv[1:]
+    gradle_offline = "--gradle-offline" in sys.argv[1:]
     members = MEMBERS + (JVM_MEMBERS if jvm else [])
     listed = run(["git", "ls-files", "-co", "--exclude-standard", "-z", "--"] + members, cwd=ROOT).split("\0")
     source = os.path.join(WORK, "workspace")
@@ -274,7 +277,10 @@ def main():
     if jvm:
         with open(os.path.join(source, JVM_MAIN), "w", encoding="utf-8") as f:
             f.write(JVM_TEST)
-        run([os.path.join(source, "gradlew"), ":query:shadowJar", "--no-daemon", "-q"], cwd=source)
+        gradle = [os.path.join(source, "gradlew"), ":query:shadowJar", "--no-daemon", "-q"]
+        if gradle_offline:
+            gradle.append("--offline")
+        run(gradle, cwd=source)
         jar = os.path.join(source, "frontend/jvm/query/build/libs/graphite.jar")
         out = run(["java", "-Xmx1g", "-cp", jar, "io.johnsonlee.graphite.cli.EvolutionRehearsalKt", imported, saved])
         if JVM_DONE not in out:

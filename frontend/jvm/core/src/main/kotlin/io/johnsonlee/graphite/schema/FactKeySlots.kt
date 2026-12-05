@@ -89,6 +89,6 @@ internal class FactKeySlots(private val capacity: Long, private val maxPages: In
         private const val LOAD_FACTOR = 0.75f
         private const val PAGE_BYTES = 4096
         private const val SLOT_BYTES = 2 * Long.SIZE_BYTES
-        private const val SLOTS_PER_PAGE = PAGE_BYTES / SLOT_BYTES
+        const val SLOTS_PER_PAGE = PAGE_BYTES / SLOT_BYTES
     }
 }

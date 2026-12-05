@@ -6,6 +6,7 @@ second production catalogue. Evolution rehearsal exercises compiled consumers.
 """
 import copy
 import pathlib
+import re
 import sys
 import unittest
 
@@ -89,8 +90,27 @@ class SharedGeneratorTest(unittest.TestCase):
         for relative in ['backend/storage/src/required_files.rs',
                          'frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/RequiredGraphFiles.kt']:
             text = (ROOT / relative).read_text()
-            self.assertEqual(required, [line.strip().strip(',').strip('"') for line in text.splitlines()
-                                        if line.strip().startswith('"')])
+            self.assertEqual(required, re.findall(r'^\s+"([^"]+)",$', text, re.MULTILINE))
+
+
+    def test_fact_base_inventory_matches_the_frozen_digest_contract(self):
+        text = (ROOT / 'backend/storage/schema/graph-files.txt').read_text()
+        _, binding = generate.graph_file_inventory(text)
+        expected = [
+            ('forward.graph', True), ('forward.properties', True),
+            ('graph.branchdefs', False), ('graph.callsite-ordinals', False),
+            ('graph.comparisons', False), ('graph.completeness', False),
+            ('graph.labels', True), ('graph.metadata', True), ('graph.nodedata', True),
+            ('graph.nodeoffsets', False), ('graph.resources', False),
+            ('graph.strings', True), ('graph.types', False),
+        ]
+        self.assertEqual(expected, binding)
+        rust = (ROOT / 'backend/storage/src/required_files.rs').read_text()
+        kotlin = (ROOT / 'frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/RequiredGraphFiles.kt').read_text()
+        rust_entries = re.findall(r'\("([^"]+)", (true|false)\)', rust)
+        kotlin_entries = re.findall(r'"([^"]+)" to (true|false)', kotlin)
+        for entries in (rust_entries, kotlin_entries):
+            self.assertEqual(binding, [(name, flag == 'true') for name, flag in entries])
 
 
 if __name__ == '__main__':

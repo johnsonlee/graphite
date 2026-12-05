@@ -2767,6 +2767,32 @@ fn exact_occurrence_support_unions_direct_and_alias_owners_with_advisory_headers
 }
 
 #[test]
+fn contiguous_occurrence_support_preserves_direct_and_aliased_counts() {
+    let (_dir, mut graph) = fixture();
+    install(
+        &mut graph,
+        &[
+            (1, call(91)),
+            (2, call(92)),
+            (3, record(93, TAG_INT_CONSTANT, &[33])),
+        ],
+        &[(7, 2)],
+    );
+    let target = graph.node_offset(2).unwrap();
+    set_lookup(&mut graph, 1, target);
+    for (tag, id, expected) in [
+        (TAG_CALL_SITE_NODE, 0, 0),
+        (TAG_CALL_SITE_NODE, 1, 2),
+        (TAG_CALL_SITE_NODE, 2, 1),
+        (TAG_CALL_SITE_NODE, 7, 1),
+        (TAG_INT_CONSTANT, 3, 1),
+        (TAG_INT_CONSTANT, 7, 0),
+    ] {
+        assert_eq!(graph.occurrence_support(tag, id, ok).unwrap(), expected);
+    }
+}
+
+#[test]
 fn exact_occurrence_support_recovers_a_disputed_directory_and_obeys_cancellation() {
     use crate::node::TAG_STRING_CONSTANT;
     let (_dir, mut graph) = fixture();

@@ -47,19 +47,28 @@ struct StringBacking {
 
 impl StringTable {
     pub fn load(src: &GraphSource) -> Result<Self, StringTableError> {
-        Self::load_mode(src, false)
+        Self::load_mode(src, false, false)
+    }
+
+    /// Bind the serialized bytes used for the ordinary, loss-tolerant decode.
+    pub(crate) fn load_with_serialized_digest(
+        src: &GraphSource,
+        bind: bool,
+    ) -> Result<Self, StringTableError> {
+        Self::load_mode(src, false, bind)
     }
 
     /// Bind GTY03–GTY05 to the exact serialized bytes used by this decode, not a sidecar.
     pub fn load_for_declared_types(src: &GraphSource) -> Result<Self, StringTableError> {
-        Self::load_mode(src, true)
+        Self::load_mode(src, true, false)
     }
 
-    fn load_mode(src: &GraphSource, verified: bool) -> Result<Self, StringTableError> {
+    fn load_mode(src: &GraphSource, verified: bool, bind: bool) -> Result<Self, StringTableError> {
         let data = src
             .require("graph.strings")
             .map_err(|(path, e)| StringTableError::Io(path, e))?;
-        let mut table = Self::decode_serialized(&data, verified)?;
+        let digest = bind.then(|| Sha256::digest(&data).into());
+        let mut table = Self::decode_with(&data, verified, digest, None)?;
         if let Ok(Some(bytes)) = src.bytes("graph.strings.identity") {
             if bytes.len() == 32 {
                 table.identity = Some(bytes[..].try_into().unwrap());
@@ -276,8 +285,9 @@ impl StringTable {
             identity: None,
             serialized_digest: {
                 let bound = std::sync::OnceLock::new();
-                if verified {
-                    let _ = bound.set(digest.unwrap_or_else(|| Sha256::digest(data).into()));
+                let digest = digest.or_else(|| verified.then(|| Sha256::digest(data).into()));
+                if let Some(digest) = digest {
+                    let _ = bound.set(digest);
                 }
                 bound
             },
@@ -307,10 +317,21 @@ impl StringTable {
         self.serialized_digest.get()
     }
 
-    /// Binds this table to `data`, the serialized bytes it was decoded from, for a table
-    /// whose declared types are read after the load; a digest already bound stays.
+    /// Binds an unbound table only when a fresh decode of `data` establishes the
+    /// same strings at every ID and the same lossy text markers.
     pub fn bind_serialized(&self, data: &[u8]) {
-        let _ = self.serialized_digest.set(Sha256::digest(data).into());
+        if self.serialized_digest.get().is_some() {
+            return;
+        }
+        let Ok(decoded) = Self::decode_serialized(data, false) else {
+            return;
+        };
+        if self.backing.arena == decoded.backing.arena
+            && self.backing.offsets == decoded.backing.offsets
+            && self.backing.invalid_text == decoded.backing.invalid_text
+        {
+            let _ = self.serialized_digest.set(Sha256::digest(data).into());
+        }
     }
 
     pub fn strict_get(&self, i: usize) -> Result<&str, StringTableError> {

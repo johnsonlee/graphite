@@ -1,6 +1,7 @@
 package io.johnsonlee.graphite.schema
 
 import preservation.abi.OldApiCalls
+import java.nio.channels.ClosedByInterruptException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -43,6 +44,94 @@ class FactDatasetTest {
             assertFalse(contains(ref.copy(scope = "other")))
             assertFalse(contains(ref.copy(definition = empty.id)))
             assertFalse(contains(ref.copy(id = "07")))
+        }
+    }
+
+    @Test fun repeatedFamilyViewKeepsItsOccurrenceIndexSeparateFromTheNextFamily() {
+        val shared = Dataset(scope, binding, listOf(FamilyInventory(empty, 0uL)), emptyList(), emptyList())
+        val nextDefinition = FactDefinition(id, "New scope", emptyMap())
+        val nextRef = ref.copy(scope = "snapshot-B")
+        val next = Dataset(nextRef.scope, binding, listOf(FamilyInventory(nextDefinition, 1uL)),
+            emptyList(), listOf(FactRecord(nextRef, emptyMap())))
+
+        withValidatedFactRecords(listOf(shared, shared, next), { _, _ -> false }) { contains ->
+            assertTrue(contains(nextRef))
+            assertFalse(contains(nextRef.copy(scope = scope, definition = empty.id)))
+        }
+    }
+
+    @Test fun semanticIdentityReferencesKeepTheirDependencyScopes() {
+        val firstTarget = RecordRef("dependency-A", empty.id, "same-id")
+        val secondTarget = firstTarget.copy(scope = "dependency-B")
+        fun source(target: RecordRef) = Dataset(target.scope, binding, listOf(FamilyInventory(empty, 1uL)),
+            emptyList(), listOf(FactRecord(target, emptyMap())))
+        val definition = FactDefinition(id, "Declaration", mapOf("owner" to FactRole(FactType.RecordRef(empty.id), true)),
+            identity = listOf("owner"), dependencies = setOf(empty.id))
+        fun owner(secondOwner: RecordRef): FactDataset {
+            val input = dataset(definition, listOf(
+                FactRecord(ref, mapOf("owner" to FactValue.Ref(firstTarget))),
+                FactRecord(ref.copy(id = "8"), mapOf("owner" to FactValue.Ref(secondOwner)))
+            ))
+            return object : FactDataset by input {
+                override val dependencies = listOf(firstTarget, secondTarget).map { target ->
+                    SnapshotDependency(target.scope, binding, "f".repeat(64))
+                }
+            }
+        }
+
+        validateFactRecords(listOf(owner(secondTarget), source(firstTarget), source(secondTarget))) { _, _ -> false }
+        assertFailsWith<IllegalArgumentException> {
+            validateFactRecords(listOf(owner(firstTarget), source(firstTarget), source(secondTarget))) { _, _ -> false }
+        }
+    }
+
+    @Test fun repeatedTargetsStillRequireAnOccurrenceAndHonorInterruption() {
+        val target = ref.copy(id = "later")
+        val definition = FactDefinition(id, "Declaration", mapOf("owner" to FactRole(FactType.RecordRef(id), true)),
+            dependencies = setOf(id))
+        val rows = listOf(
+            FactRecord(ref, mapOf("owner" to FactValue.Ref(target))),
+            FactRecord(ref.copy(id = "8"), mapOf("owner" to FactValue.Ref(target.copy())))
+        )
+        val missing = dataset(definition, rows)
+        assertEquals("Missing record in submitted inventory",
+            assertFailsWith<IllegalArgumentException> { missing.validate { false } }.message)
+        // The matching occurrence still may appear after both references.
+        dataset(definition, rows + FactRecord(target, mapOf("owner" to FactValue.Ref(target)))).validate { false }
+
+        val interrupted = object : FactDataset by missing {
+            override fun records(family: DefinitionId): Sequence<FactRecord> = sequence {
+                if (family == id) {
+                    yield(rows[0])
+                    Thread.currentThread().interrupt()
+                    yield(rows[1])
+                }
+            }
+        }
+        try {
+            assertFailsWith<ClosedByInterruptException> { interrupted.validate { false } }
+        } finally {
+            Thread.interrupted()
+        }
+    }
+
+    @Test fun identifierValidationPreservesAsciiAndUnicodeLimitsAndErrorPrecedence() {
+        for (name in listOf("!", "a b ~", "x".repeat(4096), "é".repeat(2048), "😀", "\u00a0x")) {
+            checkName(name)
+        }
+        val invalid = listOf(
+            "" to "Invalid schema identifier",
+            "   " to "Invalid schema identifier",
+            "\u00a0" to "Invalid schema identifier",
+            "x\t" to "Invalid schema identifier",
+            "x\u007f" to "Invalid schema identifier",
+            "\u0000" + "x".repeat(4096) to "Invalid schema identifier",
+            "x".repeat(4097) to "Schema text exceeds byte limit",
+            "é".repeat(2049) to "Schema text exceeds byte limit",
+            "\uD800" to "Unpaired UTF-16 surrogate"
+        )
+        for ((name, message) in invalid) {
+            assertEquals(message, assertFailsWith<IllegalArgumentException> { checkName(name) }.message)
         }
     }
 

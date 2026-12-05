@@ -37,3 +37,4 @@ pub enum SchemaError {
 pub(crate) fn invalid(message: impl Into<String>) -> SchemaError {
     SchemaError::Invalid(message.into())
 }
+pub use wire::compact::{decode_stored_record, encode_stored_record, CompactFactRecord};

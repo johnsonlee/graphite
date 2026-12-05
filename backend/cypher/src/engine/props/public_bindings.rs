@@ -304,11 +304,113 @@ pub const DECLARATION_PROPERTIES: &[(&str, &str, bool)] = &[
 ];
 
 #[rustfmt::skip]
-pub(super) fn declared_base_keys(tag: u8) -> &'static [&'static str] {
+pub(super) fn node_base_keys(tag: u8) -> &'static [&'static str] {
     match tag {
+        TAG_CALL_SITE_NODE => &["id", "callee_class", "callee_name", "callee_signature", "callee_descriptor", "caller_class", "caller_name", "caller_signature", "caller_descriptor", "line", "ordinal"],
+        TAG_INT_CONSTANT => &["id", "value"],
+        TAG_STRING_CONSTANT => &["id", "value"],
+        TAG_LONG_CONSTANT => &["id", "value"],
+        TAG_FLOAT_CONSTANT => &["id", "value"],
+        TAG_DOUBLE_CONSTANT => &["id", "value"],
+        TAG_BOOLEAN_CONSTANT => &["id", "value"],
+        TAG_NULL_CONSTANT => &["id", "value"],
+        TAG_ENUM_CONSTANT => &["id", "value", "name", "enum_type"],
+        TAG_CLASS_CONSTANT => &["id", "value"],
+        TAG_LOCAL_VARIABLE => &["id", "name", "type", "method"],
         TAG_FIELD_NODE => &["id", "name", "type", "class", "static"],
         TAG_PARAMETER_NODE => &["id", "index", "type", "method"],
         TAG_RETURN_NODE => &["id", "method", "actual_type"],
+        TAG_RESOURCE_FILE_NODE => &["id", "path", "source", "format", "profile"],
+        TAG_RESOURCE_VALUE_NODE => &["id", "path", "key", "value", "format", "profile"],
+        TAG_ANNOTATION_NODE => &["id", "name", "class", "member"],
         _ => &[],
+    }
+}
+
+#[rustfmt::skip]
+pub(super) fn check_property_dependencies(node: &Node, key: &str, read: &mut super::selected::SelectedRead<'_>) -> crate::CypherResult<()> {
+    match &node.kind {
+        NodeKind::CallSite { callee: p_callee, caller: p_caller, .. } => match key {
+            "callee_class" => read.string(p_callee.declaring_class),
+            "callee_name" => read.string(p_callee.name),
+            "callee_signature" => read.method(p_callee, "signature"),
+            "callee_descriptor" => read.method(p_callee, "descriptor"),
+            "caller_class" => read.string(p_caller.declaring_class),
+            "caller_name" => read.string(p_caller.name),
+            "caller_signature" => read.method(p_caller, "signature"),
+            "caller_descriptor" => read.method(p_caller, "descriptor"),
+            "line" => Ok(()),
+            "ordinal" => Ok(()),
+            _ => Ok(()),
+        },
+        NodeKind::IntConstant(_) => Ok(()),
+        NodeKind::StringConstant(p_value) => match key {
+            "value" => read.string(*p_value),
+            _ => Ok(()),
+        },
+        NodeKind::LongConstant(_) => Ok(()),
+        NodeKind::FloatConstant(_) => Ok(()),
+        NodeKind::DoubleConstant(_) => Ok(()),
+        NodeKind::BooleanConstant(_) => Ok(()),
+        NodeKind::NullConstant => Ok(()),
+        NodeKind::EnumConstant { args: p_args, enum_name: p_enum_name, enum_type: p_enum_type, .. } => match key {
+            "value" => p_args.first().map_or(Ok(()), |value| read.any(value)),
+            "name" => read.string(*p_enum_name),
+            "enum_type" => read.string(*p_enum_type),
+            _ => Ok(()),
+        },
+        NodeKind::ClassConstant(p_value) => match key {
+            "value" => read.string(*p_value),
+            _ => Ok(()),
+        },
+        NodeKind::LocalVariable { method: p_method, name: p_name, var_type: p_var_type, .. } => match key {
+            "name" => read.string(*p_name),
+            "type" => read.string(*p_var_type),
+            "method" => read.method(p_method, "signature"),
+            _ => Ok(()),
+        },
+        NodeKind::Field { declaring_class: p_declaring_class, field_type: p_field_type, name: p_name, .. } => match key {
+            "name" => read.string(*p_name),
+            "type" => read.string(*p_field_type),
+            "class" => read.string(*p_declaring_class),
+            "static" => Ok(()),
+            "generic_type" | "type_info" => read.declaration(node),
+            _ => Ok(()),
+        },
+        NodeKind::Parameter { method: p_method, param_type: p_param_type, .. } => match key {
+            "index" => Ok(()),
+            "type" => read.string(*p_param_type),
+            "method" => read.method(p_method, "signature"),
+            "generic_type" | "type_info" => read.declaration(node),
+            _ => Ok(()),
+        },
+        NodeKind::Return { actual_type: p_actual_type, method: p_method, .. } => match key {
+            "method" => read.method(p_method, "signature"),
+            "actual_type" => p_actual_type.map_or(Ok(()), |id| read.string(id)),
+            "generic_type" | "type_info" => read.declaration(node),
+            _ => Ok(()),
+        },
+        NodeKind::ResourceFile { format: p_format, path: p_path, profile: p_profile, source: p_source, .. } => match key {
+            "path" => read.string(*p_path),
+            "source" => read.string(*p_source),
+            "format" => read.string(*p_format),
+            "profile" => p_profile.map_or(Ok(()), |id| read.string(id)),
+            _ => Ok(()),
+        },
+        NodeKind::ResourceValue { format: p_format, key: p_key, path: p_path, profile: p_profile, value: p_value, .. } => match key {
+            "path" => read.string(*p_path),
+            "key" => read.string(*p_key),
+            "value" => read.any(p_value),
+            "format" => read.string(*p_format),
+            "profile" => p_profile.map_or(Ok(()), |id| read.string(id)),
+            _ => Ok(()),
+        },
+        NodeKind::Annotation { class_name: p_class_name, member_name: p_member_name, name: p_name, values: p_values, .. } => match key {
+            "name" => read.string(*p_name),
+            "class" => read.string(*p_class_name),
+            "member" => read.string(*p_member_name),
+            "values" => read.annotations(p_values, None),
+            _ => read.annotations(p_values, Some(key)),
+        },
     }
 }

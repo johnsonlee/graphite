@@ -24,8 +24,6 @@ interface IrExtendedDatasetSink : IrDatasetSink {
     fun qualification(bytes: ByteArray, savedNodeId: (UInt) -> UInt)
 }
 
-private const val LEGACY_FACT_COUNT_FIELD = 4
-
 internal class IrDatasetTransport(private val sink: IrDatasetSink?) {
     private var enabled = false
     private var extended = false
@@ -73,13 +71,7 @@ internal class IrDatasetTransport(private val sink: IrDatasetSink?) {
     fun trailer(trailer: Trailer) {
         ensure(if (extended) trailer.hasQualificationCount() && trailer.qualificationCount == qualifications
             else !trailer.hasQualificationCount(), "Inconsistent IR qualification count")
-        // Before completeness joined the IR, dataset writers used field 4 VARINT.
-        // The generated parser retains that wire type as unknown beside field 4's message.
-        // Preserve protobuf singular-scalar semantics: the last legacy occurrence wins.
-        val legacy = trailer.unknownFields.getField(LEGACY_FACT_COUNT_FIELD).varintList.lastOrNull()
-        val canonical = trailer.factCount.takeIf { trailer.hasFactCount() }
-        ensure(legacy == null || canonical == null || legacy == canonical, "Conflicting IR trailer fact counts")
-        val facts = canonical ?: legacy
+        val facts = trailer.factCount.takeIf { trailer.hasFactCount() }
         ensure(if (enabled) started && facts != null && facts == records else facts == null,
             "Missing dataset or inconsistent IR trailer fact count")
     }

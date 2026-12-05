@@ -1,25 +1,9 @@
 use super::{pinned::Pinned, FactControl, FactError};
 use crate::io::{check_header, MAGIC_NODEDATA, MAGIC_NODEOFFSETS};
+use crate::required_files::FACT_BASE_COMPONENTS;
 use crate::GraphSource;
 use sha2::{Digest, Sha256};
 
-// Versioned, lexical-order inventory. nodeoffsets binds the public local-ID
-// domain. typeindex, backward adjacency, text indexes and summaries are caches.
-const COMPONENTS: &[(&str, bool)] = &[
-    ("forward.graph", true),
-    ("forward.properties", true),
-    ("graph.branchdefs", false),
-    ("graph.callsite-ordinals", false),
-    ("graph.comparisons", false),
-    ("graph.completeness", false),
-    ("graph.labels", true),
-    ("graph.metadata", true),
-    ("graph.nodedata", true),
-    ("graph.nodeoffsets", false),
-    ("graph.resources", false),
-    ("graph.strings", true),
-    ("graph.types", false),
-];
 pub(super) struct BoundBase {
     pub binding: String,
     domain: parking_lot::Mutex<Option<std::sync::Arc<LegacyDomain>>>,
@@ -67,7 +51,7 @@ impl BoundBase {
             GraphSource::Dir(_) | GraphSource::CapturedDirectory(_) => None,
             GraphSource::Container(c) => c.fact_manifest(control)?,
         };
-        for &(name, required) in COMPONENTS {
+        for &(name, required) in FACT_BASE_COMPONENTS {
             hash.update((name.len() as u32).to_be_bytes());
             hash.update(name.as_bytes());
             let entry = if name == "graph.nodeoffsets" {

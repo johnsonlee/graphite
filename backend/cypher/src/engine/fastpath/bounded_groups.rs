@@ -1,6 +1,9 @@
 //! Complete certified counts, with rows/provenance allocated only for bounded output.
 use super::*;
-use std::collections::{BinaryHeap, HashMap};
+use crate::value::SourceIdx;
+use hashbrown::{hash_table::Entry, HashTable};
+use std::collections::{hash_map::RandomState, BinaryHeap, HashMap};
+use std::hash::BuildHasher;
 
 const MAX_GROUPED_OUTPUT_ROWS: usize = 65_536;
 
@@ -64,8 +67,8 @@ pub(in crate::engine) fn bounded_call_site_groups(
             return Ok(None);
         }
     }
-    // Preserve the existing checkpoint order for direct and inherited budgets.
-    // Ordinary requests merge certified, strictly ordered source dictionaries.
+    // Cross-graph grouping uses a table keyed by text across source dictionaries.
+    // Budgeted requests retain their existing checkpoint order.
     let mut winners = BinaryHeap::new();
     // Complete proofs make first source/node ranks unique. Preserve raw encounter
     // order (including count ties), never the merge's dictionary order. The max
@@ -88,43 +91,48 @@ pub(in crate::engine) fn bounded_call_site_groups(
         }
         Ok(())
     };
-    if ex.has_work_budget() {
+    if ex.cross
+        && !ex.has_work_budget()
+        && SourceIdx::try_from(ex.sources.len().saturating_sub(1)).is_ok()
+    {
+        // Keep the full hash beside the text so table growth need not hash
+        // that text again. Hashing remains randomized for each query.
+        let seed = RandomState::new();
+        let mut groups = HashTable::new();
+        if visit_group_headers(ex, field, |value, group| {
+            insert_hashed_group(&mut groups, seed.hash_one(value), value, group)
+        })?
+        .is_none()
+        {
+            return Ok(None);
+        }
+        for group in groups {
+            select(
+                group.text,
+                Group {
+                    count: group.count,
+                    first: (group.first.0 as usize, group.first.1),
+                },
+            )?;
+        }
+    } else if ex.has_work_budget() || ex.cross {
         let mut groups: HashMap<&str, Group> = HashMap::new();
-        for (source_number, source) in ex.sources.iter().enumerate() {
-            ex.cancel.check()?;
-            if source.graph.count_by_tag(TAG_CALL_SITE_NODE) == 0 {
-                continue;
-            }
-            let Some(index) = source.graph.call_site_index() else {
-                return Ok(None);
-            };
-            let Some(values) = index.property_values(field, false) else {
-                return Ok(None);
-            };
-            for (sid, nodes) in values {
-                ex.tick()?;
-                let Some(first_node) = nodes.first() else {
-                    return Ok(None);
-                };
-                let Ok(count) = i64::try_from(nodes.len()) else {
-                    return Ok(None);
-                };
-                let value = source.graph.str(sid);
-                let first = (source_number, first_node);
-                match groups.entry(value) {
-                    std::collections::hash_map::Entry::Occupied(mut entry) => {
-                        let group = entry.get_mut();
-                        let Some(count) = group.count.checked_add(count) else {
-                            return Ok(None);
-                        };
-                        group.count = count;
-                        group.first = group.first.min(first);
-                    }
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(Group { count, first });
-                    }
+        if visit_group_headers(ex, field, |value, group| {
+            match groups.entry(value) {
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    let existing = entry.get_mut();
+                    existing.count = existing.count.checked_add(group.count)?;
+                    existing.first = existing.first.min(group.first);
+                }
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(group);
                 }
             }
+            Some(())
+        })?
+        .is_none()
+        {
+            return Ok(None);
         }
         for (value, group) in groups {
             select(value, group)?;
@@ -176,6 +184,76 @@ pub(in crate::engine) fn bounded_call_site_groups(
         compact: None,
         more: false,
     }))
+}
+
+struct HashedGroup<'a> {
+    text: &'a str,
+    hash: u64,
+    count: i64,
+    first: (SourceIdx, u32),
+}
+
+fn insert_hashed_group<'a>(
+    groups: &mut HashTable<HashedGroup<'a>>,
+    hash: u64,
+    text: &'a str,
+    group: Group,
+) -> Option<()> {
+    // The caller has bounded source ordinals to the engine's SourceIdx.
+    let first = (group.first.0 as SourceIdx, group.first.1);
+    match groups.entry(
+        hash,
+        |item| item.hash == hash && item.text == text,
+        |item| item.hash,
+    ) {
+        Entry::Occupied(mut entry) => {
+            let existing = entry.get_mut();
+            existing.count = existing.count.checked_add(group.count)?;
+            existing.first = existing.first.min(first);
+        }
+        Entry::Vacant(entry) => {
+            entry.insert(HashedGroup {
+                text,
+                hash,
+                count: group.count,
+                first,
+            });
+        }
+    }
+    Some(())
+}
+
+fn visit_group_headers<'a>(
+    ex: &'a Executor,
+    field: usize,
+    mut visit: impl FnMut(&'a str, Group) -> Option<()>,
+) -> CypherResult<Option<()>> {
+    for (source_number, source) in ex.sources.iter().enumerate() {
+        ex.cancel.check()?;
+        if source.graph.count_by_tag(TAG_CALL_SITE_NODE) == 0 {
+            continue;
+        }
+        let Some(index) = source.graph.call_site_index() else {
+            return Ok(None);
+        };
+        let Some(values) = index.property_values(field, false) else {
+            return Ok(None);
+        };
+        for (sid, nodes) in values {
+            ex.tick()?;
+            let Some(first_node) = nodes.first() else {
+                return Ok(None);
+            };
+            let Ok(count) = i64::try_from(nodes.len()) else {
+                return Ok(None);
+            };
+            let first = (source_number, first_node);
+            if visit(source.graph.str(sid), Group { count, first }).is_none() {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(()))
 }
 
 /// One current header per source. Java's UTF-16 order differs from UTF-8 order

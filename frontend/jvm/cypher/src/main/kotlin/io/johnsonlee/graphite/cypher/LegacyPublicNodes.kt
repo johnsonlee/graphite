@@ -33,6 +33,11 @@ internal const val TYPE_INFO_PROPERTY = "type_info"
 
 internal fun supportsDeclaredNodeProperties(node: Node): Boolean = node is FieldNode || node is ParameterNode || node is ReturnNode
 
+internal fun supportsDeclaredNodeProperties(type: Class<out Node>): Boolean = when (type) {
+    FieldNode::class.java, ParameterNode::class.java, ReturnNode::class.java -> true
+    else -> false
+}
+
 // False proves fixed-key absence without decoding a node's values.
 internal fun propertyMayExist(type: Class<out Node>, key: String, crossGraph: Boolean): Boolean = when {
     key == "id" || key == "type" -> true
@@ -139,6 +144,107 @@ internal fun propertyMayExist(type: Class<out Node>, key: String, crossGraph: Bo
         AnnotationNode::class.java -> true
         else -> true
     }
+}
+
+// Ordered erased keys are schema metadata; only Annotation contributes dynamic keys.
+internal fun publicNodePropertyNames(type: Class<out Node>): List<String>? = when (type) {
+    CallSiteNode::class.java -> listOf(
+        "id",
+        "callee_class",
+        "callee_name",
+        "callee_signature",
+        "callee_descriptor",
+        "caller_class",
+        "caller_name",
+        "caller_signature",
+        "caller_descriptor",
+        "line",
+        "ordinal",
+    )
+    IntConstant::class.java -> listOf(
+        "id",
+        "value",
+    )
+    StringConstant::class.java -> listOf(
+        "id",
+        "value",
+    )
+    LongConstant::class.java -> listOf(
+        "id",
+        "value",
+    )
+    FloatConstant::class.java -> listOf(
+        "id",
+        "value",
+    )
+    DoubleConstant::class.java -> listOf(
+        "id",
+        "value",
+    )
+    BooleanConstant::class.java -> listOf(
+        "id",
+        "value",
+    )
+    NullConstant::class.java -> listOf(
+        "id",
+        "value",
+    )
+    EnumConstant::class.java -> listOf(
+        "id",
+        "value",
+        "name",
+        "enum_type",
+    )
+    ClassConstant::class.java -> listOf(
+        "id",
+        "value",
+    )
+    LocalVariable::class.java -> listOf(
+        "id",
+        "name",
+        "type",
+        "method",
+    )
+    FieldNode::class.java -> listOf(
+        "id",
+        "name",
+        "type",
+        "class",
+        "static",
+    )
+    ParameterNode::class.java -> listOf(
+        "id",
+        "index",
+        "type",
+        "method",
+    )
+    ReturnNode::class.java -> listOf(
+        "id",
+        "method",
+        "actual_type",
+    )
+    ResourceFileNode::class.java -> listOf(
+        "id",
+        "path",
+        "source",
+        "format",
+        "profile",
+    )
+    ResourceValueNode::class.java -> listOf(
+        "id",
+        "path",
+        "key",
+        "value",
+        "format",
+        "profile",
+    )
+    AnnotationNode::class.java -> listOf(
+        "id",
+        "name",
+        "class",
+        "member",
+    )
+    else -> null
 }
 
 internal val nodeLabelDescriptors = listOf(

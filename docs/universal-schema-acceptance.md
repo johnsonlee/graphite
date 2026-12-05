@@ -10,16 +10,256 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 
 | Boundary | Current conclusion |
 | --- | --- |
-| Required-data errors | Node detail, subgraphs, C4 and Cypher Method access now return typed errors for the dependencies they consume. Shared annotation/origin access also covers annotation and endpoint routes, C4 input gathering and origin-based identity. Selection, ordinary decoding and successful-response compatibility are tested. This bounded closure does not prove every P1–P7 obligation. The completed native accessor inventory additionally identified overview, fold-origin/leaf and Annotation dictionary-order gaps. The corrections passed the combined local gate; current-head hosted checks and performance acceptance remain outstanding. |
-| Local correctness | At `1018dfb8d`, the four affected JVM suites executed 2,479 tests successfully with 10 platform skips; fresh bidirectional JVM/Rust handoffs passed. At `530b1abea`, all 776 affected Cypher/Explore tests and strict six-package Clippy passed, with unchanged module evidence retained by source identity. Apple `80a1fd6d` passed 97 actual tests and production handoff; Web `0fa47355c` passed 79 tests and production CLI import after fixing invalid completeness nesting. These are local, revision-specific correctness results; see the integration and frontend evidence below. |
-| Hosted verification | At `43b337e1f`, all non-benchmark required checks passed, including actual merged Kover at 100% for all seven modules. Linux CLI parity passed 238/238 on both fresh JVM and historical native fixtures, closing the lease-warning failure. That revision’s benchmark remains running; performance acceptance and owner decisions remain separate. |
+| Required-data errors | Node detail, subgraphs, C4, Method, annotation/origin, overview and fold retain typed errors for consumed data. Rust and JVM legacy queries validate the values they use and the record framing they need. An unread sibling may be damaged while the query still returns its correct answer. The same rule applies through both public query CLIs, including legacy node index reconstruction on the JVM. [Owner decision](https://github.com/johnsonlee/graphite/pull/238#issuecomment-7380223040) |
+| Local correctness | Integrated JVM `19def08` passed 3,982 tests across seven modules, with eleven explicit skips and zero failures. All seven Detekt checks passed. Six modules have full local line coverage. WebGraph has 11,494 covered lines and the same 57 misses in six platform files as the previous revision. No changed JVM production file has an uncovered line. The native macOS lock test executed. Cross-platform coverage aggregation remains open. The exact candidate also passed whole-JAR build, save and mapped readback for Tika, Hive and the Kotlin compiler under 4 GiB G1. [Local evidence](cross-graph-cypher-optimization-attempts.md#verification-217--qualify-the-resource-accepted-jvm-revision-2026-12-05) |
+| Hosted verification | #238 at `5da551732` has 16 successful checks and two conditional skips, including the benchmark correctness/OOM rerun. Its base is the #239 branch. #239 at `d1102303` is conflict-free, and GitHub reports it blocked. Its exact head has no Actions runs or check results. The main ruleset requires `run-unit-test` and `benchmark-regression-gate`. [#238 benchmark job](https://github.com/johnsonlee/graphite/actions/runs/46975127766/job/144315329785) · [#239](https://github.com/johnsonlee/graphite/pull/239) GitHub recorded the branch push at 17:12 UTC during its December 2 Actions incident. GitHub confirmed some triggering events were lost and need a new event. This is the likely explanation for the exact head's missing runs. [Incident report](https://www.githubstatus.com/incidents/121bhnw0ptrb) |
+| Web production | The pinned Next CRUD and taskboard builds passed independent operation oracles, complete node and edge comparisons across four saved forms, and production HTTP queries spanning both graphs. The clean-home macOS installer also passed for js, ts and es with a versioned local build. |
+| Real system inputs | Exact integrated `8f95403` rebuilt the eight packaged PetClinic 3.4.1 Spring Boot JARs as separate graphs. The native CLI, HTTP and MCP verified the source-backed candidate from the gateway request to `OwnerResource.findAll()` under the bundled routing configuration. HTTP and MCP matched on eleven bound snapshots. Impact reports one possible site, with the exact count unknown because coverage is incomplete. A missing customer dependency returns HTTP 400. Same-size corruption of a private copy returns 500 and restoring its bytes restores the exact successful response. Both errors return no partial results. [Current evidence](cross-graph-cypher-optimization-attempts.md#verification-196--repeat-public-format-and-system-handoffs-on-the-integrated-candidate-2026-12-05) A separate finite mixed load completed all 24 cross-graph Cypher queries while the shared system facts lane returned 24 complete results and 48 bounded overload responses. [Mixed-load evidence](cross-graph-cypher-optimization-attempts.md#verification-198--check-mixed-system-facts-and-cypher-behavior-under-petclinic-load-2026-12-05) |
+| IR trailer | Facts use field 6, and field 4 carries completeness. The local removal of the prerelease fact-count alias passed 21 JVM IR tests and Detekt and seven Swift 6.1.3 IRWriter tests. The current Apple producer passed the AcmeShop directory and archive handoff with both `63663c53` consumers, preserving 13 fact families and 244 records. Dispatch completeness returned the expected ten call rows and one method row in each runtime. |
 | Older-reader compatibility | The installed Rust 2.18 omission on version-3 output was reproduced. Newly constructed/imported and ordinarily reserialized graphs now use shared format 4; actual installed Rust/JVM 2.18 reject both current writers explicitly. Current readers retain all three typed constants. Historical fact-snapshot preservation keeps original bytes and format; it is not migration and retains historical reader limitations. |
-| Performance/resources | Historical exact `a0a55608e` completed two original real64 pairs against accepted a65. All 73 warm p50 and tail verdicts, loading and six phase-RSS comparisons pass. First-use CPU/wall and 15 first-use case verdicts fail; pressure CPU exceeds 5% in pair B, and the pressure-wall interval fails. Warm verdict PASS does not mean every case became faster; material zero-wide increases are reported below. The integrated `1018dfb8d` profile and retained Attempt103 screen are diagnostic/intermediate evidence, not current cumulative acceptance. The owner explicitly declined a first-use waiver: retain the existing limits and continue reducing cost. |
-| Construction/save | Exact 9600a7fee completed one original 5a70 pair and all correctness/OOM checks. Real64 wall increased 67,010.296 ms and CPU 88.107 s (27.74%); acceptance still fails. Peak RSS increased 2.04% in this pair. A subsequent direct 904 → 9600 pair observed lower wall, CPU and RSS, but unmatched host activity leaves causal attribution inconclusive. These favorable observations do not establish adapter benefit or accepted-baseline recovery. |
+| Performance/resources | Exact native `8f95403` against main `b197eef15` passed all eight controls and matched 9,198 complete HTTP responses in each native macOS real64 order. Registry CPU increased 2.28% and 2.06%. All six phase CPU and all six peak RSS comparisons meet their independent 5% limits. Registry-ready wall time increased about 103 and 88 ms. Under fixed C4, 50 p50 and 46 p95 cases increased in both orders. Among those respective sets, the highest candidate p50 and p95 were 1.181 and 1.676 ms. The approved case tolerance and interval rule passes all 73 p50 and 73 p95 verdicts on those same fixed samples, including every cheap-case collision bound. The first-use wall passes, with 69 case PASS and four INDETERMINATE. [Approved latency verdict](cross-graph-cypher-optimization-attempts.md#verification-205--apply-the-approved-latency-rule-to-the-fixed-real64-samples-2026-12-05) [Cumulative native evidence](cross-graph-cypher-optimization-attempts.md#attempt-195--verify-the-integrated-fact-binding-candidate-against-main-2026-12-05) A connection-reuse diagnostic with identical executables, manifests and queries lowered the counts of repeated increases to 17 p50 and 10 p95 cases. This diagnostic is separate from the fixed C4 acceptance samples. [Connection-policy evidence](cross-graph-cypher-optimization-attempts.md#verification-204--isolate-client-connection-policy-on-the-current-native-product-2026-12-05) |
+| Fact API | Against the prior candidate on the same 64 persisted graphs, the exact native `8f95403` reduced both p50 and p95 for inventory and complete two-page queries in both orders. The repeated p95 reductions were 65–100 ms and 124–309 ms respectively. Complete response content, timeout recovery and bounded overload behavior were verified. The two p95 ranges apply to this workload. [Fact API evidence](cross-graph-cypher-optimization-attempts.md#attempt-194--reduce-fact-snapshot-binding-time-in-the-64-graph-api-2026-12-05) |
+| Construction/save | Exact JVM `19def08` passes both independent 5% resource limits in both native macOS arm64 orders against main `b197eef15`. Both sides built, saved and mapped-read the same 64 real graphs with matching 4 GiB G1 forks and matched their respective reference corpora byte for byte. CPU was 330.103 → 329.424 s (−0.679 s, −0.21%) in AB and 328.664 → 343.498 s (+14.834 s, +4.51%) in BA. Peak RSS was 2,992,013,312 → 2,713,862,144 bytes (−278,151,168, −9.30%) in AB and 2,834,726,912 → 2,820,161,536 bytes (−14,565,376, −0.51%) in BA. Elapsed was 230.112 → 227.506 s in AB and 227.530 → 232.112 s in BA. The elapsed effect is mixed. [Cumulative evidence](cross-graph-cypher-optimization-attempts.md#attempt-216--validate-common-ascii-identifiers-in-one-pass-2026-12-05) |
+| Persisted input handoffs | Exact JVM and native `8f95403` passed eight selected JVM input and six native binary-input tests without skips. Actual PetClinic classes preserve all 15 class and 92 method declarations across JAR, WAR and class-directory layouts. Web and Swift handoffs agree with independent typed fact inventories. Both query engines return the same counts on the historical Signal graph. The isolated field-evolution rehearsal passed in both storage directions. [Current evidence](cross-graph-cypher-optimization-attempts.md#verification-196--repeat-public-format-and-system-handoffs-on-the-integrated-candidate-2026-12-05) Locally compiled ELF, Mach-O and IPA probes also passed independent toolchain validation and a single paginated three-format query. [Native toolchain evidence](cross-graph-cypher-optimization-attempts.md#verification-203--preserve-actual-native-toolchain-output-across-a-shared-query-2026-12-05) The current JVM APK output also passed the native directory/archive handoff. [Android evidence](#android-production-cli-handoff) |
 | Delivery scope | The candidate retains and freezes 064–069 as documented implementation choices; their delivery scope remains proposed for owner review. 070’s independent DISTINCT opt-in is removed while its historical candidate/evidence remain. No further general-query expansion is authorized. |
-| Remaining completion work | Finish current-revision hosted/platform/Kover checks, cumulative resource/performance and construction/save acceptance. Local format-boundary correctness and installed older-reader verification are complete within the scope below. The requirement-to-evidence reconciliation identified the concrete compatibility failure above; it is no longer an unbounded inventory-audit task. Snapshot migration, prerequisite and owner-review decisions remain separate. |
+| Remaining completion work | Run the hosted, platform and Kover gates on the delivered revision. Clear the #239 prerequisite. The HTTP 500/422 compatibility mapping and proposed delivery of 064–069 still require maintainer review. |
 
 Attempts 104–106 did not demonstrate their intended incremental benefit and were reverted. Attempt106 passed 780 affected tests and its sole fixed all64/C4 screen passed all 16 complete typed responses and controls, but CPU rose from 4.62 to 4.66 seconds and from 4.52 to 5.22 seconds; slow-query improvements in the first pair reversed in the second. The checked-sweep implementation is restored exactly to `14ef39fec`. Full observations and limitations remain in [the optimization history](cross-graph-cypher-optimization-attempts.md). This is not performance recovery; the accepted-baseline limits and outstanding failures remain unchanged.
+
+### Earlier resource observations
+
+Historical Colima runs retain their diagnostic results. Before the query-contract correction, `a77b922a` passed all 73 first-use and pressure p50/p95 verdicts and both pressure wall limits against a65. In loading pair 2, CPU rose from 20.08 to 26.82 s and readiness from 19.07 to 25.76 s. The cumulative comparison of `11e98871` against main `b197eef1` runs natively on the local macOS host with the representative 64-graph workload. CPU and peak RSS each have a 5% limit. Native query correctness passed. First-use CPU and loading CPU exceeded the limits, and some pressure p50/p95 regressions persisted across paired runs. [Owner decision](https://github.com/johnsonlee/graphite/pull/238#issuecomment-7380223040)
+
+In the earlier construction diagnostic, `1f0fa21` completed 64 paired save/readbacks and the whole Tika, Hive and Kotlin correctness checks. CPU went from 317.30 to 329.60 s (+3.88%) and peak RSS from 4.02 to 4.61 GB (+14.71%). The isolated streaming writer `37fe07e` also completed those correctness checks and matched all 64 fact artifacts against the `0668` writer, with observed CPU and peak RSS increases of 5.03% and 8.54% against its baseline. The current candidate still needs construction resource acceptance.
+
+### Android production CLI handoff
+
+The exact JVM `19def08` public build command saved a D8-generated APK to a v4 directory with library resolution enabled. The fixture retained its original `classes.dex` bytes and added a known `assets/config.json`. The verified native runtime `8f95403`, whose source inputs match those of `19def08`, verified the directory and packed archive. Both exports had byte-identical specifications and 54,723 typed records in six families. The counts include Android platform declarations.
+
+The independent check matched the APK SHA-256, ordered application and platform inputs, `AndroidCases` DEX origin, both `sink` descriptors and declaration coverage. The asset path, digest, bytes and file reference matched in both formats. The existing method-generic Cypher query returned the same columns and values through the JVM directory and native directory/archive paths. The exact-revision AAR regression test separately covers library selection, declaration attribution, calls and resources. These are correctness results. Raw evidence is under `/private/tmp/graphite-macos-real64-11e/jvm-ascii-fact-identifier/android-public-cli/`.
+
+## Local input and system correctness at `80e6ad379`
+
+- Apple Swift 6.1.3 passed all 97 tests on native macOS arm64 with the four committed dependency pins, including the actual compiler-index Objective-C test and Signal bundle resource oracle. The initial run failed one path-equality assertion at the `/tmp` alias. An independent checkout under `/Users` ran the full suite with the same source and assertions and passed with zero skips. The exact JVM consumer passed three focused IR trailer tests.
+- The current Swift producer, exact JVM importer and exact native reader preserved 13 fact families, all 244 records, 13 legacy coverage claims and 41 qualification items in both AcmeShop import forms. The four retained fact exports match byte for byte. Dispatch completeness returned the same exact ten call rows and one method row through each query engine. The versioned model uses field 6 for fact count, field 5 for qualification count and field 4 for completeness.
+- The retained historical Signal schema-v1 IR reimported successfully. The original saved graph and both current query engines returned the same 331,236 nodes, 147,002 call sites and 153,346 dataflow relationships. The forward graph, relationship labels and resource file also matched byte for byte. The initial probe incorrectly expected no catalogue. The verified catalogue carries exactly one import-provenance record from the old header, with no qualification or coverage claims and no completeness sidecar.
+- Six release-mode native input tests passed for ELF, Mach-O, IPA and dSYM. The system resolver passed seven schema tests and four HTTP/MCP tests, covering missing input graphs, ambiguity, open coverage and service occurrence attribution. The exact Storage reader independently compared all 1,596,342 typed facts and 896 qualifications across the retained 64 v3/v4 graph pairs, including v4 payload and manifest verification.
+
+The audited local receipt is `/private/tmp/graphite-80e-apple-gate/receipt.json`. These results apply to the identified input and query boundaries on the local candidate. The hosted checks for that candidate, the #239 prerequisite, and cumulative performance acceptance remain open.
+
+### Web producer through the current native v4 consumer
+
+The existing Web CLI integration completed using the production JavaScript frontend from `0fa47355c` and the native CLI built at `80e6ad379`. Both source dependency closures match `6c144c578`. The test captured producer output before the first import and verified the complete exported specification, six fact families and ten records, including ordered and repeated references and an empty family. The first native save used catalogue v4. The temporary evidence adapter changes fixture paths and cleanup only. Source identities, hashes, the native archive and the retained fixture are under `/private/tmp/graphite-6c-web-gate/`.
+
+## Native macOS comparison of `b197eef1` and `11e98871`
+
+The local Apple Silicon host ran the 64-graph workload without Colima. Each revision built its own graph generation from the same pinned JAR shards. Both completed the real64 build/readback and the whole Tika, Hive and Kotlin correctness checks under 4 GiB G1. Every one of the 73 query cases covered all 64 graphs. The paired HTTP suite matched 9,198 complete query bodies and passed concurrency and error recovery checks.
+
+- In the AB run and the corrected BA run, load CPU was 3.65 → 4.97 and 3.73 → 5.07 s. Time to registry readiness was 2.97 → 4.42 and 3.71 → 5.20 s.
+- First-use CPU was 1.36 → 2.68 and 1.20 → 2.87 s. The original BA run also measured 1.35 → 2.69 s. Pressure CPU was 9.84 → 9.55, 9.52 → 9.81, and 9.71 → 9.66 s.
+- Peak RSS varies with the pair. Loading RSS rose by 5.14% in AB and 4.31% in the corrected BA run. The original BA loading RSS observation was unavailable because its current RSS and high-water readings disagreed. Its first-use and pressure RSS exceeded 5%. The corrected retry keeps CPU observations independent of RSS collection errors. All original observations remain in the record.
+- Under C4, the grouped-count case p95 was 45.01 → 53.46 and 45.43 → 53.48 ms. The schema-key histogram p95 was 2.88 → 11.01 and 2.50 → 11.38 ms. These are nearest-rank per-case percentiles over 20 fully consumed responses per arm and per pair.
+- The first observed 64-graph construction and save time was 237.87 → 335.91 s. The standard collector did not return construction CPU or RSS on macOS. A separate reverse-order replay instrumented the actual JMH fork from iteration start through mapped readback. Build/save took 228.93 → 332.39 s, fork CPU was 332.54 → 431.62 s (+29.79%), and peak RSS was 2,739,437,568 → 3,279,568,896 bytes (+19.72%). No reaped-child CPU was recorded in either arm. The peak RSS gate failed and the observed fork CPU exceeded 5%. Both runs again matched the fixed 64 inputs and passed 4 GiB heap and readback checks.
+
+The Darwin replay collector uses process user plus system CPU and the kernel RSS high-water mark. It only reports an exact query-stage peak when its bounds coincide. The stack-sampling replay exercised the same 73 cases and matched all 146 first-use responses to the retained oracles. Candidate first-use hot paths included frame-offset lookup, CallSite scalar parsing and ordered posting validation. These samples identify paths to investigate and do not quantify the contribution of each path to the CPU change.
+
+Evidence is under `/private/tmp/graphite-macos-real64-11e/`, including the official report, both original paired replays, the corrected BA replay and the separate profiles.
+
+A follow-up uses the checked CallSite frame to read its scalar IDs directly. It removes a second parse of the same method layouts and leaves the framing and selected-property checks in place. Eight ordered-query tests and five frame tests passed, including malformed records, inherited budgets, and an independent global ordered-query oracle over 64 distinct saved graphs. On two paired native runs over the same saved inputs, first-use CPU fell from 3.02 to 2.30 seconds and from 2.68 to 2.23 seconds. All 9,198 complete responses matched in each run. These are incremental results against `11e98871`. Pressure CPU and peak RSS satisfied the limits in both incremental pairs, while per-case p95 results were mixed. Preserve the improvement for further work. Two cumulative replays against main then passed all query correctness and recovery checks. First-use CPU was 1.35 → 2.24 and 1.39 → 2.56 seconds. Loading CPU was 3.75 → 4.88 and 3.65 → 4.89 seconds. Both phases still exceed the 5% CPU limit. Pressure CPU and all measured RSS peaks satisfied the independent limits in these two pairs. The grouped-count p95 was 46.65 → 60.24 and 48.07 → 55.87 ms. The follow-up does not close the resource or p50/p95 regressions.
+
+## Native attribution after the checked-frame change
+
+A disposable native probe measured registration-thread CPU for the same four JAR corpora and each revision's own 64 saved graphs. Both arms also matched the original 73 complete first-use responses through the production HTTP server. The registering thread spent 1.182 → 1.607 s computing graph fingerprints (+0.425 s) and 0.774 s preparing candidate checked adjacency. The graph-open portion spent 1.223 → 1.252 s on that thread. The concurrent declared-table worker used 0.816 → 0.842 s. These are per-thread attributions. Process-wide graph-open intervals also include overlapping workers and cannot be added to the declared worker's lifetime.
+
+A separate JFR recording on `11e98871` covered the actual 64-graph JMH fork from iteration start through mapped verification in 4 GiB G1. All inputs, saved graphs, and readback checks completed. The interval contains 13,159 execution samples and 2,879 native samples, without recorded loss or truncated stacks. Degree-prefix reconstruction accounts for 60 execution samples across the four reopen contexts. The disjoint SHA array-index samples include 829 under manifest hashing and 358/346 under writer/reader fact-base binding. The harness has independent validation hashes too. This profile isolates current work to investigate. It has no baseline recording or CPU-time estimate by function. The measured Homebrew JDK 17 fork had its SHA-256 intrinsic disabled. The local JDK 21 reports it enabled, which establishes a toolchain difference without changing the JDK 17 paired verdict.
+
+Evidence is in `/private/tmp/graphite-macos-real64-11e/{load-attribution,construction-jfr}`. The retained checked-frame reader remains the current local product. Attempt 109's experimental dense lookup did not show a repeatable CPU benefit and remains excluded. Performance acceptance is still open.
+
+## Staged fact binding and manifest reuse
+
+Attempt 340 retains the independent initial writer binding and rechecks it after producer callbacks using the actual file hashes from the final private manifest. JVM tests also pin explicit fold-report precedence. Full WebGraph passed 687 tests with 10 skips and Detekt passed. All 64 candidate manifests verified in Rust. Both writers matched 64 complete Rust fact inventories and the 73-case full-response oracle across all 64 graphs.
+
+In the native incremental pair, build/save took 329.97 → 324.03 seconds and fork CPU through mapped readback went from 432.99 to 426.00 seconds. Peak fork RSS increased by 1.08%. These compare against the previous schema writer. Query latency, load CPU and construction limits against main remain separate acceptance requirements. Evidence is in `/private/tmp/graphite-macos-real64-11e/shared-writer-seals`.
+
+## Cross-graph grouping and hop row reuse on native macOS
+
+The combined reader includes Attempts 111 and 112. Both representative 64-graph replays used the same source shards, with each arm's saved format and the staged-hash writer for the candidate. They verified 9,198 complete typed HTTP bodies per pair and passed all native scope and recovery checks. Cypher passed 498 library tests with the established fixtures and the independent 64-graph ordered result oracle. The Android NaN case separately passed after the assertion began comparing stored bits. The first full test attempt bound that large shard to tests requiring annotation nodes and was stopped after reproducing the fixture failures. Clippy passed in the CI development profile. A separate release-profile Clippy invocation rejected two assertions in the unchanged aggregate-state code.
+
+| C4 case | AB p50, main → head (ms) | BA p50, main → head (ms) | AB p95, main → head (ms) | BA p95, main → head (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Group Count | 43.09 → 46.36 | 41.40 → 48.00 | 46.55 → 51.19 | 44.11 → 51.72 |
+| WITH aggregation | 43.26 → 40.95 | 43.07 → 43.55 | 47.15 → 55.07 | 46.18 → 58.79 |
+| Relationship histogram | 14.54 → 13.42 | 14.28 → 13.20 | 15.12 → 14.02 | 14.87 → 13.90 |
+| Key histogram | 2.28 → 1.08 | 1.66 → 0.95 | 2.68 → 10.87 | 3.01 → 9.16 |
+
+C1 Group Count p95 was 30.07 → 30.05 and 30.20 → 30.36 ms. The C4 p95 gaps remain under mixed load. Load CPU exceeded 5% in both orders (+32.74% and +34.57%). First-use CPU exceeded 5% (+65.21% and +74.09%). Pressure CPU was 9.84 → 9.50 and 9.80 → 9.47 s. All six phase peak RSS comparisons met the limit. The incremental changes are retained. Cumulative reader and construction acceptance remain open. Evidence is in `/private/tmp/graphite-macos-real64-11e/cumulative-query-reuse/` and the [optimization history](cross-graph-cypher-optimization-attempts.md).
+
+## Concurrent selected CallSite proof reuse on native macOS
+
+Attempt 114 coordinates cold validation for one graph and one selected CallSite property. Work-budgeted requests keep their original checkpoints. Against the local product parent, first-use CPU fell from 2.318 to 1.438 s and from 2.397 to 1.544 s. The cleaned candidate passed 18 ordered storage tests and all-target/all-feature Clippy for Storage and Cypher. The increment passed eight ordered Cypher tests, including two complete 64-graph ordered results against the generic evaluator.
+
+Both cumulative runs compared cleaned candidate `423c5eb41` with main `b197eef15` on native arm64 macOS. Each order matched 9,198 complete HTTP responses covering the same 64 source shards, with each arm reading its own saved format. All eight checks passed, including actual scope, concurrent error recovery and host OOM.
+
+| Measurement | AB, main → candidate | BA, main → candidate |
+| --- | ---: | ---: |
+| Load CPU, s | 3.885 → 5.066 (+30.42%) | 3.656 → 4.852 (+32.73%) |
+| First-use CPU, s | 1.317 → 1.569 (+19.18%) | 1.372 → 1.629 (+18.70%) |
+| Pressure CPU, s | 10.116 → 9.554 (−5.56%) | 10.141 → 9.701 (−4.34%) |
+| Group Count C4 p50 / p95, ms | 42.45 / 45.22 → 47.11 / 49.87 | 42.15 / 45.90 → 46.20 / 58.24 |
+| WITH aggregation C4 p50 / p95, ms | 42.40 / 46.52 → 49.46 / 54.93 | 43.46 / 50.78 → 48.91 / 56.58 |
+| Key histogram C4 p50 / p95, ms | 2.22 / 2.87 → 1.01 / 10.39 | 2.18 / 3.06 → 1.07 / 10.47 |
+
+Loading and first-use CPU still exceed 5%. All phase peak RSS comparisons satisfy the limit using conservative bounds. The AB candidate pressure peak is bounded by 2,598,371,328–2,647,080,960 bytes, with no exact phase peak available. C4 p50/p95 acceptance remains open. These runs did not measure construction. Evidence is in `/private/tmp/graphite-macos-real64-11e/cumulative-coordinated-proof/` and the [experiment history](cross-graph-cypher-optimization-attempts.md).
+
+## Fresh compact JVM outputs against main on native macOS
+
+The isolated dual-runtime compact codec passed its fresh JVM build/save comparison and Rust readback. The native reader was then replayed against main on the same 64 source shards, using each revision's own saved output. Both orders matched 9,198 complete typed responses and passed all eight correctness, scope, recovery and host OOM checks. The benchmark used `d7420326e` for the native reader and `ca8c37a14` for the compact JVM writer.
+
+| Measurement | AB, main → compact candidate | BA, main → compact candidate |
+| --- | ---: | ---: |
+| Load CPU, s | 3.797 → 4.813 (+26.74%) | 3.627 → 4.584 (+26.36%) |
+| First-use CPU, s | 1.295 → 1.582 (+22.20%) | 1.372 → 1.546 (+12.69%) |
+| Pressure CPU, s | 9.628 → 9.695 (+0.70%) | 10.010 → 9.694 (−3.17%) |
+| Load peak RSS, bytes | 1,192,919,040 → 1,250,082,816 | 1,197,522,944 → 1,263,894,528 |
+| Group Count C4 p95, ms | 45.721 → 50.293 | 46.387 → 55.249 |
+| WITH aggregation C4 p95, ms | 44.734 → 57.284 | 45.548 → 54.477 |
+
+The loading and first-use CPU comparisons exceeded 5% in both orders. Load peak RSS passed in AB (+4.79%) and exceeded the limit in BA (+5.54%). The other phase peak RSS comparisons and both pressure CPU comparisons passed. C4 latency and cumulative construction acceptance remain open. The compact prototype remains isolated. Evidence is in `/private/tmp/graphite-macos-real64-11e/compact-fact-codec/fresh-native/` and [Attempt 341](webgraph-optimization-attempts.md#attempt341--write-compact-family-frames-on-the-actual-jvm-build-path-2026-12-05).
+
+## Borrowed dense offsets against main on native macOS
+
+The isolated compact candidate `c034b88e1` also removes the temporary dense frame-start array. The two cumulative orders used 64 matched source shards and each writer's own saved graph format. Each order matched 9,198 complete typed responses and passed all eight correctness, scope, recovery and host OOM checks.
+
+| Measurement | AB, main → candidate | BA, main → candidate |
+| --- | ---: | ---: |
+| Load CPU, s | 3.796 → 4.576 (+20.52%) | 3.624 → 4.422 (+22.00%) |
+| First-use CPU, s | 1.266 → 1.473 (+16.38%) | 1.279 → 1.602 (+25.29%) |
+| Pressure CPU, s | 9.803 → 9.518 (−2.91%) | 9.839 → 9.655 (−1.87%) |
+| Load peak RSS, bytes | 1,201,209,344 → 1,243,480,064 | 1,200,013,312 → 1,239,007,232 |
+| Group Count C4 p95, ms | 49.895 → 48.896 | 48.398 → 50.488 |
+| WITH aggregation C4 p95, ms | 44.966 → 54.059 | 44.837 → 55.085 |
+
+All six observed peak RSS comparisons and both pressure CPU comparisons satisfied the independent limits. Loading and first-use CPU still exceeded 5%. C4 latency and cumulative construction acceptance remain open. The AB/BA results belong to the exact final isolated binary and fresh compact JVM outputs. Evidence is in `/private/tmp/graphite-macos-real64-11e/borrowed-registration-offsets/cumulative/` and the [experiment history](cross-graph-cypher-optimization-attempts.md).
+
+## Matched eight-worker Rayon replay on native macOS
+
+A same-binary control under the original C4 mix isolated a large pool-size effect. Eight Rayon workers reduced WITH p95 by 13.7–14.2 ms and pressure CPU by 21–23% compared with the candidate's default pool. An independent uninstrumented replay then explicitly set eight workers on both main and the isolated candidate. Each order matched 9,198 complete responses for the same 64 source shards and passed all eight checks. The first attempt at a matched replay supplied the setting only in the parent environment, which the process launcher deliberately sanitizes. Those runs recorded default-pool behavior. The corrected runs contain explicit per-server environment receipts.
+
+| Measurement | AB, main → candidate | BA, main → candidate |
+| --- | ---: | ---: |
+| Load CPU, s | 3.615 → 4.498 (+24.42%) | 3.674 → 4.482 (+21.99%) |
+| First-use CPU, s | 1.252 → 1.221 (−2.50%) | 1.273 → 1.198 (−5.83%) |
+| Pressure CPU, s | 7.595 → 7.482 (−1.50%) | 7.683 → 7.442 (−3.14%) |
+| WITH aggregation C4 p95, ms | 41.729 → 43.022 | 43.519 → 43.031 |
+| Group Count C4 p95, ms | 41.908 → 41.935 | 43.439 → 41.454 |
+| Key histogram C4 p95, ms | 0.916 → 1.185 | 1.253 → 1.452 |
+| Absent term, four properties C4 p95, ms | 0.432 → 5.921 | 0.555 → 5.654 |
+
+The six phase peak RSS comparisons and both first-use and pressure CPU comparisons meet the 5% limits in this matched local configuration. Loading CPU and per-case latency remain unresolved, including the repeated four-property absence-query regression. Construction was outside this replay. Eight workers describe this test environment. No product default adjustment is included. Evidence is in `/private/tmp/graphite-macos-real64-11e/request-phase-attribution/matched-rayon8-explicit/` and the [request-stage history](cross-graph-cypher-optimization-attempts.md#request-stage-attribution-after-attempt-116-2026-12-05).
+
+## Inline warm-miss preparation at matched eight workers
+
+Attempt 117 keeps an already-certified cheap negative source preparation on the requesting thread, preserving the preparation, membership, cancellation and work-budget contracts. An observation-only trace attributed 5.446 of 5.810 ms to four Rayon joins in the affected C4 request. Against its local product parent, the change reduced that case's C4 p95 from 6.643 to 0.520 ms and from 5.961 to 0.508 ms. The focused eligibility test covers cold caches, a warmed miss and mixed-kind preparation. Strict library Clippy passed for Storage and Cypher.
+
+Two cumulative native macOS runs used exact isolated candidate `9c49d976c` and main `b197eef15`, with eight Rayon workers explicitly recorded for both arms. Each order matched 9,198 complete responses over all 64 source shards and passed all eight checks.
+
+| Measurement | AB, main → candidate | BA, main → candidate |
+| --- | ---: | ---: |
+| Load CPU, s | 3.829 → 4.489 (+17.24%) | 3.670 → 4.484 (+22.18%) |
+| First-use CPU, s | 1.254 → 1.195 (−4.71%) | 1.387 → 1.235 (−10.98%) |
+| Pressure CPU, s | 7.667 → 7.412 (−3.33%) | 7.697 → 7.370 (−4.25%) |
+| Four-property absent C4 p95, ms | 0.327 → 0.450 | 0.477 → 0.546 |
+| Group Count C4 p95, ms | 42.268 → 42.999 | 43.216 → 42.546 |
+| WITH aggregation C4 p95, ms | 41.724 → 43.318 | 42.956 → 44.365 |
+
+All six observed phase peak RSS and both first-use and pressure CPU comparisons meet their limits. Loading CPU, full C4 latency and cumulative construction acceptance remain open. The results belong to the matched eight-worker local configuration. Evidence is in `/private/tmp/graphite-macos-real64-11e/inline-absent-source-preparation/cumulative/` and the [experiment history](cross-graph-cypher-optimization-attempts.md).
+
+## Native declared-table dictionary binding
+
+An isolated regression test on `9012c10b5` loaded an arena from a dictionary with a substituted string, restored the intended same-size contents in the same file, and then called the reader used by the graph to initialize declared types. The asserted rejection failed because the old reader accepted the restored digest for the wrong arena. Exact candidate `b0b98bddd` rejects both the stale unbound arena and the stale arena already bound during decode. A fresh decode of the restored file loads successfully. The initial reproducer used the mutable type representation by mistake and did not compile. The corrected parent reproducer and passing candidate logs are preserved.
+
+The candidate passed all 382 Storage tests and strict all-target Storage Clippy. On native macOS arm64 both orders used the same 64 stored GTY05 graphs and eight Rayon workers per arm. Each order matched 9,198 complete responses and passed all eight checks. Both binaries registered 64 readable declared tables in each order. An additional correctness-only run compared four complete Cypher results across all 64 graphs. Field generic types, parameter type information and return types each returned 200 rows. The declared-field count was 560,128 in both arms.
+
+| Measurement | AB, parent → candidate | BA, parent → candidate |
+| --- | ---: | ---: |
+| Load CPU, s | 4.442 → 4.373 | 4.336 → 4.411 |
+| First-use CPU, s | 1.156 → 1.205 | 1.175 → 1.215 |
+| Pressure CPU, s | 7.448 → 7.399 | 7.559 → 7.360 |
+| Registry ready, s | 3.666 → 3.913 | 3.403 → 3.601 |
+
+All six peak RSS comparisons and the incremental CPU comparisons meet the 5% limits. Readiness wall time rises in both orders. The p95 for the targeted four-property query moved from 0.486 to 1.152 ms and from 0.725 to 1.438 ms. These runs establish the tested correctness fix and leave cumulative performance acceptance open. Evidence is under `/private/tmp/graphite-macos-real64-11e/serialized-dictionary-binding/`.
+
+## Cumulative native comparison after dictionary binding
+
+Exact candidate `b0b98bddd` and main `b197eef15` each read their own saved output from the same 64 source shards on native macOS arm64. The candidate outputs used the experimental v4 writer. Both arms explicitly used eight Rayon workers. Every order matched 9,198 complete responses and passed all eight checks, including actual query scope and recovery under concurrent errors. Both binaries loaded all 64 declared tables in both orders.
+
+| Measurement | AB, main → candidate | BA, main → candidate |
+| --- | ---: | ---: |
+| Load CPU, s | 3.731 → 4.440 (+19.00%) | 3.713 → 4.439 (+19.54%) |
+| First-use CPU, s | 1.262 → 1.200 (−4.87%) | 1.243 → 1.180 (−5.02%) |
+| Pressure CPU, s | 7.648 → 7.412 (−3.08%) | 7.717 → 7.413 (−3.93%) |
+| Registry ready, s | 3.887 → 4.654 | 3.462 → 3.616 |
+| Group Count C4 p50 / p95, ms | 41.217 / 42.542 → 41.952 / 43.784 | 41.012 / 44.837 → 41.428 / 42.822 |
+| WITH aggregation C4 p50 / p95, ms | 39.937 / 42.644 → 41.218 / 44.157 | 40.751 / 42.816 → 40.414 / 44.622 |
+| Four-property absence C4 p95, ms | 0.304 → 0.478 | 0.636 → 0.418 |
+
+All six phase peak RSS comparisons and both first-use and pressure CPU comparisons satisfy the 5% limits. Loading still exceeds the allowed CPU by 0.522 s in AB and 0.540 s in BA. WITH p95 is higher by 1.513 and 1.806 ms. Cumulative query p50/p95 and loading remain unaccepted. This replay reused saved outputs, so construction remains a separate gate. Raw responses, receipts and independent summaries are under `/private/tmp/graphite-macos-real64-11e/serialized-dictionary-binding/cumulative/`.
+
+### Fixture-based compact interoperability in the local review branch
+
+The local review branch reports the real64 Rust corpus check as ignored in an ordinary run. Run `real64_production_compact_payloads_preserve_every_fact` explicitly with `--ignored` and the `GRAPHITE_LEGACY_64_MANIFEST` and `GRAPHITE_COMPACT_64_MANIFEST` inputs. This execution compared all 1,596,342 typed facts and 896 qualification items from 64 fresh JVM outputs. The JVM boundary test passed both cases with `GRAPHITE_COMPACT_RUST_FIXTURE` and `GRAPHITE_COMPACT_LEGACY_FIXTURE` configured. Without those fixtures, the XML reported one pass and one skip. The first Gradle invocation could not open the linked Git worktree through the publishing plugin. The rerun used a normal clone of the exact review revision `adca3f679`. Logs and XML are under `/private/tmp/graphite-compact-local-review-*`. The one-off recoder and corpus estimator remain available at experiment revision `ad301c886`.
+
+## Cumulative native comparison with cached group hashes
+
+Exact candidate `8cc193791` includes Zeta(3) one-window decoding and preserves keyed hashes across bounded aggregate table growth. It excludes the contributor bitmap and capacity reservation trials. The cumulative comparison against main `b197eef15` used native arm64 macOS, the same 64 source shards, each writer's own saved output, and explicit eight-worker receipts for both arms. Each order passed all eight checks and matched 9,198 complete typed responses.
+
+| Measurement | AB, main → candidate | BA, main → candidate |
+| --- | ---: | ---: |
+| Load CPU, s | 3.831 → 4.427 (+15.55%) | 3.737 → 4.347 (+16.31%) |
+| First-use CPU, s | 1.263 → 1.227 (−2.84%) | 1.263 → 1.200 (−5.00%) |
+| Pressure CPU, s | 7.665 → 6.907 (−9.89%) | 7.695 → 7.007 (−8.94%) |
+| Group Count C4 p50 / p95, ms | 40.550 / 43.412 → 29.011 / 29.901 | 41.198 / 43.193 → 28.715 / 32.360 |
+| WITH aggregation C4 p50 / p95, ms | 39.868 / 43.864 → 28.410 / 29.546 | 41.147 / 45.277 → 27.960 / 30.131 |
+| Relationship histogram C4 p95, ms | 35.138 → 34.095 | 19.822 → 35.064 |
+
+The targeted grouping gains also hold against main. All phase peak RSS and first-use/pressure CPU comparisons meet the 5% ceiling. Loading CPU remains 0.404 and 0.423 seconds above the allowed limit. Other query tails remain open, including the relationship histogram in BA. The histogram candidate is around 34–35 ms in both orders, while the baseline is bimodal across orders. This evidence does not establish the cause of that tail. Construction and the final hosted gate remain separate. The isolated candidate and verified local evidence are under `/private/tmp/graphite-macos-real64-11e/group-prehashed-growth/cumulative/`. The review worktree carries the evidence; the experiment's product changes remain on its isolated source.
+
+## Cumulative native comparison with reusable outgoing partitions
+
+The isolated candidate `441ec9e09` compared with main `b197eef15` on native arm64 macOS. Each arm read its own saved output from the same 64 input shards with eight Rayon workers. Both orders passed the controller's correctness and recovery checks and matched 9,198 complete typed responses per pair.
+
+| Measurement | AB, main → candidate | BA, main → candidate |
+| --- | ---: | ---: |
+| Load CPU, s | 3.796 → 4.366 (+15.02%) | 3.788 → 4.374 (+15.45%) |
+| First-use CPU, s | 1.292 → 1.078 (−16.56%) | 1.286 → 1.059 (−17.62%) |
+| Relationship histogram C4 p95, ms | 18.645 → 1.564 | 21.299 → 1.592 |
+| Outgoing wildcard count C4 p95, ms | 17.855 → 1.088 | 20.807 → 1.126 |
+
+Pressure CPU and all phase peak RSS comparisons meet 5%. Each order has 16 cases with higher C4 p95, with maximum increases of 0.172 ms and 0.512 ms. Load CPU remains about 0.38–0.40 seconds above the limit, and construction and save were outside the replay. A separate instrumented pair attributes 0.586–0.601 seconds of candidate registering-thread CPU to adjacency admission. The outgoing-partition change remains in the isolated candidate. [Exact samples and attribution](cross-graph-cypher-optimization-attempts.md#attempt-126--reuse-outgoing-edge-partitions-across-queries-2026-12-05)
+
+The subsequent residual-only BVGraph decoder candidate `7f1a94432` reduced loading CPU by 0.194 and 0.093 s against its local parent. Its direct comparison with main still exceeds the 5% loading CPU limit by 0.231 and 0.356 s. First-use and pressure CPU and all phase peak RSS comparisons meet the limits. Construction and save remain open. [Attempt 127](cross-graph-cypher-optimization-attempts.md#attempt-127--write-residual-only-bvgraph-rows-directly-2026-12-05)
+
+The isolated cumulative candidate `7a9d9b837` adds a narrower structural method check and coalesces registration proof writes. Two direct orders against main still exceed the 5% loading CPU limit by 0.169 and 0.287 s. First-use and pressure CPU and all phase peak RSS comparisons meet their limits. Some C4 p95 values remain higher, and construction and save remain open. The batching comparison against its immediate parent yielded mixed loading CPU results. [Attempt 129](cross-graph-cypher-optimization-attempts.md#attempt-129--publish-registration-framing-in-proof-words-2026-12-05)
+
+## Default and compact writer outputs against main
+
+Exact native candidate `0f6251022` uses fixed-width BVGraph lookahead. On the same 64 inputs, its two loading CPU measurements against main were **+23.66% and +14.50%** with default v3 output and **+6.12% and +10.54%** with experimental v4 output. First-use CPU, pressure CPU and phase peak RSS meet the resource limits in all four pairs. Each pair matches 9,198 complete typed responses. Some C4 p95 values still rise. The default writer and experimental encoding both remain above the independent 5% loading limit, and construction and save are outside the measured replay.
+
+A separate same-binary comparison shows that v4 reduced loading CPU by 0.424 and 0.238 s relative to v3. Every non-fact file has the same digest in the writer manifests. Exact release readback verifies 1,596,342 identical typed facts and 896 qualification items. Current production writers still make v4 opt-in. [Attempt 130](cross-graph-cypher-optimization-attempts.md#attempt-130--read-full-bvgraph-bit-windows-directly-2026-12-05)
+
+## Ordinary v4 writer outputs against main
+
+Isolated candidate `8c9d1ea30` makes v4 the ordinary output of both fact writers. It preserves v1–v3 reading and existing snapshot bytes on preservation saves. The historical v3 JVM fixture now writes explicit full frames and checks the catalogue version after resave. The normal JVM save and native import checks verify v4 without the experimental switch. Fresh cross-runtime fixtures verify 28,262 complete Rust-written records and qualification evidence in the JVM. The Rust reader also opens the current JVM v4 output and the explicit historical JVM v3 fixture.
+
+The native Mac produced 64 ordinary v4 graphs from the matched JAR shards under the 4 GiB JMH heap cap. Their component digests and sizes all match the earlier opt-in outputs. Exact Rust release readback verified all 1,596,342 typed facts and 896 qualification items against the retained v3 corpus. In cumulative native replay against main, load CPU increased **12.04% and 7.75%**. First-use and pressure CPU and all phase peak RSS comparisons meet their limits. The relationship histogram C4 p95 fell from 18.858 to 1.392 ms and from 20.801 to 1.751 ms, while some cases still have higher p95. Each pair verified 9,198 complete typed responses. The load CPU, query latency and matched construction gates remain open. [Attempt 131](cross-graph-cypher-optimization-attempts.md#attempt-131--make-compact-records-the-ordinary-writer-output-2026-12-05)
+
+## Generated frame extents against main
+
+Candidate `d1c545ccc` uses a generated structural length check for method-bearing legacy records. Its raw benchmark uses the same 64 ordinary v4 outputs. Both orders matched 9,198 typed responses and passed the controller's correctness and recovery checks. Relative to main, loading CPU changed by **+4.67% and +6.01%**. The reverse order exceeds the 5% ceiling by 0.037 s. First-use CPU, pressure CPU and all phase peak RSS comparisons met their limits. Some per-case C4 p95 values remain above main, and matched construction remains open. [Attempt 133](cross-graph-cypher-optimization-attempts.md#attempt-133--generate-complete-structural-extents-for-method-bearing-records-2026-12-05)
+
+## Startup registration with actual control availability
+
+Isolated `105eb3f19` preserves cancellation for update tasks and avoids polling a caller token during ordinary synchronous startup. The local 64-graph comparison against main matched 9,198 complete typed responses in each order. Loading CPU changed by **+0.61% and +5.52%**. The reverse-order measurement remains 0.019 s above the 5% limit. First-use and pressure CPU and all phase peak RSS comparisons meet their limits. Some C4 p95 values remain above main, and matched construction remains open. [Attempt 135](cross-graph-cypher-optimization-attempts.md#attempt-135--use-the-supplied-registration-control-2026-12-05)
 
 ## Hosted non-benchmark closure at `43b337e1f`
 
@@ -401,7 +641,7 @@ These changes must not be presented collectively as schema requirements. Source 
 | 067 | `Graph::validated_ordered_call_site_reusing_positive` reuses an already completed same-property proof during an in-flight scan. | Avoids repeated validation work. It is a performance implementation choice, not a logical-model requirement. |
 | 069 | `source/directory.rs` buffers reads from the captured generation. | Directly concerns the generation-preserving I/O introduced here; buffer size is still an implementation choice. |
 
-Delivery decision: retain the existing 064–069 implementations and freeze their scope; remove only 070’s independent DISTINCT opt-in. This closes their scope classification, not performance acceptance. 064 avoids redundant representative comparisons with an unchanged ranked fallback. 065 now participates in checked preparation and bounded consumption. Keep the 066/068 ordered-merge pair together: cumulative runs retained grouping and pressure-CPU improvements, though they do not isolate either increment’s contribution. 067 directly reuses already-published same-property integrity proofs. 069 buffers the captured-generation I/O introduced here. Removing these retained paths would introduce additional dependency changes without established correctness or resource benefits. Existing regressions, fallback paths, commits and measurements remain preserved. These are finite implementation choices, not additional schema requirements or authorization for more general query optimization. No new PR is needed.
+The candidate retains the existing 064–069 implementations at their current scope and removes 070’s independent DISTINCT opt-in. The maintainer’s review of the proposed delivery scope is pending. 064 avoids redundant representative comparisons with an unchanged ranked fallback. 065 now participates in checked preparation and bounded consumption. Keep the 066/068 ordered-merge pair together: cumulative runs retained grouping and pressure-CPU improvements, though they do not isolate either increment’s contribution. 067 directly reuses already-published same-property integrity proofs. 069 buffers the captured-generation I/O introduced here. Removing these retained paths would introduce additional dependency changes without established correctness or resource benefits. Existing regressions, fallback paths, commits and measurements remain preserved. These are finite implementation choices, not additional schema requirements or authorization for more general query optimization. No new PR is needed.
 
 Cold-path review also rules out simply deleting `traversal_kind`'s final control check. `check_framing` can observe a proof published concurrently and return without performing that check itself. Its own pre-publication check serves reference validation too. The current implementation distinguishes successful publication from the cold caller's success exit; removing either check changes control behavior. A safe redesign must account for both paths rather than treating their adjacent source lines as duplicate work.
 

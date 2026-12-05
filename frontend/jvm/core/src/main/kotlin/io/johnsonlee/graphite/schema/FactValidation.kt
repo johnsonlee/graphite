@@ -1,5 +1,7 @@
 package io.johnsonlee.graphite.schema
 
+import java.nio.ByteBuffer
+
 private const val MAX_NAME_BYTES = 4096
 internal const val MAX_TYPE_DEPTH = 32
 internal const val MAX_ELEMENTS = 65_536
@@ -32,11 +34,17 @@ class FactRegistry(definitions: Iterable<FactDefinition>) {
         ValidationBudget().checkFields(get(id).roles, roles, resolver)
     }
 
-    internal fun identity(record: FactRecord): List<java.nio.ByteBuffer>? {
+    internal fun identity(
+        record: FactRecord, referenceKey: ((RecordRef) -> ByteArray)? = null
+    ): List<java.nio.ByteBuffer>? {
         val definition = get(record.reference.definition)
         if (definition.identity.isEmpty()) return null
         return definition.identity.map { role ->
-            normalized(record.roles.getValue(role), definition.roles.getValue(role).valueType)
+            val value = record.roles.getValue(role)
+            val type = definition.roles.getValue(role).valueType
+            if (referenceKey != null && type is FactType.RecordRef) {
+                java.nio.ByteBuffer.wrap(referenceKey((value as FactValue.Ref).reference))
+            } else normalized(value, type)
         }
     }
 }
@@ -65,8 +73,19 @@ fun FactDefinition.validateShape(record: FactRecord, resolver: FactReferenceReso
 }
 
 internal fun checkName(name: String) {
+    if (name.length <= MAX_NAME_BYTES && isPrintableAsciiName(name)) return
     require(name.isNotBlank() && name.none(Char::isISOControl)) { "Invalid schema identifier" }
     checkText(name, MAX_NAME_BYTES)
+}
+
+// Printable ASCII is already valid UTF-8, with one byte per character.
+private fun isPrintableAsciiName(name: String): Boolean {
+    var nonBlank = false
+    for (character in name) {
+        if (character !in ' '..'~') return false
+        if (character != ' ') nonBlank = true
+    }
+    return nonBlank
 }
 
 internal fun checkText(text: String, maxBytes: Int = MAX_TEXT_BYTES) {
@@ -278,27 +297,28 @@ fun withValidatedFactRecords(
     checked: ((RecordRef) -> Boolean) -> Unit
 ) {
     val ordinals = mutableMapOf<Pair<String, DefinitionId>, Int>()
-    datasets.forEach { dataset ->
+    val keyHintLimit = FactKeys.MAX_EXPECTED_KEYS.toULong()
+    var keyHint = 0uL
+    for (dataset in datasets) {
         dataset.validateInventory()
-        dataset.inventory.forEach { ordinals[dataset.scope to it.definition.id] = ordinals.size }
+        for (entry in dataset.inventory) {
+            ordinals.getOrPut(dataset.scope to entry.definition.id) { ordinals.size }
+            // All rows have an occurrence key. An identity declaration adds a second key.
+            val keysPerRow = if (entry.definition.identity.isEmpty()) 1u else 2u
+            keyHint = (keyHint + minOf(entry.count, keyHintLimit) * keysPerRow).coerceAtMost(keyHintLimit)
+        }
     }
     if (ordinals.isEmpty()) return checked { false }
-    FactKeys().use { keys ->
+    val referenceKey: (RecordRef) -> ByteArray = { ref ->
+        recordKey(ordinals.getValue(ref.scope to ref.definition), ref.id)
+    }
+    FactKeys(expectedKeys = keyHint).use { keys ->
         for (dataset in datasets) {
-            val scopes = dataset.dependencies.mapTo(mutableSetOf(dataset.scope)) { it.scope }
-            val bases = dataset.dependencies.mapTo(mutableSetOf(dataset.baseBinding)) { it.baseBinding }
-            val resolver = object : FactReferenceResolver {
-                override fun hasNode(scope: String, id: UInt): Boolean = scope in bases && nodeExists(scope, id)
-                override fun hasRecord(reference: RecordRef): Boolean {
-                    val ordinal = ordinals[reference.scope to reference.definition]
-                    if (reference.scope !in scopes || ordinal == null) return false
-                    keys.requireTarget(recordKey(ordinal, reference.id))
-                    return true
-                }
-            }
+            val resolver = PendingFactReferences(dataset, ordinals, keys, nodeExists)
             val registry = FactRegistry(dataset.inventory.map { it.definition })
             for (entry in dataset.inventory) {
-                dataset.validateFamily(ordinals.getValue(dataset.scope to entry.definition.id), entry, registry, keys, resolver)
+                val ordinal = ordinals.getValue(dataset.scope to entry.definition.id)
+                dataset.validateFamily(ordinal, entry, registry, keys, resolver, referenceKey)
             }
         }
         keys.verifyTargets()
@@ -308,10 +328,44 @@ fun withValidatedFactRecords(
     }
 }
 
-private fun recordKey(ordinal: Int, id: String) = keyBytes { writeByte(0); writeInt(ordinal); write(id.toByteArray()) }
+private class PendingFactReferences(
+    dataset: FactDataset,
+    private val ordinals: Map<Pair<String, DefinitionId>, Int>,
+    private val keys: FactKeys,
+    private val nodeExists: (String, UInt) -> Boolean
+) : FactReferenceResolver {
+    private val scopes = dataset.dependencies.mapTo(mutableSetOf(dataset.scope)) { it.scope }
+    private val bases = dataset.dependencies.mapTo(mutableSetOf(dataset.baseBinding)) { it.baseBinding }
+    private var previousTarget: RecordRef? = null
+
+    override fun hasNode(scope: String, id: UInt): Boolean = scope in bases && nodeExists(scope, id)
+
+    override fun hasRecord(reference: RecordRef): Boolean {
+        // Forward references remain pending until the complete occurrence index is available.
+        if (reference == previousTarget) {
+            keys.checkPendingTargetsOpen()
+        } else {
+            val ordinal = ordinals[reference.scope to reference.definition]
+            if (reference.scope !in scopes || ordinal == null) return false
+            keys.requireTarget(recordKey(ordinal, reference.id))
+            previousTarget = reference
+        }
+        return true
+    }
+}
+
+private fun recordKey(ordinal: Int, id: String): ByteArray {
+    val encoded = id.toByteArray()
+    return ByteBuffer.allocate(Byte.SIZE_BYTES + Int.SIZE_BYTES + encoded.size)
+        .put(0) // Record-key tag.
+        .putInt(ordinal)
+        .put(encoded)
+        .array()
+}
 
 private fun FactDataset.validateFamily(
-    ordinal: Int, entry: FamilyInventory, registry: FactRegistry, keys: FactKeys, resolver: FactReferenceResolver
+    ordinal: Int, entry: FamilyInventory, registry: FactRegistry, keys: FactKeys, resolver: FactReferenceResolver,
+    referenceKey: (RecordRef) -> ByteArray
 ) {
     val family = entry.definition.id
     var count = 0uL
@@ -320,7 +374,7 @@ private fun FactDataset.validateFamily(
         require(count < entry.count) { "Unexpected record: ${record.reference}" }
         registry.validate(record, resolver)
         require(keys.add(recordKey(ordinal, record.reference.id))) { "Duplicate record: ${record.reference}" }
-        registry.identity(record)?.let { parts ->
+        registry.identity(record, referenceKey)?.let { parts ->
             val key = keyBytes { writeByte(1); writeInt(ordinal); parts.forEach { component(it.array()) } }
             require(keys.add(key)) { "Duplicate semantic identity in $family" }
         }

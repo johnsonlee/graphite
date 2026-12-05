@@ -13,20 +13,27 @@ import it.unimi.dsi.fastutil.ints.IntArrayList
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import java.util.function.IntPredicate
 
-internal fun MappedGraphContext.validateNodeFrame(offset: Long, check: () -> Unit) {
+internal fun MappedGraphContext.validateNodeFrame(offset: Long, check: () -> Unit, lookupId: Int) {
     val frames = physicalFrames(check)
+    validateNodeFrame(frames, frames.requireIndex(offset, lookupId), check)
+}
+
+private fun MappedGraphContext.validateNodeFrame(frames: LegacyPhysicalFrames, index: Int, check: () -> Unit) {
+    val offset = frames.starts[index]
     val proofs = nodeProofs
-    if (proofs != null && frames.isCurrentStart(offset) && proofs.record(nodeTag(offset), offset)) {
-        check()
-        return
+    if (proofs != null && frames.isCurrentOccurrence(index)) {
+        val tag = nodeTag(offset)
+        if (proofs.record(tag, offset)) {
+            check()
+            return
+        }
     }
     fun input(start: Long) = ByteBufferDataInput(mappedNodeData, start.toInt())
-    val header = frames.validate(offset, input(offset), nodeDataVersion, stringTable, check) { target ->
+    frames.validateOccurrence(index, input(offset), nodeDataVersion, stringTable, check) { target ->
         val at = frames.offset(target)
-        if (at >= 0) frames.validate(at, input(at), nodeDataVersion, null, check, member = null)
+        if (at >= 0) frames.validate(at, input(at), nodeDataVersion, null, check, lookupId = target, member = null)
         at >= 0
     }
-    frames.checkTag(offset, header.second)
 }
 
 internal fun MappedGraphContext.validateNodeRecords(types: Set<Class<out Node>>?, check: () -> Unit): Boolean {
@@ -64,9 +71,10 @@ private fun MappedGraphContext.validateCurrentFrames(
         val current = frames.offset(id)
         if (current < 0) continue
         val actual = nodeTag(current)
-        val claimed = frames.tags[frames.starts.binarySearch(current)].toUByte().toInt()
+        val index = frames.requireIndex(current, id)
+        val claimed = frames.tags[index].toUByte().toInt()
         if (allKinds || selected.getOrNull(actual) == true || selected.getOrNull(claimed) == true) {
-            validateNodeFrame(current, check)
+            validateNodeFrame(frames, index, check)
             integrity(actual == claimed) { "Node at $current has tag $actual, occurrence index declares $claimed" }
         }
     }
@@ -84,7 +92,7 @@ private fun MappedGraphContext.validatePostings(
         val current = frames.offset(id)
         integrity(current >= 0) { "Invalid type index entry $id for tag $tag" }
         if (nodeTag(current) != tag) {
-            validateNodeFrame(current, check)
+            validateNodeFrame(current, check, id)
             if (replaced == null) replaced = LongOpenHashSet()
             replaced.add(current)
         }
@@ -111,9 +119,12 @@ internal fun MappedGraphContext.rawTargetsCompatible(type: Class<out Node>, chec
 }
 
 internal fun MappedGraphContext.validatePostingFrame(id: Int, check: () -> Unit) {
-    val offset = physicalFrames(check).offset(id)
+    val frames = physicalFrames(check)
+    val offset = frames.offset(id)
     integrity(offset >= 0) { absentPosting(id) }
-    validateNodeFrame(offset, check)
+    frames.validateOccurrence(
+        frames.requireIndex(offset, id), ByteBufferDataInput(mappedNodeData, offset.toInt()), nodeDataVersion, null, check, member = null
+    )
 }
 
 internal fun MappedGraphContext.checkedNodes(
@@ -137,7 +148,7 @@ internal fun MappedGraphContext.checkedNodeCount(type: Class<out Node>, check: (
         check()
         val start = frames.offset(id)
         integrity(start >= 0) { absentPosting(id) }
-        frames.checkTag(start, nodeTag(start))
+        frames.checkTag(start, nodeTag(start), id)
         count++
     }
     check()
@@ -224,5 +235,5 @@ internal fun MappedGraphContext.canProjectColumns(
 ): Boolean = when {
     check == null -> true
     work is PreferredRawGraphWorkBatchConsumer -> supportsCheckedStringColumns(type, check)
-    else -> validateNodeRecords(setOf(type), check)
+    else -> supportsCheckedStringColumns(type, check)
 }

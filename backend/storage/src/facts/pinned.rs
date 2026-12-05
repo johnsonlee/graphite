@@ -1,5 +1,6 @@
 //! Read through the original handle after an archive or directory is replaced.
 use super::{FactControl, FactError};
+use crate::component_digest::ComponentDigest;
 use crate::{Bytes, GraphSource};
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -125,10 +126,22 @@ impl Pinned {
         Ok(buf)
     }
     pub fn digest(&self, control: &dyn FactControl) -> Result<(u64, [u8; 32]), FactError> {
-        let mut hash = Sha256::new();
+        const CHUNK_BYTES: usize = 64 * 1024;
+        let mut hash = ComponentDigest::new()?;
+        if let Self::Archive(bytes) = self {
+            // The captured range already supplies the bytes. Poll and charge
+            // the same chunks as the streaming reader without copying them.
+            for chunk in bytes.chunks(CHUNK_BYTES) {
+                control.checkpoint(0, 0)?;
+                control.checkpoint(1, chunk.len() as u64)?;
+                hash.write_all(chunk)?;
+            }
+            control.checkpoint(0, 0)?;
+            return Ok((bytes.len() as u64, hash.finish()?));
+        }
         let mut input = self.reader();
         let mut len = 0u64;
-        let mut buf = [0; 65536];
+        let mut buf = [0; CHUNK_BYTES];
         loop {
             control.checkpoint(0, 0)?;
             let n = input.read(&mut buf)?;
@@ -136,10 +149,10 @@ impl Pinned {
                 break;
             }
             control.checkpoint(1, n as u64)?;
-            hash.update(&buf[..n]);
+            hash.write_all(&buf[..n])?;
             len += n as u64;
         }
-        Ok((len, hash.finalize().into()))
+        Ok((len, hash.finish()?))
     }
     /// Directory files can also be overwritten in place. Make a private copy
     /// only for random-access verification of legacy references; the digest
@@ -187,5 +200,48 @@ impl Read for Reader<'_> {
         let n = self.source.read_at(out, self.pos)?;
         self.pos += n as u64;
         Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn borrowed_and_streamed_digests_charge_the_same_bytes_and_poll_at_eof() {
+        for size in [0, 64 * 1024, 2 * 64 * 1024 + 9] {
+            let bytes: Vec<u8> = (0..size).map(|index| (index % 251) as u8).collect();
+            let borrowed = Pinned::Archive(Bytes::owned(bytes.clone()));
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(&bytes).unwrap();
+            let streamed = Pinned::File(std::sync::Arc::new(file));
+            let record = |source: &Pinned| {
+                let calls = RefCell::new(Vec::new());
+                let seal = source
+                    .digest(&|work, bytes| {
+                        calls.borrow_mut().push((work, bytes));
+                        Ok(())
+                    })
+                    .unwrap();
+                (seal, calls.into_inner())
+            };
+            let (expected, calls) = record(&streamed);
+            assert_eq!(record(&borrowed), (expected, calls.clone()));
+            assert_eq!(expected, (size as u64, Sha256::digest(&bytes).into()));
+            assert_eq!(calls.last(), Some(&(0, 0)));
+
+            let remaining = std::cell::Cell::new(calls.len() - 1);
+            assert!(matches!(
+                borrowed.digest(&|_, _| {
+                    if remaining.get() == 0 {
+                        return Err(FactError::Interrupted);
+                    }
+                    remaining.set(remaining.get() - 1);
+                    Ok(())
+                }),
+                Err(FactError::Interrupted)
+            ));
+        }
     }
 }

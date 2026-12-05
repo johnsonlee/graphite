@@ -48,7 +48,8 @@ def rust_values():
         lines.append(f"        {tag} => {expr}" + ("" if ty == "list" else ","))
         checks.append(f"            {tag} => {check}" + ("" if ty in ("null", "list") else ","))
     lines += ["        _ => AnyValue::Str(c.u32()?), // Historical reader fallback.", "    })", "}", "",
-              "impl NodeFrame<'_> {", "    pub(super) fn value(&mut self, depth: usize) -> Result<(), NodeDecodeError> {",
+              "impl<const CHECK_REFERENCES: bool> NodeFrame<'_, CHECK_REFERENCES> {",
+              "    pub(super) fn value(&mut self, depth: usize) -> Result<(), NodeDecodeError> {",
               "        match self.cursor.u8()? {"]
     lines += [line.replace("frame.", "self.") for line in checks]
     lines += ['            _ if self.legacy => self.string_id()?,', '            _ => return Err(self.invalid("unknown value tag")),', "        }", "        Ok(())", "    }", "}"]

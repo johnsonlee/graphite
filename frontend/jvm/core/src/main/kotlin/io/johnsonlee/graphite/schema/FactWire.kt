@@ -57,10 +57,12 @@ object FactWire {
             .sortedWith(compareBy(DefinitionId::namespace, DefinitionId::name, DefinitionId::version)).map(::id)
     )
 
-    fun record(record: FactRecord): Map<String, Any> {
+    fun record(record: FactRecord): Map<String, Any> =
+        mapOf("reference" to reference(record.reference), "roles" to recordRoles(record.roles))
+
+    fun recordRoles(roles: Map<String, FactValue>): Map<String, Any> {
         val encoder = ValueEncoder()
-        val roles = record.roles.mapValues { encoder.value(it.value, 1, ROLE_VALUE_WIRE_DEPTH) }
-        return mapOf("reference" to reference(record.reference), "roles" to roles)
+        return roles.mapValues { encoder.value(it.value, 1, ROLE_VALUE_WIRE_DEPTH) }
     }
 
     /** Encodes a single item using the transport's compact UTF-8 JSON serializer. */

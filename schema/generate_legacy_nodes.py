@@ -16,7 +16,7 @@ from legacy_value_bindings import value_outputs, kotlin_query_value_validator
 from legacy_ir_bindings import ir_outputs
 from legacy_sidecar_bindings import sidecar_outputs
 from legacy_metadata_bindings import metadata_outputs
-from legacy_record_codecs import WIRES, rust_bounded_codec, kotlin_codec, kotlin_frame_validator, kotlin_query_frame_validator, rust_codec, rust_frame_validator
+from legacy_record_codecs import WIRES, rust_bounded_codec, kotlin_codec, kotlin_frame_validator, kotlin_query_frame_validator, rust_codec, rust_frame_validator, rust_method_frame_extent
 from legacy_semantic_projections import definitions, rust_projection, rust_method_string_visitor
 from legacy_string_projections import call_site_columns, kotlin_projections, projection_positions, rust_projections
 
@@ -159,6 +159,32 @@ object LegacyNodeTags {{
 """
 
 
+def graph_file_inventory(text):
+    required = []
+    binding = []
+    seen = set()
+    for line in text.splitlines():
+        fields = line.split("#", 1)[0].split()
+        if not fields:
+            continue
+        if len(fields) not in (2, 3) or fields[0] not in ("required", "optional"):
+            raise ValueError(f"Invalid graph file declaration: {line}")
+        kind, name = fields[:2]
+        if not re.fullmatch(r"[a-z][a-z0-9.-]*", name) or name in seen:
+            raise ValueError(f"Invalid or repeated graph file name: {name}")
+        seen.add(name)
+        if kind == "required":
+            required.append(name)
+        if len(fields) == 3:
+            flag = fields[2]
+            if flag not in ("binding-required", "binding-optional"):
+                raise ValueError(f"Invalid fact-base binding flag: {flag}")
+            binding.append((name, flag == "binding-required"))
+    if not binding or binding != sorted(binding):
+        raise ValueError("Fact-base binding components must appear in lexical digest order")
+    return required, binding
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="report stale generated files without writing")
@@ -173,7 +199,7 @@ def main():
         RUST.with_name("projection") / "generated.rs": rust_projection(nodes, HEADER),
         KOTLIN: kotlin_source(nodes),
         ROOT / "frontend/jvm/core/src/main/kotlin/io/johnsonlee/graphite/graph/SpillNodeCodec.kt": spill_codec(nodes, symbol, HEADER),
-        RUST.with_name("legacy_record.rs"): rust_codec(nodes, symbol, HEADER) + rust_bounded_codec(nodes, symbol) + rust_frame_validator(nodes, symbol) + "\n" + rust_method_string_visitor(),
+        RUST.with_name("legacy_record.rs"): rust_codec(nodes, symbol, HEADER) + rust_bounded_codec(nodes, symbol) + rust_frame_validator(nodes, symbol) + rust_method_frame_extent(nodes, symbol) + "\n" + rust_method_string_visitor(),
         ROOT / "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/LegacyNodeRecord.kt":
             kotlin_codec(nodes, symbol, HEADER),
         ROOT / "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/LegacyStringProjections.kt":
@@ -181,9 +207,23 @@ def main():
     }
     outputs[ROOT / "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/LegacyFrameFields.kt"] = kotlin_frame_validator(nodes, symbol, HEADER)
     outputs[ROOT / "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/LegacyQueryFrameFields.kt"] = kotlin_query_frame_validator(nodes, symbol, HEADER) + "\n" + kotlin_query_value_validator()
-    required = [line.split()[1] for line in (ROOT / "backend/storage/schema/graph-files.txt").read_text().splitlines() if line.startswith("required ")]
-    outputs[ROOT / "backend/storage/src/required_files.rs"] = HEADER + "\npub const REQUIRED_FILES: [&str; " + str(len(required)) + "] = [\n" + "".join('    "' + name + '",\n' for name in required) + "];\n"
-    outputs[ROOT / "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/RequiredGraphFiles.kt"] = HEADER + "\npackage io.johnsonlee.graphite.webgraph\n\ninternal val REQUIRED_GRAPH_FILES: List<String> = listOf(\n" + "".join('    "' + name + '",\n' for name in required) + ")\n"
+    required, binding = graph_file_inventory(
+        (ROOT / "backend/storage/schema/graph-files.txt").read_text()
+    )
+    files_header = "// Generated from backend/storage/schema/graph-files.txt by schema/generate_legacy_nodes.py."
+    rust_required = "".join(f'    "{name}",\n' for name in required)
+    rust_binding = "".join(f'    ("{name}", {str(mandatory).lower()}),\n' for name, mandatory in binding)
+    outputs[ROOT / "backend/storage/src/required_files.rs"] = (
+        files_header + f"\npub const REQUIRED_FILES: [&str; {len(required)}] = [\n{rust_required}];\n"
+        + f"\npub(crate) const FACT_BASE_COMPONENTS: &[(&str, bool)] = &[\n{rust_binding}];\n"
+    )
+    kotlin_required = "".join(f'    "{name}",\n' for name in required)
+    kotlin_binding = "".join(f'    "{name}" to {str(mandatory).lower()},\n' for name, mandatory in binding)
+    outputs[ROOT / "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/RequiredGraphFiles.kt"] = (
+        files_header + "\npackage io.johnsonlee.graphite.webgraph\n"
+        + f"\ninternal val REQUIRED_GRAPH_FILES: List<String> = listOf(\n{kotlin_required})\n"
+        + f"\ninternal val FACT_BASE_COMPONENTS: List<Pair<String, Boolean>> = listOf(\n{kotlin_binding})\n"
+    )
     storage_format = json.loads((ROOT / "schema/legacy-storage-format.json").read_text())
     if set(storage_format) != {"currentVersion", "minReadableVersion"} or not all(
         type(value) is int for value in storage_format.values()

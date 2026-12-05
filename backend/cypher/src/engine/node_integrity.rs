@@ -5,55 +5,98 @@ use crate::{CypherError, CypherResult};
 use graphite_storage::node::NodeReadError;
 
 /// Completed endpoint headers and frames for decoded CSR rows of one registered
-/// generation. Only a wildcard partition sweep can publish completion. The owner
+/// generation. Completion requires a wildcard partition sweep or its preparation. The owner
 /// pins the graph allocation, including its public forward and reverse buffers.
 /// Callers may construct and share this opaque generation token. They cannot
 /// supply their own validation behavior, set completion or bind it to another graph.
 pub struct CheckedAdjacency {
     graph: std::sync::Arc<graphite_storage::Graph>,
     complete: std::sync::atomic::AtomicU64,
-    // Scheduling only: this gate grants no authority to omit record checks.
-    cold_scan: parking_lot::Mutex<()>,
-    cold_scan_finished: std::sync::atomic::AtomicBool,
+    full_outgoing_slots: std::sync::OnceLock<Box<[super::partition::EdgeSlot]>>,
 }
 
 const _: () = assert!(graphite_storage::node::TAG_COUNT * 2 <= u64::BITS as usize);
 
 impl CheckedAdjacency {
+    /// Prepare and rebind only an exclusively owned graph, before its registration is published.
+    /// Callers cannot provide a mask or attach these proofs to a different graph allocation.
+    pub fn prepare_registration(
+        id: &str,
+        mut graph: graphite_storage::Graph,
+        cancel: Option<&std::sync::Arc<super::CancelToken>>,
+    ) -> CypherResult<(std::sync::Arc<graphite_storage::Graph>, Self)> {
+        let prepare = !super::optimizations_disabled() && !graph.forward.targets.is_empty();
+        let dense = match cancel {
+            // Synchronous startup has no caller token to poll.
+            None if prepare => graph.check_dense_outgoing_registration(|| Ok(()), || Ok(()))?,
+            // The alternate order has no evaluator work accounting. A token
+            // with a local budget or any ancestor stays on the metered sweep.
+            Some(cancel) if prepare && cancel.work.is_none() && cancel.parent.is_none() => {
+                let mut poll = TraversalPoll::default();
+                graph.check_dense_outgoing_registration(
+                    || poll.fixed(cancel),
+                    || cancel.integrity_checkpoint(),
+                )?
+            }
+            _ => false,
+        };
+        let checkpoint = || cancel.map_or(Ok(()), |token| token.integrity_checkpoint());
+        let mut graph = std::sync::Arc::new(graph);
+        let mask = if dense {
+            (0..graphite_storage::node::TAG_COUNT).fold(0, |mask, tag| mask | (1 << (tag * 2)))
+        } else if prepare {
+            let executor = Executor::single(id, graph.clone())
+                .with_cancel(cancel.cloned().unwrap_or_default());
+            match super::partition::prepare_outgoing_mask(&executor, 0) {
+                Ok(mask) => mask,
+                // Preserve registration of malformed graphs so checked queries report data errors.
+                Err(CypherError::Integrity { .. } | CypherError::UnsupportedData { .. }) => 0,
+                Err(error) => return Err(error),
+            }
+        } else {
+            0
+        };
+        checkpoint()?;
+        if !super::optimizations_disabled() {
+            // The only temporary clone belonged to the executor scoped above.
+            // Refuse rather than silently retaining authority if that lifecycle changes.
+            std::sync::Arc::get_mut(&mut graph)
+                .ok_or_else(|| {
+                    CypherError::Runtime(
+                        "prepared registration graph unexpectedly shared".to_owned(),
+                    )
+                })?
+                .remap_prepared_backing()
+                .map_err(|error| CypherError::Integrity {
+                    graph: id.to_owned(),
+                    node: None,
+                    reason: error.to_string(),
+                })?;
+        }
+        checkpoint()?;
+        let owner = Self::new(graph.clone());
+        owner.publish(mask);
+        Ok((graph, owner))
+    }
+
     pub fn new(graph: std::sync::Arc<graphite_storage::Graph>) -> Self {
         Self {
             graph,
             complete: std::sync::atomic::AtomicU64::new(0),
-            cold_scan: parking_lot::Mutex::new(()),
-            cold_scan_finished: std::sync::atomic::AtomicBool::new(false),
+            full_outgoing_slots: std::sync::OnceLock::new(),
         }
     }
 
-    /// Coordinate an initial fallback prefix, never an evaluator or emitted row.
-    /// Completion disables scheduling only; existing checked reads remain mandatory.
-    pub(super) fn cold_scan_guard(
+    pub(super) fn full_outgoing_slots(&self) -> Option<&[super::partition::EdgeSlot]> {
+        self.full_outgoing_slots.get().map(Box::as_ref)
+    }
+
+    pub(super) fn remember_full_outgoing_slots(
         &self,
-        mut check: impl FnMut() -> CypherResult<()>,
-    ) -> CypherResult<Option<ColdScanGuard<'_>>> {
-        use std::sync::atomic::Ordering;
-        if self.cold_scan_finished.load(Ordering::Acquire) {
-            return Ok(None);
-        }
-        loop {
-            check()?;
-            if let Some(guard) = self
-                .cold_scan
-                .try_lock_for(std::time::Duration::from_millis(10))
-            {
-                check()?;
-                return Ok(
-                    (!self.cold_scan_finished.load(Ordering::Acquire)).then_some(ColdScanGuard {
-                        owner: self,
-                        _guard: guard,
-                    }),
-                );
-            }
-        }
+        slots: Vec<super::partition::EdgeSlot>,
+    ) -> &[super::partition::EdgeSlot] {
+        self.full_outgoing_slots
+            .get_or_init(|| slots.into_boxed_slice())
     }
 
     pub(super) fn observed(&self) -> u64 {
@@ -66,20 +109,6 @@ impl CheckedAdjacency {
     }
 }
 
-pub(super) struct ColdScanGuard<'a> {
-    owner: &'a CheckedAdjacency,
-    _guard: parking_lot::MutexGuard<'a, ()>,
-}
-
-impl ColdScanGuard<'_> {
-    /// Call only after source exhaustion and its existing final control check.
-    pub(super) fn finish(self) {
-        self.owner
-            .cold_scan_finished
-            .store(true, std::sync::atomic::Ordering::Release);
-    }
-}
-
 /// One clock cadence per source worker. These checkpoints never charge query work.
 #[derive(Default)]
 pub(super) struct TraversalPoll {
@@ -88,9 +117,23 @@ pub(super) struct TraversalPoll {
 
 impl TraversalPoll {
     pub(super) fn fixed(&mut self, token: &super::CancelToken) -> CypherResult<()> {
+        self.fixed_with_signal(token, || token.cancellation_signalled())
+    }
+
+    pub(super) fn fixed_without_parent(&mut self, token: &super::CancelToken) -> CypherResult<()> {
+        debug_assert!(token.parent.is_none());
+        self.fixed_with_signal(token, || token.is_cancelled())
+    }
+
+    #[inline]
+    fn fixed_with_signal(
+        &mut self,
+        token: &super::CancelToken,
+        signalled: impl FnOnce() -> bool,
+    ) -> CypherResult<()> {
         let due = self.steps & 1023 == 0;
         self.steps = self.steps.wrapping_add(1);
-        if due || token.cancellation_signalled() {
+        if due || signalled() {
             token.integrity_checkpoint()?;
         }
         Ok(())
@@ -174,8 +217,13 @@ impl super::Source {
     pub(super) fn checked_offset(&self, ex: &Executor, id: u32) -> CypherResult<usize> {
         if self
             .graph
-            .validate_node_record(id, || ex.cancel.integrity_checkpoint())
+            .checked_endpoint_kind(
+                id,
+                || ex.cancel.integrity_checkpoint(),
+                || ex.cancel.integrity_checkpoint(),
+            )
             .map_err(|error| read_error(&self.id, error))?
+            .is_some()
         {
             return Ok(self.graph.node_offset(id).expect("present immutable slot"));
         }
@@ -184,6 +232,18 @@ impl super::Source {
             node: Some(id),
             reason: "type index names an absent node".into(),
         })
+    }
+
+    pub(super) fn check_string(&self, ex: &Executor, node: u32, sid: u32) -> CypherResult<()> {
+        if sid as usize >= self.graph.strings().len() {
+            ex.cancel.integrity_checkpoint()?;
+            return Err(CypherError::Integrity {
+                graph: self.id.to_string(),
+                node: Some(node),
+                reason: format!("invalid string ID {sid}"),
+            });
+        }
+        Ok(())
     }
 
     /// Prove the enumeration has neither lost nor invented occurrences. This
@@ -242,6 +302,42 @@ impl Executor {
             .map_err(|error| read_error(&source.id, error))
     }
 
+    pub(super) fn check_selected_string(&self, node: NodeRef, sid: u32) -> CypherResult<()> {
+        let source = self.source_for_node(node)?;
+        if sid as usize >= source.graph.strings().len() {
+            self.cancel.integrity_checkpoint()?;
+            return Err(CypherError::Integrity {
+                graph: source.id.to_string(),
+                node: Some(node.id),
+                reason: format!("invalid string ID {sid}"),
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn framed_for_access(&self, node: NodeRef) -> CypherResult<graphite_storage::Node> {
+        let source = self.source_for_node(node)?;
+        source
+            .graph
+            .framed_node(node.id, || self.cancel.integrity_checkpoint())
+            .map_err(|error| read_error(&source.id, error))?
+            .ok_or_else(|| self.missing_node_reference(node.source, node.id))
+    }
+
+    pub(super) fn selected_node(&self, node: NodeRef, key: &str) -> Option<graphite_storage::Node> {
+        let result = (|| {
+            let source = self.source_for_node(node)?;
+            let record = source
+                .graph
+                .framed_node(node.id, || self.cancel.integrity_checkpoint())
+                .map_err(|error| read_error(&source.id, error))?
+                .ok_or_else(|| self.missing_node_reference(node.source, node.id))?;
+            super::props::check_property(self, node, &record, key)?;
+            Ok::<_, CypherError>(record)
+        })();
+        result.map_err(|error| self.note_access_failure(error)).ok()
+    }
+
     /// Validate an explicit reference without materializing its node or properties.
     pub(super) fn validate_node_reference(&self, node: NodeRef) -> CypherResult<()> {
         let source = self.source_for_node(node)?;
@@ -253,24 +349,6 @@ impl Executor {
             Ok(())
         } else {
             Err(self.missing_node_reference(node.source, node.id))
-        }
-    }
-
-    pub(super) fn validate_traversal_reference(
-        &self,
-        source: SourceIdx,
-        id: u32,
-        fixed: impl FnMut() -> CypherResult<()>,
-    ) -> CypherResult<()> {
-        let src = &self.sources[source as usize];
-        if src
-            .graph
-            .validate_traversal_node(id, fixed, || self.cancel.integrity_checkpoint())
-            .map_err(|error| read_error(&src.id, error))?
-        {
-            Ok(())
-        } else {
-            Err(self.missing_node_reference(source, id))
         }
     }
 
@@ -321,17 +399,6 @@ impl Executor {
             graph: self.sources[source as usize].id.to_string(),
             node: Some(id),
             reason: "explicit node reference has no record".into(),
-        }
-    }
-
-    /// Bridge infallible getter APIs to the checked publication boundary.
-    pub(super) fn node_reference_valid(&self, node: NodeRef) -> bool {
-        match self.validate_node_reference(node) {
-            Ok(()) => true,
-            Err(error) => {
-                self.note_access_failure(error);
-                false
-            }
         }
     }
 
@@ -418,6 +485,7 @@ impl Executor {
 mod tests {
     use super::*;
     use crate::value::NodeRef;
+    use graphite_storage::{node::NodeKind, Graph};
     use std::sync::Arc;
 
     struct Saved(std::path::PathBuf);
@@ -426,15 +494,23 @@ mod tests {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    fn empty() -> (Saved, Executor) {
-        let path = std::env::temp_dir().join(format!(
-            "graphite-integrity-{}-{}",
+    fn temporary_graph_path() -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
+        std::env::temp_dir().join(format!(
+            "graphite-integrity-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
-        ));
+                .as_nanos(),
+            NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed),
+        ))
+    }
+
+    fn empty() -> (Saved, Executor) {
+        let path = temporary_graph_path();
         graphite_storage::interchange::import_json(
             &br#"{"version":1,"methods":[],"nodes":[],"edges":[]}"#[..],
             &path,
@@ -648,6 +724,10 @@ mod tests {
             "RETURN $node.generic_type",
             "RETURN $node.type_info",
         ] {
+            let result = ex.execute(query, None).unwrap();
+            assert!(result.rows[0].values().all(Value::is_null), "{query}");
+        }
+        for query in ["RETURN $node.retained", "RETURN properties($node)"] {
             assert!(
                 matches!(ex.execute(query, None), Err(CypherError::Integrity { reason, .. }) if reason.contains("invalid string ID")),
                 "{query}"
@@ -847,6 +927,105 @@ mod tests {
             ex.execute("MATCH(a)<--(b) RETURN count(*)", None),
             Err(CypherError::Integrity { node: Some(9), .. })
         ));
+    }
+
+    fn write_registration_fixture(path: &std::path::Path, value: i32) {
+        let input = serde_json::json!({"version":1,"methods":[],"nodes":[
+            {"id":0,"kind":"IntConstant","value":value},
+            {"id":1,"kind":"IntConstant","value":value + 1}],
+            "edges":[{"from":0,"to":1,"kind":"ASSIGN"}]});
+        graphite_storage::interchange::import_json(input.to_string().as_bytes(), path).unwrap();
+    }
+
+    #[test]
+    fn remapped_registration_keeps_retired_generation_and_exact_proof_owner() {
+        let tmp = Saved(temporary_graph_path());
+        std::fs::create_dir(&tmp.0).unwrap();
+        let path = tmp.0.join("graph");
+        write_registration_fixture(&path, 10);
+        let original = Graph::load(&path).unwrap();
+        // A publisher changes the public name before preparation/remapping finishes.
+        std::fs::rename(&path, tmp.0.join("retired")).unwrap();
+        write_registration_fixture(&path, 20);
+        let (old, old_owner) =
+            CheckedAdjacency::prepare_registration("same", original, None).unwrap();
+        let (new, new_owner) = CheckedAdjacency::prepare_registration(
+            "same",
+            Graph::load(&path).unwrap(),
+            Some(&super::super::CancelToken::new()),
+        )
+        .unwrap();
+        for (graph, value) in [(&old, 10), (&new, 20)] {
+            assert!(
+                matches!(graph.checked_node(0, || Ok::<(), ()>(())).unwrap().unwrap().kind,
+                NodeKind::IntConstant(actual) if actual == value)
+            );
+        }
+        let outgoing =
+            (0..graphite_storage::node::TAG_COUNT).fold(0u64, |mask, tag| mask | (1 << (tag * 2)));
+        assert_eq!(old_owner.observed(), outgoing);
+        assert_eq!(new_owner.observed(), outgoing);
+        let old_owner = Arc::new(old_owner);
+        let held =
+            Executor::single("same", old.clone()).with_checked_adjacency(vec![old_owner.clone()]);
+        assert!(held.adjacency_owner(0).is_some());
+        let rebound = Executor::single("same", new).with_checked_adjacency(vec![old_owner]);
+        assert!(rebound.adjacency_owner(0).is_none());
+        assert!(matches!(
+            held.sources[0]
+                .graph
+                .checked_node(1, || Ok::<(), ()>(()))
+                .unwrap()
+                .unwrap()
+                .kind,
+            NodeKind::IntConstant(11)
+        ));
+    }
+
+    #[test]
+    fn cancelled_preparation_returns_no_registration() {
+        let tmp = Saved(temporary_graph_path());
+        std::fs::create_dir(&tmp.0).unwrap();
+        let path = tmp.0.join("graph");
+        write_registration_fixture(&path, 10);
+        let cancel = super::super::CancelToken::new();
+        cancel.cancel();
+        assert!(matches!(
+            CheckedAdjacency::prepare_registration(
+                "same",
+                Graph::load(&path).unwrap(),
+                Some(&cancel)
+            ),
+            Err(CypherError::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn dense_registration_decline_preserves_an_unread_bad_isolated_frame() {
+        let tmp = Saved(temporary_graph_path());
+        std::fs::create_dir(&tmp.0).unwrap();
+        let path = tmp.0.join("graph");
+        let input = br#"{"version":1,"methods":[],"nodes":[
+            {"id":0,"kind":"IntConstant","value":10},
+            {"id":1,"kind":"IntConstant","value":11},
+            {"id":2,"kind":"IntConstant","value":12}],
+            "edges":[{"from":0,"to":1,"kind":"ASSIGN"}]}"#;
+        graphite_storage::interchange::import_json(input.as_slice(), &path).unwrap();
+        let data_path = path.join("graph.nodedata");
+        let mut data = std::fs::read(&data_path).unwrap();
+        data.pop().unwrap();
+        std::fs::write(data_path, data).unwrap();
+        graphite_storage::manifest::GraphManifest::write_dir(&path).unwrap();
+        let mut graph = Graph::load(&path).unwrap();
+        let pass = || Ok::<(), ()>(());
+        assert_eq!(
+            graph.check_dense_outgoing_registration(pass, pass),
+            Ok(false)
+        );
+        let (_, owner) = CheckedAdjacency::prepare_registration("isolated", graph, None).unwrap();
+        let outgoing =
+            (0..graphite_storage::node::TAG_COUNT).fold(0u64, |mask, tag| mask | (1 << (tag * 2)));
+        assert_eq!(owner.observed(), outgoing);
     }
 }
 

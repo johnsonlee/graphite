@@ -85,7 +85,7 @@ private class StringDisjunctionRequest<T : Node>(
                     context.loadPersistedCallSiteStringIndexIfAvailable(type, checkNotNull(workConsumer))
                 } else null
         val view = if (index == null) context.mappedCallSiteStringIndexView(workConsumer) else null
-        if (index != null || view != null) check?.let { context.validateNodeRecords(setOf(type), it) }
+        if (index != null || view != null) check?.let { context.supportsCheckedStringColumns(type, it) }
         val exact =
             if (workConsumer is SplitGraphWorkBatchConsumer) {
                 index?.exactMatchingStringIds(predicates, workConsumer) ?: view?.exactMatchingStringIds(predicates, workConsumer)
@@ -123,7 +123,7 @@ private class StringDisjunctionRequest<T : Node>(
     }
 
     private fun matchingNodes(index: MappedCallSiteStringIndex): Sequence<T> {
-        check?.let { context.validateNodeRecords(setOf(type), it) }
+        check?.let { context.supportsCheckedStringColumns(type, it) }
         return index
             .matchingNodeIds(predicates, workConsumer, limit)
             .mapNotNull { id -> context.node(NodeId(id)) as? CallSiteNode }
@@ -134,7 +134,7 @@ private class StringDisjunctionRequest<T : Node>(
         if (type == CallSiteNode::class.java &&
             context.shouldPreflightCallSitePredicates(predicates) &&
             context.callSitePredicatesCannotMatch(predicates, workConsumer)) {
-            check?.let { context.validateNodeRecords(setOf(type), it) }
+            check?.let { context.supportsCheckedStringColumns(type, it) }
             return emptySequence()
         }
         val index = if (workConsumer !is SerialGraphWorkBatchConsumer) context.callSiteStringIndex(type, workConsumer, check) else null
@@ -173,6 +173,7 @@ private fun <T : Node> MappedGraphContext.scanStringPropertyDisjunction(
                     val predicate = predicates[index]
                     val stringId = rawStringPropertyIndex(nodeId, type, predicate.property) ?: return@any false
                     val states = matchStates[index]
+                    integrity(stringId in states.indices) { "String reference $stringId outside dictionary of size ${states.size}" }
                     when (states[stringId]) {
                         RAW_STRING_MATCH -> true
                         RAW_STRING_MISS -> false
