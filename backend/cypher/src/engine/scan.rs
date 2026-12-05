@@ -3093,16 +3093,22 @@ impl PredTree {
             PredTree::Leaf(predicate) => {
                 predicate.shape == LeafShape::Text
                     && !predicate.is_seekable()
-                    && predicate.trigrams.as_ref().as_ref().is_some_and(|trigrams| {
-                        !trigrams.is_empty()
-                            && index.cached_trigram_may_contain_all(trigrams) == Some(false)
-                    })
+                    && predicate
+                        .trigrams
+                        .as_ref()
+                        .as_ref()
+                        .is_some_and(|trigrams| {
+                            !trigrams.is_empty()
+                                && index.cached_trigram_may_contain_all(trigrams) == Some(false)
+                        })
                     && CALL_SITE_PROPS
                         .iter()
                         .position(|property| *property == predicate.prop())
                         .is_some_and(|field| graph.query_ordered_call_site_proven(field))
             }
-            PredTree::Or(children) => children.iter().all(|child| child.cached_absence(graph, index)),
+            PredTree::Or(children) => children
+                .iter()
+                .all(|child| child.cached_absence(graph, index)),
             PredTree::And(_) => false,
         }
     }
@@ -6266,7 +6272,10 @@ mod tests {
 
     #[test]
     fn warm_inline_misses_exclude_mixed_kind_preparation() {
-        let path = std::env::temp_dir().join(format!("graphite-inline-preparation-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "graphite-inline-preparation-{}",
+            std::process::id()
+        ));
         let input = br#"{"version":1,"methods":[],"edges":[],"nodes":[
             {"id":0,"kind":"StringConstant","value":"common"},
             {"id":1,"kind":"CallSite",
@@ -6285,15 +6294,19 @@ mod tests {
             let (patterns, predicate) = parse_where(query);
             ScanPlan::build(&patterns, predicate.as_ref()).unwrap()
         };
-        let negative = plan(
-            "MATCH (n) WHERE n.callee_class CONTAINS 'ZZZAbsentWord' RETURN n",
-        );
+        let negative = plan("MATCH (n) WHERE n.callee_class CONTAINS 'ZZZAbsentWord' RETURN n");
         let mixed = plan(
             "MATCH (n) WHERE n.callee_class CONTAINS 'ZZZAbsentWord' OR n.value CONTAINS 'common' RETURN n",
         );
-        assert!(matches!(mixed.tag_plans[TAG_CALL_SITE_NODE as usize], TagPlan::CallSite(_)));
+        assert!(matches!(
+            mixed.tag_plans[TAG_CALL_SITE_NODE as usize],
+            TagPlan::CallSite(_)
+        ));
         assert!(!negative.prepare_absent_batch_inline(&ex, &[0]));
-        let index = graph.query_ordered_call_site(2, poll, poll).unwrap().unwrap();
+        let index = graph
+            .query_ordered_call_site(2, poll, poll)
+            .unwrap()
+            .unwrap();
         assert!(!negative.prepare_absent_batch_inline(&ex, &[0]));
         let trigrams = graphite_storage::callsite_index::literal_trigrams("ZZZAbsentWord").unwrap();
         assert!(!index.may_contain_all(&trigrams));

@@ -824,7 +824,12 @@ fn the_importer_writes_the_records_the_schema_defines() {
 fn the_required_files_are_the_ones_the_schema_lists() {
     let listed: Vec<&str> = include_str!("../schema/graph-files.txt")
         .lines()
-        .filter_map(|line| line.trim().strip_prefix("required ")?.split_whitespace().next())
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix("required ")?
+                .split_whitespace()
+                .next()
+        })
         .collect();
     assert_eq!(
         listed

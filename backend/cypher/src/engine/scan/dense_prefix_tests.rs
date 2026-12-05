@@ -76,11 +76,16 @@ fn absent_fixed_fields_skip_ordered_index_proofs_but_reject_a_bad_required_strin
     std::fs::write(&data_path, data).unwrap();
     graphite_storage::manifest::GraphManifest::write_dir(path).unwrap();
     let mut damaged = Graph::load(path).unwrap();
-    assert!(damaged.check_dense_outgoing_registration(poll, poll).unwrap());
+    assert!(damaged
+        .check_dense_outgoing_registration(poll, poll)
+        .unwrap());
     let executor = Executor::single("source", Arc::new(damaged));
     for query in &queries {
         let result = executor.execute(query, None);
-        assert!(matches!(result, Err(CypherError::Integrity { .. })), "{result:?}");
+        assert!(
+            matches!(result, Err(CypherError::Integrity { .. })),
+            "{result:?}"
+        );
     }
 }
 

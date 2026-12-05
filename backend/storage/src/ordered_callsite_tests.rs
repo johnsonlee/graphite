@@ -222,11 +222,17 @@ fn shared_selected_checks_publish_only_finished_properties() {
     let mut graph = Graph::load(&path).unwrap();
     assert!(graph.check_dense_outgoing_registration(poll, poll).unwrap());
     let fields = [true, false, true, false];
-    assert_eq!(graph.try_shared_ordered_call_site_checks(fields, poll), Ok(false));
+    assert_eq!(
+        graph.try_shared_ordered_call_site_checks(fields, poll),
+        Ok(false)
+    );
     assert_eq!(graph.call_site_string_ids_valid(poll), Ok(true));
 
     let busy = graph.query_ordered_call_site_gates[2].lock();
-    assert_eq!(graph.try_shared_ordered_call_site_checks(fields, poll), Ok(false));
+    assert_eq!(
+        graph.try_shared_ordered_call_site_checks(fields, poll),
+        Ok(false)
+    );
     drop(busy);
     assert!(graph.query_ordered_call_site_proven(0));
     assert!(!graph.query_ordered_call_site_proven(2));
@@ -236,7 +242,10 @@ fn shared_selected_checks_publish_only_finished_properties() {
         graph.try_shared_ordered_call_site_checks(fields, || Err("cancelled")),
         Err("cancelled")
     );
-    assert_eq!(graph.try_shared_ordered_call_site_checks(fields, poll), Ok(true));
+    assert_eq!(
+        graph.try_shared_ordered_call_site_checks(fields, poll),
+        Ok(true)
+    );
     assert!((0..3).all(|field| graph.query_ordered_call_site_proven(field)));
     assert!(!graph.query_ordered_call_site_proven(3));
     assert!(!graph.call_site_scalars_certified());
@@ -253,7 +262,15 @@ fn shared_selected_checks_refuse_wrong_sid_even_when_postings_cover_every_id() {
     assert!(graph.call_site_string_ids_valid(poll).unwrap());
     let mut postings = [1, 2].into_iter().map(|id| {
         let fields = graph.call_site_strings(id).unwrap();
-        (id, [fields.callee_class, fields.caller_name, fields.callee_class, fields.callee_name])
+        (
+            id,
+            [
+                fields.callee_class,
+                fields.caller_name,
+                fields.callee_class,
+                fields.callee_name,
+            ],
+        )
     });
     graph.call_site_index = Some(
         crate::callsite_index::CallSiteStringIndex::build(
@@ -263,7 +280,10 @@ fn shared_selected_checks_refuse_wrong_sid_even_when_postings_cover_every_id() {
         )
         .unwrap(),
     );
-    assert_eq!(graph.try_shared_ordered_call_site_checks([true; 4], poll), Ok(false));
+    assert_eq!(
+        graph.try_shared_ordered_call_site_checks([true; 4], poll),
+        Ok(false)
+    );
     assert_eq!(graph.query_ordered_call_site_valid[0].get(), Some(&false));
     assert!((1..4).all(|field| graph.query_ordered_call_site_valid[field].get().is_none()));
     assert!(!graph.call_site_scalars_certified());
@@ -277,14 +297,22 @@ fn dense_call_site_string_ids_check_the_selected_fields_after_framing() {
     let check = || Ok::<_, &str>(());
     let mut graph = Graph::load(&path).unwrap();
     assert_eq!(graph.call_site_string_ids_valid(check), Ok(false));
-    assert!(graph.check_dense_outgoing_registration(check, check).unwrap());
+    assert!(graph
+        .check_dense_outgoing_registration(check, check)
+        .unwrap());
     assert_eq!(graph.call_site_string_ids_valid(check), Ok(true));
     assert!(graph.call_site_string_ids_validity.get().is_some());
     assert!(!graph.call_site_scalars_certified());
     assert!((0..4).all(|field| !graph.query_ordered_call_site_proven(field)));
-    assert!(graph.query_ordered_call_site(2, check, check).unwrap().is_some());
+    assert!(graph
+        .query_ordered_call_site(2, check, check)
+        .unwrap()
+        .is_some());
     assert!(!graph.call_site_scalars_certified());
-    assert_eq!(graph.call_site_string_ids_valid(|| Err("cancelled")), Err("cancelled"));
+    assert_eq!(
+        graph.call_site_string_ids_valid(|| Err("cancelled")),
+        Err("cancelled")
+    );
 
     let offset = graph.node_offset(2).unwrap() + 5;
     let data_path = path.join("graph.nodedata");
@@ -298,7 +326,9 @@ fn dense_call_site_string_ids_check_the_selected_fields_after_framing() {
     std::fs::write(data_path, data).unwrap();
     crate::manifest::GraphManifest::write_dir(&path).unwrap();
     let mut damaged = Graph::load(&path).unwrap();
-    assert!(damaged.check_dense_outgoing_registration(check, check).unwrap());
+    assert!(damaged
+        .check_dense_outgoing_registration(check, check)
+        .unwrap());
     assert_eq!(damaged.call_site_string_ids_valid(check), Ok(false));
     assert!((0..4).all(|field| !damaged.query_ordered_call_site_proven(field)));
 }

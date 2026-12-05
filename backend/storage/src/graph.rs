@@ -371,8 +371,8 @@ impl Graph {
             || {
                 // This probe only decides whether to hash the initial decode.
                 // The required type-binding check still reports its own errors.
-                let shared = crate::types::DeclaredTypes::needs_shared_strings(&src)
-                    .unwrap_or(false);
+                let shared =
+                    crate::types::DeclaredTypes::needs_shared_strings(&src).unwrap_or(false);
                 StringTable::load_with_serialized_digest(&src, shared)
             },
             || BvGraph::load(&src, "forward"),
@@ -1129,7 +1129,8 @@ impl Graph {
             return Ok(false);
         };
         let span = (last - first) as usize + 1;
-        let bytes = span.saturating_mul(std::mem::size_of::<u32>())
+        let bytes = span
+            .saturating_mul(std::mem::size_of::<u32>())
             .saturating_add(ids.len().saturating_mul(std::mem::size_of::<[u32; 4]>()));
         if ids.len() != index.call_site_count() || bytes > MAX_SCRATCH_BYTES {
             return Ok(false);
@@ -1175,9 +1176,10 @@ impl Graph {
         }
         for field in std::iter::once(leader).chain(properties) {
             let slot = &self.query_ordered_call_site_valid[field];
-            let Some(_guard) = leader_guard.take().or_else(|| {
-                self.query_ordered_call_site_gates[field].try_lock()
-            }) else {
+            let Some(_guard) = leader_guard
+                .take()
+                .or_else(|| self.query_ordered_call_site_gates[field].try_lock())
+            else {
                 return Ok(false);
             };
             match slot.get() {
@@ -1191,7 +1193,8 @@ impl Graph {
                     poll()?;
                 }
                 visited += 1;
-                let actual = id.checked_sub(first)
+                let actual = id
+                    .checked_sub(first)
                     .and_then(|offset| ordinal_by_id.get(offset as usize))
                     .and_then(|&ordinal| values.get(ordinal as usize));
                 Ok::<_, E>(actual.is_some_and(|fields| fields[field] == sid))
@@ -1383,7 +1386,9 @@ impl Graph {
                 let in_range = if SELECTED {
                     (fields[property] as usize) < self.strings.len()
                 } else {
-                    fields.iter().all(|&field| (field as usize) < self.strings.len())
+                    fields
+                        .iter()
+                        .all(|&field| (field as usize) < self.strings.len())
                 };
                 in_range && fields[property] == sid
             };

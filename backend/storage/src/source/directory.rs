@@ -587,7 +587,10 @@ impl DirectorySnapshot {
                 .fold(0u64, |total, (_, _, size)| total.saturating_add(*size));
             let split = if total >= 4 * COPY_BUFFER_BYTES as u64 {
                 let mut bytes_left = 0u64;
-                weighted.iter().take(weighted.len().saturating_sub(1)).enumerate()
+                weighted
+                    .iter()
+                    .take(weighted.len().saturating_sub(1))
+                    .enumerate()
                     .map(|(index, (_, _, size))| {
                         bytes_left = bytes_left.saturating_add(*size);
                         (index + 1, total.abs_diff(bytes_left.saturating_mul(2)))
@@ -673,7 +676,10 @@ mod tests {
         assert_eq!(snapshot.fingerprint(false).unwrap(), expected);
         assert_eq!(snapshot.fingerprint(false).unwrap(), expected);
         assert_eq!(shared.stream_position().unwrap(), 19);
-        let workers = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let workers = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
         assert_eq!(
             workers.install(|| snapshot.fingerprint(true)).unwrap(),
             expected,
@@ -696,7 +702,10 @@ mod tests {
         std::fs::write(graph.join("graph.metadata"), b"replacement").unwrap();
         std::fs::write(graph.join("graph.facts.future-extension"), b"replacement").unwrap();
         assert_eq!(snapshot.fingerprint(false).unwrap(), expected);
-        assert_eq!(workers.install(|| snapshot.fingerprint(true)).unwrap(), expected);
+        assert_eq!(
+            workers.install(|| snapshot.fingerprint(true)).unwrap(),
+            expected
+        );
         assert_eq!(shared.stream_position().unwrap(), 19);
     }
 
@@ -715,7 +724,10 @@ mod tests {
         first_handle.set_len(1).unwrap();
         snapshot.entries.get_mut("graph.facts.z").unwrap().backing =
             Backing::File(Arc::new(second_handle));
-        let workers = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let workers = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
         let serial = snapshot.fingerprint(false).unwrap_err();
         let parallel = workers.install(|| snapshot.fingerprint(true)).unwrap_err();
         assert_eq!(serial.kind(), io::ErrorKind::InvalidData);
