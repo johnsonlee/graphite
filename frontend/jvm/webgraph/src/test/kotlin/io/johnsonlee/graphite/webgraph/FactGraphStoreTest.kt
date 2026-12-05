@@ -407,7 +407,7 @@ class FactGraphStoreTest {
     fun readsNativeProducerWhenFixtureIsSupplied() {
         val source = System.getenv("GRAPHITE_RUST_FACT_FIXTURE") ?: return
         val base = Path.of(source)
-        V3Fixture.check(base.resolveSibling("${base.fileName}.v3"))
+        V3Fixture.check(base.resolveSibling("${base.fileName}.v4"), expectedVersion = COMPACT_RECORD_CATALOG_VERSION)
         GraphStore.openDataset(base).use { assertDerived(it, base.resolveSibling("${base.fileName}.derived")) }
         for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
             assertInventory(base, mode)

@@ -9,7 +9,8 @@ allprojects {
                     '**/DirectoryGenerationTest.class',
                     '**/IndexOutputContractTest.class',
                     '**/BuildGraphPublicationTest.class',
-                    '**/GraphLeaseRecoveryTest.class'
+                    '**/GraphLeaseRecoveryTest.class',
+                    '**/FactFileSealsTest.class'
         }
     }
 }

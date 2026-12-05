@@ -43,7 +43,10 @@ LINUX_TESTS = (
     'liveFallbackClosePreservesMountedDataAndLaterRemoves',
 )
 LEASE_CHILD_REPORTS = ('lease-mount-managed.ic', 'lease-mount-fallback.ic', 'lease-mount-provider.ic')
-MAC_TESTS = ('nativeLockRefusesSymlinksAndRemainsExclusiveUntilReleased',)
+MAC_TESTS = (
+    'nativeLockRefusesSymlinksAndRemainsExclusiveUntilReleased',
+    'streamsExactBytesAndResetsBetweenFiles',
+)
 CLASS_ROOTS = tuple(f'{language}/{source_set}' for language in ('kotlin', 'java')
                     for source_set in ('main', 'jmh'))
 CLI_SHA = '9bbb9ccc03ccd0bdf917c2a0810edde9835447f0affd630a6bdfd89c3ace579a'

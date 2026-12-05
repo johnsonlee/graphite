@@ -1,4 +1,4 @@
-//! The same versioned fixtures run through the two independent native and JVM storage implementations.
+//! The current Rust and historical JVM qualification fixtures exercise the same logical data.
 use graphite_schema::{qualification::Item, FactRecord};
 use graphite_storage::facts::{DatasetSpec, FactInventory, FactStore, FactWriter};
 use graphite_storage::{interchange::import_json, GraphSource};

@@ -200,10 +200,11 @@ jobs:
         distribution: 'adopt'
         java-version: '17'
     - uses: gradle/actions/setup-gradle@v6
-    - name: Exercise the Darwin native lock in the instrumented test process
+    - name: Exercise Darwin native locking and fact sealing in the instrumented test process
       run: >-
         ./gradlew -I .github/scripts/platform-tests.gradle :webgraph:test
         --tests '*GraphLeaseRecoveryTest.nativeLockRefusesSymlinksAndRemainsExclusiveUntilReleased'
+        --tests '*FactFileSealsTest.streamsExactBytesAndResetsBetweenFiles'
         :webgraph:koverBinaryReport :webgraph:koverXmlReport
         --no-daemon --max-workers=2
         -Dorg.gradle.jvmargs='-Xmx4g -XX:+ExitOnOutOfMemoryError'
