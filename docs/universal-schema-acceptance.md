@@ -26,6 +26,12 @@ This record distinguishes the frozen candidate from later fixes. It does not est
 
 Attempts 104–106 did not demonstrate their intended incremental benefit and were reverted. Attempt106 passed 780 affected tests and its sole fixed all64/C4 screen passed all 16 complete typed responses and controls, but CPU rose from 4.62 to 4.66 seconds and from 4.52 to 5.22 seconds; slow-query improvements in the first pair reversed in the second. The checked-sweep implementation is restored exactly to `14ef39fec`. Full observations and limitations remain in [the optimization history](cross-graph-cypher-optimization-attempts.md). This is not performance recovery; the accepted-baseline limits and outstanding failures remain unchanged.
 
+### Evidence for the local delivery candidate
+
+The local delivery candidate `cb17b21` matches the recorded file content and modes of `0a878fa` for the native runtime and `a9a95df` for the JVM and IR code. The construction measurements above were taken at `19def08`; the [reader follow-up](#android-production-cli-handoff) records why the later eager-read and index-rebuild fixes do not change that mapped-readback workload.
+
+A replay on the qualified native binary matched all 18 recorded HTTP status and JSON response pairs across valid, damaged and unsupported data. A request that reads a damaged value returns 500, a request that reads an unsupported record returns 422, an unaffected node remains readable, and a missing node returns 404. The local replay is recorded at `/private/tmp/graphite-macos-real64-11e/final-http.wnvwvws2/comparison.json`. This behavior still requires compatibility review. Hosted checks on the delivered revision remain outstanding.
+
 ### Current native 64-graph performance
 
 On native macOS arm64, exact `0a878fa` and main `b197eef15` loaded graphs built from the same 64 real shards. Each order used eight Rayon workers and four concurrent requests. All eight correctness and stability controls passed, and the audit matched 9,198 complete HTTP responses per order across 64 actual graph IDs per request. The loading boundary ends after consuming the complete registry-ready response. Loading, first-use and pressure elapsed, CPU and peak RSS all passed.
@@ -69,7 +75,7 @@ The candidate requests bounded read-ahead on pinned macOS fact files before star
 
 Historical Colima runs retain their diagnostic results. Before the query-contract correction, `a77b922a` passed all 73 first-use and pressure p50/p95 verdicts and both pressure wall limits against a65. In loading pair 2, CPU rose from 20.08 to 26.82 s and readiness from 19.07 to 25.76 s. The cumulative comparison of `11e98871` against main `b197eef1` runs natively on the local macOS host with the representative 64-graph workload. CPU and peak RSS each have a 5% limit. Native query correctness passed. First-use CPU and loading CPU exceeded the limits, and some pressure p50/p95 regressions persisted across paired runs. [Owner decision](https://github.com/johnsonlee/graphite/pull/238#issuecomment-7380223040)
 
-In the earlier construction diagnostic, `1f0fa21` completed 64 paired save/readbacks and the whole Tika, Hive and Kotlin correctness checks. CPU went from 317.30 to 329.60 s (+3.88%) and peak RSS from 4.02 to 4.61 GB (+14.71%). The isolated streaming writer `37fe07e` also completed those correctness checks and matched all 64 fact artifacts against the `0668` writer, with observed CPU and peak RSS increases of 5.03% and 8.54% against its baseline. The current candidate still needs construction resource acceptance.
+In the earlier construction diagnostic, `1f0fa21` completed 64 paired save/readbacks and the whole Tika, Hive and Kotlin correctness checks. CPU went from 317.30 to 329.60 s (+3.88%) and peak RSS from 4.02 to 4.61 GB (+14.71%). The isolated streaming writer `37fe07e` also completed those correctness checks and matched all 64 fact artifacts against the `0668` writer, with observed CPU and peak RSS increases of 5.03% and 8.54% against its baseline. Those candidates exceeded at least one construction resource limit. See the current construction/save row above for the later paired result.
 
 ### Android production CLI handoff
 
