@@ -133,11 +133,15 @@ fn persisted_external_refs_require_exact_dependencies_and_survive_reopen() {
     let catalog: serde_json::Value =
         serde_json::from_slice(&std::fs::read(derived.join("graph.facts.catalog.json")).unwrap())
             .unwrap();
-    assert_eq!(catalog["version"], 2);
+    assert_eq!(catalog["version"], 4);
+    assert_eq!(
+        catalog["spec"]["dependencies"],
+        serde_json::to_value(&derived_spec.dependencies).unwrap()
+    );
     let catalog: serde_json::Value =
         serde_json::from_slice(&std::fs::read(source.join("graph.facts.catalog.json")).unwrap())
             .unwrap();
-    assert_eq!(catalog["version"], 1);
+    assert_eq!(catalog["version"], 4);
     assert!(catalog["spec"].get("dependencies").is_none());
     let derived_store = open(&derived);
     assert!(matches!(

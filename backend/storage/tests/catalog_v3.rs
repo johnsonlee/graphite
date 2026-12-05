@@ -1,4 +1,4 @@
-//! Physical v3 inventory and retention through directory and archive readers.
+//! Qualified inventory retention in current and legacy directories and archives.
 use graphite_schema::{projection::PublishedProjection, qualification::Item};
 use graphite_storage::{
     container,
@@ -82,33 +82,42 @@ fn qualified_snapshots_reopen_on_either_medium_and_retain_unsupported_projection
     save(&dir, spec.clone(), vec![run()]).unwrap();
     let catalog: Value =
         serde_json::from_slice(&fs::read(dir.join(CATALOG_NAME)).unwrap()).unwrap();
-    assert_eq!(catalog["version"], 3);
+    assert_eq!(catalog["version"], 4);
     assert_eq!(
         catalog["qualification_payload"]["bytes"],
         fs::metadata(dir.join(QUALIFICATION_NAME)).unwrap().len()
     );
-    let archive = tmp.path().join("with-qualifications.graphite");
-    container::pack(&dir, &archive).unwrap();
-    for path in [&dir, &archive] {
-        let store = load(path);
-        assert_eq!(store.spec(), &spec);
-        let mut rows = Vec::new();
-        assert_eq!(
-            store
-                .scan_qualification_controlled(&(), &mut |item| {
-                    rows.push(item.clone());
-                    Ok(())
-                })
-                .unwrap(),
-            Some(1)
-        );
-        assert_eq!(rows, [run()]);
+    for version in [4, 3] {
+        if version == 3 {
+            // This fixture has no family records. The qualification payload uses
+            // the same wire format in both catalogue versions.
+            rewrite_catalog(&dir, |c| c["version"] = version.into());
+        }
+        let archive = tmp
+            .path()
+            .join(format!("with-qualifications-v{version}.graphite"));
+        container::pack(&dir, &archive).unwrap();
+        for path in [&dir, &archive] {
+            let store = load(path);
+            assert_eq!(store.spec(), &spec);
+            let mut rows = Vec::new();
+            assert_eq!(
+                store
+                    .scan_qualification_controlled(&(), &mut |item| {
+                        rows.push(item.clone());
+                        Ok(())
+                    })
+                    .unwrap(),
+                Some(1)
+            );
+            assert_eq!(rows, [run()]);
+        }
     }
 }
 #[test]
 fn undeclared_empty_and_explicit_empty_are_distinct_and_old_catalogues_stay_unchanged() {
     let tmp = tempfile::tempdir().unwrap();
-    for (name, present, projection, version) in [
+    for (name, present, projection, legacy_version) in [
         ("legacy", false, false, 1),
         ("declared-empty", true, false, 3),
         ("view-only", false, true, 3),
@@ -127,17 +136,25 @@ fn undeclared_empty_and_explicit_empty_are_distinct_and_old_catalogues_stay_unch
         save(&dir, spec, vec![]).unwrap();
         let cat: Value =
             serde_json::from_slice(&fs::read(dir.join(CATALOG_NAME)).unwrap()).unwrap();
-        assert_eq!(cat["version"], version);
+        assert_eq!(cat["version"], 4);
         assert_eq!(cat.get("qualification_payload").is_some(), present);
         assert_eq!(cat["spec"].get("projections").is_some(), projection);
         assert_eq!(cat["spec"].get("qualification").is_some(), present);
-        assert_eq!(
-            load(&dir)
-                .scan_qualification_controlled(&(), &mut |_| panic!("empty"))
-                .unwrap(),
-            present.then_some(0)
-        );
         assert_eq!(dir.join(QUALIFICATION_NAME).exists(), present);
+        for version in [4, legacy_version] {
+            if version == legacy_version {
+                rewrite_catalog(&dir, |c| c["version"] = version.into());
+            }
+            let catalog_path = dir.join(CATALOG_NAME);
+            let original = fs::read(&catalog_path).unwrap();
+            assert_eq!(
+                load(&dir)
+                    .scan_qualification_controlled(&(), &mut |_| panic!("empty"))
+                    .unwrap(),
+                present.then_some(0)
+            );
+            assert_eq!(fs::read(catalog_path).unwrap(), original);
+        }
     }
 }
 #[test]
