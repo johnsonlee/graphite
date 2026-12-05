@@ -534,7 +534,8 @@ async fn get_node_rejects_unknown_kind_and_preserves_lookup_alias() {
             false,
         ));
         state.registry.load("standalone", &path, None).unwrap();
-        let (status, body) = get_node_response(state, if unknown { "0" } else { "1" }).await;
+        let (status, body) =
+            get_node_response(state.clone(), if unknown { "0" } else { "1" }).await;
         let expected = if unknown {
             StatusCode::UNPROCESSABLE_ENTITY
         } else {
@@ -545,6 +546,12 @@ async fn get_node_rejects_unknown_kind_and_preserves_lookup_alias() {
         if unknown {
             assert_eq!(body["code"], "cypher_unsupported");
             assert!(body.get("type").is_none());
+            let (status, sibling) = get_node_response(state, "1").await;
+            assert_eq!(status, StatusCode::OK, "{sibling}");
+            assert_eq!(
+                serde_json::from_str::<J>(&sibling).unwrap(),
+                json!({"id":1,"type":"IntConstant","value":9,"label":"9"})
+            );
         } else {
             // Legacy REST exposes the stored header ID, even through a lookup alias.
             assert_eq!(

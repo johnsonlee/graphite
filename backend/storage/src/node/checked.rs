@@ -319,7 +319,7 @@ impl PhysicalFrames {
         check: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<Self, NodeReadError<E>> {
         check().map_err(NodeReadError::Control)?;
-        if let Some(frames) = Self::from_index(graph, check)? {
+        if let Some(frames) = Self::from_index::<false, E>(graph, check)? {
             return Ok(frames);
         }
         Self::from_records(graph, check)
@@ -374,7 +374,7 @@ impl PhysicalFrames {
         Ok(frames)
     }
 
-    fn from_index<E>(
+    fn from_index<const ALLOW_UNKNOWN_TAG: bool, E>(
         graph: &Graph,
         check: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<Option<Self>, NodeReadError<E>> {
@@ -411,7 +411,7 @@ impl PhysicalFrames {
         let directory = bytes[8..].as_chunks::<13>().0;
         let mut dense_first = directory.first().map(index_owner);
         let mut dense_lookup = dense_first.is_some();
-        let mut ordered_postings_match = dense_lookup;
+        let mut ordered_postings_match = dense_lookup && !ALLOW_UNKNOWN_TAG;
         let mut posting_cursors = [0; super::TAG_COUNT];
         let mut ordered = true;
         let mut previous = None;
@@ -426,7 +426,9 @@ impl PhysicalFrames {
             if pos < 8 || graph.nodedata().len().saturating_sub(pos) < 5 {
                 return Ok(None);
             }
-            if graph.nodedata()[pos + 4] != entry[4] {
+            let actual = graph.nodedata()[pos + 4];
+            if actual != entry[4] && (!ALLOW_UNKNOWN_TAG || usize::from(actual) < super::TAG_COUNT)
+            {
                 return Ok(None);
             }
             ordered &= previous.is_none_or(|last| last < pos);
@@ -449,7 +451,7 @@ impl PhysicalFrames {
                 ordered_postings_match = dense_lookup
                     && match_ordered_posting(graph, &mut posting_cursors, entry[4], owner);
             }
-            frames.tags.push(entry[4]);
+            frames.tags.push(actual);
         }
 
         let explicit = if dense_lookup {
@@ -1417,13 +1419,44 @@ impl Graph {
         id: NodeId,
         mut check: impl FnMut() -> Result<(), E>,
     ) -> Result<Option<Node>, NodeReadError<E>> {
-        self.read_record(id, &mut check, |frame| {
-            let mut node = Node::read(frame, 0, self.node_version())?;
-            if let super::NodeKind::CallSite { ordinal, .. } = &mut node.kind {
-                *ordinal = self.call_site_ordinal(id);
-            }
-            Ok(node)
-        })
+        self.read_record(id, &mut check, |frame| self.decode_checked_node(id, frame))
+    }
+
+    /// Inspect one node even if a separate record cannot be used to rebuild the
+    /// physical directory. A structurally valid persisted index can still supply
+    /// the selected span. Its fallback is local to this lookup.
+    pub fn checked_node_for_inspection<E>(
+        &self,
+        id: NodeId,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<Node>, NodeReadError<E>> {
+        let original = match self.checked_node(id, &mut check) {
+            Err(error @ NodeReadError::Unsupported { node: None, .. }) => error,
+            result => return result,
+        };
+        let Some(frames) = PhysicalFrames::from_index::<true, E>(self, &mut check)? else {
+            return Err(original);
+        };
+        let attempt = FrameAttempt {
+            frames: &frames,
+            disputed: Cell::new(None),
+        };
+        let Some(frame) = self.checked_record_on(id, &attempt, &mut check)? else {
+            return Err(original);
+        };
+        let node = self
+            .decode_checked_node(id, frame)
+            .map_err(|error| decode_error(Some(id), error))?;
+        check().map_err(NodeReadError::Control)?;
+        Ok(Some(node))
+    }
+
+    fn decode_checked_node(&self, id: NodeId, frame: &[u8]) -> Result<Node, NodeDecodeError> {
+        let mut node = Node::read(frame, 0, self.node_version())?;
+        if let super::NodeKind::CallSite { ordinal, .. } = &mut node.kind {
+            *ordinal = self.call_site_ordinal(id);
+        }
+        Ok(node)
     }
 
     /// Whether selected occurrence indexes have a completed integrity proof and
@@ -2041,7 +2074,7 @@ mod owner_id_tests {
             crate::manifest::GraphManifest::write_dir(&path).unwrap();
             let graph = Graph::load(&path).unwrap();
             let mut polls = 0;
-            let probe = PhysicalFrames::from_index(&graph, &mut || {
+            let probe = PhysicalFrames::from_index::<false, _>(&graph, &mut || {
                 polls += 1;
                 Ok::<(), ()>(())
             })
@@ -2060,7 +2093,7 @@ mod owner_id_tests {
             }
             let mut seen = 0;
             assert!(matches!(
-                PhysicalFrames::from_index(&graph, &mut || {
+                PhysicalFrames::from_index::<false, _>(&graph, &mut || {
                     seen += 1;
                     if seen == polls {
                         Err("final stop")

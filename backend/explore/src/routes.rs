@@ -989,7 +989,7 @@ async fn node(State(s): St, AxPath((gid, id)): AxPath<(String, String)>) -> Resp
     };
     match l
         .graph
-        .checked_node(node_id, || Ok::<_, std::convert::Infallible>(()))
+        .checked_node_for_inspection(node_id, || Ok::<_, std::convert::Infallible>(()))
     {
         Ok(Some(n)) => ok_json(node_to_map(&l.graph, &n)),
         Ok(None) => text(StatusCode::NOT_FOUND, "Node not found"),

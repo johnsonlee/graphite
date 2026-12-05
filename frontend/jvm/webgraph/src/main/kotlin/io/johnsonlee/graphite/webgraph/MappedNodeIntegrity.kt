@@ -165,14 +165,14 @@ internal fun MappedGraphContext.verifyOccurrenceMembers(type: Class<out Node>, c
         val tag = frames.tags[i].toUByte().toInt()
         // Header IDs in the payload may be aliases. The occurrence directory owns historical ID and tag.
         if (selected.getOrNull(tag) == true) remaining[tag].addTo(frames.ids[i], 1)
-        if (frames.isCurrentOccurrence(i)) {
-            val actual = nodeTag(frames.starts[i])
-            if (type == Node::class.java && nodeClassForTag(actual) == null) {
-                throw UnsupportedGraphEncodingException("Unknown persisted node tag $actual")
-            }
-            if (type == Node::class.java || selected.getOrNull(tag) == true || selected.getOrNull(actual) == true) {
-                integrity(actual == tag) { "Occurrence tag $tag disagrees with stored tag $actual" }
-            }
+        if (!frames.isCurrentOccurrence(i)) continue
+        val actual = nodeTag(frames.starts[i])
+        val required = type == Node::class.java || selected.getOrNull(tag) == true || selected.getOrNull(actual) == true
+        if (required && nodeClassForTag(actual) == null) {
+            throw UnsupportedGraphEncodingException("Unknown persisted node tag $actual")
+        }
+        if (required) {
+            integrity(actual == tag) { "Occurrence tag $tag disagrees with stored tag $actual" }
         }
     }
     for (tag in selected.indices) {

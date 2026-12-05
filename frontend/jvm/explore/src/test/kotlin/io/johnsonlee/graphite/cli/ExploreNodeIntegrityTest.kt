@@ -372,6 +372,40 @@ internal class ExploreNodeIntegrityTest : ExploreCommandTestSupport() {
     }
 
     @Test
+    fun `typed queries report unsupported encodings only for selected records`() {
+        val root = Files.createTempDirectory("explore-unsupported-selected-tag")
+        val dir = root.resolve("graph")
+        try {
+            val data = DefaultGraph.Builder()
+                .addNode(IntConstant(NodeId(0), 7))
+                .addNode(StringConstant(NodeId(1), "second"))
+                .build()
+            GraphStore.save(data, dir)
+            val offsets = ByteBuffer.wrap(Files.readAllBytes(dir.resolve("graph.nodeoffsets")))
+            val second = offsets.getLong(8 + Long.SIZE_BYTES) - 1
+            RandomAccessFile(dir.resolve("graph.nodedata").toFile(), "rw").use {
+                it.seek(second + Int.SIZE_BYTES)
+                it.writeByte(255)
+            }
+            GraphStore.openDataset(dir, GraphStore.LoadMode.MAPPED).use { snapshot ->
+                withExploreApp(snapshot.graph) { port ->
+                    val selected = post(port, "/api/cypher",
+                        """{"query":"MATCH (n:StringConstant) RETURN n.value AS value"}""")
+                    assertEquals(422, selected.first, selected.second)
+                    val error = JsonParser.parseString(selected.second).asJsonObject
+                    assertEquals("cypher_unsupported", error["code"].asString)
+                    assertFalse(error.has("rows"))
+                    val unrelated = post(port, "/api/cypher",
+                        """{"query":"MATCH (n:IntConstant) RETURN n.value AS value"}""")
+                    assertEquals(200, unrelated.first, unrelated.second)
+                    val rows = JsonParser.parseString(unrelated.second).asJsonObject["rows"].asJsonArray
+                    assertEquals(7, rows.single().asJsonObject["value"].asInt)
+                }
+            }
+        } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test
     fun `unsupported encoding of a selected node yields a typed response`() {
         val root = Files.createTempDirectory("explore-unsupported-node")
         val dir = root.resolve("graph")

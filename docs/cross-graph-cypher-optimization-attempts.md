@@ -7433,3 +7433,21 @@ The host sampler observed brief Contacts and Suggestions activity during the rev
 The exact local delivery candidate `19def08` completed the seven-module JVM test, Detekt and Kover tasks on native macOS under the 4 GiB ceiling. The frozen source tree remained clean. The test XML records 3,982 passes, eleven skips and zero failures. The native Darwin locking test ran and passed. Six module reports have full local line coverage. WebGraph has 11,494 covered lines and 57 missed lines; both the paths and line numbers of the misses match those from Verification 199. The differential coverage audit found no uncovered line in a changed JVM production file relative to the published #238 head.
 
 The local cumulative branch now points at the exact audited `19def08` tree. Test XML, local Kover reports and the qualification audit are under `/private/tmp/graphite-macos-real64-11e/jvm-ascii-fact-identifier/exact-local-qualification/`. The hosted and cross-platform gates remain to be run on the delivered revision.
+
+## Verification 218 — required-data HTTP parity and native real64 (2026-12-05)
+
+Exact `a9a95df` fixes two public discrepancies on the same two-node graph. A mapped JVM type query classifies an unsupported physical tag as unsupported when the selected occurrence needs it. An unrelated type query still succeeds. A Rust direct node GET can validate the requested extent using a structurally valid persisted index even if another record's unknown physical tag prevented a whole-file rebuild. Its temporary table does not authorize shared inventory paths, and the selected frame and required references still receive the normal checks. Before-and-after HTTP runs cover valid, absent, corrupted and unsupported cases on both engines. The final binaries agree on 200 for the unaffected node, 404 for absence, 500/422 for the two required-data failures, and no partial rows. The 500/422 mapping remains subject to the maintainer's compatibility review.
+
+The exact seven-module JVM run passed 3,985 tests with eleven skips, all Detekt tasks and local Kover. WebGraph reports 11,502 covered and the same 57 platform misses. Rust native correctness passed 505 Cypher, 214 Explore and 386 Storage tests, with one ignored fixture and no failures. Storage and Explore passed all-target Clippy.
+
+Both original native macOS real64 orders against main `b197eef15` passed all eight protocol controls. Independent auditing verified 9,198 fully consumed responses per order, exact 64-graph scope, typed result multiplicity and per-case nearest-rank quantiles. An earlier invocation omitted the product-identity sidecar and was rejected despite matching all query responses. Its logs are preserved. The formal run used the same binary with the identity computed by the committed-tree contract.
+
+| Stage | AB CPU (s) | BA CPU (s) | AB peak RSS change | BA peak RSS change |
+| --- | ---: | ---: | ---: | ---: |
+| Load | 3.707 → 3.738 (+0.84%) | 3.645 → 3.674 (+0.81%) | +3.74% | +3.84% |
+| First use | 1.271 → 1.138 (−10.49%) | 1.258 → 1.078 (−14.31%) | +2.92% | +2.36% |
+| Pressure | 7.671 → 1.798 (−76.56%) | 7.671 → 1.779 (−76.81%) | +1.43% | +1.59% |
+
+All 73 concurrent p50, 73 p95 and 73 collision verdicts pass. First-use stage elapsed passes, at 403.181 → 241.389 ms and 400.487 → 227.898 ms. Registry and pressure elapsed pass as well. Individual first use has 69 passes and four failures. The first batch starts all four failing queries together with the same absent-string predicate and different projections. Their responses took 59.409–62.373 ms on main and 165.644–176.943 ms on the candidate across the two orders. The matching case verdicts were indeterminate on `8f95403`.
+
+A separate parent-relative diagnostic ran both orders on the same frozen candidate corpus. Against `8f95403`, the four first-use times changed from 172.845–172.885 to 159.104–159.151 ms in AB and from 164.218–164.270 to 186.580–186.629 ms in BA. This reversal does not establish a latency cost attributable to the HTTP parity change. The structural correctness fix is retained. Cumulative first-use case acceptance remains open. Raw HTTP responses, tests, corrected native comparisons and parent-relative diagnostics are under `/private/tmp/graphite-macos-real64-11e/jvm-ascii-fact-identifier/http-mapping/`.
