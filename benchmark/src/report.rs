@@ -348,6 +348,35 @@ fn write_summary(output: &Path, suites: &[Value], errors: &[String], passed: boo
                 ));
             }
         }
+        if let Some(rows) = suite["phaseResources"].as_array() {
+            text.push_str("\nStage resources (report only; full receipts in suite.json)\n\n| Arm | Stage | CPU scope | CPU seconds | Fork-only CPU seconds (excludes descendants) | Peak process RSS (bytes) | Start RSS anon/file/shared (bytes) | End RSS anon/file/shared (bytes) |\n| --- | --- | --- | ---: | ---: | ---: | --- | --- |\n");
+            for row in rows {
+                let metric = |key: &str| {
+                    if row[key].is_number() {
+                        row[key].to_string()
+                    } else {
+                        "UNAVAILABLE".into()
+                    }
+                };
+                let rss_parts = |key: &str| match ["RssAnon", "RssFile", "RssShmem"]
+                    .map(|part| row[key][part].as_u64())
+                {
+                    [Some(anon), Some(file), Some(shared)] => format!("{anon}/{file}/{shared}"),
+                    _ => "UNAVAILABLE".into(),
+                };
+                text.push_str(&format!(
+                    "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
+                    cell(row["arm"].as_str().unwrap_or("?")),
+                    cell(row["stage"].as_str().unwrap_or("?")),
+                    cell(row["cpuScope"].as_str().unwrap_or("UNAVAILABLE")),
+                    metric("cpuSeconds"),
+                    metric("forkProcessCpuSeconds"),
+                    metric("peakProcessRssBytes"),
+                    rss_parts("rssBeginBytes"),
+                    rss_parts("rssEndBytes")
+                ));
+            }
+        }
         text.push_str("\n| Case | Stage | Measurement | N base/head | Base ms | Head ms | Delta ms | Delta % |\n| --- | --- | --- | --- | ---: | ---: | ---: | ---: |\n");
         if let Some(timings) = suite["timings"].as_array() {
             for timing in timings {

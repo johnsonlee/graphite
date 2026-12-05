@@ -27,6 +27,7 @@ pub struct PrepareArgs {
 
 const HARNESS: &[&str] = &[
     "Fixture64BuildBenchmark.kt",
+    "BuildPhaseResources.kt",
     "Fixture64GraphPreparation.kt",
     "BenchmarkCorpus.kt",
     "WholeJarBuildSaveBenchmark.kt",
@@ -536,8 +537,8 @@ mod tests {
                 fs::write(&legacy, "legacy test policy").unwrap();
                 fs::create_dir(&output).unwrap();
                 let overlays = install_harness(&source, &trusted, &output).unwrap();
-                assert_eq!(overlays.len(), 6);
-                for file in overlays.iter().take(5) {
+                assert_eq!(overlays.len(), HARNESS.len() + 2);
+                for file in overlays.iter().take(HARNESS.len() + 1) {
                     let original_relative = Path::new(file["file"].as_str().unwrap());
                     let installed_relative = if original_relative == Path::new(SHARED_VALIDATION) {
                         original_relative.to_owned()
@@ -554,8 +555,8 @@ mod tests {
                         "reviewed policy"
                     );
                 }
-                assert_eq!(overlays[4]["file"], SHARED_VALIDATION);
-                assert_eq!(overlays[5]["file"], VALIDATION_INIT);
+                assert_eq!(overlays[HARNESS.len()]["file"], SHARED_VALIDATION);
+                assert_eq!(overlays[HARNESS.len() + 1]["file"], VALIDATION_INIT);
                 assert_eq!(
                     fs::read_to_string(output.join("jmh-validation.init.gradle")).unwrap(),
                     "reviewed policy"

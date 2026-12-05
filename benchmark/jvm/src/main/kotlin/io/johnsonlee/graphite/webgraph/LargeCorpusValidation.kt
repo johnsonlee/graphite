@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.webgraph
 
+import com.google.gson.JsonParser
 import io.johnsonlee.graphite.core.BranchScope
 import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.LocalDefinition
@@ -34,6 +35,19 @@ private fun phaseStart(): Long = if (correctnessOnly) 0L else System.nanoTime()
 private const val CALL_SITE_INDEX_FILE = "graph.callsite-string-index"
 private const val BRANCH_DEFINITIONS_FILE = "graph.branchdefs"
 private const val METADATA_FILE = "graph.metadata"
+
+private fun sha256(path: Path): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    Files.newInputStream(path).use { input ->
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            digest.update(buffer, 0, read)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
 
 private class DefinitionFingerprint(
     val scopes: Long,
@@ -351,6 +365,89 @@ private data class GateMeasurement(
 )
 
 internal class LargeCorpusValidation(private val baseline: CorpusBaseline) {
+    /** One analysis session per input. Old products keep their shipped writer; incomplete new APIs fail the gate. */
+    class ProductionBuild(private val input: Path, private val inputHash: String) : AutoCloseable {
+        private val loader = JavaProjectLoader(LoaderConfig(
+            buildCallGraph = false, extractAnnotations = false, trackCrossMethodFunctionalDispatch = false))
+        private val factory = GraphStore::class.java.methods.singleOrNull { it.name == "newFactSession" && it.parameterCount == 0 }
+        private var session: AutoCloseable? = null
+
+        fun load(): Graph {
+            val modes = loader.javaClass.methods.filter { it.name == "loadFacts" }
+            if (factory == null) {
+                val emitterPresent = try {
+                    Class.forName("io.johnsonlee.graphite.schema.FactEmitter", false, loader.javaClass.classLoader)
+                    true
+                } catch (_: ClassNotFoundException) { false }
+                require(modes.isEmpty() && !emitterPresent) { "Fact producer is present without its session factory" }
+                return loader.load(input)
+            }
+            val emitter = Class.forName("io.johnsonlee.graphite.schema.FactEmitter")
+            val load = loader.javaClass.getMethod("loadFacts", Path::class.java, emitter, String::class.java, String::class.java)
+            val active = invoke(factory, GraphStore) as AutoCloseable
+            session = active
+            return invoke(load, loader, input, active, loader.javaClass.`package`.implementationVersion, null) as Graph
+        }
+
+        fun save(graph: Graph, output: Path): Boolean {
+            if (factory == null) return saveWithProductionCallSiteIndex(graph, output)
+            val active = checkNotNull(session) { "A fact-bearing graph must be built in its production session" }
+            val save = GraphStore::class.java.getMethod("saveBuild", Graph::class.java, factory.returnType,
+                Path::class.java, String::class.java)
+            invoke(save, GraphStore, graph, active, output, null)
+            return true
+        }
+
+        fun expectedFacts(output: Path) = SavedFacts(input, inputHash, output, factory != null)
+
+        override fun close() { session?.close() }
+
+        private fun invoke(method: java.lang.reflect.Method, receiver: Any, vararg args: Any?): Any? = try {
+            method.invoke(receiver, *args)
+        } catch (failure: java.lang.reflect.InvocationTargetException) {
+            throw failure.targetException
+        }
+
+        /** Uses the shipped production overload when present while remaining source-compatible with main. */
+        private fun saveWithProductionCallSiteIndex(graph: Graph, output: Path): Boolean {
+            val productionSave = GraphStore::class.java.methods.singleOrNull { method ->
+                method.name == "save" && method.parameterTypes.contentEquals(
+                    arrayOf(Graph::class.java, Path::class.java, Integer.TYPE, java.lang.Boolean.TYPE)
+                )
+            }
+            if (productionSave == null) {
+                GraphStore.save(graph, output)
+                return false
+            }
+            productionSave.invoke(GraphStore, graph, output, 2, true)
+            return true
+        }
+    }
+
+    /** Original input bytes can be deleted before these harness-only checks execute. */
+    data class SavedFacts(val input: Path, val inputHash: String, val output: Path, val expected: Boolean) {
+        fun verify() {
+            if (!expected) {
+                check(Files.notExists(output.resolve("graph.facts.catalog.json"))) { "Unexpected fact catalog: $output" }
+                return
+            }
+            val bytes = Files.readAllBytes(output.resolve("graph.facts.catalog.json"))
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            check(Files.readString(output.resolve("graph.facts.catalog.sha256")) == "$digest\n")
+            val spec = JsonParser.parseString(bytes.toString(Charsets.UTF_8)).asJsonObject.getAsJsonObject("spec")
+            val counts = spec.getAsJsonArray("families").map { it.asJsonObject }.filter {
+                it.getAsJsonObject("definition").getAsJsonObject("id").get("namespace").asString == "graphite.jvm"
+            }.associate { it.getAsJsonObject("definition").getAsJsonObject("id").get("name").asString to it.get("count").asLong }
+            check(counts.getValue("ResolutionContext") == 1L)
+            for (family in listOf("ResolutionInput", "ClassDeclaration", "MethodDeclaration")) check(counts.getValue(family) > 0)
+            val run = spec.getAsJsonArray("runs").single { it.asJsonObject.get("producer").asString == "graphite-sootup" }.asJsonObject
+            val primary = run.getAsJsonObject("options").get("primary_input_sha256").asString
+            check(primary == inputHash && run.getAsJsonArray("inputs").any { it.asString == "sha256:$primary" })
+            println("PRODUCER_FACTS\t$input\t$digest\t$counts")
+        }
+
+    }
+
     fun verify() {
         val jar = fixtureJar()
         assertEquals(baseline.jarBytes, jar.fileSize(), "Unexpected artifact size for ${baseline.coordinate}")
@@ -394,23 +491,20 @@ internal class LargeCorpusValidation(private val baseline: CorpusBaseline) {
     }
 
     private fun runPipeline(jar: Path, sampler: PeakHeapSampler): GateMeasurement {
-        val output = Files.createTempDirectory("graphite-${baseline.id}-gate")
+        val root = Files.createTempDirectory("graphite-${baseline.id}-gate")
+        val output = root.resolve("graph")
+        val build = ProductionBuild(jar, baseline.sha256)
         var sourceGraph: Graph? = null
         var loadedGraph: Graph? = null
         try {
             val buildStart = phaseStart()
-            sourceGraph = JavaProjectLoader(
-                LoaderConfig(
-                    buildCallGraph = false,
-                    extractAnnotations = false,
-                    trackCrossMethodFunctionalDispatch = false
-                )
-            ).load(jar)
+            sourceGraph = build.load()
             val buildMillis = elapsedMillis(buildStart)
 
             val saveStart = phaseStart()
-            val productionIndexPrepared = saveWithProductionCallSiteIndex(sourceGraph, output)
+            val productionIndexPrepared = build.save(sourceGraph, output)
             val saveMillis = elapsedMillis(saveStart)
+            build.expectedFacts(output).verify()
             val callSiteIndex = output.resolve(CALL_SITE_INDEX_FILE)
             val callSiteIndexBytes = if (Files.isRegularFile(callSiteIndex)) Files.size(callSiteIndex) else 0L
             if (productionIndexPrepared) {
@@ -515,7 +609,8 @@ internal class LargeCorpusValidation(private val baseline: CorpusBaseline) {
         } finally {
             closeQuietly(loadedGraph)
             closeQuietly(sourceGraph)
-            output.toFile().deleteRecursively()
+            build.close()
+            root.toFile().deleteRecursively()
         }
     }
 
@@ -685,21 +780,6 @@ internal class LargeCorpusValidation(private val baseline: CorpusBaseline) {
         return Files.size(sidecar)
     }
 
-    /** Uses the shipped production overload when present while remaining source-compatible with main. */
-    private fun saveWithProductionCallSiteIndex(graph: Graph, output: Path): Boolean {
-        val productionSave = GraphStore::class.java.methods.singleOrNull { method ->
-            method.name == "save" && method.parameterTypes.contentEquals(
-                arrayOf(Graph::class.java, Path::class.java, Integer.TYPE, java.lang.Boolean.TYPE)
-            )
-        }
-        if (productionSave == null) {
-            GraphStore.save(graph, output)
-            return false
-        }
-        productionSave.invoke(GraphStore, graph, output, 2, true)
-        return true
-    }
-
     private fun GateMeasurement.baselineLine(baseline: CorpusBaseline): String = listOf(
         "LARGE_CORPUS_BASELINE",
         baseline.id,
@@ -752,19 +832,6 @@ internal class LargeCorpusValidation(private val baseline: CorpusBaseline) {
 
     private fun closeQuietly(graph: Graph?) {
         runCatching { (graph as? Closeable)?.close() }
-    }
-
-    private fun sha256(path: Path): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        Files.newInputStream(path).use { input ->
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                digest.update(buffer, 0, read)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private companion object {
