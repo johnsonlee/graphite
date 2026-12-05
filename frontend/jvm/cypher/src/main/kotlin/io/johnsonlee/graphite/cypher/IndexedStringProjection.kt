@@ -1,6 +1,7 @@
 package io.johnsonlee.graphite.cypher
 
 import io.johnsonlee.graphite.core.AnnotationNode
+import io.johnsonlee.graphite.graph.PersistedNodeIntegrity
 import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.graph.PreparedStringPropertyDisjunctionLookup
@@ -42,14 +43,18 @@ internal class IndexedStringProjection(
         val source = candidateSources.first()
         return compileRegularRequest(spec, listOf(source), allowGraphId = true)?.let { plan ->
             val storageProperties = plan.properties.filter { it != GRAPH_ID_PROPERTY }
-            (source.graph as? StringPropertyDisjunctionProjection)
-                ?.projectStringPropertyDisjunction(
-                    CallSiteNode::class.java,
-                    plan.predicates,
-                    storageProperties,
-                    limit,
-                    graphAccess.stringStorageWorkConsumer(
-                        candidateSources.size, tracker, preferRaw = preferRaw, preferMappedView = !preferRaw))
+            val work = graphAccess.stringStorageWorkConsumer(
+                candidateSources.size, tracker, preferRaw = preferRaw, preferMappedView = !preferRaw)
+            val graph = source.graph
+            val rows = if (graph is PersistedNodeIntegrity) {
+                graph.checkedStringRows(CallSiteNode::class.java, plan.predicates, storageProperties, limit, work) {
+                    tracker?.checkCancelled()
+                }
+            } else {
+                (graph as? StringPropertyDisjunctionProjection)?.projectStringPropertyDisjunction(
+                    CallSiteNode::class.java, plan.predicates, storageProperties, limit, work)
+            }
+            rows
                 ?.let { projectedRows ->
                     val provenance = setOf(source.id)
                     projectedRows.map { raw ->
@@ -95,7 +100,9 @@ internal class IndexedStringProjection(
     private fun supportsRegularClass(spec: StringProjectionSpec, candidateSources: List<CypherGraph>): Boolean =
         when (spec.nodeClass) {
             CallSiteNode::class.java -> true
-            Node::class.java -> candidateSources.none { it.graph.nodeCount(AnnotationNode::class.java) != 0L }
+            Node::class.java -> candidateSources.none {
+                it.graph.hasQueryNodes(AnnotationNode::class.java, context::checkCancelled) != false
+            }
             else -> false
         }
 
@@ -146,9 +153,15 @@ internal class IndexedStringProjection(
         var singleResult: CypherResult? = null
         while (sourceIndex < candidateSources.size && !done) {
             val source = candidateSources[sourceIndex]
-            val projectedRows =
+            val graph = source.graph
+            val projectedRows = if (graph is PersistedNodeIntegrity) {
+                graph.checkedStringRows(CallSiteNode::class.java, plan.predicates, plan.properties, limit - rows.size, tracker) {
+                    tracker?.checkCancelled()
+                }
+            } else {
                 projections[sourceIndex].projectStringPropertyDisjunction(
                     CallSiteNode::class.java, plan.predicates, plan.properties, limit - rows.size, tracker)
+            }
             if (projectedRows == null) {
                 failed = true
                 done = true
@@ -190,7 +203,7 @@ internal class IndexedStringProjection(
         val annotationsUnsupported =
             supportsCallSites &&
                 spec.nodeClass.isAssignableFrom(AnnotationNode::class.java) &&
-                candidateSources.any { it.graph.nodeCount(AnnotationNode::class.java) != 0L }
+                candidateSources.any { it.graph.hasQueryNodes(AnnotationNode::class.java, context::checkCancelled) != false }
         val supportedClass = supportsCallSites && !annotationsUnsupported
         val completeCapabilities = projections.size == candidateSources.size && orders.size == candidateSources.size
         return when {
@@ -305,7 +318,9 @@ internal class IndexedStringProjection(
                                 candidateSources.size, tracker, preferMappedView = preferMappedView)
                             val sourceSelectedValues = storageSelectedValues(selectedValues, projectedProperties, source.id)
                             val rawHits = mutableSetOf<Map<String, Any?>>()
-                            if (sourceSelectedValues.isNotEmpty()) {
+                            val compatible = sourceSelectedValues.isEmpty() ||
+                                source.graph.checkIndexedNodes(CallSiteNode::class.java, tracker)
+                            if (sourceSelectedValues.isNotEmpty() && compatible) {
                                 projections[sourceIndex]
                                     .distinctStringPropertyDisjunction(
                                         CallSiteNode::class.java,
@@ -326,7 +341,7 @@ internal class IndexedStringProjection(
                                     nodeClass = nodeClass,
                                     disjunction = filter,
                                     tracker = tracker,
-                                    excludedTypes = setOf(CallSiteNode::class.java))) {
+                                    excludedTypes = if (compatible) setOf(CallSiteNode::class.java) else emptySet())) {
                                 matcher.match(node)?.let(rawHits::add)
                                 if (rawHits.size >= selected.size) break
                             }
@@ -354,7 +369,8 @@ internal class IndexedStringProjection(
             val storageWorkConsumer =
                 graphAccess.stringStorageWorkConsumer(
                     candidateSources.size, tracker, forceSerial = forceSerialStorage, preferMappedView = preferMappedView)
-            val projected =
+            val compatible = source.graph.checkIndexedNodes(CallSiteNode::class.java, tracker)
+            val projected = if (!compatible) emptyList() else
                 projections[sourceIndex].distinctStringPropertyDisjunction(
                     CallSiteNode::class.java,
                     predicates,
@@ -376,7 +392,7 @@ internal class IndexedStringProjection(
                     nodeClass = nodeClass,
                     disjunction = filter,
                     tracker = tracker,
-                    excludedTypes = setOf(CallSiteNode::class.java))) {
+                    excludedTypes = if (compatible) setOf(CallSiteNode::class.java) else emptySet())) {
                 val row = projectedNodeRow(source, node, projectedProperties, columns)
                 val visible = rowOperations.visibleRow(row)
                 if (seenGeneric.add(visible)) {

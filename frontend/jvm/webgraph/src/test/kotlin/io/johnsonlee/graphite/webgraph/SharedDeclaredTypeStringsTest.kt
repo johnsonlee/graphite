@@ -173,13 +173,13 @@ class SharedDeclaredTypeStringsTest {
     fun `GraphStore collects declaration only texts and both loaders preserve them on resave`() = directory { dir ->
         val graph = DefaultGraph.Builder().apply { setDeclaredTypes(table) }.build()
         GraphStore.save(graph, dir)
-        assertTrue(StringTable.load(dir).findId("class:shared.Owner") >= 0)
+        assertTrue(StringTable.load(dir.graphFiles()).findId("class:shared.Owner") >= 0)
         for (load in listOf({ GraphStore.load(dir) }, { GraphStore.loadMapped(dir) })) {
             val restored = load()
             try {
                 assertEquals(table, restored.declaredTypes())
                 GraphStore.save(restored, dir)
-                assertEquals(table, DeclaredTypeStore.load(dir))
+                assertEquals(table, DeclaredTypeStore.load(dir.graphFiles()))
             } finally { (restored as? AutoCloseable)?.close() }
         }
     }

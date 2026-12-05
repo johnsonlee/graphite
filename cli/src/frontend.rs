@@ -157,7 +157,7 @@ impl Frontend {
 pub const LANGS: [Lang; 3] = [Lang::Jvm, Lang::Js, Lang::Apple];
 
 /// The IR schema versions this CLI's `import` reads (`ir/graphite_ir.proto`).
-pub const IR_SCHEMAS: [u64; 1] = [1];
+pub const IR_SCHEMAS: [u64; 3] = [1, 2, 3];
 
 pub fn locate(env: &Env, lang: Lang) -> Option<Frontend> {
     match lang {
@@ -595,7 +595,13 @@ pub fn describe(frontend: &Frontend, version: Option<String>, own: Option<&Value
             ]),
         );
         m.insert("aliases".into(), json!(JS_ALIASES));
-        m.insert("ir_schema".into(), json!(["graphite-graph-v1"]));
+        // Frontends predating the describe command wrote the original JSON interchange.
+        m.insert(
+            "ir_schema".into(),
+            own.and_then(|value| value.get("ir_schema"))
+                .cloned()
+                .unwrap_or_else(|| json!(["graphite-graph-v1"])),
+        );
         m.insert("writes".into(), json!("graph-json"));
     } else {
         for key in ["inputs", "ir_schema", "aliases", "indexable"] {
@@ -607,7 +613,38 @@ pub fn describe(frontend: &Frontend, version: Option<String>, own: Option<&Value
         }
         m.insert("writes".into(), json!("ir"));
     }
+    for field in ["required_capabilities", "capabilities_by_version"] {
+        if let Some(value) = own.and_then(|description| description.get(field)) {
+            m.insert(field.into(), value.clone());
+        }
+    }
     Value::Object(m)
+}
+
+/// Original Web adapters lack a describe command; they still produce v1 interchange.
+pub fn web_description(frontend: &Frontend, env: &Env) -> Result<Option<Value>, String> {
+    let out = frontend
+        .command(env)?
+        .arg("describe")
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        // The original command parser reports unsupported commands as usage errors (exit 2).
+        if out.status.code() == Some(2) {
+            return Ok(None);
+        }
+        return Err(format!(
+            "{} describe failed with {}",
+            frontend.path().display(),
+            out.status
+        ));
+    }
+    let value: Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("invalid Web frontend description: {e}"))?;
+    if value.get("ir_schema").and_then(Value::as_array).is_none() {
+        return Err("Web frontend description lacks ir_schema".into());
+    }
+    Ok(Some(value))
 }
 
 /// Whether a frontend's `describe` output names an IR schema this CLI reads.
@@ -1148,8 +1185,10 @@ mod tests {
         assert!(d["version"].is_null());
 
         assert!(ir_schema_supported(&own).is_ok());
-        let err = ir_schema_supported(&json!({"ir_schema": [2]})).unwrap_err();
-        assert!(err.contains("writes IR schema [2]"), "{err}");
+        assert!(ir_schema_supported(&json!({"ir_schema": [2]})).is_ok());
+        assert!(ir_schema_supported(&json!({"ir_schema": [3]})).is_ok());
+        let err = ir_schema_supported(&json!({"ir_schema": [4]})).unwrap_err();
+        assert!(err.contains("writes IR schema [4]"), "{err}");
         assert!(ir_schema_supported(&json!({})).is_err());
     }
 

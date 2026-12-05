@@ -29,7 +29,7 @@ class MappedCallSiteOrdinalLoadingTest {
 
     @Test
     fun `non CallSite reads typed scans and queries do not initialize ordinal sidecar`() = withStored(nodes) { dir ->
-        assertTrue(Files.exists(dir.resolve(GraphStore.CALL_SITE_ORDINALS_FILE)))
+        assertTrue(Files.exists(dir.graphFile(GraphStore.CALL_SITE_ORDINALS_FILE)))
         (GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph).use { mapped ->
             assertFalse(mapped.isCallSiteOrdinalsInitialized())
             assertEquals(integer, mapped.node(integer.id))
@@ -86,7 +86,7 @@ class MappedCallSiteOrdinalLoadingTest {
     @Test
     fun `graph without ordinal sidecar keeps non CallSite reads lazy and unknown call intact`() {
         withStored(listOf(integer, unknown)) { dir ->
-            assertFalse(Files.exists(dir.resolve(GraphStore.CALL_SITE_ORDINALS_FILE)))
+            assertFalse(Files.exists(dir.graphFile(GraphStore.CALL_SITE_ORDINALS_FILE)))
             (GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph).use { mapped ->
                 assertEquals(integer, mapped.node(integer.id))
                 assertFalse(mapped.isCallSiteOrdinalsInitialized())

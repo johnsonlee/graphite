@@ -15,6 +15,10 @@ internal fun interface BranchComparisonLookup {
     fun find(key: Long): BranchComparison?
 }
 
+/** An omitted optional comparison family has no stored comparisons. A present file must decode. */
+internal fun loadBranchComparisonLookup(path: Path, read: (Path) -> BranchComparisonLookup): BranchComparisonLookup =
+    if (Files.notExists(path)) EmptyBranchComparisonLookup else read(path)
+
 internal object EmptyBranchComparisonLookup : BranchComparisonLookup {
     override fun find(key: Long): BranchComparison? = null
 }

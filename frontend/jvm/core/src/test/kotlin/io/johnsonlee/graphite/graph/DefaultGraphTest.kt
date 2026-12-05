@@ -22,6 +22,7 @@ import io.johnsonlee.graphite.input.ResourceEntry
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import java.io.ByteArrayInputStream
 import kotlin.test.BeforeTest
+import preservation.abi.OldApiCalls
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertSame
@@ -47,6 +48,22 @@ class DefaultGraphTest {
     // ========================================================================
     // Node operations
     // ========================================================================
+
+    @Test
+    fun graphCloseReportsItsOwnIdentityToAnOwnedResource() {
+        val closed = mutableListOf<Graph>()
+        val resource = object : io.johnsonlee.graphite.input.ResourceAccessor by
+            io.johnsonlee.graphite.input.EmptyResourceAccessor, GraphOwnedResources {
+            override fun closeFor(graph: Graph) { closed.add(graph) }
+        }
+        val eager = DefaultGraph.Builder().setResources(resource).build()
+        val mmap = MmapGraphBuilder().setResources(resource).build()
+        (eager as java.io.Closeable).close()
+        (mmap as java.io.Closeable).close()
+        assertEquals(2, closed.size)
+        kotlin.test.assertSame(eager, closed[0])
+        kotlin.test.assertSame(mmap, closed[1])
+    }
 
     @Test
     fun `node returns added node by id`() {
@@ -191,6 +208,8 @@ class DefaultGraphTest {
         inspections = 0
         assertEquals(listOf(beta), streamingGraph.methods(MethodPattern(name = "beta"), scanConsumer).toList())
         assertEquals(1, inspections)
+        assertNull(OldApiCalls.slice(streaming, MethodPattern(), 1, scanConsumer))
+        assertEquals(1, inspections, "Unavailable old slice must not scan or consume work")
         assertNull(streamingGraph.methodSlice(MethodPattern(), 1, scanConsumer))
     }
 

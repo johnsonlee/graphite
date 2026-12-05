@@ -1,8 +1,8 @@
-//! The Rust codecs of the node record against its one definition,
+//! The Rust codecs against an independent historical byte oracle,
 //! `backend/storage/schema/node-records.txt`: the reader (`Node::read`), the readers at fixed
 //! byte offsets (`RAW_STRING_FIELDS`) and the writer of the JSON importer. The JVM codecs are
-//! held to the same file in `NodeRecordSchemaTest.kt`, so a field added on one side and not the
-//! other fails on the side that was left behind.
+//! checked against the same oracle in `NodeRecordSchemaTest.kt`. Production codecs
+//! are generated from the authoritative universal catalogue in schema/legacy-nodes.json.
 use super::*;
 use std::collections::BTreeMap;
 
@@ -824,13 +824,29 @@ fn the_importer_writes_the_records_the_schema_defines() {
 fn the_required_files_are_the_ones_the_schema_lists() {
     let listed: Vec<&str> = include_str!("../schema/graph-files.txt")
         .lines()
-        .filter_map(|line| line.trim().strip_prefix("required "))
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix("required ")?
+                .split_whitespace()
+                .next()
+        })
         .collect();
-    assert_eq!(listed, crate::container::REQUIRED_ENTRIES);
+    assert_eq!(
+        listed
+            .iter()
+            .copied()
+            .filter(|name| *name != "graph.nodeoffsets")
+            .collect::<Vec<_>>(),
+        crate::container::REQUIRED_ENTRIES
+    );
     assert_eq!(listed, crate::manifest::REQUIRED_FILES);
     // An optional entry is never also required, and every required file is a known graph file.
     for name in &listed {
-        assert!(!crate::container::OPTIONAL_ENTRIES.contains(name), "{name}");
+        assert_eq!(
+            crate::container::OPTIONAL_ENTRIES.contains(name),
+            *name == "graph.nodeoffsets",
+            "{name}"
+        );
         assert!(crate::container::is_known_graph_file(name), "{name}");
     }
 }

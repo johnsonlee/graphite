@@ -269,14 +269,14 @@ fn bounded_tokens_keep_original_charges_and_cancelled_tokens_never_succeed() {
         ..CancelToken::default()
     };
     let ex = Executor::new(vec![], true).with_cancel(Arc::new(child));
-    assert!(has_work_budget(&ex));
+    assert!(ex.has_work_budget());
     assert!(
         try_execute(&ex, &Evaluator::new(&ex, &ex.params), &clauses, &rows)
             .unwrap()
             .is_none()
     );
     for token in [CancelToken::new(), CancelToken::with_timeout(0)] {
-        if token.deadline.lock().is_none() {
+        if token.deadline.is_none() {
             token.cancel();
         }
         let ex = Executor::new(vec![], true).with_cancel(token);

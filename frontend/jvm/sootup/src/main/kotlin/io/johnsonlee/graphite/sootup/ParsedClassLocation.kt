@@ -39,7 +39,7 @@ import sootup.java.core.JavaSootClassSource
  * under `META-INF/versions/` names another class and is skipped, as SootUp skips it).
  */
 internal class ParsedClassLocation(
-    private val path: Path,
+    internal val path: Path,
     private val sourceType: SourceType,
     private val interceptors: List<BodyInterceptor>
 ) : AnalysisInputLocation {

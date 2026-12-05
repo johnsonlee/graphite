@@ -124,12 +124,15 @@ impl<'a> GroupedWithPlan<'a> {
         }
         for source in &ex.sources {
             ex.cancel.check()?;
-            if source.graph.count_by_tag(TAG_CALL_SITE_NODE) == 0 {
+            let inventory = source.inventory(ex, Some(&[TAG_CALL_SITE_NODE]))?;
+            if !inventory.current_unique {
+                return Ok(None);
+            }
+            if inventory.occurrences == 0 {
                 continue;
             }
-            if source
-                .graph
-                .validated_ordered_call_site(self.property, || ex.cancel.check())?
+            if ex
+                .validated_ordered_call_site(&source.graph, self.property, || ex.cancel.check())?
                 .is_none()
             {
                 return Ok(None);

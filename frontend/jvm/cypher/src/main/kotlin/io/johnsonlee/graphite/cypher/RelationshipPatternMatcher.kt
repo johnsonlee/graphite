@@ -1,13 +1,7 @@
 package io.johnsonlee.graphite.cypher
 
-import io.johnsonlee.graphite.core.CallEdge
-import io.johnsonlee.graphite.core.ControlFlowEdge
-import io.johnsonlee.graphite.core.DataFlowEdge
 import io.johnsonlee.graphite.core.Edge
-import io.johnsonlee.graphite.core.Node
-import io.johnsonlee.graphite.core.ResourceEdge
-import io.johnsonlee.graphite.core.ResourceRelation
-import io.johnsonlee.graphite.core.TypeEdge
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
 
 /** Relationship expansion, variable-length trails and relationship predicates. */
 internal class RelationshipPatternMatcher(
@@ -84,10 +78,14 @@ internal class RelationshipPatternMatcher(
         sourceNode: NodeCursor,
         bindings: Map<String, Any?>
     ): Map<String, Any?>? {
-        val targetId = graphAccess.resolveTargetId(edge.edge, sourceNode.node.id, rel.direction)
-        val targetNode = graphAccess.trackedNode(sourceNode.source.graph, targetId) ?: return null
-        val targetValue = graphAccess.nodeValue(sourceNode.source, targetNode)
-        return if (matchesRelConstraints(edge.edge, rel, bindings)) {
+        val targetId = graphAccess.resolveTargetId(edge.edge, sourceNode.id, rel.direction)
+        if (context.workTrackingEnabled) context.workTracker?.consume()
+        val targetNode = if (matchesEdgeTypes(edge.edge, rel.types)) {
+            sourceNode.checkFrame()
+            sourceNode.source.graph.persistedEndpoint(targetId, context.workTracker) ?: sourceNode.source.graph.node(targetId)?.asEndpoint()
+        } else null
+        val targetValue = graphAccess.endpointValue(sourceNode.source, targetNode ?: return null)
+        return if (matchesProperties(edge.edge, rel, bindings)) {
             nodeMatcher.matchTargetNode(targetPattern, targetValue, bindings)?.toMutableMap()?.apply {
                 if (rel.variable != null) {
                     this[rel.variable] = edge.value
@@ -128,7 +126,7 @@ internal class RelationshipPatternMatcher(
         )
         val paths = PathFinder.findPathMatches(
             graph = sourceNode.source.graph,
-            sources = setOf(sourceNode.node.id),
+            sources = setOf(sourceNode.id),
             options = PathFinder.SearchOptions(
                 targets = null,
                 edgeType = edgeClass,
@@ -136,15 +134,16 @@ internal class RelationshipPatternMatcher(
                 maxDepth = rel.maxHops,
                 direction = direction,
                 workTracker = workTracker,
+                requestedTypes = rel.types,
                 edgePredicate = { edge ->
-                    edge !in unavailableRelationships && matchesRelConstraints(edge, rel, bindings)
+                    edge !in unavailableRelationships && matchesProperties(edge, rel, bindings)
                 },
                 nodePredicate = nodePredicate
             )
         )
 
         for (pathMatch in paths) {
-            val endValue = graphAccess.nodeValue(sourceNode.source, pathMatch.endNode())
+            val endValue = graphAccess.endpointValue(sourceNode.source, pathMatch.endNode())
             val targetMatch = nodeMatcher.matchTargetNode(targetNodePattern, endValue, bindings) ?: continue
 
             val newBindings = targetMatch.toMutableMap()
@@ -164,22 +163,22 @@ internal class RelationshipPatternMatcher(
         newBindings: MutableMap<String, Any?>,
         workTracker: CypherWorkTracker?
     ): Boolean {
-        val path = pathMatch.materialize(workTracker)
-        val relationshipValues = path.edges.map { graphAccess.edgeValue(sourceNode.source, it) }
+        val (nodes, edges) = pathMatch.trail(workTracker)
+        val relationshipValues = edges.map { graphAccess.edgeValue(sourceNode.source, it) }
         if (!pathState.matchesRelationshipBinding(rel, relationshipValues, bindings)) return false
         if (rel.variable != null) {
             newBindings[rel.variable] = relationshipValues
             rowOperations.addProvenance(newBindings, relationshipValues)
         }
-        pathState.addUsedRelationshipsIfTracked(newBindings, sourceNode.source, path.edges)
+        pathState.addUsedRelationshipsIfTracked(newBindings, sourceNode.source, edges)
         if (INTERNAL_PATH_START_NODE_KEY in bindings) {
             val pathTail = buildList {
-                path.edges.indices.forEach { index ->
+                edges.indices.forEach { index ->
                     add(relationshipValues[index])
-                    add(graphAccess.nodeValue(sourceNode.source, path.nodes[index + 1]))
+                    add(graphAccess.endpointValue(sourceNode.source, nodes[index + 1]))
                 }
             }
-            pathState.addMatchedPathSegmentIfTracked(newBindings, MatchedPathSegment(pathTail, path.edges))
+            pathState.addMatchedPathSegmentIfTracked(newBindings, MatchedPathSegment(pathTail, edges))
         }
         return true
     }
@@ -197,14 +196,14 @@ internal class RelationshipPatternMatcher(
         sourceNode: NodeCursor,
         bindings: Map<String, Any?>,
         resultPredicate: ((Map<String, Any?>) -> Boolean)?
-    ): ((Node) -> Boolean)? {
+    ): ((RelationshipEndpoint) -> Boolean)? {
         val targetNeedsFiltering = targetNodePattern.labels.isNotEmpty() ||
             targetNodePattern.properties.isNotEmpty() ||
             targetNodePattern.variable?.let(bindings::containsKey) == true
         val canPushResultPredicate = resultPredicate != null && rel.variable == null
         return if (targetNeedsFiltering || canPushResultPredicate) {
-            { node: Node ->
-                val endValue = graphAccess.nodeValue(sourceNode.source, node)
+            { node: RelationshipEndpoint ->
+                val endValue = graphAccess.endpointValue(sourceNode.source, node)
                 val targetMatch = nodeMatcher.matchTargetNode(targetNodePattern, endValue, bindings)
                 targetMatch != null &&
                     (!canPushResultPredicate || resultPredicate?.invoke(targetMatch) == true)
@@ -214,62 +213,12 @@ internal class RelationshipPatternMatcher(
         }
     }
 
-    fun matchesRelConstraints(
+    fun matchesProperties(
         edge: Edge,
         rel: PatternElement.RelationshipPattern,
         bindings: Map<String, Any?>
-    ): Boolean {
-        if (rel.types.isNotEmpty()) {
-            val typeMatches = rel.types.any { requested ->
-                matchesRelationshipType(edge, requested)
-            }
-            if (!typeMatches) {
-                return false
-            }
-        }
-
-        // Check inline property constraints
-        return rel.properties.all { (key, value) ->
-            val exprValue = context.evaluator.evaluate(value, bindings)
-            val edgeValue = when (edge) {
-                is DataFlowEdge -> if (key == "kind") edge.kind.name else null
-                is CallEdge -> when (key) {
-                    "virtual" -> edge.isVirtual
-                    "dynamic" -> edge.isDynamic
-                    else -> null
-                }
-                is TypeEdge -> if (key == "kind") edge.kind.name else null
-                is ControlFlowEdge -> if (key == "kind") edge.kind.name else null
-                is ResourceEdge -> if (key == "kind") edge.kind.name else null
-            }
-            cypherEquals(edgeValue, exprValue) == true
-        }
-    }
-
-    /**
-     * Matches only the relationship spellings that are part of the Cypher surface.
-     *
-     * Keep the aliases explicit: removing every underscore made malformed names
-     * such as `D_A_T_A_F_L_O_W` indistinguishable from `DATAFLOW` and allocated
-     * normalized strings for every candidate edge.
-     */
-    private fun matchesRelationshipType(edge: Edge, requested: String): Boolean = when (edge) {
-        is DataFlowEdge ->
-            requested.equals("DATAFLOW", ignoreCase = true) ||
-                requested.equals("DATA_FLOW", ignoreCase = true)
-        is CallEdge -> requested.equals("CALL", ignoreCase = true)
-        is TypeEdge -> requested.equals("TYPE", ignoreCase = true)
-        is ControlFlowEdge ->
-            requested.equals("CONTROL_FLOW", ignoreCase = true) ||
-                requested.equals("CONTROLFLOW", ignoreCase = true)
-        is ResourceEdge ->
-            requested.equals("RESOURCE", ignoreCase = true) || when (edge.kind) {
-                ResourceRelation.OPENS -> requested.equals("RESOURCE_OPEN", ignoreCase = true)
-                ResourceRelation.LOADS -> requested.equals("RESOURCE_LOAD", ignoreCase = true)
-                ResourceRelation.BUNDLE_CANDIDATE ->
-                    requested.equals("RESOURCE_BUNDLE_CANDIDATE", ignoreCase = true)
-                ResourceRelation.LOOKUP -> requested.equals("RESOURCE_LOOKUP", ignoreCase = true)
-                ResourceRelation.ENUMERATES -> requested.equals("RESOURCE_KEYS", ignoreCase = true)
-            }
+    ): Boolean = rel.properties.all { (key, value) ->
+        val exprValue = context.evaluator.evaluate(value, bindings)
+        cypherEquals(relationshipField(edge, key), exprValue) == true
     }
 }

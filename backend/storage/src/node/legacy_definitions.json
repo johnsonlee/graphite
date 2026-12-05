@@ -1,0 +1,912 @@
+[
+  {
+    "id": {
+      "namespace": "graphite.legacy.node",
+      "name": "IntConstant",
+      "version": "1"
+    },
+    "meaning": "Signed 32-bit integer constant as stored in a Graphite node.",
+    "roles": {
+      "source_node": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": true
+      },
+      "value": {
+        "value_type": {
+          "kind": "i32"
+        },
+        "required": true
+      }
+    },
+    "identity": [
+      "source_node"
+    ],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.node",
+      "name": "StringConstant",
+      "version": "1"
+    },
+    "meaning": "String constant, including an empty string. Its spelling does not identify a class literal.",
+    "roles": {
+      "source_node": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": true
+      },
+      "value": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      }
+    },
+    "identity": [
+      "source_node"
+    ],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.node",
+      "name": "LongConstant",
+      "version": "1"
+    },
+    "meaning": "Signed 64-bit integer constant as stored in a Graphite node.",
+    "roles": {
+      "source_node": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": true
+      },
+      "value": {
+        "value_type": {
+          "kind": "i64"
+        },
+        "required": true
+      }
+    },
+    "identity": [
+      "source_node"
+    ],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.node",
+      "name": "FloatConstant",
+      "version": "1"
+    },
+    "meaning": "Single-precision constant represented by its stored IEEE 754 bits.",
+    "roles": {
+      "source_node": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": true
+      },
+      "value": {
+        "value_type": {
+          "kind": "f32"
+        },
+        "required": true
+      }
+    },
+    "identity": [
+      "source_node"
+    ],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.node",
+      "name": "DoubleConstant",
+      "version": "1"
+    },
+    "meaning": "Double-precision constant represented by its stored IEEE 754 bits.",
+    "roles": {
+      "source_node": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": true
+      },
+      "value": {
+        "value_type": {
+          "kind": "f64"
+        },
+        "required": true
+      }
+    },
+    "identity": [
+      "source_node"
+    ],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.node",
+      "name": "BooleanConstant",
+      "version": "1"
+    },
+    "meaning": "Boolean constant as stored in a Graphite node.",
+    "roles": {
+      "source_node": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": true
+      },
+      "value": {
+        "value_type": {
+          "kind": "bool"
+        },
+        "required": true
+      }
+    },
+    "identity": [
+      "source_node"
+    ],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.node",
+      "name": "NullConstant",
+      "version": "1"
+    },
+    "meaning": "Explicit null constant as stored in a Graphite node.",
+    "roles": {
+      "source_node": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": true
+      },
+      "value": {
+        "value_type": {
+          "kind": "null"
+        },
+        "required": true
+      }
+    },
+    "identity": [
+      "source_node"
+    ],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.node",
+      "name": "EnumConstant",
+      "version": "1"
+    },
+    "meaning": "Enum constant occurrence with its stored type, case name and ordered constructor values.",
+    "roles": {
+      "source_node": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": true
+      },
+      "enum_type": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "enum_name": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "constructor_arguments": {
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "list_tree",
+            "variants": {
+              "i32": {
+                "kind": "i32"
+              },
+              "i64": {
+                "kind": "i64"
+              },
+              "string": {
+                "kind": "string"
+              },
+              "f32": {
+                "kind": "f32"
+              },
+              "f64": {
+                "kind": "f64"
+              },
+              "bool": {
+                "kind": "bool"
+              },
+              "null": {
+                "kind": "null"
+              },
+              "enum": {
+                "kind": "record",
+                "fields": {
+                  "enum_class": {
+                    "required": true,
+                    "value_type": {
+                      "kind": "string"
+                    }
+                  },
+                  "enum_name": {
+                    "required": true,
+                    "value_type": {
+                      "kind": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "ordered": true,
+          "allow_duplicates": true
+        },
+        "required": true
+      }
+    },
+    "identity": [
+      "source_node"
+    ],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.node",
+      "name": "LocalVariable",
+      "version": "1"
+    },
+    "meaning": "Local variable occurrence in its stored method, with its name and type spelling.",
+    "roles": {
+      "source_node": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": true
+      },
+      "name": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "type": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "method": {
+        "value_type": {
+          "kind": "record",
+          "fields": {
+            "declaring_class": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "name": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "parameter_types": {
+              "value_type": {
+                "kind": "list",
+                "element": {
+                  "kind": "string"
+                },
+                "ordered": true,
+                "allow_duplicates": true
+              },
+              "required": true
+            },
+            "return_type": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            }
+          }
+        },
+        "required": true
+      }
+    },
+    "identity": [
+      "source_node"
+    ],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.node",
+      "name": "FieldNode",
+      "version": "1"
+    },
+    "meaning": "Field occurrence with its stored declaration descriptor and static flag.",
+    "roles": {
+      "source_node": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": true
+      },
+      "descriptor": {
+        "value_type": {
+          "kind": "record",
+          "fields": {
+            "declaring_class": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "name": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "type": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            }
+          }
+        },
+        "required": true
+      },
+      "is_static": {
+        "value_type": {
+          "kind": "bool"
+        },
+        "required": true
+      }
+    },
+    "identity": [
+      "source_node"
+    ],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.node",
+      "name": "ParameterNode",
+      "version": "1"
+    },
+    "meaning": "Parameter occurrence with its stored index, type spelling and method descriptor.",
+    "roles": {
+      "source_node": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": true
+      },
+      "index": {
+        "value_type": {
+          "kind": "i32"
+        },
+        "required": true
+      },
+      "type": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "method": {
+        "value_type": {
+          "kind": "record",
+          "fields": {
+            "declaring_class": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "name": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "parameter_types": {
+              "value_type": {
+                "kind": "list",
+                "element": {
+                  "kind": "string"
+                },
+                "ordered": true,
+                "allow_duplicates": true
+              },
+              "required": true
+            },
+            "return_type": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            }
+          }
+        },
+        "required": true
+      }
+    },
+    "identity": [
+      "source_node"
+    ],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.node",
+      "name": "ReturnNode",
+      "version": "1"
+    },
+    "meaning": "Return occurrence in its stored method, with actual type spelling when recorded.",
+    "roles": {
+      "source_node": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": true
+      },
+      "method": {
+        "value_type": {
+          "kind": "record",
+          "fields": {
+            "declaring_class": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "name": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "parameter_types": {
+              "value_type": {
+                "kind": "list",
+                "element": {
+                  "kind": "string"
+                },
+                "ordered": true,
+                "allow_duplicates": true
+              },
+              "required": true
+            },
+            "return_type": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            }
+          }
+        },
+        "required": true
+      },
+      "actual_type": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": false
+      }
+    },
+    "identity": [
+      "source_node"
+    ],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.node",
+      "name": "CallSiteNode",
+      "version": "1"
+    },
+    "meaning": "Call occurrence between the stored method descriptors. Arguments are ordered legacy graph references; their count describes the stored projection only.",
+    "roles": {
+      "source_node": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": true
+      },
+      "caller": {
+        "value_type": {
+          "kind": "record",
+          "fields": {
+            "declaring_class": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "name": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "parameter_types": {
+              "value_type": {
+                "kind": "list",
+                "element": {
+                  "kind": "string"
+                },
+                "ordered": true,
+                "allow_duplicates": true
+              },
+              "required": true
+            },
+            "return_type": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            }
+          }
+        },
+        "required": true
+      },
+      "callee": {
+        "value_type": {
+          "kind": "record",
+          "fields": {
+            "declaring_class": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "name": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "parameter_types": {
+              "value_type": {
+                "kind": "list",
+                "element": {
+                  "kind": "string"
+                },
+                "ordered": true,
+                "allow_duplicates": true
+              },
+              "required": true
+            },
+            "return_type": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            }
+          }
+        },
+        "required": true
+      },
+      "line_number": {
+        "value_type": {
+          "kind": "i32"
+        },
+        "required": false
+      },
+      "receiver": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": false
+      },
+      "arguments": {
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "node_ref"
+          },
+          "ordered": true,
+          "allow_duplicates": true
+        },
+        "required": true
+      },
+      "ordinal": {
+        "value_type": {
+          "kind": "i32"
+        },
+        "required": false
+      },
+      "origin": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": false
+      }
+    },
+    "identity": [
+      "source_node"
+    ],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.node",
+      "name": "AnnotationNode",
+      "version": "1"
+    },
+    "meaning": "Annotation occurrence with its stored owner, member and attribute entries in record order. Version 1 encodes attributes as text, using the empty string for null.",
+    "roles": {
+      "source_node": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": true
+      },
+      "name": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "class_name": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "member_name": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "attributes": {
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "record",
+            "fields": {
+              "key": {
+                "value_type": {
+                  "kind": "string"
+                },
+                "required": true
+              },
+              "value": {
+                "value_type": {
+                  "kind": "list_tree",
+                  "variants": {
+                    "i32": {
+                      "kind": "i32"
+                    },
+                    "i64": {
+                      "kind": "i64"
+                    },
+                    "string": {
+                      "kind": "string"
+                    },
+                    "f32": {
+                      "kind": "f32"
+                    },
+                    "f64": {
+                      "kind": "f64"
+                    },
+                    "bool": {
+                      "kind": "bool"
+                    },
+                    "null": {
+                      "kind": "null"
+                    },
+                    "enum": {
+                      "kind": "record",
+                      "fields": {
+                        "enum_class": {
+                          "required": true,
+                          "value_type": {
+                            "kind": "string"
+                          }
+                        },
+                        "enum_name": {
+                          "required": true,
+                          "value_type": {
+                            "kind": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "required": true
+              }
+            }
+          },
+          "ordered": true,
+          "allow_duplicates": true
+        },
+        "required": true
+      }
+    },
+    "identity": [
+      "source_node"
+    ],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.node",
+      "name": "ResourceValueNode",
+      "version": "1"
+    },
+    "meaning": "Resource value at the stored path and key, including a present null value and an optional profile.",
+    "roles": {
+      "source_node": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": true
+      },
+      "path": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "key": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "value": {
+        "value_type": {
+          "kind": "list_tree",
+          "variants": {
+            "i32": {
+              "kind": "i32"
+            },
+            "i64": {
+              "kind": "i64"
+            },
+            "string": {
+              "kind": "string"
+            },
+            "f32": {
+              "kind": "f32"
+            },
+            "f64": {
+              "kind": "f64"
+            },
+            "bool": {
+              "kind": "bool"
+            },
+            "null": {
+              "kind": "null"
+            },
+            "enum": {
+              "kind": "record",
+              "fields": {
+                "enum_class": {
+                  "required": true,
+                  "value_type": {
+                    "kind": "string"
+                  }
+                },
+                "enum_name": {
+                  "required": true,
+                  "value_type": {
+                    "kind": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "required": true
+      },
+      "format": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "profile": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": false
+      }
+    },
+    "identity": [
+      "source_node"
+    ],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.node",
+      "name": "ResourceFileNode",
+      "version": "1"
+    },
+    "meaning": "Resource file occurrence with its recorded path, source, format and optional profile.",
+    "roles": {
+      "source_node": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": true
+      },
+      "path": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "source": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "format": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "profile": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": false
+      }
+    },
+    "identity": [
+      "source_node"
+    ],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.node",
+      "name": "ClassConstant",
+      "version": "1"
+    },
+    "meaning": "Class literal with its exact stored JVM type descriptor spelling. Array shape and primitive descriptors remain distinct.",
+    "roles": {
+      "source_node": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": true
+      },
+      "descriptor": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      }
+    },
+    "identity": [
+      "source_node"
+    ],
+    "dependencies": []
+  }
+]

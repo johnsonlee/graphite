@@ -62,12 +62,15 @@ impl Publication {
         }
         let verify = || -> Result<String, String> {
             let container = graphite_storage::Container::open(output).map_err(|e| e.to_string())?;
-            use graphite_storage::io::{check_header, read_i32_at, MAGIC_NODEDATA};
+            use graphite_storage::io::{
+                check_header, read_i32_at, CURRENT_FORMAT_VERSION, MAGIC_NODEDATA,
+                MIN_READABLE_VERSION,
+            };
             if !container.bytes("graph.nodedata").is_some_and(|bytes| {
                 bytes.len() >= 8
                     && matches!(
                         check_header(read_i32_at(&bytes, 0), MAGIC_NODEDATA),
-                        Some(1..=3)
+                        Some(MIN_READABLE_VERSION..=CURRENT_FORMAT_VERSION)
                     )
             }) {
                 return Err("missing or unsupported Graphite node-data header".into());
@@ -98,6 +101,19 @@ impl Stage {
     }
 
     pub(crate) fn pack(&self, output: &Path, publication: Publication) -> Result<(), String> {
+        self.pack_with_report(output, publication, true)
+    }
+
+    pub(crate) fn pack_quiet(&self, output: &Path, publication: Publication) -> Result<(), String> {
+        self.pack_with_report(output, publication, false)
+    }
+
+    fn pack_with_report(
+        &self,
+        output: &Path,
+        publication: Publication,
+        report_to_stdout: bool,
+    ) -> Result<(), String> {
         // Packing under the final basename keeps the sidecar valid after publication.
         let name = output.file_name().ok_or("missing output filename")?;
         let destination = self.0.join(name);
@@ -121,7 +137,9 @@ impl Stage {
                 )?
             }
         }
-        crate::pack::print_report(&report, output);
+        if report_to_stdout {
+            crate::pack::print_report(&report, output);
+        }
         Ok(())
     }
 

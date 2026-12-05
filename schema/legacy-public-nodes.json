@@ -1,0 +1,644 @@
+{
+  "bindings": {
+    "jvm": {
+      "namespace": "graphite.compat.cypher.jvm",
+      "name": "Node",
+      "version": "1",
+      "constantMatcher": "Kotlin ConstantNode class",
+      "annotationAttributes": "Kotlin map",
+      "display": "insert id and type first; merge attributes last"
+    },
+    "rust": {
+      "namespace": "graphite.compat.cypher.rust",
+      "name": "Node",
+      "version": "1",
+      "constantMatcher": "legacy literal tags",
+      "annotationAttributes": "first matching raw entry for direct access; last for the full map",
+      "display": "validate skipped method fields; remove call-site detail names from the displayed map, including annotation keys",
+      "removeCallSiteDisplayKeysOnAllNodes": true
+    }
+  },
+  "exploreBindings": {
+    "native": {
+      "namespace": "graphite.compat.explore.native", "name": "Detail", "version": "1",
+      "number": "serde-json-widen-f32-null-nonfinite", "literal": "qualified-enum-text",
+      "attributes": "merge-nonnull-values-after-label", "optional": "omit-null"
+    },
+    "jvm": {
+      "namespace": "graphite.compat.explore.jvm", "name": "Detail", "version": "1",
+      "number": "gson-host-number-reject-nonfinite", "literal": "gson-host-value",
+      "attributes": "merge-all-values-after-label", "optional": "host-null-then-gson"
+    },
+    "edges": {"common": ["from", "to", "type"], "call": ["virtual", "dynamic"], "other": ["kind"]}
+  },
+  "common": {
+    "scalarId": "id",
+    "typeFallback": "type",
+    "qualifiedKeys": [
+      "graphId",
+      "elementId",
+      "qualifiedId"
+    ],
+    "declarationProperties": {
+      "generic_type": {
+        "type": "String",
+        "nullable": true
+      },
+      "type_info": {
+        "type": "Map",
+        "nullable": true
+      }
+    },
+    "nodeAliases": [
+      "Node"
+    ],
+    "constantAliases": [
+      "Constant",
+      "ConstantNode"
+    ]
+  },
+  "nodes": [
+    {
+      "node": "CallSiteNode",
+      "explore": {
+        "fields": {
+          "caller": "caller.signature",
+          "callee": "callee.signature"
+        },
+        "label": {
+          "format": "member",
+          "sources": [
+            "callee.declaring_class",
+            "callee.name"
+          ]
+        }
+      },
+      "labels": [
+        "CallSiteNode"
+      ],
+      "aliases": [
+        "CallSite"
+      ],
+      "properties": [
+        {
+          "key": "callee_class",
+          "from": "callee.declaring_class"
+        },
+        {
+          "key": "callee_name",
+          "from": "callee.name"
+        },
+        {
+          "key": "callee_signature",
+          "from": "callee.signature"
+        },
+        {
+          "key": "callee_descriptor",
+          "from": "callee.descriptor"
+        },
+        {
+          "key": "caller_class",
+          "from": "caller.declaring_class"
+        },
+        {
+          "key": "caller_name",
+          "from": "caller.name"
+        },
+        {
+          "key": "caller_signature",
+          "from": "caller.signature"
+        },
+        {
+          "key": "caller_descriptor",
+          "from": "caller.descriptor"
+        },
+        {
+          "key": "line",
+          "from": "line_number"
+        },
+        {
+          "key": "ordinal",
+          "from": "ordinal"
+        }
+      ],
+      "displayOmit": [
+        "callee_signature",
+        "callee_descriptor",
+        "caller_signature",
+        "caller_descriptor"
+      ]
+    },
+    {
+      "node": "IntConstant",
+      "explore": {
+        "fields": {
+          "value": "value"
+        },
+        "label": {
+          "format": "plain",
+          "sources": [
+            "value"
+          ]
+        }
+      },
+      "labels": [
+        "IntConstant",
+        "Constant"
+      ],
+      "aliases": [],
+      "properties": [
+        {
+          "key": "value",
+          "from": "value"
+        }
+      ]
+    },
+    {
+      "node": "StringConstant",
+      "explore": {
+        "fields": {
+          "value": "value"
+        },
+        "label": {
+          "format": "quoted",
+          "sources": [
+            "value"
+          ]
+        }
+      },
+      "labels": [
+        "StringConstant",
+        "Constant"
+      ],
+      "aliases": [],
+      "properties": [
+        {
+          "key": "value",
+          "from": "value"
+        }
+      ]
+    },
+    {
+      "node": "LongConstant",
+      "explore": {
+        "fields": {
+          "value": "value"
+        },
+        "label": {
+          "format": "long",
+          "sources": [
+            "value"
+          ]
+        }
+      },
+      "labels": [
+        "LongConstant",
+        "Constant"
+      ],
+      "aliases": [],
+      "properties": [
+        {
+          "key": "value",
+          "from": "value"
+        }
+      ]
+    },
+    {
+      "node": "FloatConstant",
+      "explore": {
+        "fields": {
+          "value": "value"
+        },
+        "label": {
+          "format": "float",
+          "sources": [
+            "value"
+          ]
+        }
+      },
+      "labels": [
+        "FloatConstant",
+        "Constant"
+      ],
+      "aliases": [],
+      "properties": [
+        {
+          "key": "value",
+          "from": "value"
+        }
+      ]
+    },
+    {
+      "node": "DoubleConstant",
+      "explore": {
+        "fields": {
+          "value": "value"
+        },
+        "label": {
+          "format": "double",
+          "sources": [
+            "value"
+          ]
+        }
+      },
+      "labels": [
+        "DoubleConstant",
+        "Constant"
+      ],
+      "aliases": [],
+      "properties": [
+        {
+          "key": "value",
+          "from": "value"
+        }
+      ]
+    },
+    {
+      "node": "BooleanConstant",
+      "explore": {
+        "fields": {
+          "value": "value"
+        },
+        "label": {
+          "format": "plain",
+          "sources": [
+            "value"
+          ]
+        }
+      },
+      "labels": [
+        "BooleanConstant",
+        "Constant"
+      ],
+      "aliases": [],
+      "properties": [
+        {
+          "key": "value",
+          "from": "value"
+        }
+      ]
+    },
+    {
+      "node": "NullConstant",
+      "explore": {
+        "fields": {},
+        "label": {
+          "format": "null",
+          "sources": []
+        }
+      },
+      "labels": [
+        "NullConstant",
+        "Constant"
+      ],
+      "aliases": [],
+      "properties": [
+        {
+          "key": "value",
+          "from": "value"
+        }
+      ]
+    },
+    {
+      "node": "EnumConstant",
+      "explore": {
+        "fields": {
+          "enumType": "enum_type",
+          "enumName": "enum_name"
+        },
+        "label": {
+          "format": "member",
+          "sources": [
+            "enum_type",
+            "enum_name"
+          ]
+        }
+      },
+      "labels": [
+        "EnumConstant",
+        "Constant"
+      ],
+      "aliases": [],
+      "properties": [
+        {
+          "key": "value",
+          "from": "constructor_arguments.first"
+        },
+        {
+          "key": "name",
+          "from": "enum_name"
+        },
+        {
+          "key": "enum_type",
+          "from": "enum_type"
+        }
+      ],
+      "jvmDisplayOrder": [
+        "enum_type",
+        "name",
+        "value"
+      ]
+    },
+    {
+      "node": "ClassConstant",
+      "explore": {
+        "fields": {
+          "value": "descriptor"
+        },
+        "label": {
+          "format": "class-literal",
+          "sources": [
+            "descriptor"
+          ]
+        }
+      },
+      "labels": [
+        "ClassConstant",
+        "Constant"
+      ],
+      "aliases": [],
+      "properties": [
+        {
+          "key": "value",
+          "from": "descriptor"
+        }
+      ]
+    },
+    {
+      "node": "LocalVariable",
+      "explore": {
+        "fields": {
+          "name": "name",
+          "varType": "type",
+          "method": "method.signature"
+        },
+        "label": {
+          "format": "plain",
+          "sources": [
+            "name"
+          ]
+        }
+      },
+      "labels": [
+        "LocalVariable"
+      ],
+      "aliases": [
+        "Local"
+      ],
+      "properties": [
+        {
+          "key": "name",
+          "from": "name"
+        },
+        {
+          "key": "type",
+          "from": "type"
+        },
+        {
+          "key": "method",
+          "from": "method.signature"
+        }
+      ],
+      "displayOmit": [
+        "method"
+      ]
+    },
+    {
+      "node": "FieldNode",
+      "explore": {
+        "fields": {
+          "class": "descriptor.declaring_class",
+          "name": "descriptor.name",
+          "fieldType": "descriptor.type"
+        },
+        "label": {
+          "format": "member",
+          "sources": [
+            "descriptor.declaring_class",
+            "descriptor.name"
+          ]
+        }
+      },
+      "labels": [
+        "FieldNode"
+      ],
+      "aliases": [
+        "Field"
+      ],
+      "properties": [
+        {
+          "key": "name",
+          "from": "descriptor.name"
+        },
+        {
+          "key": "type",
+          "from": "descriptor.type"
+        },
+        {
+          "key": "class",
+          "from": "descriptor.declaring_class"
+        },
+        {
+          "key": "static",
+          "from": "is_static"
+        }
+      ],
+      "declaration": true
+    },
+    {
+      "node": "ParameterNode",
+      "explore": {
+        "fields": {
+          "index": "index",
+          "paramType": "type",
+          "method": "method.signature"
+        },
+        "label": {
+          "format": "parameter",
+          "sources": [
+            "index"
+          ]
+        }
+      },
+      "labels": [
+        "ParameterNode"
+      ],
+      "aliases": [
+        "Parameter"
+      ],
+      "properties": [
+        {
+          "key": "index",
+          "from": "index"
+        },
+        {
+          "key": "type",
+          "from": "type"
+        },
+        {
+          "key": "method",
+          "from": "method.signature"
+        }
+      ],
+      "declaration": true
+    },
+    {
+      "node": "ReturnNode",
+      "explore": {
+        "fields": {
+          "method": "method.signature"
+        },
+        "label": {
+          "format": "return",
+          "sources": []
+        }
+      },
+      "labels": [
+        "ReturnNode"
+      ],
+      "aliases": [
+        "Return"
+      ],
+      "properties": [
+        {
+          "key": "method",
+          "from": "method.signature"
+        },
+        {
+          "key": "actual_type",
+          "from": "actual_type"
+        }
+      ],
+      "declaration": true
+    },
+    {
+      "node": "ResourceFileNode",
+      "explore": {
+        "fields": {
+          "path": "path",
+          "source": "source",
+          "format": "format",
+          "profile": "profile"
+        },
+        "label": {
+          "format": "plain",
+          "sources": [
+            "path"
+          ]
+        }
+      },
+      "labels": [
+        "ResourceFileNode",
+        "ResourceFile"
+      ],
+      "aliases": [],
+      "properties": [
+        {
+          "key": "path",
+          "from": "path"
+        },
+        {
+          "key": "source",
+          "from": "source"
+        },
+        {
+          "key": "format",
+          "from": "format"
+        },
+        {
+          "key": "profile",
+          "from": "profile"
+        }
+      ]
+    },
+    {
+      "node": "ResourceValueNode",
+      "explore": {
+        "fields": {
+          "path": "path",
+          "key": "key",
+          "value": "value",
+          "format": "format",
+          "profile": "profile"
+        },
+        "label": {
+          "format": "entry",
+          "sources": [
+            "key",
+            "value"
+          ]
+        }
+      },
+      "labels": [
+        "ResourceValueNode",
+        "ResourceValue",
+        "Resource"
+      ],
+      "aliases": [],
+      "properties": [
+        {
+          "key": "path",
+          "from": "path"
+        },
+        {
+          "key": "key",
+          "from": "key"
+        },
+        {
+          "key": "value",
+          "from": "value"
+        },
+        {
+          "key": "format",
+          "from": "format"
+        },
+        {
+          "key": "profile",
+          "from": "profile"
+        }
+      ]
+    },
+    {
+      "node": "AnnotationNode",
+      "explore": {
+        "fields": {
+          "name": "name",
+          "class": "class_name",
+          "member": "member_name"
+        },
+        "label": {
+          "format": "annotation",
+          "sources": [
+            "name"
+          ]
+        },
+        "mergeAttributes": "attributes"
+      },
+      "labels": [
+        "AnnotationNode",
+        "Annotation"
+      ],
+      "aliases": [],
+      "properties": [
+        {
+          "key": "name",
+          "from": "name"
+        },
+        {
+          "key": "class",
+          "from": "class_name"
+        },
+        {
+          "key": "member",
+          "from": "member_name"
+        }
+      ],
+      "attributeMap": {
+        "from": "attributes",
+        "scalarText": "values",
+        "mapMerge": "attributesLast",
+        "scalarLookup": "fixedFirst"
+      }
+    }
+  ]
+}

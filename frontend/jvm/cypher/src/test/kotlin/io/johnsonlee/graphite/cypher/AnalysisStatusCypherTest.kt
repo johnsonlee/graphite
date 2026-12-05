@@ -1,6 +1,7 @@
 package io.johnsonlee.graphite.cypher
 
 import io.johnsonlee.graphite.core.CallSiteNode
+import io.johnsonlee.graphite.core.IntConstant
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.core.TypeDescriptor
@@ -9,6 +10,7 @@ import io.johnsonlee.graphite.graph.AnalysisStatus
 import io.johnsonlee.graphite.graph.CallSiteGap
 import io.johnsonlee.graphite.graph.ClassEvidence
 import io.johnsonlee.graphite.graph.DefaultGraph
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
 import io.johnsonlee.graphite.graph.MethodEvidence
 import io.johnsonlee.graphite.input.AnalysisIdentity
 import kotlin.test.assertEquals
@@ -61,6 +63,29 @@ class AnalysisStatusCypherTest {
             listOf(listOf("big", "ANALYZED_WITHOUT_CONTROL_FLOW"), listOf("helper", "ANALYZED"), listOf("run", "ANALYZED")),
             rows(executor(true), "MATCH (m:Method) RETURN m.name AS n, analysisStatus(m) ORDER BY n"))
         assertEquals(listOf(listOf(null, null)), rows(executor(true), "RETURN analysisStatus(1), dispatchGap('x')"))
+    }
+
+    @Test
+    fun `mapped endpoints use the same completeness evidence as materialized call sites`() {
+        val node = calls.last()
+        val endpoint = object : RelationshipEndpoint {
+            override val id = node.id
+            override val type = CallSiteNode::class.java
+            override fun checkFrame() = Unit
+            override fun read() = node
+        }
+        val graph = DefaultGraph.Builder().apply { addNode(node); setAnalysisCompleteness(evidence) }.build()
+        assertEquals("EXTERNAL", analysisStatusValue(endpoint, graph))
+        assertEquals("DISPATCH_UNRESOLVED", dispatchGapValue(endpoint, graph))
+        val noEvidence = DefaultGraph.Builder().apply { addNode(node) }.build()
+        assertNull(analysisStatusValue(endpoint, noEvidence))
+        assertNull(dispatchGapValue(endpoint, noEvidence))
+
+        val replaced = object : RelationshipEndpoint by endpoint {
+            override val type = IntConstant::class.java
+            override fun read(): IntConstant = error("Dispatch gaps need only the endpoint kind and ID")
+        }
+        assertNull(dispatchGapValue(replaced, graph), "a gap on the reused ID does not apply to another kind")
     }
 
     @Test

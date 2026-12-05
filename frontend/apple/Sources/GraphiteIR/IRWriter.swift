@@ -3,15 +3,19 @@ import SwiftProtobuf
 
 /// The schema version this writer produces (`ir/graphite_ir.proto`).
 public let irSchemaVersion: UInt32 = 1
+public let irDatasetVersion: UInt32 = 3
+public let irDatasetCapability = "graphite.dataset/2"
 
 public enum IRError: Error, CustomStringConvertible, Equatable {
     case cannotOpen(String)
+    case dataset(String)
     case truncated
     case malformedLength
 
     public var description: String {
         switch self {
         case .cannotOpen(let path): return "cannot open \(path) for writing"
+        case .dataset(let message): return message
         case .truncated: return "IR stream is truncated"
         case .malformedLength: return "IR stream has a malformed chunk length"
         }
@@ -38,20 +42,33 @@ public final class IRWriter {
     private var artifacts: [GraphiteIRArtifactDependency] = []
     private var completeness: GraphiteIRCompleteness?
     private var finished = false
+    public let carriesDataset: Bool
+    public let carriesQualifications: Bool
+    private var declaredDataset = false
+    private var factCount: UInt64 = 0
+    private var qualificationCount: UInt64 = 0
+    private static let maxFactBytes = 4 * 1024 * 1024
 
     public private(set) var nodeCount: UInt64 = 0
     public private(set) var edgeCount: UInt64 = 0
     public var stringCount: UInt64 { UInt64(strings.count) }
 
     public init(url: URL, header: GraphiteIRHeader) throws {
+        var header = header
+        if header.schemaVersion == 0 { header.schemaVersion = irSchemaVersion }
+        carriesQualifications = header.schemaVersion == irDatasetVersion
+        carriesDataset = carriesQualifications || header.schemaVersion == 2
+        guard (carriesQualifications && header.requiredCapabilities == [irDatasetCapability]) ||
+            (header.schemaVersion == 2 && header.requiredCapabilities == ["graphite.dataset/1"]) ||
+            (header.schemaVersion == irSchemaVersion && header.requiredCapabilities.isEmpty) else {
+            throw IRError.dataset("unsupported IR version or required capability")
+        }
         let path = url.path
         guard FileManager.default.createFile(atPath: path, contents: nil),
               let handle = FileHandle(forWritingAtPath: path) else {
             throw IRError.cannotOpen(path)
         }
         self.handle = handle
-        var header = header
-        if header.schemaVersion == 0 { header.schemaVersion = irSchemaVersion }
         try write(chunk: .header(header))
     }
 
@@ -96,6 +113,13 @@ public final class IRWriter {
     /// Adds a node and returns its id.
     @discardableResult
     public func addNode(_ kind: GraphiteIRNode.OneOf_Kind) throws -> UInt32 {
+        switch kind {
+        case .classConstant where !carriesDataset:
+            throw IRError.dataset("class constant requires IR v2")
+        case .callSite(let site) where (site.hasOrigin || site.hasOrdinal) && !carriesDataset:
+            throw IRError.dataset("call-site ordinal and origin require IR v2")
+        default: break
+        }
         var node = GraphiteIRNode()
         node.id = UInt32(nodeCount)
         node.kind = kind
@@ -161,6 +185,35 @@ public final class IRWriter {
         if artifacts.count >= IRWriter.batchSize { try flushArtifacts() }
     }
 
+    public func declareDataset(recordScope: String, nodeScope: String, spec: Data) throws {
+        guard carriesDataset, !finished, !declaredDataset, recordScope != nodeScope,
+              [recordScope, nodeScope].allSatisfy({ $0.hasPrefix("producer:") && $0.count > "producer:".count }),
+              !spec.isEmpty, spec.count <= Self.maxFactBytes else { throw IRError.dataset("invalid IR dataset declaration") }
+        var declaration = GraphiteIRDatasetSpec()
+        declaration.producerRecordScope = recordScope
+        declaration.producerNodeScope = nodeScope
+        declaration.specJson = spec
+        try write(chunk: .dataset(declaration))
+        declaredDataset = true
+    }
+
+    public func addFact(_ json: Data) throws {
+        guard declaredDataset, !finished, !json.isEmpty, json.count <= Self.maxFactBytes else {
+            throw IRError.dataset("unexpected or oversized IR fact record")
+        }
+        try write(chunk: .factRecord(json))
+        factCount += 1
+    }
+
+    public func addQualification(_ json: Data) throws {
+        guard carriesQualifications, declaredDataset, !finished, !json.isEmpty,
+              json.count <= Self.maxFactBytes else {
+            throw IRError.dataset("unexpected or oversized IR qualification item")
+        }
+        try write(chunk: .qualificationItem(json))
+        qualificationCount += 1
+    }
+
     // MARK: Completeness
 
     /// States that this build records completeness evidence, whether or not it has any
@@ -202,6 +255,7 @@ public final class IRWriter {
     /// Flushes every pending batch, writes the trailer and closes the file.
     public func finish() throws {
         guard !finished else { return }
+        guard !carriesDataset || declaredDataset else { throw IRError.dataset("missing required IR dataset") }
         try flushNodes()
         try flushEdges()
         try flushMethods()
@@ -214,6 +268,8 @@ public final class IRWriter {
         trailer.nodeCount = nodeCount
         trailer.edgeCount = edgeCount
         trailer.stringCount = stringCount
+        if carriesDataset { trailer.factCount = factCount }
+        if carriesQualifications { trailer.qualificationCount = qualificationCount }
         if let completeness { trailer.completeness = completeness }
         try write(chunk: .trailer(trailer))
         try handle.close()
@@ -333,7 +389,8 @@ public enum IRStream {
             }
             guard length <= UInt64(data.endIndex - offset) else { throw IRError.truncated }
             let end = offset + Int(length)
-            chunks.append(try GraphiteIRChunk(serializedBytes: data[offset..<end]))
+            let chunk = try GraphiteIRChunk(serializedBytes: data[offset..<end])
+            chunks.append(chunk)
             offset = end
         }
         return chunks

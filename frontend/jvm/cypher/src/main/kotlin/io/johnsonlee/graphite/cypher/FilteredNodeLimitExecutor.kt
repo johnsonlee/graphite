@@ -76,7 +76,7 @@ internal class FilteredNodeLimitExecutor(
 
     private fun requiresNormalizedAnnotationValues(query: LimitQuery, route: RoutedQuery): Boolean {
         if (!query.shape.returned.distinct || !checkNotNull(query.nodeClass).isAssignableFrom(AnnotationNode::class.java)) return false
-        return route.sources.any { it.graph.nodeCount(AnnotationNode::class.java) != 0L } &&
+        return route.sources.any { it.graph.hasQueryNodes(AnnotationNode::class.java, context::checkCancelled) != false } &&
             DirectStringCandidatePlan.compile(route.condition, query.variable, context.parameters) != null
     }
 

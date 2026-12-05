@@ -1,18 +1,17 @@
 package io.johnsonlee.graphite.cypher
 
-import io.johnsonlee.graphite.core.CallEdge
-import io.johnsonlee.graphite.core.ControlFlowEdge
-import io.johnsonlee.graphite.core.DataFlowEdge
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
+import io.johnsonlee.graphite.core.CallSiteNode
+import io.johnsonlee.graphite.core.Edge
+import io.johnsonlee.graphite.core.LegacyEdgeVocabulary
 import io.johnsonlee.graphite.core.Node
-import io.johnsonlee.graphite.core.ResourceEdge
-import io.johnsonlee.graphite.core.ResourceRelation
-import io.johnsonlee.graphite.core.TypeEdge
 import io.johnsonlee.graphite.graph.analysisStatus
 
 internal fun entityId(value: Any?): Any? =
     when (value) {
         is Node -> value.id.value
-        is QualifiedNode -> value.node.id.value
+        is QualifiedNode -> value.endpoint.id.value
+        is RelationshipEndpoint -> value.id.value
         else -> null
     }
 
@@ -21,6 +20,7 @@ internal fun elementId(value: Any?): String? =
         // The complete identity: a bridge and its covariant override share a signature, never an element id.
         is MethodValue -> listOfNotNull(value.graphId, METHOD_LABEL, value.method.identity).joinToString(":")
         is QualifiedNode -> value.elementId
+        is RelationshipEndpoint -> value.id.value.toString()
         is Node -> value.id.value.toString()
         else -> null
     }
@@ -33,7 +33,12 @@ internal fun elementId(value: Any?): String? =
 internal fun analysisStatusValue(value: Any?, graph: io.johnsonlee.graphite.graph.Graph?): String? =
     when (value) {
         is MethodValue -> (value.graph ?: graph)?.analysisStatus(value.method)?.name
-        is QualifiedNode -> analysisStatusValue(value.node, value.graph)
+        is QualifiedNode -> analysisStatusValue(value.endpoint, value.graph)
+        is RelationshipEndpoint -> {
+            value.checkFrame()
+            if (graph?.analysisCompleteness() == null || value.type != CallSiteNode::class.java) null
+            else value.callSiteCallee()?.let { graph.analysisStatus(it)?.name }
+        }
         is io.johnsonlee.graphite.core.CallSiteNode -> graph?.analysisStatus(value.callee)?.name
         else -> null
     }
@@ -41,7 +46,12 @@ internal fun analysisStatusValue(value: Any?, graph: io.johnsonlee.graphite.grap
 /** `dispatchGap(callSite)`: why a call on a function value does not dispatch to every body it runs, or null. */
 internal fun dispatchGapValue(value: Any?, graph: io.johnsonlee.graphite.graph.Graph?): String? =
     when (value) {
-        is QualifiedNode -> dispatchGapValue(value.node, value.graph)
+        is QualifiedNode -> dispatchGapValue(value.endpoint, value.graph)
+        is RelationshipEndpoint -> {
+            value.checkFrame()
+            if (value.type == CallSiteNode::class.java) graph?.analysisCompleteness()?.callSiteGaps?.get(value.id.value)?.name
+            else null
+        }
         is io.johnsonlee.graphite.core.CallSiteNode -> graph?.analysisCompleteness()?.callSiteGaps?.get(value.id.value)?.name
         else -> null
     }
@@ -58,6 +68,7 @@ internal fun graphId(value: Any?): String? =
 internal fun entityProperties(value: Any?): Map<String, Any?>? =
     when (value) {
         is MethodValue -> value.properties()
+        is RelationshipEndpoint -> entityProperties(value.read())
         is Node -> NodePropertyAccessor.getAllProperties(value, null)
         is QualifiedNode ->
             NodePropertyAccessor.getAllProperties(value.node, value.graph) +
@@ -72,7 +83,8 @@ private val labelsByType = nodeLabelDescriptors.associate { it.type to it.labels
 internal fun entityLabels(value: Any?): List<String> =
     when (value) {
         is MethodValue -> listOf(METHOD_LABEL)
-        is QualifiedNode -> entityLabels(value.node)
+        is QualifiedNode -> labelsByType[value.endpoint.type].orEmpty().toList()
+        is RelationshipEndpoint -> labelsByType[value.type].orEmpty().toList()
         is Node -> labelsByType[value.javaClass]?.toList().orEmpty()
         else -> emptyList()
     }
@@ -80,17 +92,6 @@ internal fun entityLabels(value: Any?): List<String> =
 internal fun relationshipType(value: Any?): String? =
     when (value) {
         is QualifiedEdge -> relationshipType(value.edge)
-        is DataFlowEdge -> "DATAFLOW"
-        is CallEdge -> "CALL"
-        is TypeEdge -> "TYPE"
-        is ControlFlowEdge -> "CONTROL_FLOW"
-        is ResourceEdge ->
-            when (value.kind) {
-                ResourceRelation.OPENS -> "RESOURCE_OPEN"
-                ResourceRelation.LOADS -> "RESOURCE_LOAD"
-                ResourceRelation.BUNDLE_CANDIDATE -> "RESOURCE_BUNDLE_CANDIDATE"
-                ResourceRelation.LOOKUP -> "RESOURCE_LOOKUP"
-                ResourceRelation.ENUMERATES -> "RESOURCE_KEYS"
-            }
+        is Edge -> LegacyEdgeVocabulary.relationshipType(value)
         else -> null
     }

@@ -1,11 +1,16 @@
 package io.johnsonlee.graphite.webgraph
 
+import com.sun.jna.Platform
 import io.johnsonlee.graphite.core.BranchComparison
 import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.UnsupportedGraphEncodingException
+import io.johnsonlee.graphite.schema.FactDataset
+import io.johnsonlee.graphite.schema.FactSink
 import it.unimi.dsi.fastutil.io.BinIO
 import it.unimi.dsi.webgraph.BVGraph
+import it.unimi.dsi.webgraph.GraphiteDegreePrefix
 import it.unimi.dsi.webgraph.ImmutableGraph
 import it.unimi.dsi.webgraph.LazyIntIterator
 import it.unimi.dsi.webgraph.LazyIntIterators
@@ -14,12 +19,10 @@ import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.OutputStream
-import java.nio.ByteBuffer
-import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Arrays
 
@@ -28,7 +31,9 @@ internal const val NODE_INDEX_FILE = "graph.nodeindex"
 internal const val TYPE_INDEX_FILE = "graph.typeindex"
 internal const val LABEL_PREFIX_FILE = "graph.labelprefix"
 internal const val BACKWARD_GRAPH = "backward"
+internal const val BACKWARD_DATA = "$BACKWARD_GRAPH.graph"
 internal const val BACKWARD_PROPERTIES = "$BACKWARD_GRAPH.properties"
+internal const val BACKWARD_OFFSETS = "$BACKWARD_GRAPH.offsets"
 internal const val NODE_OFFSET_DATA_START = Int.SIZE_BYTES + Int.SIZE_BYTES
 internal const val TYPE_INDEX_TABLE_ENTRY_BYTES = Byte.SIZE_BYTES + Int.SIZE_BYTES + Long.SIZE_BYTES
 internal const val BACKWARD_COMPRESSION_THREADS = 2
@@ -59,23 +64,17 @@ internal class CountingOutputStream(private val delegate: OutputStream) : Output
     override fun close() = delegate.close()
 }
 
-internal class NodeOffsetIndexWriter(path: Path, private val size: Int) : Closeable {
-    private val channel: FileChannel
-    private val buffer: java.nio.MappedByteBuffer
+internal class NodeOffsetIndexWriter(path: Path, private val size: Int, positional: Boolean = Platform.isWindows()) : Closeable {
+    private val buffer: IndexOutput
 
     init {
         require(size >= 0) { "Invalid node offset index size: $size" }
         val totalBytes = NODE_OFFSET_DATA_START.toLong() + size.toLong() * Long.SIZE_BYTES
         require(totalBytes <= Int.MAX_VALUE) { "Mapped node offset index is too large to map as a single buffer: $totalBytes bytes" }
-        channel =
-            FileChannel.open(
-                path, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.READ, StandardOpenOption.WRITE)
-        if (totalBytes > 0) {
-            channel.write(ByteBuffer.wrap(byteArrayOf(0)), totalBytes - 1)
+        buffer = openIndexOutput(path, totalBytes, positional) {
+            putInt(0, NodeSerializer.MAGIC_NODEOFFSETS or NodeSerializer.FORMAT_VERSION)
+            putInt(Int.SIZE_BYTES, size)
         }
-        buffer = channel.map(FileChannel.MapMode.READ_WRITE, 0, totalBytes)
-        buffer.putInt(0, NodeSerializer.MAGIC_NODEOFFSETS or NodeSerializer.FORMAT_VERSION)
-        buffer.putInt(Int.SIZE_BYTES, size)
     }
 
     fun write(nodeId: Int, offset: Long) {
@@ -84,18 +83,14 @@ internal class NodeOffsetIndexWriter(path: Path, private val size: Int) : Closea
         buffer.putLong(NODE_OFFSET_DATA_START + nodeId * Long.SIZE_BYTES, offset + 1L)
     }
 
-    override fun close() {
-        buffer.force()
-        channel.close()
-    }
+    override fun close() = buffer.close()
 }
 
-internal class TypeIndexWriter(path: Path, private val counts: IntArray) : Closeable {
+internal class TypeIndexWriter(path: Path, private val counts: IntArray, positional: Boolean = Platform.isWindows()) : Closeable {
     private val tags = nodeTagEntries()
     private val offsets = IntArray(UByte.MAX_VALUE.toInt() + 1) { -1 }
     private val fillPositions = IntArray(UByte.MAX_VALUE.toInt() + 1)
-    private val channel: FileChannel
-    private val buffer: java.nio.MappedByteBuffer
+    private val buffer: IndexOutput
 
     init {
         var totalBytesLong = (Int.SIZE_BYTES + Int.SIZE_BYTES + tags.size * TYPE_INDEX_TABLE_ENTRY_BYTES).toLong()
@@ -107,24 +102,18 @@ internal class TypeIndexWriter(path: Path, private val counts: IntArray) : Close
             totalBytesLong += counts[tag].toLong() * Int.SIZE_BYTES
         }
         require(totalBytesLong <= Int.MAX_VALUE) { "Mapped node type index is too large to map as a single buffer: $totalBytesLong bytes" }
-        val totalBytes = totalBytesLong.toInt()
 
-        channel =
-            FileChannel.open(
-                path, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.READ, StandardOpenOption.WRITE)
-        if (totalBytes > 0) {
-            channel.write(ByteBuffer.wrap(byteArrayOf(0)), totalBytesLong - 1L)
-        }
-        buffer = channel.map(FileChannel.MapMode.READ_WRITE, 0, totalBytesLong)
-        buffer.putInt(0, NodeSerializer.MAGIC_TYPEINDEX or NodeSerializer.FORMAT_VERSION)
-        buffer.putInt(Int.SIZE_BYTES, tags.size)
+        buffer = openIndexOutput(path, totalBytesLong, positional) {
+            putInt(0, NodeSerializer.MAGIC_TYPEINDEX or NodeSerializer.FORMAT_VERSION)
+            putInt(Int.SIZE_BYTES, tags.size)
 
-        var tableOffset = Int.SIZE_BYTES + Int.SIZE_BYTES
-        for (tag in tags) {
-            buffer.put(tableOffset, tag.toByte())
-            buffer.putInt(tableOffset + Byte.SIZE_BYTES, counts[tag])
-            buffer.putLong(tableOffset + Byte.SIZE_BYTES + Int.SIZE_BYTES, offsets[tag].toLong())
-            tableOffset += TYPE_INDEX_TABLE_ENTRY_BYTES
+            var tableOffset = Int.SIZE_BYTES + Int.SIZE_BYTES
+            for (tag in tags) {
+                put(tableOffset, tag.toByte())
+                putInt(tableOffset + Byte.SIZE_BYTES, counts[tag])
+                putLong(tableOffset + Byte.SIZE_BYTES + Int.SIZE_BYTES, offsets[tag].toLong())
+                tableOffset += TYPE_INDEX_TABLE_ENTRY_BYTES
+            }
         }
     }
 
@@ -136,10 +125,7 @@ internal class TypeIndexWriter(path: Path, private val counts: IntArray) : Close
         buffer.putInt(offset + index * Int.SIZE_BYTES, nodeId)
     }
 
-    override fun close() {
-        buffer.force()
-        channel.close()
-    }
+    override fun close() = buffer.close()
 }
 
 internal fun readMappedNodeIndex(dir: Path): NodeIndexData {
@@ -170,6 +156,7 @@ internal fun buildMappedNodeIndexesFromNodeIndex(nodeIndexPath: Path, nodeOffset
         }
         Files.move(typeIndexTemp, dir.resolve(TYPE_INDEX_FILE), StandardCopyOption.REPLACE_EXISTING)
         Files.move(offsetsTemp, nodeOffsetsPath, StandardCopyOption.REPLACE_EXISTING)
+        GraphReaderCaches.publish(dir, TYPE_INDEX_FILE, NODE_OFFSETS_FILE)
     } finally {
         Files.deleteIfExists(offsetsTemp)
         Files.deleteIfExists(typeIndexTemp)
@@ -182,9 +169,15 @@ internal fun readLegacyNodeIndexStats(nodeIndexPath: Path): LegacyNodeIndexStats
     DataInputStream(BufferedInputStream(nodeIndexPath.toFile().inputStream())).use { dis ->
         NodeSerializer.readHeader(dis, NodeSerializer.MAGIC_NODEINDEX)
         val nodeCount = dis.readInt()
+        val width = Int.SIZE_BYTES + 1 + Long.SIZE_BYTES
+        integrity(nodeCount >= 0 && Files.size(nodeIndexPath) == NODE_OFFSET_DATA_START + nodeCount.toLong() * width) {
+            "Invalid node index entry count $nodeCount"
+        }
         repeat(nodeCount) {
             val nodeId = dis.readInt()
-            val tag = dis.readByte().toInt()
+            val tag = dis.readUnsignedByte()
+            if (nodeClassForTag(tag) == null) throw UnsupportedGraphEncodingException("Unknown persisted node tag $tag")
+            integrity(nodeId in 0 until Int.MAX_VALUE) { "Invalid indexed node ID $nodeId" }
             dis.readLong()
             if (nodeId > maxNodeId) maxNodeId = nodeId
             nodeTypeCounts[tag]++
@@ -209,62 +202,32 @@ internal fun copyLegacyNodeIndexEntries(nodeIndexPath: Path, offsetWriter: NodeO
 
 internal data class LegacyNodeIndexStats(val maxNodeId: Int, val typeCounts: IntArray)
 
-/**
- * The persisted transpose of the graph generation [identity] (the manifest digest the graph was loaded with), or null. A transpose is
- * derived after the save, so the manifest cannot list it; it names the graph it was derived from instead, and it is read only while the
- * directory still holds that generation and the transpose names it. One derived from another graph (left by an earlier graph in this
- * directory, or written by a process still holding a replaced one) is rebuilt.
- */
-internal fun loadPersistedBackwardGraph(dir: Path, identity: String?): ImmutableGraph? {
-    if (!hasPersistedBackwardGraph(dir) || !holdsGeneration(dir, identity) || backwardGraphIdentity(dir) != identity) return null
+internal fun persistAndLoadBackwardGraph(
+    dir: Path, backward: ImmutableGraph, identity: String?
+): ImmutableGraph? {
+    val tempDir = if (holdsGeneration(dir, identity)) {
+        optionalBackwardCache { Files.createTempDirectory(dir, "$BACKWARD_GRAPH.") }
+    } else null
+    if (tempDir == null) return null
     return try {
-        BVGraph.load(dir.resolve(BACKWARD_GRAPH).toString())
-    } catch (_: Exception) {
-        null
-    }
-}
-
-/**
- * Persists [backward], the transpose of generation [identity], beside it and returns it loaded. Nothing is published once the directory
- * holds another generation (the caller keeps the transpose in memory), and what is published names [identity], the generation it was
- * derived from, never whichever manifest occupies the directory when it is written: a directory replaced while the transpose was being
- * stored therefore holds a transpose its readers refuse.
- */
-internal fun persistAndLoadBackwardGraph(dir: Path, backward: ImmutableGraph, identity: String?): ImmutableGraph? {
-    if (!holdsGeneration(dir, identity)) return null
-    var tempDir: Path? = null
-    return try {
-        tempDir = Files.createTempDirectory(dir, "$BACKWARD_GRAPH.")
-        val loaded = storeAndLoadBackwardGraph(tempDir, backward)
-        identity?.let { identity ->
-            Files.writeString(
-                tempDir.resolve(BACKWARD_PROPERTIES),
-                "$BACKWARD_IDENTITY_KEY=$identity\n",
-                StandardOpenOption.APPEND)
+        optionalBackwardCache {
+            val loaded = storeAndLoadBackwardGraph(tempDir, backward)
+            if (identity != null) Files.writeString(
+                tempDir.resolve(BACKWARD_PROPERTIES), "$BACKWARD_IDENTITY_KEY=$identity\n", StandardOpenOption.APPEND)
+            optionalBackwardCache {
+                linkBackwardFiles(tempDir, dir)
+                GraphReaderCaches.publishNewBackward(dir)
+            }
+            loaded
         }
-        try {
-            moveGraphFiles(tempDir, dir)
-        } catch (_: Exception) {
-            // The current process can still use the compressed in-memory graph.
-        }
-        loaded
-    } catch (_: Exception) {
-        null
-    } finally {
-        tempDir?.toFile()?.deleteRecursively()
-    }
+    } finally { tempDir.toFile().deleteRecursively() }
 }
 
 internal fun compressAndLoadTransientBackwardGraph(backward: ImmutableGraph): ImmutableGraph? {
-    var tempDir: Path? = null
+    val tempDir = optionalBackwardCache { Files.createTempDirectory("$BACKWARD_GRAPH.") } ?: return null
     return try {
-        tempDir = Files.createTempDirectory("$BACKWARD_GRAPH.")
-        storeAndLoadBackwardGraph(tempDir, backward)
-    } catch (_: Exception) {
-        null
-    } finally {
-        tempDir?.toFile()?.deleteRecursively()
-    }
+        optionalBackwardCache { storeAndLoadBackwardGraph(tempDir, backward) }
+    } finally { tempDir.toFile().deleteRecursively() }
 }
 
 internal fun storeAndLoadBackwardGraph(dir: Path, backward: ImmutableGraph): ImmutableGraph {
@@ -296,58 +259,42 @@ internal fun stripPropertiesComments(properties: Path) {
 
 internal const val BACKWARD_IDENTITY_KEY = "graphite.graph.identity"
 
-/** Whether [dir] still holds the generation whose manifest digest is [identity] (null: a graph without a manifest). */
 internal fun holdsGeneration(dir: Path, identity: String?): Boolean =
-    try {
-        GraphManifest.identity(dir) == identity
-    } catch (_: GraphIntegrityException) {
-        false
-    }
+    optionalBackwardCache { GraphManifest.identity(dir) == identity } ?: false
 
-/** The manifest digest a persisted transpose records, or null for one written by a legacy graph or before manifests existed. */
 internal fun backwardGraphIdentity(dir: Path): String? =
-    Files.newInputStream(dir.resolve(BACKWARD_PROPERTIES)).use { input ->
+    Files.newInputStream(selectedGraphDirectory(dir).resolve(BACKWARD_PROPERTIES)).use { input ->
         java.util.Properties().apply { load(input) }.getProperty(BACKWARD_IDENTITY_KEY)
     }
 
 internal fun hasPersistedBackwardGraph(dir: Path): Boolean =
-    Files.isRegularFile(dir.resolve("$BACKWARD_GRAPH.graph")) && Files.isRegularFile(dir.resolve(BACKWARD_PROPERTIES))
+    listOf(BACKWARD_DATA, BACKWARD_OFFSETS, BACKWARD_PROPERTIES).all { Files.isRegularFile(selectedGraphDirectory(dir).resolve(it)) }
 
-internal fun moveGraphFiles(sourceDir: Path, targetDir: Path) {
+internal fun loadPersistedBackwardGraph(dir: Path, identity: String?): ImmutableGraph? = optionalBackwardCache {
+    if (!hasPersistedBackwardGraph(dir) || !holdsGeneration(dir, identity) || backwardGraphIdentity(dir) != identity) null
+    else BVGraph.load(selectedGraphDirectory(dir).resolve(BACKWARD_GRAPH).toString())
+}
+
+internal fun linkBackwardFiles(sourceDir: Path, targetDir: Path) {
     Files.list(sourceDir).use { paths ->
-        paths.forEach { source -> Files.move(source, targetDir.resolve(source.fileName), StandardCopyOption.REPLACE_EXISTING) }
+        paths.forEach { source -> Files.createLink(targetDir.resolve(source.fileName), source) }
     }
 }
 
 /**
  * Build a cumulative outdegree array for O(1) label offset lookup. `cumulativeOutdeg[i]` = sum of outdegree(0..i-1), so the labels for node
  * `i` start at `forwardLabels[cumulativeOutdeg[i]]`.
+ *
+ * The private reader view excludes .obl; direct callers with a cache use ordinary offset access.
+ * The basename check assumes loader ownership, not concurrent external directory mutation.
  */
-internal fun buildCumulativeOutdeg(forward: ImmutableGraph): IntArray {
-    val numNodes = forward.numNodes()
-    val cumOutdeg = IntArray(numNodes + 1)
-    for (i in 0 until numNodes) {
-        val next = cumOutdeg[i].toLong() + forward.outdegree(i).toLong()
-        require(next <= Int.MAX_VALUE) { "Graph has too many edges for byte-addressed labels: $next" }
-        cumOutdeg[i + 1] = next.toInt()
-    }
-    return cumOutdeg
-}
-
-internal fun loadCumulativeOutdeg(dir: Path, forward: ImmutableGraph): IntArray {
-    val path = dir.resolve(LABEL_PREFIX_FILE)
-    if (Files.isRegularFile(path)) {
-        try {
-            val persisted = BinIO.loadInts(path.toString())
-            if (persisted.size == forward.numNodes() + 1 && persisted.last().toLong() == forward.numArcs()) {
-                return persisted
-            }
-        } catch (_: Exception) {
-            // Older or corrupt auxiliary files can be ignored; forward.* remains authoritative.
-        }
-    }
-    return buildCumulativeOutdeg(forward)
-}
+internal fun buildCumulativeOutdeg(forward: ImmutableGraph, basename: String? = null): IntArray =
+    GraphiteDegreePrefix.build(
+        forward,
+        basename != null && !Files.exists(
+            Path.of(basename + BVGraph.OFFSETS_BIG_LIST_EXTENSION)
+        )
+    )
 
 internal class NodeDataWriteContext(
     val dataDos: DataOutputStream,
@@ -550,8 +497,81 @@ object GraphStore {
         save(graph, dir, compressionThreads, prepareCallSiteStringIndex = false)
     }
 
-    fun save(graph: Graph, dir: Path, compressionThreads: Int = 2, prepareCallSiteStringIndex: Boolean) =
-        saveSealed(graph, dir, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION)
+    fun save(graph: Graph, dir: Path, compressionThreads: Int = 2, prepareCallSiteStringIndex: Boolean) {
+        val retained = graph.preservation()?.preservedGraph(graph) ?: graph
+        if (GraphFactSnapshots.preserve(retained, dir)) return
+        publishBuildGraph(dir, allowExistingFacts = false) { stage ->
+            saveGraphFiles(retained, stage, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION)
+            GraphFactSnapshots.copyFoldReport(retained, stage)
+            GraphManifest.write(stage)
+        }
+    }
+
+    /**
+     * Publish the graph and its independent producer inventory together. To translate producer-local
+     * node references, explicitly identify this graph's [producerNodeScope]. An existing physical
+     * base binding must already match the graph. Occurrence references retain their original scope.
+     */
+    fun save(
+        graph: Graph,
+        facts: FactDataset,
+        dir: Path,
+        compressionThreads: Int = 2,
+        producerNodeScope: String? = null,
+        prepareCallSiteStringIndex: Boolean = false,
+        dependencies: Collection<GraphDatasetSnapshot> = emptyList()
+    ) {
+        require(GraphFactSnapshots.facts(graph) == null) { "Use preservation save for a loaded fact-bearing graph" }
+        publishFactGraph(dir) { stage ->
+            saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION)
+            writeFactDataset(stage, facts, producerNodeScope, supplied = dependencyStores(dependencies))
+            GraphManifest.write(stage)
+        }
+    }
+
+    fun newFactSession(): FactBuildSession = SpoolingFactBuildSession()
+
+    /** Finalize an explicitly local producer session against the legacy bytes actually saved. */
+    fun save(
+        graph: Graph,
+        session: FactBuildSession,
+        dir: Path,
+        compressionThreads: Int = 2,
+        prepareCallSiteStringIndex: Boolean = false
+    ) {
+        buildWithSession(graph, session, compressionThreads, prepareCallSiteStringIndex, null) { publishFactGraph(dir, it) }
+    }
+
+    /** Publish a CLI rebuild and its fold report as one directory generation. */
+    fun saveBuild(graph: Graph, session: FactBuildSession, dir: Path, foldReport: String?) {
+        buildWithSession(graph, session, 2, true, foldReport) { publishBuildGraph(dir, write = it) }
+    }
+
+    /** Publish the graph after its frontend supplies the complete independent dataset. */
+    fun factSink(
+        graph: Graph,
+        dir: Path,
+        producerNodeScope: String,
+        compressionThreads: Int = 2,
+        prepareCallSiteStringIndex: Boolean = false,
+        dependencies: Collection<GraphDatasetSnapshot> = emptyList()
+    ): FactSink = FactSink { facts ->
+        save(graph, facts, dir, compressionThreads, producerNodeScope, prepareCallSiteStringIndex, dependencies)
+    }
+
+    /** Opt in to the independent inventory. Existing graph query implementations retain their native capabilities. */
+    @JvmOverloads
+    fun openDataset(
+        dir: Path, mode: LoadMode = LoadMode.AUTO, dependencies: Collection<GraphDatasetSnapshot> = emptyList()
+    ): GraphDatasetSnapshot {
+        val graph = load(dir, mode)
+        var opened = false
+        try {
+            return GraphDatasetSnapshot(graph, GraphFactSnapshots.bind(graph, dependencies)).also { opened = true }
+        } finally {
+            if (!opened) GraphDatasetSnapshot(graph, null).close()
+        }
+    }
 
     /** Explicit compatibility fixture path; ordinary saves always choose the current representation. */
     internal fun saveLegacyDeclaredTypesV3(graph: Graph, dir: Path, compressionThreads: Int = 2) =
@@ -560,25 +580,11 @@ object GraphStore {
     internal fun saveLegacyDeclaredTypesV4(graph: Graph, dir: Path, compressionThreads: Int = 2) =
         saveSealed(graph, dir, compressionThreads, prepareCallSiteStringIndex = false, STRUCTURAL_DECLARED_TYPE_VERSION)
 
-    /** Writes the graph into a staging directory, seals it with its manifest, and only then puts it in [dir]'s place. */
-    private fun saveSealed(
-        graph: Graph,
-        dir: Path,
-        compressionThreads: Int,
-        prepareCallSiteStringIndex: Boolean,
-        declaredTypeVersion: Int
-    ) {
-        GraphDirectoryPublication.publish(dir) { stage ->
-            saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, declaredTypeVersion)
-            GraphManifest.write(stage)
-        }
-    }
-
     /**
      * Hashes every file the graph's manifest lists and returns one message per file that is missing or does not match; an empty list
      * means the graph on disk is the graph that was saved. A load checks only sizes; this reads every byte.
      */
-    fun verify(dir: Path): List<String> = GraphManifest.verify(dir)
+    fun verify(dir: Path): List<String> = DirectoryGeneration.capture(dir) { GraphManifest.verify(it) }
 
     internal const val CURRENT_DECLARED_TYPE_VERSION = 5
     internal const val STRUCTURAL_DECLARED_TYPE_VERSION = 4
@@ -589,25 +595,16 @@ object GraphStore {
      *
      * @param mode loading strategy; defaults to [LoadMode.AUTO] which selects based on graph size (< 1M nodes → eager, >= 1M → mapped).
      */
-    fun load(dir: Path, mode: LoadMode = LoadMode.AUTO): Graph {
+    fun load(dir: Path, mode: LoadMode = LoadMode.AUTO): Graph = GraphFactSnapshots.load(dir) { loadGeneration(it, mode) }
+
+    internal fun loadGeneration(dir: Path, mode: LoadMode): Graph {
         require(Files.isDirectory(dir)) { graphNotDirectoryMessage(dir) }
-        GraphManifest.checkSizes(dir)
-        return when (mode) {
-            LoadMode.EAGER -> loadEagerGraph(dir)
-            LoadMode.MAPPED -> {
-                ensureGraphNodeIndex(dir)
-                loadMapped(dir)
-            }
-            LoadMode.AUTO -> {
-                val (_, nodeCount) = readGraphNodeDataHeader(dir)
-                if (nodeCount < MAPPED_THRESHOLD) {
-                    loadEagerGraph(dir)
-                } else {
-                    ensureGraphNodeIndex(dir)
-                    loadMapped(dir)
-                }
-            }
+        if (!GraphReaderCaches.isPinnedView(dir)) GraphManifest.checkSizes(dir)
+        if (mode == LoadMode.EAGER || (mode == LoadMode.AUTO && readGraphNodeDataHeader(dir).second < MAPPED_THRESHOLD)) {
+            return loadEagerGraph(dir)
         }
+        ensureGraphNodeIndex(dir, validateValues = false)
+        return loadMappedGeneration(dir)
     }
 
     /** Loading strategy for [load]. */
@@ -631,8 +628,11 @@ object GraphStore {
      * not retain their memory. Set `graphite.webgraph.prepareCallSiteStringIndexOnLoad=true` to prepare before this method returns, or
      * `false` to disable persisted restore while retaining the in-memory lazy-build fallback.
      */
-    fun loadMapped(dir: Path): Graph {
-        GraphManifest.checkSizes(dir)
+    fun loadMapped(dir: Path): Graph = GraphFactSnapshots.load(dir, ::loadMappedGeneration)
+
+    private fun loadMappedGeneration(dir: Path): Graph {
+        require(Files.isDirectory(dir)) { graphNotDirectoryMessage(dir) }
+        if (!GraphReaderCaches.isPinnedView(dir)) GraphManifest.checkSizes(dir)
         return loadMappedGraph(
             dir,
             prepareCallSiteStringIndex = mappedCallSiteStringIndexPreparationEnabled(),
@@ -675,7 +675,7 @@ object GraphStore {
 
     internal fun collectMetadata(graph: Graph): GraphMetadata = GraphMetadataCollector(graph).collect()
 
-    fun ensureNodeIndex(dir: Path) = ensureGraphNodeIndex(dir)
+    fun ensureNodeIndex(dir: Path) = DirectoryGeneration.capture(dir) { ensureGraphNodeIndex(it) }
 
     internal fun buildNodeIndex(nodeDataPath: Path, nodeIndexPath: Path, stringTable: StringTable) =
         buildGraphNodeIndex(nodeDataPath, nodeIndexPath, stringTable)
@@ -686,4 +686,30 @@ object GraphStore {
         nodeCount: Int,
         nodeTags: BranchDefinitionNodeTags
     ): PersistedBranchDefinitions = loadPersistedBranchDefinitions(dir, metadata, nodeCount, nodeTags)
+}
+
+/** Writes the graph into a staging directory, seals it with its manifest, and only then puts it in [dir]'s place. */
+private fun saveSealed(
+    graph: Graph,
+    dir: Path,
+    compressionThreads: Int,
+    prepareCallSiteStringIndex: Boolean,
+    declaredTypeVersion: Int
+) {
+    publishBuildGraph(dir, allowExistingFacts = false) { stage ->
+        saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, declaredTypeVersion)
+        GraphManifest.write(stage)
+    }
+}
+
+private fun buildWithSession(
+    graph: Graph, session: FactBuildSession, compressionThreads: Int,
+    prepareCallSiteStringIndex: Boolean, foldReport: String?, publish: ((Path) -> Unit) -> Unit
+) {
+    require(GraphFactSnapshots.facts(graph) == null) { "Use preservation save for a loaded fact-bearing graph" }
+    publish { stage ->
+        saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, GraphStore.CURRENT_DECLARED_TYPE_VERSION)
+        val binding = factBaseBinding(stage)
+        writeFactDataset(stage, session.finish(binding), null, binding, writeManifest = true, foldReport = foldReport)
+    }
 }

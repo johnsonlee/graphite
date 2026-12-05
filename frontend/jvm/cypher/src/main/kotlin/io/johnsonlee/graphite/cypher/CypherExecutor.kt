@@ -1,30 +1,8 @@
 package io.johnsonlee.graphite.cypher
 
-import io.johnsonlee.graphite.core.BooleanConstant
-import io.johnsonlee.graphite.core.CallSiteNode
-import io.johnsonlee.graphite.core.ClassConstant
-import io.johnsonlee.graphite.core.ConstantNode
-import io.johnsonlee.graphite.core.DoubleConstant
-import io.johnsonlee.graphite.core.EnumConstant
-import io.johnsonlee.graphite.core.FieldNode
-import io.johnsonlee.graphite.core.FloatConstant
-import io.johnsonlee.graphite.core.IntConstant
-import io.johnsonlee.graphite.core.LocalVariable
-import io.johnsonlee.graphite.core.LongConstant
-import io.johnsonlee.graphite.core.NullConstant
-import io.johnsonlee.graphite.core.ParameterNode
-import io.johnsonlee.graphite.core.AnnotationNode
-import io.johnsonlee.graphite.core.ResourceFileNode
-import io.johnsonlee.graphite.core.ResourceValueNode
-import io.johnsonlee.graphite.core.ReturnNode
-import io.johnsonlee.graphite.core.StringConstant
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
 import io.johnsonlee.graphite.core.Node as GraphiteNode
 import io.johnsonlee.graphite.graph.Graph
-
-private const val PROPERTY_ID = "id"
-private const val PROPERTY_TYPE = "type"
-private const val PROPERTY_VALUE = "value"
-private const val PROPERTY_NAME = "name"
 
 private fun Map<String, Any?>.withDeclaredProperties(node: GraphiteNode, graph: Graph?): Map<String, Any?> {
     val declared = DeclaredTypeProperties.nodeProperties(node, graph)
@@ -299,25 +277,15 @@ class CypherExecutor internal constructor(
 
     private fun materializeValue(value: Any?, workTracker: CypherWorkTracker?): Any? = when (value) {
         is MethodValue -> value.properties()
+        is RelationshipEndpoint -> materializeValue(value.read(), workTracker)
         is GraphiteNode -> nodeToMap(value).withDeclaredProperties(value, pipeline.defaultGraph)
-        is QualifiedNode -> nodeToMap(value.node).withDeclaredProperties(value.node, value.graph) + mapOf(
+        is QualifiedNode -> value.node.let { nodeToMap(it).withDeclaredProperties(it, value.graph) } + mapOf(
             GRAPH_ID_PROPERTY to value.graphId,
             ELEMENT_ID_PROPERTY to value.elementId,
             QUALIFIED_ID_PROPERTY to value.elementId
         )
         is QualifiedEdge -> edgeToMap(value)
-        is QualifiedPath -> mapOf(
-            GRAPH_ID_PROPERTY to value.graphId,
-            "length" to value.edges.size,
-            "nodes" to value.nodes.mapIndexed { index, node ->
-                if ((index and CANCELLATION_POLL_MASK) == 0) workTracker?.checkCancelled()
-                materializeValue(node, workTracker)
-            },
-            "relationships" to value.edges.mapIndexed { index, edge ->
-                if ((index and CANCELLATION_POLL_MASK) == 0) workTracker?.checkCancelled()
-                materializeValue(edge, workTracker)
-            }
-        )
+        is QualifiedPath -> materializePath(value, workTracker)
         is PathFinder.Path -> buildList {
             value.nodes.forEachIndexed { index, node ->
                 if ((index and CANCELLATION_POLL_MASK) == 0) workTracker?.checkCancelled()
@@ -338,10 +306,24 @@ class CypherExecutor internal constructor(
         else -> value
     }
 
+    private fun materializePath(value: QualifiedPath, workTracker: CypherWorkTracker?) = mapOf(
+        GRAPH_ID_PROPERTY to value.graphId,
+        "length" to value.edges.size,
+        "nodes" to value.nodes.mapIndexed { index, node ->
+            if ((index and CANCELLATION_POLL_MASK) == 0) workTracker?.checkCancelled()
+            materializeValue(node, workTracker)
+        },
+        "relationships" to value.edges.mapIndexed { index, edge ->
+            if ((index and CANCELLATION_POLL_MASK) == 0) workTracker?.checkCancelled()
+            materializeValue(edge, workTracker)
+        }
+    )
+
     private fun materializeValue(value: Any?): Any? = when (value) {
         is MethodValue -> value.properties()
+        is RelationshipEndpoint -> materializeValue(value.read())
         is GraphiteNode -> nodeToMap(value).withDeclaredProperties(value, pipeline.defaultGraph)
-        is QualifiedNode -> nodeToMap(value.node).withDeclaredProperties(value.node, value.graph) + mapOf(
+        is QualifiedNode -> value.node.let { nodeToMap(it).withDeclaredProperties(it, value.graph) } + mapOf(
             GRAPH_ID_PROPERTY to value.graphId,
             ELEMENT_ID_PROPERTY to value.elementId,
             QUALIFIED_ID_PROPERTY to value.elementId
@@ -383,70 +365,7 @@ class CypherExecutor internal constructor(
         }
     }
 
-    private fun nodeToMap(node: GraphiteNode): Map<String, Any?> {
-        val map = mutableMapOf<String, Any?>(
-            PROPERTY_ID to node.id.value,
-            PROPERTY_TYPE to NodePropertyAccessor.nodeTypeName(node)
-        )
-        when (node) {
-            is CallSiteNode -> {
-                map["callee_class"] = node.callee.declaringClass.className
-                map["callee_name"] = node.callee.name
-                map["caller_class"] = node.caller.declaringClass.className
-                map["caller_name"] = node.caller.name
-                map["line"] = node.lineNumber
-                map["ordinal"] = node.ordinal
-            }
-            is EnumConstant -> {
-                map["enum_type"] = node.enumType.className
-                map[PROPERTY_NAME] = node.enumName
-                map[PROPERTY_VALUE] = node.value
-            }
-            is IntConstant, is StringConstant, is LongConstant, is FloatConstant,
-            is DoubleConstant, is BooleanConstant, is NullConstant, is ClassConstant -> map[PROPERTY_VALUE] = (node as ConstantNode).value
-            is LocalVariable -> {
-                map[PROPERTY_NAME] = node.name
-                map[PROPERTY_TYPE] = node.type.className
-            }
-            is FieldNode -> {
-                map[PROPERTY_NAME] = node.descriptor.name
-                map[PROPERTY_TYPE] = node.descriptor.type.className
-                map["class"] = node.descriptor.declaringClass.className
-                map["static"] = node.isStatic
-            }
-            is ParameterNode -> {
-                map["index"] = node.index
-                map[PROPERTY_TYPE] = node.type.className
-                map["method"] = node.method.signature
-            }
-            is ReturnNode -> {
-                map["method"] = node.method.signature
-                map["actual_type"] = node.actualType?.className
-            }
-            is ResourceFileNode -> {
-                map["path"] = node.path
-                map["source"] = node.source
-                map["format"] = node.format
-                map["profile"] = node.profile
-            }
-            is ResourceValueNode -> {
-                map["path"] = node.path
-                map["key"] = node.key
-                map[PROPERTY_VALUE] = node.value
-                map["format"] = node.format
-                map["profile"] = node.profile
-            }
-            is AnnotationNode -> {
-                map[PROPERTY_NAME] = node.name
-                map["class"] = node.className
-                map["member"] = node.memberName
-                for ((k, v) in node.values) {
-                    map[k] = v
-                }
-            }
-        }
-        return map
-    }
+    private fun nodeToMap(node: GraphiteNode): Map<String, Any?> = displayNodeProperties(node)
 }
 
 /**

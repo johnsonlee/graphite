@@ -18,7 +18,7 @@ internal fun MappedGraphContext.outgoing(id: NodeId): Sequence<Edge> {
     val labelStart = cumulativeOutdeg[nodeIdx]
     return (0 until outdeg).asSequence().map { i ->
         val to = succs[i]
-        val label = forwardLabels[labelStart + i].toInt() and BYTE_MASK
+        val label = forwardLabels.forwardLabel(labelStart, i, nodeIdx, to)
         val comparison = comparisonForEdge(label, nodeIdx, to, nodeDataVersion, comparisonLookup)
         NodeSerializer.decodeEdge(label, NodeId(nodeIdx), NodeId(to), comparison, nodeDataVersion)
     }
@@ -42,11 +42,7 @@ internal fun MappedGraphContext.lookupForwardLabel(from: Int, to: Int): Int {
     val succs = forward.successorArray(from)
     val outdeg = forward.outdegree(from)
     val pos = java.util.Arrays.binarySearch(succs, 0, outdeg, to)
-    return if (pos >= 0) {
-        forwardLabels[cumulativeOutdeg[from] + pos].toInt() and BYTE_MASK
-    } else {
-        0
-    }
+    return forwardLabels.forwardLabel(cumulativeOutdeg[from], pos, from, to)
 }
 
 @Suppress("UNCHECKED_CAST")

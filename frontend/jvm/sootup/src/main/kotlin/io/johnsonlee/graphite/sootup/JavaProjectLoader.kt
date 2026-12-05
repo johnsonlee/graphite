@@ -13,6 +13,7 @@ import io.johnsonlee.graphite.input.GlobPatterns
 import io.johnsonlee.graphite.input.JavaArchiveLayout
 import io.johnsonlee.graphite.input.LoaderConfig
 import io.johnsonlee.graphite.input.ArchiveResourceAccessor
+import io.johnsonlee.graphite.input.ArchiveMember
 import io.johnsonlee.graphite.input.NestedArchiveLibraries
 import io.johnsonlee.graphite.input.ProjectLoader
 import io.johnsonlee.graphite.input.FoldReport
@@ -63,29 +64,36 @@ private fun springBootClasspathOrder(zip: ZipFile): List<String> {
     return zip.getInputStream(entry).bufferedReader().useLines { lines ->
         lines.map { it.trim().removePrefix("-").trim().trim('"') }
             .filter { it.endsWith(JavaArchiveLayout.JAR_EXTENSION) }
-            .map { it.substringAfterLast('/') }
             .toList()
     }
 }
 
-private data class InputLocations(
+internal data class InputMember(val kind: String, val name: String, val ordinal: Int? = null)
+
+internal data class InputLocations(
     val locations: List<AnalysisInputLocation>,
     val sources: Map<AnalysisInputLocation, String>,
     val dexApi: Int? = null,
     /** The source name of the Android platform jar, whose role is [ArtifactRole.PLATFORM]. */
     val platformSource: String? = null,
     /** The nested jars in the order the runtime loads them, when the archive declares it (`BOOT-INF/classpath.idx`). */
-    val artifactOrder: List<String> = emptyList()
+    val artifactOrder: List<String> = emptyList(),
+    val externalPaths: Map<AnalysisInputLocation, Path> = emptyMap(),
+    val members: Map<AnalysisInputLocation, InputMember> = emptyMap(),
+    val extractionDirectory: Path? = null,
+    val platformLocation: AnalysisInputLocation? = null
 ) {
     /** The role of every source, by its location's source type, see [ArtifactRole]. */
     val roles: Map<String, ArtifactRole>
         get() = sources.entries.associate { (location, name) ->
-            name to when {
-                name == platformSource -> ArtifactRole.PLATFORM
-                location.sourceType == SourceType.Library -> ArtifactRole.LIBRARY
-                else -> ArtifactRole.APPLICATION
-            }
+            name to roleOf(location)
         }
+
+    fun roleOf(location: AnalysisInputLocation): ArtifactRole = when {
+        sources.getValue(location) == platformSource -> ArtifactRole.PLATFORM
+        location.sourceType == SourceType.Library -> ArtifactRole.LIBRARY
+        else -> ArtifactRole.APPLICATION
+    }
 }
 
 /**
@@ -134,8 +142,9 @@ private fun createApkInputLocations(
     val locations = mutableListOf<AnalysisInputLocation>(apkLocation)
     val sources = mutableMapOf<AnalysisInputLocation, String>(apkLocation to path.fileName.toString())
     var platformSource: String? = null
+    val externalPaths = mutableMapOf<AnalysisInputLocation, Path>(apkLocation to path)
 
-    if (config.includeLibraries) {
+    val platformLocation = if (config.includeLibraries) {
         val androidJar = resolveAndroidJar(androidVersion.api_version, platforms)
         val sourceName = platforms.relativize(androidJar).toString().replace('\\', '/')
         // The jar's own location, not a class-path wrapper around it: a class source names the
@@ -148,11 +157,14 @@ private fun createApkInputLocations(
         )
         locations.add(androidJarLocation)
         sources[androidJarLocation] = sourceName
+        externalPaths[androidJarLocation] = androidJar
         platformSource = sourceName
         log("  + Loading Android platform: $sourceName")
-    }
+        androidJarLocation
+    } else null
 
-    return InputLocations(locations, sources, androidVersion.api_version, platformSource)
+    return InputLocations(locations, sources, androidVersion.api_version, platformSource, externalPaths = externalPaths,
+        platformLocation = platformLocation)
 }
 
 /**
@@ -367,6 +379,23 @@ class JavaProjectLoader(
 
     override fun load(path: Path): Graph = withLoad { loadGraph(path, null) { graph, _ -> graph } }
 
+    /** Submit independent native header and extension inventories during this exact load. */
+    fun loadFacts(
+        path: Path,
+        emitter: io.johnsonlee.graphite.schema.FactEmitter,
+        frontendVersion: String? = javaClass.`package`.implementationVersion,
+        foldConfigSha256: String? = null
+    ): Graph = withLoad {
+        var completed = false
+        try {
+            loadGraph(path, null, { locations ->
+                JvmProducerFacts(emitter, path, locations, config, frontendVersion, foldConfigSha256)
+            }) { graph, _ -> graph }.also { completed = true }
+        } finally {
+            if (!completed) emitter.abort()
+        }
+    }
+
     /**
      * Stream immutable snapshots of the exact bodies this invocation analyses, including
      * admitted dependency bodies, then return the same graph with final evidence. This never
@@ -396,7 +425,8 @@ class JavaProjectLoader(
 
     @Suppress("TooGenericExceptionCaught") // Callback/VM failures must preserve their cause while releasing a failed build.
     private fun <T> loadGraph(
-        path: Path, delivery: FoldedBodyDelivery?, complete: (Graph, FoldReport?) -> T
+        path: Path, delivery: FoldedBodyDelivery?, capture: ((InputLocations) -> JvmProducerFacts)? = null,
+        complete: (Graph, FoldReport?) -> T
     ): T {
         bodyInterceptionFallbackCount = 0
         val folding = config.folding?.let { ConstantFolding(it.rules) }
@@ -411,11 +441,19 @@ class JavaProjectLoader(
             )
         }
         val inputLocations = createInputLocations(path, folding, tracking)
-        val view = createJavaView(inputLocations.locations)
-
-        val resourceAccessor = ArchiveResourceAccessor.create(path, inputLocations.dexApi)
-        val builder = graphBuilderFactory()
+        var resourceAccessor: ArchiveResourceAccessor? = null
+        var builder: FullGraphBuilder? = null
         try {
+            val view = createJavaView(inputLocations.locations)
+
+            resourceAccessor = ArchiveResourceAccessor.create(path, inputLocations.dexApi,
+                inputLocations.members.mapNotNull { (location, member) ->
+                    if (member.kind == "zip-entry") {
+                        inputLocations.sources.getValue(location) to (location as ParsedClassLocation).path
+                    } else null
+                },
+                inputLocations.extractionDirectory)
+            builder = graphBuilderFactory()
             val adapter = SootUpAdapter(
                 view, config,
                 resourceAccessor = resourceAccessor,
@@ -427,6 +465,7 @@ class JavaProjectLoader(
                 graphBuilder = builder,
                 preFoldOrdinals = folding?.let { it::ordinalsBeforeFolding } ?: { null }
             )
+            adapter.producerFacts = capture?.invoke(inputLocations)
             if (delivery != null) {
                 adapter.bodyDelivery = delivery
                 adapter.methodFoldObservation = { signature -> folding?.observation(signature) }
@@ -439,11 +478,16 @@ class JavaProjectLoader(
             }
             val report = folding?.report()
             if (report != null) config.folding?.onReport?.invoke(report)
+            // All observations are materialized. Resources retain their own archive handles.
+            if (inputLocations.extractionDirectory != null) inputLocations.locations.forEach { it.close() }
+            resourceAccessor.transferTo(graph)
             return complete(graph, report)
         } catch (failure: Throwable) {
             suppressCleanupFailure(failure) { (builder as? MmapGraphBuilder)?.abort() }
-            suppressCleanupFailure(failure) { resourceAccessor.close() }
             inputLocations.locations.forEach { location -> suppressCleanupFailure(failure) { location.close() } }
+            suppressCleanupFailure(failure) {
+                resourceAccessor?.close() ?: inputLocations.extractionDirectory?.toFile()?.deleteRecursively()
+            }
             throw failure
         }
     }
@@ -460,6 +504,7 @@ class JavaProjectLoader(
     private fun singleArtifactSource(path: Path): String? =
         when {
             path.isDirectory() -> null
+            path.extension.equals("aar", ignoreCase = true) -> null
             isSpringBootJar(path) -> null
             isWarFile(path) -> null
             else -> path.fileName.toString()
@@ -470,7 +515,7 @@ class JavaProjectLoader(
             return true
         }
         val ext = path.extension.lowercase()
-        return ext in listOf(JAR_EXTENSION_NAME, WAR_EXTENSION_NAME, ZIP_EXTENSION_NAME, APK_EXTENSION_NAME)
+        return ext in listOf(JAR_EXTENSION_NAME, WAR_EXTENSION_NAME, ZIP_EXTENSION_NAME, APK_EXTENSION_NAME, "aar")
     }
 
     private fun createInputLocations(
@@ -485,6 +530,7 @@ class JavaProjectLoader(
                     warn(message)
                 }, ::log, tracking
             )
+            path.extension.equals("aar", ignoreCase = true) -> createAarInputLocations(path)
             isSpringBootJar(path) -> createSpringBootInputLocations(path)
             isWarFile(path) -> createWarInputLocations(path)
             else -> {
@@ -508,6 +554,7 @@ class JavaProjectLoader(
     private fun createDirectoryInputLocations(path: Path): InputLocations {
         val locations = mutableListOf<AnalysisInputLocation>()
         val sources = mutableMapOf<AnalysisInputLocation, String>()
+        val members = mutableMapOf<AnalysisInputLocation, InputMember>()
         if (containsLooseClassFiles(path)) {
             locations.addInputLocation(path.fileName.toString(), sources, path, SourceType.Application)
         }
@@ -524,9 +571,11 @@ class JavaProjectLoader(
             val isApplicationJar = jarContainsIncludedPackages(jarPath)
             if (isApplicationJar) {
                 locations.addInputLocation(relativeJar, sources, jarPath, SourceType.Application)
+                    .let { members[it] = InputMember("directory-member", relativeJar) }
                 log("  + Loading application JAR from directory: $relativeJar")
             } else if (config.includeLibraries && matchesLibraryFilter(jarPath.fileName.toString())) {
                 locations.addInputLocation(relativeJar, sources, jarPath, SourceType.Library)
+                    .let { members[it] = InputMember("directory-member", relativeJar) }
                 log("  + Loading library JAR from directory: $relativeJar")
             }
         }
@@ -535,7 +584,7 @@ class JavaProjectLoader(
             locations.addInputLocation(path.fileName.toString(), sources, path, SourceType.Application)
         }
 
-        return InputLocations(locations, sources)
+        return InputLocations(locations, sources, members = members)
     }
 
     private fun containsLooseClassFiles(path: Path): Boolean {
@@ -580,9 +629,9 @@ class JavaProjectLoader(
         val sources = mutableMapOf<AnalysisInputLocation, String>()
         val tempDir = Files.createTempDirectory("graphite-springboot")
         var artifactOrder: List<String> = emptyList()
-        var completed = false
+        val members = mutableMapOf<AnalysisInputLocation, InputMember>()
 
-        try {
+        assemblingArchive(locations, tempDir) {
             ZipFile(path.toFile()).use { zip ->
                 artifactOrder = springBootClasspathOrder(zip)
                 // Extract Spring Boot application classes.
@@ -592,21 +641,20 @@ class JavaProjectLoader(
                 extractArchiveClasses(zip, JavaArchiveLayout.BOOT_INF_CLASSES, classesDir)
 
                 locations.addInputLocation(JavaArchiveLayout.BOOT_INF_CLASSES, sources, classesDir, SourceType.Application)
+                    .let { members[it] = InputMember("zip-class-prefix", JavaArchiveLayout.BOOT_INF_CLASSES) }
 
                 // Optionally include libraries
                 val nested = if (config.includeLibraries) {
                     NestedArchiveLibraries(::matchesLibraryFilter, ::jarInScope, ::log).springBoot(zip, tempDir, artifactOrder)
                 } else emptyList()
-                nested.forEach { (jarName, targetFile) ->
-                    locations.addInputLocation(jarName, sources, targetFile, SourceType.Library)
+                nested.forEach { member ->
+                    locations.addMember(member, SourceType.Library, sources, members)
                 }
             }
-            completed = true
-        } finally {
-            if (!completed) tempDir.toFile().deleteRecursively()
         }
 
-        return InputLocations(locations, sources, artifactOrder = artifactOrder)
+        return InputLocations(locations, sources, artifactOrder = artifactOrder.map { it.substringAfterLast('/') },
+            members = members, extractionDirectory = tempDir)
     }
 
     /**
@@ -620,9 +668,9 @@ class JavaProjectLoader(
         val locations = mutableListOf<AnalysisInputLocation>()
         val sources = mutableMapOf<AnalysisInputLocation, String>()
         val tempDir = Files.createTempDirectory("graphite-war")
-        var completed = false
+        val members = mutableMapOf<AnalysisInputLocation, InputMember>()
 
-        try {
+        assemblingArchive(locations, tempDir) {
             ZipFile(path.toFile()).use { zip ->
                 // Extract WAR application classes.
                 val classesDir = tempDir.resolve("classes")
@@ -632,21 +680,64 @@ class JavaProjectLoader(
 
                 log("Extracted $classFileCount class files from ${JavaArchiveLayout.WEB_INF_CLASSES}")
                 locations.addInputLocation(JavaArchiveLayout.WEB_INF_CLASSES, sources, classesDir, SourceType.Application)
+                    .let { members[it] = InputMember("zip-class-prefix", JavaArchiveLayout.WEB_INF_CLASSES) }
 
                 // Optionally include libraries
                 val nested = if (config.includeLibraries) {
                     NestedArchiveLibraries(::matchesLibraryFilter, ::jarInScope, ::log).war(zip, tempDir)
                 } else emptyList()
-                nested.forEach { (jarName, targetFile) ->
-                    locations.addInputLocation(jarName, sources, targetFile, SourceType.Library)
+                nested.forEach { member ->
+                    locations.addMember(member, SourceType.Library, sources, members)
                 }
             }
-            completed = true
-        } finally {
-            if (!completed) tempDir.toFile().deleteRecursively()
         }
 
-        return InputLocations(locations, sources)
+        return InputLocations(locations, sources, members = members, extractionDirectory = tempDir)
+    }
+
+    private fun createAarInputLocations(path: Path): InputLocations {
+        val locations = mutableListOf<AnalysisInputLocation>()
+        val sources = mutableMapOf<AnalysisInputLocation, String>()
+        val members = mutableMapOf<AnalysisInputLocation, InputMember>()
+        val temp = Files.createTempDirectory("graphite-aar")
+        assemblingArchive(locations, temp) {
+            ZipFile(path.toFile()).use { zip ->
+                val archiveInputs = aarMembers(zip, temp)
+                archiveInputs.forEach { (member, type) -> locations.addMember(member, type, sources, members) }
+            }
+        }
+        return InputLocations(locations, sources, members = members, extractionDirectory = temp)
+    }
+
+    @Suppress("TooGenericExceptionCaught") // Release only resources acquired before the failing input and retain its cause.
+    private inline fun assemblingArchive(locations: List<AnalysisInputLocation>, directory: Path, assemble: () -> Unit) {
+        try {
+            assemble()
+        } catch (failure: Throwable) {
+            locations.forEach { location -> suppressCleanupFailure(failure) { location.close() } }
+            suppressCleanupFailure(failure) { directory.toFile().deleteRecursively() }
+            throw failure
+        }
+    }
+
+    private fun aarMembers(zip: ZipFile, temp: Path): List<Pair<ArchiveMember, SourceType>> = buildList {
+        val primary = zip.entries().asSequence().withIndex().filter { it.value.name == "classes.jar" }.toList()
+        require(primary.size <= 1) { "Ambiguous AAR classes.jar" }
+        primary.singleOrNull()?.let { (ordinal, entry) ->
+            add(NestedArchiveLibraries.extract(zip, temp, ordinal, entry) to SourceType.Application)
+        }
+        if (config.includeLibraries) {
+            val selected = NestedArchiveLibraries(::matchesLibraryFilter, ::jarInScope, ::log).libraries(zip, temp, "libs/")
+            selected.forEach { add(it to SourceType.Library) }
+        }
+    }
+
+    private fun MutableList<AnalysisInputLocation>.addMember(
+        member: ArchiveMember, type: SourceType, sources: MutableMap<AnalysisInputLocation, String>,
+        members: MutableMap<AnalysisInputLocation, InputMember>
+    ) {
+        val location = addInputLocation(member.name, sources, member.extracted, type)
+        members[location] = InputMember("zip-entry", member.path, member.ordinal)
     }
 
     private fun MutableList<AnalysisInputLocation>.addInputLocation(
@@ -654,10 +745,11 @@ class JavaProjectLoader(
         sources: MutableMap<AnalysisInputLocation, String>,
         path: Path,
         sourceType: SourceType
-    ) {
+    ): AnalysisInputLocation {
         val location = inputLocation(path, sourceType)
         add(location)
         sources[location] = sourceName
+        return location
     }
 
     private fun log(message: String) {

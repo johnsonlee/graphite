@@ -51,7 +51,7 @@ class PersistedCallSiteRecoveryTest : GraphStoreTestFixture() {
         try {
             System.setProperty(property, "true")
             GraphStore.save(graph, dir)
-            val indexFile = dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)
+            val indexFile = dir.graphFile(GraphStore.CALL_SITE_STRING_INDEX_FILE)
             val validIndex = Files.readAllBytes(indexFile)
             unsealGraph(dir)
             Files.write(indexFile, validIndex + byteArrayOf(1))
@@ -153,8 +153,8 @@ class PersistedCallSiteRecoveryTest : GraphStoreTestFixture() {
             GraphStore.save(graphWithTargetAt(0), graphADir)
             GraphStore.save(graphWithTargetAt(1), graphBDir)
             Files.copy(
-                graphADir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE),
-                graphBDir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE),
+                graphADir.graphFile(GraphStore.CALL_SITE_STRING_INDEX_FILE),
+                graphBDir.graphFile(GraphStore.CALL_SITE_STRING_INDEX_FILE),
                 java.nio.file.StandardCopyOption.REPLACE_EXISTING)
                 unsealGraph(graphBDir)
 
@@ -219,9 +219,9 @@ class PersistedCallSiteRecoveryTest : GraphStoreTestFixture() {
         try {
             System.clearProperty(property)
             GraphStore.save(graph, dir, compressionThreads = 2, prepareCallSiteStringIndex = true)
-            assertTrue(Files.isRegularFile(dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)))
-            Files.delete(dir.resolve(StringTable.CONTENT_IDENTITY_FILE_NAME))
-            Files.delete(dir.resolve(CALL_SITE_STRING_CONTENT_IDENTITY_FILE))
+            assertTrue(Files.isRegularFile(dir.graphFile(GraphStore.CALL_SITE_STRING_INDEX_FILE)))
+            Files.delete(dir.graphFile(StringTable.CONTENT_IDENTITY_FILE_NAME))
+            Files.delete(dir.graphFile(CALL_SITE_STRING_CONTENT_IDENTITY_FILE))
             unsealGraph(dir)
             val loaded = GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph
             try {
@@ -441,7 +441,7 @@ class PersistedCallSiteRecoveryTest : GraphStoreTestFixture() {
         try {
             System.setProperty(property, "true")
             GraphStore.save(graph, dir)
-            assertTrue(Files.isRegularFile(dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)))
+            assertTrue(Files.isRegularFile(dir.graphFile(GraphStore.CALL_SITE_STRING_INDEX_FILE)))
             blocker = MappedCallSiteStringIndexMemoryBudget.tryReserve(MappedCallSiteStringIndexMemoryBudget.maxBytes - retainedBefore)
             assertNotNull(blocker)
             val loaded = GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph

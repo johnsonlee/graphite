@@ -159,15 +159,15 @@ class GraphLoaderTest : GraphStoreTestFixture() {
         val dir = Files.createTempDirectory("webgraph-lazy-backward-test")
         try {
             GraphStore.save(graph, dir)
-            assertFalse(Files.exists(dir.resolve("backward.graph")))
-            assertFalse(Files.exists(dir.resolve("backward.properties")))
+            assertFalse(Files.exists(dir.graphFile("backward.graph")))
+            assertFalse(Files.exists(dir.graphFile("backward.properties")))
 
             val nodeWithIncoming = graph.nodes(Node::class.java).first { graph.incoming(it.id).any() }
             val loaded = GraphStore.loadMapped(dir)
             try {
                 assertEquals(graph.incoming(nodeWithIncoming.id).count(), loaded.incoming(nodeWithIncoming.id).count())
-                assertTrue(Files.exists(dir.resolve("backward.graph")))
-                assertTrue(Files.exists(dir.resolve("backward.properties")))
+                assertTrue(Files.exists(dir.graphFile("backward.graph")))
+                assertTrue(Files.exists(dir.graphFile("backward.properties")))
             } finally {
                 (loaded as Closeable).close()
             }
@@ -189,7 +189,7 @@ class GraphLoaderTest : GraphStoreTestFixture() {
         val dir = Files.createTempDirectory("webgraph-idempotent-index-test")
         try {
             GraphStore.save(graph, dir)
-            val indexFile = dir.resolve("graph.nodeindex")
+            val indexFile = dir.graphFile("graph.nodeindex")
             assertTrue(Files.exists(indexFile), "Index file should exist after save")
             val sizeAfterSave = Files.size(indexFile)
 
@@ -245,7 +245,7 @@ class GraphLoaderTest : GraphStoreTestFixture() {
         try {
             GraphStore.save(graph, dir)
             // Delete node index
-            Files.delete(dir.resolve("graph.nodeindex"))
+            Files.delete(dir.graphFile("graph.nodeindex"))
             unsealGraph(dir)
             assertFailsWith<IllegalArgumentException> { GraphStore.loadMapped(dir) }
         } finally {

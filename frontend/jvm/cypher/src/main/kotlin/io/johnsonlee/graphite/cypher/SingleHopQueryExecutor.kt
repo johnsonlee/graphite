@@ -53,7 +53,7 @@ internal class SingleHopQueryExecutor(
         val nodeClass = resolveNodeClass(query.source.labels)
         if (query.limit <= 0 || nodeClass == null) return CypherResult(query.columns, emptyList())
         val rows = mutableListOf<Map<String, Any?>>()
-        for (value in graphAccess.nodeCandidates(nodeClass)) {
+        for (value in graphAccess.nodeCandidates(nodeClass, forExpansion = true)) {
             val cursor = if (nodeMatcher.matchesNodeConstraints(value, query.source, emptyMap())) graphAccess.nodeCursor(value) else null
             if (cursor != null && appendSource(query, cursor, rows)) break
         }
@@ -76,10 +76,17 @@ internal class SingleHopQueryExecutor(
 
     private fun targetBindings(query: Query, source: NodeCursor, bindings: Map<String, Any?>, edge: EdgeCursor): Map<String, Any?>? {
         val relationship = query.relationship
-        if (!relationshipMatcher.matchesRelConstraints(edge.edge, relationship, bindings)) return null
-        val targetId = graphAccess.resolveTargetId(edge.edge, source.node.id, relationship.direction)
-        return graphAccess.trackedNode(source.source.graph, targetId)?.let { node ->
-            nodeMatcher.matchTargetNode(query.target, graphAccess.nodeValue(source.source, node), bindings)?.toMutableMap()?.apply {
+        if (!matchesEdgeTypes(edge.edge, relationship.types)) return null
+        val targetId = graphAccess.resolveTargetId(edge.edge, source.id, relationship.direction)
+        val graph = source.source.graph
+        source.checkFrame()
+        val checked = graph.persistedEndpoint(targetId, context.workTracker)
+        val target = if (relationshipMatcher.matchesProperties(edge.edge, relationship, bindings)) {
+            if (context.workTrackingEnabled) context.workTracker?.consume()
+            checked ?: graph.node(targetId)?.asEndpoint()
+        } else null
+        return target?.let { node ->
+            nodeMatcher.matchTargetNode(query.target, graphAccess.endpointValue(source.source, node), bindings)?.toMutableMap()?.apply {
                 if (relationship.variable != null) {
                     this[relationship.variable] = edge.value
                     rowOperations.addProvenance(this, edge.value)

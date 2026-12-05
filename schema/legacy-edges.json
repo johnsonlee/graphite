@@ -1,0 +1,40 @@
+{
+  "layouts": {
+    "v2": {"versions": [1, 2], "familyBits": 2, "kindBits": 4, "virtualBit": 6, "dynamicBit": 7},
+    "v3": {"versions": [3], "familyBits": 3, "kindBits": 4, "virtualBit": 3, "dynamicBit": 4}
+  },
+  "cypherPropertiesV1": ["kind", "virtual", "dynamic"],
+  "comparisonOperators": ["EQ", "NE", "LT", "GE", "GT", "LE"],
+  "families": [
+    {
+      "tag": 0, "name": "DataFlow", "edgeClass": "DataFlowEdge", "meaning": "Stored directed value-flow arc.",
+      "cypherType": "DATAFLOW", "aliases": ["DATA_FLOW"], "kindEnum": "DataFlowKind", "rustKinds": "DATAFLOW_KINDS",
+      "kinds": ["ASSIGN", "PARAMETER_PASS", "RETURN_VALUE", "FIELD_STORE", "FIELD_LOAD", "ARRAY_STORE", "ARRAY_LOAD", "CAST", "PHI"],
+      "kindDescriptions": ["Direct assignment", "Argument passed to parameter", "Value returned from method", "Value stored to field", "Value loaded from field", "Value stored to array", "Value loaded from array", "Type cast", "SSA phi node merge"],
+      "fields": ["kind"]
+    },
+    {
+      "tag": 1, "name": "Call", "edgeClass": "CallEdge", "meaning": "Stored directed call arc with its independent virtual and dynamic flags.",
+      "cypherType": "CALL", "aliases": [], "fields": ["virtual", "dynamic"]
+    },
+    {
+      "tag": 2, "name": "Type", "edgeClass": "TypeEdge", "meaning": "Stored directed type relationship.",
+      "cypherType": "TYPE", "aliases": [], "kindEnum": "TypeRelation", "rustKinds": "TYPE_KINDS",
+      "kinds": ["EXTENDS", "IMPLEMENTS"], "fields": ["kind"]
+    },
+    {
+      "tag": 3, "name": "ControlFlow", "edgeClass": "ControlFlowEdge", "meaning": "Stored directed control-flow arc, including its branch comparison when supplied.",
+      "cypherType": "CONTROL_FLOW", "aliases": ["CONTROLFLOW"], "kindEnum": "ControlFlowKind", "rustKinds": "CONTROL_FLOW_KINDS",
+      "kinds": ["SEQUENTIAL", "BRANCH_TRUE", "BRANCH_FALSE", "SWITCH_CASE", "SWITCH_DEFAULT", "EXCEPTION", "RETURN"],
+      "fields": ["kind", "comparison"]
+    },
+    {
+      "tag": 4, "name": "Resource", "edgeClass": "ResourceEdge", "meaning": "Stored directed relationship between a resource and a graph node.",
+      "cypherType": "RESOURCE", "aliases": [], "kindEnum": "ResourceRelation", "rustKinds": "RESOURCE_KINDS",
+      "kinds": ["OPENS", "LOADS", "BUNDLE_CANDIDATE", "LOOKUP", "ENUMERATES"],
+      "kindDescriptions": ["Resource file to opening call site", "Resource file to loader or parser call site", "ResourceBundle candidate resolution", "Resource file lookup by a call site or field", "Key enumeration by a call site"],
+      "relationshipTypes": ["RESOURCE_OPEN", "RESOURCE_LOAD", "RESOURCE_BUNDLE_CANDIDATE", "RESOURCE_LOOKUP", "RESOURCE_KEYS"],
+      "fields": ["kind"]
+    }
+  ]
+}

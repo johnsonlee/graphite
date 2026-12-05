@@ -24,6 +24,7 @@ const MAX_ORDERED_ROWS: usize = 65_536;
 
 pub(super) struct OrderedPropertyPlan {
     property: usize,
+    projected_fields: [bool; CALL_SITE_PROPERTY_NAMES.len()],
     descending: bool,
     projections: Vec<String>,
     columns: Vec<String>,
@@ -109,6 +110,8 @@ impl OrderedPropertyPlan {
                 .then(|| key.to_owned())
             })
             .collect::<Option<Vec<_>>>()?;
+        let projected_fields = CALL_SITE_PROPERTY_NAMES
+            .map(|field| projections.iter().any(|projection| projection == field));
         let literal = |expr: &Expr| match expr {
             Expr::Literal(Literal::Int(n)) => usize::try_from(*n).ok(),
             _ => None,
@@ -123,6 +126,7 @@ impl OrderedPropertyPlan {
         }
         Some(Self {
             property: property_index,
+            projected_fields,
             descending: order.descending,
             projections,
             columns,
@@ -137,15 +141,30 @@ impl OrderedPropertyPlan {
         // sources must fall back to the matcher as one complete query.
         let mut cursors = Vec::new();
         for (source, entry) in ex.sources.iter().enumerate() {
-            if entry.graph.count_by_tag(TAG_CALL_SITE_NODE) == 0 {
+            let inventory = entry.inventory(ex, Some(&[TAG_CALL_SITE_NODE]))?;
+            if !inventory.current_unique {
+                return Ok(None);
+            }
+            if inventory.occurrences == 0 {
                 continue;
             }
-            let Some(index) = entry
-                .graph
-                .validated_ordered_call_site(self.property, || ex.cancel.check())?
+            let Some(index) =
+                ex.validated_ordered_call_site(&entry.graph, self.property, || ex.cancel.check())?
             else {
                 return Ok(None);
             };
+            // RETURN evaluates explicit projections before ordering. Prove the
+            // other selected scalar columns before omitting their losing rows.
+            for (field, projected) in self.projected_fields.into_iter().enumerate() {
+                if projected
+                    && field != self.property
+                    && ex
+                        .validated_ordered_call_site(&entry.graph, field, || ex.cancel.check())?
+                        .is_none()
+                {
+                    return Ok(None);
+                }
+            }
             let Some(values) = index.property_values(self.property, self.descending) else {
                 return Ok(None);
             };
@@ -180,6 +199,7 @@ impl OrderedPropertyPlan {
                     source: head.source as u32,
                     id: head.node,
                 };
+                ex.reference_kind(node)?;
                 let mut row = Row::with_capacity(self.columns.len() + usize::from(ex.cross));
                 for (name, key) in self.columns.iter().zip(&self.projections) {
                     row.insert(name.clone(), ex.node_property(node, key));

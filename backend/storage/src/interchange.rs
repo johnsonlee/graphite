@@ -6,8 +6,14 @@
 //! and conflicting labels/flags on one endpoint pair are rejected before writing;
 //! this importer never chooses one relation and discards another. Declaration
 //! generic types are not emitted for dynamically typed JavaScript artifacts.
-use crate::graph::{CONTROL_FLOW_KINDS, DATAFLOW_KINDS, TYPE_KINDS};
+mod dataset;
+pub use dataset::export_dataset_json;
+mod generated_nodes;
+mod node_fields;
+use crate::graph::{Edge, EdgeFamily};
 use crate::io::*;
+use generated_nodes::InputNode;
+use node_fields::{FieldWriter, JsonNodeFields};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -19,6 +25,8 @@ pub enum ImportError {
     Json(#[from] serde_json::Error),
     #[error("invalid frontend interchange: {0}")]
     Invalid(String),
+    #[error(transparent)]
+    Facts(#[from] crate::facts::FactError),
     #[error("persisting frontend graph: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -37,59 +45,6 @@ struct Record {
     id: u32,
     #[serde(flatten)]
     node: InputNode,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "kind", deny_unknown_fields)]
-enum InputNode {
-    IntConstant {
-        value: i32,
-    },
-    StringConstant {
-        value: String,
-    },
-    DoubleConstant {
-        value: f64,
-    },
-    BooleanConstant {
-        value: bool,
-    },
-    NullConstant,
-    /// A class literal; `value` is the JVM type descriptor (`Lsample/Payload;`, `[I`).
-    ClassConstant {
-        value: String,
-    },
-    #[serde(rename_all = "camelCase")]
-    LocalVariable {
-        name: String,
-        var_type: String,
-        method: Method,
-    },
-    #[serde(rename_all = "camelCase")]
-    Field {
-        declaring_class: String,
-        name: String,
-        field_type: String,
-        is_static: bool,
-    },
-    #[serde(rename_all = "camelCase")]
-    Parameter {
-        index: i32,
-        param_type: String,
-        method: Method,
-    },
-    #[serde(rename_all = "camelCase")]
-    Return {
-        method: Method,
-        actual_type: Option<String>,
-    },
-    CallSite {
-        caller: Method,
-        callee: Method,
-        line: Option<i32>,
-        receiver: Option<u32>,
-        arguments: Vec<u32>,
-    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -115,6 +70,10 @@ struct ClassOrigin {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct InputGraph {
     version: u32,
+    #[serde(default, deserialize_with = "present")]
+    required_capabilities: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "present")]
+    facts: Option<dataset::Dataset>,
     methods: Vec<Method>,
     nodes: Vec<Record>,
     edges: Vec<InputEdge>,
@@ -281,30 +240,66 @@ struct TypeSupertypes {
     supertypes: Vec<String>,
 }
 
+// Missing optional extension keys are valid in v1; explicitly null extensions are malformed.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 /// Validate a frontend JSON document, then create a new graph directory.
 /// Existing destinations are never overwritten. Invalid input creates no files;
 /// an I/O error removes the incomplete directory created by this invocation.
 pub fn import_json(reader: impl Read, output: &Path) -> Result<(), ImportError> {
+    import_json_with_dependencies(reader, output, &[])
+}
+
+/// Bind producer-local references to the staged base. External scopes must come from
+/// explicitly supplied, content-bound snapshots; the document cannot select file paths.
+pub fn import_json_with_dependencies(
+    reader: impl Read,
+    output: &Path,
+    dependencies: &[&crate::facts::FactStore],
+) -> Result<(), ImportError> {
     let graph: InputGraph = serde_json::from_reader(reader)?;
     validate(&graph)?;
     let files = encode(&graph)?;
     std::fs::create_dir(output)?;
-    let result = files
-        .into_iter()
-        .try_for_each(|(name, bytes)| std::fs::write(output.join(name), bytes))
-        .and_then(|()| crate::manifest::GraphManifest::write_dir(output).map(|_| ()));
+    let result = (|| {
+        for (name, bytes) in files {
+            std::fs::write(output.join(name), bytes)?;
+        }
+        if let Some(facts) = graph.facts {
+            facts.write(output, graph.version, dependencies)?;
+        }
+        crate::manifest::GraphManifest::write_dir(output)?;
+        Ok(())
+    })();
     if result.is_err() {
         let _ = std::fs::remove_dir_all(output);
     }
-    result.map_err(ImportError::Io)
+    result
 }
 
 fn invalid(message: impl Into<String>) -> ImportError {
     ImportError::Invalid(message.into())
 }
 fn validate(g: &InputGraph) -> Result<(), ImportError> {
-    if g.version != 1 {
-        return Err(invalid(format!("unsupported version {}", g.version)));
+    match (g.version, g.required_capabilities.as_deref(), &g.facts) {
+        (1, None, None) => {}
+        (2, Some([cap]), Some(_)) if cap == dataset::CAPABILITY => {}
+        (3, Some([cap]), Some(_)) if cap == dataset::QUALIFIED_CAPABILITY => {}
+        (2, _, _) => {
+            return Err(invalid(
+                "version 2 requires the graphite.dataset/1 capability and its facts dataset",
+            ))
+        }
+        _ => {
+            return Err(invalid(format!(
+                "unsupported version {} or its required extensions",
+                g.version
+            )))
+        }
     }
     if g.nodes.len() > (i32::MAX as usize - 8) / 8
         || g.edges.len() > i32::MAX as usize
@@ -385,18 +380,19 @@ fn edge_description(e: &InputEdge) -> String {
 
 fn edge_label(e: &InputEdge) -> Result<u8, ImportError> {
     if e.kind == "CALL" {
-        return Ok(1 | (u8::from(e.is_virtual) << 3) | (u8::from(e.is_dynamic) << 4));
+        return Ok(Edge::v3_call_label(e.is_virtual, e.is_dynamic));
     }
     if e.is_virtual || e.is_dynamic {
         return Err(invalid("call flags on non-CALL edge"));
     }
-    for (family, kinds) in [
-        (0, DATAFLOW_KINDS.as_slice()),
-        (2, TYPE_KINDS.as_slice()),
-        (3, CONTROL_FLOW_KINDS.as_slice()),
+    // JSON v1's input vocabulary covers only these kind-bearing families.
+    for family in [
+        EdgeFamily::DataFlow,
+        EdgeFamily::Type,
+        EdgeFamily::ControlFlow,
     ] {
-        if let Some(kind) = kinds.iter().position(|&k| k == e.kind) {
-            return Ok(family | ((kind as u8) << 3));
+        if let Some(label) = Edge::v3_kind_label(family, &e.kind) {
+            return Ok(label);
         }
     }
     Err(invalid(format!("unknown edge kind {}", e.kind)))
@@ -409,23 +405,20 @@ fn signed(out: &mut Vec<u8>, n: i32) {
     out.extend(n.to_be_bytes());
 }
 fn header(magic: i32, count: usize) -> Vec<u8> {
-    let mut out = (magic | 3).to_be_bytes().to_vec();
+    let mut out = (magic | i32::from(CURRENT_FORMAT_VERSION))
+        .to_be_bytes()
+        .to_vec();
     int(&mut out, count);
     out
 }
-fn collect_method_strings<'a>(m: &'a Method, strings: &mut HashSet<&'a str>) {
-    strings.extend([m.declaring_class.as_str(), &m.name, &m.return_type]);
-    strings.extend(m.parameter_types.iter().map(String::as_str));
-}
-
 fn graph_strings(g: &InputGraph) -> HashSet<&str> {
     let mut strings = HashSet::new();
     // Generated from the schema beside the writer of the same fields (`interchange_generated.rs`).
     for record in &g.nodes {
-        collect_input_strings(&record.node, &mut strings);
+        record.node.visit(&mut strings);
     }
     for m in &g.methods {
-        collect_method_strings(m, &mut strings);
+        strings.method(m);
     }
     for origin in &g.class_origins {
         strings.extend([origin.class_name.as_str(), &origin.origin]);
@@ -435,16 +428,6 @@ fn graph_strings(g: &InputGraph) -> HashSet<&str> {
         strings.extend(entry.supertypes.iter().map(String::as_str));
     }
     strings
-}
-
-fn method(out: &mut Vec<u8>, m: &Method, dictionary: &HashMap<&str, usize>) {
-    int(out, dictionary[m.declaring_class.as_str()]);
-    int(out, dictionary[m.name.as_str()]);
-    int(out, m.parameter_types.len());
-    for p in &m.parameter_types {
-        int(out, dictionary[p.as_str()]);
-    }
-    int(out, dictionary[m.return_type.as_str()]);
 }
 
 type EncodedFiles = Vec<(&'static str, Vec<u8>)>;
@@ -487,9 +470,6 @@ fn encode_dictionary(
     Ok((dictionary, encode_strings(&encoded, total)))
 }
 
-// `input_tag` and `encode_input_fields`: the record of each `InputNode`, generated from the schema.
-include!("interchange_generated.rs");
-
 fn encode(g: &InputGraph) -> Result<EncodedFiles, ImportError> {
     let (dictionary, string_file) = encode_dictionary(graph_strings(g))?;
     let sid = |out: &mut Vec<u8>, s: &str| int(out, dictionary[s]);
@@ -500,14 +480,17 @@ fn encode(g: &InputGraph) -> Result<EncodedFiles, ImportError> {
     for record in &g.nodes {
         let start = data.len() as i64;
         offsets.extend((start + 1).to_be_bytes());
-        let tag = input_tag(&record.node);
+        let tag = record.node.tag();
         tags[tag as usize].push(record.id);
         index.extend(record.id.to_be_bytes());
         index.push(tag);
         index.extend(start.to_be_bytes());
         data.extend(record.id.to_be_bytes());
         data.push(tag);
-        encode_input_fields(&mut data, &record.node, &dictionary);
+        record.node.visit(&mut FieldWriter {
+            out: &mut data,
+            dictionary: &dictionary,
+        });
     }
     let mut type_index = header(MAGIC_TYPEINDEX, tags.len());
     let mut at = 8 + tags.len() * 13;
@@ -524,7 +507,11 @@ fn encode(g: &InputGraph) -> Result<EncodedFiles, ImportError> {
     }
     let mut metadata = header(MAGIC_METADATA, g.methods.len());
     for m in &g.methods {
-        method(&mut metadata, m, &dictionary);
+        FieldWriter {
+            out: &mut metadata,
+            dictionary: &dictionary,
+        }
+        .method(m);
     }
     // Supertypes as given, subtypes as their inverse, both in a fixed order; no enums.
     let mut subtypes: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
@@ -774,7 +761,7 @@ mod tests {
     #[test]
     fn the_committed_importer_graph_is_what_the_importer_writes() {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-        let committed = fixtures.join("importer-graph");
+        let committed = fixtures.join("importer-graph-v4");
         let temp = Temp::new();
         let written = temp.0.join("graph");
         let json = std::fs::read(fixtures.join("importer-graph.json")).unwrap();
@@ -1022,7 +1009,7 @@ mod tests {
 
     fn assert_graph(g: &Graph) {
         assert_eq!(g.node_count(), 10);
-        assert_eq!(g.node_version(), 3);
+        assert_eq!(g.node_version(), CURRENT_FORMAT_VERSION);
         assert!(g.declared_types().is_none());
         assert!(g.declared_types_error().is_none());
         assert_eq!(g.forward.neighbors(3), (&[0, 3, 4][..], &[0, 17, 0][..]));
@@ -1146,6 +1133,61 @@ mod tests {
         assert!(
             matches!(crate::Graph::load(&dir), Err(crate::GraphError::TooManyEdges(n)) if n == overflow)
         );
+    }
+
+    #[test]
+    fn common_format_boundary_preserves_constants_and_rejects_unknown_future() {
+        let tmp = Temp::new();
+        let dir = tmp.0.join("saved");
+        let input = json!({"version":1,"methods":[],"nodes":[
+            {"id":0,"kind":"StringConstant","value":"text"},
+            {"id":1,"kind":"IntConstant","value":42},
+            {"id":2,"kind":"ClassConstant","value":"example/Type"}
+        ],"edges":[]});
+        import_json(input.to_string().as_bytes(), &dir).unwrap();
+        for (name, magic) in [
+            ("graph.nodedata", MAGIC_NODEDATA),
+            ("graph.nodeoffsets", MAGIC_NODEOFFSETS),
+            ("graph.nodeindex", MAGIC_NODEINDEX),
+            ("graph.typeindex", MAGIC_TYPEINDEX),
+            ("graph.metadata", MAGIC_METADATA),
+        ] {
+            let bytes = std::fs::read(dir.join(name)).unwrap();
+            assert_eq!(check_header(read_i32_at(&bytes, 0), magic), Some(4));
+        }
+        let archive = tmp.0.join("saved.graphite");
+        crate::container::pack(&dir, &archive).unwrap();
+        for path in [&dir, &archive] {
+            let graph = Graph::load(path).unwrap();
+            assert_eq!(graph.node_count(), 3);
+            let NodeKind::StringConstant(text) = graph.node(0).unwrap().kind else {
+                panic!("StringConstant expected");
+            };
+            assert_eq!(graph.str(text), "text");
+            assert_eq!(graph.node(1).unwrap().kind, NodeKind::IntConstant(42));
+            let NodeKind::ClassConstant(class) = graph.node(2).unwrap().kind else {
+                panic!("ClassConstant expected");
+            };
+            assert_eq!(graph.str(class), "example/Type");
+        }
+        // A valid seal must not make an unsupported common format admissible.
+        let path = dir.join("graph.nodedata");
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[3] = 5;
+        std::fs::write(path, bytes).unwrap();
+        crate::manifest::GraphManifest::write_dir(&dir).unwrap();
+        let future = tmp.0.join("future.graphite");
+        crate::container::pack(&dir, &future).unwrap();
+        for path in [&dir, &future] {
+            assert!(matches!(
+                Graph::load(path),
+                Err(crate::GraphError::BadVersion(5, "graph.nodedata"))
+            ));
+        }
+        let legacy = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/importer-graph");
+        let graph = Graph::load(&legacy).unwrap();
+        assert_eq!(graph.node_version(), 3);
+        assert_eq!(graph.node_count(), 11);
     }
 
     #[test]
@@ -1344,7 +1386,7 @@ mod tests {
 
     #[test]
     fn every_edge_kind_round_trips_through_the_existing_decoder() {
-        use crate::{Edge, EdgeFamily};
+        use crate::graph::{CONTROL_FLOW_KINDS, DATAFLOW_KINDS, TYPE_KINDS};
         for (family, kinds) in [
             (EdgeFamily::DataFlow, DATAFLOW_KINDS.as_slice()),
             (EdgeFamily::Type, TYPE_KINDS.as_slice()),
@@ -1409,5 +1451,143 @@ mod tests {
             assert_eq!(table.get(i), s);
             assert_eq!(table.index_of(s), Some(i));
         }
+    }
+    fn metadata_lookup_graph(strings: &[&str]) -> (Temp, Graph) {
+        let root = Temp::new();
+        let dir = root.0.join("graph");
+        import_json(
+            json!({"version":1,"methods":[],"nodes":[],"edges":[]})
+                .to_string()
+                .as_bytes(),
+            &dir,
+        )
+        .unwrap();
+        let encoded: Vec<_> = strings
+            .iter()
+            .map(|s| (*s, s.encode_utf16().collect::<Vec<_>>()))
+            .collect();
+        let total = encoded
+            .iter()
+            .map(|(_, s)| s.len() + 1 + usize::from(s.len() >= 0x8000))
+            .sum();
+        std::fs::write(dir.join("graph.strings"), encode_strings(&encoded, total)).unwrap();
+        crate::manifest::GraphManifest::write_dir(&dir).unwrap();
+        let graph = Graph::load(&dir).unwrap();
+        (root, graph)
+    }
+
+    #[test]
+    fn checked_metadata_reordered_dictionary_uses_consumed_text_keys() {
+        let (_root, mut graph) =
+            metadata_lookup_graph(&["new", "b#x", "attr", "Fqn", "old", "a#x"]);
+        graph.metadata.member_annotations =
+            vec![(5, vec![(3, vec![(2, crate::AnyValue::Str(0))])])];
+        graph.metadata.class_origins = vec![(5, 0)];
+        let annotations = graph.checked_annotations().unwrap();
+        assert_eq!(annotations.get("a", "x").len(), 1);
+        assert!(annotations.get("missing", "x").is_empty());
+        assert_eq!(graph.checked_origins().get("a#x").unwrap(), Some("new"));
+    }
+
+    #[test]
+    fn checked_metadata_duplicate_decoded_keys_use_last_textual_row() {
+        let (_root, mut graph) = metadata_lookup_graph(&["a#x", "a#x", "new", "Fqn", "attr"]);
+        graph.metadata.member_annotations =
+            vec![(0, vec![(u32::MAX, vec![])]), (1, vec![(3, vec![])])];
+        graph.metadata.class_origins = vec![(0, u32::MAX), (1, 2)];
+        let annotations = graph.checked_annotations().unwrap();
+        assert_eq!(annotations.get("a", "x")[0].0, 3);
+        assert_eq!(annotations.raw_groups().count(), 2);
+        assert_eq!(graph.checked_origins().get("a#x").unwrap(), Some("new"));
+    }
+
+    #[test]
+    fn checked_metadata_same_sid_last_wins_and_unused_values_remain_unread() {
+        let (_root, mut graph) = metadata_lookup_graph(&["a#x", "b#x", "Fqn", "attr", "new"]);
+        graph.metadata.member_annotations = vec![
+            (0, vec![(u32::MAX, vec![])]),
+            (0, vec![(2, vec![(3, crate::AnyValue::Str(4))])]),
+            (1, vec![(u32::MAX, vec![])]),
+        ];
+        graph.metadata.class_origins = vec![(0, u32::MAX), (0, 4), (1, u32::MAX)];
+        let annotations = graph.checked_annotations().unwrap();
+        assert_eq!(annotations.get("a", "x")[0].0, 2);
+        assert!(annotations.get("absent", "x").is_empty());
+        let mut origins = graph.checked_origins();
+        assert_eq!(origins.get("a#x").unwrap(), Some("new"));
+        assert_eq!(origins.get("absent").unwrap(), None);
+        assert!(origins.get("b#x").is_err());
+    }
+
+    #[test]
+    fn pinned_annotation_domain_reuses_success_without_consuming_other_values() {
+        use crate::metadata::CheckedMetadata;
+        use std::sync::Arc;
+        let (_root, mut graph) = metadata_lookup_graph(&["a#x", "a#x", "Fqn", "b#x"]);
+        graph.metadata.member_annotations = vec![
+            (0, vec![(u32::MAX, vec![])]),
+            (1, vec![(2, vec![])]),
+            (3, vec![(u32::MAX, vec![])]),
+        ];
+        let mut graph = Arc::new(graph);
+        let owner = CheckedMetadata::new(graph.clone());
+        assert_eq!(owner.annotation_builds(), 0);
+        assert_eq!(owner.annotations("a", "x").unwrap()[0].0, 2);
+        assert_eq!(owner.annotation_builds(), 1);
+        assert!(owner.annotations("absent", "x").unwrap().is_empty());
+        assert_eq!(owner.annotations("a", "x").unwrap()[0].0, 2);
+        assert_eq!(
+            owner.annotation_builds(),
+            1,
+            "warm lookups do not rebuild keys"
+        );
+        assert!(
+            Arc::get_mut(&mut graph).is_none(),
+            "the proof pins immutable metadata"
+        );
+        drop(owner);
+        Arc::get_mut(&mut graph)
+            .unwrap()
+            .metadata
+            .member_annotations[1]
+            .1[0]
+            .0 = 0;
+        let replacement = CheckedMetadata::new(graph);
+        assert_eq!(replacement.annotations("a", "x").unwrap()[0].0, 0);
+        assert_eq!(replacement.annotation_builds(), 1);
+    }
+
+    #[test]
+    fn pinned_annotation_domain_does_not_publish_failed_keys() {
+        use crate::metadata::CheckedMetadata;
+        let (_root, mut graph) = metadata_lookup_graph(&["a#x"]);
+        graph.metadata.member_annotations = vec![(0, vec![]), (u32::MAX, vec![])];
+        let owner = CheckedMetadata::new(std::sync::Arc::new(graph));
+        for expected_builds in 1..=2 {
+            assert!(owner.annotations("a", "x").is_err());
+            assert_eq!(owner.annotation_builds(), expected_builds);
+        }
+    }
+
+    #[test]
+    fn checked_metadata_lookup_domain_and_literal_consumption_are_distinct() {
+        let (_root, mut graph) = metadata_lookup_graph(&["a#x"]);
+        graph.metadata.class_origins = vec![(u32::MAX, 0)];
+        graph.metadata.member_annotations = vec![(u32::MAX, vec![])];
+        let mut origins = graph.checked_origins(); // no key read until first lookup
+        assert!(origins.get("absent").is_err());
+        assert!(graph.checked_annotations().is_err());
+        assert!(graph
+            .validate_metadata_value(&crate::AnyValue::List(vec![crate::AnyValue::EnumRef {
+                enum_class: 0,
+                enum_name: u32::MAX
+            }]))
+            .is_err());
+        assert!(graph
+            .validate_metadata_value(&crate::AnyValue::List(vec![
+                crate::AnyValue::Str(0),
+                crate::AnyValue::Int(1)
+            ]))
+            .is_ok());
     }
 }

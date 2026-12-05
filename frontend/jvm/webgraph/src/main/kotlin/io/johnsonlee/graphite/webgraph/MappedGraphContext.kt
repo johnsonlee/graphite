@@ -2,6 +2,7 @@ package io.johnsonlee.graphite.webgraph
 
 import io.johnsonlee.graphite.core.BranchScope
 import io.johnsonlee.graphite.core.FieldNode
+import io.johnsonlee.graphite.core.LegacyNodeTags
 import io.johnsonlee.graphite.core.LocalDefinition
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.Node
@@ -30,6 +31,14 @@ internal class MappedGraphContext(
     internal val nodeDataVersion = nodes.nodeDataVersion
     internal val stringTable = nodes.stringTable
     internal val nodeOffsets = nodes.nodeOffsets
+    @Volatile private var observedFrames: LegacyPhysicalFrames? = null
+
+    internal fun physicalFrames(check: () -> Unit): LegacyPhysicalFrames =
+        observedFrames ?: LegacyPhysicalFrames.inventory(
+            metadataFile.toPath().parent, mappedNodeData.limit().toLong(), nodeDataVersion, mappedNodeData.getInt(Int.SIZE_BYTES),
+            nodeOffsets, check
+        ) { at -> ByteBufferDataInput(mappedNodeData, at.toInt()) }.also { observedFrames = it }
+
     internal val nodeTypeIndex = nodes.nodeTypeIndex
     internal val forward = edges.forward
     internal val backward = edges.backward
@@ -38,6 +47,8 @@ internal class MappedGraphContext(
     internal val edgeCount = edges.edgeCount
     internal val comparisonLookup = edges.comparisonLookup
     internal val metadataFile = sidecars.metadataFile
+    // GraphStore pins a generation for this reader; direct constructors can supply mutable index adapters.
+    internal val nodeProofs = if (GraphReaderCaches.isPinnedView(metadataFile.toPath().parent)) MappedNodeProofs() else null
     internal val metadata = sidecars.metadata
     internal val methodCount = sidecars.methodCount
     internal val classOverviewProvider = sidecars.classOverviewProvider
@@ -47,6 +58,8 @@ internal class MappedGraphContext(
     internal val declaredTypeTable = sidecars.declarations.declaredTypeTable
     internal val declaredPresence = sidecars.declarations.declaredPresence
     internal val analysisCompleteness = sidecars.declarations.analysisCompleteness
+    // Published only after a complete derivation, and only reused for an immutable retained generation.
+    @Volatile internal var checkedCallSiteStringIdentity: ByteArray? = null
     internal val callSiteStringIndexFile = indexes.callSiteStringIndexFile
     internal val persistentCallSiteStringIndexEnabled = indexes.persistentCallSiteStringIndexEnabled
     internal val mappedBytes = indexes.mappedBytes
@@ -77,7 +90,7 @@ internal class MappedGraphContext(
      */
     internal inner class RecordDeclaredTypeBinding(private val ids: MappedDeclaredTypeBinding) : DeclaredTypeBinding {
         override fun fieldTypeId(node: FieldNode): Int {
-            val record = record(node.id.value, NodeSerializer.TAG_FIELD_NODE)
+            val record = record(node.id.value, LegacyNodeTags.TAG_FIELD_NODE)
             if (record < 0) return DeclaredTypeBinding.UNANSWERED
             return ids.fieldTypeId(
                 mappedNodeData.getInt(record),
@@ -90,9 +103,9 @@ internal class MappedGraphContext(
                 when (node) {
                     // index, type, then the method
                     is ParameterNode ->
-                        record(node.id.value, NodeSerializer.TAG_PARAMETER_NODE).let { if (it < 0) it else it + 2 * Int.SIZE_BYTES } to
+                        record(node.id.value, LegacyNodeTags.TAG_PARAMETER_NODE).let { if (it < 0) it else it + 2 * Int.SIZE_BYTES } to
                             node.index
-                    is ReturnNode -> record(node.id.value, NodeSerializer.TAG_RETURN_NODE) to -1
+                    is ReturnNode -> record(node.id.value, LegacyNodeTags.TAG_RETURN_NODE) to -1
                     else -> -1 to -1
                 }
             if (methodAt < 0) return DeclaredTypeBinding.UNANSWERED
@@ -140,9 +153,9 @@ internal class MappedGraphContext(
             val presence = declaredPresence.value ?: return DeclaredTypeBinding.UNANSWERED
             val tag =
                 when (node) {
-                    is FieldNode -> NodeSerializer.TAG_FIELD_NODE
-                    is ParameterNode -> NodeSerializer.TAG_PARAMETER_NODE
-                    is ReturnNode -> NodeSerializer.TAG_RETURN_NODE
+                    is FieldNode -> LegacyNodeTags.TAG_FIELD_NODE
+                    is ParameterNode -> LegacyNodeTags.TAG_PARAMETER_NODE
+                    is ReturnNode -> LegacyNodeTags.TAG_RETURN_NODE
                     else -> null
                 }
             return if (tag == null || record(node.id.value, tag) < 0) DeclaredTypeBinding.UNANSWERED else presence.node(node.id.value)

@@ -7,7 +7,7 @@ use super::matching::{resolve_node_class, NodeClass};
 use super::pipeline::{
     add_provenance_id, merge_provenance, QueryResult, Row, INTERNAL_PROVENANCE_KEY,
 };
-use super::Executor;
+use super::{Executor, Source};
 use crate::ast::{Clause, Expr, OrderItem, Pattern, ReturnItem};
 use crate::render::to_cypher_string;
 use crate::value::Value;
@@ -21,7 +21,7 @@ mod bounded_groups;
 
 pub(super) use bounded_groups::bounded_call_site_groups;
 
-/// `MATCH (n[:Label]) RETURN count(*)` / `count(n)` — answered from node counts.
+/// `MATCH (n[:Label]) RETURN count(*)` / `count(n)` — count verified occurrences, including historical postings.
 pub fn count_star(ex: &Executor, clauses: &[Clause]) -> CypherResult<Option<QueryResult>> {
     // A trailing LIMIT is tolerated: `execute(query, max_rows)` appends one, and a
     // limit cannot change a single-row aggregate unless it is zero.
@@ -29,12 +29,10 @@ pub fn count_star(ex: &Executor, clauses: &[Clause]) -> CypherResult<Option<Quer
         Some(v) => v,
         None => return Ok(None),
     };
-    let (order, limit) = trailing_order_and_limit(&clauses[2..]);
-    if order.is_some() {
-        return Ok(None);
-    }
-    if limit == Some(0) {
-        return Ok(None);
+    match &clauses[2..] {
+        [] => {}
+        [Clause::Limit(Expr::Literal(crate::ast::Literal::Int(n)))] if *n > 0 => {}
+        _ => return Ok(None),
     }
     if items.len() != 1 {
         return Ok(None);
@@ -56,10 +54,14 @@ pub fn count_star(ex: &Executor, clauses: &[Clause]) -> CypherResult<Option<Quer
     let named = variable.is_some();
     let counts_rows = match &item.expr {
         Expr::CountStar => true,
-        Expr::FunctionCall { name, args, .. } if name.eq_ignore_ascii_case("count") => {
-            match (args.first(), &variable) {
+        Expr::FunctionCall {
+            name,
+            args,
+            distinct: false,
+        } if name.eq_ignore_ascii_case("count") => {
+            match (args.as_slice(), &variable) {
                 // count(n) counts non-null bindings, which for a bare scan is every node.
-                (Some(Expr::Variable(v)), Some(var)) => v == var,
+                ([Expr::Variable(v)], Some(var)) => v == var,
                 _ => false,
             }
         }
@@ -99,11 +101,12 @@ pub fn count_star(ex: &Executor, clauses: &[Clause]) -> CypherResult<Option<Quer
             return Ok(Some(count_result(ex, item, &per_source, named)));
         }
     };
-    let per_source: Vec<i64> = ex
-        .sources
-        .iter()
-        .map(|s| tags.iter().map(|&t| s.graph.count_by_tag(t) as i64).sum())
-        .collect();
+    let domain = (!p.nodes[0].labels.is_empty()).then_some(tags.as_slice());
+    let mut per_source = Vec::with_capacity(ex.sources.len());
+    for source in &ex.sources {
+        let inventory = source.inventory(ex, domain)?;
+        per_source.push(inventory.occurrences as i64);
+    }
     Ok(Some(count_result(ex, item, &per_source, named)))
 }
 
@@ -149,7 +152,7 @@ pub fn grouped_call_site_property(
 fn grouped_call_site_property_with_counts(
     ex: &Executor,
     clauses: &[Clause],
-    counts_for: fn(&Executor, &Graph, usize) -> CypherResult<IndexMap<StrId, i64>>,
+    counts_for: fn(&Executor, &Source, usize) -> CypherResult<IndexMap<StrId, i64>>,
 ) -> CypherResult<Option<QueryResult>> {
     grouped_call_site_property_impl(ex, clauses, counts_for, false)
 }
@@ -157,7 +160,7 @@ fn grouped_call_site_property_with_counts(
 fn grouped_call_site_property_impl(
     ex: &Executor,
     clauses: &[Clause],
-    counts_for: fn(&Executor, &Graph, usize) -> CypherResult<IndexMap<StrId, i64>>,
+    counts_for: fn(&Executor, &Source, usize) -> CypherResult<IndexMap<StrId, i64>>,
     bounded: bool,
 ) -> CypherResult<Option<QueryResult>> {
     // Shape: MATCH, RETURN, then optional ORDER BY and LIMIT.
@@ -237,7 +240,12 @@ fn grouped_call_site_property_impl(
     let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for s in &ex.sources {
         let graph = &s.graph;
-        let counts = counts_for(ex, graph, field)?;
+        // A historical posting can resolve to a different kind. Its missing
+        // property participates in the general aggregate as a null group.
+        if !s.inventory(ex, Some(&[TAG_CALL_SITE_NODE]))?.current_unique {
+            return Ok(None);
+        }
+        let counts = counts_for(ex, s, field)?;
         for (key, count) in counts {
             let value = graph.str(key);
             if let Some(&i) = at.get(value) {
@@ -286,12 +294,13 @@ fn grouped_call_site_property_impl(
 /// group lengths and first nodes never enumerates the posting IDs.
 fn indexed_call_site_property_counts(
     ex: &Executor,
-    graph: &Graph,
+    source: &Source,
     field: usize,
 ) -> CypherResult<IndexMap<StrId, i64>> {
+    let graph = &source.graph;
     match validated_call_site_property_counts(ex, graph, field)? {
         Some(counts) => Ok(counts),
-        None => raw_call_site_property_counts(ex, graph, field),
+        None => raw_call_site_property_counts(ex, source, field),
     }
 }
 
@@ -307,7 +316,7 @@ fn validated_call_site_property_counts(
     if graph.count_by_tag(TAG_CALL_SITE_NODE) == 0 {
         return Ok(Some(IndexMap::new()));
     }
-    let Some(index) = graph.validated_ordered_call_site(field, || ex.cancel.check())? else {
+    let Some(index) = ex.validated_ordered_call_site(graph, field, || ex.cancel.check())? else {
         return Ok(None);
     };
     let Some(groups) = index.property_values(field, false) else {
@@ -337,17 +346,15 @@ fn validated_call_site_property_counts(
 /// fallback and the complete-results differential oracle.
 fn raw_call_site_property_counts(
     ex: &Executor,
-    graph: &Graph,
+    source: &Source,
     field: usize,
 ) -> CypherResult<IndexMap<StrId, i64>> {
+    let graph = &source.graph;
     let data = graph.nodedata();
     let mut counts: IndexMap<StrId, i64> = IndexMap::new();
     for &id in graph.ids_by_tag(TAG_CALL_SITE_NODE) {
         ex.tick()?;
-        let offset = match graph.node_offset(id) {
-            Some(o) => o,
-            None => continue,
-        };
+        let offset = source.checked_offset(ex, id)?;
         let cs = read_call_site_strings(data, offset);
         let key = [
             cs.caller_class,
@@ -355,6 +362,7 @@ fn raw_call_site_property_counts(
             cs.callee_class,
             cs.callee_name,
         ][field];
+        source.check_string(ex, id, key)?;
         *counts.entry(key).or_insert(0) += 1;
     }
     Ok(counts)
@@ -378,7 +386,7 @@ pub fn distinct_string_property(
 }
 
 type DistinctStringIds =
-    fn(&Executor, &Graph, u8, StringField, bool, Option<usize>) -> CypherResult<Vec<StrId>>;
+    fn(&Executor, &Source, u8, StringField, bool, Option<usize>) -> CypherResult<Vec<StrId>>;
 
 // Global row order, value deduplication, source provenance, sorting and LIMIT are
 // shared with the retained raw-only oracle; only the per-source ID producer varies.
@@ -459,7 +467,10 @@ fn distinct_string_property_with_ids(
     let mut rows: Vec<Row> = Vec::new();
     for s in &ex.sources {
         let graph = &s.graph;
-        let ids = ids_for(ex, graph, tag, field, sorted, limit)?;
+        if !s.inventory(ex, Some(&[tag]))?.current_unique {
+            return Ok(None);
+        }
+        let ids = ids_for(ex, s, tag, field, sorted, limit)?;
         for key in ids {
             let mut row = Row::new();
             row.insert(column.clone(), Value::str(graph.str(key)));
@@ -514,12 +525,13 @@ fn distinct_string_property_with_ids(
 /// validated CSR groups, never limit the contributing graph set or posting runs.
 fn indexed_distinct_string_ids(
     ex: &Executor,
-    graph: &Graph,
+    source: &Source,
     tag: u8,
     field: StringField,
     sorted: bool,
     limit: Option<usize>,
 ) -> CypherResult<Vec<StrId>> {
+    let graph = &source.graph;
     if ex.sources.len() > 1 && tag == TAG_CALL_SITE_NODE {
         if let StringField::CallSite(property) = field {
             if let Some(counts) = validated_call_site_property_counts(ex, graph, property)? {
@@ -531,29 +543,28 @@ fn indexed_distinct_string_ids(
             }
         }
     }
-    raw_distinct_string_ids(ex, graph, tag, field, sorted, limit)
+    raw_distinct_string_ids(ex, source, tag, field, sorted, limit)
 }
 
 /// The original DISTINCT per-source scan. Retain it verbatim for unproved,
 /// non-CallSite and single-source queries, and as the complete-results oracle.
 fn raw_distinct_string_ids(
     ex: &Executor,
-    graph: &Graph,
+    source: &Source,
     tag: u8,
     field: StringField,
     sorted: bool,
     limit: Option<usize>,
 ) -> CypherResult<Vec<StrId>> {
+    let graph = &source.graph;
     let data = graph.nodedata();
     let mut seen: std::collections::HashSet<StrId> = std::collections::HashSet::new();
     let mut ids: Vec<StrId> = Vec::new();
     for &id in graph.ids_by_tag(tag) {
         ex.tick()?;
-        let offset = match graph.node_offset(id) {
-            Some(o) => o,
-            None => continue,
-        };
+        let offset = source.checked_offset(ex, id)?;
         let key = read_string_field(data, offset, field);
+        source.check_string(ex, id, key)?;
         if seen.insert(key) {
             ids.push(key);
             // Without ORDER BY, the first k distinct values in scan order suffice.

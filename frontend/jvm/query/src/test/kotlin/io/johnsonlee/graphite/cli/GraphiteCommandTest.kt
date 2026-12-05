@@ -113,7 +113,8 @@ class GraphiteCommandTest {
     @Test
     fun `build from valid classes directory succeeds`() {
         val classesDir = Files.createTempDirectory("build-test-classes")
-        val outputDir = Files.createTempDirectory("build-test-output")
+        val outputRoot = Files.createTempDirectory("build-test-output")
+        val outputDir = outputRoot.resolve("graph")
         try {
             val javaFile = classesDir.resolve("Sample.java")
             Files.writeString(javaFile, """
@@ -148,7 +149,7 @@ class GraphiteCommandTest {
             )
         } finally {
             classesDir.toFile().deleteRecursively()
-            outputDir.toFile().deleteRecursively()
+            outputRoot.toFile().deleteRecursively()
         }
     }
 
@@ -212,7 +213,8 @@ class GraphiteCommandTest {
             }
             jar.getInputStream(entry).use { it.readBytes() }
         }
-        val outputDir = Files.createTempDirectory("build-published-resource-jar-test")
+        val outputRoot = Files.createTempDirectory("build-published-resource-jar-test")
+        val outputDir = outputRoot.resolve("graph")
         try {
             val cmd = BuildCommand().apply {
                 input = fixtureJar
@@ -235,7 +237,7 @@ class GraphiteCommandTest {
             assertEquals(fixtureJar.fileName.toString(), entry.source)
             assertContentEquals(expectedContent, loaded.resources.open(resourcePath).use { it.readBytes() })
         } finally {
-            outputDir.toFile().deleteRecursively()
+            outputRoot.toFile().deleteRecursively()
         }
     }
 

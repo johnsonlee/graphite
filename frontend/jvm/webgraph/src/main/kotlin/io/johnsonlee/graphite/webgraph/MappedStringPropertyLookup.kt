@@ -45,18 +45,21 @@ internal fun <T : Node> MappedGraphContext.nodesByTransformedStringProperty(
 ): Sequence<T>? = lookupStringProperty(type, property, transform, mode, expected, limit, workConsumer)
 
 internal fun <T : Node> MappedGraphContext.lookupStringProperty(
-    type: Class<T>,
-    property: String,
-    transform: StringValueTransform?,
-    mode: StringMatchMode,
-    expected: String,
-    limit: Int,
-    workConsumer: GraphWorkConsumer?
+    type: Class<T>, property: String, transform: StringValueTransform?, mode: StringMatchMode, expected: String,
+    limit: Int, workConsumer: GraphWorkConsumer?
+): Sequence<T>? = lookupStringProperty(type, StringPropertyPredicate(property, transform, mode, expected), limit, workConsumer, null)
+
+internal fun <T : Node> MappedGraphContext.lookupStringProperty(
+    type: Class<T>, predicate: StringPropertyPredicate, limit: Int, workConsumer: GraphWorkConsumer?, check: (() -> Unit)?
 ): Sequence<T>? {
     return when {
-        !supportsRawStringProperty(type, property) -> null
+        !supportsRawStringProperty(type, predicate.property) -> null
         limit <= 0 -> emptySequence()
-        else -> StringPropertyLookupRequest(this, type, property, transform, mode, expected, limit, workConsumer).lookup()
+        else -> {
+            if (check != null && !supportsCheckedStringColumns(type, check)) return null
+            StringPropertyLookupRequest(this, type, predicate.property, predicate.transform, predicate.mode,
+                predicate.expected, limit, workConsumer, check).lookup()
+        }
     }
 }
 
@@ -68,7 +71,8 @@ private class StringPropertyLookupRequest<T : Node>(
     private val mode: StringMatchMode,
     private val expected: String,
     private val limit: Int,
-    private val workConsumer: GraphWorkConsumer?
+    private val workConsumer: GraphWorkConsumer?,
+    private val check: (() -> Unit)?
 ) {
     private val key = StringPropertyKey(type, property)
     private val admission = StringPropertyAdmissionKey(key, transform, mode, expected, limit)
@@ -82,6 +86,7 @@ private class StringPropertyLookupRequest<T : Node>(
     private fun retainedCallSiteNodes(): Sequence<T>? =
         if (type == CallSiteNode::class.java) {
             context.callSiteStringIndex?.let { index ->
+                check?.let { context.supportsCheckedStringColumns(type, it) }
                 val predicate = StringPropertyPredicate(property, transform, mode, expected)
                 index.matchingNodeIds(listOf(predicate), workConsumer).take(limit).mapNotNull { context.node(NodeId(it)) as? T }
             }
@@ -98,7 +103,10 @@ private class StringPropertyLookupRequest<T : Node>(
     }
 
     private fun buildIndex(): MappedStringPropertyIndex? =
-        context.buildStringPropertyIndex(type, property, workConsumer)?.also {
+        run {
+            check?.let { context.supportsCheckedStringColumns(type, it) }
+            context.buildStringPropertyIndex(type, property, workConsumer)
+        }?.also {
             context.stringPropertyIndexes[key] = it
             context.stringPropertyAdmissions.clear(key)
         }
@@ -108,10 +116,12 @@ private class StringPropertyLookupRequest<T : Node>(
             }
 
     private fun rawFallback(): Sequence<T>? =
-        if (limit == Int.MAX_VALUE) null else context.rawStringPropertyScan(type, admission, workConsumer)
+        if (limit == Int.MAX_VALUE) null else context.rawStringPropertyScan(type, admission, workConsumer, check)
 
-    private fun indexed(index: MappedStringPropertyIndex): Sequence<T> =
-        context.indexedNodes(index, transform, mode, expected, limit, workConsumer)
+    private fun indexed(index: MappedStringPropertyIndex): Sequence<T> {
+        check?.let { context.supportsCheckedStringColumns(type, it) }
+        return context.indexedNodes(index, transform, mode, expected, limit, workConsumer)
+    }
 }
 
 @Suppress("UNCHECKED_CAST")
@@ -128,7 +138,8 @@ internal fun <T : Node> MappedGraphContext.indexedNodes(
 internal fun <T : Node> MappedGraphContext.rawStringPropertyScan(
     type: Class<T>,
     admission: StringPropertyAdmissionKey,
-    workConsumer: GraphWorkConsumer?
+    workConsumer: GraphWorkConsumer?,
+    check: (() -> Unit)? = null
 ): Sequence<T> = sequence {
     val property = admission.property.property
     val transform = admission.transform
@@ -151,6 +162,7 @@ internal fun <T : Node> MappedGraphContext.rawStringPropertyScan(
             admitted = true
             matchStates = ByteArray(stringTable.size())
         }
+        check?.let { validatePostingFrame(nodeId, it) }
         val stringId = rawStringPropertyIndex(nodeId, type, property)
         val states = matchStates
         val matches =

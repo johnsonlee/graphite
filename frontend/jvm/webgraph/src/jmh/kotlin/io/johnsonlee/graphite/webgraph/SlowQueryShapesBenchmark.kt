@@ -146,12 +146,12 @@ private class SlowQueryShapesWorkload(corpus: String) : Closeable {
         val source = System.getProperty(kind.graphPathProperty)?.let(Path::of)
             ?: BenchmarkCorpus.persistedGraph(kind)
         require(Files.isDirectory(source)) { "Persisted graph directory not found: $source" }
-        val destination = Files.createDirectory(snapshotRoot.resolve(kind.id))
-        Files.list(source).use { files ->
-            files.filter { it.fileName.toString() != "graph.callsite-string-index" }.forEach { file ->
-                require(Files.isRegularFile(file)) { "Unexpected persisted graph entry: $file" }
-                Files.copy(file, destination.resolve(file.fileName))
-            }
+        val destination = DirectoryGeneration.capture(source) { selected ->
+            val copy = Files.createTempDirectory(snapshotRoot, kind.id)
+            verifiedGenerationCopy(selected, copy)
+            require(DirectoryGeneration.read(copy) == null) { "Graph selection changed during fixture copy" }
+            Files.deleteIfExists(copy.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE))
+            copy
         }
         check(Files.notExists(destination.resolve("graph.callsite-string-index")))
         println(

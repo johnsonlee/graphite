@@ -1,5 +1,8 @@
 //! Big-endian cursor over a byte slice, mirroring `java.io.DataInput`.
 
+mod storage_format;
+pub use storage_format::{CURRENT_FORMAT_VERSION, MIN_READABLE_VERSION};
+
 #[derive(Debug, thiserror::Error)]
 #[error("truncated data at offset {0}")]
 pub struct Truncated(pub usize);
@@ -106,4 +109,4 @@ pub const MAGIC_NODEOFFSETS: i32 = 0x4752_4C00;
 pub const MAGIC_TYPEINDEX: i32 = 0x4752_5400;
 pub const MAGIC_COMPARISONS: i32 = 0x4752_4300;
 pub const MAGIC_CLASS_OVERVIEW: i32 = 0x4752_4F00;
-pub const MAGIC_RESOURCES: i32 = 0x4752_5200;
+pub const MAGIC_RESOURCES: i32 = crate::sidecar_wire::GRR_MAGIC;

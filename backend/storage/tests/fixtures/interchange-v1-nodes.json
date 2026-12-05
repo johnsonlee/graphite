@@ -1,0 +1,208 @@
+{
+  "version": 1,
+  "methods": [
+    {
+      "declaringClass": "src/测试.js",
+      "name": "run",
+      "parameterTypes": [
+        "V",
+        "V"
+      ],
+      "returnType": "R"
+    }
+  ],
+  "nodes": [
+    {
+      "id": 0,
+      "kind": "IntConstant",
+      "value": -2147483648
+    },
+    {
+      "id": 1,
+      "kind": "StringConstant",
+      "value": "🌍\u0000"
+    },
+    {
+      "id": 2,
+      "kind": "DoubleConstant",
+      "value": -0.0
+    },
+    {
+      "id": 3,
+      "kind": "BooleanConstant",
+      "value": false
+    },
+    {
+      "id": 4,
+      "kind": "NullConstant"
+    },
+    {
+      "id": 5,
+      "kind": "ClassConstant",
+      "value": "[I"
+    },
+    {
+      "id": 6,
+      "kind": "LocalVariable",
+      "name": "zero",
+      "varType": "R",
+      "method": {
+        "declaringClass": "src/测试.js",
+        "name": "run",
+        "parameterTypes": [
+          "V",
+          "V"
+        ],
+        "returnType": "R"
+      }
+    },
+    {
+      "id": 7,
+      "kind": "Field",
+      "declaringClass": "Owner",
+      "name": "zero",
+      "fieldType": "V",
+      "isStatic": true
+    },
+    {
+      "id": 8,
+      "kind": "Parameter",
+      "index": 1,
+      "paramType": "V",
+      "method": {
+        "declaringClass": "src/测试.js",
+        "name": "run",
+        "parameterTypes": [
+          "V",
+          "V"
+        ],
+        "returnType": "R"
+      }
+    },
+    {
+      "id": 9,
+      "kind": "Return",
+      "method": {
+        "declaringClass": "src/测试.js",
+        "name": "run",
+        "parameterTypes": [
+          "V",
+          "V"
+        ],
+        "returnType": "R"
+      },
+      "actualType": "[I"
+    },
+    {
+      "id": 10,
+      "kind": "Return",
+      "method": {
+        "declaringClass": "src/测试.js",
+        "name": "run",
+        "parameterTypes": [
+          "V",
+          "V"
+        ],
+        "returnType": "R"
+      }
+    },
+    {
+      "id": 11,
+      "kind": "Return",
+      "method": {
+        "declaringClass": "src/测试.js",
+        "name": "run",
+        "parameterTypes": [
+          "V",
+          "V"
+        ],
+        "returnType": "R"
+      },
+      "actualType": null
+    },
+    {
+      "id": 12,
+      "kind": "CallSite",
+      "caller": {
+        "declaringClass": "src/测试.js",
+        "name": "run",
+        "parameterTypes": [
+          "V",
+          "V"
+        ],
+        "returnType": "R"
+      },
+      "callee": {
+        "declaringClass": "src/测试.js",
+        "name": "run",
+        "parameterTypes": [
+          "V",
+          "V"
+        ],
+        "returnType": "R"
+      },
+      "line": 3,
+      "receiver": 0,
+      "arguments": [
+        0,
+        1,
+        0
+      ]
+    },
+    {
+      "id": 13,
+      "kind": "CallSite",
+      "caller": {
+        "declaringClass": "src/测试.js",
+        "name": "run",
+        "parameterTypes": [
+          "V",
+          "V"
+        ],
+        "returnType": "R"
+      },
+      "callee": {
+        "declaringClass": "src/测试.js",
+        "name": "run",
+        "parameterTypes": [
+          "V",
+          "V"
+        ],
+        "returnType": "R"
+      },
+      "arguments": []
+    },
+    {
+      "id": 14,
+      "kind": "CallSite",
+      "caller": {
+        "declaringClass": "src/测试.js",
+        "name": "run",
+        "parameterTypes": [
+          "V",
+          "V"
+        ],
+        "returnType": "R"
+      },
+      "callee": {
+        "declaringClass": "src/测试.js",
+        "name": "run",
+        "parameterTypes": [
+          "V",
+          "V"
+        ],
+        "returnType": "R"
+      },
+      "line": null,
+      "receiver": null,
+      "arguments": []
+    }
+  ],
+  "edges": [],
+  "classOrigins": [
+    {
+      "className": "Owner",
+      "origin": "fixture"
+    }
+  ]
+}

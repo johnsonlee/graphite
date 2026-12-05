@@ -36,9 +36,19 @@ use std::sync::Arc;
 pub const EXTENSION: &str = "graphite";
 /// The entries every persisted graph has: what `Graph::load` opens unconditionally.
 /// The backward adjacency is not among them, since the frontend does not always write
-/// it and the reader derives it from `forward`. `pack` refuses a set of files lacking
+/// it and the reader derives it from `forward`. Likewise, the reader can recover a
+/// missing `graph.nodeoffsets` from the stored node IDs and frame boundaries. `pack` refuses a set of files lacking
 /// any of these and `verify` reports them, so a container is a graph or an error.
-pub use crate::schema_generated::REQUIRED_ENTRIES;
+pub const REQUIRED_ENTRIES: [&str; 8] = [
+    "forward.graph",
+    "forward.offsets",
+    "forward.properties",
+    "graph.labels",
+    "graph.metadata",
+    "graph.nodedata",
+    "graph.strings",
+    "graph.typeindex",
+];
 
 /// Every file name a graph writer or reader may leave in a graph directory beside
 /// [`REQUIRED_ENTRIES`]: optional sidecars, files derived after the save (`backward.*`,
@@ -46,8 +56,9 @@ pub use crate::schema_generated::REQUIRED_ENTRIES;
 /// must tell a graph directory from anything else ask [`is_known_graph_file`]; a new
 /// persisted file is added here once, and a sealed directory also names its files in
 /// `graph.manifest`.
-pub const OPTIONAL_ENTRIES: [&str; 20] = [
+pub const OPTIONAL_ENTRIES: [&str; 21] = [
     "graph.manifest",
+    "graph.nodeoffsets",
     "graph.nodeindex",
     "graph.comparisons",
     "graph.classoverview",
@@ -185,6 +196,8 @@ pub struct Entry {
 /// An open container: one memory map and the central directory.
 pub struct Container {
     path: PathBuf,
+    file: Arc<File>,
+    captured_fact_seal: Option<Bytes>,
     map: Arc<Mmap>,
     entries: BTreeMap<String, Entry>,
 }
@@ -231,7 +244,7 @@ fn zip64_extra(extra: &[u8], want: [bool; 3]) -> Result<[Option<u64>; 3], String
     Ok([None; 3])
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('/')
         && !name.contains('\\')
@@ -240,6 +253,9 @@ fn valid_name(name: &str) -> bool {
             .split('/')
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
+
+const ARCHIVED_CARRIER: &str =
+    "directory generation carrier inside archive; unpack it and open the resulting directory";
 
 impl Container {
     pub fn open(path: &Path) -> Result<Container, ContainerError> {
@@ -251,6 +267,8 @@ impl Container {
             .map_err(|why| ContainerError::Format(shown.clone(), why))?;
         Ok(Container {
             path: path.to_path_buf(),
+            file: Arc::new(file),
+            captured_fact_seal: None,
             map: Arc::new(map),
             entries,
         })
@@ -363,6 +381,153 @@ impl Container {
             pos = next;
         }
         Ok(entries)
+    }
+
+    pub(crate) fn range(&self, name: &str) -> Option<(Arc<File>, u64, u64)> {
+        self.entry(name)
+            .map(|entry| (self.file.clone(), entry.offset, entry.size))
+    }
+    fn entry_prefix(&self, entry: &Entry, limit: u64) -> Result<Vec<u8>, ContainerError> {
+        let size: usize = entry
+            .size
+            .min(limit)
+            .try_into()
+            .map_err(|_| ContainerError::Format(self.shown(), "entry too large".into()))?;
+        let mut buf = vec![0; size];
+        let mut done = 0;
+        while done < size {
+            let n = crate::source::file_read_at(
+                &self.file,
+                &mut buf[done..],
+                entry.offset + done as u64,
+            )
+            .map_err(|e| ContainerError::Io(self.shown(), e))?;
+            if n == 0 {
+                return Err(ContainerError::Entry(
+                    self.shown(),
+                    entry.name.clone(),
+                    "entry truncated after opening".into(),
+                ));
+            }
+            done += n;
+        }
+        Ok(buf)
+    }
+    // A legacy recursive packer can store a directory carrier and its children
+    // verbatim. Physical verify/unpack remain valid, but flat semantic lookup
+    // cannot select the nested generation inside that archive.
+    fn contains_directory_carrier(&self) -> Result<bool, ContainerError> {
+        match self.entry("graph.nodedata") {
+            Some(entry) => Ok(self.entry_prefix(entry, 4)? == b"GRN\xff"),
+            None => Ok(false),
+        }
+    }
+    pub(crate) fn pin_fact_seal(&mut self) -> Result<(), ContainerError> {
+        if self.contains_directory_carrier()? {
+            return Err(ContainerError::Entry(
+                self.shown(),
+                "graph.nodedata".into(),
+                ARCHIVED_CARRIER.into(),
+            ));
+        }
+        if self.captured_fact_seal.is_none() {
+            if let Some(entry) = self.entry(crate::facts::SEAL_NAME) {
+                self.captured_fact_seal = Some(Bytes::owned(self.entry_prefix(entry, 66)?));
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn fact_seal(&self) -> Option<Bytes> {
+        self.captured_fact_seal.clone()
+    }
+    /// An explicit fact read may happen long after registry publication. Read the
+    /// bounded manifest through the original file even when that file is truncated.
+    pub(crate) fn fact_manifest(
+        &self,
+        control: &dyn crate::facts::FactControl,
+    ) -> Result<Option<Manifest>, crate::facts::FactError> {
+        use crate::facts::FactError;
+        control.checkpoint(0, 0)?;
+        if self
+            .contains_directory_carrier()
+            .map_err(|e| FactError::Integrity(e.to_string()))?
+        {
+            return Err(FactError::Unsupported(ARCHIVED_CARRIER.into()));
+        }
+        let Some(entry) = self.entry(MANIFEST_NAME) else {
+            return Ok(None);
+        };
+        let mut limit = MANIFEST_HEADER.len() as u64 + 1;
+        let mut max_line = MANIFEST_HEADER.len();
+        for e in self.entries() {
+            control.checkpoint(1, 0)?;
+            let line = e.name.len() + 89;
+            limit = limit.saturating_add(line as u64);
+            max_line = max_line.max(line);
+        }
+        if entry.size > limit {
+            return Err(FactError::Integrity(
+                "physical manifest exceeds its entry inventory".into(),
+            ));
+        }
+        let mut input = [0u8; 65536];
+        let mut line = Vec::new();
+        let mut first = true;
+        let mut manifest = Manifest::default();
+        let mut finish = |line: &[u8]| -> Result<(), FactError> {
+            control.checkpoint(1, 0)?;
+            let text = std::str::from_utf8(line)
+                .map_err(|_| FactError::Integrity("manifest is not UTF-8".into()))?;
+            if first {
+                first = false;
+                if text != MANIFEST_HEADER {
+                    return Err(FactError::Integrity(
+                        "invalid physical manifest header".into(),
+                    ));
+                }
+                return Ok(());
+            }
+            if manifest.parse_line(text).map_err(FactError::Integrity)? {
+                return Err(FactError::Integrity(
+                    "duplicate physical manifest entry".into(),
+                ));
+            }
+            Ok(())
+        };
+        let mut consumed = 0;
+        while consumed < entry.size {
+            let n = (entry.size - consumed).min(input.len() as u64) as usize;
+            control.checkpoint(1, n as u64)?;
+            let n =
+                crate::source::file_read_at(&self.file, &mut input[..n], entry.offset + consumed)?;
+            if n == 0 {
+                return Err(FactError::Integrity("truncated physical manifest".into()));
+            }
+            consumed += n as u64;
+            for part in input[..n].split_inclusive(|b| *b == b'\n') {
+                let content = part.strip_suffix(b"\n").unwrap_or(part);
+                if content.len() > max_line.saturating_sub(line.len()) {
+                    return Err(FactError::Integrity(
+                        "physical manifest line exceeds entry name bound".into(),
+                    ));
+                }
+                line.extend_from_slice(content);
+                if part.ends_with(b"\n") {
+                    finish(line.strip_suffix(b"\r").unwrap_or(&line))?;
+                    line.clear();
+                }
+            }
+        }
+        if !line.is_empty() {
+            finish(&line)?;
+        }
+        if first {
+            return Err(FactError::Integrity(
+                "missing physical manifest header".into(),
+            ));
+        }
+        control.checkpoint(0, 0)?;
+        Ok(Some(manifest))
     }
 
     pub fn path(&self) -> &Path {
@@ -525,31 +690,35 @@ impl Manifest {
         if lines.next() != Some(MANIFEST_HEADER) {
             return Err(format!("manifest does not start with {MANIFEST_HEADER:?}"));
         }
-        let mut entries = BTreeMap::new();
+        let mut manifest = Self::default();
         for line in lines {
-            if line.trim().is_empty() {
-                continue;
-            }
-            let mut parts = line.splitn(3, "  ");
-            let (Some(sha256), Some(size), Some(name)) = (parts.next(), parts.next(), parts.next())
-            else {
-                return Err(format!("malformed manifest line {line:?}"));
-            };
-            if sha256.len() != 64 || !sha256.bytes().all(|c| c.is_ascii_hexdigit()) {
-                return Err(format!("malformed digest in manifest line {line:?}"));
-            }
-            let size = size
-                .parse()
-                .map_err(|_| format!("malformed size in manifest line {line:?}"))?;
-            entries.insert(
-                name.to_string(),
-                ManifestEntry {
-                    size,
-                    sha256: sha256.to_string(),
-                },
-            );
+            manifest.parse_line(line)?;
         }
-        Ok(Manifest { entries })
+        Ok(manifest)
+    }
+    fn parse_line(&mut self, line: &str) -> Result<bool, String> {
+        if line.trim().is_empty() {
+            return Ok(false);
+        }
+        let mut parts = line.splitn(3, "  ");
+        let (Some(sha256), Some(size), Some(name)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(format!("malformed manifest line {line:?}"));
+        };
+        if sha256.len() != 64 || !sha256.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(format!("malformed digest in manifest line {line:?}"));
+        }
+        let size = size
+            .parse()
+            .map_err(|_| format!("malformed size in manifest line {line:?}"))?;
+        let replaced = self.entries.insert(
+            name.to_string(),
+            ManifestEntry {
+                size,
+                sha256: sha256.to_string(),
+            },
+        );
+        Ok(replaced.is_some())
     }
 
     pub fn render(&self) -> String {
@@ -627,7 +796,7 @@ fn read_digest_file(path: &Path) -> Result<Option<String>, ContainerError> {
     Ok(Some(digest.to_ascii_lowercase()))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -642,6 +811,11 @@ pub fn fingerprint_of(path: &Path) -> Result<String, ContainerError> {
             .fingerprint()
             .unwrap_or_else(|| container.file_sha256()));
     }
+    crate::source::carrier::with_selected(path, |flat, _| Ok(fingerprint_flat(flat)))
+        .map_err(|e| ContainerError::Io(path.display().to_string(), e))?
+}
+
+fn fingerprint_flat(path: &Path) -> Result<String, ContainerError> {
     let mut manifest = Manifest::default();
     for (name, file) in walk(path)? {
         if name == MANIFEST_NAME {
@@ -904,19 +1078,32 @@ impl<W: Write> Writer<W> {
 /// Pack every file under `dir` into the container `out`, written to a sibling
 /// temporary file and renamed into place, so `out` is complete or absent.
 pub fn pack(dir: &Path, out: &Path) -> Result<PackReport, ContainerError> {
-    let files = walk(dir)?;
-    if files.is_empty() {
-        return Err(ContainerError::Format(
-            dir.display().to_string(),
-            "directory has no files to pack".into(),
-        ));
-    }
-    pack_files(&files, out)
+    let staged = crate::source::carrier::with_selected(dir, |selected, _| {
+        Ok(walk(selected).and_then(|files| {
+            if files.is_empty() {
+                return Err(ContainerError::Format(
+                    dir.display().to_string(),
+                    "directory has no files to pack".into(),
+                ));
+            }
+            prepare_graph_pack(&files, out)
+        }))
+    })
+    .map_err(|e| ContainerError::Io(dir.display().to_string(), e))??;
+    publish_pack(staged, out)
 }
 
 /// Pack the named files (archive name, path) into the container `out`; see [`pack`].
 /// The set must carry every [`REQUIRED_ENTRIES`] name: a container is a graph.
 pub fn pack_files(files: &[(String, PathBuf)], out: &Path) -> Result<PackReport, ContainerError> {
+    let staged = prepare_graph_pack(files, out)?;
+    publish_pack(staged, out)
+}
+
+fn prepare_graph_pack(
+    files: &[(String, PathBuf)],
+    out: &Path,
+) -> Result<StagedPack, ContainerError> {
     let missing = missing_required(files.iter().map(|(name, _)| name.as_str()));
     if !missing.is_empty() {
         return Err(ContainerError::Format(
@@ -924,14 +1111,24 @@ pub fn pack_files(files: &[(String, PathBuf)], out: &Path) -> Result<PackReport,
             format!("not a graph: missing {}", missing.join(", ")),
         ));
     }
-    pack_files_unchecked(files, out)
+    stage_pack(files, out)
 }
 
 /// [`pack_files`] without the required-entry check, for archives that are not graphs.
+#[cfg(test)]
 fn pack_files_unchecked(
     files: &[(String, PathBuf)],
     out: &Path,
 ) -> Result<PackReport, ContainerError> {
+    publish_pack(stage_pack(files, out)?, out)
+}
+
+struct StagedPack {
+    container: tempfile::TempPath,
+    report: PackReport,
+}
+
+fn stage_pack(files: &[(String, PathBuf)], out: &Path) -> Result<StagedPack, ContainerError> {
     let shown = out.display().to_string();
     if files.is_empty() {
         return Err(ContainerError::Format(shown, "nothing to pack".into()));
@@ -1028,14 +1225,13 @@ fn pack_files_unchecked(
         },
     );
 
-    let tmp = out.with_file_name(format!(
-        "{}.tmp-{}",
-        out.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id()
-    ));
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let temp = pack_temporary(parent).map_err(|e| ContainerError::Io(shown.clone(), e))?;
+    let (file, tmp) = temp.into_parts();
     let result = (|| -> Result<(u64, String), ContainerError> {
-        let file =
-            File::create(&tmp).map_err(|e| ContainerError::Io(tmp.display().to_string(), e))?;
         let io = |e| ContainerError::Io(tmp.display().to_string(), e);
         let mut w = Writer {
             out: BufWriter::with_capacity(1 << 20, file),
@@ -1083,38 +1279,51 @@ fn pack_files_unchecked(
         w.out.get_ref().sync_all().map_err(io)?;
         Ok((w.pos, hex(&w.sha.finalize())))
     })();
-    let (bytes, file_sha256) = match result {
-        Ok(done) => done,
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
-    };
-    if let Err(e) = std::fs::rename(&tmp, out) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(ContainerError::Io(shown, e));
-    }
-    // The digest file names the container without a directory, as `sha256sum` does
-    // when run beside it, and lands atomically like the container itself.
-    let digest_file = digest_path(out);
-    let digest_tmp = digest_path(&tmp);
-    let line = format!(
-        "{file_sha256}  {}\n",
-        out.file_name().unwrap_or_default().to_string_lossy()
-    );
-    std::fs::write(&digest_tmp, line)
-        .and_then(|()| std::fs::rename(&digest_tmp, &digest_file))
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&digest_tmp);
-            ContainerError::Io(digest_file.display().to_string(), e)
-        })?;
-    Ok(PackReport {
-        entries: planned.len(),
-        bytes,
-        fingerprint,
-        file_sha256,
-        digest_file,
+    let (bytes, file_sha256) = result?;
+    Ok(StagedPack {
+        container: tmp,
+        report: PackReport {
+            entries: planned.len(),
+            bytes,
+            fingerprint,
+            file_sha256,
+            digest_file: digest_path(out),
+        },
     })
+}
+
+fn pack_temporary(parent: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    builder.prefix(".graphite-pack-").tempfile_in(parent)
+}
+
+fn publish_pack(staged: StagedPack, out: &Path) -> Result<PackReport, ContainerError> {
+    let StagedPack { container, report } = staged;
+    let parent = container
+        .parent()
+        .expect("sibling temporary path has parent")
+        .to_owned();
+    container
+        .persist(out)
+        .map_err(|e| ContainerError::Io(out.display().to_string(), e.error))?;
+    let write_digest = || -> std::io::Result<()> {
+        let mut temp = pack_temporary(&parent)?;
+        writeln!(
+            temp,
+            "{}  {}",
+            report.file_sha256,
+            out.file_name().unwrap_or_default().to_string_lossy()
+        )?;
+        temp.persist(&report.digest_file).map_err(|e| e.error)?;
+        Ok(())
+    };
+    write_digest().map_err(|e| ContainerError::Io(report.digest_file.display().to_string(), e))?;
+    Ok(report)
 }
 
 #[cfg(test)]

@@ -46,7 +46,22 @@ final class RawIndexReader {
         let system: Bool
         let timestamp: Date
     }
-    typealias Records = [Record: Origin]
+    struct Unit: Hashable {
+        let name: String
+        let target: String
+        let output: String
+        let system: Bool
+    }
+    struct Provider {
+        var origin: Origin
+        var units = Set<Unit>()
+
+        mutating func observe(_ unit: Unit, origin: Origin) {
+            self.origin = origin
+            units.insert(unit)
+        }
+    }
+    typealias Records = [Record: Provider]
 
     private let index: OpaquePointer
 
@@ -68,7 +83,7 @@ final class RawIndexReader {
         var error: UnsafeMutablePointer<CChar>?
         let catalog = Catalog(requested: files)
         let ok = gindex_swift_records(index, Unmanaged.passUnretained(catalog).toOpaque(), {
-            context, file, directory, module, name, system, seconds, nanos in
+            context, file, directory, module, name, unit, target, output, system, seconds, nanos in
             let catalog = Unmanaged<Catalog>.fromOpaque(context!).takeUnretainedValue()
             let spelling = file.string
             let absolute = spelling.hasPrefix("/") ? spelling : directory.string + "/" + spelling
@@ -77,19 +92,26 @@ final class RawIndexReader {
             guard catalog.requested.contains(path) else { return }
             let key = Record(module: module.string, name: name.string)
             let timestamp = Date(timeIntervalSince1970: Double(seconds) + Double(nanos) / 1e9)
-            catalog.records[path, default: [:]][key] = Origin(system: system, timestamp: timestamp)
+            let origin = Origin(system: system, timestamp: timestamp)
+            let owner = Unit(name: unit.string, target: target.string, output: output.string, system: system)
+            catalog.records[path, default: [:]][key, default: Provider(origin: origin)].observe(owner, origin: origin)
         }, &error)
         guard ok else { throw readError(error, fallback: "cannot enumerate Swift compiler records") }
         return catalog.records
     }
 
-    func occurrences(file: String, records: Records) throws -> [SymbolOccurrence] {
+    func occurrences(file: String, records: Records, legacy: Bool, evidence: CompilerIndexEvidence?) throws -> [SymbolOccurrence] {
         final class Batch {
             let file: String
             let module: String
             let origin: Origin
             var occurrences: [SymbolOccurrence] = []
-            init(file: String, module: String, origin: Origin) {
+            let legacy: Bool
+            let collect: Bool
+            var native: [CompilerIndexEvidence.Observation] = []
+            init(file: String, module: String, origin: Origin, legacy: Bool, collect: Bool) {
+                self.legacy = legacy
+                self.collect = collect
                 self.file = file
                 self.module = module
                 self.origin = origin
@@ -97,11 +119,24 @@ final class RawIndexReader {
         }
         var result: [SymbolOccurrence] = []
         for record in records.keys.sorted() {
-            let batch = Batch(file: file, module: record.module, origin: records[record]!)
+            let provider = records[record]!
+            evidence?.addMemberships(file: file, record: record, units: provider.units)
+            let collect = evidence != nil && evidence?.records[record.name] == nil
+            guard legacy || collect else { continue }
+            let batch = Batch(file: file, module: record.module, origin: provider.origin, legacy: legacy, collect: collect)
             var error: UnsafeMutablePointer<CChar>?
             let ok = gindex_occurrences(index, record.name, Unmanaged.passUnretained(batch).toOpaque(), {
                 context, rawSymbol, rawRoles, line, column, relations, count in
                 let batch = Unmanaged<Batch>.fromOpaque(context!).takeUnretainedValue()
+                let links = UnsafeBufferPointer(start: relations, count: count)
+                let raw = SymbolRole(rawValue: rawRoles)
+                if batch.collect && ((!raw.contains(.implicit) && !raw.intersection([.definition, .declaration, .call]).isEmpty) ||
+                    links.contains(where: { SymbolRole(rawValue: $0.roles).contains(.baseOf) })) {
+                    batch.native.append(.init(usr: rawSymbol.usr.string, name: rawSymbol.name.string, kind: rawSymbol.kind,
+                        line: line, column: column, roles: rawRoles,
+                        relations: links.map { .init(usr: $0.symbol.usr.string, roles: $0.roles) }))
+                }
+                guard batch.legacy else { return }
                 let symbol = rawSymbol.symbol
                 // Primary and relation role bits share the libIndexStore layout.
                 // IndexStoreDB additionally tags the preferred definition/declaration.
@@ -112,13 +147,14 @@ final class RawIndexReader {
                 let location = SymbolLocation(path: batch.file, timestamp: batch.origin.timestamp,
                                               moduleName: batch.module, isSystem: batch.origin.system,
                                               line: Int(line), utf8Column: Int(column))
-                let related = UnsafeBufferPointer(start: relations, count: count).map {
+                let related = links.map {
                     SymbolRelation(symbol: $0.symbol.symbol, roles: SymbolRole(rawValue: $0.roles))
                 }
                 batch.occurrences.append(SymbolOccurrence(symbol: symbol, location: location, roles: roles,
                                                           symbolProvider: .swift, relations: related))
             }, &error)
             guard ok else { throw readError(error, fallback: "cannot read Swift compiler record \(record.name)") }
+            if collect { evidence?.records[record.name] = batch.native }
             result += batch.occurrences
         }
         return result

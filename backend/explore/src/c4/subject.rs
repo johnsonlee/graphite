@@ -2,6 +2,7 @@
 
 use super::boundary::*;
 use super::util::humanize_subject_artifact_label;
+use graphite_storage::metadata::{CheckedOrigins, MetadataReadError};
 use graphite_storage::node::{NodeKind, TAG_CALL_SITE_NODE};
 use graphite_storage::{Graph, MethodDesc};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -223,7 +224,12 @@ fn infer_name(
 }
 
 /// Infer the subject. Roles are decided by the first matching rule, in order.
-pub fn infer(g: &Graph, boundary: &str, endpoint_count: usize) -> Subject {
+pub fn infer(
+    g: &Graph,
+    origins: &mut CheckedOrigins<'_>,
+    boundary: &str,
+    endpoint_count: usize,
+) -> Result<Subject, MetadataReadError> {
     let manifest = read_manifest(g);
     let has_main_class = manifest
         .main_class
@@ -243,9 +249,10 @@ pub fn infer(g: &Graph, boundary: &str, endpoint_count: usize) -> Subject {
         .start_class
         .as_deref()
         .filter(|s| !s.trim().is_empty());
-    let start_class_origin = start_class
-        .and_then(|sc| g.class_origin(sc))
-        .map(|s| s.to_string());
+    let start_class_origin = match start_class {
+        Some(sc) => origins.get(sc)?.map(str::to_string),
+        None => None,
+    };
     let has_boot_launcher_main = manifest
         .main_class
         .as_deref()
@@ -271,7 +278,7 @@ pub fn infer(g: &Graph, boundary: &str, endpoint_count: usize) -> Subject {
             && reach.internal_classes > 1);
 
     let display_name = infer_name(g, boundary, start_class_origin.as_deref(), start_class);
-    if is_application {
+    Ok(if is_application {
         let http = endpoint_count > 0;
         Subject {
             id: "system:application".into(),
@@ -320,7 +327,7 @@ pub fn infer(g: &Graph, boundary: &str, endpoint_count: usize) -> Subject {
             actor_responsibility:
                 "Calls into the library and composes it into a larger runnable system".into(),
         }
-    }
+    })
 }
 
 pub fn describe_invocation(subject: &Subject, endpoint_count: usize) -> String {

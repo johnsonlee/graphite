@@ -246,9 +246,11 @@ graphite frontend install apple  # 安装本机的 Swift 前端并校验 checksu
 
 ### Apple 前端：Swift 与 Objective-C
 
-`graphite build` 会自动识别 Swift 包和 Xcode 项目／工作区；其余输入默认交给 JVM 前端。`--lang jvm|apple|js` 可显式选择；`swift`、`ios`、`macos` 是 `apple` 的别名，`ts`、`es` 是 `js` 的别名。只提供已有 `--index-store`、不提供项目时，请加上 `--lang apple`；JavaScript 产物需要 `--lang js`。
+`graphite build` 会自动识别 Swift 包、Xcode 项目／工作区、ELF、Mach-O 和 IPA 包。其余输入默认交给 JVM 前端。`--lang jvm|apple|js` 可显式选择；`swift`、`ios`、`macos` 是 `apple` 的别名，`ts`、`es` 是 `js` 的别名。只提供已有 `--index-store`、不提供项目时，请加上 `--lang apple`；JavaScript 产物需要 `--lang js`。
 
-Apple 前端需要能构建目标项目的 Swift 工具链，持久化图还需要 JVM 前端和 Java。使用 Homebrew 时，macOS 和 Linux x86_64 已安装 Apple 前端；其他安装方式可运行 `graphite frontend install apple`。从源码编译前端需要 Swift 6.1+。Xcode 项目需要先准备应用自身的依赖。
+内置二进制读取器可用 `graphite build --input-format elf libpay.so -o pay` 记录节位置、重定位、符号和装载请求。分析 Mach-O 或 IPA 时，`--debug-image <dSYM 对象文件>` 会记录 UUID 与架构都能对应的切片。APK 默认交给 Android 前端，显式指定 `--input-format apk-native` 可单独分析包内 ELF 映像。[二进制输入的覆盖范围与查询示例](frontend/native/README.md)
+
+Apple 前端需要能构建目标项目的 Swift 工具链，持久化图还需要 JVM 前端和 Java。使用 Homebrew 时，macOS 和 Linux x86_64 已安装 Apple 前端；其他安装方式可运行 `graphite frontend install apple`。从源码编译前端需要 Swift 6.1+。Linux 构建还需要 OpenSSL 开发头文件（Ubuntu 为 `libssl-dev`），部署时需要匹配的 `libcrypto`；macOS 使用系统 CommonCrypto。Xcode 项目需要先准备应用自身的依赖。
 
 ```bash
 graphite frontend install apple
@@ -491,7 +493,10 @@ graph.resources.list("**/*.xml").forEach { entry ->
 
 ### 使用 Cypher 查询资源
 
-资源也会被索引到图中，因此可以通过 Cypher 查询，并与调用点交叉关联：
+资源查询取决于前端实际提取的内容。JVM 前端记录资源文件及其与调用点的文件级关联，
+不会从文件内容创建 `ResourceValue` 节点。Apple 前端会为选定资源输出值节点。
+下面前两条查询要求图中已有这些值节点（也可以由其他生产者提供）。
+除非键提取已经覆盖该资源，否则零行结果不能证明输入中不存在某个键。
 
 ```cypher
 // Structured resource values
@@ -503,8 +508,8 @@ MATCH (r:ResourceValue)
 WHERE r.key IN ["feature.enabled", "service.endpoint", "service.@enabled"]
 RETURN r.path, r.key, r.value
 
-// Which call sites read a specific key
-MATCH (r:ResourceValue {key: "feature.mode"})-[:RESOURCE_LOOKUP]->(cs:CallSiteNode)
+// Which call sites perform lookups against a resource file (JVM)
+MATCH (r:ResourceFile {path: "application.properties"})-[:RESOURCE_LOOKUP]->(cs:CallSiteNode)
 RETURN cs.caller_signature, cs.callee_signature
 
 // Resource files opened by code
@@ -512,16 +517,16 @@ MATCH (f:ResourceFile)-[e:RESOURCE_OPEN|RESOURCE_LOAD|RESOURCE_BUNDLE_CANDIDATE]
 RETURN f.path, e.kind, cs.caller_signature, cs.callee_signature
 ```
 
-资源关系以专用边类型表示：
+资源关系以专用边类型表示。`RESOURCE_CONTAINS` 尚未实现；文件与值具有相同路径，
+并不意味着它们之间存在这种边。
 
 | 类型 | 含义 |
 |------|------|
-| `RESOURCE_CONTAINS` | `ResourceFile -> ResourceValue` |
 | `RESOURCE_OPEN` | 代码直接打开的资源文件 |
 | `RESOURCE_LOAD` | 由解析器或资源包加载的资源内容 |
 | `RESOURCE_BUNDLE_CANDIDATE` | `ResourceBundle.getBundle(...)` 的候选资源解析 |
-| `RESOURCE_LOOKUP` | 具体的键值查找（`getProperty`、`getString`、`getObject`） |
-| `RESOURCE_KEYS` | 键枚举（`getKeys`） |
+| `RESOURCE_LOOKUP` | 指向查找操作（`getProperty`、`getString`、`getObject`）的文件级关联；不证明已提取键值 |
+| `RESOURCE_KEYS` | 指向键枚举调用（`getKeys`）的文件级关联 |
 
 目前，资源路径索引覆盖：
 

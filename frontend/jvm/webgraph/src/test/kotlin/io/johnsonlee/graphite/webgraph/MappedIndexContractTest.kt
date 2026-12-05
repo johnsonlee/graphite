@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.webgraph
 
+import io.johnsonlee.graphite.core.LegacyNodeTags
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.TypeDescriptor
@@ -69,7 +70,7 @@ class MappedIndexContractTest : GraphStoreTestFixture() {
         val dir = java.nio.file.Files.createTempDirectory("type-index-overflow")
         val file = dir.resolve("node-types")
         try {
-            val counts = IntArray(256).apply { this[NodeSerializer.TAG_INT_CONSTANT] = Int.MAX_VALUE }
+            val counts = IntArray(256).apply { this[LegacyNodeTags.TAG_INT_CONSTANT] = Int.MAX_VALUE }
             val failed = assertFailsWith<IllegalArgumentException> { TypeIndexWriter(file, counts) }
             assertTrue(failed.message.orEmpty().startsWith("Mapped node type index is too large to map as a single buffer:"))
             kotlin.test.assertFalse(java.nio.file.Files.exists(file), "size validation must precede storage allocation")
@@ -79,7 +80,7 @@ class MappedIndexContractTest : GraphStoreTestFixture() {
     @Test
     fun `serializer compatibility facade preserves node tags and rejects a mismatched branch digest`() {
         val node = io.johnsonlee.graphite.core.StringConstant(NodeId(0), "value")
-        assertEquals(NodeSerializer.TAG_STRING_CONSTANT, NodeSerializer.tagOf(node))
+        assertEquals(LegacyNodeTags.TAG_STRING_CONSTANT, NodeSerializer.tagOf(node))
         val rejected = NodeSerializer.decodeBranchDefinitionPayload(
             byteArrayOf(1, 2, 3), 0, ByteArray(NodeSerializer.DIGEST_BYTES), 1,
             NodeSerializer.NodeTagLookup { NodeSerializer.tagOf(node) })
@@ -112,7 +113,7 @@ class MappedIndexContractTest : GraphStoreTestFixture() {
         kotlin.test.assertContentEquals(packed, definitions.scopes.single().first)
         kotlin.test.assertContentEquals(intArrayOf(), definitions.scopes.single().second)
         val wrongTags = NodeSerializer.decodeBranchDefinitionPayload(payload, 1, encoded.payloadDigest, nodes.size,
-            NodeSerializer.NodeTagLookup { NodeSerializer.TAG_LOCAL_VARIABLE })
+            NodeSerializer.NodeTagLookup { LegacyNodeTags.TAG_LOCAL_VARIABLE })
         assertNull(wrongTags.definitions, "a valid digest must not bypass the referenced constant's node type")
         assertTrue(wrongTags.rejection.orEmpty().contains("invalid definition"))
     }
@@ -135,9 +136,9 @@ class MappedIndexContractTest : GraphStoreTestFixture() {
     @Test
     fun `branch tag lookup rejects missing and out of range node identities`() {
         val offsets = IntNodeOffsetIndex(2).apply { set(0, 0) }
-        val data = java.nio.ByteBuffer.allocate(8).putInt(0).put(NodeSerializer.TAG_STRING_CONSTANT.toByte())
+        val data = java.nio.ByteBuffer.allocate(8).putInt(0).put(LegacyNodeTags.TAG_STRING_CONSTANT.toByte())
         val tags = mappedBranchDefinitionNodeTags(offsets, data)
-        assertEquals(NodeSerializer.TAG_STRING_CONSTANT, tags.tagOf(0))
+        assertEquals(LegacyNodeTags.TAG_STRING_CONSTANT, tags.tagOf(0))
         for (id in listOf(-1, 1, 2, Int.MAX_VALUE)) assertEquals(NodeSerializer.NO_NODE, tags.tagOf(id))
     }
 
@@ -162,8 +163,8 @@ class MappedIndexContractTest : GraphStoreTestFixture() {
         val dir = Files.createTempDirectory("method-index-contract")
         try {
             GraphStore.save(DefaultGraph.Builder().addMethod(method).build(), dir)
-            val strings = StringTable.load(dir)
-            val bytes = ByteBuffer.wrap(Files.readAllBytes(dir.resolve("graph.metadata")))
+            val strings = StringTable.load(dir.graphFiles())
+            val bytes = ByteBuffer.wrap(Files.readAllBytes(dir.graphFile("graph.metadata")))
             val index = MappedMethodIndex.build(bytes, strings, 1)
             assertEquals(listOf(method), index.methods(MethodPattern()).toList())
             assertEquals(emptyList(), index.methods(MethodPattern(parameterTypes = List(40) { "java.*" })).toList())

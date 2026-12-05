@@ -281,7 +281,7 @@ pub(super) fn try_execute(
     if DISABLED.with(|flag| flag.get()) {
         return Ok(None);
     }
-    if super::super::optimizations_disabled() || has_work_budget(ex) {
+    if super::super::optimizations_disabled() || ex.has_work_budget() {
         return Ok(None);
     }
     let Some(plan) = Plan::build(clauses) else {
@@ -363,17 +363,6 @@ pub(super) fn try_execute(
     let output = finalize_groups(ev, &agg, plan.items, groups)?;
     ex.cancel.check()?;
     Ok(Some((item_names(plan.items), output)))
-}
-
-fn has_work_budget(ex: &Executor) -> bool {
-    let mut token = Some(ex.cancel.as_ref());
-    while let Some(current) = token {
-        if current.work.is_some() {
-            return true;
-        }
-        token = current.parent.as_deref();
-    }
-    false
 }
 
 #[cfg(test)]

@@ -35,9 +35,13 @@ const C4_WARM_POLL: std::time::Duration = std::time::Duration::from_millis(200);
 pub(crate) type CypherExecutionHook = Arc<dyn Fn(&mut Arc<CancelToken>, u64) + Send + Sync>;
 
 pub struct AppState {
+    /// Cursors expire when this server state is recreated, even if generation counters repeat.
+    pub(crate) fact_cursor_epoch: String,
     // Test-only execution boundary: no hook or tuning surface exists in production.
     #[cfg(test)]
     pub(crate) cypher_before_execute: Option<CypherExecutionHook>,
+    #[cfg(test)]
+    pub(crate) facts_before_execute: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Test-only: runs before a hierarchy walk with its cancellation token, as the Cypher hook does.
     #[cfg(test)]
     pub(crate) hierarchy_before_walk: Option<CypherExecutionHook>,
@@ -107,8 +111,11 @@ impl AppState {
         metrics_enabled: bool,
     ) -> AppState {
         AppState {
+            fact_cursor_epoch: uuid::Uuid::new_v4().to_string(),
             #[cfg(test)]
             cypher_before_execute: None,
+            #[cfg(test)]
+            facts_before_execute: None,
             #[cfg(test)]
             hierarchy_before_walk: None,
             #[cfg(test)]
@@ -158,10 +165,14 @@ impl AppState {
     /// answering pings and other tools meanwhile. Once built it is cached for the
     /// graph's generation, so only the first request (or `warm_c4`) pays for it, and
     /// concurrent requests for the same graph wait for that one build.
-    async fn c4_model(self: &Arc<Self>, lease: &GraphLease, level: &str) -> Result<Arc<J>, String> {
+    async fn c4_model(
+        self: &Arc<Self>,
+        lease: &GraphLease,
+        level: &str,
+    ) -> Result<Arc<J>, CypherError> {
         let generation = lease.generation;
         let failed = |e: tokio::task::JoinError| {
-            format!("C4 inference failed for graph '{}': {e}", lease.id)
+            CypherError::Other(format!("C4 inference failed for graph '{}': {e}", lease.id))
         };
         if graphite_cypher::engine::optimizations_disabled() {
             // The parity path builds every time, still one build per core.
@@ -170,14 +181,19 @@ impl AppState {
                 .clone()
                 .acquire_owned()
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| CypherError::Other(e.to_string()))?;
             let (graph, level) = (lease.graph.clone(), level.to_string());
+            let graph_id = lease.id.to_string();
             return tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                Arc::new(crate::c4::build_model(&graph, &level))
+                validate_c4_inputs(&graph)
+                    .map_err(|error| node_read_error(graph_id.clone(), error))?;
+                let inference = crate::c4::Inference::try_of(&graph)
+                    .map_err(|error| node_read_error(graph_id, error))?;
+                Ok(Arc::new(inference.assemble(&level)))
             })
             .await
-            .map_err(failed);
+            .map_err(failed)?;
         }
         // The inference first. The cache elects exactly one builder per generation
         // (see `crate::c4::cache::C4Cache::claim`), and only that caller takes a build
@@ -196,14 +212,19 @@ impl AppState {
                         .clone()
                         .acquire_owned()
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| CypherError::Other(e.to_string()))?;
                     let graph = lease.graph.clone();
+                    let graph_id = lease.id.to_string();
                     break tokio::task::spawn_blocking(move || {
                         let _permit = permit;
-                        ticket.build(|| crate::c4::Inference::of(&graph))
+                        validate_c4_inputs(&graph)
+                            .map_err(|error| node_read_error(graph_id.clone(), error))?;
+                        ticket
+                            .try_build(|| crate::c4::Inference::try_of(&graph))
+                            .map_err(|error| node_read_error(graph_id, error))
                     })
                     .await
-                    .map_err(failed)?;
+                    .map_err(failed)??;
                 }
                 crate::c4::cache::Claim::Wait(waiter) => {
                     // Parked on the slot, not on a blocking-pool thread: those are
@@ -363,7 +384,16 @@ impl AppState {
                     Err(_) => std::thread::sleep(C4_WARM_POLL),
                 }
             };
-            ticket.build(|| crate::c4::Inference::of(&lease.graph));
+            if validate_c4_inputs(&lease.graph).is_err() {
+                // Dropping the unbuilt ticket wakes waiters without caching a model.
+                continue;
+            }
+            if ticket
+                .try_build(|| crate::c4::Inference::try_of(&lease.graph))
+                .is_err()
+            {
+                continue;
+            }
             drop(permit);
             // Replaced or unloaded during the build: keep nothing for it.
             self.prune_c4();
@@ -462,6 +492,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/architecture/c4", get(all_c4))
         .route("/api/overview", get(all_overview))
         .route("/api/schema", get(all_schema))
+        .route("/api/facts", axum::routing::post(crate::facts::query))
         .route("/api/cypher", get(cypher_all).post(cypher_all))
         .route("/api/cypher/graphs", get(cypher_graphs).post(cypher_graphs))
         // graph-scoped routes
@@ -729,12 +760,28 @@ fn hierarchy_payload(
     r: &HierarchyRequest,
     budget: &mut HierarchyBudget,
 ) -> graphite_cypher::CypherResult<J> {
-    let walk =
-        lease
-            .graph
-            .type_hierarchy(&r.root, r.subtypes, r.depth, r.offset, r.limit, &mut || {
-                budget.visit()
-            })?;
+    let walk = lease
+        .graph
+        .type_hierarchy(&r.root, r.subtypes, r.depth, r.offset, r.limit, &mut || {
+            budget.visit()
+        })
+        .map_err(|error| match error {
+            graphite_storage::node::NodeReadError::Control(error) => error,
+            graphite_storage::node::NodeReadError::Invalid { node, reason } => {
+                CypherError::Integrity {
+                    graph: lease.id.clone(),
+                    node,
+                    reason,
+                }
+            }
+            graphite_storage::node::NodeReadError::Unsupported { node, reason } => {
+                CypherError::UnsupportedData {
+                    graph: lease.id.clone(),
+                    node,
+                    reason,
+                }
+            }
+        })?;
     let known = walk.is_some();
     let (types, more) = walk.unwrap_or_default();
     Ok(json!({
@@ -940,9 +987,13 @@ async fn node(State(s): St, AxPath((gid, id)): AxPath<(String, String)>) -> Resp
         Ok(v) => v,
         Err(_) => return text(StatusCode::BAD_REQUEST, "Invalid node ID"),
     };
-    match l.graph.node(node_id) {
-        Some(n) => ok_json(node_to_map(&l.graph, &n)),
-        None => text(StatusCode::NOT_FOUND, "Node not found"),
+    match l
+        .graph
+        .checked_node_for_inspection(node_id, || Ok::<_, std::convert::Infallible>(()))
+    {
+        Ok(Some(n)) => ok_json(node_to_map(&l.graph, &n)),
+        Ok(None) => text(StatusCode::NOT_FOUND, "Node not found"),
+        Err(error) => node_read_error_response(gid, error),
     }
 }
 
@@ -1011,7 +1062,10 @@ async fn subgraph(State(s): St, AxPath(gid): AxPath<String>, Query(q): Query<Par
         Some(d) => d,
         None => return text(StatusCode::BAD_REQUEST, "Invalid 'direction' parameter"),
     };
-    ok_json(build_subgraph(&l.graph, center, depth, direction))
+    match build_subgraph(&l.graph, center, depth, direction) {
+        Ok(body) => ok_json(body),
+        Err(error) => node_read_error_response(gid, error),
+    }
 }
 
 async fn graph_overview(
@@ -1028,7 +1082,10 @@ async fn graph_overview(
         DEFAULT_OVERVIEW_LIMIT,
         MAX_OVERVIEW_LIMIT,
     );
-    ok_json(build_class_overview(&l.graph, limit))
+    match build_class_overview(&l.graph, limit) {
+        Ok(body) => ok_json(body),
+        Err(error) => node_read_error_response(gid, error),
+    }
 }
 
 async fn all_overview(State(s): St, Query(q): Query<Params>) -> Response {
@@ -1039,11 +1096,13 @@ async fn all_overview(State(s): St, Query(q): Query<Params>) -> Response {
         MAX_OVERVIEW_LIMIT,
     );
     let limits = distributed_limits(leases.len(), total);
-    let results: Vec<J> = leases
-        .iter()
-        .zip(limits)
-        .map(|(l, lim)| grouped(&l.id, build_class_overview(&l.graph, lim)))
-        .collect();
+    let mut results = Vec::with_capacity(leases.len());
+    for (l, lim) in leases.iter().zip(limits) {
+        match build_class_overview(&l.graph, lim) {
+            Ok(body) => results.push(grouped(&l.id, body)),
+            Err(error) => return node_read_error_response(l.id.to_string(), error),
+        }
+    }
     ok_json(grouped_envelope(leases.len(), results))
 }
 
@@ -1052,9 +1111,10 @@ async fn graph_annotations(
     AxPath(gid): AxPath<String>,
     Query(q): Query<Params>,
 ) -> Response {
-    let l = match lease(&s, &gid) {
-        Ok(l) => l,
-        Err(r) => return r,
+    let l = match s.registry.query_graph(&gid) {
+        Ok(Some(l)) => l,
+        Ok(None) => return error_json(StatusCode::NOT_FOUND, &format!("Graph not loaded: {gid}")),
+        Err(e) => return error_json(StatusCode::BAD_REQUEST, &e),
     };
     match annotations_payload(&l, &q) {
         Ok(v) => ok_json(v),
@@ -1063,7 +1123,7 @@ async fn graph_annotations(
 }
 
 async fn all_annotations(State(s): St, Query(q): Query<Params>) -> Response {
-    let leases = s.registry.acquire_all();
+    let leases = s.registry.query_graphs();
     let mut results = Vec::with_capacity(leases.len());
     for l in &leases {
         match annotations_payload(l, &q) {
@@ -1075,7 +1135,7 @@ async fn all_annotations(State(s): St, Query(q): Query<Params>) -> Response {
 }
 
 #[allow(clippy::result_large_err)]
-fn annotations_payload(l: &GraphLease, q: &Params) -> Result<J, Response> {
+fn annotations_payload(l: &RegisteredGraph, q: &Params) -> Result<J, Response> {
     let class = match q.get("class") {
         Some(c) => c,
         None => return Err(text(StatusCode::BAD_REQUEST, "Missing 'class' parameter")),
@@ -1085,15 +1145,31 @@ fn annotations_payload(l: &GraphLease, q: &Params) -> Result<J, Response> {
         None => return Err(text(StatusCode::BAD_REQUEST, "Missing 'member' parameter")),
     };
     let mut out = Map::new();
-    for (fqn, attrs) in l.graph.member_annotations(class, member) {
+    let annotations = l
+        .metadata
+        .annotations(class, member)
+        .map_err(|e| node_read_error_response(l.id.to_string(), e))?;
+    for (fqn, attrs) in annotations {
         let mut inner = Map::new();
         for (k, v) in attrs {
+            l.graph
+                .validate_metadata_value(v)
+                .map_err(|e| node_read_error_response(l.id.to_string(), e))?;
             inner.insert(
-                l.graph.str(*k).to_string(),
+                l.graph
+                    .metadata_string(*k)
+                    .map_err(|e| node_read_error_response(l.id.to_string(), e))?
+                    .to_string(),
                 crate::c4::any_value_json(&l.graph, v),
             );
         }
-        out.insert(l.graph.str(*fqn).to_string(), J::Object(inner));
+        out.insert(
+            l.graph
+                .metadata_string(*fqn)
+                .map_err(|e| node_read_error_response(l.id.to_string(), e))?
+                .to_string(),
+            J::Object(inner),
+        );
     }
     Ok(J::Object(out))
 }
@@ -1112,11 +1188,10 @@ async fn graph_endpoints(
         DEFAULT_ENDPOINT_LIMIT,
         MAX_ENDPOINT_LIMIT,
     );
-    ok_json(endpoints_payload(
-        &l,
-        limit,
-        q.get("class").map(|s| s.as_str()),
-    ))
+    match endpoints_payload(&l, limit, q.get("class").map(|s| s.as_str())) {
+        Ok(v) => ok_json(v),
+        Err(e) => node_read_error_response(l.id.to_string(), e),
+    }
 }
 
 async fn all_endpoints(State(s): St, Query(q): Query<Params>) -> Response {
@@ -1128,11 +1203,13 @@ async fn all_endpoints(State(s): St, Query(q): Query<Params>) -> Response {
     );
     let limits = distributed_limits(leases.len(), total);
     let class = q.get("class").map(|s| s.as_str());
-    let results: Vec<J> = leases
-        .iter()
-        .zip(limits)
-        .map(|(l, lim)| grouped(&l.id, endpoints_payload(l, lim, class)))
-        .collect();
+    let mut results = Vec::new();
+    for (l, lim) in leases.iter().zip(limits) {
+        match endpoints_payload(l, lim, class) {
+            Ok(v) => results.push(grouped(&l.id, v)),
+            Err(e) => return node_read_error_response(l.id.to_string(), e),
+        }
+    }
     ok_json(grouped_envelope(leases.len(), results))
 }
 
@@ -1203,7 +1280,20 @@ async fn run_wiring(
                 class.as_deref(),
                 limit.max(0) as usize,
                 &mut || budget.visit(),
-            )?;
+            )
+            .map_err(|error| match error {
+                CypherError::Integrity { node, reason, .. } => CypherError::Integrity {
+                    graph: lease.id.clone(),
+                    node,
+                    reason,
+                },
+                CypherError::UnsupportedData { node, reason, .. } => CypherError::UnsupportedData {
+                    graph: lease.id.clone(),
+                    node,
+                    reason,
+                },
+                other => other,
+            })?;
             payloads.push((lease.id.clone(), payload));
         }
         let body = if single {
@@ -1252,8 +1342,12 @@ async fn all_injections(State(s): St, Query(q): Query<Params>) -> Response {
     run_wiring(&s, leases, q.get("class").cloned(), limits, false).await
 }
 
-fn endpoints_payload(l: &GraphLease, limit: i64, class: Option<&str>) -> J {
-    let all = crate::endpoints::extract_endpoints(&l.graph);
+fn endpoints_payload(
+    l: &GraphLease,
+    limit: i64,
+    class: Option<&str>,
+) -> Result<J, graphite_storage::metadata::MetadataReadError> {
+    let all = crate::endpoints::extract_endpoints(&l.graph)?;
     let filtered: Vec<J> = all
         .into_iter()
         .filter(|e| match class {
@@ -1263,11 +1357,11 @@ fn endpoints_payload(l: &GraphLease, limit: i64, class: Option<&str>) -> J {
         .take(limit.max(0) as usize)
         .map(J::Object)
         .collect();
-    json!({
+    Ok(json!({
         "framework": "spring-web",
         "count": filtered.len(),
         "endpoints": filtered,
-    })
+    }))
 }
 
 async fn graph_resources(
@@ -1295,7 +1389,7 @@ async fn graph_resources(
 /// one Cypher aggregation the engine answers per type rather than per node, so the
 /// whole description costs milliseconds on any graph.
 fn schema_payload(
-    l: &GraphLease,
+    l: &RegisteredGraph,
     patterns: i64,
     cancel: &Arc<CancelToken>,
 ) -> Result<J, CypherError> {
@@ -1306,10 +1400,12 @@ fn schema_payload(
         }],
         false,
     )
+    .with_checked_adjacency(vec![l.adjacency.clone()])
     .with_cancel(cancel.clone());
     let run = |query: &str| -> Result<Vec<Vec<J>>, CypherError> {
         let r = ex.execute(query, None)?;
-        Ok(r.rows
+        let rows = r
+            .rows
             .iter()
             .map(|row| {
                 r.columns
@@ -1317,7 +1413,9 @@ fn schema_payload(
                     .map(|c| materialize(&row[c], &ex))
                     .collect()
             })
-            .collect())
+            .collect();
+        ex.check_access_failure()?;
+        Ok(rows)
     };
     let mut keys_by_labels: HashMap<String, J> = HashMap::new();
     for row in run(
@@ -1334,10 +1432,25 @@ fn schema_payload(
             .get(&row[0].to_string())
             .cloned()
             .unwrap_or_else(|| json!([]));
-        let declared = row[0].as_array().is_some_and(|labels| labels.iter().any(|label| matches!(label.as_str(), Some("FieldNode" | "ParameterNode" | "ReturnNode"))));
+        let declared = row[0].as_array().is_some_and(|labels| {
+            labels.iter().any(|label| {
+                label
+                    .as_str()
+                    .is_some_and(graphite_cypher::engine::props::is_declaration_label)
+            })
+        });
         let mut node = json!({ "labels": row[0], "count": row[1], "keys": keys });
         if declared {
-            node["properties"] = json!({ "generic_type": { "type": "String", "nullable": true }, "type_info": { "type": "Map", "nullable": true } });
+            node["properties"] = graphite_cypher::engine::props::DECLARATION_PROPERTIES
+                .iter()
+                .map(|&(name, ty, nullable)| {
+                    (
+                        name.to_string(),
+                        json!({ "type": ty, "nullable": nullable }),
+                    )
+                })
+                .collect::<serde_json::Map<_, _>>()
+                .into();
         }
         node
     })
@@ -1386,15 +1499,16 @@ async fn graph_schema(
     AxPath(gid): AxPath<String>,
     Query(q): Query<Params>,
 ) -> Response {
-    let l = match lease(&s, &gid) {
-        Ok(l) => l,
-        Err(r) => return r,
+    let l = match s.registry.query_graph(&gid) {
+        Ok(Some(l)) => l,
+        Ok(None) => return error_json(StatusCode::NOT_FOUND, &format!("Graph not loaded: {gid}")),
+        Err(e) => return error_json(StatusCode::BAD_REQUEST, &e),
     };
     schema_response(s, vec![l], &q, false).await
 }
 
 async fn all_schema(State(s): St, Query(q): Query<Params>) -> Response {
-    let leases = s.registry.acquire_all();
+    let leases = s.registry.query_graphs();
     schema_response(s, leases, &q, true).await
 }
 
@@ -1405,7 +1519,7 @@ async fn all_schema(State(s): St, Query(q): Query<Params>) -> Response {
 /// bounds the whole request and cancels it on timeout.
 async fn schema_response(
     s: Arc<AppState>,
-    leases: Vec<GraphLease>,
+    leases: Vec<RegisteredGraph>,
     q: &Params,
     grouped_output: bool,
 ) -> Response {
@@ -1691,7 +1805,7 @@ async fn graph_c4(
     };
     match s.c4_model(&l, &level).await {
         Ok(workspace) => render_c4(&workspace, &format),
-        Err(e) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        Err(e) => c4_error_response(&e),
     }
 }
 
@@ -1727,7 +1841,7 @@ async fn all_c4(State(s): St, Query(q): Query<Params>, headers: HeaderMap) -> Re
     while let Some(next) = pending.join_next().await {
         match next {
             Ok((i, Ok(model))) => built[i] = Some(model),
-            Ok((_, Err(e))) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            Ok((_, Err(e))) => return c4_error_response(&e),
             Err(e) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         }
     }
@@ -1839,8 +1953,61 @@ fn read_timeout(body: &BodyFields, q: &Params) -> Result<Option<u64>, Response> 
     }
 }
 
+fn validate_c4_inputs(
+    graph: &graphite_storage::Graph,
+) -> Result<(), graphite_storage::node::NodeReadError<std::convert::Infallible>> {
+    graph.validate_method_records(|| Ok(()))?;
+    // C4 materializes every CallSite on the JVM. Validate that same inventory
+    // before any native raw-field consumer or successful inference publication.
+    graph.validate_node_records(Some(&[graphite_storage::node::TAG_CALL_SITE_NODE]), || {
+        Ok(())
+    })
+}
+
+fn c4_error_response(error: &CypherError) -> Response {
+    match error {
+        CypherError::Integrity { .. } | CypherError::UnsupportedData { .. } => {
+            cypher_error_response(error, 0)
+        }
+        _ => error_json(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+    }
+}
+
+fn node_read_error_response(
+    graph: String,
+    error: graphite_storage::node::NodeReadError<std::convert::Infallible>,
+) -> Response {
+    cypher_error_response(&node_read_error(graph, error), 0)
+}
+
+pub(crate) fn node_read_error(
+    graph: String,
+    error: graphite_storage::node::NodeReadError<std::convert::Infallible>,
+) -> CypherError {
+    use graphite_storage::node::NodeReadError;
+    match error {
+        NodeReadError::Invalid { node, reason } => CypherError::Integrity {
+            graph,
+            node,
+            reason,
+        },
+        NodeReadError::Unsupported { node, reason } => CypherError::UnsupportedData {
+            graph,
+            node,
+            reason,
+        },
+        NodeReadError::Control(never) => match never {},
+    }
+}
+
 fn cypher_error_response(e: &CypherError, timeout_millis: u64) -> Response {
     let (status, code) = match e {
+        CypherError::Integrity { .. } => {
+            (StatusCode::INTERNAL_SERVER_ERROR, "cypher_integrity_failed")
+        }
+        CypherError::UnsupportedData { .. } => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "cypher_unsupported")
+        }
         CypherError::Timeout(_) => (StatusCode::GATEWAY_TIMEOUT, "cypher_query_timeout"),
         CypherError::Cancelled => (StatusCode::SERVICE_UNAVAILABLE, "cypher_query_cancelled"),
         CypherError::BudgetExceeded(_) => {
@@ -2024,13 +2191,17 @@ impl serde::Serialize for ResultBody<'_> {
 /// the body -- so the wire format is now compact. The differential suite compares JSON
 /// responses structurally and is unaffected; the CLI's `json` output keeps its
 /// Gson-compatible pretty form, since that is compared byte for byte.
-fn result_body(r: &QueryResult, ex: &Executor, extra: &[(&str, J)]) -> String {
-    serde_json::to_string(&ResultBody {
+fn result_body(r: &QueryResult, ex: &Executor, extra: &[(&str, J)]) -> Result<String, CypherError> {
+    let body = serde_json::to_string(&ResultBody {
         result: r,
         ex,
         extra,
     })
-    .unwrap_or_else(|_| "null".into())
+    .map_err(|error| {
+        CypherError::runtime(format!("Cypher response serialization failed: {error}"))
+    });
+    ex.check_access_failure()?;
+    body
 }
 
 async fn cypher_one(
@@ -2044,7 +2215,7 @@ async fn cypher_one(
         Ok(d) => d,
         Err(r) => return r,
     };
-    let l = match s.registry.acquire(&gid) {
+    let l = match s.registry.query_graph(&gid) {
         Ok(Some(l)) => l,
         Ok(None) => return error_json(StatusCode::NOT_FOUND, "Graph not loaded"),
         Err(e) => return error_json(StatusCode::BAD_REQUEST, &e),
@@ -2091,7 +2262,7 @@ async fn cypher_all(State(s): St, Query(q): Query<Params>, body: String) -> Resp
         Err(r) => return r,
     };
     let sources = s.registry.acquire_all_sources();
-    let count = sources.len();
+    let count = sources.0.len();
     let limit = bounded_row_limit(q.get("limit").map(|s| s.as_str()));
     let offset = match read_offset(&body, &q) {
         Ok(o) => o,
@@ -2162,9 +2333,9 @@ async fn cypher_graphs(State(s): St, Query(q): Query<Params>, body: String) -> R
         );
     }
     let leases = if all_graphs {
-        s.registry.acquire_all()
+        s.registry.query_graphs()
     } else {
-        match s.registry.acquire_ids(&ids) {
+        match s.registry.query_ids(&ids) {
             Ok(l) => l,
             Err(GraphAcquireError::NotLoaded(id)) => {
                 return error_json(StatusCode::NOT_FOUND, &format!("Graph not loaded: {id}"))
@@ -2303,8 +2474,8 @@ fn default_per_graph_limit(graph_count: usize, limit: i64) -> i64 {
 /// Only the all-graphs route already owns its query sources. Other routes keep
 /// constructing their sources after acquiring a permit, as before.
 enum CypherSources {
-    Leases(Vec<GraphLease>),
-    Shared(Vec<Source>),
+    Leases(Vec<RegisteredGraph>),
+    Shared(RegisteredSources),
 }
 
 /// Run a query on the blocking pool under a guard permit.
@@ -2350,17 +2521,23 @@ async fn run_cypher(
             }
             cancel
         };
-        let sources = match sources {
+        let (sources, owners) = match sources {
             CypherSources::Shared(sources) => sources,
             CypherSources::Leases(leases) => leases
                 .into_iter()
-                .map(|lease| Source {
-                    id: Arc::from(lease.id.as_str()),
-                    graph: lease.graph,
+                .map(|lease| {
+                    (
+                        Source {
+                            id: Arc::from(lease.id.as_str()),
+                            graph: lease.graph.clone(),
+                        },
+                        lease.adjacency,
+                    )
                 })
-                .collect(),
+                .unzip(),
         };
         let executor = Executor::new(sources, cross)
+            .with_checked_adjacency(owners)
             .with_dialect(dialect)
             .with_cancel(cancel)
             .with_compact()
@@ -2393,7 +2570,7 @@ async fn run_cypher(
         Ok((
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/json")],
-            result_body(&result, &executor, &extra),
+            result_body(&result, &executor, &extra)?,
         )
             .into_response())
     })
@@ -2470,7 +2647,7 @@ pub fn total_json(returned: usize, more: bool) -> J {
 #[allow(clippy::too_many_arguments)]
 async fn run_fanout(
     s: Arc<AppState>,
-    leases: Vec<GraphLease>,
+    leases: Vec<RegisteredGraph>,
     query: String,
     dialect: CypherDialect,
     limit: i64,
@@ -2511,6 +2688,7 @@ async fn run_fanout(
                 break;
             }
             let ex = Executor::single(l.id.as_str(), l.graph.clone())
+                .with_checked_adjacency(vec![l.adjacency.clone()])
                 .with_dialect(dialect)
                 .with_cancel(permit.cancel.clone())
                 .with_probe();
@@ -2541,6 +2719,7 @@ async fn run_fanout(
                     J::Object(obj)
                 })
                 .collect();
+            ex.check_access_failure()?;
             remaining -= rows.len() as i64;
             truncated = truncated || remaining <= 0;
             let mut entry = Map::new();
@@ -2695,6 +2874,25 @@ async fn metrics(State(s): St) -> Response {
             "graphite_cypher_query_duration_seconds_max{{outcome=\"{}\"}} {}\n",
             outcome.tag(),
             prometheus_double(max_nanos as f64 / 1e9)
+        ));
+    }
+    let facts = &s.guard.facts_metrics;
+    out.push_str("# HELP graphite_facts_queries_active Accepted facts queries that have not completed\n# TYPE graphite_facts_queries_active gauge\n");
+    out.push_str(&format!(
+        "graphite_facts_queries_active {}\n",
+        facts.active.load(std::sync::atomic::Ordering::Relaxed)
+    ));
+    out.push_str("# HELP graphite_facts_queries_rejected_total Facts queries rejected at admission\n# TYPE graphite_facts_queries_rejected_total counter\n");
+    out.push_str(&format!(
+        "graphite_facts_queries_rejected_total {}\n",
+        facts.rejected.load(std::sync::atomic::Ordering::Relaxed)
+    ));
+    out.push_str("# HELP graphite_facts_queries_completed_total Completed facts queries by outcome\n# TYPE graphite_facts_queries_completed_total counter\n");
+    for (outcome, count, _) in facts.snapshot() {
+        out.push_str(&format!(
+            "graphite_facts_queries_completed_total{{outcome=\"{}\"}} {}\n",
+            outcome.tag(),
+            count
         ));
     }
     // The Kotlin server gets these from Micrometer's JVM and system binders, most of
@@ -3580,7 +3778,7 @@ mod tests {
             .load("a", std::path::Path::new(&dir), None)
             .unwrap();
         let query = "MATCH (n) RETURN 1 AS value LIMIT 2";
-        let leases = state.registry.acquire_all();
+        let leases = state.registry.query_graphs();
         assert!(
             leases[0].stats.nodes >= 2,
             "Fixture needs at least two nodes"
@@ -4515,3 +4713,7 @@ mod tests {
         assert_eq!(split_ids("a, b ,,c"), vec!["a", "b", "c"]);
     }
 }
+
+#[cfg(test)]
+#[path = "node_integrity_tests.rs"]
+mod node_integrity_tests;

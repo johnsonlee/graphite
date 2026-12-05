@@ -82,7 +82,7 @@ class AndroidSdkIntegrationTest {
                 "Source graph must expose the real Android fixture resource"
             )
             GraphStore.save(original, dir)
-            assertTrue(Files.isRegularFile(dir.resolve("graph.resources")))
+            assertTrue(Files.isRegularFile(dir.graphFile("graph.resources")))
             val loaded = GraphStore.load(dir)
             try {
                 val originalCount = original.nodes(Node::class.java).count()

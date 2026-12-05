@@ -1,0 +1,10 @@
+# Stored tagged literal in hexadecimal. Dictionary index 0 is an empty string and index 1 is "x".
+i32 00 fffffffd
+i64 01 0000000100000001
+string 02 00000000
+f32 03 80000000
+f64 04 7ff0000000000000
+bool 05 01
+null 06
+enum 07 00000000 00000001
+list 08 00000003 06 08 00000000 02 00000001

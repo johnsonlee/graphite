@@ -18,6 +18,7 @@ import java.io.Closeable
 import java.io.DataInputStream
 import java.nio.file.Files
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -327,15 +328,15 @@ class GraphMetadataRoundTripTest : GraphStoreTestFixture() {
         val dir = Files.createTempDirectory("webgraph-ordinal-sidecar")
         try {
             GraphStore.save(graph, dir)
-            val sidecar = dir.resolve(GraphStore.CALL_SITE_ORDINALS_FILE)
+            val sidecar = dir.graphFile(GraphStore.CALL_SITE_ORDINALS_FILE)
             assertTrue(Files.exists(sidecar))
             assertEquals(
                 NodeSerializer.FORMAT_VERSION,
-                DataInputStream(Files.newInputStream(dir.resolve("graph.nodedata"))).use {
+                DataInputStream(Files.newInputStream(dir.graphFile("graph.nodedata"))).use {
                     NodeSerializer.readHeader(it, NodeSerializer.MAGIC_NODEDATA)
                 },
                 "the record format does not change")
-            val metadataFile = dir.resolve("graph.metadata")
+            val metadataFile = dir.graphFile("graph.metadata")
             val binding = readCallSiteOrdinalBinding(metadataFile)
             assertNotNull(binding, "graph.metadata ends with the sidecar's binding")
             val loaded = CallSiteOrdinals.load(sidecar, binding)
@@ -365,7 +366,8 @@ class GraphMetadataRoundTripTest : GraphStoreTestFixture() {
             assertEquals(0, CallSiteOrdinals.load(sidecar, binding).size)
             val plain = DefaultGraph.Builder().apply { addNode(CallSiteNode(NodeId(0), caller, callee, null, null, emptyList())) }.build()
             GraphStore.save(plain, dir)
-            assertFalse(Files.exists(sidecar))
+            assertFalse(Files.exists(dir.graphFile(GraphStore.CALL_SITE_ORDINALS_FILE)))
+            assertContentEquals(ByteArray(0), Files.readAllBytes(sidecar))
         } finally {
             dir.toFile().deleteRecursively()
         }

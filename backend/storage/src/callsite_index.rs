@@ -97,6 +97,8 @@ impl std::ops::Deref for IndexBytes {
     }
 }
 
+pub(crate) const COMPONENT: &str = "graph.callsite-string-index";
+
 pub struct CallSiteStringIndex {
     map: IndexBytes,
     /// Which trigrams occur anywhere in this graph, built on first use.
@@ -110,6 +112,19 @@ pub struct CallSiteStringIndex {
 }
 
 impl CallSiteStringIndex {
+    pub(crate) fn mapped_backing(&self) -> Option<&Bytes> {
+        match &self.map {
+            IndexBytes::Mapped(bytes) => Some(bytes),
+            IndexBytes::Owned(_) => None,
+        }
+    }
+
+    pub(crate) fn replace_mapped_backing(&mut self, bytes: Bytes) {
+        debug_assert!(matches!(self.map, IndexBytes::Mapped(_)));
+        // Parsed ranges and owned caches refer to byte offsets, never mapping addresses.
+        self.map = IndexBytes::Mapped(bytes);
+    }
+
     /// Bytes of the index that are memory-mapped; zero for an index built in memory.
     pub fn mapped_bytes(&self) -> u64 {
         match &self.map {
@@ -139,16 +154,15 @@ impl CallSiteStringIndex {
         string_count: usize,
         content_identity: Option<&[u8; CONTENT_IDENTITY_BYTES]>,
     ) -> Result<Option<CallSiteStringIndex>, IndexError> {
-        const NAME: &str = "graph.callsite-string-index";
         let Some(map) = src
-            .bytes(NAME)
+            .bytes(COMPONENT)
             .map_err(|(path, e)| IndexError::Io(path, e))?
         else {
             return Ok(None);
         };
         Self::parse(
             IndexBytes::Mapped(map),
-            &src.describe(NAME),
+            &src.describe(COMPONENT),
             string_count,
             content_identity,
         )
@@ -397,7 +411,17 @@ impl CallSiteStringIndex {
     /// The filter over-approximates: hashes are folded to 16 bits, so a collision costs
     /// a wasted probe and never a missed match.
     pub fn may_contain_all(&self, trigrams: &[i32]) -> bool {
-        let table = self.trigram_table();
+        Self::contains_trigrams(self.trigram_table(), trigrams)
+    }
+
+    /// Read the existing trigram lookup without starting its potentially expensive build.
+    pub fn cached_trigram_may_contain_all(&self, trigrams: &[i32]) -> Option<bool> {
+        self.trigram_filter
+            .get()
+            .map(|table| Self::contains_trigrams(table, trigrams))
+    }
+
+    fn contains_trigrams(table: &TrigramTable, trigrams: &[i32]) -> bool {
         trigrams.iter().all(|t| {
             let bit = (*t as u32 as u16) as usize;
             // The bitmap answers most misses from two cache lines; the table settles
@@ -944,6 +968,42 @@ mod tests {
         b
     }
 
+    #[test]
+    fn graph_load_requires_a_present_callsite_identity_to_bind_the_index() {
+        use crate::{
+            graph::{Graph, GraphError},
+            interchange::import_json,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("graph");
+        import_json(&br#"{"version":1,"methods":[],"nodes":[{"id":0,"kind":"StringConstant","value":"source"}],"edges":[]}"#[..], &path).unwrap();
+        let strings = Graph::load(&path).unwrap().strings().len();
+        let index = Builder::new(strings, 0);
+        index.write(&path.join("graph.callsite-string-index"));
+        let identity = path.join("graph.callsite-string-content.identity");
+        assert!(!identity.exists());
+        assert!(Graph::load(&path).unwrap().call_site_index().is_some());
+        for length in [31, 33] {
+            std::fs::write(&identity, vec![7; length]).unwrap();
+            assert!(
+                matches!(Graph::load(&path), Err(GraphError::CallSiteIndex(error))
+                if error.contains("graph.callsite-string-content.identity") && error.contains(&length.to_string()))
+            );
+        }
+        std::fs::write(&identity, [0; CONTENT_IDENTITY_BYTES]).unwrap();
+        let expected = IndexError::Mismatch(
+            path.join("graph.callsite-string-index")
+                .display()
+                .to_string(),
+        )
+        .to_string();
+        assert!(
+            matches!(Graph::load(&path), Err(GraphError::CallSiteIndex(error)) if error == expected)
+        );
+        std::fs::write(&identity, index.identity).unwrap();
+        assert!(Graph::load(&path).unwrap().call_site_index().is_some());
+    }
+
     fn tempdir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("graphite-csidx-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1027,9 +1087,20 @@ mod tests {
         let Some(dir) = std::env::var_os("GRAPHITE_INDEX_FIXTURE") else {
             return;
         };
-        let graph = crate::graph::Graph::load(Path::new(&dir)).unwrap();
+        let mut graph = crate::graph::Graph::load(Path::new(&dir)).unwrap();
+        let original = graph
+            .call_site_index()
+            .expect("fixture has the file")
+            .mapped_backing()
+            .expect("fixture index is mapped")
+            .clone();
+        graph.remap_prepared_backing().unwrap();
         let persisted = graph.call_site_index().expect("fixture has the file");
         assert!(!persisted.is_in_memory());
+        let retained = persisted.mapped_backing().unwrap();
+        assert_eq!(&*original, &**retained);
+        #[cfg(unix)]
+        assert_ne!(original.as_ptr(), retained.as_ptr());
         let mut ids: Vec<u32> = graph.ids_by_tag(crate::node::TAG_CALL_SITE_NODE).to_vec();
         ids.sort_unstable();
         let mut call_sites = ids.iter().filter_map(|&id| {

@@ -1,0 +1,11 @@
+[
+  {"tag":0,"symbol":"INT","payload":"i32","leaf":"i32"},
+  {"tag":1,"symbol":"LONG","payload":"i64","leaf":"i64"},
+  {"tag":2,"symbol":"STRING","payload":"string","leaf":"string"},
+  {"tag":3,"symbol":"FLOAT","payload":"f32","leaf":"f32"},
+  {"tag":4,"symbol":"DOUBLE","payload":"f64","leaf":"f64"},
+  {"tag":5,"symbol":"BOOLEAN","payload":"bool","leaf":"bool"},
+  {"tag":6,"symbol":"NULL","payload":"null","leaf":"null"},
+  {"tag":7,"symbol":"ENUM_REF","payload":"enum-reference","leaf":"enum"},
+  {"tag":8,"symbol":"LIST","payload":"list","since":2}
+]

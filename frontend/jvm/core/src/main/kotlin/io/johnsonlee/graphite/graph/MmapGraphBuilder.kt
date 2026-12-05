@@ -1,38 +1,22 @@
 package io.johnsonlee.graphite.graph
 
-import io.johnsonlee.graphite.core.AnnotationNode
-import io.johnsonlee.graphite.core.BooleanConstant
-import io.johnsonlee.graphite.core.ClassConstant
+import io.johnsonlee.graphite.core.LegacyValueTags
 import io.johnsonlee.graphite.core.BranchComparison
 import io.johnsonlee.graphite.core.CallEdge
-import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.ComparisonOp
-import io.johnsonlee.graphite.core.ConstantNode
 import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.ControlFlowKind
 import io.johnsonlee.graphite.core.DataFlowEdge
 import io.johnsonlee.graphite.core.DataFlowKind
-import io.johnsonlee.graphite.core.DoubleConstant
 import io.johnsonlee.graphite.core.Edge
-import io.johnsonlee.graphite.core.EnumConstant
 import io.johnsonlee.graphite.core.EnumValueReference
-import io.johnsonlee.graphite.core.FieldDescriptor
-import io.johnsonlee.graphite.core.FieldNode
-import io.johnsonlee.graphite.core.FloatConstant
-import io.johnsonlee.graphite.core.IntConstant
-import io.johnsonlee.graphite.core.LocalVariable
-import io.johnsonlee.graphite.core.LongConstant
+import io.johnsonlee.graphite.core.LegacyEdgeVocabulary
+import io.johnsonlee.graphite.core.LegacyNodeTags
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
-import io.johnsonlee.graphite.core.NullConstant
-import io.johnsonlee.graphite.core.ParameterNode
 import io.johnsonlee.graphite.core.ResourceEdge
-import io.johnsonlee.graphite.core.ResourceFileNode
 import io.johnsonlee.graphite.core.ResourceRelation
-import io.johnsonlee.graphite.core.ResourceValueNode
-import io.johnsonlee.graphite.core.ReturnNode
-import io.johnsonlee.graphite.core.StringConstant
 import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.core.TypeEdge
 import io.johnsonlee.graphite.core.TypeRelation
@@ -333,70 +317,30 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
         private const val NODE_SERIALIZATION_BUFFER_BYTES = 128
         private const val MAX_REUSABLE_NODE_BUFFER_BYTES = 1_048_576
 
-        // Node type tags
-        internal const val TAG_INT_CONSTANT = 0
-        internal const val TAG_STRING_CONSTANT = 1
-        internal const val TAG_LONG_CONSTANT = 2
-        internal const val TAG_FLOAT_CONSTANT = 3
-        internal const val TAG_DOUBLE_CONSTANT = 4
-        internal const val TAG_BOOLEAN_CONSTANT = 5
-        internal const val TAG_NULL_CONSTANT = 6
-        internal const val TAG_ENUM_CONSTANT = 7
-        internal const val TAG_LOCAL_VARIABLE = 8
-        internal const val TAG_FIELD_NODE = 9
-        internal const val TAG_PARAMETER_NODE = 10
-        internal const val TAG_RETURN_NODE = 11
-        internal const val TAG_CALL_SITE_NODE = 12
-        internal const val TAG_ANNOTATION_NODE = 13
-        internal const val TAG_RESOURCE_VALUE_NODE = 14
-        internal const val TAG_RESOURCE_FILE_NODE = 15
-        internal const val TAG_CLASS_CONSTANT = 16
-
-        private val NODE_CLASSES_BY_TAG: Array<Class<out Node>> =
-            arrayOf(
-                IntConstant::class.java,
-                StringConstant::class.java,
-                LongConstant::class.java,
-                FloatConstant::class.java,
-                DoubleConstant::class.java,
-                BooleanConstant::class.java,
-                NullConstant::class.java,
-                EnumConstant::class.java,
-                LocalVariable::class.java,
-                FieldNode::class.java,
-                ParameterNode::class.java,
-                ReturnNode::class.java,
-                CallSiteNode::class.java,
-                AnnotationNode::class.java,
-                ResourceValueNode::class.java,
-                ResourceFileNode::class.java,
-                ClassConstant::class.java)
-
         // Edge type tags
-        internal const val TAG_EDGE_DATAFLOW = 0
-        internal const val TAG_EDGE_CALL = 1
-        internal const val TAG_EDGE_TYPE = 2
-        internal const val TAG_EDGE_CONTROL_FLOW = 3
-        internal const val TAG_EDGE_RESOURCE = 4
+        internal const val TAG_EDGE_DATAFLOW = LegacyEdgeVocabulary.TAG_EDGE_DATAFLOW
+        internal const val TAG_EDGE_CALL = LegacyEdgeVocabulary.TAG_EDGE_CALL
+        internal const val TAG_EDGE_TYPE = LegacyEdgeVocabulary.TAG_EDGE_TYPE
+        internal const val TAG_EDGE_CONTROL_FLOW = LegacyEdgeVocabulary.TAG_EDGE_CONTROL_FLOW
+        internal const val TAG_EDGE_RESOURCE = LegacyEdgeVocabulary.TAG_EDGE_RESOURCE
 
         // Value type tags (for Any? serialization)
-        internal const val VAL_INT = 0
-        internal const val VAL_LONG = 1
-        internal const val VAL_STRING = 2
-        internal const val VAL_FLOAT = 3
-        internal const val VAL_DOUBLE = 4
-        internal const val VAL_BOOLEAN = 5
-        internal const val VAL_NULL = 6
-        internal const val VAL_ENUM_REF = 7
-        internal const val VAL_LIST = 8
+        internal const val VAL_INT = LegacyValueTags.VAL_INT
+        internal const val VAL_LONG = LegacyValueTags.VAL_LONG
+        internal const val VAL_STRING = LegacyValueTags.VAL_STRING
+        internal const val VAL_FLOAT = LegacyValueTags.VAL_FLOAT
+        internal const val VAL_DOUBLE = LegacyValueTags.VAL_DOUBLE
+        internal const val VAL_BOOLEAN = LegacyValueTags.VAL_BOOLEAN
+        internal const val VAL_NULL = LegacyValueTags.VAL_NULL
+        internal const val VAL_ENUM_REF = LegacyValueTags.VAL_ENUM_REF
+        internal const val VAL_LIST = LegacyValueTags.VAL_LIST
 
         /** Deserialize a node from its length-prefixed bytes (excluding the 4-byte length prefix). */
         internal fun deserializeNode(bytes: ByteArray, nodeMethods: List<MethodDescriptor>): Node =
             deserializeNode(DataInputStream(ByteArrayInputStream(bytes)), nodeMethods, emptyList())
 
-        /** The node of a spilled record; the record's codec is generated from the schema (`GeneratedNodeSpill.kt`). */
         internal fun deserializeNode(s: DataInput, nodeMethods: List<MethodDescriptor>, nodeTypes: List<TypeDescriptor>): Node =
-            readSpilledNode(s, nodeMethods, nodeTypes)
+            readSpillNode(s, nodeMethods, nodeTypes)
 
         /**
          * Deserialize an edge from a [RandomAccessFile] at its current position. The file pointer is advanced past the entire edge record.
@@ -427,10 +371,8 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
             }
         }
 
-        private fun nodeClassForTag(tag: Int): Class<out Node> {
-            require(tag in NODE_CLASSES_BY_TAG.indices) { "Unknown node type tag during index build: $tag" }
-            return NODE_CLASSES_BY_TAG[tag]
-        }
+        private fun nodeClassForTag(tag: Int): Class<out Node> =
+            requireNotNull(LegacyNodeTags.classForTag(tag)) { "Unknown node type tag during index build: $tag" }
 
         /**
          * Skip past the payload of an edge record (after from/to have been read).
@@ -546,8 +488,7 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
         val dos = nodeBufferDos
         baos.reset()
 
-        dos.writeInt(node.id.value)
-        writeSpilledNodeFields(dos, node, this)
+        writeSpillNode(dos, node)
         dos.flush()
         out.writeInt(baos.size())
         baos.writeTo(out)

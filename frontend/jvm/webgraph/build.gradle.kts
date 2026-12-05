@@ -36,6 +36,9 @@ kover {
         }
     }
     reports {
+        total {
+            binary { file = layout.buildDirectory.file("reports/kover/platform.ic") }
+        }
         filters {
             excludes {
                 classes(*sharedWholeJarHarnessClasses.flatMap { listOf(it, "$it\$*") }.toTypedArray())
@@ -59,6 +62,12 @@ kover {
 // Share complete whole-JAR invariants between the JUnit entry points and isolated JMH forks.
 kotlin.sourceSets.named("test") { kotlin.srcDir(rootProject.file("benchmark/jvm/src/main/kotlin")) }
 kotlin.sourceSets.named("jmh") { kotlin.srcDir(rootProject.file("benchmark/jvm/src/main/kotlin")) }
+
+tasks.processTestResources {
+    from(rootProject.file("backend/schema/tests/fixtures")) {
+        include("qualification_*.jsonl", "projection_v1.json")
+    }
+}
 
 // Test the compiled fork hook under the ordinary test worker and coverage agent.
 kotlin.target.compilations.named("test") {
@@ -88,10 +97,14 @@ tasks.named<ProcessResources>("processResources") {
 
 dependencies {
     add("jmhImplementation", kotlin("test"))
+    testImplementation("com.google.jimfs:jimfs:1.3.0")
     add("jmhImplementation", libs.gson)
     testImplementation(libs.gson)
     api(project(":core"))
     implementation(libs.webgraph)
+    implementation(libs.guava)
+    implementation(libs.gson)
+    implementation(libs.jna)
     testImplementation(project(":cypher"))
     testImplementation(project(":sootup"))
     testImplementation(testFixtures(project(":sootup")))
@@ -260,6 +273,8 @@ tasks.test {
     exclude("**/*CorpusPerformanceGateTest.class")
     inputs.files(androidDeclaredTypesFixture).withPropertyName("androidDeclaredTypesFixture")
     doFirst {
+        // The Gradle test worker's java.class.path may contain only the worker bootstrap JAR.
+        systemProperty("graphite.lease.test.classpath", classpath.asPath)
         systemProperty(
             "android.declared.types.fixture",
             androidDeclaredTypesFixture.singleFile.absolutePath

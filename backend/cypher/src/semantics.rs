@@ -781,7 +781,13 @@ pub fn edge_to_string(r: EdgeRef, ctx: &dyn GraphContext) -> String {
         out.push_str(", kind=");
         out.push_str(&kotlin_to_string(&ctx.rel_property(r, "kind"), ctx));
         if class == "ControlFlowEdge" {
-            out.push_str(", comparison=null");
+            out.push_str(", comparison=");
+            match ctx.edge_comparison(r) {
+                Some((operator, operand)) => out.push_str(&format!(
+                    "BranchComparison(operator={operator}, comparandNodeId=node#{operand})"
+                )),
+                None => out.push_str("null"),
+            }
         }
     }
     out.push(')');

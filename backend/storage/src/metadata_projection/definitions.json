@@ -1,0 +1,499 @@
+[
+  {
+    "id": {
+      "namespace": "graphite.legacy.metadata",
+      "name": "MethodDeclaration",
+      "version": "1"
+    },
+    "meaning": "A method descriptor in the independent stored method inventory, including methods without node uses.",
+    "roles": {
+      "method": {
+        "value_type": {
+          "kind": "record",
+          "fields": {
+            "declaring_class": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "name": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "parameter_types": {
+              "value_type": {
+                "kind": "list",
+                "element": {
+                  "kind": "string"
+                },
+                "ordered": true,
+                "allow_duplicates": true
+              },
+              "required": true
+            },
+            "return_type": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            }
+          }
+        },
+        "required": true
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.metadata",
+      "name": "SupertypeInventory",
+      "version": "1"
+    },
+    "meaning": "The stored ordered supertype inventory for one type, including an empty inventory.",
+    "roles": {
+      "type": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "types": {
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "string"
+          },
+          "ordered": true,
+          "allow_duplicates": true
+        },
+        "required": true
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.metadata",
+      "name": "SubtypeInventory",
+      "version": "1"
+    },
+    "meaning": "The stored ordered subtype inventory for one type, including an empty inventory.",
+    "roles": {
+      "type": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "types": {
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "string"
+          },
+          "ordered": true,
+          "allow_duplicates": true
+        },
+        "required": true
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.metadata",
+      "name": "EnumValueInventory",
+      "version": "1"
+    },
+    "meaning": "The stored enum-value inventory under its original key, independent of constant-node occurrences.",
+    "roles": {
+      "key": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "values": {
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "list_tree",
+            "variants": {
+              "i32": {
+                "kind": "i32"
+              },
+              "i64": {
+                "kind": "i64"
+              },
+              "string": {
+                "kind": "string"
+              },
+              "f32": {
+                "kind": "f32"
+              },
+              "f64": {
+                "kind": "f64"
+              },
+              "bool": {
+                "kind": "bool"
+              },
+              "null": {
+                "kind": "null"
+              },
+              "enum": {
+                "kind": "record",
+                "fields": {
+                  "enum_class": {
+                    "required": true,
+                    "value_type": {
+                      "kind": "string"
+                    }
+                  },
+                  "enum_name": {
+                    "required": true,
+                    "value_type": {
+                      "kind": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "ordered": true,
+          "allow_duplicates": true
+        },
+        "required": true
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.metadata",
+      "name": "ClassOrigin",
+      "version": "1"
+    },
+    "meaning": "The stored class spelling and its originating artifact spelling.",
+    "roles": {
+      "class_name": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "origin": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.metadata",
+      "name": "ArtifactDependencyInventory",
+      "version": "1"
+    },
+    "meaning": "The stored dependencies and weights for one artifact spelling, including an empty dependency inventory.",
+    "roles": {
+      "artifact": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "dependencies": {
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "record",
+            "fields": {
+              "artifact": {
+                "value_type": {
+                  "kind": "string"
+                },
+                "required": true
+              },
+              "weight": {
+                "value_type": {
+                  "kind": "i32"
+                },
+                "required": true
+              }
+            }
+          },
+          "ordered": true,
+          "allow_duplicates": true
+        },
+        "required": true
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.metadata",
+      "name": "MemberAnnotationInventory",
+      "version": "1"
+    },
+    "meaning": "Annotations under the original stored member key; annotation and attribute order and repetitions are retained.",
+    "roles": {
+      "member_key": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "annotations": {
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "record",
+            "fields": {
+              "annotation_type": {
+                "value_type": {
+                  "kind": "string"
+                },
+                "required": true
+              },
+              "attributes": {
+                "value_type": {
+                  "kind": "list",
+                  "element": {
+                    "kind": "record",
+                    "fields": {
+                      "key": {
+                        "value_type": {
+                          "kind": "string"
+                        },
+                        "required": true
+                      },
+                      "value": {
+                        "value_type": {
+                          "kind": "list_tree",
+                          "variants": {
+                            "i32": {
+                              "kind": "i32"
+                            },
+                            "i64": {
+                              "kind": "i64"
+                            },
+                            "string": {
+                              "kind": "string"
+                            },
+                            "f32": {
+                              "kind": "f32"
+                            },
+                            "f64": {
+                              "kind": "f64"
+                            },
+                            "bool": {
+                              "kind": "bool"
+                            },
+                            "null": {
+                              "kind": "null"
+                            },
+                            "enum": {
+                              "kind": "record",
+                              "fields": {
+                                "enum_class": {
+                                  "required": true,
+                                  "value_type": {
+                                    "kind": "string"
+                                  }
+                                },
+                                "enum_name": {
+                                  "required": true,
+                                  "value_type": {
+                                    "kind": "string"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "required": true
+                      }
+                    }
+                  },
+                  "ordered": true,
+                  "allow_duplicates": true
+                },
+                "required": true
+              }
+            }
+          },
+          "ordered": true,
+          "allow_duplicates": true
+        },
+        "required": true
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.metadata",
+      "name": "BranchScope",
+      "version": "1"
+    },
+    "meaning": "A stored branch observation, its comparison and ordered true/false node inventories.",
+    "roles": {
+      "condition": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": true
+      },
+      "method": {
+        "value_type": {
+          "kind": "record",
+          "fields": {
+            "declaring_class": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "name": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "parameter_types": {
+              "value_type": {
+                "kind": "list",
+                "element": {
+                  "kind": "string"
+                },
+                "ordered": true,
+                "allow_duplicates": true
+              },
+              "required": true
+            },
+            "return_type": {
+              "value_type": {
+                "kind": "string"
+              },
+              "required": true
+            }
+          }
+        },
+        "required": true
+      },
+      "operator": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "comparand": {
+        "value_type": {
+          "kind": "node_ref"
+        },
+        "required": true
+      },
+      "true_branch": {
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "node_ref"
+          },
+          "ordered": true,
+          "allow_duplicates": true
+        },
+        "required": true
+      },
+      "false_branch": {
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "node_ref"
+          },
+          "ordered": true,
+          "allow_duplicates": true
+        },
+        "required": true
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.metadata",
+      "name": "BranchDefinitionsBinding",
+      "version": "1"
+    },
+    "meaning": "The stored SHA-256 binding of the independent branch-definition sidecar.",
+    "roles": {
+      "digest": {
+        "value_type": {
+          "kind": "opaque",
+          "grammar": "sha256-hex"
+        },
+        "required": true
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.metadata",
+      "name": "SyntheticIdentity",
+      "version": "1"
+    },
+    "meaning": "The stored member spelling and its exact 16-byte synthetic fingerprint.",
+    "roles": {
+      "member": {
+        "value_type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "fingerprint": {
+        "value_type": {
+          "kind": "opaque",
+          "grammar": "graphite.synthetic-fingerprint.v1"
+        },
+        "required": true
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  },
+  {
+    "id": {
+      "namespace": "graphite.legacy.metadata",
+      "name": "CallSiteOrdinalsBinding",
+      "version": "1"
+    },
+    "meaning": "The stored SHA-256 binding of the independent call-site ordinal sidecar.",
+    "roles": {
+      "digest": {
+        "value_type": {
+          "kind": "opaque",
+          "grammar": "sha256-hex"
+        },
+        "required": true
+      }
+    },
+    "identity": [],
+    "dependencies": []
+  }
+]

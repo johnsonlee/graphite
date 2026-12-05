@@ -2,9 +2,11 @@ import ts from 'typescript';
 import path from 'node:path';
 import fs from 'node:fs';
 import { distribution } from './distribution.js';
+import { WebDataset, DATASET_CAPABILITY, QUALIFIED_DATASET_CAPABILITY, type WebDatasetResult, type ExplicitOperand, type DefaultEvaluation, type SelectedInput } from './dataset.js';
 import { encodeArtifactString } from './strings.js';
 
 import type { ConstantArguments, GraphNode, Method, NodeArguments } from './graph-node.js';
+import type { FactDataset } from './fact-wire.js';
 export type { GraphNode, Method } from './graph-node.js';
 
 // Higher ranks retain the more specific operation when v3 cannot represent both.
@@ -23,14 +25,16 @@ function edgeRank(edge: GraphEdge): number {
 function edgeDescription(edge: GraphEdge): string {
   return edge.kind + (edge.isDynamic ? ' dynamic' : '') + (edge.isVirtual ? ' virtual' : '');
 }
-export interface SourceGraph {
-  version: 1;
+export interface SourceGraph<D extends FactDataset = FactDataset> {
+  version: 1 | 2 | 3;
+  requiredCapabilities?: readonly string[];
+  facts?: D;
   methods: Method[];
   nodes: GraphNode[];
   edges: GraphEdge[];
   classOrigins: { className: string; origin: string }[];
   /** What this frontend did with the code it was given (docs/analysis-completeness.md). */
-  completeness: Completeness;
+  completeness?: Completeness;
 }
 export interface Completeness {
   /** Every module and class whose bodies were read (ANALYZED), and every artifact that did not parse (RESOLUTION_FAILED). */
@@ -117,15 +121,23 @@ export function project(input: string, warn: (message: string) => void = console
   // Triple-slash references bypass module resolution. Permit only selected
   // artifacts and TypeScript's own library declarations to enter the program.
   const read = host.getSourceFile.bind(host);
+  const observed = new Map<string, ts.SourceFile>();
   host.getSourceFile = (file, ...args) => {
-    const allowed = selected.has(key(file)) || (key(path.dirname(file)) === libraryDir && /^lib(?:\..+)?\.d\.ts$/i.test(path.basename(file)));
-    return allowed && !skipped.has(key(file)) ? read(file, ...args) : undefined;
+    const id = key(file);
+    const allowed = selected.has(id) || (key(path.dirname(file)) === libraryDir && /^lib(?:\..+)?\.d\.ts$/i.test(path.basename(file)));
+    const source = allowed && !skipped.has(id) ? read(file, ...args) : undefined;
+    if (source && selected.has(id)) observed.set(id, source);
+    return source;
   };
-  // Artifacts that did not parse, by the module path their methods would have carried.
-  const unparsed: string[] = [];
-  const result = (program: ts.Program) => ({
-    program, root, unparsed, sources: program.getSourceFiles().filter(file => selected.has(key(file.fileName))),
-  });
+  const result = (program: ts.Program) => {
+    const sources = program.getSourceFiles().filter(file => selected.has(key(file.fileName)));
+    const retained = new Set(sources.map(file => key(file.fileName)));
+    const inputs: SelectedInput[] = [...observed].map(([id, source]) => ({
+      source, parsed: retained.has(id), status: retained.has(id) ? 'analyzed' :
+        skipped.has(id) ? 'syntax-errors' : 'unreachable-after-skipping-input',
+    }));
+    return { program, root, sources, inputs };
+  };
   const program = ts.createProgram(roots, options, host);
   const optionErrors = program.getOptionsDiagnostics();
   if (optionErrors.length) throw new Error(formatDiagnostics(optionErrors));
@@ -145,7 +157,6 @@ ${formatDiagnostics(syntactic)}`);
   warn(`Warning: skipped ${skipped.size} unparsable JavaScript artifact(s) out of ${selected.size}.`);
   for (const [key, errors] of skipped) {
     selected.delete(key);
-    unparsed.push(path.relative(root, errors[0]!.file!.fileName).split(path.sep).join('/'));
     warn(formatDiagnostics(errors.slice(0, 1)).trimEnd());
   }
   return result(ts.createProgram(valid, options, host));
@@ -181,16 +192,15 @@ function visitTree(root: ts.Node, context: Context, visit: (n: ts.Node, scope: C
 }
 
 /** A flow-insensitive value graph of emitted JS. No artifacts or build scripts are executed. */
-export function analyze(input: string, warn: (message: string) => void = console.warn): SourceGraph {
-  const { program, root, sources, unparsed } = project(input, warn);
-  return new Analyzer(program, root, sources, warn, unparsed).run();
+export function analyze(input: string, warn: (message: string) => void = console.warn, version: 2 | 3 = 3): SourceGraph<WebDatasetResult> {
+  const { program, root, sources, inputs } = project(input, warn);
+  return new Analyzer(program, root, sources, inputs, warn, version).run();
 }
 
 class Analyzer {
   private checker: ts.TypeChecker;
-  private graph: SourceGraph = {
-    version: 1, methods: [], nodes: [], edges: [], classOrigins: [], completeness: { classes: [], callSiteGaps: [] },
-  };
+  private graph: SourceGraph<WebDatasetResult> & { completeness: Completeness };
+  private facts: WebDataset;
   private contexts = new Map<ts.Node, Context>();
   private descriptors = new Map<ts.SignatureDeclaration, Method>();
   private implicitConstructors = new Map<ts.ClassLikeDeclaration, Method>();
@@ -220,8 +230,11 @@ class Analyzer {
   private origins = new Set<string>();
   private methodKeys = new Set<string>();
   private sources: ts.SourceFile[];
-  constructor(private program: ts.Program, private root: string, sources: ts.SourceFile[], private warn: (message: string) => void,
-              private unparsed: readonly string[] = []) {
+  private unparsed: string[];
+  constructor(private program: ts.Program, private root: string, sources: ts.SourceFile[], inputs: SelectedInput[], private warn: (message: string) => void, version: 2 | 3) {
+    this.facts = new WebDataset(root, inputs);
+    this.unparsed = inputs.filter(input => input.status === 'syntax-errors').map(input => path.relative(root, input.source.fileName).split(path.sep).join('/'));
+    this.graph = { version, requiredCapabilities: [version === 3 ? QUALIFIED_DATASET_CAPABILITY : DATASET_CAPABILITY], methods: [], nodes: [], edges: [], classOrigins: [], completeness: { classes: [], callSiteGaps: [] } };
     this.checker = program.getTypeChecker();
     this.sources = sources.sort((a, b) => a.fileName.localeCompare(b.fileName, 'en'));
   }
@@ -433,9 +446,12 @@ class Analyzer {
   }
   private register(n: ts.Node, parent: Context): Context {
     let context = parent;
+    if (ts.isCallExpression(n) || ts.isNewExpression(n)) this.facts.site(n, parent.declaration);
     if (isBody(n)) {
       const method = this.descriptor(n);
-      context = { method, parameters: [], body: n.body, declaration: n, defaults: this.defaults(n) };
+      const defaults = this.defaults(n);
+      this.facts.declaration(n, parent.declaration, defaults);
+      context = { method, parameters: [], body: n.body, declaration: n, defaults };
       this.contexts.set(n, context);
       this.functions.push(context);
       this.registerMethod(method, n);
@@ -812,19 +828,23 @@ class Analyzer {
       this.argumentBindings = savedBindings;
     }
   }
-  private arguments(n: ts.CallExpression | ts.NewExpression, caller: Context, target?: Context): number[] {
+  private arguments(n: ts.CallExpression | ts.NewExpression, caller: Context, target?: Context) {
     const expressions = [...(n.arguments ?? [])];
     // A fixed literal spread has a known arity; an unknown spread is kept as a
     // value dependency and is not mistaken for a single ordinary actual argument.
     const expanded: ts.Expression[] = [];
+    const operands: { form: ExplicitOperand['form']; start: number; end: number }[] = [];
     let unknownSpread = -1;
     for (const expression of expressions) {
+      const start = expanded.length;
       if (ts.isSpreadElement(expression) && ts.isArrayLiteralExpression(expression.expression) &&
           expression.expression.elements.every(e => !ts.isSpreadElement(e))) {
         expanded.push(...expression.expression.elements);
+        operands.push({ form: 'fixed-spread', start, end: expanded.length });
       } else {
         if (ts.isSpreadElement(expression) && unknownSpread < 0) unknownSpread = expanded.length;
         expanded.push(expression);
+        operands.push({ form: ts.isSpreadElement(expression) ? 'unknown-spread' : 'ordinary', start, end: expanded.length });
       }
     }
     // A later argument may write a binding read by an earlier argument.
@@ -834,8 +854,10 @@ class Analyzer {
       if (target?.declaration) states.push(this.undefinedState(a, id));
       return id;
     });
+    const explicit = operands.map(({ form, start, end }) => ({ form, values: args.slice(start, end) }));
+    const defaults: DefaultEvaluation[] = [];
+    if (!target?.declaration) return { explicit, defaults, effective: args };
     const supplied = [...args];
-    if (!target?.declaration) return args;
     const bindings = new Map(this.argumentBindings);
     for (const [index, parameter] of target.declaration.parameters.entries()) {
       if (parameter.dotDotDotToken && unknownSpread < 0) break;
@@ -850,6 +872,7 @@ class Analyzer {
       if (initializer && state !== 'never') {
         const fallback = state === 'always' ? this.defaultValue(parameter, initializer, target, bindings) :
           this.possibleBindingEffects(bindings, target, initializer, () => this.defaultValue(parameter, initializer, target, this.argumentBindings));
+        defaults.push({ index, applicability: state, value: fallback.id });
         if (state === 'always') { actual = fallback.id; state = fallback.state; }
         else {
           const joined = this.node('LocalVariable', {
@@ -877,7 +900,7 @@ class Analyzer {
       const symbol = ts.isIdentifier(parameter.name) ? this.symbol(parameter.name) : undefined;
       if (symbol && bindings.has(symbol)) args[index] = bindings.get(symbol)!.id;
     });
-    return args;
+    return { explicit, defaults, effective: args };
   }
   // Minifiers produce long left-associated chains. Allocate ordinary result nodes
   // in preorder, then evaluate operands left to right, as for a shallow expression.
@@ -935,10 +958,11 @@ class Analyzer {
         // Evaluate the complete callee, including calls discarded by a comma expression.
         this.value(n.expression, context);
       }
-      const args = this.arguments(n, context, target.context);
+      const { explicit, defaults, effective: args } = this.arguments(n, context, target.context);
       id = this.node('CallSite', { caller: context.method, callee: target.method,
         line: n.getSourceFile().getLineAndCharacterOfPosition(n.getStart()).line + 1,
         ...(receiver === undefined ? {} : { receiver }), arguments: args });
+      this.facts.evaluation(n, id, explicit, defaults, args, target.context?.declaration);
       this.edge(id, id, 'CALL', { isVirtual: receiver !== undefined, isDynamic: target.dynamic });
       // A dynamic callee names no body: the graph holds nothing of what this call runs.
       if (target.dynamic) this.graph.completeness.callSiteGaps.push({ id, gap: 'DISPATCH_UNRESOLVED' });
@@ -1010,7 +1034,7 @@ class Analyzer {
     } else if (ts.isCallExpression(n) || ts.isNewExpression(n)) this.value(n, context);
     return context;
   }
-  run(): SourceGraph {
+  run(): SourceGraph<WebDatasetResult> {
     if (!this.sources.length) throw new Error('No implementation source files were loaded.');
     for (const source of this.sources) {
       const method: Method = { declaringClass: this.module(source), name: '<module>', parameterTypes: [], returnType: 'void' };
@@ -1057,6 +1081,7 @@ class Analyzer {
         this.warn(`  ${edge.from} -> ${edge.to}: kept ${edgeDescription(edge)}, dropped ${[...dropped].sort().join(', ')}`);
       }
     }
+    this.graph.facts = this.facts.finish(this.graph);
     return this.graph;
   }
 }

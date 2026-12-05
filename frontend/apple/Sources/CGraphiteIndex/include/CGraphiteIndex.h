@@ -9,6 +9,8 @@
 extern "C" {
 #endif
 
+void gindex_source_sha256(const uint8_t *bytes, size_t length, uint8_t out[32]);
+
 typedef struct GIndex GIndex;
 typedef struct { const char *data; size_t length; } GIndexString;
 typedef struct {
@@ -19,7 +21,8 @@ typedef struct {
 typedef struct { GIndexSymbol symbol; uint64_t roles; } GIndexRelation;
 
 typedef void (*GIndexRecordReceiver)(void *context, GIndexString file, GIndexString directory,
-                                     GIndexString module, GIndexString record, bool system,
+                                     GIndexString module, GIndexString record, GIndexString unit,
+                                     GIndexString target, GIndexString output, bool system,
                                      int64_t seconds, int64_t nanoseconds);
 typedef void (*GIndexOccurrenceReceiver)(void *context, GIndexSymbol symbol, uint64_t roles,
                                          unsigned line, unsigned column,

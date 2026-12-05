@@ -1,0 +1,733 @@
+[
+  {
+    "id": {
+      "namespace": "graphite.system.exact-route.result",
+      "name": "Evaluation",
+      "version": "1"
+    },
+    "meaning": "One exact-route evaluation over a selected immutable view and environment. Its rule covers static routing only. Direct input snapshots are pinned by the dataset.",
+    "roles": {
+      "view": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "SystemView",
+            "version": "1"
+          }
+        }
+      },
+      "environment": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "rule": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": [
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "SystemView",
+        "version": "1"
+      }
+    ]
+  },
+  {
+    "id": {
+      "namespace": "graphite.system.exact-route.result",
+      "name": "InputPremise",
+      "version": "1"
+    },
+    "meaning": "One record read for this evaluation, including rejected and nonwinning observations. Exactly one role named for its native family identifies the source record.",
+    "roles": {
+      "evaluation": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.exact-route.result",
+            "name": "Evaluation",
+            "version": "1"
+          }
+        }
+      },
+      "system_view": {
+        "required": false,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "SystemView",
+            "version": "1"
+          }
+        }
+      },
+      "service_revision": {
+        "required": false,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "ServiceRevision",
+            "version": "1"
+          }
+        }
+      },
+      "membership": {
+        "required": false,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "Membership",
+            "version": "1"
+          }
+        }
+      },
+      "contribution": {
+        "required": false,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "Contribution",
+            "version": "1"
+          }
+        }
+      },
+      "request": {
+        "required": false,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "Request",
+            "version": "1"
+          }
+        }
+      },
+      "route": {
+        "required": false,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "Route",
+            "version": "1"
+          }
+        }
+      },
+      "route_domain": {
+        "required": false,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "RouteDomain",
+            "version": "1"
+          }
+        }
+      },
+      "handler": {
+        "required": false,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "Handler",
+            "version": "1"
+          }
+        }
+      },
+      "provider": {
+        "required": false,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "Provider",
+            "version": "1"
+          }
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": [
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "Contribution",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.exact-route.result",
+        "name": "Evaluation",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "Handler",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "Membership",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "Provider",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "Request",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "Route",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "RouteDomain",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "ServiceRevision",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "SystemView",
+        "version": "1"
+      }
+    ]
+  },
+  {
+    "id": {
+      "namespace": "graphite.system.exact-route.result",
+      "name": "CoverageBasis",
+      "version": "1"
+    },
+    "meaning": "One lookup for a coverage claim used by this evaluation. The selected anchor identifies the source record. A missing claim and a recorded unknown claim remain distinct.",
+    "roles": {
+      "evaluation": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.exact-route.result",
+            "name": "Evaluation",
+            "version": "1"
+          }
+        }
+      },
+      "anchor": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.exact-route.result",
+            "name": "InputPremise",
+            "version": "1"
+          }
+        }
+      },
+      "source_scope": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "base_binding": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "catalog_sha256": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "family_namespace": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "family_name": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "family_version": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "domain": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "conditions": {
+        "required": true,
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "record",
+            "fields": {
+              "key": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              },
+              "value": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              }
+            }
+          },
+          "ordered": true,
+          "allow_duplicates": true
+        }
+      },
+      "claim_present": {
+        "required": true,
+        "value_type": {
+          "kind": "bool"
+        }
+      },
+      "coverage": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "gaps": {
+        "required": true,
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "string"
+          },
+          "ordered": true,
+          "allow_duplicates": true
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": [
+      {
+        "namespace": "graphite.system.exact-route.result",
+        "name": "Evaluation",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.exact-route.result",
+        "name": "InputPremise",
+        "version": "1"
+      }
+    ]
+  },
+  {
+    "id": {
+      "namespace": "graphite.system.exact-route.result",
+      "name": "Resolution",
+      "version": "1"
+    },
+    "meaning": "The rule result for one observed request in this evaluation. Status is bound, candidates, excluded or unresolved. Closure is limited to the selected static rule.",
+    "roles": {
+      "evaluation": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.exact-route.result",
+            "name": "Evaluation",
+            "version": "1"
+          }
+        }
+      },
+      "request": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "Request",
+            "version": "1"
+          }
+        }
+      },
+      "caller": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "ServiceRevision",
+            "version": "1"
+          }
+        }
+      },
+      "status": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "candidate_domain_closed": {
+        "required": true,
+        "value_type": {
+          "kind": "bool"
+        }
+      },
+      "gaps": {
+        "required": true,
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "string"
+          },
+          "ordered": true,
+          "allow_duplicates": true
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": [
+      {
+        "namespace": "graphite.system.exact-route.result",
+        "name": "Evaluation",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "Request",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "ServiceRevision",
+        "version": "1"
+      }
+    ]
+  },
+  {
+    "id": {
+      "namespace": "graphite.system.exact-route.result",
+      "name": "Candidate",
+      "version": "1"
+    },
+    "meaning": "One possible service and handler for the parent resolution. Routes and providers identify the observed premises supporting that target.",
+    "roles": {
+      "resolution": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.exact-route.result",
+            "name": "Resolution",
+            "version": "1"
+          }
+        }
+      },
+      "service": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "ServiceRevision",
+            "version": "1"
+          }
+        }
+      },
+      "handler": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.static-route",
+            "name": "Handler",
+            "version": "1"
+          }
+        }
+      },
+      "routes": {
+        "required": true,
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "record_ref",
+            "definition": {
+              "namespace": "graphite.system.static-route",
+              "name": "Route",
+              "version": "1"
+            }
+          },
+          "ordered": true,
+          "allow_duplicates": true
+        }
+      },
+      "providers": {
+        "required": true,
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "record_ref",
+            "definition": {
+              "namespace": "graphite.system.static-route",
+              "name": "Provider",
+              "version": "1"
+            }
+          },
+          "ordered": true,
+          "allow_duplicates": true
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": [
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "Handler",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "Provider",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.exact-route.result",
+        "name": "Resolution",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "Route",
+        "version": "1"
+      },
+      {
+        "namespace": "graphite.system.static-route",
+        "name": "ServiceRevision",
+        "version": "1"
+      }
+    ]
+  },
+  {
+    "id": {
+      "namespace": "graphite.system.exact-route.result",
+      "name": "SourceEvidence",
+      "version": "1"
+    },
+    "meaning": "Effective alternative evidence bases of the referenced input occurrence at the pinned source snapshot. Qualification keys in alternatives are resolved in the reference authority of that occurrence.",
+    "roles": {
+      "input_premise": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.exact-route.result",
+            "name": "InputPremise",
+            "version": "1"
+          }
+        }
+      },
+      "support": {
+        "required": true,
+        "value_type": {
+          "kind": "string"
+        }
+      },
+      "alternatives": {
+        "required": true,
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "record",
+            "fields": {
+              "scope": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              },
+              "id": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              }
+            }
+          },
+          "ordered": true,
+          "allow_duplicates": false
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": [
+      {
+        "namespace": "graphite.system.exact-route.result",
+        "name": "InputPremise",
+        "version": "1"
+      }
+    ]
+  },
+  {
+    "id": {
+      "namespace": "graphite.system.exact-route.result",
+      "name": "CoverageDecision",
+      "version": "1"
+    },
+    "meaning": "Qualified claims considered when evaluating one typed static-route coverage anchor. Keys identify claims in the owner snapshot. An unmapped anchor cannot establish closure.",
+    "roles": {
+      "lookup": {
+        "required": true,
+        "value_type": {
+          "kind": "record_ref",
+          "definition": {
+            "namespace": "graphite.system.exact-route.result",
+            "name": "CoverageBasis",
+            "version": "1"
+          }
+        }
+      },
+      "anchor_mapped": {
+        "required": true,
+        "value_type": {
+          "kind": "bool"
+        }
+      },
+      "applicable": {
+        "required": true,
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "record",
+            "fields": {
+              "scope": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              },
+              "id": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              }
+            }
+          },
+          "ordered": true,
+          "allow_duplicates": false
+        }
+      },
+      "conflicts": {
+        "required": true,
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "record",
+            "fields": {
+              "scope": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              },
+              "id": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              }
+            }
+          },
+          "ordered": true,
+          "allow_duplicates": false
+        }
+      },
+      "exceptions": {
+        "required": true,
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "record",
+            "fields": {
+              "scope": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              },
+              "id": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              }
+            }
+          },
+          "ordered": true,
+          "allow_duplicates": false
+        }
+      },
+      "overlaps": {
+        "required": true,
+        "value_type": {
+          "kind": "list",
+          "element": {
+            "kind": "record",
+            "fields": {
+              "scope": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              },
+              "id": {
+                "required": true,
+                "value_type": {
+                  "kind": "string"
+                }
+              }
+            }
+          },
+          "ordered": true,
+          "allow_duplicates": false
+        }
+      }
+    },
+    "identity": [],
+    "dependencies": [
+      {
+        "namespace": "graphite.system.exact-route.result",
+        "name": "CoverageBasis",
+        "version": "1"
+      }
+    ]
+  }
+]

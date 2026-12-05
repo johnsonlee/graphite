@@ -80,6 +80,27 @@ class AnalysisCompletenessPersistenceTest {
         callSiteGaps = mapOf(1 to CallSiteGap.DISPATCH_UNRESOLVED, 3 to CallSiteGap.DISPATCH_SATURATED, 5 to CallSiteGap.DISPATCH_PARTIAL)
     )
 
+    @Test
+    fun `GCP1 method body oracle includes exceptions and an implicit analyzed overload`() {
+        val methods = listOf("void", "int", "long", "short", "byte").map { method("app.C", "run", "int[]", returns = it) }
+        val statuses = listOf(
+            AnalysisStatus.ANALYZED, AnalysisStatus.ANALYZED_WITHOUT_CONTROL_FLOW, AnalysisStatus.INCOMPLETE,
+            AnalysisStatus.NATIVE, AnalysisStatus.RESOLUTION_FAILED
+        )
+        val evidence = AnalysisCompleteness(
+            scope = AnalysisIdentity(includePackages = listOf("app", "app.sub"), excludePackages = listOf("app.internal")),
+            artifacts = emptyMap(),
+            classes = mapOf("app.C" to ClassEvidence(null, AnalysisStatus.ANALYZED)),
+            methods = methods.drop(1).zip(statuses.drop(1)).associate { (method, status) -> method.identity to MethodEvidence(status) }
+        )
+        assertEquals(statuses, methods.map { evidence.statusOf(it, inGraph = true) })
+        val bytes = java.io.ByteArrayOutputStream()
+        java.io.DataOutputStream(bytes).use { AnalysisCompletenessStore.write(it, evidence) }
+        val golden = requireNotNull(javaClass.getResourceAsStream("/method-body-gcp1.gz"))
+        val expected = java.util.zip.GZIPInputStream(golden).use { it.readBytes() }
+        kotlin.test.assertContentEquals(expected, bytes.toByteArray())
+    }
+
     private fun graph(evidence: AnalysisCompleteness? = completeness): Graph = DefaultGraph.Builder().apply {
         addNode(IntConstant(NodeId(0), 42))
         addNode(CallSiteNode(NodeId(1), analysed, external, 7, null, emptyList(), ordinal = 1))
@@ -149,7 +170,7 @@ class AnalysisCompletenessPersistenceTest {
     fun `the evidence survives a save and both loads, and the loaded graphs answer a callee's status`() {
         val dir = directory("completeness-roundtrip")
         GraphStore.save(graph(), dir)
-        assertTrue(Files.isRegularFile(dir.resolve(AnalysisCompletenessStore.FILE_NAME)))
+        assertTrue(Files.isRegularFile(dir.graphFile(AnalysisCompletenessStore.FILE_NAME)))
 
         loaded(dir) { graph ->
             assertEquals(completeness, graph.analysisCompleteness())
@@ -218,18 +239,18 @@ class AnalysisCompletenessPersistenceTest {
     fun `a graph without evidence writes no file and removes the one an earlier save left`() {
         val dir = directory("completeness-none")
         GraphStore.save(graph(), dir)
-        assertTrue(Files.isRegularFile(dir.resolve(AnalysisCompletenessStore.FILE_NAME)))
-        val earlier = Files.readAllBytes(dir.resolve(AnalysisCompletenessStore.FILE_NAME))
+        assertTrue(Files.isRegularFile(dir.graphFile(AnalysisCompletenessStore.FILE_NAME)))
+        val earlier = Files.readAllBytes(dir.graphFile(AnalysisCompletenessStore.FILE_NAME))
         GraphStore.save(graph(evidence = null), dir)
-        assertFalse(Files.exists(dir.resolve(AnalysisCompletenessStore.FILE_NAME)), "a stale sidecar would describe another build")
-        assertNull(ForwardProperties.read(dir, ForwardProperties.COMPLETENESS_KEY), "and the binding went with it")
+        assertFalse(Files.exists(dir.graphFile(AnalysisCompletenessStore.FILE_NAME)), "a stale sidecar would describe another build")
+        assertNull(ForwardProperties.read(dir.graphFiles(), ForwardProperties.COMPLETENESS_KEY), "and the binding went with it")
         loaded(dir) { graph ->
             assertNull(graph.analysisCompleteness())
             assertNull(graph.analysisStatus(analysed), "no evidence is unknown, not analysed")
         }
         // The same nodes were saved, so the earlier file carries this directory's node layout;
         // without the binding of a save that wrote it, it is still not this save's evidence.
-        Files.write(dir.resolve(AnalysisCompletenessStore.FILE_NAME), earlier)
+        Files.write(dir.graphFile(AnalysisCompletenessStore.FILE_NAME), earlier)
         loaded(dir) { graph -> assertNull(graph.analysisCompleteness()) }
     }
 
@@ -241,14 +262,14 @@ class AnalysisCompletenessPersistenceTest {
         val far = "lib.Far" to ClassEvidence("lib-1.0.jar", AnalysisStatus.ANALYZED)
         GraphStore.save(graph(completeness.copy(classes = completeness.classes + far)), second)
         assertEquals(
-            ForwardProperties.read(first, ForwardProperties.NODE_LAYOUT_KEY),
-            ForwardProperties.read(second, ForwardProperties.NODE_LAYOUT_KEY),
+            ForwardProperties.read(first.graphFiles(), ForwardProperties.NODE_LAYOUT_KEY),
+            ForwardProperties.read(second.graphFiles(), ForwardProperties.NODE_LAYOUT_KEY),
             "one node layout, two evidences"
         )
         val file = AnalysisCompletenessStore.FILE_NAME
-        Files.copy(second.resolve(file), first.resolve(file), StandardCopyOption.REPLACE_EXISTING)
+        Files.copy(second.graphFile(file), first.graphFile(file), StandardCopyOption.REPLACE_EXISTING)
+        assertNull(AnalysisCompletenessStore.load(first.graphFiles()), "the node layout alone does not identify the evidence")
         unsealGraph(first)
-        assertNull(AnalysisCompletenessStore.load(first), "the node layout alone does not identify the evidence")
         loaded(first) { graph -> assertNull(graph.analysisCompleteness()) }
     }
 
@@ -257,7 +278,7 @@ class AnalysisCompletenessPersistenceTest {
         val dir = directory("completeness-resave")
         GraphStore.save(graph(), dir)
         GraphStore.save(GraphStore.load(dir), dir)
-        assertTrue(Files.isRegularFile(dir.resolve(AnalysisCompletenessStore.FILE_NAME)))
+        assertTrue(Files.isRegularFile(dir.graphFile(AnalysisCompletenessStore.FILE_NAME)))
         loaded(dir) { graph -> assertEquals(completeness, graph.analysisCompleteness()) }
     }
 
@@ -288,43 +309,43 @@ class AnalysisCompletenessPersistenceTest {
             addNode(IntConstant(NodeId(0), 43))
             setAnalysisCompleteness(completeness.copy(classes = emptyMap()))
         }.build(), second)
-        val file = first.resolve(AnalysisCompletenessStore.FILE_NAME)
-        val foreign = second.resolve(AnalysisCompletenessStore.FILE_NAME)
-        assertFalse(Files.readAllBytes(file).contentEquals(Files.readAllBytes(foreign)))
+        fun currentFile() = first.graphFile(AnalysisCompletenessStore.FILE_NAME)
+        val foreign = second.graphFile(AnalysisCompletenessStore.FILE_NAME)
+        assertFalse(Files.readAllBytes(currentFile()).contentEquals(Files.readAllBytes(foreign)))
 
-        Files.copy(foreign, file, StandardCopyOption.REPLACE_EXISTING)
+        Files.copy(foreign, currentFile(), StandardCopyOption.REPLACE_EXISTING)
+        assertNull(AnalysisCompletenessStore.load(first.graphFiles()), "bound to the other graph's node layout")
         unsealGraph(first)
-        assertNull(AnalysisCompletenessStore.load(first), "bound to the other graph's node layout")
         loaded(first) { assertNull(it.analysisCompleteness()) }
 
         GraphStore.save(graph(), first)
-        val bytes = Files.readAllBytes(file)
+        val bytes = Files.readAllBytes(currentFile())
         bytes[bytes.size - 40] = (bytes[bytes.size - 40].toInt() xor 1).toByte()
-        Files.write(file, bytes)
+        Files.write(currentFile(), bytes)
         unsealGraph(first)
         assertEquals(
             "${AnalysisCompletenessStore.FILE_NAME} does not match its digest",
-            assertFailsWith<IllegalStateException> { AnalysisCompletenessStore.load(first) }.message
+            assertFailsWith<IllegalStateException> { AnalysisCompletenessStore.load(first.graphFiles()) }.message
         )
         loaded(first) { graph -> assertFailsWith<IllegalStateException> { graph.analysisCompleteness() } }
 
         // What an interrupted or foreign write leaves is not "no evidence".
-        Files.write(file, bytes.copyOf(20))
+        Files.write(currentFile(), bytes.copyOf(20))
         assertEquals(
             "${AnalysisCompletenessStore.FILE_NAME} is not a completeness sidecar",
-            assertFailsWith<IllegalStateException> { AnalysisCompletenessStore.load(first) }.message
+            assertFailsWith<IllegalStateException> { AnalysisCompletenessStore.load(first.graphFiles()) }.message
         )
-        Files.write(file, ByteArray(100))
+        Files.write(currentFile(), ByteArray(100))
         assertEquals(
             "${AnalysisCompletenessStore.FILE_NAME} is not a completeness sidecar",
-            assertFailsWith<IllegalStateException> { AnalysisCompletenessStore.load(first) }.message
+            assertFailsWith<IllegalStateException> { AnalysisCompletenessStore.load(first.graphFiles()) }.message
         )
-        Files.delete(file)
-        assertNull(AnalysisCompletenessStore.load(first))
+        Files.delete(currentFile())
+        assertNull(AnalysisCompletenessStore.load(first.graphFiles()))
 
         GraphStore.save(graph(), first)
-        ForwardProperties.write(first, mapOf(ForwardProperties.NODE_LAYOUT_KEY to null))
-        assertNull(AnalysisCompletenessStore.load(first), "a directory that names no layout binds nothing")
+        ForwardProperties.write(first.graphFiles(), mapOf(ForwardProperties.NODE_LAYOUT_KEY to null))
+        assertNull(AnalysisCompletenessStore.load(first.graphFiles()), "a directory that names no layout binds nothing")
     }
 
     @Test

@@ -130,8 +130,8 @@ internal object BenchmarkCorpus {
             .firstOrNull()
     }
 
-    private fun hasPersistedGraph(dir: Path): Boolean {
-        return dir.resolve("graph.nodedata").exists() &&
+    private fun hasPersistedGraph(root: Path): Boolean = DirectoryGeneration.capture(root) { dir ->
+        dir.resolve("graph.nodedata").exists() &&
             dir.resolve("graph.metadata").exists() &&
             dir.resolve("graph.nodeindex").exists()
     }

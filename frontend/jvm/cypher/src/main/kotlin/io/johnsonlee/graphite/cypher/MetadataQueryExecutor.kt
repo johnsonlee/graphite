@@ -1,6 +1,7 @@
 package io.johnsonlee.graphite.cypher
 
 import io.johnsonlee.graphite.core.Node
+import io.johnsonlee.graphite.graph.PersistedNodeIntegrity
 
 private const val COUNT_QUERY_CLAUSES = 2
 private const val LABEL_HISTOGRAM_QUERY_CLAUSES = 5
@@ -8,14 +9,31 @@ private const val HISTOGRAM_ORDER_INDEX = 3
 private const val HISTOGRAM_LIMIT_INDEX = 4
 
 /** Count and label histogram plans answered solely by graph type metadata. */
-internal class MetadataQueryExecutor(private val sources: List<CypherGraph>, private val qualified: Boolean) {
-    fun tryFastNodeCount(clauses: List<CypherClause>): CypherResult? = NodeCountQuery.compile(clauses)?.let(::executeNodeCount)
+internal class MetadataQueryExecutor(
+    private val sources: List<CypherGraph>, private val qualified: Boolean, private val context: PipelineExecutionContext
+) {
+    private fun count(source: CypherGraph, type: Class<out Node>): Long? =
+        source.graph.queryNodeCount(type, context::checkCancelled)
 
-    private fun executeNodeCount(query: NodeCountQuery): CypherResult? {
+    @Suppress("ReturnCount")
+    fun tryFastNodeCount(clauses: List<CypherClause>): CypherResult? {
+        val limit = (clauses.lastOrNull() as? CypherClause.Limit)?.let { context.literalLimitCount(it.count) ?: return null }
+        val prefix = if (limit == null) clauses else clauses.dropLast(1)
+        val query = NodeCountQuery.compile(prefix) ?: return null
+        if (limit == null) return executeNodeCount(query, chargedScan = false)
+        // This shape historically enumerated its candidates before applying LIMIT. Preserve its work charge.
+        if (limit < 0 || sources.any { it.graph !is PersistedNodeIntegrity }) return null
+        val result = executeNodeCount(query, chargedScan = true) ?: return null
+        return if (limit == 0) CypherResult(result.columns, emptyList()) else result
+    }
+
+    private fun executeNodeCount(query: NodeCountQuery, chargedScan: Boolean): CypherResult? {
         var count = 0L
-        val provenance = if (qualified) linkedSetOf<String>() else null
+        // The limited plan replaces a row scan, whose provenance comes from bound variables.
+        val provenance = if (qualified && (!chargedScan || query.bindsNode)) linkedSetOf<String>() else null
         for (source in sources) {
-            val sourceCount = source.graph.nodeCount(query.nodeClass) ?: return null
+            val sourceCount = count(source, query.nodeClass) ?: return null
+            if (chargedScan && context.workTrackingEnabled) context.workTracker?.consume(sourceCount)
             count += sourceCount
             if (sourceCount > 0) provenance?.add(source.id)
         }
@@ -33,7 +51,7 @@ internal class MetadataQueryExecutor(private val sources: List<CypherGraph>, pri
         val provenance = if (qualified) mutableMapOf<String, MutableSet<String>>() else null
         for (source in sources) {
             for (descriptor in nodeLabelDescriptors) {
-                val count = source.graph.nodeCount(descriptor.type) ?: return null
+                val count = count(source, descriptor.type) ?: return null
                 if (count <= 0) continue
                 for (label in descriptor.labels) {
                     counts[label] = counts.getOrDefault(label, 0L) + count
@@ -51,7 +69,7 @@ internal class MetadataQueryExecutor(private val sources: List<CypherGraph>, pri
         return CypherResult(query.columns, rows)
     }
 
-    private data class NodeCountQuery(val nodeClass: Class<out Node>, val column: String) {
+    private data class NodeCountQuery(val nodeClass: Class<out Node>, val column: String, val bindsNode: Boolean) {
         companion object {
             fun compile(clauses: List<CypherClause>): NodeCountQuery? {
                 if (clauses.size != COUNT_QUERY_CLAUSES) return null
@@ -70,7 +88,9 @@ internal class MetadataQueryExecutor(private val sources: List<CypherGraph>, pri
             private fun compile(node: PatternElement.NodePattern, item: ReturnItem): NodeCountQuery? {
                 val variable = countedVariable(item.expression)
                 if (variable == null || variable != "*" && variable != node.variable) return null
-                return resolveNodeClass(node.labels)?.let { NodeCountQuery(it, item.alias ?: item.expression.toCypherString()) }
+                return resolveNodeClass(node.labels)?.let { type ->
+                    NodeCountQuery(type, item.alias ?: item.expression.toCypherString(), node.variable != null)
+                }
             }
 
             private fun countedVariable(expr: CypherExpr): String? = when (expr) {

@@ -24121,6 +24121,418 @@ This link is pending publication while validation runs; it is not a declaration
 of acceptance. The appendix will retain failures and separate performance/resource
 conclusions rather than replacing historical measurements.
 
+## Parallel branch histories after Attempt325
+
+The following histories retain their original attempt numbers and evidence. Numbers overlap because the branches developed independently; neither history changes the universal-schema acceptance limits.
+
+## Universal-schema branch history (#238)
+
+### Attempt326 — buffer private fact-validation slot-table I/O (2026-11-30)
+
+**Problem and hypothesis.** The accepted a65c8cb6 versus dd9b10f4 real64
+construction-through-saved-graph run recorded CPU293.890036s→364.410523s
+(+70.520487s, +23.9955%) and peak process RSS4,312,576,000→4,488,159,232bytes
+(+175,583,232bytes, +4.0714%). CPU exceeds its independent+5% limit; the RSS
+observation leaves little room for added memory. These are the original paired
+construction receipts, not evidence that this attempt improves either metric.
+The current parent f78f924f has the same JVM fact-validation implementation.
+Every exact key-index lookup currently reads a16-byte slot through FileChannel;
+growth replays those small reads and writes. Buffering only this private slot
+table may reduce I/O overhead without changing any validation or published data.
+
+**Single change and bounds.** FactKeySlots uses4KiB pages with an access-ordered
+cache capped at1024 pages per table: at most4MiB of backing byte arrays. Growth
+may retain both the old and new table, at most8MiB of backing arrays plus bounded
+page/map metadata and the existing scratch buffer. Eviction writes a dirty page
+before reusing its buffer; closing a discarded private table releases the cache.
+There is no64KiB random-read page, unbounded record collection, new persistent
+format or memory map. Full key bytes, fingerprint selection, semantic identity,
+forward-reference checks, pending-reference files and final saved-file validation
+remain unchanged. Key and pending-file buffering is deliberately outside this
+attempt so the single hypothesis can be evaluated independently.
+
+**Feedback and declared validation.** First run FactKeysTest, FactDatasetTest
+and FactBuildSessionTest in the existing independent full clone, with core
+Detekt. The new correctness cases force dirty-page eviction including a partial
+last page, and701 fully colliding exact keys with a one-page cache across growth;
+all original duplicates and missing forward targets must still be rejected.
+Then run the affected core module tests/coverage and publication checks before
+freezing a candidate. These small fixtures are correctness only. Reuse unchanged
+input/build evidence where valid; performance measurement, if undertaken, must
+use the same real64 construction-to-usable-output workload,4GiB JVM heap, sealed
+inputs, trusted controller and matched CPU/RSS boundaries. Native loading/query
+acceptance stays separate and has scheduling priority. Do not run a single-graph
+performance experiment or infer a gain from test duration.
+
+**Current result and decision.** The first focused invocation stopped on three
+Detekt style findings (generic exception handling and unnamed constants); the
+log is retained at `/private/tmp/graphite-attempt326-focused.log`. Those findings
+were corrected without altering the cache hypothesis. The focused rerun passed
+all16 tests (FactKeys4, FactDataset8, FactBuildSession4), with zero failures or
+skips, and core Detekt. Evidence is `/private/tmp/graphite-attempt326-focused-final.log`
+and the matching three JUnit XML files in the independent clone. After the
+higher-priority native control completed, the full core module passed586 tests
+with zero failures/skips and100% line coverage (4,305/4,305). The19 selected
+webgraph producer/publication/interchange tests also passed; core and webgraph
+Detekt passed. Their log is `/private/tmp/graphite-attempt326-module.log`; the
+source hashes, XML counts and coverage counters are recorded in
+`/private/tmp/graphite-attempt326-verification.json`. Exact frozen candidate
+revision, construction latency/CPU/RSS and cumulative acceptance remain pending.
+Keep this as an unmeasured candidate for validation; no performance benefit or
+regression recovery is claimed.
+
+**Completed real64 observation.** Frozen candidate `7e46c069` completed
+`a65-7e46-frontend-20261130-a` against accepted `a65c8cb6`, using unchanged
+trusted controller `b372b054`, the sealed four-corpus inputs and fresh outputs.
+All seven suite checks passed. Both arms completed the real64 production
+build/save/readback and whole Tika/Hive/Kotlin correctness checks, with 15 heap
+receipts per arm under 4 GiB G1 and unchanged OOM counters. Whole-JAR durations
+are not performance evidence.
+
+| Real64 construction metric | Baseline → candidate | Absolute change | Conclusion |
+| --- | ---: | ---: | --- |
+| CPU seconds, fork and descendants | 300.665040 → 366.647771 | +65.982731 (+21.9456%) | Exceeds independent 5% limit |
+| Peak fork process RSS bytes | 4,713,189,376 → 4,607,090,688 | -106,098,688 (-2.2511%) | Within independent 5% limit |
+| JMH build/save/readback milliseconds | 234,777.872049 → 295,119.537713 | +60,341.665664 (+25.7016%) | No recovery |
+
+The earlier dd9 observation used a separate paired run; its absolute CPU values
+do not isolate this cache's effect. Attempt326's incremental performance benefit
+is therefore **unproven**, despite passing correctness and the matched RSS limit.
+Keep the candidate under investigation, without treating it as a verified
+optimization or accepted recovery. Profile the actual multi-graph construction
+before selecting the next change. Native query acceptance remains separate.
+
+Evidence is in `/private/tmp/graphite-a65-7e46-frontend/`: the completed evidence
+archive SHA-256 is
+`acebe1c9b7199f76bd76d6c3b6089c0e496abdebe11478a86a26e136774fd4b5`;
+the separately retained saved-graph manifests archive SHA-256 is
+`05ef24e0da760d900e83332743d93b7f210013c16a97e55e9ae17a77a87c5f9c`.
+Host process snapshots began after launch, not at the beginning of the run;
+background activity is retained without claiming full-run environmental control.
+
+### Attempt327 — encode fact JSON tokens through a bounded character buffer (2026-11-30)
+
+**Evidence and single hypothesis.** A JFR profile of the unchanged 7e real64
+production build/save/readback found substantial fact JSON allocation alongside
+existing graph-reader work. Its allocation samples attributed about 11.32 GB
+of inclusive weight to `FactJson.bytes`. This is an overlapping sample estimate,
+not retained heap, RSS or a measured regression attribution. There is no matched
+baseline JFR. The diagnostic retained all real64 assertions under 4 GiB G1;
+07:04:08–07:07:20 UTC overlapped a separate single-worker native build/test.
+Before/overlap sample summaries and that limitation are retained in
+`/private/tmp/graphite-7e-jfr/`. Original evidence archive SHA-256:
+`4b4d32118108d3aeb89e2dfb828e3da6702d2738f59bb35b74f3851da5928461`.
+Its elapsed time is not performance acceptance evidence.
+
+`FactJson.bytes` previously constructed an OutputStreamWriter/encoder per
+record and sent each Gson token through it. A bounded character Writer can
+collect those same tokens and invoke the standard strict UTF-8 encoder once,
+avoiding per-token encoder wrappers/temporary arrays and the fixed stream
+encoder buffer for small records. The Gson configuration, serialized fields,
+JSON reader, reference checks and final publication validation remain unchanged.
+This is not a handwritten JSON serializer or a shared/thread-local buffer pool.
+
+The character buffer starts at 256 UTF-16 units and grows only as needed, with
+at most 4 Mi units. Valid UTF-8 cannot use fewer bytes than UTF-16 code units;
+this early cap cannot reject an otherwise valid in-limit record. The byte buffer
+is capped at 4 MiB, and encoder overflow or malformed UTF-16 fails explicitly.
+There is no Unicode replacement or truncation. Worst-case live encoding buffers
+are bounded at approximately 16 MiB including a compact output copy; ordinary
+small records allocate according to their length. No per-thread buffer survives
+the call. The larger-record bound remains a resource risk to measure, not an
+assumed RSS improvement.
+
+**Declared validation and feedback.** Independent literal JSON/UTF-8 bytes and
+the previous writer are compared for Unicode, escaping and nulls. Tests cover
+exact 4 MiB ASCII and multibyte boundaries, one-byte overflow, invalid and split
+surrogates, slices and empty output. The first focused run passed all 22 tests
+(Writer 4, FactGraphStore 11, FactWireReader 3, FactBuildSession 4), plus Detekt;
+log `/private/tmp/graphite-attempt327-focused.log`. The complete webgraph module
+then passed all 528 tests with no failures, errors or skips, 9,735/9,735 covered
+lines and Detekt. The three changed implementation/test files matched the
+independent clone byte for byte. Source hashes and results are recorded in
+`/private/tmp/graphite-attempt327-verification.json`; the complete module log is
+`/private/tmp/graphite-attempt327-module.log`. No single-graph performance
+measurements are used.
+
+After correctness, freeze the source and use the same a65 accepted baseline,
+b372 controller, sealed four-corpus real64 inputs, 4 GiB G1 and complete
+construction-through-usable-save/readback boundary. Keep whole-JAR checks as
+correctness/OOM gates only. CPU and peak process RSS retain independent 5%
+limits; query acceptance remains separate. No allocation or performance gain
+is claimed until the changed path is measured on the real multi-graph workload.
+
+**Completed paired observation, with host contention.** Frozen candidate
+`35660326e542f5459e208d9cae74a853c62448b5` completed
+`a65-35660326-frontend-20261130-a` against accepted `a65c8cb6`, using trusted
+`b372b054`, the original baseline JMH jar and the same four sealed inputs.
+All seven frontend correctness, heap, coverage and OOM checks passed. Both
+arms freshly built and read back real64 and completed whole Tika/Hive/Kotlin
+correctness checks, each with 15 receipts confirming 4 GiB G1 and normal
+shutdown. Whole-JAR timings are not performance evidence.
+
+| Real64 construction through usable save/readback | Baseline | Candidate | Absolute change | Relative change |
+| --- | ---: | ---: | ---: | ---: |
+| Total CPU seconds | 505.192482 | 531.980286 | +26.787804 | +5.3025% |
+| Peak process RSS bytes | 4,039,364,608 | 4,354,433,024 | +315,068,416 | +7.7999% |
+| JMH elapsed milliseconds | 377,289.044820 | 404,057.321782 | +26,768.276962 | +7.0949% |
+
+Both phase receipts have `executionValid:true`, but the host was not isolated.
+An independent PR229 benchmark process, PID 87584, started at 16:23:02 KST;
+its lifetime overlapped this run. The retained `ps` snapshot recorded
+95.5% CPU and 10,682,272 KiB RSS; `vm_stat` recorded substantial host
+memory-compression pressure.
+The snapshot does not establish identical contention throughout the run,
+attribute the whole baseline increase to that process, or establish interference
+in earlier runs. The external process and this run were left intact. The
+snapshot is retained as `host-contention.json` with the evidence below.
+
+The observed CPU and RSS ratios each exceed 5%; host contention additionally
+prevents using this pair for formal performance/resource acceptance or causal
+attribution of Attempt327's effect. Its incremental benefit remains **unproven**.
+Retain the candidate under investigation, without claiming recovery; the next
+measurement requires checking competing workloads across the whole host as well
+as the guest. No additional measurement or acceptance allowance follows from
+these observations. Native query acceptance remains separate.
+
+Post-run checks verified every consumed artifact hash, recomputed the committed
+source tree and canonical product identity, and confirmed that the candidate jar
+contains `FactJsonWriter` referenced by `FactJson`. Candidate jar SHA-256:
+`be9e86f048fece51a9a8d7953a0277fbaccf44c5319e0b8462e621ee1118f2cc`.
+Evidence is `/private/tmp/graphite-a65-35660326-frontend/`, including
+`analysis.json`, `final-identity-check.json`, raw logs and heap/resource receipts.
+The completed archive SHA-256 is
+`b06682cf4d4bd6c81a532c23fc5561433e5c6b369b99ad8044b93663419f8cd3`;
+the separately retained graph-manifest archive SHA-256 is
+`b067d9629fca3f1d4470ea88a6fa9ab8f5d693bf822f3b14e84b6783c4a97d8a`.
+The full completed run and saved graphs were subsequently preserved at
+`/private/tmp/graphite-frontend327-preserved/run/`. All 3,579 file lengths,
+SHA-256 values, modes and mtimes matched independent source/destination
+inventories, and current native/frontend input references were absent before
+removing only the guest copy. Relocation/capacity receipts are retained in
+`/private/tmp/graphite-frontend327-preserved/`.
+
+### Attempt328 — write canonical fact JSON without a duplicate object tree (2026-11-30)
+
+**Evidence and hypothesis.** The retained 7e real64 JFR diagnostic observed
+`Submission.append → FactWire.encodeRecord → canonicalBytes → canonical`.
+`canonical` had 102 execution samples and approximately 6.10 GB of inclusive
+allocation-sample weight; `canonicalBytes` had approximately 8.05 GB. These
+weights overlap and are neither retained heap/RSS nor measured savings. There
+is no baseline JFR, and the diagnostic overlapped another compilation during
+part of its run. Attempts326/327 still have unproven incremental benefits.
+This evidence identifies an actual repeated traversal/allocation path, not an
+explanation of the entire construction regression.
+
+The old producer spool path builds a wire Map/List tree, recursively copies
+each Map through `associate(...).toSortedMap()` and each Iterable through
+`map(...)`, then traverses that second tree again in Gson. This candidate
+writes canonical object keys in the same natural UTF-16 order directly to a
+Gson JsonWriter backed by the existing bounded FactJsonWriter. It retains one
+sorted key list per visited object instead of a second complete object tree.
+Iterable order is unchanged. Non-Map/non-Iterable leaves, including arrays,
+use Gson's existing runtime adapters; JSON nulls, disabled HTML escaping,
+number representations and serialization strictness remain the same.
+
+**Compatibility boundary.** Canonical bytes contribute to the reproducible
+producer output identity and must remain byte-for-byte identical. Records are
+still serialized synchronously into the private spool, preserving the frozen
+snapshot independently of later producer mutations. The 4 MiB per-item byte
+bound and strict UTF-8 encoding remain in the existing writer. Spool framing,
+digests, final scope binding, final serialized payloads, and
+`FactDatasetFiles.open(stage).validateAll(supplied)` are unchanged. No persisted
+format, reference/shape validation, corruption check, or qualification check
+is removed. Heap settings remain at or below 4 GiB for the declared JAR build
+workload; allocation estimates cannot substitute for process RSS evidence.
+
+**Prepared correctness coverage.** The new tests use fixed golden UTF-8 bytes
+and an independent copy of the old recursive canonicalizer plus standard Gson
+and a strict UTF-8 OutputStreamWriter. They cover nested Maps/Lists, different
+insertion orders, UTF-16 key order, Boolean/null leaves, empty containers, HTML/control/Unicode
+escaping, integers and decimal/exponent/negative-zero representations,
+non-finite rejection, the old array delegation behavior, mutable-input
+snapshot independence, exact ASCII/multibyte 4 MiB boundaries and overflow,
+and malformed surrogate keys/values. Expected bytes do not come from the new
+writer. Existing producer-session, persisted-fact and transport validation
+coverage remains required. The unchanged core
+`ListTreeTest.encodedRecordsRespectBothRawWireLimits` already exercises real
+`FactWire.encodeRecord` at its nested wire boundary and rejects an over-depth
+reference and an oversized record; this patch does not duplicate that boundary test.
+
+The preparation phase changed only canonical serialization and its tests;
+no build, test or performance workload was run while preparing this patch.
+Review precedes validation. The known isolated full clone at
+`/private/tmp/graphite-worker-align.1iSYLIvO/product` retains the Attempt327
+Gradle cache. Its original uncommitted 327 files were preserved in a stash
+and a separate archive before alignment to `2641f23a` plus this patch.
+The previous cached complete webgraph test/Kover/Detekt pass took 4m49s.
+A focused compatibility pass is estimated at 1–2 minutes and the subsequent
+complete module test/Kover/Detekt pass at 5–7 minutes, subject to actual cache
+reuse. Do not rebuild benchmark artifacts or run performance before the
+correctness and lint results are reviewed.
+
+| Requirement | Current evidence / decision |
+| --- | --- |
+| Exact canonical bytes and frozen snapshots | Independent oracle/golden compatibility tests passed; final focused run 11 tests |
+| Final persisted byte/shape/reference validation | Full webgraph 535 tests passed, zero failures/errors/skips; Detekt passed; Kover 9,750 covered lines, zero missed |
+| Construction through usable save/readback | One trusted b372 real64 pair completed on frozen c0a17eaa; all seven correctness/heap/coverage/OOM checks passed |
+| CPU and peak process RSS | CPU +64.075602 s (+21.19%) fails; RSS −278,679,552 B (−6.93%) passes; independent limits remain |
+| Query p50/p95 and stability | Separate acceptance boundary; no query-path change or gain claimed |
+| Heap ceiling | No setting change; matched JAR workload must retain 4 GiB |
+| Keep/revert | Correctness passed; cumulative CPU remains over limit. Incremental benefit unproven without a matched parent comparison; no recovery claimed |
+
+Any performance evaluation must use the unchanged trusted b372 real64
+production build/save/readback protocol and sealed real input JARs against
+accepted `a65c8cb6`, preserving all samples, failures and phase boundaries.
+Whole-JAR tests remain correctness/OOM gates only, and synthetic JSON tests
+supply correctness evidence only. Existing contended326/327 observations are
+retained with their limits, not treated as a favorable baseline or acceptance.
+
+**Correctness execution and retained failures.** The cached offline validation
+used JDK17, two Gradle workers, strict real-fixture flags and 4 GiB JVM limits.
+The first focused run exposed an incorrect test expectation: standard Gson
+wraps the strict UTF-8 error. The test now requires the exact malformed-input
+root cause for both encoders. The next focused pass succeeded. The initial
+full run rejected four already-populated Attempt327 output directories; its
+535-test/four-failure report remains retained. A fresh-output retry passed all
+535 tests, then Detekt rejected one overlong golden JSON literal. Splitting
+that unchanged literal resolved lint; Detekt and Kover generation passed in
+4 seconds using the complete run's coverage data. A final focused 11-test
+pass verified the formatting-only test edit. No production behavior changed
+in response to these validation failures. The full successful test execution
+took 4m15s including the failed lint step; these are feedback-cycle durations,
+not Graphite performance evidence.
+
+Source-byte receipts, all failures, passing XML, full coverage and exact
+launchers are retained at `/private/tmp/graphite-attempt328/`; the original
+327 dirty files are separately archived there. Only generated fixture outputs
+were redirected for the successful full run; original native/index/type input
+fixtures and required-fixture checks remained active. The following production
+construction pair was launched only after these correctness results passed.
+
+**Matched production execution.** Frozen `c0a17eaafa05ffcab126701db13068e42f79ec09`
+ran the original trusted b372 frontend protocol once against accepted a65,
+with its original baseline jar and four sealed JARs. Both arms used guest
+JDK17.0.21.1+2, 4 GiB G1 and the same heap guard. A private matched guest build
+completed in 68 seconds; the earlier host preparation jar was not measured.
+All seven suite checks passed, including fresh real64 usable save/readback,
+whole Tika/Hive/Kotlin correctness and unchanged OOM counters. Each arm had
+15 valid heap/shutdown receipts. No single-graph timing is performance evidence.
+
+| Real64 operation | a65 | c0a17eaa | Absolute and relative change |
+| --- | --- | --- | --- |
+| CPU seconds | 302.441468 | 366.517070 | +64.075602 s (+21.19%): fails |
+| Peak process RSS bytes | 4,023,689,216 | 3,745,009,664 | −278,679,552 B (−6.93%): passes |
+| Single-shot wall milliseconds | 237,189.889 | 280,997.543 | +43,807.654 ms (+18.47%); one sample per arm |
+
+The measured boundary includes iteration setup through completed usable save
+and mapped verification, with dedicated fork/descendant CPU and fork-process
+peak RSS. These valid receipts do not close construction acceptance: CPU
+exceeds its independent 5% allowance, which lower RSS cannot offset. This
+a65 cumulative comparison cannot attribute gains to Attempt328 versus an
+earlier unmatched run. Incremental benefit remains unproven. Query p50/p95
+remains a separate boundary. No favorable rerun was selected.
+
+Whole-host/guest preflight and 74 process snapshots (maximum 10.63 s gap)
+found no competing benchmark/compiler; ordinary mediaanalysisd/coreaudiod/
+autopilot background activity remained. Sampling does not establish continuous
+exclusivity; filesystem cache state was uncontrolled. The known completed
+Gradle daemon was verified and gracefully terminated before preflight, while
+an unrelated long-lived idle Graphite service remained untouched. Post-run
+checks confirmed clean frozen source, all 28 consumed artifact seals and no
+remaining Java/frontend workload. Evidence: `/private/tmp/graphite-frontend328-run/analysis.json`;
+compact archive SHA-256 `6f19f39899468244701bfb36e302a8342d1fe55d989e1603e1a4a491f7069a63`.
+The complete run including saved graphs was relocated from guest
+`a65-c0a17eaa-frontend-20261130-a` to
+`/private/tmp/graphite-frontend328-preserved/run/` to recover guest capacity.
+Independent source/destination inventories matched all 3,579 file lengths,
+SHA-256 values, modes and mtimes, and current native/frontend input references
+were verified outside that run before removing only the guest copy.
+Relocation and capacity receipts: `/private/tmp/graphite-frontend328-preserved/`.
+
+### Attempt329 — buffer framed fact reads within the existing yield boundary (2026-11-30)
+
+**Hypothesis.** `framedItems` previously issued separate unbuffered reads for
+both the length prefix and body of every record, and repeatedly queried the
+file position. The retained 7e JFR summary recorded 126 native-method samples
+in `readFrame`; that candidate-only diagnostic identifies work to investigate,
+not the cause of the current cumulative construction CPU regression.
+
+The candidate adds a fixed 64 KiB input buffer for each existing batch and
+tracks the consumed logical offset. Each frame still checks its declared size
+against the live channel length and the 4 MiB limit, hashes its original prefix
+and body, and runs the same decoder. The 128-record/256 KiB batch boundaries
+are unchanged. The descriptor closes and read-ahead is discarded before any
+row is yielded; the next batch reopens at the consumed offset. Count, final
+length, digest, shape, key/reference and post-save validation remain required.
+No storage format or public API changes.
+
+Six new tests cover buffer crossings and a maximum-sized frame, discarded
+read-ahead after the count boundary, exact byte-boundary reopening, invalid
+and truncated frames, exact inventories and seals including empty families,
+and decoder failure/retry. Independent source review passed. Focused tests
+and Detekt passed (24 focused tests). The complete webgraph module then passed
+541 tests with no failures, errors or skips; Kover covered 9,753 lines with
+none missed. Original required real fixtures and fresh output directories
+were retained under 4 GiB. Both source hashes matched before and after
+verification. Evidence: `/private/tmp/graphite-attempt329/verification.json`.
+No performance result is claimed. Acceptance must use the original trusted
+b372 real64 build/save/readback protocol against accepted a65, with matching
+4 GiB G1, compiler, input and resource boundaries. CPU and peak process RSS
+retain separate 5% limits; whole JAR runs remain correctness checks only.
+
+### Matched 691 run: completed real64, interrupted whole-JAR validation
+
+The a65/`691c7734` pair completed the baseline's real64 and all three whole-JAR checks, then the candidate's real64 stage. Candidate Tika failed during save with `java.io.IOException: No space left on device`; candidate Hive and Kotlin did not start. The guest root filesystem, used by `Files.createTempDirectory`, had only 389 MiB available. Preparation checked the data volume but omitted this actual temporary-filesystem requirement. This is a preparation failure, not evidence of a product regression. The original suite remains failed, with candidate CPU/RSS unavailable at suite level. The completed phase's raw receipts are retained but do not independently close acceptance.
+
+Source identity and all 28 consumed artifact seals matched after the run. There were 15 baseline and 13 candidate 4 GiB G1 JVM receipts. Evidence is retained under `/private/tmp/graphite-frontend329-run/`; compact archive SHA-256 is `e0d657497baadf9d81eecb08cd78e4d7ae8cc6e52173446dd441e982d87ca44c`. Recovery subsequently reused completed stages and ran only the three missing candidate whole-JAR correctness cases with the unchanged sealed JAR and a fresh data-volume temporary directory. The separate completion receipt does not rewrite the failed suite or repeat performance samples.
+
+**Correctness supplement completed; construction limits still fail.** The
+unchanged 691 jar completed Tika, Hive and Kotlin production save/readback,
+including all original golden counts, properties/relationships/index queries,
+branch definitions and synthetic identities. JMH reported exactly these three
+cases with successful process exit. All six actual JVM heap receipts had the
+fixed 4 GiB limit and normal shutdown; OOM counters did not increase. Source
+and all 28 consumed artifacts matched before/after, and the original failed
+suite SHA-256 remained unchanged. No baseline or real64 work was repeated.
+The temporary filesystem changed to a fresh private data-volume directory
+for this correctness-only supplement; no single-graph timing is performance
+evidence. Space was recovered by independently inventorying and preserving
+the complete 327 run on the host before removing its approved guest copy.
+The 732 historical `/tmp/graphite-mmap` directories were not deleted because
+ownership was not proven.
+
+The two original real64 raw phase receipts are independently `finished`,
+`executionValid:true`, with no issues. They cover setup through completed
+usable save and mapped verification; CPU includes fork descendants and RSS
+is the fork process peak. Recomputed CPU matches cgroup counters. Their
+retained matched observations are:
+
+| Original real64 resource | a65 | 691 | Change / independent limit |
+| --- | --- | --- | --- |
+| CPU seconds | 310.541382 | 355.790643 | +45.249261 s (+14.57%): fails |
+| Peak process RSS bytes | 3,996,315,648 | 4,373,872,640 | +377,556,992 B (+9.45%): fails |
+
+Raw phase wall duration was 239,706.877 → 279,710.818 ms, one observation
+per arm. Both resource limits fail; no incremental benefit over a previous
+candidate or construction recovery is established. Query p50/p95 remains
+separate. The original suite is still failed and its candidate suite-level
+resource fields remain unavailable; supplementary correctness does not turn
+it into a successful original run or a performance pass.
+
+Audit: `/private/tmp/graphite-frontend329-completion/verification.json`;
+supplement archive SHA-256
+`0a171d14dc5dc5f25d2fdb09c7b8e024fa9574e1b1f7a99b82372ed67f3a09d4`.
+A reused host preflight helper overwrote original host preflight/disk-summary
+timestamps with supplemental checks and appended one snapshot. The retained
+`preflight-note.txt` explicitly distinguishes them; original guest failure
+logs, failed suite, compact archive and prior process snapshots are unchanged.
+Filesystem cache and ordinary background activity remain uncontrolled. This
+receipt correction and temporary-filesystem change do not support performance
+attribution.
+
+## Landed main history (#229)
+
 ### Attempt326 — one-comparison node offset check (2026-11-28, reverted)
 
 **Hypothesis.** PR #229 made `Graph::node_offset` refuse an offset past the node data
@@ -25168,3 +25580,32 @@ Not established: 64 graphs with all six cases, which this host cannot hold, and 
 host under its frozen protocol.
 
 **Decision: kept.**
+
+### Attempt340 — share the writer's manifest hashes with staged fact readback (2026-12-05)
+
+**Hypothesis and scope.** The writer's initial fact binding keeps its independent read. After all producer callbacks, the writer seals the manifest from the staged files and uses the just-computed file hashes to recheck that binding during fact readback. Fact payload and federation validation, existing-output publication checks, and ordinary readers retain their checks. The corrected candidate writes the explicit fold report after producer callbacks and computes the manifest inside the staged readback entry point.
+
+**Feedback and correctness.** Cached JAR packaging and 31 focused tests completed before real64. Tests exercise the rejection of a same-size base mutation during producer enumeration and explicit fold-report precedence. The full WebGraph gate passed 687 tests, skipped 10, and passed Detekt. Both build arms used the same 64 shards, JDK 17 and 4 GiB G1. Both JVM readback checks passed. The production Rust CLI verified the candidate's 64 graph manifests and compared all 64 complete fact inventories. The native server matched 146 complete responses to the retained 73-case oracle across both writers, each request scoped to all 64 graphs.
+
+| Operation | Parent | Candidate | Absolute change |
+|---|---:|---:|---:|
+| Real64 build/save invocation, s | 329.967 | 324.026 | −5.941 (−1.80%) |
+| JVM fork CPU through mapped readback, s | 432.990 | 425.998 | −6.992 (−1.61%) |
+| Peak JVM fork RSS, bytes | 2,987,917,312 | 3,020,128,256 | +32,210,944 (+1.08%) |
+
+**Disposition.** Retain the incremental CPU and wall-time improvement. The single parent-relative pair preserves the existing 5% resource constraints and does not establish cumulative performance acceptance. The old writer was measured before compilation of the corrected candidate, with no processes from the candidate build sharing the measured baseline interval. The readback cases validate correctness only. Evidence under `/private/tmp/graphite-macos-real64-11e/shared-writer-seals` includes both complete saved graph sets, raw JMH and Darwin receipts, the source revision and jar seal, test logs, and Rust manifest and query results.
+
+### Attempt341 — write compact family frames on the actual JVM build path (2026-12-05)
+
+**Hypothesis and scope.** The prior recoded-corpus prototype proved a 64.94% reduction in saved family payload bytes. The dual-runtime candidate exercises the same encoding from ordinary JVM construction, private staging, manifest publication and mapped readback. Rust can import and produce the same version. Both writers use the full-frame representation when the conservative expansion estimate would exceed 4 MiB. The earlier versions retain their existing decoder. The candidate used the explicit scratch rollout flag, with no default format change in the integration tree.
+
+**Fast checks and interoperation.** The first Gradle launch selected a nonexistent project path and the corrected command packaged the expected JMH artifact. The first compact publication suite identified a scope tampering assertion whose string replacement no longer mutated the bytes. The revised test mutates the explicit, bound node scope in both physical encodings and checks that the mutation actually occurred. All 33 JVM codec, publication and graph fact tests then passed. The checks include complete JVM readback of a Rust-imported Android directory, retention of the old dataset identity, and a full frame at the 4 MiB limit. Three Rust codec tests passed. A separate Rust check validated the new JVM output's graph manifests, full fact inventories and qualifications, comparing framed public-wire digests with the baseline for all 1,596,342 typed records and 896 qualification items across 64 freshly built graphs.
+
+| Measurement | Legacy writer | Compact writer | Absolute change |
+| --- | ---: | ---: | ---: |
+| JMH build/save/readback, ms | 330,317.582 | 316,157.864 | −14,159.718 |
+| JMH fork CPU through readback, s | 431.960 | 416.489 | −15.471 |
+| Peak fork RSS, bytes | 2,936,782,848 | 3,005,399,040 | +68,616,192 |
+| Framed family payload, bytes | 988,485,154 | 346,546,760 | −641,938,394 |
+
+Both native macOS arms used JDK 17, a single fork and 4 GiB G1. The source JAR and shard hashes, class counts, and existing graph fingerprints match. The run includes mapped readback. The fork receipt lists zero reaped-child CPU in each arm. The candidate source is `ca8c37a14`, and the exact JMH JAR identity is `e96ff7509f98573e9a11fb54f6bd57912dd0e1989b499626ae5169746031fc8e`. The parent source and benchmark artifact are the retained Attempt 340 writer and JAR. Peak fork RSS rose 2.34%, within 5% of the local product parent. The experiment uses one ordered pair and has no repeat estimate. A macOS media analysis process used one core in a candidate-stage snapshot. Preserve the writer and storage reduction in the isolated candidate. Cumulative build/save acceptance against main remains open. Evidence is under `/private/tmp/graphite-macos-real64-11e/compact-fact-codec/`, including `production-summary.log` and `fresh-jvm-rust-readback.log`.

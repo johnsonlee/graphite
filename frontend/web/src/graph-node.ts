@@ -34,3 +34,12 @@ export interface ConstantValues {
 export type ConstantArguments = {
   [K in keyof ConstantValues]: ConstantValues[K] extends undefined ? [kind: K] : [kind: K, value: ConstantValues[K]]
 }[keyof ConstantValues];
+
+export function encodeInterchangeNode(node: GraphNode): string {
+  // JSON.stringify(-0) would change the value the Rust importer receives.
+  if (node.kind === 'DoubleConstant') {
+    if (!Number.isFinite(node.value)) throw new Error('Non-finite DoubleConstant in interchange');
+    if (Object.is(node.value, -0)) return `${JSON.stringify({ ...node, value: undefined }).slice(0, -1)},"value":-0}`;
+  }
+  return JSON.stringify(node);
+}

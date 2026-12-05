@@ -1,4 +1,4 @@
-// Graphite Graph IR, schema version 1.
+// Graphite Graph IR, schema versions 1 through 3.
 //
 // What a language frontend hands to the backend: the program graph as the JVM frontend's
 // core model expresses it today (nodes, edges, methods, type relations, annotations,
@@ -40,12 +40,17 @@ message Chunk {
     ClassOriginBatch class_origins = 7;
     EnumValueBatch enum_values = 8;
     ArtifactDependencyBatch artifact_dependencies = 9;
+    // IR v2, required capability graphite.dataset/1. One spec precedes all fact records.
+    DatasetSpec dataset = 10;
+    bytes fact_record = 11;
+    // IR v3 requires graphite.dataset/2. A v3 inventory may declare a separately counted qualification stream.
+    bytes qualification_item = 12;
     Trailer trailer = 15;
   }
 }
 
 message Header {
-  // Always 1 for this file.
+  // 1 for legacy graphs, 2 for graphite.dataset/1, 3 for graphite.dataset/2 including projections and qualifications.
   uint32 schema_version = 1;
   // The source language: "jvm", "swift", "objc", "typescript", ...
   string language = 2;
@@ -53,6 +58,16 @@ message Header {
   Source source = 4;
   // Frontend options that shaped the graph, for the record (include filters, ...).
   map<string, string> options = 5;
+  repeated string required_capabilities = 6;
+}
+
+// All scopes are explicit producer-local handles. The importer maps record references
+// to the committed dataset and IR zero-based NodeRefs to saved graph IDs. JSON items
+// use the versioned graphite.dataset/1 tagged fact wire (at most 4 MiB each).
+message DatasetSpec {
+  string producer_record_scope = 1;
+  string producer_node_scope = 2;
+  bytes spec_json = 3; // DatasetSpec.scope / base_binding must equal the respective local handles.
 }
 
 message Frontend {
@@ -78,6 +93,9 @@ message Trailer {
   // chunk of its own, because a reader that predates it ignores an unknown field and refuses
   // a chunk it cannot name.
   optional Completeness completeness = 4;
+  optional uint64 qualification_count = 5; // Required only for v3, including zero.
+  // Fact count uses field 6; field 4 is completeness.
+  optional uint64 fact_count = 6; // Required for v2 and v3, including zero.
 }
 
 // The build's completeness evidence, in the vocabulary of docs/analysis-completeness.md. The
@@ -198,6 +216,8 @@ message NodeBatch {
   repeated Node nodes = 1;
 }
 
+// BEGIN GENERATED LEGACY GRAPH IR
+// Generated from schema/legacy-ir-bindings.json and the legacy node/edge catalogues.
 message Node {
   uint32 id = 1;
   oneof kind {
@@ -217,17 +237,41 @@ message Node {
     ResourceValue resource_value = 15;
     CallSite call_site = 16;
     Annotation annotation = 17;
+    ClassConstant class_constant = 18;
   }
 }
 
-message IntConstant { int32 value = 1; }
-message LongConstant { int64 value = 1; }
-message FloatConstant { float value = 1; }
-message DoubleConstant { double value = 1; }
-message BooleanConstant { bool value = 1; }
+message IntConstant {
+  int32 value = 1;
+}
+
+message LongConstant {
+  int64 value = 1;
+}
+
+message FloatConstant {
+  float value = 1;
+}
+
+message DoubleConstant {
+  double value = 1;
+}
+
+message BooleanConstant {
+  bool value = 1;
+}
+
 // `value` is a string id.
-message StringConstant { uint32 value = 1; }
-message NullConstant {}
+message StringConstant {
+  uint32 value = 1;
+}
+
+message NullConstant {
+}
+
+message ClassConstant {
+  uint32 descriptor_string = 1;
+}
 
 message EnumConstant {
   TypeRef enum_type = 1;
@@ -287,6 +331,10 @@ message CallSite {
   optional int32 line = 3;
   optional uint32 receiver = 4;
   repeated uint32 arguments = 5;
+  // IR v2. Negative ordinals identify derived call sites.
+  optional sint32 ordinal = 6;
+  // IR v2. Source call-site IR node ID for a derived call site.
+  optional uint32 origin = 7;
 }
 
 // Metadata attached to a class or one of its members: `name` is the annotation's
@@ -390,6 +438,8 @@ enum ComparisonOp {
   GT = 5;
   LE = 6;
 }
+
+// END GENERATED LEGACY GRAPH IR
 
 // Every callable the program declares, whether or not a call site names it.
 message MethodBatch {

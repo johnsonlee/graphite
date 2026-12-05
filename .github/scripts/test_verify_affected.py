@@ -10,7 +10,7 @@ SPEC.loader.exec_module(affected)
 class AffectedPlanTest(unittest.TestCase):
     def test_a_storage_change_reaches_every_crate_that_reads_graphs(self):
         crates, modules, web = affected.plan(["backend/storage/src/graph.rs"])
-        self.assertEqual({"graphite-storage", "graphite-cypher", "graphite-explore", "graphite-cli", "graphite-tck"}, crates)
+        self.assertEqual({"graphite-storage", "graphite-native", "graphite-cypher", "graphite-explore", "graphite-cli", "graphite-tck"}, crates)
         self.assertEqual(set(), modules)
         self.assertFalse(web)
 
@@ -28,10 +28,21 @@ class AffectedPlanTest(unittest.TestCase):
         self.assertTrue(web)
 
     def test_the_storage_schema_reaches_both_languages(self):
-        # A field added to node-records.txt changes the generated Kotlin of core and webgraph as well as the Rust.
-        crates, modules, _ = affected.plan(["backend/storage/schema/node-records.txt"])
-        self.assertIn("graphite-storage", crates)
-        self.assertEqual(set(affected.GRADLE_DEPENDENTS), modules)
+        for path in ("schema/legacy-nodes.json", "backend/storage/schema/graph-files.txt", "ir/graphite_ir.proto"):
+            with self.subTest(path=path):
+                crates, modules, web = affected.plan([path])
+                self.assertIn("graphite-schema", crates)
+                self.assertIn("graphite-native", crates)
+                self.assertIn("graphite-storage", crates)
+                self.assertEqual(set(affected.GRADLE_DEPENDENTS), modules)
+                self.assertTrue(web)
+
+    def test_shared_schema_runtime_reaches_native_and_graph_consumers(self):
+        crates, modules, web = affected.plan(["backend/schema/src/lib.rs"])
+        self.assertEqual({"graphite-schema", "graphite-storage", "graphite-native", "graphite-cypher",
+                          "graphite-explore", "graphite-cli", "graphite-tck"}, crates)
+        self.assertFalse(modules)
+        self.assertFalse(web)
 
     def test_all_checks_everything_even_with_no_changed_paths(self):
         crates, modules, web = affected.plan([], everything=True)

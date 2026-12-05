@@ -86,7 +86,7 @@ class GraphComparisonStoreTest : GraphStoreTestFixture() {
         val dir = Files.createTempDirectory("webgraph-mapped-comparison-test")
         try {
             GraphStore.save(builder.build(), dir)
-            val lookup = MappedBranchComparisonLookup.load(dir.resolve("graph.comparisons"))
+            val lookup = MappedBranchComparisonLookup.load(dir.graphFile("graph.comparisons"))
 
             assertEquals(first, lookup.find(edgeKey(n1.id, n2.id)))
             assertEquals(second, lookup.find(edgeKey(n2.id, n4.id)))
@@ -108,7 +108,7 @@ class GraphComparisonStoreTest : GraphStoreTestFixture() {
         val dir = Files.createTempDirectory("webgraph-mapped-comparison-miss-test")
         try {
             GraphStore.save(builder.build(), dir)
-            val lookup = MappedBranchComparisonLookup.load(dir.resolve("graph.comparisons"))
+            val lookup = MappedBranchComparisonLookup.load(dir.graphFile("graph.comparisons"))
             assertNull(lookup.find(edgeKey(NodeId(0), NodeId(0))))
             assertNull(lookup.find(edgeKey(NodeId(99), NodeId(99))))
         } finally {

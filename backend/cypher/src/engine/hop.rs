@@ -82,6 +82,46 @@ impl HopPlan {
         None
     }
 
+    /// Sorting and deduplicating candidate lookup IDs preserves the ordinary
+    /// walk only on current, unique occurrence domains for the two endpoints.
+    pub(super) fn for_executor(
+        ex: &Executor,
+        patterns: &[Pattern],
+        clause: Option<&Expr>,
+    ) -> CypherResult<Option<Self>> {
+        let Some(plan) = Self::build(patterns, clause) else {
+            return Ok(None);
+        };
+        for node in &patterns[0].nodes {
+            let super::matching::NodeClass::Tags(tags) =
+                super::matching::resolve_node_class(&node.labels)
+            else {
+                return Ok(None);
+            };
+            for source in &ex.sources {
+                if source
+                    .graph
+                    .type_index_layout_is_current_unique(Some(&tags))
+                {
+                    continue;
+                }
+                // Deduplication and expansion from the opposite anchor require
+                // current, unique IDs. Optional eligibility cannot turn a defect
+                // in an unused source into an error from the logical walk.
+                match source.inventory(ex, Some(&tags)) {
+                    Ok(layout) if layout.current_unique => {}
+                    Ok(_)
+                    | Err(
+                        crate::CypherError::Integrity { .. }
+                        | crate::CypherError::UnsupportedData { .. },
+                    ) => return Ok(None),
+                    Err(control) => return Err(control),
+                }
+            }
+        }
+        Ok(Some(plan))
+    }
+
     /// Enumerate the pattern's matches from an empty row, in the exhaustive walk's
     /// order, handing each row to `consume` after the full WHERE.
     pub fn run(
@@ -99,7 +139,9 @@ impl HopPlan {
         let types = &pattern.rels[0].types;
         let mut emit = |r: Row| -> CypherResult<bool> {
             if let Some(w) = where_clause {
-                if ev.eval(w, &r)?.as_bool() != Some(true) {
+                let keep = ev.eval(w, &r)?.as_bool() == Some(true);
+                ex.check_access_failure()?;
+                if !keep {
                     return Ok(true);
                 }
             }
@@ -110,29 +152,31 @@ impl HopPlan {
         let mut current: Option<SourceIdx> = None;
         let mut matched: Vec<u32> = Vec::new();
         let mut flush = |source: SourceIdx, matched: &mut Vec<u32>| -> CypherResult<bool> {
-            let graph = ex.graph(source);
+            let src = &ex.sources[source as usize];
             let mut sources: Vec<u32> = if self.anchor == 0 {
                 std::mem::take(matched)
             } else {
                 let mut out = Vec::new();
                 for &t in matched.iter() {
+                    // matching_refs validates each anchor record before emitting its ID.
                     // The edges the walk would have taken from `c` to reach `t`, seen
                     // from `t`'s side.
-                    if direction != Direction::Incoming {
-                        out.extend(
-                            graph
-                                .incoming(t)
-                                .filter(|e| rel_type_matches(types, e))
-                                .map(|e| e.from),
-                        );
-                    }
-                    if direction != Direction::Outgoing {
-                        out.extend(
-                            graph
-                                .outgoing(t)
-                                .filter(|e| rel_type_matches(types, e))
-                                .map(|e| e.to),
-                        );
+                    for incoming in [true, false] {
+                        if (incoming && direction == Direction::Incoming)
+                            || (!incoming && direction == Direction::Outgoing)
+                        {
+                            continue;
+                        }
+                        for (position, edge) in src.adjacent_edges(ex, t, incoming)?.enumerate() {
+                            if position % 1024 == 0 {
+                                ex.cancel.integrity_checkpoint()?;
+                            }
+                            if rel_type_matches(types, &edge) {
+                                let id = if incoming { edge.from } else { edge.to };
+                                ex.reference_kind(NodeRef { source, id })?;
+                                out.push(id);
+                            }
+                        }
                     }
                 }
                 matched.clear();

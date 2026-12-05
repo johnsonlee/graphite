@@ -517,26 +517,20 @@ fn real_multi_graph_callsite_and_return_scans_match_independent_generic_executio
         };
         let plan = ScanPlan::build(patterns, Some(where_clause)).expect("optimized plan");
         let mut memo = DictionaryMemo::new(plan.tests);
-        if label == "CallSite" {
-            assert_eq!(plan.tags, vec![TAG_CALL_SITE_NODE]);
-            let (tree, _) = plan.call_site.as_ref().expect("pure CallSite path");
-            assert_eq!(
-                prune_callsite(tree, &graph, &CancelToken::default(), &mut memo)
-                    .unwrap()
-                    .is_none(),
-                absent,
-                "{query}"
-            );
+        let tag = if label == "CallSite" {
+            TAG_CALL_SITE_NODE
         } else {
-            assert_eq!(plan.tags, vec![TAG_RETURN_NODE]);
-            if absent {
-                let pruned =
-                    prune_plans(&plan.tag_plans, &graph, &CancelToken::default(), &mut memo)
-                        .unwrap()
-                        .expect("return proof");
-                assert!(matches!(pruned[TAG_RETURN_NODE as usize], TagPlan::Skip));
-            }
-        }
+            TAG_RETURN_NODE
+        };
+        assert_eq!(plan.tags, vec![tag]);
+        let pruned =
+            prune_plans(&plan.tag_plans, &graph, &CancelToken::default(), &mut memo).unwrap();
+        let plans = pruned.as_deref().unwrap_or(&plan.tag_plans);
+        assert_eq!(
+            matches!(plans[tag as usize], TagPlan::Skip),
+            absent,
+            "{query}"
+        );
         let mut generic = original.clone();
         generic[1] = Clause::Where(Expr::Or(
             Box::new(where_clause.clone()),

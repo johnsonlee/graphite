@@ -12,7 +12,7 @@ graph-dir/
 ├── graph.labelprefix  int[] cumulative outdegree values for label lookup
 ├── graph.nodedata     Sequential node records
 ├── graph.nodeindex    Legacy/compat Node ID -> offset index
-├── graph.nodeoffsets  Mmap Node ID -> offset lookup
+├── graph.nodeoffsets  Optional mmap Node ID -> offset lookup
 ├── graph.typeindex    Mmap node type -> Node ID ranges lookup
 ├── graph.metadata     Methods, type hierarchy, enums, annotations, branch scopes
 ├── graph.types        Optional deduplicated declared types + member bindings (references graph.strings)
@@ -28,6 +28,12 @@ graph-dir/
 ├── graph.comparisons  BranchComparison data for ControlFlowEdges; a writer with none to record (the Rust importer) writes no file, and both readers read that as none
 └── graph.manifest     Written last: producer, storage format, and size + SHA-256 of every file above
 ```
+
+For an unsealed legacy graph, when `graph.nodeoffsets` is absent, the native reader checks each record in `graph.nodedata`
+and rebuilds the lookup in a private temporary file using the saved node IDs and the capacity
+in `forward.properties`. This applies to directories and `.graphite` containers. The source
+retains its original file inventory. Older native readers and verifiers require the physical
+offset file, so include it when publishing a graph for those versions.
 
 `graph.manifest` is the one inventory of a saved graph: `graphite-graph 1`, then
 `@producer <name> <version>` and `@storage-format <n>`, then `sha256  size  name` per file
@@ -273,21 +279,31 @@ in the file, so a value added by a later writer still reads as itself. It is rea
 | File | Magic | Header |
 |------|-------|--------|
 | graph.types | `GTY` | `0x47545905` (structural version 5; legacy fallback writes v4/v3; readers also accept v1–v4) |
-| graph.metadata | `GRM` | `0x47524D03` (trailer `GRX` `0x47525801`, synthetic identities `GRS` `0x47525301`, ordinal binding `GRB` `0x47524202`, last) |
-| graph.nodedata | `GRN` | `0x47524E03` |
-| graph.nodeindex | `GRI` | `0x47524903` |
-| graph.nodeoffsets | `GRL` | `0x47524C03` |
-| graph.typeindex | `GRT` | `0x47525403` |
-| graph.classoverview | `GRO` | `0x47524F03` |
-| graph.comparisons | `GRC` | `0x47524303` |
+| graph.metadata | `GRM` | `0x47524D04` (trailer `GRX` `0x47525801`, synthetic identities `GRS` `0x47525301`, ordinal binding `GRB` `0x47524202`, last) |
+| graph.nodedata | `GRN` | `0x47524E04` |
+| graph.nodeindex | `GRI` | `0x47524904` |
+| graph.nodeoffsets | `GRL` | `0x47524C04` |
+| graph.typeindex | `GRT` | `0x47525404` |
+| graph.classoverview | `GRO` | `0x47524F04` |
+| graph.comparisons | `GRC` | `0x47524304` |
 | graph.resources | `GRR` | `0x47525201` |
 | graph.callsite-string-index | `GRCS` | `0x47524353` |
 | graph.branchdefs | `GRD` | `0x47524401` |
 | graph.callsite-ordinals | `GRQ` | `0x47525104` |
 
-Current node and metadata writers emit version `3`. Their readers accept legacy version `1` and transitional
-version `2` data from stable releases and decode legacy annotation payloads, but any graph re-saved by a current
-build is upgraded to version `3`. The independent `graph.resources` format remains at version `1`.
+New construction, interchange import and ordinary graph reserialization emit common format `4`.
+The shared `schema/legacy-storage-format.json` generates the JVM and Rust writer version and reader bounds.
+Readers retain versions `1` through `3`; version `4` keeps version-3 payload and labelled-edge meanings,
+but requires a reader that explicitly supports the new boundary. Readers limited to version `3` must
+reject the new graph instead of silently omitting a node kind they do not understand. IR, fact catalogue,
+declared-type and independent sidecar versions do not change; `graph.resources` remains at version `1`.
+
+Physical snapshot preservation is distinct from reserialization. A fact-bearing loaded graph's preservation
+save and an archive copy retain its original bytes, format and bound identities; they do not upgrade a
+historical version-3 snapshot. Retagging those bytes would invalidate node-domain and snapshot references.
+Such preserved historical outputs retain their original reader limitations. An explicit migration of a
+bound snapshot would need to validate and preserve its own and external references; this format change
+does not implement that migration.
 
 `graph.callsite-ordinals` is an independent version `4` sidecar: `int32 header`, a copy of the 32-byte binding
 digest, then the index the binding is the SHA-256 of (`int32 count`, `int32 originCount`, the node id heading
@@ -329,14 +345,18 @@ whose only field is the string table index of the referenced type's JVM descript
 `[Lsample/Payload;`, `[[I`): the same layout as a `StringConstant`, a different tag. It carries the `ClassConstant`
 and `Constant` labels, `value` is the descriptor, and both engines read `value` from the record at a fixed offset
 (the Rust raw string column and the Kotlin mapped string index), so equality, `STARTS WITH`, `IN`, `CONTAINS` and
-`ENDS WITH` over it take the same paths as over a string's value. The tag is an addition, not a format version:
-the node data header stays at version `3`, and `graph.typeindex` simply holds one more (possibly empty) entry, which
-older readers skip.
+`ENDS WITH` over it take the same paths as over a string's value. The original tag addition kept the node-data
+header at version `3`, while `graph.typeindex` gained one more (possibly empty) entry. That historical choice
+did not make older readers safely reject the new kind. Newly serialized graphs now use common format `4`.
 
 Compatibility: graphs built before tag `16` existed hold each class literal as `IntConstant(0)` (the frontend's
 fallback for constants it did not model), so the type is not in the file and no reader can recover it; rebuild
-the graph to get `ClassConstant` nodes. A reader that predates the tag rejects a graph that contains one
-(`Unknown node tag: 16`), so read new graphs with a current CLI or library.
+the graph to get `ClassConstant` nodes. Compatibility differs between older implementations: the installed
+JVM 2.18 reader explicitly rejects tag 16 (`Unknown node tag: 16`), but the installed Rust 2.18 reader
+silently omits it from version-3 graphs and can return a successful, incorrect count. This was reproduced
+with both current native and JVM writers, including native directory/archive queries. Use a current
+reader for such historical graphs. The format-4 boundary addresses newly serialized output; it does not
+retroactively alter historical version-3 files or copies that preserve their bytes.
 
 Current builds always write `graph.resources`, including a valid zero-entry store when no supported text resources
 exist. Its absence therefore identifies a graph produced without resource persistence (for example by a legacy CLI),
@@ -637,33 +657,29 @@ The chronological record of each WebGraph optimization attempt now lives in [web
 
 ## The node record's definition
 
-The layout of a `graph.nodedata` record is stated once, in
-`backend/storage/schema/node-records.txt`: the tag and name of every node kind, its fields in
-order and the encoding of each, plus golden records against a fixed string table (one per
-kind, and variants that reach every tagged value and both cases of every optional field).
-Every codec of the record is generated from that file by `backend/storage/schema/generate.py`
-and checked in: the JVM writer, reader and string collection (`GeneratedNodeRecords.kt`), the
-build spill (`GeneratedNodeSpill.kt`), the Rust reader, tags and fixed-offset string fields
-(`schema_generated.rs`) and the JSON importer's writer (`interchange_generated.rs`).
-`graph-files.txt` beside it generates the required-file list of both languages.
+The canonical layout and semantic roles live in `schema/legacy-nodes.json`.
+`schema/generate_legacy_nodes.py` emits the Rust and Kotlin tags, regular and checked
+record codecs, string collection, build spill, interchange bindings and public
+projections. Host-language field names and sidecar-carried values are declared in
+that catalogue rather than in a second binding vocabulary.
+`backend/storage/schema/graph-files.txt` supplies the sealed required-file inventory
+emitted for both readers. Legacy graphs without a manifest retain their separate
+missing-offset recovery contract.
 
 To add a field:
 
-1. add `name:encoding` to the kind's line in `node-records.txt` (and a golden record that holds
-   it);
-2. run `python3 backend/storage/schema/generate.py`;
-3. give the field to the models the compilers then name: the Kotlin node class, Rust's
-   `NodeKind`, and `InputNode` if the JSON interchange carries the kind. A model property whose
-   name is not the schema's (camelCase in Kotlin, the same name in Rust) is one line in
-   `bindings.kotlin.txt` or `bindings.rust.txt`.
+1. Add its wire encoding, semantic role and any host-name mapping to the canonical
+   catalogue. Define the storage-version compatibility rule for a persisted layout change.
+2. Run `python3 schema/generate_legacy_nodes.py`.
+3. Add the field to the explicit Kotlin node class and Rust `NodeKind` model. The JSON
+   importer model and codecs are generated. Keep reading the earlier storage format.
+4. Add an independently specified byte example and run the relevant cross-reader tests.
 
-No codec is edited. CI fails when a generated file is not what the generator writes
-(`test_generate.py`), and both test suites still read each golden record by the schema alone,
-with interpreters of their own, and compare its fields, by name, type and value, to the node
-they spell out (`NodeRecordSchemaTest`, `node_schema_tests.rs`), so the generated codecs and
-the schema line itself are checked rather than trusted. A field a node carries that the record
-leaves to a sidecar is a `carried` line: the build spill keeps it, and `graph.nodedata`'s
-reader takes it from the expression its `sidecar` binding names.
-A change of layout is a change of storage format: bump
-`NodeSerializer.FORMAT_VERSION` and the version the Rust reader accepts, and keep reading the
-earlier one.
+`backend/storage/schema/node-records.txt` retains the historical layout and golden
+records as an independent oracle; it no longer generates a competing set of codecs.
+`NodeRecordSchemaTest` and `node_schema_tests.rs` interpret that oracle independently.
+The generator checks also exercise catalogue mutations and required-file inventory.
+`backend/storage/schema/rehearse-evolution.py --jvm` adds an optional parameter name
+with its versioned IR binding in an isolated copy, compiles the evolved models/codecs, and checks import,
+string collection, spill, eager/mapped readback and Rust/JVM reads of each other's output.
+This rehearsal does not change the production storage format.

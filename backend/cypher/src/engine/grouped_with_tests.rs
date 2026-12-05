@@ -195,6 +195,15 @@ enum Damage {
     Truncated(bool),
 }
 fn variant(graph: &Graph, ids: &[u32], damage: Damage) -> (Variant, Arc<Graph>) {
+    variant_with_history(graph, ids, damage, true)
+}
+
+fn variant_with_history(
+    graph: &Graph,
+    ids: &[u32],
+    damage: Damage,
+    consistent: bool,
+) -> (Variant, Arc<Graph>) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = Variant(std::env::temp_dir().join(format!(
         "graphite-grouped-with-{}-{}",
@@ -232,8 +241,20 @@ fn variant(graph: &Graph, ids: &[u32], damage: Damage) -> (Variant, Arc<Graph>) 
     }
     std::fs::write(path.0.join("graph.typeindex"), bytes).unwrap();
     match damage {
+        Damage::None if consistent => {
+            crate::engine::legacy_fixture::call_sites(graph, &path.0, ids)
+        }
         Damage::None => {}
         Damage::Index => {
+            if consistent && ids.is_empty() {
+                crate::engine::legacy_fixture::call_sites(graph, &path.0, ids);
+                std::fs::remove_file(path.0.join("graph.strings")).unwrap();
+                std::fs::copy(
+                    graph.dir.join("graph.strings"),
+                    path.0.join("graph.strings"),
+                )
+                .unwrap();
+            }
             let mut bytes = std::fs::read(graph.dir.join("graph.callsite-string-index")).unwrap();
             bytes[76..80].copy_from_slice(&u32::MAX.to_be_bytes());
             std::fs::write(path.0.join("graph.callsite-string-index"), bytes).unwrap();
@@ -259,6 +280,7 @@ fn variant(graph: &Graph, ids: &[u32], damage: Damage) -> (Variant, Arc<Graph>) 
             std::fs::write(path.0.join("graph.nodedata"), &bytes[..end]).unwrap();
         }
     }
+    graphite_storage::manifest::GraphManifest::write_dir(&path.0).unwrap();
     let loaded = Arc::new(Graph::load(&path.0).unwrap());
     (path, loaded)
 }
@@ -304,14 +326,35 @@ fn any_unproved_source_declines_entire_plan_preserving_original_malformed_and_li
         (ids.to_vec(), Damage::Truncated(true)),
         (ids.to_vec(), Damage::Truncated(false)),
     ] {
-        let (_path, changed) = variant(&graph, &ids, damage);
+        let (_path, changed) = variant_with_history(&graph, &ids, damage, false);
         for changed_first in [false, true] {
             let mut input = sources(&graph, &["z-first", "a-last"]);
             input[usize::from(!changed_first)].graph = changed.clone();
             let ex = Executor::new(input, true);
             for keep in [0, 1] {
                 let query = format!("MATCH(n:CallSite) WITH n.caller_class AS c,count(*) AS k WHERE k > 5 RETURN c,k LIMIT {keep}");
-                assert!(try_execute(&ex, &parse(&query).unwrap()).unwrap().is_none());
+                let recognized = try_execute(&ex, &parse(&query).unwrap());
+                if ids.contains(&u32::MAX)
+                    || ids.len() != graph.ids_by_tag(TAG_CALL_SITE_NODE).len()
+                {
+                    assert!(matches!(
+                        recognized,
+                        Err(crate::CypherError::Integrity { .. })
+                    ));
+                } else if matches!(damage, Damage::BadSid(1)) {
+                    assert!(recognized.unwrap().is_some());
+                } else {
+                    assert!(recognized.unwrap().is_none());
+                }
+                if matches!(damage, Damage::BadSid(0) | Damage::Truncated(_))
+                    || ids.contains(&u32::MAX)
+                    || ids.len() != graph.ids_by_tag(TAG_CALL_SITE_NODE).len()
+                {
+                    assert!(matches!(
+                        ex.execute(&query, None),
+                        Err(crate::CypherError::Integrity { .. })
+                    ));
+                }
                 assert_eq!(
                     outcome(&ex, &query, false),
                     outcome(&ex, &query, true),

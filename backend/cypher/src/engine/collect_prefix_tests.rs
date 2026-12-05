@@ -365,7 +365,7 @@ fn variant(graph: &Graph, ids: &[u32], damage: Damage) -> (Variant, Arc<Graph>) 
     }
     std::fs::write(path.0.join("graph.typeindex"), bytes).unwrap();
     match damage {
-        Damage::None => {}
+        Damage::None => crate::engine::legacy_fixture::call_sites(graph, &path.0, ids),
         Damage::BadSid(property, sid) => {
             let offset = graph.node_offset(*ids.last().unwrap()).unwrap();
             let mut bytes = graph.nodedata().to_vec();
@@ -395,6 +395,7 @@ fn variant(graph: &Graph, ids: &[u32], damage: Damage) -> (Variant, Arc<Graph>) 
             std::fs::write(path.0.join("graph.nodedata"), &bytes[..end]).unwrap();
         }
     }
+    graphite_storage::manifest::GraphManifest::write_dir(&path.0).unwrap();
     let graph = Arc::new(Graph::load(&path.0).unwrap());
     (path, graph)
 }
@@ -508,7 +509,10 @@ fn interrupted_cold_scalar_proof_is_not_cached_and_can_be_retried() {
             Ok::<_, CypherError>(())
         })
         .unwrap());
-    assert_eq!(retries, graph.count_by_tag(TAG_CALL_SITE_NODE) + 2);
+    assert!(
+        retries > graph.count_by_tag(TAG_CALL_SITE_NODE) + 2,
+        "cold proof includes integrity controls"
+    );
     let ex = Executor::new(sources(&graph, &["z", "a"]), true);
     let query =
         "MATCH(n:CallSite) WITH collect(n.callee_name) AS names RETURN names[0..0] AS values";

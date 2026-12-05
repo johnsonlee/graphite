@@ -94,11 +94,11 @@ class GraphHeaderCodecTest : GraphStoreTestFixture() {
     fun `readHeader with unknown version throws`() {
         val baos = ByteArrayOutputStream()
         val dos = DataOutputStream(baos)
-        dos.writeInt(NodeSerializer.MAGIC_METADATA or 0x04)
+        dos.writeInt(NodeSerializer.MAGIC_METADATA or 0x05)
         dos.flush()
         val dis = DataInputStream(ByteArrayInputStream(baos.toByteArray()))
         val error = assertFailsWith<IllegalArgumentException> { NodeSerializer.readHeader(dis, NodeSerializer.MAGIC_METADATA) }
-        assertTrue(error.message!!.contains("Unsupported GraphStore format version 4"))
+        assertTrue(error.message!!.contains("Unsupported GraphStore format version 5"))
     }
 
     @Test
@@ -108,7 +108,7 @@ class GraphHeaderCodecTest : GraphStoreTestFixture() {
         try {
             GraphStore.save(graph, dir)
             // Corrupt the metadata file
-            val metadataFile = dir.resolve("graph.metadata").toFile()
+            val metadataFile = dir.graphFile("graph.metadata").toFile()
             val bytes = metadataFile.readBytes()
             bytes[0] = 0x00 // corrupt magic
             metadataFile.writeBytes(bytes)

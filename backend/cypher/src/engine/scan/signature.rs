@@ -99,11 +99,45 @@ impl DictionaryMemo {
         p: &StringPredicate,
         cancel: &CancelToken,
     ) -> CypherResult<bool> {
+        self.literal_absent(graph, p.test, &p.literal, cancel)
+    }
+
+    pub(super) fn fixed_string_contains_absent(
+        &mut self,
+        graph: &Graph,
+        p: &StringPredicate,
+        cancel: &CancelToken,
+    ) -> CypherResult<bool> {
+        let fragment = match p.transform {
+            Transform::None => p.literal.as_str(),
+            // Unicode lowercasing can introduce ASCII letters, such as k from
+            // the Kelvin sign. It preserves ASCII punctuation, whitespace and
+            // digits, and never introduces them. The longest unchanged run is
+            // a necessary substring of the original dictionary entry.
+            Transform::Lowercase => p
+                .literal
+                .split(|c: char| !c.is_ascii() || c.is_ascii_alphabetic())
+                .max_by_key(|part| part.len())
+                .unwrap_or_default(),
+        };
+        if fragment.is_empty() {
+            return Ok(false);
+        }
+        self.literal_absent(graph, p.test, fragment, cancel)
+    }
+
+    fn literal_absent(
+        &mut self,
+        graph: &Graph,
+        test: usize,
+        literal: &str,
+        cancel: &CancelToken,
+    ) -> CypherResult<bool> {
         cancel.check()?;
-        let absent = self.get_or_try_insert(p.test, || {
+        let absent = self.get_or_try_insert(test, || {
             graph
                 .strings()
-                .try_any_contains(&p.literal, || cancel.check())
+                .try_any_contains(literal, || cancel.check())
                 .map(|found| !found)
         })?;
         cancel.check()?;
@@ -183,23 +217,4 @@ pub(super) fn prune_plans(
             })
             .collect(),
     ))
-}
-
-/// `None` proves the complete CallSite predicate false for this graph.
-pub(super) fn prune_callsite(
-    tree: &PredTree,
-    graph: &Graph,
-    cancel: &CancelToken,
-    memo: &mut DictionaryMemo,
-) -> CypherResult<Option<PredTree>> {
-    cancel.check()?;
-    let mut terms = Vec::new();
-    collect_terms(tree, TAG_CALL_SITE_NODE, &mut terms);
-    let mut absent = HashSet::new();
-    for term in terms {
-        if memo.absent(graph, term, cancel)? {
-            absent.insert(term.test);
-        }
-    }
-    Ok(prune_tree(tree, TAG_CALL_SITE_NODE, &absent))
 }

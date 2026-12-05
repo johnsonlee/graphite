@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.cypher
 
+import io.johnsonlee.graphite.graph.PersistedNodeIntegrity
 import io.johnsonlee.graphite.core.AnnotationNode
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.checkThreadInterrupted
@@ -175,7 +176,7 @@ internal class DirectStringScanner(
     ): Sequence<Node> {
         if (limit <= 0) return emptySequence()
         return if (requiresPolymorphicOrder(graph, nodeClass, disjunction, excludedTypes)) {
-            interruptible(graphAccess.trackWork(graph.nodes(nodeClass), tracker))
+            interruptible(graphAccess.trackWork(graph.queryNodes(nodeClass, tracker), tracker))
                 .filter { node -> node.javaClass !in excludedTypes && disjunction.matches(node, graph) }
                 .take(limit)
         } else {
@@ -192,7 +193,7 @@ internal class DirectStringScanner(
         val annotationsRequested = nodeClass.isAssignableFrom(AnnotationNode::class.java) &&
             AnnotationNode::class.java !in excludedTypes
         val coercedAnnotationCandidates = annotationsRequested && disjunction.filters.any { it.coercesToString } &&
-            graph.nodeCount(AnnotationNode::class.java) != 0L
+            graph.hasQueryNodes(AnnotationNode::class.java, context::checkCancelled) != false
         return (disjunction.filters.any { it.property == NODE_VALUE_PROPERTY } || coercedAnnotationCandidates) &&
             graph !is StringPropertyLookupOrder
     }
@@ -229,16 +230,17 @@ internal class DirectStringScanner(
         storage: StringStorageOptions
     ): Sequence<Node> {
         val type = candidate.type
+        // Posting count is a search limit hint. A zero hint that would bypass the search must prove membership first.
+        val count = graph.nodeCount(type)
+        val scanLimit = count?.takeIf { it in 0 until Int.MAX_VALUE.toLong() }?.let { minOf(it.toInt(), limit) } ?: limit
+        if (scanLimit == 0 && limit > 0) (graph as? PersistedNodeIntegrity)?.validateNodeMembers(type, context::checkCancelled)
         // Annotation attributes may be non-string values requiring toString(); storage cannot represent that conversion.
         if (type == AnnotationNode::class.java && candidate.filters.any { it.coercesToString }) {
-            return if (graph.nodeCount(type) != 0L) {
-                interruptible(graphAccess.trackWork(graph.nodes(type), tracker))
+            return if (count == 0L) emptySequence() else {
+                interruptible(graphAccess.trackWork(graph.queryNodes(type, tracker), tracker))
                     .filter { disjunction.matches(it, graph) }.take(limit)
-            } else {
-                emptySequence()
             }
         }
-        val scanLimit = graph.nodeCount(type)?.takeIf { it < Int.MAX_VALUE }?.toInt()?.let { minOf(it, limit) } ?: limit
         val policy = storage.copy(raw = storage.raw || disjunction.filters.all { it.coercesToString })
         return graphAccess.stringPropertyDisjunctionCandidates(graph, type, candidate.predicates, scanLimit, tracker, policy)
             ?: fallbackTypedCandidates(graph, candidate, disjunction, tracker, scanLimit)
@@ -254,7 +256,9 @@ internal class DirectStringScanner(
         val accelerated = candidate.filters.map { graphAccess.stringPropertyCandidates(graph, candidate.type, it, limit, tracker) }
         return when {
             accelerated.any { it == null } ->
-                interruptible(graphAccess.trackWork(graph.nodes(candidate.type), tracker)).filter { disjunction.matches(it, graph) }
+                interruptible(graphAccess.trackWork(graph.queryNodes(candidate.type, tracker), tracker)).filter {
+                    disjunction.matches(it, graph)
+                }
             graph is StringPropertyLookupOrder -> mergeNodeSequences(accelerated.filterNotNull(), graph::stringPropertyNodeOrder)
             else -> filterOwnedNodes(graph, candidate.filters, accelerated.filterNotNull())
         }

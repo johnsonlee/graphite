@@ -3,6 +3,8 @@ package io.johnsonlee.graphite.cli
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import io.javalin.http.Context
+import io.johnsonlee.graphite.graph.GraphIntegrityException
+import io.johnsonlee.graphite.graph.UnsupportedGraphEncodingException
 import io.johnsonlee.graphite.webgraph.GraphStore
 import java.nio.file.Path
 
@@ -49,7 +51,12 @@ internal fun ExploreRoutes.loadGraphFromRequest(ctx: Context, registry: GraphReg
             val descriptor = registry.load(id, request.path, request.loadMode ?: registry.defaultLoadMode) { topology.rebuild() }
             ctx.json(mapOf("graph" to descriptor.toApiMap()))
         }
-        .onFailure { error -> ctx.status(HTTP_BAD_REQUEST).json(mapOf(API_FIELD_ERROR to error.message)) }
+        .onFailure { error ->
+            when (error) {
+                is GraphIntegrityException, is UnsupportedGraphEncodingException -> respondCypherError(ctx, error)
+                else -> ctx.status(HTTP_BAD_REQUEST).json(mapOf(API_FIELD_ERROR to error.message))
+            }
+        }
 }
 
 internal fun ExploreRoutes.parseGraphLoadRequest(ctx: Context): GraphLoadRequest {

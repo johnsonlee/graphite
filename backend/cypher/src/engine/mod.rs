@@ -4,7 +4,9 @@ pub mod fastpath;
 pub mod hop;
 mod id_candidate;
 pub mod matching;
+mod method_integrity;
 mod method_source_guard;
+mod node_integrity;
 mod ordered_property;
 pub mod partition;
 pub mod pipeline;
@@ -21,11 +23,11 @@ use crate::value::{EdgeRef, MethodRef, NodeRef, SourceIdx, Value};
 use crate::{CypherError, CypherResult};
 use graphite_storage::{Graph, Node};
 use indexmap::IndexMap;
-use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+pub use node_integrity::CheckedAdjacency;
 pub use pipeline::{QueryResult, Row, INTERNAL_PROVENANCE_KEY};
 
 /// When set, index fast paths and scan pushdown are skipped and every query runs
@@ -50,7 +52,7 @@ pub struct CancelToken {
     /// 0 = none; 1 = cancelled; 2 = timeout
     reason: AtomicU64,
     timeout_ms: AtomicU64,
-    deadline: Mutex<Option<Instant>>,
+    deadline: Option<Instant>,
     parent: Option<Arc<CancelToken>>,
     work: Option<WorkBudget>,
 }
@@ -65,14 +67,15 @@ impl CancelToken {
         Arc::new(CancelToken::default())
     }
     pub fn with_timeout(ms: u64) -> Arc<CancelToken> {
-        let t = CancelToken::default();
-        t.timeout_ms.store(ms, Ordering::Relaxed);
-        *t.deadline.lock() = Some(
-            Instant::now()
-                .checked_add(std::time::Duration::from_millis(ms))
-                .unwrap_or_else(Instant::now),
-        );
-        Arc::new(t)
+        Arc::new(CancelToken {
+            timeout_ms: AtomicU64::new(ms),
+            deadline: Some(
+                Instant::now()
+                    .checked_add(std::time::Duration::from_millis(ms))
+                    .unwrap_or_else(Instant::now),
+            ),
+            ..CancelToken::default()
+        })
     }
     /// A bounded maintenance operation shares its caller's cancellation but starts
     /// its own deadline and work budget. Ordinary query tokens retain their existing
@@ -84,11 +87,11 @@ impl CancelToken {
     ) -> Arc<CancelToken> {
         Arc::new(CancelToken {
             timeout_ms: AtomicU64::new(ms),
-            deadline: Mutex::new(Some(
+            deadline: Some(
                 Instant::now()
                     .checked_add(std::time::Duration::from_millis(ms))
                     .unwrap_or_else(Instant::now),
-            )),
+            ),
             parent: Some(parent),
             work: Some(WorkBudget {
                 limit: work_limit,
@@ -96,6 +99,32 @@ impl CancelToken {
             }),
             ..CancelToken::default()
         })
+    }
+
+    /// Check cancellation and deadlines without consuming legacy work units.
+    pub fn integrity_checkpoint(&self) -> CypherResult<()> {
+        if let Some(parent) = &self.parent {
+            parent.integrity_checkpoint()?;
+        }
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err(self.error().unwrap_or(CypherError::Cancelled));
+        }
+        if let Some(deadline) = self.deadline {
+            if Instant::now() >= deadline {
+                self.timeout(self.timeout_ms.load(Ordering::Relaxed));
+                return Err(self.error().unwrap());
+            }
+        }
+        Ok(())
+    }
+
+    /// A signalled ancestor or child needs the full parent-first error check.
+    fn cancellation_signalled(&self) -> bool {
+        self.is_cancelled()
+            || self
+                .parent
+                .as_ref()
+                .is_some_and(|p| p.cancellation_signalled())
     }
 
     fn charge_work(&self) -> CypherResult<()> {
@@ -174,7 +203,7 @@ impl CancelToken {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(self.error().unwrap_or(CypherError::Cancelled));
         }
-        if let Some(d) = *self.deadline.lock() {
+        if let Some(d) = self.deadline {
             if Instant::now() >= d {
                 self.timeout(self.timeout_ms.load(Ordering::Relaxed));
                 return Err(self.error().unwrap());
@@ -193,6 +222,7 @@ pub struct Executor {
     pub property_graph: Option<Arc<crate::property_graph::PropertyGraph>>,
     temporal_clock: chrono::DateTime<chrono::Utc>,
     pub sources: Vec<Source>,
+    adjacency: Vec<Arc<CheckedAdjacency>>,
     /// Cross-graph (qualified) mode.
     pub cross: bool,
     pub params: IndexMap<String, Value>,
@@ -211,17 +241,15 @@ pub struct Executor {
     /// on the same thread. Monotonic, so it never repeats the way an address can.
     epoch: u64,
     poll: AtomicU64,
+    /// First checked-access error observed through an infallible property/rendering API.
+    /// It must be propagated before any successful result is published.
+    access_failure: std::sync::Mutex<Option<CypherError>>,
     /// Set when a segment's `max_rows` window, not the query's own LIMIT, cut its rows and
     /// the probe found a row past it; see `Executor::window_cut`.
     window_cut: std::sync::atomic::AtomicBool,
     /// Set while a branch of a deduplicating UNION runs with a DISTINCT the engine added;
     /// see `GraphContext::first_occurrence_distinct`.
     pub(crate) first_occurrence_distinct: std::sync::atomic::AtomicBool,
-    /// The first declared-type table this query needed and could not read. A table that fails
-    /// to parse is absent for the whole process, so without this the query would answer as if
-    /// the graph declared nothing; the query ends with this error instead (see
-    /// `execute_clauses`). Reads that never consult the table leave it untouched.
-    declared_failure: std::sync::Mutex<Option<String>>,
 }
 
 impl Executor {
@@ -260,6 +288,7 @@ impl Executor {
             temporal_clock: chrono::Utc::now(),
             procedures: None,
             sources,
+            adjacency: Vec::new(),
             cross,
             params: IndexMap::new(),
             cancel: CancelToken::new(),
@@ -269,9 +298,9 @@ impl Executor {
             partition: true,
             epoch: EPOCH.fetch_add(1, Ordering::Relaxed),
             poll: AtomicU64::new(0),
+            access_failure: std::sync::Mutex::new(None),
             window_cut: std::sync::atomic::AtomicBool::new(false),
             first_occurrence_distinct: std::sync::atomic::AtomicBool::new(false),
-            declared_failure: std::sync::Mutex::new(None),
         }
     }
 
@@ -279,13 +308,9 @@ impl Executor {
     /// after an access that read the state, so this never reads it for a graph left unread.
     pub(super) fn note_declared_failure(&self, g: &Graph) {
         if let Some(error) = g.declared_types_failure() {
-            let mut slot = self
-                .declared_failure
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if slot.is_none() {
-                *slot = Some(format!("declared types unreadable: {error}"));
-            }
+            self.note_access_failure(CypherError::runtime(format!(
+                "declared types unreadable: {error}"
+            )));
         }
     }
 
@@ -326,13 +351,6 @@ impl Executor {
                 .for_each(|item| self.note_declared_result_value(item)),
             _ => {}
         }
-    }
-
-    pub(super) fn take_declared_failure(&self) -> Option<String> {
-        self.declared_failure
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
     }
 
     /// `g`'s declared table for an access this query makes.
@@ -378,6 +396,13 @@ impl Executor {
 
     pub fn with_params(mut self, params: IndexMap<String, Value>) -> Self {
         self.params = params;
+        self
+    }
+
+    /// Attach registered generation owners in source order. Mismatches leave a
+    /// source on the ordinary checked path.
+    pub fn with_checked_adjacency(mut self, owners: Vec<Arc<CheckedAdjacency>>) -> Self {
+        self.adjacency = owners;
         self
     }
 
@@ -445,9 +470,53 @@ impl Executor {
         }) {
             return Some(hit);
         }
-        let n = Arc::new(self.graph(r.source).node(r.id)?);
+        let node = match self.checked_legacy_node(r) {
+            Ok(Some(node)) => node,
+            Ok(None) => {
+                self.note_access_failure(CypherError::Integrity {
+                    graph: self
+                        .sources
+                        .get(r.source as usize)
+                        .map_or_else(|| format!("source:{}", r.source), |s| s.id.to_string()),
+                    node: Some(r.id),
+                    reason: "explicit node reference has no record".into(),
+                });
+                return None;
+            }
+            Err(error) => {
+                self.note_access_failure(error);
+                return None;
+            }
+        };
+        let n = Arc::new(node);
         NODE.with(|c| *c.borrow_mut() = Some((me, r, n.clone())));
         Some(n)
+    }
+
+    fn validated_ordered_call_site<'g>(
+        &self,
+        graph: &'g Graph,
+        property: usize,
+        poll: impl FnMut() -> CypherResult<()>,
+    ) -> CypherResult<Option<&'g graphite_storage::callsite_index::CallSiteStringIndex>> {
+        let integrity = || self.cancel.integrity_checkpoint();
+        if self.has_work_budget() {
+            graph.query_ordered_call_site(property, poll, integrity)
+        } else {
+            graph.coordinated_query_ordered_call_site(property, poll, integrity)
+        }
+    }
+
+    /// Changing checkpoint counts would change a work budget, including an inherited one.
+    fn has_work_budget(&self) -> bool {
+        let mut token = Some(self.cancel.as_ref());
+        while let Some(current) = token {
+            if current.work.is_some() {
+                return true;
+            }
+            token = current.parent.as_deref();
+        }
+        false
     }
 
     /// Poll cancellation every 1024 calls.
@@ -480,6 +549,9 @@ impl Executor {
 }
 
 impl GraphContext for Executor {
+    fn validate_value_access(&self, value: &Value) -> CypherResult<()> {
+        self.check_value_nodes(value, false)
+    }
     fn pattern_rows(
         &self,
         pattern: &crate::ast::Pattern,
@@ -548,19 +620,48 @@ impl GraphContext for Executor {
                 .and_then(|n| n.properties.get(key).cloned())
                 .unwrap_or(Value::Null);
         }
-        // The id is the reference itself: no record to decode, but a reference that
-        // no record backs (a phantom type-index entry) has no properties at all.
-        if key == "id" {
-            return if self.graph(node.source).has_node(node.id) {
-                Value::Int(i64::from(node.id))
-            } else {
-                Value::Null
+        let identity = key == "id"
+            || (self.cross
+                && matches!(
+                    key,
+                    props::GRAPH_ID_PROPERTY
+                        | props::ELEMENT_ID_PROPERTY
+                        | props::QUALIFIED_ID_PROPERTY
+                ));
+        if identity {
+            if self.kind_for_access(node).is_none() {
+                return Value::Null;
+            }
+            return match key {
+                "id" => Value::Int(i64::from(node.id)),
+                props::GRAPH_ID_PROPERTY => Value::str(self.graph_id(node.source)),
+                _ => Value::str(self.element_id(node)),
             };
         }
-        if self.cross {
-            match key {
-                "graphId" => return Value::str(self.graph_id(node.source)),
-                "elementId" | "qualifiedId" => return Value::str(self.element_id(node)),
+        // A fixed-kind projection can prove absence without reading unrelated
+        // values. The complete frame must still be valid before returning null.
+        let Some(tag) = self.kind_for_access(node) else {
+            return Value::Null;
+        };
+        if !props::property_may_exist(tag, key, self.cross) {
+            return Value::Null;
+        }
+        if tag == graphite_storage::node::TAG_ANNOTATION_NODE
+            && !matches!(key, "name" | "class" | "member" | "values")
+        {
+            let strings = self.graph(node.source).strings();
+            match strings.try_canonical_dictionary(|| self.cancel.integrity_checkpoint()) {
+                Ok(true) if strings.index_of(key).is_none() => {
+                    return if key == "type" {
+                        Value::str(graphite_storage::node::tag_type_name(tag))
+                    } else {
+                        Value::Null
+                    };
+                }
+                Err(error) => {
+                    self.note_access_failure(error);
+                    return Value::Null;
+                }
                 _ => {}
             }
         }
@@ -581,10 +682,14 @@ impl GraphContext for Executor {
                     "callee_class" => fields.callee_class,
                     _ => fields.callee_name,
                 };
+                if let Err(error) = self.check_selected_string(node, id) {
+                    self.note_access_failure(error);
+                    return Value::Null;
+                }
                 return Value::str(graph.str(id));
             }
         }
-        match self.node(node) {
+        match self.selected_node(node, key) {
             Some(n) => {
                 let g = self.graph(node.source);
                 let value = props::node_property(g, &n, key);
@@ -612,13 +717,16 @@ impl GraphContext for Executor {
                 }
                 m
             }
-            None => IndexMap::new(),
+            None => return IndexMap::new(),
         };
         if self.cross {
-            m.insert("graphId".into(), Value::str(self.graph_id(node.source)));
+            m.insert(
+                props::GRAPH_ID_PROPERTY.into(),
+                Value::str(self.graph_id(node.source)),
+            );
             let eid = self.element_id(node);
-            m.insert("elementId".into(), Value::str(eid.clone()));
-            m.insert("qualifiedId".into(), Value::str(eid));
+            m.insert(props::ELEMENT_ID_PROPERTY.into(), Value::str(eid.clone()));
+            m.insert(props::QUALIFIED_ID_PROPERTY.into(), Value::str(eid));
         }
         m
     }
@@ -627,7 +735,13 @@ impl GraphContext for Executor {
             return self.node_property(node, key).is_null();
         }
         if matches!(key, "generic_type" | "type_info") {
-            return self.node(node).is_none_or(|n| {
+            let Some(tag) = self.kind_for_access(node) else {
+                return true;
+            };
+            if !props::property_may_exist(tag, key, self.cross) {
+                return true;
+            }
+            return self.selected_node(node, key).is_none_or(|n| {
                 let g = self.graph(node.source);
                 let null = props::node_property_is_null(g, &n, key);
                 if props::declaration_bearing(&n) {
@@ -645,16 +759,30 @@ impl GraphContext for Executor {
                 .map(|n| n.properties.into_keys().collect())
                 .unwrap_or_default();
         }
-        let mut keys = self.node(node).map_or_else(Vec::new, |n| {
-            let g = self.graph(node.source);
-            let keys = props::node_keys(g, &n);
-            if props::declaration_bearing(&n) {
-                self.note_declared_failure(g);
+        let record = match self.framed_for_access(node).and_then(|record| {
+            props::check_keys(self, node, &record)?;
+            Ok(record)
+        }) {
+            Ok(record) => record,
+            Err(error) => {
+                self.note_access_failure(error);
+                return Vec::new();
             }
-            keys
-        });
+        };
+        let g = self.graph(node.source);
+        let mut keys = props::node_keys(g, &record);
+        if props::declaration_bearing(&record) {
+            self.note_declared_failure(g);
+        }
         if self.cross {
-            keys.extend(["graphId", "elementId", "qualifiedId"].map(str::to_owned));
+            keys.extend(
+                [
+                    props::GRAPH_ID_PROPERTY,
+                    props::ELEMENT_ID_PROPERTY,
+                    props::QUALIFIED_ID_PROPERTY,
+                ]
+                .map(str::to_owned),
+            );
         }
         keys
     }
@@ -685,13 +813,16 @@ impl GraphContext for Executor {
                 }
                 m
             }
-            None => IndexMap::new(),
+            None => return IndexMap::new(),
         };
         if self.cross {
-            m.insert("graphId".into(), Value::str(self.graph_id(node.source)));
+            m.insert(
+                props::GRAPH_ID_PROPERTY.into(),
+                Value::str(self.graph_id(node.source)),
+            );
             let eid = self.element_id(node);
-            m.insert("elementId".into(), Value::str(eid.clone()));
-            m.insert("qualifiedId".into(), Value::str(eid));
+            m.insert(props::ELEMENT_ID_PROPERTY.into(), Value::str(eid.clone()));
+            m.insert(props::QUALIFIED_ID_PROPERTY.into(), Value::str(eid));
         }
         m
     }
@@ -701,23 +832,23 @@ impl GraphContext for Executor {
         }
         self.graph(rel.source)
             .comparison(&rel.edge)
-            .map(|c| (format!("{:?}", c.op), c.comparand))
+            .map(|c| (c.op.name().into(), c.comparand))
     }
     fn node_labels(&self, node: NodeRef) -> Vec<&'static str> {
         if self.property_graph.is_some() {
             return Vec::new();
         }
-        match self.graph(node.source).node_tag(node.id) {
-            Some(t) => props::node_labels(t),
-            None => vec![],
+        match self.kind_for_access(node) {
+            Some(tag) => props::node_labels(tag),
+            None => Vec::new(),
         }
     }
     fn node_type_name(&self, node: NodeRef) -> &'static str {
         if self.property_graph.is_some() {
             return "Node";
         }
-        match self.graph(node.source).node_tag(node.id) {
-            Some(t) => graphite_storage::node::tag_type_name(t),
+        match self.kind_for_access(node) {
+            Some(tag) => graphite_storage::node::tag_type_name(tag),
             None => "Node",
         }
     }
@@ -728,17 +859,15 @@ impl GraphContext for Executor {
                 .and_then(|r| r.properties.get(key).cloned())
                 .unwrap_or(Value::Null);
         }
-        props::rel_property(
-            self.graph(rel.source),
-            rel,
-            key,
-            self.graph_id_opt(rel.source),
-        )
+        props::rel_property(rel, key, self.graph_id_opt(rel.source))
     }
     fn rel_type(&self, rel: EdgeRef) -> &'static str {
         rel.edge.rel_type()
     }
     fn method_property(&self, m: MethodRef, key: &str) -> Value {
+        if !self.method_readable(m, self.method_property_read(m, key)) {
+            return Value::Null;
+        }
         let g = self.graph(m.source);
         match g.methods().get(m.index as usize) {
             Some(md) => {
@@ -752,6 +881,9 @@ impl GraphContext for Executor {
         }
     }
     fn method_properties(&self, m: MethodRef) -> IndexMap<String, Value> {
+        if !self.method_readable(m, method_integrity::MethodRead::All) {
+            return IndexMap::new();
+        }
         let g = self.graph(m.source);
         match g.methods().get(m.index as usize) {
             Some(md) => {
@@ -763,6 +895,9 @@ impl GraphContext for Executor {
         }
     }
     fn method_property_is_null(&self, method: MethodRef, key: &str) -> bool {
+        if !self.method_readable(method, self.method_property_read(method, key)) {
+            return true;
+        }
         let g = self.graph(method.source);
         g.methods().get(method.index as usize).is_none_or(|md| {
             let null = props::method_property_is_null(g, md, key, self.graph_id_opt(method.source));
@@ -773,6 +908,9 @@ impl GraphContext for Executor {
         })
     }
     fn method_signature(&self, m: MethodRef) -> String {
+        if !self.method_readable(m, method_integrity::MethodRead::Signature) {
+            return String::new();
+        }
         let g = self.graph(m.source);
         g.methods()
             .get(m.index as usize)
@@ -780,6 +918,9 @@ impl GraphContext for Executor {
             .unwrap_or_default()
     }
     fn method_identity(&self, m: MethodRef) -> String {
+        if !self.method_readable(m, method_integrity::MethodRead::All) {
+            return String::new();
+        }
         let g = self.graph(m.source);
         g.methods()
             .get(m.index as usize)
@@ -797,8 +938,11 @@ impl GraphContext for Executor {
             }
             Value::Node(n) => {
                 let g = self.graph(n.source);
-                match g.node(n.id).map(|node| node.kind) {
-                    Some(graphite_storage::NodeKind::CallSite { callee, .. }) => {
+                // This query function consumes the callee identity, not the
+                // caller or argument references. The completeness reader owns
+                // identity validation, and reads no identity without evidence.
+                match self.framed_for_access(*n)?.kind {
+                    graphite_storage::NodeKind::CallSite { callee, .. } => {
                         g.analysis_status(&callee)
                     }
                     _ => Ok(None),
@@ -808,7 +952,15 @@ impl GraphContext for Executor {
         };
         status
             .map(|s| s.map(Value::str).unwrap_or(Value::Null))
-            .map_err(|e| CypherError::Other(format!("graph.completeness: {e}")))
+            .map_err(|e| CypherError::Integrity {
+                graph: match value {
+                    Value::Node(n) => self.sources[n.source as usize].id.to_string(),
+                    Value::Method(m) => self.sources[m.source as usize].id.to_string(),
+                    _ => String::new(),
+                },
+                node: None,
+                reason: format!("graph.completeness: {e}"),
+            })
     }
     fn first_occurrence_distinct(&self) -> bool {
         self.first_occurrence_distinct.load(Ordering::Relaxed)
@@ -841,3 +993,9 @@ mod maintenance_budget_tests;
 
 #[cfg(test)]
 mod property_graph_tests;
+
+#[cfg(test)]
+mod legacy_fixture;
+
+#[cfg(test)]
+mod used_dependencies_tests;

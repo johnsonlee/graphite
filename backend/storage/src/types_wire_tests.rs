@@ -694,3 +694,12 @@ fn section_footprint_multiplication_is_checked() {
 
 #[path = "types_shared_tests.rs"]
 mod shared_tests;
+
+#[test]
+fn independent_wire_projects_and_reopens_portable_graph_facts() {
+    let expected = full_table();
+    for pooled in [false, true] {
+        let wire = encode(&expected, pooled, &[]);
+        crate::facts::tests::verify_type_fixture(&wire.bytes, None);
+    }
+}

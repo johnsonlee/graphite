@@ -36,7 +36,6 @@ pub(super) struct WithStreamPlan<'a> {
     output: Projection<'a>,
     skip: usize,
     limit: usize,
-    certify_call_sites: bool,
 }
 
 impl<'a> WithStreamPlan<'a> {
@@ -148,7 +147,6 @@ impl<'a> WithStreamPlan<'a> {
             output,
             skip,
             limit,
-            certify_call_sites: call_sites,
         })
     }
 
@@ -159,16 +157,6 @@ impl<'a> WithStreamPlan<'a> {
         ev: &Evaluator,
     ) -> CypherResult<Option<QueryResult>> {
         ex.cancel.check()?;
-        if self.certify_call_sites {
-            for source in &ex.sources {
-                if !source
-                    .graph
-                    .call_site_scalar_records_valid(|| ex.cancel.check())?
-                {
-                    return Ok(None);
-                }
-            }
-        }
         let columns = self.output.names.clone();
         let mut out = Vec::new();
         if self.limit == 0 {
@@ -220,12 +208,16 @@ impl<'a> WithStreamPlan<'a> {
             row = projection.project(ev, &row)?;
             if let Some(predicate) = projection.predicate {
                 ex.tick()?;
-                if ev.eval(predicate, &row)?.as_bool() != Some(true) {
+                let keep = ev.eval(predicate, &row)?.as_bool() == Some(true);
+                ex.check_access_failure()?;
+                if !keep {
                     return Ok(None);
                 }
             }
         }
-        Ok(Some(self.output.project(ev, &row)?))
+        let projected = self.output.project(ev, &row)?;
+        ex.check_access_failure()?;
+        Ok(Some(projected))
     }
 }
 

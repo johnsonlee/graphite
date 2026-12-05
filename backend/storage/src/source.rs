@@ -7,7 +7,12 @@ use memmap2::Mmap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod carrier;
+mod directory;
+pub(crate) use directory::Backing;
+pub use directory::DirectorySnapshot;
 pub enum GraphSource {
+    CapturedDirectory(DirectorySnapshot),
     Dir(PathBuf),
     Container(Container),
 }
@@ -29,15 +34,106 @@ impl GraphSource {
         let meta =
             std::fs::metadata(path).map_err(|e| SourceError::Io(path.display().to_string(), e))?;
         if meta.is_dir() {
-            Ok(GraphSource::Dir(path.to_path_buf()))
+            let source = GraphSource::Dir(path.to_path_buf());
+            if carrier::is_carrier(path)
+                .map_err(|e| SourceError::Io(path.display().to_string(), e))?
+            {
+                source.into_query_source()
+            } else {
+                Ok(source)
+            }
         } else {
             Ok(GraphSource::Container(Container::open(path)?))
         }
     }
 
+    /// Capture the immutable publication's file objects before loading or leasing it.
+    pub fn capture(path: &Path) -> Result<Self, SourceError> {
+        if path.is_dir() {
+            Self::Dir(path.to_owned()).into_captured()
+        } else {
+            Self::open(path)?.into_captured()
+        }
+    }
+    pub(crate) fn into_captured(self) -> Result<Self, SourceError> {
+        match self {
+            Self::Dir(path) => {
+                let take = || DirectorySnapshot::capture(&path);
+                let snapshot = match take() {
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => take(),
+                    result => result,
+                }
+                .map_err(|e| SourceError::Io(path.display().to_string(), e))?;
+                Ok(Self::CapturedDirectory(snapshot))
+            }
+            Self::Container(mut c) => {
+                c.pin_fact_seal()?;
+                Ok(Self::Container(c))
+            }
+            captured => Ok(captured),
+        }
+    }
+    /// A query can use a stable subset even if an unrelated directory entry is
+    /// unreadable. Physical copies and fingerprints still require a full capture.
+    pub(crate) fn into_query_source(self) -> Result<Self, SourceError> {
+        if let Self::Dir(path) = self {
+            let take = || DirectorySnapshot::capture_selected(&path, true);
+            let result = match take() {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => take(),
+                result => result,
+            };
+            return result
+                .map(Self::CapturedDirectory)
+                .map_err(|e| SourceError::Io(path.display().to_string(), e));
+        }
+        self.into_captured()
+    }
+
+    /// Keep raw-directory callers on one selected physical graph while their
+    /// operation acquires its own backing files. A captured source already owns them.
+    pub(crate) fn with_flat_source<T>(
+        &self,
+        mut read: impl FnMut(&Self) -> Result<T, crate::facts::FactError>,
+    ) -> Result<T, crate::facts::FactError> {
+        if let Self::Dir(logical) = self {
+            return carrier::with_retry(
+                logical,
+                |error| matches!(error, crate::facts::FactError::Io(e) if e.kind() == std::io::ErrorKind::NotFound),
+                |selected, _| read(&Self::Dir(selected.to_owned())),
+            );
+        }
+        read(self)
+    }
+
+    pub(crate) fn advise_fact_reads(&self) {
+        #[cfg(target_os = "macos")]
+        if let Self::CapturedDirectory(directory) = self {
+            directory.advise_fact_reads();
+        }
+    }
+
+    pub fn fingerprint(&self) -> Result<String, ContainerError> {
+        self.fingerprint_with_parallel(false)
+    }
+
+    /// Fingerprint a startup directory using bounded parallel component reads.
+    pub fn fingerprint_for_startup(&self) -> Result<String, ContainerError> {
+        self.fingerprint_with_parallel(true)
+    }
+
+    fn fingerprint_with_parallel(&self, parallel: bool) -> Result<String, ContainerError> {
+        match self {
+            Self::CapturedDirectory(d) => d
+                .fingerprint(parallel)
+                .map_err(|e| ContainerError::Io(d.path.display().to_string(), e)),
+            Self::Container(c) => Ok(c.fingerprint().unwrap_or_else(|| c.file_sha256())),
+            Self::Dir(p) => crate::container::fingerprint_of(p),
+        }
+    }
     pub fn location(&self) -> &Path {
         match self {
             GraphSource::Dir(d) => d,
+            GraphSource::CapturedDirectory(d) => &d.path,
             GraphSource::Container(c) => c.path(),
         }
     }
@@ -50,6 +146,7 @@ impl GraphSource {
     pub fn describe(&self, name: &str) -> String {
         match self {
             GraphSource::Dir(d) => d.join(name).display().to_string(),
+            GraphSource::CapturedDirectory(d) => d.path.join(name).display().to_string(),
             GraphSource::Container(c) => format!("{}!/{name}", c.path().display()),
         }
     }
@@ -59,26 +156,33 @@ impl GraphSource {
     pub fn bytes(&self, name: &str) -> Result<Option<Bytes>, IoAt> {
         match self {
             GraphSource::Container(c) => Ok(c.bytes(name)),
-            GraphSource::Dir(d) => {
-                let path = d.join(name);
-                let file = match File::open(&path) {
-                    Ok(f) => f,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                    Err(e) => return Err((path.display().to_string(), e)),
-                };
-                let len = file
-                    .metadata()
-                    .map_err(|e| (path.display().to_string(), e))?
-                    .len();
-                if len == 0 {
-                    // An empty file cannot be mapped on every platform.
-                    return Ok(Some(Bytes::owned(Vec::new())));
-                }
-                // SAFETY: read-only mapping of a file we do not modify.
-                let map =
-                    unsafe { Mmap::map(&file) }.map_err(|e| (path.display().to_string(), e))?;
-                Ok(Some(Bytes::whole(map)))
+            GraphSource::CapturedDirectory(d) => {
+                d.bytes(name).map_err(|e| (self.describe(name), e))
             }
+            GraphSource::Dir(d) => {
+                let shown = d.join(name).display().to_string();
+                carrier::with_selected(d, |selected, _| {
+                    let path = selected.join(name);
+                    let file = match File::open(&path) {
+                        Ok(f) => f,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                        Err(e) => return Err(e),
+                    };
+                    map_file(&file).map(Some)
+                })
+                .map_err(|e| (shown, e))
+            }
+        }
+    }
+
+    /// Temporary scan access may fall back to the captured mapping on resource
+    /// exhaustion. Ordinary byte access and container backing are unchanged.
+    pub(crate) fn scan_bytes(&self, name: &str) -> Result<Option<Bytes>, IoAt> {
+        match self {
+            Self::CapturedDirectory(directory) => directory
+                .scan_bytes(name)
+                .map_err(|error| (self.describe(name), error)),
+            _ => self.bytes(name),
         }
     }
 
@@ -86,14 +190,17 @@ impl GraphSource {
     pub fn size(&self, name: &str) -> Result<Option<u64>, IoAt> {
         match self {
             GraphSource::Container(c) => Ok(c.bytes(name).map(|b| b.len() as u64)),
+            GraphSource::CapturedDirectory(d) => d.size(name).map_err(|e| (self.describe(name), e)),
             GraphSource::Dir(d) => {
-                let path = d.join(name);
-                match std::fs::metadata(&path) {
-                    Ok(meta) if meta.is_file() => Ok(Some(meta.len())),
-                    Ok(_) => Ok(None),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                    Err(e) => Err((path.display().to_string(), e)),
-                }
+                carrier::with_selected(d, |selected, _| {
+                    match std::fs::metadata(selected.join(name)) {
+                        Ok(meta) if meta.is_file() => Ok(Some(meta.len())),
+                        Ok(_) => Ok(None),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                        Err(e) => Err(e),
+                    }
+                })
+                .map_err(|e| (self.describe(name), e))
             }
         }
     }
@@ -106,6 +213,24 @@ impl GraphSource {
                 std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"),
             )
         })
+    }
+}
+
+fn map_file(file: &File) -> std::io::Result<Bytes> {
+    if file.metadata()?.len() == 0 {
+        return Ok(Bytes::owned(Vec::new()));
+    }
+    // SAFETY: saved graph generations use replace-only publication. The map keeps its file object alive.
+    Ok(Bytes::whole(unsafe { Mmap::map(file)? }))
+}
+pub(crate) fn file_read_at(file: &File, buf: &mut [u8], pos: u64) -> std::io::Result<usize> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::FileExt::read_at(file, buf, pos)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::FileExt::seek_read(file, buf, pos)
     }
 }
 

@@ -3,6 +3,8 @@ package io.johnsonlee.graphite.sootup
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.input.ResourceAccessor
 import io.johnsonlee.graphite.input.EmptyResourceAccessor
+import io.johnsonlee.graphite.schema.FactEmitter
+import io.johnsonlee.graphite.schema.RecordRef
 import sootup.core.model.SootMethod
 import java.text.MessageFormat
 
@@ -15,6 +17,14 @@ class GraphiteContext(
     val resources: ResourceAccessor = EmptyResourceAccessor,
     private val annotations: (className: String, memberName: String, annotationFqn: String, values: Map<String, Any?>) -> Unit
 ) {
+    /** Present when the caller requested a fact-producing build. */
+    var facts: FactEmitter? = null
+        internal set
+
+    /** Concrete JVM resolution view for framework facts emitted by this visitor. */
+    var resolutionContext: RecordRef? = null
+        internal set
+
     /**
      * Record the annotation [annotationFqn] on [memberName] of [className]; [CLASS_MEMBER] names the class itself. The fact enters
      * the graph exactly as an annotation the bytecode carries does: it is persisted with the graph, read back by

@@ -37,12 +37,14 @@ use crate::eval::Evaluator;
 use crate::value::{NodeRef, SourceIdx, Value};
 use crate::CypherResult;
 use graphite_storage::node::{
-    read_call_site_strings, StrId, TAG_ANNOTATION_NODE, TAG_CALL_SITE_NODE,
+    read_call_site_strings, CallSiteStrings, StrId, TAG_ANNOTATION_NODE, TAG_CALL_SITE_NODE,
 };
 use graphite_storage::Graph;
 use rayon::prelude::*;
 
 mod annotation;
+#[cfg(test)]
+pub(super) mod dense_prefix_tests;
 #[cfg(test)]
 mod descriptor_tests;
 mod signature;
@@ -52,7 +54,7 @@ mod signature;
 pub type Emit<'a> = dyn FnMut(Value, Option<&Value>, bool) -> CypherResult<bool> + 'a;
 
 /// Properties readable straight out of a `CallSiteNode` record without decoding it.
-const CALL_SITE_PROPS: [&str; 4] = ["caller_class", "caller_name", "callee_class", "callee_name"];
+use graphite_storage::node::CALL_SITE_PROPERTY_NAMES as CALL_SITE_PROPS;
 
 /// Every property name the scan can read raw off some record: CallSite's four through
 /// the CallSite index, the rest through a per-type string column.
@@ -111,7 +113,7 @@ fn is_synthetic_key(property: &str) -> bool {
     matches!(property, "graphId" | "elementId" | "qualifiedId")
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Transform {
     None,
     Lowercase,
@@ -119,7 +121,7 @@ enum Transform {
 
 /// Pushdown operators. `Equals` has no `StrOp` counterpart: equality arrives as a
 /// comparison expression, not a string predicate.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum PushOp {
     Equals,
     Contains,
@@ -132,7 +134,7 @@ enum PushOp {
 
 /// What a leaf compares. Every leaf is planned per node type by what the type exposes
 /// for its property; only a `Text` leaf is ever answered from a dictionary.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum LeafShape {
     /// `<property> <string op> "literal"`.
     Text,
@@ -206,10 +208,11 @@ impl StringPredicate {
     /// deliberately not part of this: it decides which records to look in, not which
     /// strings match.
     fn same_test(&self, other: &StringPredicate) -> bool {
-        self.shape == other.shape
-            && self.op == other.op
-            && self.transform == other.transform
-            && self.test_text() == other.test_text()
+        self.test_key() == other.test_key()
+    }
+
+    fn test_key(&self) -> (LeafShape, PushOp, Transform, &str) {
+        (self.shape, self.op, self.transform, self.test_text())
     }
 
     /// True when the dictionary's sort order lets us find matches without scanning.
@@ -248,6 +251,8 @@ impl StringBitset {
 
 /// Per-source pushdown state: which string ids satisfy the predicate for each property.
 struct SourcePlan {
+    /// The flat OR exceeded the index posting cost threshold.
+    dense_indexed_or: bool,
     source: SourceIdx,
     /// One entry per conjunct, each indexed like `CALL_SITE_PROPS` with `None` where no
     /// predicate of that conjunct touches the property. A record is a hit when, for
@@ -263,7 +268,8 @@ struct SourcePlan {
     /// The candidate list is not merely a superset: every node in it satisfies the
     /// clause, so the WHERE re-check over it is redundant.
     call_site_exact: bool,
-    /// No pre-filter could be built, so every record must reach the WHERE re-check.
+    /// Pass every posting through refill. If checked field sets are present, apply
+    /// them only after the merged occurrence has been selected and validated.
     ///
     /// This is distinct from an empty plan. A `SourcePlan` whose bitsets are all `None`
     /// matches *nothing* in the sweep, so it cannot stand in for "no opinion" — doing
@@ -422,6 +428,7 @@ impl<'a> PostingsMerge<'a> {
 }
 
 pub struct ScanPlan {
+    small_bounded_prefix: bool,
     variable: String,
     /// Node tags to sweep when the pushdown does not apply to a source.
     tags: Vec<u8>,
@@ -430,9 +437,6 @@ pub struct ScanPlan {
     tests: usize,
     /// What to do for each node type, indexed by tag. Types outside `tags` are skipped.
     tag_plans: Vec<TagPlan>,
-    /// The clause restricted to CallSite's raw strings, with its leaves, when the
-    /// CallSite type takes the indexed path.
-    call_site: Option<(PredTree, Vec<StringPredicate>)>,
     /// Some leaf reads a synthetic key, whose truth depends on the graph: the per-type
     /// plans are then settled per source instead of once here.
     has_synthetic: bool,
@@ -519,21 +523,13 @@ impl ScanPlan {
                 tag_plan(&tree, tag, &|_| false, &|_| Fold::Unknown)
             })
             .collect();
-        let call_site = match &tag_plans[TAG_CALL_SITE_NODE as usize] {
-            TagPlan::CallSite(t) => {
-                let mut leaves = Vec::new();
-                t.leaves(&mut leaves);
-                Some((t.clone(), leaves))
-            }
-            _ => None,
-        };
         Some(ScanPlan {
+            small_bounded_prefix: false,
             variable,
             tags,
             tree,
             tests,
             tag_plans,
-            call_site,
             has_synthetic,
             clause: if np.properties.is_empty() {
                 None
@@ -542,6 +538,16 @@ impl ScanPlan {
             },
             relaxed,
         })
+    }
+
+    /// Opt in only when the caller preserves bounded first-pass consumption.
+    /// Dense sweeps still require a completed scalar proof for each graph.
+    pub(super) fn set_bounded_prefix(&mut self, ex: &Executor, bound: Option<usize>) {
+        self.small_bounded_prefix = self.bounded_prefix_eligible(ex, bound);
+    }
+
+    fn bounded_prefix_eligible(&self, ex: &Executor, bound: Option<usize>) -> bool {
+        matches!(bound, Some(1..=MERGE_FIRST_CHUNK)) && !self.relaxed && !ex.has_work_budget()
     }
 
     /// Every predicate was planned against the scanned node. A relaxed plan can
@@ -572,33 +578,27 @@ impl ScanPlan {
         consume: &mut dyn FnMut(Row) -> CypherResult<bool>,
     ) -> CypherResult<bool> {
         let where_clause = self.clause.as_ref().or(where_clause);
-        self.run_inner(
-            ex,
-            ev,
-            row,
-            where_clause,
-            &mut |value, provenance, verified| {
-                let mut r = row.clone();
-                // Two inserts follow; one reservation instead of two growths.
-                r.reserve(2);
-                r.insert(self.variable.clone(), value.clone());
-                match provenance {
-                    Some(p) => {
-                        r.insert(
-                            super::pipeline::INTERNAL_PROVENANCE_KEY.to_string(),
-                            p.clone(),
-                        );
-                    }
-                    None => add_provenance(&mut r, ex, &value),
+        self.run_inner(ex, row, &mut |value, provenance, verified| {
+            let mut r = row.clone();
+            // Two inserts follow; one reservation instead of two growths.
+            r.reserve(2);
+            r.insert(self.variable.clone(), value.clone());
+            match provenance {
+                Some(p) => {
+                    r.insert(
+                        super::pipeline::INTERNAL_PROVENANCE_KEY.to_string(),
+                        p.clone(),
+                    );
                 }
-                if let Some(w) = where_clause {
-                    if !verified && ev.eval(w, &r)?.as_bool() != Some(true) {
-                        return Ok(true);
-                    }
+                None => add_provenance(&mut r, ex, &value),
+            }
+            if let Some(w) = where_clause {
+                if !verified && !checked_predicate_matches(ex, ev, w, &r)? {
+                    return Ok(true);
                 }
-                consume(r)
-            },
-        )
+            }
+            consume(r)
+        })
     }
 
     /// Sweep candidates and hand each survivor's node reference to `sink`, the full
@@ -613,36 +613,30 @@ impl ScanPlan {
     ) -> CypherResult<bool> {
         let where_clause = self.clause.as_ref().or(where_clause);
         let seed = Row::new();
-        self.run_inner(
-            ex,
-            ev,
-            &seed,
-            where_clause,
-            &mut |value, provenance, verified| {
-                let Value::Node(n) = value else {
-                    return Ok(true);
-                };
-                if let Some(w) = where_clause {
-                    if !verified {
-                        let mut r = Row::with_capacity(2);
-                        r.insert(self.variable.clone(), Value::Node(n));
-                        match provenance {
-                            Some(p) => {
-                                r.insert(
-                                    super::pipeline::INTERNAL_PROVENANCE_KEY.to_string(),
-                                    p.clone(),
-                                );
-                            }
-                            None => add_provenance(&mut r, ex, &Value::Node(n)),
+        self.run_inner(ex, &seed, &mut |value, provenance, verified| {
+            let Value::Node(n) = value else {
+                return Ok(true);
+            };
+            if let Some(w) = where_clause {
+                if !verified {
+                    let mut r = Row::with_capacity(2);
+                    r.insert(self.variable.clone(), Value::Node(n));
+                    match provenance {
+                        Some(p) => {
+                            r.insert(
+                                super::pipeline::INTERNAL_PROVENANCE_KEY.to_string(),
+                                p.clone(),
+                            );
                         }
-                        if ev.eval(w, &r)?.as_bool() != Some(true) {
-                            return Ok(true);
-                        }
+                        None => add_provenance(&mut r, ex, &Value::Node(n)),
+                    }
+                    if !checked_predicate_matches(ex, ev, w, &r)? {
+                        return Ok(true);
                     }
                 }
-                sink(n)
-            },
-        )
+            }
+            sink(n)
+        })
     }
 
     /// The scan variable.
@@ -673,15 +667,16 @@ impl ScanPlan {
         // node id come straight off the record; anything else takes the general path.
         let fields: Vec<RawField> = keys.iter().map(|k| RawField::of(k, ex.cross)).collect();
         let all_raw = fields.iter().all(|f| !matches!(f, RawField::General));
+        let reads_call_site_values = fields.iter().any(|field| field.is_call_site_string());
         let empty = Row::new();
         let where_clause = self.clause.as_ref().or(where_clause);
-        self.run_inner(ex, ev, &empty, where_clause, &mut |value, _, verified| {
+        self.run_inner(ex, &empty, &mut |value, _, verified| {
             if !verified {
                 if let Some(w) = where_clause {
                     // The clause only ever names the scan variable's own properties.
                     let mut r = Row::with_capacity(1);
                     r.insert(self.variable.clone(), value.clone());
-                    if ev.eval(w, &r)?.as_bool() != Some(true) {
+                    if !checked_predicate_matches(ex, ev, w, &r)? {
                         return Ok(true);
                     }
                 }
@@ -690,29 +685,38 @@ impl ScanPlan {
                 Value::Node(n) => *n,
                 _ => return Ok(true),
             };
-            let graph = ex.graph(node.source);
-            let raw = if all_raw {
-                graph.call_site_strings(node.id)
+            let raw = if all_raw && reads_call_site_values {
+                checked_call_site_projection(ex, node)?
             } else {
                 None
             };
             let values: Vec<Value> = match raw {
-                // One record read for the whole row instead of one per column.
-                Some(cs) => fields
-                    .iter()
-                    .map(|f| match f {
-                        RawField::CallerClass => Value::str(graph.str(cs.caller_class)),
-                        RawField::CallerName => Value::str(graph.str(cs.caller_name)),
-                        RawField::CalleeClass => Value::str(graph.str(cs.callee_class)),
-                        RawField::CalleeName => Value::str(graph.str(cs.callee_name)),
-                        RawField::GraphId => {
-                            Value::str(ex.sources[node.source as usize].id.clone())
+                Some(strings) => {
+                    for field in &fields {
+                        if let Some(sid) = field.call_site_sid(strings) {
+                            ex.check_selected_string(node, sid)?;
                         }
-                        RawField::Id => Value::Int(node.id as i64),
-                        RawField::General => unreachable!("all keys are raw fields"),
-                    })
-                    .collect(),
-                None => keys.iter().map(|k| ev.property(&value, k)).collect(),
+                    }
+                    call_site_projection_values(ex, node, &fields, strings).collect()
+                }
+                None if all_raw && !reads_call_site_values => {
+                    ex.reference_kind(node)?;
+                    fields
+                        .iter()
+                        .map(|field| match field {
+                            RawField::GraphId => {
+                                Value::str(ex.sources[node.source as usize].id.clone())
+                            }
+                            RawField::Id => Value::Int(node.id as i64),
+                            _ => unreachable!("all keys are identity fields"),
+                        })
+                        .collect()
+                }
+                None => {
+                    let values = keys.iter().map(|k| ev.property(&value, k)).collect();
+                    ex.check_access_failure()?;
+                    values
+                }
             };
             sink(values, ex.sources[node.source as usize].id.clone())
         })
@@ -729,7 +733,7 @@ impl ScanPlan {
     ) -> CypherResult<bool> {
         let empty = Row::new();
         let where_clause = self.clause.as_ref().or(where_clause);
-        self.run_inner(ex, ev, &empty, where_clause, &mut |value, _, verified| {
+        self.run_inner(ex, &empty, &mut |value, _, verified| {
             let Value::Node(n) = value else {
                 return Ok(true);
             };
@@ -737,7 +741,7 @@ impl ScanPlan {
                 if let Some(w) = where_clause {
                     let mut r = Row::with_capacity(1);
                     r.insert(self.variable.clone(), Value::Node(n));
-                    if ev.eval(w, &r)?.as_bool() != Some(true) {
+                    if !checked_predicate_matches(ex, ev, w, &r)? {
                         return Ok(true);
                     }
                 }
@@ -749,134 +753,219 @@ impl ScanPlan {
     /// The scan proper. `emit` receives each surviving node, the source's provenance
     /// value when one row-independent value serves every row, and whether the plan
     /// that produced it was exact -- in which case WHERE need not be re-checked.
-    fn run_inner(
-        &self,
-        ex: &Executor,
-        ev: &Evaluator,
-        row: &Row,
-        where_clause: Option<&Expr>,
-        emit: &mut Emit<'_>,
-    ) -> CypherResult<bool> {
-        // The clause itself is `emit`'s business; the scan only needs to know it exists
-        // to decide whether an inexact plan's survivors are still worth producing.
-        let _ = (ev, where_clause);
-        // Plans are built a batch at a time, in parallel, and consumed in source order.
-        //
-        // Resolving a term against one graph's dictionary is most of the cost of a broad
-        // query, and the sixty-four graphs are independent — but the rows must still be
-        // produced in order, and a satisfied LIMIT must still stop the scan. Batching
-        // gives both: order is preserved, and at most one batch of planning is wasted
-        // when the limit lands early.
-        // A cheap serial pass first: the trigram bitmap answers "can this graph hold the
-        // term at all" in a handful of bit tests, with no dictionary work and no thread
-        // hand-off. Only the survivors are planned, and only they pay for the fan-out —
-        // which for a term most graphs do not contain is nearly all of the saving, and
-        // for a term they all contain costs sixty-four bitmap probes.
-        // Only the CallSite type is planned ahead in batches; every other type is
-        // decided when the sweep reaches its graph. A graph the CallSite prefilter
-        // rules out is still visited for the other types it holds.
-        let cs_tree: Option<&PredTree> = self.call_site.as_ref().map(|(t, _)| t);
-        let all_sources: Vec<SourceIdx> = (0..ex.sources.len() as SourceIdx).collect();
-        if !self.can_batch_callsite_sources(ex, &all_sources)? {
-            // Types other than CallSite are swept per graph, in source order, with the
-            // CallSite plan for that graph built on the spot when it has one.
-            return self.run_by_source(ex, row, &all_sources, emit);
-        }
-        let sources: Vec<SourceIdx> = all_sources
+    fn run_inner(&self, ex: &Executor, row: &Row, emit: &mut Emit<'_>) -> CypherResult<bool> {
+        // A plan may prepare later graphs, but an unused graph must not enlarge
+        // the prefix's integrity obligations. Reuse batch pushdown only when its
+        // premises already hold. Otherwise prove each source when it is reached.
+        let domain =
+            (self.tags.len() != graphite_storage::node::TAG_COUNT).then_some(self.tags.as_slice());
+        // A complete empty selection already checked the full occurrence
+        // inventory for this graph. Reuse it before scheduling preparation only
+        // when every selected graph has that exact proof.
+        if !ex
+            .sources
             .iter()
-            .copied()
-            .filter(|s| may_match(ex.graph(*s), cs_tree.expect("CallSite plan")))
-            .collect();
-        // Planned in batches, in parallel within each: see `batch_schedule`.
-        for batch in batch_schedule(&sources) {
-            ex.cancel.check()?;
-            let plans: Vec<SourcePlan> = if batch.len() > 1 {
-                batch
-                    .par_iter()
-                    .map(|s| self.prepare_callsite_source(ex, *s, cs_tree.expect("CallSite plan")))
-                    .collect::<CypherResult<_>>()?
-            } else {
-                batch
-                    .iter()
-                    .map(|s| self.prepare_callsite_source(ex, *s, cs_tree.expect("CallSite plan")))
-                    .collect::<CypherResult<_>>()?
+            .all(|s| s.graph.type_index_layout_is_current_unique(domain))
+            || matches!(
+                self.tag_plans[TAG_CALL_SITE_NODE as usize],
+                TagPlan::CallSite(_)
+            )
+        {
+            let prepare = |index: SourceIdx| {
+                ex.sources[index as usize].membership(ex, domain)?;
+                self.prepare_checked_source(ex, index)
             };
-            for sp in &plans {
-                if !self.sweep_call_sites_of(ex, sp, row, emit)? {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
-    }
-
-    /// Preserve the CallSite-only batch schedule when every other type is absent
-    /// or proved unable to match. Annotation value pairs can use CallSite property
-    /// names, so their complete-dictionary proof must precede the CallSite bitmap:
-    /// an unproved annotation requires the general node-id merge before LIMIT.
-    fn can_batch_callsite_sources(
-        &self,
-        ex: &Executor,
-        sources: &[SourceIdx],
-    ) -> CypherResult<bool> {
-        ex.cancel.check()?;
-        let static_shape = self.call_site.is_some()
-            && !self.has_synthetic
-            && self.tag_plans.iter().enumerate().all(|(tag, plan)| {
-                tag == TAG_CALL_SITE_NODE as usize
-                    || matches!(plan, TagPlan::Skip)
-                    || (tag == TAG_ANNOTATION_NODE as usize && matches!(plan, TagPlan::Generic))
-            });
-        if !static_shape {
-            return Ok(false);
-        }
-        if matches!(
-            self.tag_plans[TAG_ANNOTATION_NODE as usize],
-            TagPlan::Generic
-        ) {
-            for &source in sources {
-                ex.cancel.check()?;
-                if !ex.graph(source).ids_by_tag(TAG_ANNOTATION_NODE).is_empty() {
-                    let mut memo = signature::DictionaryMemo::new(self.tests);
-                    if !annotation::cannot_match(ex, source, &self.tree, &mut memo)? {
-                        return Ok(false);
+            let sources: Vec<_> = (0..ex.sources.len() as SourceIdx).collect();
+            for batch in batch_schedule(&sources) {
+                if batch.len() == 1
+                    || ex.has_work_budget()
+                    || self.prepare_absent_batch_inline(ex, batch)
+                {
+                    for &source in batch {
+                        if !self.sweep_prepared(ex, row, prepare(source)?, emit)? {
+                            return Ok(false);
+                        }
+                    }
+                } else {
+                    // Keep plan errors with their source. A prefix satisfied by
+                    // an earlier source never consumes a later source's error.
+                    let plans: Vec<_> = batch.par_iter().map(|&source| prepare(source)).collect();
+                    for plan in plans {
+                        if !self.sweep_prepared(ex, row, plan?, emit)? {
+                            return Ok(false);
+                        }
                     }
                 }
             }
+            return Ok(true);
         }
+        let sources: Vec<_> = (0..ex.sources.len() as SourceIdx).collect();
+        // Keep the source-planning checkpoint before the first batch, including
+        // when there are no sources. Work-limited callers observe this charge.
         ex.cancel.check()?;
-        Ok(true)
+        self.run_by_source(ex, row, &sources, emit)
     }
 
-    /// The CallSite-only schedule uses the same complete-dictionary proof as broad
-    /// scans. In particular, a signature's parameter types are not all indexed.
-    fn prepare_callsite_source(
-        &self,
-        ex: &Executor,
-        source: SourceIdx,
-        tree: &PredTree,
-    ) -> CypherResult<SourcePlan> {
+    /// Index membership and property values may replace evaluating the predicate
+    /// only for the fields they cover. Unproved predicates use original postings
+    /// in encounter order and the ordinary WHERE on the current checked record.
+    fn prepare_checked_source(&self, ex: &Executor, source: SourceIdx) -> CypherResult<Prepared> {
         let graph = ex.graph(source);
-        let mut memo = signature::DictionaryMemo::new(self.tests);
-        let Some(tree) = signature::prune_callsite(tree, graph, &ex.cancel, &mut memo)? else {
-            return Ok(SourcePlan {
-                source,
-                call_site: Vec::new(),
-                call_site_candidates: Some(Candidates::Nodes(Vec::new())),
-                call_site_exact: true,
-                no_prefilter: false,
-            });
-        };
-        let mut predicates = Vec::new();
-        tree.leaves(&mut predicates);
-        Ok(build_source_plan(
+        let checked_filters = self.checks_current_filters(ex);
+        // With a synthetic key in the clause the per-type plans depend on this
+        // graph's id: fold the leaves for it and plan again.
+        let synthetic = |p: &StringPredicate| synthetic_truth(ex, source, p);
+        let source_plans: Option<Vec<TagPlan>> = self.has_synthetic.then(|| {
+            (0..graphite_storage::node::TAG_COUNT as u8)
+                .map(|tag| {
+                    if !self.tags.contains(&tag) {
+                        TagPlan::Skip
+                    } else {
+                        tag_plan(&self.tree, tag, &|_| false, &synthetic)
+                    }
+                })
+                .collect()
+        });
+        let plans: &[TagPlan] = source_plans.as_deref().unwrap_or(&self.tag_plans);
+        let mut streams = Vec::new();
+        let mut cs_plan = None;
+        let mut dictionary = signature::DictionaryMemo::new(self.tests);
+        for &tag in &self.tags {
+            if graph.ids_by_tag(tag).is_empty() {
+                continue;
+            }
+            let annotation_absent = tag == TAG_ANNOTATION_NODE
+                && annotation::cannot_match(ex, source, &self.tree, &mut dictionary)?;
+            let plan = &plans[tag as usize];
+            let current_unique = graph.type_index_layout_is_current_unique(Some(&[tag]));
+            let current_kinds = current_unique || graph.proven_dense_posting_tags().is_some();
+            if (annotation_absent || matches!(plan, TagPlan::Skip))
+                && (current_kinds || (checked_filters && graph.postings_retain_kind(tag)))
+            {
+                continue;
+            }
+            if let TagPlan::CallSite(tree) = plan {
+                let mut predicates = Vec::new();
+                tree.leaves(&mut predicates);
+                let mut fields = [false; 4];
+                let mut certified = true;
+                for predicate in &predicates {
+                    if let Some(field) = CALL_SITE_PROPS
+                        .iter()
+                        .position(|key| *key == predicate.prop())
+                    {
+                        fields[field] = true;
+                    } else {
+                        certified = false;
+                    }
+                }
+                let fixed_string_contains = |predicate: &StringPredicate| {
+                    predicate.shape == LeafShape::Text
+                        && predicate.op == PushOp::Contains
+                        && !predicate.via_to_string
+                        && !predicate.from_keys
+                };
+                if certified
+                    && !self.has_synthetic
+                    && !ex.has_work_budget()
+                    && tree.is_flat_or()
+                    && fields == [true; 4]
+                    && graph.proven_dense_posting_tags().is_some()
+                    && !(0..4).all(|field| graph.query_ordered_call_site_proven(field))
+                    && predicates.first().is_some_and(|first| {
+                        predicates
+                            .iter()
+                            .all(|p| fixed_string_contains(p) && first.same_test(p))
+                    })
+                    && dictionary.fixed_string_contains_absent(graph, &predicates[0], &ex.cancel)?
+                    && graph.call_site_string_ids_valid(|| ex.cancel.integrity_checkpoint())?
+                {
+                    continue;
+                }
+                if certified
+                    && (ex.has_work_budget()
+                        || !graph.try_shared_ordered_call_site_checks(fields, || {
+                            ex.cancel.integrity_checkpoint()
+                        })?)
+                {
+                    for (field, used) in fields.into_iter().enumerate() {
+                        if used
+                            && ex
+                                .validated_ordered_call_site(graph, field, || {
+                                    ex.cancel.integrity_checkpoint()
+                                })?
+                                .is_none()
+                        {
+                            certified = false;
+                            break;
+                        }
+                    }
+                }
+                cs_plan = Some(if certified {
+                    build_source_plan(
+                        source,
+                        graph,
+                        &ex.sources[source as usize].id,
+                        tree,
+                        &predicates,
+                        self.tests,
+                    )
+                } else {
+                    SourcePlan {
+                        dense_indexed_or: false,
+                        source,
+                        call_site: if ex.has_work_budget() || self.has_synthetic {
+                            Vec::new()
+                        } else {
+                            checked_field_sets(ex, graph, tree)?
+                        },
+                        call_site_candidates: None,
+                        call_site_exact: false,
+                        no_prefilter: true,
+                    }
+                });
+                streams.push(PreparedStream::CallSite);
+            } else if current_unique && graph.ids_by_tag_sorted(tag) && !self.has_synthetic {
+                if let TagPlan::Column(tree) = plan {
+                    if !column_dependencies_valid(ex, source, tag, tree)? {
+                        streams.push(PreparedStream::Whole {
+                            tag,
+                            verified: false,
+                        });
+                        continue;
+                    }
+                    let mut memos = 0;
+                    if let Some(tree) = ColumnTree::resolve(
+                        graph,
+                        &ex.sources[source as usize].id,
+                        tree,
+                        tag,
+                        &mut memos,
+                    ) {
+                        streams.push(PreparedStream::Column {
+                            tag,
+                            tree: Box::new(tree),
+                            memos,
+                        });
+                    }
+                } else {
+                    streams.push(PreparedStream::Whole {
+                        tag,
+                        verified: matches!(plan, TagPlan::All),
+                    });
+                }
+            } else {
+                streams.push(PreparedStream::Whole {
+                    tag,
+                    verified: current_unique && matches!(plan, TagPlan::All),
+                });
+            }
+        }
+        Ok(Prepared {
             source,
-            graph,
-            &ex.sources[source as usize].id,
-            &tree,
-            &predicates,
-            self.tests,
-        ))
+            cs_plan,
+            streams,
+        })
     }
 
     /// Every type of one graph, in tag order, each by its own plan.
@@ -916,26 +1005,42 @@ impl ScanPlan {
         Ok(true)
     }
 
+    // A warm negative lookup needs little work. Joining Rayon for it can
+    // keep an otherwise cheap request waiting behind independent scans.
+    // This is only a scheduling hint: preparation still owns every check.
+    fn prepare_absent_batch_inline(&self, ex: &Executor, batch: &[SourceIdx]) -> bool {
+        if self.has_synthetic {
+            return false;
+        }
+        let TagPlan::CallSite(tree) = &self.tag_plans[TAG_CALL_SITE_NODE as usize] else {
+            return false;
+        };
+        batch.iter().all(|&source| {
+            let graph = ex.graph(source);
+            graph.proven_dense_posting_tags().is_some()
+                && usable_index(graph).is_some_and(|index| tree.cached_absence(graph, index))
+                && self.tags.iter().all(|&tag| {
+                    tag == TAG_CALL_SITE_NODE
+                        || graph.ids_by_tag(tag).is_empty()
+                        || (tag != TAG_ANNOTATION_NODE
+                            && matches!(self.tag_plans[tag as usize], TagPlan::Skip))
+                })
+        })
+    }
+
     /// Plan one graph: settle the per-type plans it needs settled per graph, resolve
     /// its column trees and build its CallSite plan.
     fn prepare_source(&self, ex: &Executor, source: SourceIdx) -> CypherResult<Prepared> {
+        // Folding graph identity can expose a CallSite predicate even when the
+        // original tag plan was generic. It needs the same selected-column
+        // admission as an ordinary checked source, before dictionary absence.
+        if self.has_synthetic {
+            return self.prepare_checked_source(ex, source);
+        }
         let graph = ex.graph(source);
         let graph_id: &str = &ex.sources[source as usize].id;
-        // With a synthetic key in the clause the per-type plans depend on this
-        // graph's id: fold the leaves for it and plan again.
         let synthetic = |p: &StringPredicate| synthetic_truth(ex, source, p);
-        let source_plans: Option<Vec<TagPlan>> = self.has_synthetic.then(|| {
-            (0..graphite_storage::node::TAG_COUNT as u8)
-                .map(|tag| {
-                    if !self.tags.contains(&tag) {
-                        TagPlan::Skip
-                    } else {
-                        tag_plan(&self.tree, tag, &|_| false, &synthetic)
-                    }
-                })
-                .collect()
-        });
-        let plans: &[TagPlan] = source_plans.as_deref().unwrap_or(&self.tag_plans);
+        let plans = &self.tag_plans;
         // A signature is assembled from dictionary components. Prove impossible
         // leaves before choosing a record sweep, keeping dynamic types untouched.
         let mut dictionary = signature::DictionaryMemo::new(self.tests);
@@ -945,8 +1050,15 @@ impl ScanPlan {
             TagPlan::CallSite(t) => {
                 let mut preds = Vec::new();
                 t.leaves(&mut preds);
-                may_match(graph, t)
-                    .then(|| build_source_plan(source, graph, graph_id, t, &preds, self.tests))
+                may_match(graph, t).then(|| {
+                    let mut plan =
+                        build_source_plan(source, graph, graph_id, t, &preds, self.tests);
+                    // Unlike checked preparation, an alternate source replan
+                    // has not proved its selected columns here. Retain its old
+                    // full-record prerequisite for shortening raw filtering.
+                    plan.dense_indexed_or &= graph.call_site_scalars_certified();
+                    plan
+                })
             }
             _ => None,
         };
@@ -999,12 +1111,17 @@ impl ScanPlan {
                 {
                     continue;
                 }
+                let annotation_dictionary_ordered = tag == TAG_ANNOTATION_NODE
+                    && graph
+                        .strings()
+                        .try_canonical_dictionary(|| ex.cancel.integrity_checkpoint())?;
                 contextual_plan = tag_plan(
                     &self.tree,
                     tag,
                     &|key| {
                         if tag == TAG_ANNOTATION_NODE {
-                            !matches!(key, "name" | "class" | "member" | "values")
+                            annotation_dictionary_ordered
+                                && !matches!(key, "name" | "class" | "member" | "values")
                                 && graph.strings().index_of(key).is_none()
                         } else {
                             match key {
@@ -1037,7 +1154,20 @@ impl ScanPlan {
                     }
                     PreparedStream::CallSite
                 }
+                // Columns sort their row IDs. Historical postings retain their
+                // stored order, including across a LIMIT or a mixed-type merge.
+                TagPlan::Column(_) if !graph.ids_by_tag_sorted(tag) => PreparedStream::Whole {
+                    tag,
+                    verified: false,
+                },
                 TagPlan::Column(t) => {
+                    if !column_dependencies_valid(ex, source, tag, t)? {
+                        streams.push(PreparedStream::Whole {
+                            tag,
+                            verified: false,
+                        });
+                        continue;
+                    }
                     let mut memos = 0usize;
                     match ColumnTree::resolve(graph, graph_id, t, tag, &mut memos) {
                         Some(tree) => PreparedStream::Column {
@@ -1058,6 +1188,14 @@ impl ScanPlan {
         })
     }
 
+    fn checks_current_filters(&self, ex: &Executor) -> bool {
+        !ex.has_work_budget()
+            && matches!(
+                self.tag_plans[TAG_CALL_SITE_NODE as usize],
+                TagPlan::CallSite(_)
+            )
+    }
+
     /// Sweep one prepared graph's types, merged by node id: the Kotlin server walks an
     /// unlabelled scan in id order across types, and a LIMIT must cut the same rows.
     fn sweep_prepared(
@@ -1067,14 +1205,30 @@ impl ScanPlan {
         prepared: Prepared,
         emit: &mut Emit<'_>,
     ) -> CypherResult<bool> {
+        ex.cancel.integrity_checkpoint()?;
+        let mut cadence = super::node_integrity::TraversalPoll::default();
         let source = prepared.source;
         let graph = ex.graph(source);
         let provenance: Option<Value> = (ex.cross
             && !row.contains_key(super::pipeline::INTERNAL_PROVENANCE_KEY))
         .then(|| Value::list(vec![Value::Str(ex.sources[source as usize].id.clone())]));
         let cs_plan = prepared.cs_plan;
-        let mut streams: Vec<(Option<u32>, TypeStream)> = Vec::new();
+        let checked_filters = self.checks_current_filters(ex);
+        let raw_filter = cs_plan
+            .as_ref()
+            .filter(|sp| checked_filters && sp.no_prefilter && !sp.call_site.is_empty());
+        let mut sweep = None;
+        let mut streams = Vec::new();
         for stream in prepared.streams {
+            let track = match &stream {
+                PreparedStream::Whole { tag, .. }
+                    if checked_filters
+                        && matches!(self.tag_plans[*tag as usize], TagPlan::Skip) =>
+                {
+                    Some(*tag)
+                }
+                _ => None,
+            };
             let stream = match stream {
                 PreparedStream::Whole { tag, verified } => {
                     let ids = graph.ids_by_tag(tag);
@@ -1086,7 +1240,7 @@ impl ScanPlan {
                 }
                 PreparedStream::CallSite => match cs_plan
                     .as_ref()
-                    .and_then(|sp| CallSiteStream::new(graph, sp))
+                    .and_then(|sp| CallSiteStream::new(graph, sp, self.small_bounded_prefix))
                 {
                     Some(cs) => TypeStream::CallSite(cs),
                     None => continue,
@@ -1096,61 +1250,101 @@ impl ScanPlan {
                     TypeStream::column(*tree, ids, memos)
                 }
             };
-            streams.push((None, stream));
+            streams.push((None, stream, track));
         }
-        for (head, stream) in streams.iter_mut() {
+        for (head, stream, _) in streams.iter_mut() {
             *head = stream.next(ex, graph)?;
         }
-        streams.retain(|(head, _)| head.is_some());
+        streams.retain(|(head, _, _)| head.is_some());
+        if streams.is_empty() {
+            ex.cancel.integrity_checkpoint()?;
+            return Ok(true);
+        }
         // The smallest head across streams is the next node in id order.
         while let Some(best) = streams
             .iter()
             .enumerate()
-            .filter_map(|(i, (h, _))| h.map(|id| (id, i)))
+            .filter_map(|(i, (h, _, _))| h.map(|id| (id, i)))
             .min()
             .map(|(_, i)| i)
         {
-            let (head, stream) = &mut streams[best];
+            let (head, stream, track) = &mut streams[best];
             let id = head.take().expect("a head");
-            ex.tick()?;
-            let value = Value::Node(NodeRef { source, id });
-            if !emit(value, provenance.as_ref(), self.verified(stream.verified()))? {
-                return Ok(false);
+            let verified = match &*stream {
+                TypeStream::CallSite(cs) => cs.check_candidate(ex, id)?,
+                other => Some(other.verified()),
+            };
+            if let Some(verified) = verified {
+                let raw_call_site =
+                    raw_filter.is_some() && matches!(stream, TypeStream::CallSite(_));
+                let checked_kind = if let Some(tag) = *track {
+                    let kind = sweep
+                        .get_or_insert_with(|| graph.checked_posting_sweep())
+                        .check_framing(
+                            tag,
+                            id,
+                            || cadence.fixed(&ex.cancel),
+                            || ex.cancel.integrity_checkpoint(),
+                        )
+                        .map_err(|err| {
+                            super::node_integrity::read_error(&ex.sources[source as usize].id, err)
+                        })?
+                        .ok_or_else(|| ex.missing_node_reference(source, id))?;
+                    Some(kind)
+                } else if raw_call_site
+                    || matches!(stream, TypeStream::Generic { .. } | TypeStream::All { .. })
+                {
+                    // Predicate admission needs the physical record and its actual kind.
+                    let kind =
+                        ex.endpoint_kind(NodeRef { source, id }, || cadence.fixed(&ex.cancel))?;
+                    Some(kind)
+                } else {
+                    // Column and CallSite streams consume values in their filters.
+                    ex.endpoint_kind(NodeRef { source, id }, || cadence.fixed(&ex.cancel))?;
+                    None
+                };
+                ex.tick()?;
+                // A posting can resolve to another kind. Use only the current
+                // checked record to discard it or verify its string predicate.
+                let matches = if verified {
+                    Some(true)
+                } else if !checked_filters {
+                    Some(false)
+                } else {
+                    let tag = checked_kind
+                        .unwrap_or_else(|| graph.node_tag(id).expect("validated immutable record"));
+                    if self.tags.contains(&tag)
+                        && matches!(self.tag_plans[tag as usize], TagPlan::Skip)
+                    {
+                        None
+                    } else if let Some(sp) = raw_filter.filter(|_| tag == TAG_CALL_SITE_NODE) {
+                        let fields = graph.call_site_strings(id).expect("framed CallSite");
+                        if checked_raw_fields_match(ex, source, id, sp, fields)? {
+                            Some(true)
+                        } else {
+                            None
+                        }
+                    } else {
+                        Some(false)
+                    }
+                };
+                if let Some(matches) = matches {
+                    let value = Value::Node(NodeRef { source, id });
+                    if !emit(value, provenance.as_ref(), self.verified(matches))? {
+                        ex.cancel.integrity_checkpoint()?;
+                        return Ok(false);
+                    }
+                }
             }
             *head = stream.next(ex, graph)?;
             if head.is_none() {
                 streams.swap_remove(best);
             }
         }
-        Ok(true)
-    }
-
-    /// The CallSite records of one planned source, through its plan.
-    fn sweep_call_sites_of(
-        &self,
-        ex: &Executor,
-        sp: &SourcePlan,
-        row: &Row,
-        emit: &mut Emit<'_>,
-    ) -> CypherResult<bool> {
-        let source = sp.source;
-        let graph = ex.graph(source);
-        // Every row from this source carries the same provenance, so it is built once
-        // here and cloned in -- an `Arc` bump per row -- rather than assembled per row
-        // from a fresh list, a sort and two allocations. Only when the base row has
-        // none of its own; a row that already names graphs is merged the general way.
-        let provenance: Option<Value> = (ex.cross
-            && !row.contains_key(super::pipeline::INTERNAL_PROVENANCE_KEY))
-        .then(|| Value::list(vec![Value::Str(ex.sources[source as usize].id.clone())]));
-        let Some(mut stream) = CallSiteStream::new(graph, sp) else {
-            return Ok(true);
-        };
-        while let Some(id) = stream.next(ex)? {
-            ex.tick()?;
-            let value = Value::Node(NodeRef { source, id });
-            if !emit(value, provenance.as_ref(), self.verified(stream.verified))? {
-                return Ok(false);
-            }
+        if let Some(sweep) = sweep {
+            sweep.finish(|| ex.cancel.integrity_checkpoint())?;
+        } else {
+            ex.cancel.integrity_checkpoint()?;
         }
         Ok(true)
     }
@@ -1170,6 +1364,7 @@ struct CallSiteStream<'a> {
     slice: Option<&'a [u32]>,
     merge: Option<Lazy<'a>>,
     indexed: bool,
+    check_at_consumption: bool,
     hits: Vec<u32>,
     merged: Vec<u32>,
     hit_pos: usize,
@@ -1182,8 +1377,19 @@ struct CallSiteStream<'a> {
     verified: bool,
 }
 
+fn checked_predicate_matches(
+    ex: &Executor,
+    ev: &Evaluator,
+    predicate: &Expr,
+    row: &Row,
+) -> CypherResult<bool> {
+    let matches = ev.eval(predicate, row)?.as_bool() == Some(true);
+    ex.check_access_failure()?;
+    Ok(matches)
+}
+
 impl<'a> CallSiteStream<'a> {
-    fn new(graph: &'a Graph, sp: &'a SourcePlan) -> Option<CallSiteStream<'a>> {
+    fn new(graph: &'a Graph, sp: &'a SourcePlan, small_prefix: bool) -> Option<CallSiteStream<'a>> {
         let indexed = sp.call_site_candidates.as_ref();
         let slice: Option<&'a [u32]> = match indexed {
             Some(Candidates::Nodes(nodes)) => Some(nodes.as_slice()),
@@ -1205,17 +1411,34 @@ impl<'a> CallSiteStream<'a> {
         if slice.is_none() && merge.is_none() {
             return None;
         }
+        // A filtering sweep touches its whole chunk, including malformed late
+        // records. Dense indexed plans have proved the predicate columns, not
+        // unused siblings. A no-prefilter slice only copies IDs; selected occurrences
+        // retain their checked reads in the merged sweep before any emission.
+        let want = if merge.is_some()
+            || (small_prefix && indexed.is_none() && sp.no_prefilter)
+            || (small_prefix && sp.dense_indexed_or)
+        {
+            MERGE_FIRST_CHUNK
+        } else {
+            SWEEP_CHUNK
+        };
+        #[cfg(test)]
+        dense_prefix_tests::observe_stream(sp.source, small_prefix, want);
         Some(CallSiteStream {
             graph,
             sp,
             slice,
             merge,
             indexed: indexed.is_some(),
+            check_at_consumption: indexed.is_none()
+                && !sp.no_prefilter
+                && usable_index(graph).is_none(),
             hits: Vec::new(),
             merged: Vec::new(),
             hit_pos: 0,
             offset: 0,
-            want: MERGE_FIRST_CHUNK,
+            want,
             done: false,
             verified: sp.call_site_exact && !sp.no_prefilter,
         })
@@ -1233,7 +1456,7 @@ impl<'a> CallSiteStream<'a> {
                         self.done = true;
                         return Ok(false);
                     }
-                    let end = (self.offset + SWEEP_CHUNK).min(ids.len());
+                    let end = (self.offset + self.want).min(ids.len());
                     let c = &ids[self.offset..end];
                     self.offset = end;
                     c
@@ -1246,7 +1469,6 @@ impl<'a> CallSiteStream<'a> {
                             return Ok(false);
                         }
                     }
-                    self.want = (self.want * 2).min(SWEEP_CHUNK);
                     if self.merged.is_empty() {
                         self.done = true;
                         return Ok(false);
@@ -1254,10 +1476,13 @@ impl<'a> CallSiteStream<'a> {
                     &self.merged[..]
                 }
             };
+            self.want = (self.want * 2).min(SWEEP_CHUNK);
             ex.cancel.check()?;
+            #[cfg(test)]
+            dense_prefix_tests::observe_refill(self.sp.source, chunk.len());
             self.hits.clear();
             self.hit_pos = 0;
-            if self.indexed || self.sp.no_prefilter {
+            if self.indexed || self.sp.no_prefilter || self.check_at_consumption {
                 // Already narrowed, or never narrowed: either way WHERE decides.
                 self.hits.extend_from_slice(chunk);
             } else {
@@ -1267,6 +1492,36 @@ impl<'a> CallSiteStream<'a> {
                 return Ok(true);
             }
         }
+    }
+
+    // A raw fallback head is an occurrence, not a verified match. In a mixed
+    // scan, a higher head may never be consumed. Validate only the selected ID.
+    fn check_candidate(&self, ex: &Executor, id: u32) -> CypherResult<Option<bool>> {
+        if !self.check_at_consumption {
+            #[cfg(test)]
+            if self.sp.no_prefilter {
+                dense_prefix_tests::observe_raw_candidate(self.sp.source, id);
+            }
+            return Ok(Some(self.verified));
+        }
+        #[cfg(test)]
+        dense_prefix_tests::observe_raw_candidate(self.sp.source, id);
+        ex.endpoint_kind(
+            NodeRef {
+                source: self.sp.source,
+                id,
+            },
+            || ex.cancel.integrity_checkpoint(),
+        )?;
+        let Some(strings) = self.graph.call_site_strings(id) else {
+            // A historical CallSite occurrence can resolve to another kind.
+            // Its current properties must be evaluated using the original WHERE.
+            return Ok(Some(false));
+        };
+        Ok(
+            checked_raw_fields_match(ex, self.sp.source, id, self.sp, strings)?
+                .then_some(self.verified),
+        )
     }
 
     fn next(&mut self, ex: &Executor) -> CypherResult<Option<u32>> {
@@ -1471,13 +1726,7 @@ fn sweep_call_sites(graph: &Graph, ids: &[u32], sp: &SourcePlan, out: &mut Vec<u
             None => return false,
         };
         let s = read_call_site_strings(data, offset);
-        let fields = [s.caller_class, s.caller_name, s.callee_class, s.callee_name];
-        sp.call_site.iter().all(|conjunct| {
-            conjunct
-                .iter()
-                .enumerate()
-                .any(|(i, set)| set.as_ref().is_some_and(|set| set.get(fields[i] as usize)))
-        })
+        raw_fields_match(sp, s)
     };
     // Parallelise only when the chunk is large enough to pay for the fan-out. Results
     // stay in id order, which is nodedata order for a type-index range.
@@ -1488,6 +1737,78 @@ fn sweep_call_sites(graph: &Graph, ids: &[u32], sp: &SourcePlan, out: &mut Vec<u
     } else {
         out.extend(ids.iter().filter(|id| test(id)).copied());
     }
+}
+
+// Optional column admission checks only predicate dependencies. A failure
+// restores encounter-ordered evaluation instead of publishing an eager error.
+fn column_dependencies_valid(
+    ex: &Executor,
+    source: SourceIdx,
+    tag: u8,
+    tree: &PredTree,
+) -> CypherResult<bool> {
+    let graph = ex.graph(source);
+    let mut predicates = Vec::new();
+    tree.leaves(&mut predicates);
+    for &id in graph.ids_by_tag(tag) {
+        let result = (|| {
+            let node = graph
+                .framed_node(id, || ex.cancel.integrity_checkpoint())
+                .map_err(|error| {
+                    super::node_integrity::read_error(&ex.sources[source as usize].id, error)
+                })?
+                .ok_or_else(|| ex.missing_node_reference(source, id))?;
+            for predicate in &predicates {
+                super::props::check_property(ex, NodeRef { source, id }, &node, predicate.prop())?;
+            }
+            Ok::<_, crate::CypherError>(())
+        })();
+        match result {
+            Ok(()) => {}
+            Err(
+                crate::CypherError::Integrity { .. } | crate::CypherError::UnsupportedData { .. },
+            ) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
+    ex.cancel.integrity_checkpoint()?;
+    Ok(true)
+}
+
+fn checked_raw_fields_match(
+    ex: &Executor,
+    source: SourceIdx,
+    id: u32,
+    sp: &SourcePlan,
+    s: graphite_storage::node::CallSiteStrings,
+) -> CypherResult<bool> {
+    let fields = [s.caller_class, s.caller_name, s.callee_class, s.callee_name];
+    for conjunct in &sp.call_site {
+        let mut matched = false;
+        for (i, set) in conjunct.iter().enumerate() {
+            if let Some(set) = set {
+                ex.check_selected_string(NodeRef { source, id }, fields[i])?;
+                if set.get(fields[i] as usize) {
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if !matched {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn raw_fields_match(sp: &SourcePlan, s: graphite_storage::node::CallSiteStrings) -> bool {
+    let fields = [s.caller_class, s.caller_name, s.callee_class, s.callee_name];
+    sp.call_site.iter().all(|conjunct| {
+        conjunct
+            .iter()
+            .enumerate()
+            .any(|(i, set)| set.as_ref().is_some_and(|set| set.get(fields[i] as usize)))
+    })
 }
 
 /// Indices of dictionary entries matching a seekable predicate, via binary search.
@@ -1946,6 +2267,7 @@ fn build_source_plan(
     tests: usize,
 ) -> SourcePlan {
     let pruned = |candidates: Candidates, exact: bool| SourcePlan {
+        dense_indexed_or: false,
         source,
         call_site: Vec::new(),
         call_site_candidates: Some(candidates),
@@ -1975,6 +2297,7 @@ fn build_source_plan(
                 Conjunction::Intersect(sides) => return pruned(Candidates::Intersect(sides), true),
                 Conjunction::Sweep(conjuncts) => {
                     return SourcePlan {
+                        dense_indexed_or: false,
                         source,
                         call_site: conjuncts,
                         call_site_candidates: None,
@@ -2002,6 +2325,7 @@ fn build_source_plan(
                     // then a full scan of the dictionary to rediscover the same sets --
                     // over a millisecond per graph on a term like "get".
                     return SourcePlan {
+                        dense_indexed_or: true,
                         source,
                         call_site: vec![sets.bitsets(graph.strings().len())],
                         call_site_candidates: None,
@@ -2026,6 +2350,7 @@ fn build_source_plan(
     // answer therefore gets no pre-filter at all: every record goes to the WHERE clause.
     if !tree.is_flat_or() {
         return SourcePlan {
+            dense_indexed_or: false,
             source,
             call_site: Vec::new(),
             call_site_candidates: None,
@@ -2519,6 +2844,108 @@ fn predicate_matches(graph: &Graph, p: &StringPredicate, id: u32) -> bool {
 
 /// The original plan: scan the dictionary into bitsets, then sweep records against them.
 fn build_sweep_plan(source: SourceIdx, graph: &Graph, preds: &[StringPredicate]) -> SourcePlan {
+    let sets = sweep_field_sets(graph, preds, true, || Ok::<_, std::convert::Infallible>(()))
+        .unwrap_or_else(|never| match never {});
+    // Nothing in the dictionary matched, so no record can: skip the sweep rather than
+    // reading every one of them to discover that.
+    if sets
+        .iter()
+        .all(|s| s.as_ref().is_none_or(StringBitset::is_empty))
+    {
+        return SourcePlan {
+            dense_indexed_or: false,
+            source,
+            call_site: vec![sets],
+            call_site_candidates: Some(Candidates::Nodes(Vec::new())),
+            call_site_exact: true,
+            no_prefilter: false,
+        };
+    }
+    // The bitset sweep tests exactly the disjunction: a record hits when any tested
+    // property carries a string one of that property's predicates matched. Nothing
+    // looser, so its survivors need no WHERE re-check either.
+    SourcePlan {
+        dense_indexed_or: false,
+        source,
+        call_site: vec![sets],
+        call_site_candidates: None,
+        call_site_exact: true,
+        no_prefilter: false,
+    }
+}
+
+/// Each top-level conjunct must be a disjunction of the four stored strings.
+/// The untrusted-index path resolves text directly from the dictionary; seek ranges
+/// require proven dictionary order. Empty sets still require consuming postings.
+fn checked_field_sets(
+    ex: &Executor,
+    graph: &Graph,
+    tree: &PredTree,
+) -> CypherResult<Vec<[Option<StringBitset>; 4]>> {
+    fn groups<'a>(tree: &'a PredTree, out: &mut Vec<&'a PredTree>) -> bool {
+        if let PredTree::And(children) = tree {
+            children.iter().all(|child| groups(child, out))
+        } else if tree.is_flat_or() && !needs_raw_sweep(tree) {
+            out.push(tree);
+            true
+        } else {
+            false
+        }
+    }
+    let mut conjuncts = Vec::new();
+    if !groups(tree, &mut conjuncts) {
+        return Ok(Vec::new());
+    }
+    conjuncts
+        .into_iter()
+        .map(|group| {
+            ex.cancel.integrity_checkpoint()?;
+            let mut leaves = Vec::new();
+            group.leaves(&mut leaves);
+            // A prefix seek walks the entire matching range. Keep long prefix
+            // walks in the cancellable chunked path; exact seeks are bounded.
+            let ordered = leaves.iter().any(StringPredicate::is_seekable)
+                && !leaves.iter().any(|p| p.op == PushOp::StartsWith)
+                && graph
+                    .strings()
+                    .try_canonical_dictionary(|| ex.cancel.integrity_checkpoint())?;
+            sweep_field_sets(graph, &leaves, ordered, || ex.cancel.integrity_checkpoint())
+        })
+        .collect()
+}
+
+// Number pure dictionary tests locally: callers with synthetic leaves need not
+// have assigned plan-wide test IDs. Property is not part of same_test.
+fn shared_field_tests(
+    by_property: &[Vec<&StringPredicate>; 4],
+) -> Option<([Vec<usize>; 4], usize)> {
+    use std::collections::{hash_map::Entry, HashMap};
+    let mut unique = HashMap::new();
+    let mut shared = false;
+    let slots = std::array::from_fn(|i| {
+        by_property[i]
+            .iter()
+            .map(|p| {
+                let next = unique.len();
+                match unique.entry(p.test_key()) {
+                    Entry::Occupied(entry) => {
+                        shared = true;
+                        *entry.get()
+                    }
+                    Entry::Vacant(entry) => *entry.insert(next),
+                }
+            })
+            .collect()
+    });
+    shared.then_some((slots, unique.len()))
+}
+
+fn sweep_field_sets<E: Send>(
+    graph: &Graph,
+    preds: &[StringPredicate],
+    ordered: bool,
+    poll: impl Fn() -> Result<(), E> + Sync,
+) -> Result<[Option<StringBitset>; 4], E> {
     let n = graph.strings().len();
     // Group predicates by property once, then make a single pass over the dictionary.
     // A separate pass per property would re-read (and re-lowercase) every string.
@@ -2538,13 +2965,17 @@ fn build_sweep_plan(source: SourceIdx, graph: &Graph, preds: &[StringPredicate])
     // The dictionary is sorted, so equality and prefix matches are contiguous ranges.
     // Marking those by binary search often removes the need to look at it at all.
     let mut needs_linear_pass = false;
+    const DICT_CHUNK: usize = 8192;
     for i in 0..4 {
         let set = match &mut sets[i] {
             Some(set) => set,
             None => continue,
         };
-        for p in &by_property[i] {
-            if p.is_seekable() {
+        for (index, p) in by_property[i].iter().enumerate() {
+            if index % DICT_CHUNK == 0 {
+                poll()?;
+            }
+            if ordered && p.is_seekable() {
                 for s in seek_range(graph, p) {
                     set.set(s);
                 }
@@ -2554,21 +2985,26 @@ fn build_sweep_plan(source: SourceIdx, graph: &Graph, preds: &[StringPredicate])
         }
     }
     if needs_linear_pass {
+        let shared_tests = shared_field_tests(&by_property);
         let needs_lowercase = preds
             .iter()
-            .any(|p| p.transform == Transform::Lowercase && !p.is_seekable());
+            .any(|p| p.transform == Transform::Lowercase && !(ordered && p.is_seekable()));
         // Split the dictionary across threads: each range produces the ids it matched,
         // which are then folded into the shared bitsets.
-        const DICT_CHUNK: usize = 8192;
         let chunk_hits: Vec<[Vec<u32>; 4]> = (0..n)
             .step_by(DICT_CHUNK)
             .collect::<Vec<usize>>()
             .into_par_iter()
             .map(|start| {
+                poll()?;
                 let end = (start + DICT_CHUNK).min(n);
                 let mut hits: [Vec<u32>; 4] = Default::default();
                 let mut lowered = String::new();
+                let mut results = shared_tests.as_ref().map(|(_, count)| vec![None; *count]);
                 for s in start..end {
+                    if let Some(results) = &mut results {
+                        results.fill(None);
+                    }
                     let text = graph.strings().get(s);
                     let cased: &str = if needs_lowercase && !is_lowercase_ascii(text) {
                         lowered.clear();
@@ -2589,22 +3025,31 @@ fn build_sweep_plan(source: SourceIdx, graph: &Graph, preds: &[StringPredicate])
                         if by_property[i].is_empty() {
                             continue;
                         }
-                        let hit = by_property[i].iter().any(|p| {
-                            !p.is_seekable()
-                                && match p.transform {
-                                    Transform::None => p.matches_raw(text),
-                                    Transform::Lowercase => p.matches_raw(cased),
+                        let hit = by_property[i].iter().enumerate().any(|(index, p)| {
+                            if ordered && p.is_seekable() {
+                                return false;
+                            }
+                            let evaluate = || match p.transform {
+                                Transform::None => p.matches_raw(text),
+                                Transform::Lowercase => p.matches_raw(cased),
+                            };
+                            match (&shared_tests, &mut results) {
+                                (Some((slots, _)), Some(results)) => {
+                                    *results[slots[i][index]].get_or_insert_with(evaluate)
                                 }
+                                _ => evaluate(),
+                            }
                         });
                         if hit {
                             hits[i].push(s as u32);
                         }
                     }
                 }
-                hits
+                Ok(hits)
             })
-            .collect();
+            .collect::<Result<_, E>>()?;
         for hits in chunk_hits {
+            poll()?;
             for (i, ids) in hits.into_iter().enumerate() {
                 if let Some(set) = &mut sets[i] {
                     for id in ids {
@@ -2614,30 +3059,8 @@ fn build_sweep_plan(source: SourceIdx, graph: &Graph, preds: &[StringPredicate])
             }
         }
     }
-    // Nothing in the dictionary matched, so no record can: skip the sweep rather than
-    // reading every one of them to discover that.
-    if sets
-        .iter()
-        .all(|s| s.as_ref().is_none_or(StringBitset::is_empty))
-    {
-        return SourcePlan {
-            source,
-            call_site: vec![sets],
-            call_site_candidates: Some(Candidates::Nodes(Vec::new())),
-            call_site_exact: true,
-            no_prefilter: false,
-        };
-    }
-    // The bitset sweep tests exactly the disjunction: a record hits when any tested
-    // property carries a string one of that property's predicates matched. Nothing
-    // looser, so its survivors need no WHERE re-check either.
-    SourcePlan {
-        source,
-        call_site: vec![sets],
-        call_site_candidates: None,
-        call_site_exact: true,
-        no_prefilter: false,
-    }
+    poll()?;
+    Ok(sets)
 }
 
 /// A WHERE clause reduced to the parts this pushdown understands.
@@ -2661,6 +3084,35 @@ impl PredTree {
             PredTree::Or(cs) | PredTree::And(cs) => cs.iter().for_each(|c| c.leaves(out)),
         }
     }
+    fn cached_absence(
+        &self,
+        graph: &Graph,
+        index: &graphite_storage::callsite_index::CallSiteStringIndex,
+    ) -> bool {
+        match self {
+            PredTree::Leaf(predicate) => {
+                predicate.shape == LeafShape::Text
+                    && !predicate.is_seekable()
+                    && predicate
+                        .trigrams
+                        .as_ref()
+                        .as_ref()
+                        .is_some_and(|trigrams| {
+                            !trigrams.is_empty()
+                                && index.cached_trigram_may_contain_all(trigrams) == Some(false)
+                        })
+                    && CALL_SITE_PROPS
+                        .iter()
+                        .position(|property| *property == predicate.prop())
+                        .is_some_and(|field| graph.query_ordered_call_site_proven(field))
+            }
+            PredTree::Or(children) => children
+                .iter()
+                .all(|child| child.cached_absence(graph, index)),
+            PredTree::And(_) => false,
+        }
+    }
+
     /// True when the tree is a plain disjunction, the only shape the bitset sweep
     /// fallback can express.
     fn is_flat_or(&self) -> bool {
@@ -2969,7 +3421,7 @@ fn push_predicate(
 /// A projected key that can be answered from a CallSite record's raw string ids
 /// without decoding the node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RawField {
+pub(super) enum RawField {
     CallerClass,
     CallerName,
     CalleeClass,
@@ -2982,7 +3434,7 @@ enum RawField {
 }
 
 impl RawField {
-    fn of(key: &str, cross: bool) -> Self {
+    pub(super) fn of(key: &str, cross: bool) -> Self {
         match key {
             "caller_class" => RawField::CallerClass,
             "caller_name" => RawField::CallerName,
@@ -2993,6 +3445,57 @@ impl RawField {
             _ => RawField::General,
         }
     }
+    pub(super) fn call_site_sid(self, strings: CallSiteStrings) -> Option<StrId> {
+        match self {
+            Self::CallerClass => Some(strings.caller_class),
+            Self::CallerName => Some(strings.caller_name),
+            Self::CalleeClass => Some(strings.callee_class),
+            Self::CalleeName => Some(strings.callee_name),
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_call_site_string(self) -> bool {
+        matches!(
+            self,
+            Self::CallerClass | Self::CallerName | Self::CalleeClass | Self::CalleeName
+        )
+    }
+}
+
+/// The checked frame covers all scalar slots for this occurrence.
+pub(super) fn checked_call_site_projection(
+    ex: &Executor,
+    node: NodeRef,
+) -> CypherResult<Option<CallSiteStrings>> {
+    if ex.reference_kind(node)? != TAG_CALL_SITE_NODE {
+        return Ok(None);
+    }
+    Ok(Some(
+        ex.graph(node.source)
+            .call_site_strings(node.id)
+            .expect("framed CallSite"),
+    ))
+}
+
+/// Callers check selected string IDs in projection order before consuming values.
+pub(super) fn call_site_projection_values<'a>(
+    ex: &'a Executor,
+    node: NodeRef,
+    fields: &'a [RawField],
+    strings: CallSiteStrings,
+) -> impl Iterator<Item = Value> + 'a {
+    let graph = ex.graph(node.source);
+    fields
+        .iter()
+        .map(move |field| match field.call_site_sid(strings) {
+            Some(sid) => Value::str(graph.str(sid)),
+            None => match field {
+                RawField::GraphId => Value::str(ex.sources[node.source as usize].id.clone()),
+                RawField::Id => Value::Int(node.id as i64),
+                _ => unreachable!("all keys are raw fields"),
+            },
+        })
 }
 
 /// How one node type exposes one property to the scan.
@@ -4782,7 +5285,7 @@ mod tests {
         assert!(ScanPlan::build(&p, w.as_ref()).is_none());
     }
 
-    fn parse_where(q: &str) -> (Vec<crate::ast::Pattern>, Option<Expr>) {
+    pub(super) fn parse_where(q: &str) -> (Vec<crate::ast::Pattern>, Option<Expr>) {
         let clauses = crate::parser::parse(q).unwrap();
         let crate::ast::Clause::Match { patterns, .. } = &clauses[0] else {
             panic!("expected MATCH")
@@ -5107,6 +5610,137 @@ mod tests {
             PredTree::Leaf(p) => p,
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn shared_field_tests_distinguish_semantics_without_plan_ids() {
+        let a = synthetic_leaf("caller_class", PushOp::Contains, "Alpha");
+        let mut same = a.clone();
+        same.property = "callee_class".into();
+        let mut lower = same.clone();
+        lower.transform = Transform::Lowercase;
+        let different = synthetic_leaf("callee_name", PushOp::Contains, "Beta");
+        let equals = synthetic_leaf("caller_name", PushOp::Equals, "Alpha");
+        // Every synthetic test ID is zero; sharing is justified by semantics.
+        let grouped = [
+            vec![&a],
+            vec![&equals],
+            vec![&same, &lower],
+            vec![&different],
+        ];
+        let (slots, count) = shared_field_tests(&grouped).unwrap();
+        assert_eq!(count, 4);
+        assert_eq!(slots[0][0], slots[2][0]);
+        assert_ne!(slots[0][0], slots[1][0]);
+        assert_ne!(slots[0][0], slots[2][1]);
+        assert_ne!(slots[0][0], slots[3][0]);
+        assert!(
+            shared_field_tests(&[vec![&a], vec![&equals], vec![&lower], vec![&different]])
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn shared_field_sweep_keeps_ordered_unordered_and_regex_results() {
+        let path = std::env::temp_dir().join(format!(
+            "graphite-field-tests-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let texts = [
+            "",
+            "Alpha",
+            "alphabet",
+            "Beta",
+            "Älpha",
+            "prefixAlphaSuffix",
+        ];
+        let nodes: Vec<_> = texts
+            .iter()
+            .enumerate()
+            .map(|(id, value)| serde_json::json!({"id":id,"kind":"StringConstant","value":value}))
+            .collect();
+        graphite_storage::interchange::import_json(
+            serde_json::json!({"version":1,"methods":[],"nodes":nodes,"edges":[]})
+                .to_string()
+                .as_bytes(),
+            &path,
+        )
+        .unwrap();
+        let graph = Graph::load(&path).unwrap();
+        assert!(graph
+            .strings()
+            .try_canonical_dictionary(|| Ok::<_, ()>(()))
+            .unwrap());
+        let mut preds = Vec::new();
+        for property in CALL_SITE_PROPS {
+            for (op, literal) in [
+                (PushOp::Contains, "Alpha"),
+                (PushOp::Equals, "Beta"),
+                (PushOp::StartsWith, "pre"),
+                (PushOp::EndsWith, "bet"),
+            ] {
+                preds.push(synthetic_leaf(property, op, literal));
+            }
+            let mut lower = synthetic_leaf(property, PushOp::Contains, "älpha");
+            lower.transform = Transform::Lowercase;
+            preds.push(lower);
+            for pattern in ["A.*", "B.*"] {
+                let mut regex = synthetic_leaf(property, PushOp::Regex, "");
+                regex.regex = Some((pattern.into(), crate::eval::compile_regex(pattern)));
+                preds.push(regex);
+            }
+        }
+        let mut variants: Vec<_> = preds
+            .iter()
+            .filter(|p| p.prop() == CALL_SITE_PROPS[0])
+            .cloned()
+            .collect();
+        variants.push(synthetic_leaf(CALL_SITE_PROPS[0], PushOp::Contains, ""));
+        // Pair every distinct test with another, each shared across two properties.
+        // A broad OR cannot hide a falsely shared result in these cases.
+        let mut cases = Vec::new();
+        for a in &variants {
+            for b in &variants {
+                cases.push(
+                    CALL_SITE_PROPS
+                        .iter()
+                        .enumerate()
+                        .map(|(i, property)| {
+                            let mut p = if i % 2 == 0 { a.clone() } else { b.clone() };
+                            p.property = (*property).into();
+                            p
+                        })
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+        // Different per-property ordering makes first successful leaves differ.
+        preds.rotate_left(3);
+        cases.push(preds);
+        for preds in cases {
+            for ordered in [false, true] {
+                let sets = sweep_field_sets(&graph, &preds, ordered, || Ok::<_, ()>(())).unwrap();
+                for (i, property) in CALL_SITE_PROPS.iter().enumerate() {
+                    for id in 0..graph.strings().len() {
+                        let expected = preds
+                            .iter()
+                            .filter(|p| p.prop() == *property)
+                            .any(|p| predicate_matches(&graph, p, id as u32));
+                        assert_eq!(
+                            sets[i].as_ref().unwrap().get(id),
+                            expected,
+                            "{ordered} {property} {id}"
+                        );
+                    }
+                }
+            }
+        }
+        drop(graph);
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     /// `synthetic_truth` for a cross-graph executor over one source named `gid`.
@@ -5508,7 +6142,11 @@ mod tests {
             r#"MATCH (n) WHERE toLower(n.caller_signature) CONTAINS "x" OR n.callee_name = "y" RETURN n"#,
         );
         let plan = ScanPlan::build(&pt, w.as_ref()).expect("planned");
-        let (tree, leaves) = plan.call_site.as_ref().expect("a CallSite tree");
+        let TagPlan::CallSite(tree) = &plan.tag_plans[TAG_CALL_SITE_NODE as usize] else {
+            panic!("a CallSite tree")
+        };
+        let mut leaves = Vec::new();
+        tree.leaves(&mut leaves);
         assert!(needs_raw_sweep(tree));
         assert_eq!(leaves.len(), 2);
         // A line prints digits; a letter literal cannot come from it.
@@ -5567,7 +6205,11 @@ mod tests {
             TagPlan::CallSite(_)
         ));
         assert!(plan.clause.is_some());
-        let (_, leaves) = plan.call_site.as_ref().expect("a CallSite tree");
+        let TagPlan::CallSite(tree) = &plan.tag_plans[TAG_CALL_SITE_NODE as usize] else {
+            panic!("a CallSite tree")
+        };
+        let mut leaves = Vec::new();
+        tree.leaves(&mut leaves);
         assert_eq!(leaves.len(), 2);
         // With a WHERE clause the map is conjoined with it; a number is a numeric
         // leaf; a non-literal value leaves the pattern to the matcher.
@@ -5626,6 +6268,53 @@ mod tests {
         assert_eq!(p[TAG_FIELD_NODE as usize], "column");
         let p = plans(r#"MATCH (n) WHERE toString(n.static) CONTAINS "yes" RETURN n"#);
         assert_eq!(p[TAG_FIELD_NODE as usize], "skip");
+    }
+
+    #[test]
+    fn warm_inline_misses_exclude_mixed_kind_preparation() {
+        let path = std::env::temp_dir().join(format!(
+            "graphite-inline-preparation-{}",
+            std::process::id()
+        ));
+        let input = br#"{"version":1,"methods":[],"edges":[],"nodes":[
+            {"id":0,"kind":"StringConstant","value":"common"},
+            {"id":1,"kind":"CallSite",
+             "caller":{"declaringClass":"A","name":"m","parameterTypes":[],"returnType":"void"},
+             "callee":{"declaringClass":"B","name":"m","parameterTypes":[],"returnType":"void"},
+             "line":null,"receiver":null,"arguments":[]}
+        ]}"#;
+        graphite_storage::interchange::import_json(&input[..], &path).unwrap();
+        let mut graph = Graph::load(&path).unwrap();
+        let poll = || Ok::<_, ()>(());
+        assert!(graph.check_dense_outgoing_registration(poll, poll).unwrap());
+        let graph = std::sync::Arc::new(graph);
+        let ex = Executor::single("graph", graph.clone());
+
+        let plan = |query| {
+            let (patterns, predicate) = parse_where(query);
+            ScanPlan::build(&patterns, predicate.as_ref()).unwrap()
+        };
+        let negative = plan("MATCH (n) WHERE n.callee_class CONTAINS 'ZZZAbsentWord' RETURN n");
+        let mixed = plan(
+            "MATCH (n) WHERE n.callee_class CONTAINS 'ZZZAbsentWord' OR n.value CONTAINS 'common' RETURN n",
+        );
+        assert!(matches!(
+            mixed.tag_plans[TAG_CALL_SITE_NODE as usize],
+            TagPlan::CallSite(_)
+        ));
+        assert!(!negative.prepare_absent_batch_inline(&ex, &[0]));
+        let index = graph
+            .query_ordered_call_site(2, poll, poll)
+            .unwrap()
+            .unwrap();
+        assert!(!negative.prepare_absent_batch_inline(&ex, &[0]));
+        let trigrams = graphite_storage::callsite_index::literal_trigrams("ZZZAbsentWord").unwrap();
+        assert!(!index.may_contain_all(&trigrams));
+        assert!(negative.prepare_absent_batch_inline(&ex, &[0]));
+        assert!(!mixed.prepare_absent_batch_inline(&ex, &[0]));
+        drop(ex);
+        drop(graph);
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     #[test]

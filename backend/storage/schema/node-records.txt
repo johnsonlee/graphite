@@ -1,15 +1,8 @@
-# The node record of graph.nodedata, storage format 3: the one definition of its layout.
-#
-# Every codec of the record is generated from this file by generate.py, beside it: the JVM
-# writer, reader and string collection (GeneratedNodeRecords.kt), the JVM build spill
-# (GeneratedNodeSpill.kt, same fields, its own string encoding), the Rust reader and the
-# fixed-offset string fields (schema_generated.rs) and the Rust writer of the JSON importer
-# (interchange_generated.rs). A field added to a `kind` line reaches all of them at the next
-# run; CI fails when a generated file is not what the generator writes, and the models the
-# generated code names (the Kotlin node classes, Rust's NodeKind and InputNode) do not compile
-# until they take the field. Both test suites also read this file with interpreters of their
-# own and hold the generated codecs to the golden records below (NodeRecordSchemaTest.kt,
-# node_schema_tests.rs), so the generator is checked, not trusted.
+# Independent historical node-record oracle for storage format 3.
+# Runtime codecs are generated from schema/legacy-nodes.json by
+# schema/generate_legacy_nodes.py. This separate layout and its golden bytes are
+# interpreted by NodeRecordSchemaTest.kt and node_schema_tests.rs to check those
+# codecs independently; it is not a second generator input.
 #
 # A record is: id:i32 tag:u8, then the kind's fields in order. Everything is big-endian.
 #

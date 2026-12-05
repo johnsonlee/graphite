@@ -230,6 +230,17 @@ not columnar: the Arrow carrier below remains the design for the indexer phase, 
 the persisted format changes and the IR is read in bounded memory by the Rust backend;
 the protobuf schema's kinds and fields map onto the Arrow tables directly.
 
+IR header version 1 remains readable. Version 2 requires the `graphite.dataset/1`
+capability, one producer-declared inventory (including empty families), typed fact
+records and the trailer's fact count. The inventory and each record use the same
+typed JSON grammar as saved datasets. The importer checks declared family counts
+and translates explicitly scoped references: producer record references acquire the
+saved dataset scope, and IR node IDs shift from zero-based to one-based in the
+saved base graph. Text stays literal. Readers that cannot consume the dataset reject
+the stream. The Swift frontend emits compiler USRs, declaration and call positions,
+input selection and argument observations through this channel. The generic reader
+requires no Apple-specific family names.
+
 **Design target: Apache Arrow IPC (stream format), zstd-compressed record batches.**
 Arrow is the choice for the long term: it is columnar, dictionary encoding is built in,
 batches stream, the schema travels with the data, zstd/lz4 buffer compression is part of

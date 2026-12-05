@@ -13,6 +13,7 @@ struct DecodedIR {
     var relations: [GraphiteIRTypeRelationEntry] = []
     var origins: [GraphiteIRClassOrigin] = []
     var enumValues: [GraphiteIREnumValueEntry] = []
+    var observedDeclarations: [[String: [String: Any]]] = []
     var trailer = GraphiteIRTrailer()
 
     init(url: URL) throws {
@@ -26,7 +27,14 @@ struct DecodedIR {
             case .typeRelations(let t): relations += t.relations
             case .classOrigins(let c): origins += c.origins
             case .enumValues(let e): enumValues += e.entries
-            case .artifactDependencies: break
+            case .factRecord(let bytes):
+                let row = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+                let reference = try XCTUnwrap(row["reference"] as? [String: Any])
+                let definition = try XCTUnwrap(reference["definition"] as? [String: Any])
+                if definition["name"] as? String == "DeclarationOccurrence" {
+                    observedDeclarations.append(try XCTUnwrap(row["roles"] as? [String: [String: Any]]))
+                }
+            case .artifactDependencies, .dataset, .qualificationItem: break
             case .trailer(let t): trailer = t
             }
         }
@@ -114,6 +122,8 @@ final class SwiftPMFrontendRegressionTests: XCTestCase {
             let metadata = try DecodedIR(url: output)
             XCTAssertEqual(metadata.origins.map(\.className), ["ScopeProbe.Marker"])
             XCTAssertTrue(metadata.nodes.isEmpty)
+            XCTAssertEqual(metadata.observedDeclarations.map { $0["name"]?["value"] as? String }, ["Marker"])
+            XCTAssertEqual(metadata.observedDeclarations.first?["declaration_kind"]?["value"] as? String, "protocol")
             XCTAssertEqual(build.filesWithOccurrences, 1)
 
             options = BuildOptions()
@@ -178,6 +188,10 @@ final class SwiftPMFrontendRegressionTests: XCTestCase {
             let result = try Frontend(options: options).build(to: output)
             XCTAssertEqual(result.files, 2, "the implementation and custom public header, excluding ignored headers")
             let graph = try DecodedIR(url: output)
+            let observations = graph.observedDeclarations.filter { $0["name"]?["value"] as? String == "lookup:" }
+            let files = observations.compactMap { $0["file"]?["value"] as? String }.map { URL(fileURLWithPath: $0).lastPathComponent }
+            XCTAssertEqual(Set(files), ["Legacy.h", "Legacy.m"])
+            XCTAssertEqual(Set(observations.compactMap { $0["usr"]?["value"] as? String }).count, 1)
             XCTAssertTrue(graph.origins.contains { $0.className == "Reading" || $0.className == "Legacy.Reading" })
             let fields = graph.nodes.values.compactMap { node -> GraphiteIRField? in
                 if case .field(let field)? = node.kind { return field }
@@ -221,7 +235,8 @@ final class FrontendTests: XCTestCase {
     var ir: DecodedIR { Self.ir }
 
     func testHeaderTrailerAndSummary() throws {
-        XCTAssertEqual(ir.header.schemaVersion, 1)
+        XCTAssertEqual(ir.header.schemaVersion, irDatasetVersion)
+        XCTAssertEqual(ir.header.requiredCapabilities, [irDatasetCapability])
         XCTAssertEqual(ir.header.language, "swift")
         XCTAssertEqual(ir.header.frontend.name, frontendName)
         XCTAssertEqual(ir.header.frontend.version, frontendVersion)

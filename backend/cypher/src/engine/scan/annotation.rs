@@ -93,7 +93,12 @@ pub(super) fn cannot_match(
     ex.cancel.check()?;
     // Check the complete subtree first: an absent key later in a conjunction
     // should avoid the arena search of an earlier, dictionary-present key.
-    if keys_cannot_match(ex, source, tree)? {
+    if ex
+        .graph(source)
+        .strings()
+        .try_canonical_dictionary(|| ex.cancel.integrity_checkpoint())?
+        && keys_cannot_match(ex, source, tree)?
+    {
         return Ok(true);
     }
     match tree {

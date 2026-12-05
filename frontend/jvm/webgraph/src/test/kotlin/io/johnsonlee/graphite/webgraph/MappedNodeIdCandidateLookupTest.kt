@@ -55,7 +55,7 @@ class MappedNodeIdCandidateLookupTest {
         withGraph(poisoned, beforeLoad = { directory ->
             // Two header ints, then node ID and tag precede the StringConstant's string-table ID.
             // Keep the persisted type/ID indexes valid while making node materialization fail.
-            RandomAccessFile(directory.resolve("graph.nodedata").toFile(), "rw").use { file ->
+            RandomAccessFile(directory.graphFile("graph.nodedata").toFile(), "rw").use { file ->
                 file.seek(2L * Int.SIZE_BYTES + Int.SIZE_BYTES + 1)
                 file.writeInt(Int.MAX_VALUE)
             }
@@ -66,7 +66,7 @@ class MappedNodeIdCandidateLookupTest {
             ))
             assertEquals(emptyList(), candidates.toList())
             assertEquals(1, work)
-            assertFailsWith<IndexOutOfBoundsException> { graph.node(NodeId(7)) }
+            assertFailsWith<io.johnsonlee.graphite.graph.GraphIntegrityException> { graph.node(NodeId(7)) }
         }
     }
 

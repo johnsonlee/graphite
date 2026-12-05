@@ -1,0 +1,43 @@
+{
+  "note": "Exact differing method and source-line extracts from byte-identical producer classes; totals are original full-report LINE totals, not excerpt counts. Not complete gate artifacts.",
+  "run": 46569784435,
+  "source": "7ac869ff48b7655d3c6df4687b4c65d6cc225a11",
+  "origins": {
+    "windows": {
+      "artifactId": 15450526404,
+      "xmlSha256": "8fcc205789e322ef82910572915bd9fbcf1a7e381c1931429726e8aa24bdb967"
+    },
+    "macos": {
+      "artifactId": 15450016710,
+      "xmlSha256": "0e373ab6e371cb54d9d008206d39aae8eaf0cd88f4edb7f759d1ffae747d29eb"
+    }
+  },
+  "observed": {
+    "windows": {
+      "classes": {
+        "io/johnsonlee/graphite/webgraph/SpoolingFactBuildSession": [
+          [
+            "compare",
+            "(Ljava/lang/Object;Ljava/lang/Object;)I",
+            null
+          ]
+        ]
+      },
+      "lines": [
+        [
+          "io/johnsonlee/graphite/webgraph",
+          "FactBuildSession.kt",
+          "162"
+        ]
+      ],
+      "total": 10652
+    },
+    "macos": {
+      "classes": {
+        "io/johnsonlee/graphite/webgraph/SpoolingFactBuildSession": []
+      },
+      "lines": [],
+      "total": 10651
+    }
+  }
+}

@@ -31,12 +31,16 @@ internal fun <T : Node> MappedGraphContext.lookupStringPropertyDisjunction(
     type: Class<T>,
     predicates: List<StringPropertyPredicate>,
     limit: Int,
-    workConsumer: GraphWorkConsumer?
+    workConsumer: GraphWorkConsumer?,
+    check: (() -> Unit)? = null
 ): Sequence<T>? =
     when {
         predicates.isEmpty() || predicates.any { !supportsRawStringProperty(type, it.property) } -> null
         limit <= 0 -> emptySequence()
-        else -> StringDisjunctionRequest(this, type, predicates, limit, workConsumer).lookup()
+        else -> {
+            if (check != null && !supportsCheckedStringColumns(type, check)) null
+            else StringDisjunctionRequest(this, type, predicates, limit, workConsumer, check).lookup()
+        }
     }
 
 /** Keeps raw, persisted, mapped and generic fallbacks in their declared preference order. */
@@ -45,7 +49,8 @@ private class StringDisjunctionRequest<T : Node>(
     private val type: Class<T>,
     private val predicates: List<StringPropertyPredicate>,
     private val limit: Int,
-    private val workConsumer: GraphWorkConsumer?
+    private val workConsumer: GraphWorkConsumer?,
+    private val check: (() -> Unit)?
 ) {
     fun lookup(): Sequence<T>? = callSiteLookup() ?: fallback()
 
@@ -57,7 +62,7 @@ private class StringDisjunctionRequest<T : Node>(
 
     private fun preferredRaw(): Sequence<T>? =
         if (workConsumer is PreferredRawGraphWorkBatchConsumer) {
-            context.serialRawCallSiteStringDisjunction(type, predicates, limit, workConsumer)
+            context.serialRawCallSiteStringDisjunction(type, predicates, limit, workConsumer, check)
         } else null
 
     private fun preferredPersisted(): Sequence<T>? {
@@ -80,6 +85,7 @@ private class StringDisjunctionRequest<T : Node>(
                     context.loadPersistedCallSiteStringIndexIfAvailable(type, checkNotNull(workConsumer))
                 } else null
         val view = if (index == null) context.mappedCallSiteStringIndexView(workConsumer) else null
+        if (index != null || view != null) check?.let { context.supportsCheckedStringColumns(type, it) }
         val exact =
             if (workConsumer is SplitGraphWorkBatchConsumer) {
                 index?.exactMatchingStringIds(predicates, workConsumer) ?: view?.exactMatchingStringIds(predicates, workConsumer)
@@ -88,8 +94,8 @@ private class StringDisjunctionRequest<T : Node>(
         else {
             exactLookup(view, exact)
                 ?: index?.let(::indexed)
-                ?: context.parallelRawCallSiteStringDisjunction(type, predicates, limit, workConsumer)
-                ?: context.serialRawCallSiteStringDisjunction(type, predicates, limit, workConsumer)
+                ?: context.parallelRawCallSiteStringDisjunction(type, predicates, limit, workConsumer, check = check)
+                ?: context.serialRawCallSiteStringDisjunction(type, predicates, limit, workConsumer, check)
         }
     }
 
@@ -108,7 +114,7 @@ private class StringDisjunctionRequest<T : Node>(
                 limit,
                 workConsumer,
                 exact,
-                view?.exactMatchesCanFillLimit(predicates, exact, limit, workConsumer) == true)
+                view?.exactMatchesCanFillLimit(predicates, exact, limit, workConsumer) == true, check)
     }
 
     private fun indexed(index: MappedCallSiteStringIndex): Sequence<T> {
@@ -116,21 +122,25 @@ private class StringDisjunctionRequest<T : Node>(
         return matchingNodes(index)
     }
 
-    private fun matchingNodes(index: MappedCallSiteStringIndex): Sequence<T> =
-        index
+    private fun matchingNodes(index: MappedCallSiteStringIndex): Sequence<T> {
+        check?.let { context.supportsCheckedStringColumns(type, it) }
+        return index
             .matchingNodeIds(predicates, workConsumer, limit)
             .mapNotNull { id -> context.node(NodeId(id)) as? CallSiteNode }
             .map(type::cast)
+    }
 
     private fun fallback(): Sequence<T>? {
         if (type == CallSiteNode::class.java &&
             context.shouldPreflightCallSitePredicates(predicates) &&
-            context.callSitePredicatesCannotMatch(predicates, workConsumer))
+            context.callSitePredicatesCannotMatch(predicates, workConsumer)) {
+            check?.let { context.supportsCheckedStringColumns(type, it) }
             return emptySequence()
-        val index = if (workConsumer !is SerialGraphWorkBatchConsumer) context.callSiteStringIndex(type, workConsumer) else null
+        }
+        val index = if (workConsumer !is SerialGraphWorkBatchConsumer) context.callSiteStringIndex(type, workConsumer, check) else null
         return index?.let(::matchingNodes)
             ?: if (context.prefersSerialStringPropertyDisjunction(type, predicates)) null
-            else context.scanStringPropertyDisjunction(type, predicates, limit, workConsumer)
+            else context.scanStringPropertyDisjunction(type, predicates, limit, workConsumer, check)
     }
 }
 
@@ -139,7 +149,8 @@ private fun <T : Node> MappedGraphContext.scanStringPropertyDisjunction(
     type: Class<T>,
     predicates: List<StringPropertyPredicate>,
     limit: Int,
-    workConsumer: GraphWorkConsumer?
+    workConsumer: GraphWorkConsumer?,
+    check: (() -> Unit)?
 ): Sequence<T> = sequence {
     val accounting = BufferedGraphWorkConsumer(workConsumer)
     val sharedStates = mutableMapOf<StringPredicateKey, ByteArray>()
@@ -156,11 +167,13 @@ private fun <T : Node> MappedGraphContext.scanStringPropertyDisjunction(
                 checkThreadInterrupted { CancellationException(MAPPED_STRING_PROPERTY_SCAN_INTERRUPTED) }
             }
             accounting.consume()
+            check?.let { validatePostingFrame(nodeId, it) }
             val matches =
                 predicates.indices.any { index ->
                     val predicate = predicates[index]
                     val stringId = rawStringPropertyIndex(nodeId, type, predicate.property) ?: return@any false
                     val states = matchStates[index]
+                    integrity(stringId in states.indices) { "String reference $stringId outside dictionary of size ${states.size}" }
                     when (states[stringId]) {
                         RAW_STRING_MATCH -> true
                         RAW_STRING_MISS -> false
@@ -191,7 +204,8 @@ internal fun <T : Node> MappedGraphContext.serialRawCallSiteStringDisjunction(
     type: Class<T>,
     predicates: List<StringPropertyPredicate>,
     limit: Int,
-    workConsumer: GraphWorkConsumer?
+    workConsumer: GraphWorkConsumer?,
+    check: (() -> Unit)? = null
 ): Sequence<T>? {
     if (type != CallSiteNode::class.java || limit == Int.MAX_VALUE || workConsumer !is SerialGraphWorkBatchConsumer) return null
     return sequence {
@@ -213,6 +227,7 @@ internal fun <T : Node> MappedGraphContext.serialRawCallSiteStringDisjunction(
                     checkThreadInterrupted { CancellationException(MAPPED_STRING_PROPERTY_SCAN_INTERRUPTED) }
                 }
                 accounting.consume()
+                check?.let { validatePostingFrame(nodeId, it) }
                 var matched = false
                 withRawCallSiteStringIds(nodeId) { callerClass, callerName, calleeClass, calleeName ->
                     var predicateIndex = 0

@@ -4,7 +4,7 @@
 Volatile fields (timestamps, absolute paths) are normalised before comparison.
 """
 import json, os, sys, urllib.request, urllib.error, urllib.parse
-from parity_schema import legacy_schema_pair
+from parity_schema import FACTS_PATH, declared_operations, facts_path_item, legacy_schema_pair, load_schema, same_schema
 
 KOTLIN = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:18081"
 RUST = sys.argv[2] if len(sys.argv) > 2 else "http://localhost:18080"
@@ -401,6 +401,7 @@ def check_content_type(method, path, label):
         failures.append((f"{label} [content-type]", "differs", str(k), str(r)))
 
 
+openapi_aliases = {}
 for method, path, body in CASES:
     ks, kb = fetch(KOTLIN, method, path, body)
     rs, rb = fetch(RUST, method, path, body)
@@ -412,8 +413,9 @@ for method, path, body in CASES:
         continue
     if path in ("/openapi.json", "/swagger.json"):
         try:
+            openapi_aliases[path] = (load_schema(kb), load_schema(rb))
             kj, rj = legacy_schema_pair(kb, rb, RUST_ONLY_PATHS)
-            same = kj == rj
+            same = same_schema(kj, rj)
             kd, rd = json.dumps(kj, sort_keys=True)[:400], json.dumps(rj, sort_keys=True)[:400]
         except ValueError as error:
             failed += 1
@@ -433,6 +435,13 @@ for method, path, body in CASES:
     else:
         failed += 1
         failures.append((label, "body differs", kd, rd))
+
+if ("/openapi.json" in openapi_aliases
+        and same_schema(openapi_aliases["/openapi.json"], openapi_aliases.get("/swagger.json"))):
+    passed += 1
+else:
+    failed += 1
+    failures.append(("OpenAPI aliases", "each server must return its own identical document for both aliases", "", ""))
 
 # Registry mutation, last: these change server state. A graph is loaded under a fresh
 # id, described, replaced, then unloaded, and both servers must agree at every step --
@@ -576,10 +585,11 @@ def check_metrics():
     rf, rser = parse_exposition(rb)
     own = lambda d: {n: v for n, v in d.items() if n.startswith("graphite_")}
     kf, rf = own(kf), own(rf)
-    # Graph-serving gauges the Rust server exports and the Kotlin server never did.
+    # Native graph, facts-admission and MCP metrics have no Kotlin counterpart.
     # They are required of the Rust server and left out of the family comparison; a
     # new graphite_* family on either side that is not listed here still fails it.
-    rust_only = {"graphite_graphs_loaded", "graphite_graph_nodes",
+    rust_only = {"graphite_facts_queries_active", "graphite_facts_queries_rejected_total",
+                 "graphite_facts_queries_completed_total", "graphite_graphs_loaded", "graphite_graph_nodes",
                  "graphite_graph_edges", "graphite_graph_mapped_bytes",
                  "graphite_mcp_requests_total", "graphite_mcp_tool_duration_seconds",
                  "graphite_mcp_tool_duration_seconds_max",
@@ -687,6 +697,44 @@ def check_schema():
             failures.append((f"GET /api/graphs/app/schema: {label}", "differs", "", json.dumps(one)[:300]))
 
 check_schema()
+
+
+# The JVM exposes neither the native fact route nor its OpenAPI declaration.
+FACT_CASES = [
+    ("POST", FACTS_PATH, json.dumps({"graphs": [graph], "legacy": True, "operation": {"kind": "inventory"}}))
+    for graph in ("app", "missing")
+]
+
+
+def check_facts():
+    global passed, failed
+    for method, path, body in FACT_CASES:
+        graph = json.loads(body)["graphs"][0]
+        ks, kb = fetch(KOTLIN, method, path, body)
+        rs, rb = fetch(RUST, method, path, body)
+        try:
+            data = json.loads(rb)
+            if graph == "missing":
+                valid = rs == 404 and same_schema(data, {
+                    "code": "facts_graph_not_loaded", "graph": graph, "execution_complete": False,
+                })
+            else:
+                entry, = data["inventories"]
+                families = [f["definition"]["id"] for f in entry["inventory"]["families"]]
+                valid = (rs == 200 and data["execution_complete"] is True and data["payloads_validated"] is False
+                         and entry["graph"] == graph and entry["generation"] > 0
+                         and {"namespace": "graphite.legacy.node", "name": "CallSiteNode", "version": "1"} in families)
+        except (TypeError, KeyError, ValueError):
+            valid = False
+        content = seen_headers.get((RUST, method, path), {}).get("content-type", "").split(";")[0].strip()
+        if ks == 404 and valid and content == "application/json":
+            passed += 1
+        else:
+            failed += 1
+            failures.append((f"{method} {path} inventory {graph}", f"kotlin {ks}, rust {rs}", kb[:300], rb[:300]))
+
+
+check_facts()
 
 
 # Query-service routes the Rust server adds (paging, hierarchy, capabilities): the Kotlin
@@ -850,14 +898,10 @@ def spec_coverage():
     import re
     spec_path = os.path.join(ROOT, "backend/explore/src/openapi.json")
     spec = json.load(open(spec_path))
-    declared = {
-        (m.upper(), path)
-        for path, ops in spec["paths"].items()
-        for m in ops
-        if m.lower() in ("get", "post", "put", "delete", "patch", "head")
-    }
+    spec["paths"][FACTS_PATH] = facts_path_item()
+    declared = declared_operations(spec["paths"])
     exercised = set()
-    for m, path, _ in CASES + [(m, p, b) for m, p, b in CASES_MUTATING] + SCHEMA_CASES + SERVICE_CASES:
+    for m, path, _ in CASES + [(m, p, b) for m, p, b in CASES_MUTATING] + SCHEMA_CASES + FACT_CASES + SERVICE_CASES:
         p = path.split("?")[0]
         p = re.sub(r"/node/[^/]+", "/node/{id}", p)
         p = re.sub(r"/api/graphs/[^/]+/resources/.+", "/api/graphs/{graphId}/resources/{path}", p)

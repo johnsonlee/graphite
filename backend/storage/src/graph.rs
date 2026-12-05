@@ -10,9 +10,9 @@ use crate::metadata::{
     BranchComparison, ClassOverview, Comparisons, Metadata, MetadataError, Resources,
 };
 use crate::node::{
-    read_call_site_scalar_strings, read_call_site_strings, CallSiteStrings, MethodDesc, Node,
-    NodeDecodeError, NodeId, StrId, NODE_HEADER_BYTES, TAG_CALL_SITE_NODE, TAG_COUNT,
-    TAG_INT_CONSTANT,
+    read_call_site_scalar_strings, read_call_site_string, read_call_site_strings, CallSiteStrings,
+    MethodDesc, Node, NodeDecodeError, NodeId, StrId, NODE_HEADER_BYTES, TAG_CALL_SITE_NODE,
+    TAG_COUNT, TAG_INT_CONSTANT,
 };
 use crate::source::{GraphSource, SourceError};
 use crate::strings::{StringTable, StringTableError};
@@ -57,46 +57,10 @@ impl From<SourceError> for GraphError {
     }
 }
 
-/// Edge families and sub-kinds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EdgeFamily {
-    DataFlow,
-    Call,
-    Type,
-    ControlFlow,
-    Resource,
-}
-
-pub const DATAFLOW_KINDS: [&str; 9] = [
-    "ASSIGN",
-    "PARAMETER_PASS",
-    "RETURN_VALUE",
-    "FIELD_STORE",
-    "FIELD_LOAD",
-    "ARRAY_STORE",
-    "ARRAY_LOAD",
-    "CAST",
-    "PHI",
-];
-pub const TYPE_KINDS: [&str; 2] = ["EXTENDS", "IMPLEMENTS"];
-pub const CONTROL_FLOW_KINDS: [&str; 7] = [
-    "SEQUENTIAL",
-    "BRANCH_TRUE",
-    "BRANCH_FALSE",
-    "SWITCH_CASE",
-    "SWITCH_DEFAULT",
-    "EXCEPTION",
-    "RETURN",
-];
-pub const RESOURCE_KINDS: [&str; 5] =
-    ["OPENS", "LOADS", "BUNDLE_CANDIDATE", "LOOKUP", "ENUMERATES"];
-pub const RESOURCE_REL_TYPES: [&str; 5] = [
-    "RESOURCE_OPEN",
-    "RESOURCE_LOAD",
-    "RESOURCE_BUNDLE_CANDIDATE",
-    "RESOURCE_LOOKUP",
-    "RESOURCE_KEYS",
-];
+mod legacy_edges;
+mod posting_sweep;
+pub use legacy_edges::*;
+pub use posting_sweep::CheckedPostingSweep;
 
 /// A decoded edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -107,86 +71,6 @@ pub struct Edge {
     pub label: u8,
     /// Nodedata format version governing the label layout.
     pub v2: bool,
-}
-
-impl Edge {
-    #[inline]
-    pub fn family(&self) -> EdgeFamily {
-        let f = if self.v2 {
-            self.label & 0x3
-        } else {
-            self.label & 0x7
-        };
-        match f {
-            0 => EdgeFamily::DataFlow,
-            1 => EdgeFamily::Call,
-            2 => EdgeFamily::Type,
-            3 => EdgeFamily::ControlFlow,
-            _ => EdgeFamily::Resource,
-        }
-    }
-
-    /// Sub-kind ordinal (for non-Call families).
-    #[inline]
-    pub fn kind_ordinal(&self) -> usize {
-        let shift = if self.v2 { 2 } else { 3 };
-        ((self.label >> shift) & 0xF) as usize
-    }
-
-    #[inline]
-    pub fn is_virtual(&self) -> bool {
-        if self.v2 {
-            (self.label >> 6) & 1 == 1
-        } else {
-            (self.label >> 3) & 1 == 1
-        }
-    }
-
-    #[inline]
-    pub fn is_dynamic(&self) -> bool {
-        if self.v2 {
-            (self.label >> 7) & 1 == 1
-        } else {
-            (self.label >> 4) & 1 == 1
-        }
-    }
-
-    /// `kind.name` for DataFlow/Type/ControlFlow/Resource edges.
-    pub fn kind_name(&self) -> Option<&'static str> {
-        let o = self.kind_ordinal();
-        match self.family() {
-            EdgeFamily::DataFlow => DATAFLOW_KINDS.get(o).copied(),
-            EdgeFamily::Type => TYPE_KINDS.get(o).copied(),
-            EdgeFamily::ControlFlow => CONTROL_FLOW_KINDS.get(o).copied(),
-            EdgeFamily::Resource => RESOURCE_KINDS.get(o).copied(),
-            EdgeFamily::Call => None,
-        }
-    }
-
-    /// Explorer REST `type` (`DataFlow`, `Call`, ...).
-    pub fn rest_type(&self) -> &'static str {
-        match self.family() {
-            EdgeFamily::DataFlow => "DataFlow",
-            EdgeFamily::Call => "Call",
-            EdgeFamily::Type => "Type",
-            EdgeFamily::ControlFlow => "ControlFlow",
-            EdgeFamily::Resource => "Resource",
-        }
-    }
-
-    /// Cypher relationship type (`DATAFLOW`, `CALL`, ...).
-    pub fn rel_type(&self) -> &'static str {
-        match self.family() {
-            EdgeFamily::DataFlow => "DATAFLOW",
-            EdgeFamily::Call => "CALL",
-            EdgeFamily::Type => "TYPE",
-            EdgeFamily::ControlFlow => "CONTROL_FLOW",
-            EdgeFamily::Resource => RESOURCE_REL_TYPES
-                .get(self.kind_ordinal())
-                .copied()
-                .unwrap_or("RESOURCE"),
-        }
-    }
 }
 
 /// Compressed sparse row adjacency with parallel label bytes.
@@ -250,6 +134,11 @@ impl std::ops::Deref for NodeData {
 
 pub struct Graph {
     pub dir: PathBuf,
+    source: GraphSource,
+    checked_frames: std::sync::OnceLock<crate::node::checked::PhysicalFrames>,
+    checked_node_domains: std::sync::atomic::AtomicU32,
+    checked_unique_layouts: std::sync::atomic::AtomicU32,
+    checked_posting_kinds: std::sync::atomic::AtomicU32,
     node_version: u8,
     strings: StringTable,
     nodedata: NodeData,
@@ -282,6 +171,8 @@ pub struct Graph {
     call_site_index: Option<crate::callsite_index::CallSiteStringIndex>,
     /// Per-property proof that ordered CSR postings exactly describe the matcher's
     /// node domain. First-use validation is query work; cancelled proofs are retriable.
+    query_ordered_call_site_valid: [std::sync::OnceLock<bool>; 4],
+    query_ordered_call_site_gates: [parking_lot::Mutex<()>; 4],
     ordered_call_site_valid: [std::sync::OnceLock<bool>; 4],
     /// `CallSite.ordinal` per call site, from the `graph.callsite-ordinals` sidecar; empty
     /// for a graph written before it existed.
@@ -293,6 +184,7 @@ pub struct Graph {
     /// Complete CallSite framing and in-range scalar IDs, proved on first query.
     /// Cancellation never publishes a partial validation result.
     call_site_scalar_validity: std::sync::OnceLock<bool>,
+    call_site_string_ids_validity: std::sync::OnceLock<()>,
     /// One lazily built column per entry of [`crate::columns::RAW_STRING_FIELDS`].
     string_columns: Vec<std::sync::OnceLock<crate::columns::StringColumn>>,
     /// The build's completeness evidence (`graph.completeness`), read on first use: no
@@ -316,13 +208,156 @@ pub struct CompletenessIndex {
 }
 
 impl Graph {
+    /// Replace warmed directory mappings while this graph is exclusively owned.
+    /// The captured source, not its current registration path, selects the bytes.
+    /// This does not evict file pages or promise cold backing for archives/retired sources.
+    pub fn remap_prepared_backing(&mut self) -> std::io::Result<()> {
+        if !matches!(self.source, GraphSource::CapturedDirectory(_)) {
+            return Ok(());
+        }
+        fn replacement(
+            source: &GraphSource,
+            name: &str,
+            original: &Bytes,
+        ) -> std::io::Result<Bytes> {
+            if matches!(original, Bytes::Owned(_)) {
+                return Ok(original.clone());
+            }
+            match source.scan_bytes(name) {
+                Ok(Some(bytes)) if bytes.len() == original.len() => Ok(bytes),
+                Ok(Some(_)) => Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "captured component length changed during prepared remap",
+                )),
+                Err((_, error)) if error.kind() == std::io::ErrorKind::InvalidData => Err(error),
+                // Optional mapping availability cannot invalidate retained valid bytes.
+                Ok(None) | Err(_) => Ok(original.clone()),
+            }
+        }
+        // Prepare every replacement first: a hard integrity error leaves all original bindings intact.
+        let data = replacement(&self.source, "graph.nodedata", &self.nodedata.bytes)?;
+        let offsets = replacement(&self.source, "graph.nodeoffsets", &self.node_offsets)?;
+        let index = self
+            .call_site_index
+            .as_ref()
+            .and_then(|index| index.mapped_backing())
+            .map(|bytes| replacement(&self.source, crate::callsite_index::COMPONENT, bytes))
+            .transpose()?;
+        self.nodedata = data.into();
+        if let Some(frames) = self.checked_frames.get_mut() {
+            frames.replace_retained_offsets(offsets.clone());
+        }
+        self.node_offsets = offsets;
+        if let Some(bytes) = index {
+            self.call_site_index
+                .as_mut()
+                .expect("prepared mapped index")
+                .replace_mapped_backing(bytes);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn proven_node_domains(&self) -> u32 {
+        self.checked_node_domains
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn publish_node_domains(&self, mask: u32) {
+        self.checked_node_domains
+            .fetch_or(mask, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn proven_unique_layouts(&self) -> u32 {
+        self.checked_unique_layouts
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn publish_unique_layouts(&self, mask: u32) {
+        self.checked_unique_layouts
+            .fetch_or(mask, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn checked_offsets(&self) -> &[u8] {
+        &self.node_offsets[8..]
+    }
+
+    pub(crate) fn retained_node_offsets(&self) -> Bytes {
+        self.node_offsets.clone()
+    }
+
+    /// A full scan may use a temporary mapping of the captured offset component.
+    /// Point lookups retain their original mapping; recovered/owned offsets and
+    /// captured-source fallbacks retain their existing backing and semantics.
+    pub(crate) fn offset_scan_bytes(&self) -> std::io::Result<Bytes> {
+        let bytes = if matches!(self.node_offsets, Bytes::Owned(_)) {
+            self.node_offsets.clone()
+        } else {
+            self.source
+                .scan_bytes("graph.nodeoffsets")
+                .map_err(|(_, error)| error)?
+                .unwrap_or_else(|| self.node_offsets.clone())
+        };
+        if bytes.len() != self.node_offsets.len()
+            || bytes.len() < 8
+            || check_header(read_i32_at(&bytes, 0), MAGIC_NODEOFFSETS).is_none()
+            || bytes[..8] != self.node_offsets[..8]
+            || self
+                .node_capacity
+                .checked_mul(8)
+                .and_then(|n| n.checked_add(8))
+                != Some(bytes.len())
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "captured offset component disagrees with loaded graph",
+            ));
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) fn published_frames(&self) -> Option<&crate::node::checked::PhysicalFrames> {
+        self.checked_frames.get()
+    }
+
+    pub(crate) fn checked_frames<E>(
+        &self,
+        check: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<&crate::node::checked::PhysicalFrames, crate::node::NodeReadError<E>> {
+        if let Some(frames) = self.checked_frames.get() {
+            return Ok(frames);
+        }
+        let frames = crate::node::checked::PhysicalFrames::build(self, check)?;
+        check().map_err(crate::node::NodeReadError::Control)?;
+        let _ = self.checked_frames.set(frames);
+        Ok(self.checked_frames.get().unwrap())
+    }
+
     /// Load a graph from its directory or from a `.graphite` container file.
     pub fn load(path: &Path) -> Result<Graph, GraphError> {
-        let dir = path.to_path_buf();
-        let src = GraphSource::open(path)?;
+        Self::load_source(GraphSource::open(path)?)
+    }
+    /// Load and retain a single publication, including files needed by lazy reads.
+    pub fn load_source(source: GraphSource) -> Result<Graph, GraphError> {
+        Self::load_source_with_read_advice(source, false)
+    }
+
+    /// Load a graph whose captured files will be fingerprinted at startup.
+    pub fn load_for_fingerprinting(path: &Path) -> Result<Graph, GraphError> {
+        Self::load_source_with_read_advice(GraphSource::open(path)?, true)
+    }
+
+    fn load_source_with_read_advice(
+        source: GraphSource,
+        advise_fact_reads: bool,
+    ) -> Result<Graph, GraphError> {
+        let src = source.into_query_source()?;
+        if advise_fact_reads {
+            src.advise_fact_reads();
+        }
+        let dir = src.location().to_owned();
         // Before anything is decoded: a file the manifest lists at another size is not the
         // file that was saved, and decoding it would answer from the wrong bytes.
-        let manifest = crate::manifest::check_sizes(&src).map_err(GraphError::Integrity)?;
+        let manifest = crate::manifest::check_sizes_checked(&src)?;
         // Same-size damage needs every byte hashed: opt in where startup time allows it.
         if crate::manifest::verify_on_load() {
             let failures = crate::manifest::verify(&src).map_err(GraphError::Integrity)?;
@@ -333,7 +368,13 @@ impl Graph {
         let io = |(path, e)| GraphError::Io(path, e);
         // Parallel-ish: strings and bvgraph are the heavy ones.
         let (strings, bv) = rayon::join(
-            || StringTable::load(&src),
+            || {
+                // This probe only decides whether to hash the initial decode.
+                // The required type-binding check still reports its own errors.
+                let shared =
+                    crate::types::DeclaredTypes::needs_shared_strings(&src).unwrap_or(false);
+                StringTable::load_with_serialized_digest(&src, shared)
+            },
             || BvGraph::load(&src, "forward"),
         );
         let strings = strings?;
@@ -345,20 +386,49 @@ impl Graph {
         }
         let node_version = check_header(read_i32_at(&nodedata, 0), MAGIC_NODEDATA)
             .ok_or(GraphError::BadHeader("graph.nodedata"))?;
-        if !(1..=3).contains(&node_version) {
+        if !(crate::io::MIN_READABLE_VERSION..=crate::io::CURRENT_FORMAT_VERSION)
+            .contains(&node_version)
+        {
             return Err(GraphError::BadVersion(node_version, "graph.nodedata"));
         }
         let node_count = read_i32_at(&nodedata, 4).max(0) as usize;
 
-        let node_offsets = src.require("graph.nodeoffsets").map_err(io)?;
-        check_header(read_i32_at(&node_offsets, 0), MAGIC_NODEOFFSETS)
-            .ok_or(GraphError::BadHeader("graph.nodeoffsets"))?;
-        let node_capacity = read_i32_at(&node_offsets, 4).max(0) as usize;
-        if node_offsets.len() < 8 + node_capacity * 8 {
-            return Err(GraphError::Integrity(format!(
-                "graph.nodeoffsets holds {} bytes for {node_capacity} node ids",
-                node_offsets.len()
-            )));
+        let node_offsets = match src.bytes("graph.nodeoffsets").map_err(io)? {
+            Some(bytes) => bytes,
+            None => {
+                if let GraphSource::Container(container) = &src {
+                    if container
+                        .manifest()?
+                        .is_some_and(|m| m.entries.contains_key("graph.nodeoffsets"))
+                    {
+                        return Err(crate::container::ContainerError::Format(
+                            src.describe("graph.nodeoffsets"),
+                            "manifest declares an offset entry missing from the archive".into(),
+                        )
+                        .into());
+                    }
+                }
+                crate::node::offsets::recover_legacy(
+                    &nodedata,
+                    node_version,
+                    bv.num_nodes(),
+                    &(),
+                    |_, _| Ok(()),
+                )
+                .map_err(|error| {
+                    GraphError::Io(src.describe("graph.nodedata"), std::io::Error::other(error))
+                })?
+            }
+        };
+        if node_offsets.len() < 8
+            || check_header(read_i32_at(&node_offsets, 0), MAGIC_NODEOFFSETS).is_none()
+        {
+            return Err(GraphError::BadHeader("graph.nodeoffsets"));
+        }
+        let node_capacity = usize::try_from(read_i32_at(&node_offsets, 4))
+            .map_err(|_| GraphError::BadHeader("graph.nodeoffsets"))?;
+        if node_capacity.checked_mul(8).and_then(|n| n.checked_add(8)) != Some(node_offsets.len()) {
+            return Err(GraphError::BadHeader("graph.nodeoffsets"));
         }
 
         let (type_index, type_index_sorted) =
@@ -399,9 +469,16 @@ impl Graph {
         // answering from a stale index would be wrong.
         let content_identity = src
             .bytes("graph.callsite-string-content.identity")
-            .ok()
-            .flatten()
-            .and_then(|b| <[u8; 32]>::try_from(&b[..]).ok());
+            .map_err(io)?
+            .map(|bytes| {
+                <[u8; 32]>::try_from(&bytes[..]).map_err(|_| {
+                    GraphError::CallSiteIndex(format!(
+                        "graph.callsite-string-content.identity must contain 32 bytes, found {}",
+                        bytes.len()
+                    ))
+                })
+            })
+            .transpose()?;
         let call_site_index = crate::callsite_index::CallSiteStringIndex::load_from(
             &src,
             strings.len(),
@@ -436,8 +513,14 @@ impl Graph {
                 .and_then(|bytes| DeclaredKeySummary::parse(&bytes, &types, &layout)),
             _ => None,
         };
+        let completeness_source = crate::completeness::bind(&src);
         let mut graph = Graph {
+            checked_frames: std::sync::OnceLock::new(),
+            checked_node_domains: std::sync::atomic::AtomicU32::new(0),
+            checked_unique_layouts: std::sync::atomic::AtomicU32::new(0),
+            checked_posting_kinds: std::sync::atomic::AtomicU32::new(0),
             dir,
+            source: src,
             node_version,
             strings,
             nodedata: nodedata.into(),
@@ -455,15 +538,18 @@ impl Graph {
             declared: std::sync::OnceLock::new(),
             declared_keys,
             call_site_index,
+            query_ordered_call_site_valid: std::array::from_fn(|_| std::sync::OnceLock::new()),
+            query_ordered_call_site_gates: Default::default(),
             ordered_call_site_valid: std::array::from_fn(|_| std::sync::OnceLock::new()),
             call_site_ordinals,
             property_names_in_dictionary: std::sync::OnceLock::new(),
             call_site_scalar_validity: std::sync::OnceLock::new(),
+            call_site_string_ids_validity: std::sync::OnceLock::new(),
             string_columns: (0..crate::columns::RAW_STRING_FIELDS.len())
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
             completeness: std::sync::OnceLock::new(),
-            completeness_source: crate::completeness::bind(&src),
+            completeness_source,
             manifest,
         };
         // A summary that is bound but does not describe these nodes (a partition count that is
@@ -482,7 +568,16 @@ impl Graph {
             let data = &graph.nodedata;
             let mut call_sites = ids.iter().filter_map(|&id| {
                 let off = graph.node_offset(id)?;
-                let s = read_call_site_strings(data, off);
+                // Historical postings can resolve to a replacement of another kind.
+                // This optional accelerator must decline unreadable entries, not panic
+                // before required-domain integrity admission can report the error.
+                let s = read_call_site_scalar_strings(data, off)?;
+                if [s.caller_class, s.caller_name, s.callee_class, s.callee_name]
+                    .iter()
+                    .any(|&sid| sid as usize >= graph.strings.len())
+                {
+                    return None;
+                }
                 Some((
                     id,
                     [s.caller_class, s.caller_name, s.callee_class, s.callee_name],
@@ -508,14 +603,22 @@ impl Graph {
                 let Some(bound) = self.completeness_source.as_ref().map_err(Clone::clone)? else {
                     return Ok(None);
                 };
-                Ok(bound.parse()?.map(|evidence| CompletenessIndex {
+                let Some(evidence) = bound.parse()? else {
+                    return Ok(None);
+                };
+                let mut methods_in_graph = std::collections::HashSet::new();
+                for method in &self.metadata.methods {
+                    self.validate_method_record(
+                        method,
+                        |_| true,
+                        || Ok::<_, std::convert::Infallible>(()),
+                    )
+                    .map_err(|error| error.to_string())?;
+                    methods_in_graph.insert(method.identity(&self.strings));
+                }
+                Ok(Some(CompletenessIndex {
                     evidence,
-                    methods_in_graph: self
-                        .metadata
-                        .methods
-                        .iter()
-                        .map(|m| m.identity(&self.strings))
-                        .collect(),
+                    methods_in_graph,
                 }))
             })
             .as_ref()
@@ -534,9 +637,7 @@ impl Graph {
         if let Some(manifest) = &self.manifest {
             return manifest.entries.keys().cloned().collect();
         }
-        let Ok(src) = GraphSource::open(&self.dir) else {
-            return Vec::new();
-        };
+        let src = &self.source;
         crate::container::REQUIRED_ENTRIES
             .iter()
             .chain(crate::container::OPTIONAL_ENTRIES.iter())
@@ -564,7 +665,18 @@ impl Graph {
         offset: usize,
         limit: usize,
         visit: &mut impl FnMut() -> Result<(), E>,
-    ) -> Result<Option<(Vec<HierarchyEntry>, bool)>, E> {
+    ) -> Result<Option<(Vec<HierarchyEntry>, bool)>, crate::node::NodeReadError<E>> {
+        let checked = |id: StrId| -> Result<&str, crate::node::NodeReadError<E>> {
+            self.metadata_string(id).map_err(|error| match error {
+                crate::node::NodeReadError::Invalid { node, reason } => {
+                    crate::node::NodeReadError::Invalid { node, reason }
+                }
+                crate::node::NodeReadError::Unsupported { node, reason } => {
+                    crate::node::NodeReadError::Unsupported { node, reason }
+                }
+                crate::node::NodeReadError::Control(never) => match never {},
+            })
+        };
         let (pairs, index) = if subtypes {
             (&self.metadata.subtypes, &self.metadata.subtypes_index)
         } else {
@@ -578,8 +690,8 @@ impl Graph {
             .chain(self.metadata.supertypes.iter())
         {
             for id in std::iter::once(key).chain(values.iter()) {
-                visit()?;
-                if self.strings.get(*id as usize) == root {
+                visit().map_err(crate::node::NodeReadError::Control)?;
+                if checked(*id)? == root {
                     root_id = Some(*id);
                     break 'lookup;
                 }
@@ -597,7 +709,8 @@ impl Graph {
             for parent in &level {
                 if let Some(&i) = index.get(parent) {
                     for child in &pairs[i].1 {
-                        visit()?;
+                        visit().map_err(crate::node::NodeReadError::Control)?;
+                        checked(*child)?;
                         if seen.insert(*child) {
                             next.push((*child, *parent));
                         }
@@ -634,14 +747,17 @@ impl Graph {
     /// The analysis status of `method` (see `AnalysisStatus` in the JVM core): whether the
     /// graph holds everything its body produces, and if not, why. `None` without evidence.
     pub fn analysis_status(&self, method: &MethodDesc) -> Result<Option<&'static str>, String> {
-        Ok(self.completeness()?.map(|index| {
-            let identity = method.identity(&self.strings);
-            index.evidence.status_of(
-                self.strings.get(method.declaring_class as usize),
-                &identity,
-                index.methods_in_graph.contains(&identity),
-            )
-        }))
+        let Some(index) = self.completeness()? else {
+            return Ok(None);
+        };
+        self.validate_method_record(method, |_| true, || Ok::<_, std::convert::Infallible>(()))
+            .map_err(|error| error.to_string())?;
+        let identity = method.identity(&self.strings);
+        Ok(Some(index.evidence.status_of(
+            self.strings.get(method.declaring_class as usize),
+            &identity,
+            index.methods_in_graph.contains(&identity),
+        )))
     }
 
     /// Why the dispatch of the call on a function value `id` is incomplete, if it is.
@@ -944,10 +1060,200 @@ impl Graph {
     pub fn validated_ordered_call_site<E>(
         &self,
         property: usize,
-        mut poll: impl FnMut() -> Result<(), E>,
+        poll: impl FnMut() -> Result<(), E>,
     ) -> Result<Option<&crate::callsite_index::CallSiteStringIndex>, E> {
+        let mut poll = poll;
+        self.validate_ordered_call_site::<false, false, E>(property, |_| poll())
+    }
+
+    /// Query index proof validates only the indexed property, plus required framing
+    /// and exact domain coverage. It never grants whole-record scalar authority.
+    pub fn query_ordered_call_site<E>(
+        &self,
+        property: usize,
+        poll: impl FnMut() -> Result<(), E>,
+        integrity: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<&crate::callsite_index::CallSiteStringIndex>, E> {
+        self.query_ordered_call_site_with::<false, E>(property, poll, integrity)
+    }
+
+    /// Inspect the exact selected-property proof without starting validation.
+    pub fn query_ordered_call_site_proven(&self, property: usize) -> bool {
+        self.query_ordered_call_site_valid
+            .get(property)
+            .is_some_and(|slot| slot.get() == Some(&true))
+    }
+
+    /// Share the exact graph and property proof across concurrent requests.
+    /// Polling must permit fewer work checks on reuse. Neither callback may
+    /// re-enter this method for the same graph and property.
+    pub fn coordinated_query_ordered_call_site<E>(
+        &self,
+        property: usize,
+        poll: impl FnMut() -> Result<(), E>,
+        integrity: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<&crate::callsite_index::CallSiteStringIndex>, E> {
+        self.query_ordered_call_site_with::<true, E>(property, poll, integrity)
+    }
+
+    /// Check multiple selected indexes using one read of certified CallSite
+    /// scalars. A busy property or a layout outside this path leaves it to the
+    /// single-property readers. Ordinary work budgets still use those readers.
+    pub fn try_shared_ordered_call_site_checks<E>(
+        &self,
+        fields: [bool; 4],
+        mut poll: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        const MAX_SCRATCH_BYTES: usize = 4 * 1024 * 1024;
+
         poll()?;
-        let Some(slot) = self.ordered_call_site_valid.get(property) else {
+        let pending = std::array::from_fn::<_, 4, _>(|field| {
+            fields[field] && self.query_ordered_call_site_valid[field].get() != Some(&true)
+        });
+        let count = pending.iter().filter(|&&required| required).count();
+        if count < 2 {
+            return Ok(count == 0);
+        }
+        if !(self.call_site_string_ids_validity.get().is_some()
+            || self.call_site_scalars_certified())
+            || self.proven_dense_posting_tags().is_none()
+            || !self.ids_by_tag_sorted(TAG_CALL_SITE_NODE)
+        {
+            return Ok(false);
+        }
+        let Some(index) = self.call_site_index.as_ref() else {
+            return Ok(false);
+        };
+        let ids = self.ids_by_tag(TAG_CALL_SITE_NODE);
+        let (Some(&first), Some(&last)) = (ids.first(), ids.last()) else {
+            return Ok(false);
+        };
+        let span = (last - first) as usize + 1;
+        let bytes = span
+            .saturating_mul(std::mem::size_of::<u32>())
+            .saturating_add(ids.len().saturating_mul(std::mem::size_of::<[u32; 4]>()));
+        if ids.len() != index.call_site_count() || bytes > MAX_SCRATCH_BYTES {
+            return Ok(false);
+        }
+
+        let mut properties = pending
+            .into_iter()
+            .enumerate()
+            .filter_map(|(field, required)| required.then_some(field));
+        let leader = properties.next().expect("multiple pending properties");
+        let Some(guard) = self.query_ordered_call_site_gates[leader].try_lock() else {
+            return Ok(false);
+        };
+        let mut leader_guard = Some(guard);
+        if self.query_ordered_call_site_valid[leader].get() == Some(&false)
+            || !self.strings.try_canonical_dictionary(&mut poll)?
+        {
+            return Ok(false);
+        }
+
+        let mut ordinal_by_id = Vec::new();
+        let mut values = Vec::new();
+        if ordinal_by_id.try_reserve_exact(span).is_err()
+            || values.try_reserve_exact(ids.len()).is_err()
+        {
+            return Ok(false);
+        }
+        ordinal_by_id.resize(span, u32::MAX);
+        for (ordinal, &id) in ids.iter().enumerate() {
+            if ordinal & 1023 == 0 {
+                poll()?;
+            }
+            let Some(fields) = self.call_site_strings(id) else {
+                return Ok(false);
+            };
+            ordinal_by_id[(id - first) as usize] = ordinal as u32;
+            values.push([
+                fields.caller_class,
+                fields.caller_name,
+                fields.callee_class,
+                fields.callee_name,
+            ]);
+        }
+        for field in std::iter::once(leader).chain(properties) {
+            let slot = &self.query_ordered_call_site_valid[field];
+            let Some(_guard) = leader_guard
+                .take()
+                .or_else(|| self.query_ordered_call_site_gates[field].try_lock())
+            else {
+                return Ok(false);
+            };
+            match slot.get() {
+                Some(true) => continue,
+                Some(false) => return Ok(false),
+                None => {}
+            }
+            let mut visited = 0;
+            let valid = index.validate_property(field, |id, sid| {
+                if visited & 1023 == 0 {
+                    poll()?;
+                }
+                visited += 1;
+                let actual = id
+                    .checked_sub(first)
+                    .and_then(|offset| ordinal_by_id.get(offset as usize))
+                    .and_then(|&ordinal| values.get(ordinal as usize));
+                Ok::<_, E>(actual.is_some_and(|fields| fields[field] == sid))
+            })? && visited == ids.len();
+            poll()?;
+            let _ = slot.set(valid);
+            if !valid {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn query_ordered_call_site_with<const COORDINATED: bool, E>(
+        &self,
+        property: usize,
+        mut poll: impl FnMut() -> Result<(), E>,
+        mut integrity: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<&crate::callsite_index::CallSiteStringIndex>, E> {
+        self.validate_ordered_call_site::<true, COORDINATED, E>(property, |only| {
+            if only {
+                integrity()
+            } else {
+                poll()
+            }
+        })
+    }
+
+    #[inline]
+    fn lock_query_ordered_call_site<E>(
+        &self,
+        property: usize,
+        mut poll: impl FnMut() -> Result<(), E>,
+    ) -> Result<parking_lot::MutexGuard<'_, ()>, E> {
+        let gate = &self.query_ordered_call_site_gates[property];
+        if let Some(guard) = gate.try_lock() {
+            return Ok(guard);
+        }
+        loop {
+            let guard = gate.try_lock_for(std::time::Duration::from_millis(10));
+            poll()?;
+            if let Some(guard) = guard {
+                return Ok(guard);
+            }
+        }
+    }
+
+    fn validate_ordered_call_site<const SELECTED: bool, const COORDINATED: bool, E>(
+        &self,
+        property: usize,
+        mut poll: impl FnMut(bool) -> Result<(), E>,
+    ) -> Result<Option<&crate::callsite_index::CallSiteStringIndex>, E> {
+        poll(false)?;
+        let Some(slot) = (if SELECTED {
+            &self.query_ordered_call_site_valid
+        } else {
+            &self.ordered_call_site_valid
+        })
+        .get(property) else {
             return Ok(None);
         };
         let Some(index) = self.call_site_index.as_ref() else {
@@ -956,7 +1262,16 @@ impl Graph {
         if let Some(valid) = slot.get() {
             return Ok(valid.then_some(index));
         }
-        if !self.strings.try_canonical_dictionary(&mut poll)? {
+        let _proof_guard = if COORDINATED {
+            let guard = self.lock_query_ordered_call_site(property, || poll(false))?;
+            if let Some(valid) = slot.get() {
+                return Ok(valid.then_some(index));
+            }
+            Some(guard)
+        } else {
+            None
+        };
+        if !self.strings.try_canonical_dictionary(|| poll(false))? {
             let _ = slot.set(false);
             return Ok(None);
         }
@@ -965,58 +1280,139 @@ impl Graph {
             let _ = slot.set(false);
             return Ok(None);
         }
-        for (at, pair) in ids.windows(2).enumerate() {
-            if at & 1023 == 0 {
-                poll()?;
+        let dense = self
+            .proven_dense_posting_tags()
+            .filter(|_| self.ids_by_tag_sorted(TAG_CALL_SITE_NODE));
+        if dense.is_some() {
+            // Complete one-to-one membership makes the sorted list strict.
+            for _ in (1..ids.len()).step_by(1024) {
+                poll(false)?;
             }
-            if pair[0] >= pair[1] {
-                let _ = slot.set(false);
-                return Ok(None);
+        } else {
+            for (at, pair) in ids.windows(2).enumerate() {
+                if at & 1023 == 0 {
+                    poll(false)?;
+                }
+                if pair[0] >= pair[1] {
+                    let _ = slot.set(false);
+                    return Ok(None);
+                }
             }
         }
-        let mut seen = vec![0u64; self.node_capacity.div_ceil(64)];
+        // Reuse only an already completed proof for this immutable graph. Do not
+        // start another domain scan merely to make ordered validation cheaper.
+        let scalar_certified = self.call_site_scalars_certified()
+            || (SELECTED && self.call_site_string_ids_validity.get().is_some());
+        let dense = dense.filter(|_| scalar_certified);
+        let mut seen = if dense.is_some() {
+            Vec::new()
+        } else {
+            vec![0u64; self.node_capacity.div_ceil(64)]
+        };
+        let frames = if scalar_certified || ids.is_empty() {
+            None
+        } else {
+            self.call_site_proof_frames(&mut || poll(true))?
+        };
+        if dense.is_some() {
+            // Retain the expected-membership walk's checkpoints.
+            for _ in (0..ids.len()).step_by(1024) {
+                poll(false)?;
+            }
+        } else if scalar_certified {
+            // The scalar proof covers the type index, not arbitrary CSR postings.
+            // In this mode bits mean expected and not yet visited; membership
+            // must be established before using the unchecked framing reader.
+            for (at, &id) in ids.iter().enumerate() {
+                if at & 1023 == 0 {
+                    poll(false)?;
+                }
+                if id as usize >= self.node_capacity {
+                    poll(false)?;
+                    let _ = slot.set(false);
+                    return Ok(None);
+                }
+                seen[id as usize / 64] |= 1u64 << (id % 64);
+            }
+        }
         let mut visited = 0usize;
         let mut valid = index.validate_property(property, |id, sid| {
             if visited & 1023 == 0 {
-                poll()?;
+                poll(false)?;
             }
             visited += 1;
             if id as usize >= self.node_capacity {
                 return Ok(false);
             }
-            let word = &mut seen[id as usize / 64];
             let bit = 1u64 << (id % 64);
-            if *word & bit != 0 {
-                return Ok(false);
-            }
-            let Some(fields) = self.call_site_scalar_strings(id) else {
-                return Ok(false);
+            let word = if let Some((first, tags)) = dense {
+                let tag = (id as usize).checked_sub(first).and_then(|i| tags.get(i));
+                if tag != Some(&TAG_CALL_SITE_NODE) {
+                    return Ok(false);
+                }
+                None
+            } else {
+                let word = &mut seen[id as usize / 64];
+                if (*word & bit != 0) != scalar_certified {
+                    return Ok(false);
+                }
+                Some(word)
             };
-            // Ordered reads skip losing rows, including their other safe scalar
-            // projections. Every raw field must therefore be a valid dictionary
-            // reference, not only the field supplying this index's sort key.
-            // On failure the caller keeps the original row evaluator and its
-            // encounter-ordered malformed-input panic/error behavior.
-            let fields = [
-                fields.caller_class,
-                fields.caller_name,
-                fields.callee_class,
-                fields.callee_name,
-            ];
-            if fields
-                .iter()
-                .any(|field| *field as usize >= self.strings.len())
-                || fields[property] != sid
-            {
+            let matches = if scalar_certified {
+                self.node_offset(id).is_some_and(|offset| {
+                    self.nodedata[offset + 4] == TAG_CALL_SITE_NODE
+                        && read_call_site_string(&self.nodedata, offset, property) == sid
+                })
+            } else {
+                let Some(frames) = frames else {
+                    return Ok(false);
+                };
+                let fields = if SELECTED {
+                    frames.call_site_framed_scalars(self, id, &mut || poll(true))?
+                } else {
+                    frames.call_site_scalars(self, id, &mut || poll(true))?
+                };
+                let Some(fields) = fields else {
+                    return Ok(false);
+                };
+                let fields = [
+                    fields.caller_class,
+                    fields.caller_name,
+                    fields.callee_class,
+                    fields.callee_name,
+                ];
+                // Selected queries require their sort key. Legacy admission
+                // also checks the other raw CallSite projections.
+                let in_range = if SELECTED {
+                    (fields[property] as usize) < self.strings.len()
+                } else {
+                    fields
+                        .iter()
+                        .all(|&field| (field as usize) < self.strings.len())
+                };
+                in_range && fields[property] == sid
+            };
+            if !matches {
                 return Ok(false);
             }
-            *word |= bit;
+            if let Some(word) = word {
+                if scalar_certified {
+                    *word &= !bit;
+                } else {
+                    *word |= bit;
+                }
+            }
             Ok(true)
         })?;
-        if valid {
+        if scalar_certified {
+            // Dense postings are distinct within each CSR row. Across rows,
+            // the verified scalar can equal only one row's string ID.
+            // Distinct expected members plus cardinality prove exact coverage.
+            valid &= visited == ids.len();
+        } else if valid {
             for (at, &id) in ids.iter().enumerate() {
                 if at & 1023 == 0 {
-                    poll()?;
+                    poll(false)?;
                 }
                 if id as usize >= self.node_capacity
                     || seen[id as usize / 64] & (1u64 << (id % 64)) == 0
@@ -1026,7 +1422,13 @@ impl Graph {
                 }
             }
         }
-        poll()?;
+        poll(false)?;
+        if valid && !scalar_certified && !SELECTED {
+            // Exact domain coverage and complete record validity also prove
+            // that these scalar reads succeed. Publish only after the
+            // final cancellation check; a bad CSR says nothing about that proof.
+            let _ = self.call_site_scalar_validity.set(true);
+        }
         let _ = slot.set(valid);
         Ok(valid.then_some(index))
     }
@@ -1056,6 +1458,12 @@ impl Graph {
             + self.node_offsets.len() as u64
             + index
             + self.call_site_ordinals.mapped_bytes()
+    }
+
+    /// The captured publication retained by this loaded graph, including lazy inputs.
+    #[inline]
+    pub fn source(&self) -> &GraphSource {
+        &self.source
     }
 
     /// maxNodeId + 1
@@ -1113,22 +1521,109 @@ impl Graph {
         read_call_site_scalar_strings(&self.nodedata, self.node_offset(id)?)
     }
 
-    /// Prove the complete CallSite scalar domain before a query omits later rows.
-    /// This certificate belongs to an immutable loaded graph, not its path/name.
+    /// Whether a completed proof on this graph established valid CallSite framing and
+    /// dictionary bounds for its four scalar strings. Peeking never starts a proof.
+    pub fn call_site_scalars_certified(&self) -> bool {
+        self.call_site_scalar_validity.get() == Some(&true)
+    }
+
+    fn call_site_proof_frames<E>(
+        &self,
+        check: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<&crate::node::checked::PhysicalFrames>, E> {
+        match self.checked_frames(check) {
+            Ok(frames) => Ok(Some(frames)),
+            Err(crate::node::NodeReadError::Control(error)) => Err(error),
+            // Optional proofs decline on disputed framing. The required reader
+            // retains its recovery and error order.
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Validate the four fixed CallSite string IDs against the complete dictionary.
+    /// Only an already-proven dense layout can establish complete membership here.
+    pub fn call_site_string_ids_valid<E>(
+        &self,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        check()?;
+        if self.proven_dense_posting_tags().is_none() {
+            return Ok(false);
+        }
+        if self.call_site_string_ids_validity.get().is_some() {
+            return Ok(true);
+        }
+        // Reuse the first property's existing admission gate. This proof does
+        // not call ordered validation and never publishes an ordered proof.
+        let _guard = self.lock_query_ordered_call_site(0, &mut check)?;
+        if self.call_site_string_ids_validity.get().is_some() {
+            return Ok(true);
+        }
+        let Some(frames) = self.published_frames() else {
+            return Ok(false);
+        };
+        for (at, &id) in self.ids_by_tag(TAG_CALL_SITE_NODE).iter().enumerate() {
+            if at & 1023 == 0 {
+                check()?;
+            }
+            let Some(fields) = frames.call_site_framed_scalars(self, id, &mut check)? else {
+                return Ok(false);
+            };
+            if [
+                fields.caller_class,
+                fields.caller_name,
+                fields.callee_class,
+                fields.callee_name,
+            ]
+            .iter()
+            .any(|&sid| sid as usize >= self.strings.len())
+            {
+                return Ok(false);
+            }
+        }
+        check()?;
+        let _ = self.call_site_string_ids_validity.set(());
+        Ok(true)
+    }
+
+    /// Prove complete scalar-read validity, including record references, before
+    /// a query omits later rows. This certificate belongs to an immutable loaded graph, not its path/name.
     /// A malformed record declines the optimization, keeping the eager evaluator's
     /// first-error order. An interrupted attempt publishes neither true nor false.
     pub fn call_site_scalar_records_valid<E>(
         &self,
         mut check: impl FnMut() -> Result<(), E>,
     ) -> Result<bool, E> {
-        check()?;
+        self.validate_call_site_scalar_records(|_| check())
+    }
+
+    fn validate_call_site_scalar_records<E>(
+        &self,
+        mut check: impl FnMut(bool) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        check(false)?;
         if let Some(valid) = self.call_site_scalar_validity.get() {
             return Ok(*valid);
         }
+        let ids = self.ids_by_tag(TAG_CALL_SITE_NODE);
+        let frames = if ids.is_empty() {
+            None
+        } else {
+            self.call_site_proof_frames(&mut || check(true))?
+        };
         let mut valid = true;
-        for &id in self.ids_by_tag(TAG_CALL_SITE_NODE) {
-            check()?;
-            let Some(fields) = self.call_site_scalar_strings(id) else {
+        for (at, &id) in ids.iter().enumerate() {
+            check(false)?;
+            // Another validator may have completed this immutable domain. Only a
+            // positive proof can replace the tail without changing error order.
+            if at & 1023 == 0 && self.call_site_scalars_certified() {
+                break;
+            }
+            let fields = match frames {
+                Some(frames) => frames.call_site_scalars(self, id, &mut || check(true))?,
+                None => None,
+            };
+            let Some(fields) = fields else {
                 valid = false;
                 break;
             };
@@ -1145,7 +1640,7 @@ impl Graph {
                 break;
             }
         }
-        check()?;
+        check(false)?;
         let _ = self.call_site_scalar_validity.set(valid);
         Ok(valid)
     }
@@ -1296,6 +1791,51 @@ impl Graph {
         self.comparisons.find(e.from, e.to)
     }
 
+    /// Check the independent method inventory's string references without applying
+    /// portable value limits or validating unrelated metadata families.
+    pub fn validate_method_records<E>(
+        &self,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<(), crate::node::NodeReadError<E>> {
+        use crate::node::NodeReadError;
+        check().map_err(NodeReadError::Control)?;
+        for (index, method) in self.metadata.methods.iter().enumerate() {
+            check().map_err(NodeReadError::Control)?;
+            self.validate_method_record(method, |_| true, &mut check)
+                .map_err(|error| match error {
+                    NodeReadError::Invalid { node, reason } => NodeReadError::Invalid {
+                        node,
+                        reason: format!("method metadata record {index}: {reason}"),
+                    },
+                    other => other,
+                })?;
+        }
+        check().map_err(NodeReadError::Control)
+    }
+
+    /// Validate only the descriptor fields required by a consumer, retaining ordinary
+    /// legacy string semantics rather than portable text/binding restrictions.
+    pub fn validate_method_record<E>(
+        &self,
+        method: &MethodDesc,
+        selected: impl FnMut(crate::node::MethodStringField) -> bool,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<(), crate::node::NodeReadError<E>> {
+        use crate::node::NodeReadError;
+        check().map_err(NodeReadError::Control)?;
+        method.visit_string_ids(selected, |id| {
+            check().map_err(NodeReadError::Control)?;
+            if id as usize >= self.strings.len() {
+                return Err(NodeReadError::Invalid {
+                    node: None,
+                    reason: format!("invalid method string ID {id}"),
+                });
+            }
+            Ok(())
+        })?;
+        check().map_err(NodeReadError::Control)
+    }
+
     pub fn methods(&self) -> &[MethodDesc] {
         &self.metadata.methods
     }
@@ -1443,9 +1983,7 @@ struct DeclaredState {
 
 impl DeclaredState {
     fn read(graph: &Graph) -> Result<Self, crate::types::TypeError> {
-        let src = GraphSource::open(&graph.dir)
-            .map_err(|error| crate::types::TypeError(error.to_string()))?;
-        let table = crate::types::DeclaredTypes::load_bound(&src, &graph.strings)?;
+        let table = crate::types::DeclaredTypes::load_bound(graph.source(), &graph.strings)?;
         // The writer's summary is the same function of the table and the nodes; a table that
         // reads at all and has the member counts the summary names keeps it rather than walking
         // every declaration-bearing node again. Other counts mean another table: recompute.
@@ -1490,7 +2028,7 @@ fn decode_declared_summary_node(data: &[u8], id: NodeId, tag: u8) -> Option<Node
         return None;
     }
     // The fields of each kind, in the record's order: generated from the schema.
-    let kind = crate::schema_generated::read_kind_bounded(&mut c, tag, method)?;
+    let kind = crate::node::legacy_record::read_kind_bounded(&mut c, tag, method)?;
     Some(Node { id, kind })
 }
 
@@ -2220,6 +2758,7 @@ mod call_site_validity_tests {
         let Some(graph) = fixture() else { return };
         let count = graph.ids_by_tag(TAG_CALL_SITE_NODE).len();
         assert!(count > 0);
+        assert!(graph.checked_frames(&mut || Ok::<(), ()>(())).is_ok());
         let mut checks = 0;
         let result = graph.call_site_scalar_records_valid(|| {
             checks += 1;
@@ -2239,7 +2778,10 @@ mod call_site_validity_tests {
             }),
             Ok(true)
         );
-        assert_eq!(checks, count + 2);
+        assert!(
+            checks > count + 2,
+            "cold proof includes framing/reference controls"
+        );
         checks = 0;
         assert_eq!(
             graph.call_site_scalar_records_valid(|| {
@@ -2255,9 +2797,10 @@ mod call_site_validity_tests {
 
     #[test]
     fn invalid_ids_phantoms_and_truncated_records_decline_without_panicking() {
-        for kind in 0..3 {
+        for (kind, late) in [(0, false), (1, false), (2, false), (0, true), (2, true)] {
             let Some(mut graph) = fixture() else { return };
-            let id = graph.ids_by_tag(TAG_CALL_SITE_NODE)[0];
+            let ids = graph.ids_by_tag(TAG_CALL_SITE_NODE);
+            let id = if late { *ids.last().unwrap() } else { ids[0] };
             let offset = graph.node_offset(id).unwrap();
             let mut bytes = graph.nodedata.to_vec();
             match kind {
@@ -2266,6 +2809,7 @@ mod call_site_validity_tests {
                 _ => bytes.truncate(offset + 6),
             }
             graph.nodedata = Bytes::owned(bytes).into();
+            assert!(!graph.call_site_scalars_certified());
             if kind == 0 {
                 let mut checks = 0;
                 assert_eq!(
@@ -2286,6 +2830,7 @@ mod call_site_validity_tests {
                 Ok(false)
             );
             assert_eq!(graph.call_site_scalar_validity.get(), Some(&false));
+            assert!(!graph.call_site_scalars_certified());
             let mut checks = 0;
             assert_eq!(
                 graph.call_site_scalar_records_valid(|| {
@@ -2302,3 +2847,66 @@ mod call_site_validity_tests {
 #[cfg(test)]
 #[path = "ordered_callsite_tests.rs"]
 mod ordered_callsite_tests;
+
+#[cfg(test)]
+#[path = "checked_node_tests.rs"]
+mod checked_node_tests;
+
+#[cfg(all(test, unix))]
+mod prepared_backing_tests {
+    use super::*;
+
+    #[test]
+    fn remapping_preserves_prepared_reads_and_releases_live_directory_bindings() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("graph");
+        crate::interchange::import_json(
+            &include_bytes!("../tests/fixtures/interchange-v1-nodes.json")[..],
+            &path,
+        )
+        .unwrap();
+        let mut graph = Graph::load(&path).unwrap();
+        let ok = || Ok::<(), ()>(());
+        let ids: Vec<_> = (0..crate::node::TAG_COUNT as u8)
+            .flat_map(|tag| graph.ids_by_tag(tag).iter().copied())
+            .collect();
+        let expected: Vec<_> = ids
+            .iter()
+            .map(|&id| format!("{:?}", graph.checked_node(id, ok).unwrap()))
+            .collect();
+        for property in 0..crate::callsite_index::PROPERTY_COUNT {
+            graph.validated_ordered_call_site(property, ok).unwrap();
+        }
+        let old_data = graph.nodedata.bytes.clone();
+        let old_offsets = graph.node_offsets.clone();
+        let old_index = graph
+            .call_site_index
+            .as_ref()
+            .and_then(|index| index.mapped_backing())
+            .cloned();
+        graph.remap_prepared_backing().unwrap();
+        assert_eq!(&*old_data, &*graph.nodedata.bytes);
+        assert_eq!(&*old_offsets, &*graph.node_offsets);
+        // Source-level mapping identity, not a timing or RSS assertion.
+        assert_ne!(old_data.as_ptr(), graph.nodedata.bytes.as_ptr());
+        assert_ne!(old_offsets.as_ptr(), graph.node_offsets.as_ptr());
+        if let Some(old_index) = old_index {
+            let current = graph
+                .call_site_index
+                .as_ref()
+                .unwrap()
+                .mapped_backing()
+                .unwrap();
+            assert_eq!(&*old_index, &**current);
+            assert_ne!(old_index.as_ptr(), current.as_ptr());
+        }
+        let actual: Vec<_> = ids
+            .iter()
+            .map(|&id| format!("{:?}", graph.checked_node(id, ok).unwrap()))
+            .collect();
+        assert_eq!(actual, expected);
+        for property in 0..crate::callsite_index::PROPERTY_COUNT {
+            graph.validated_ordered_call_site(property, ok).unwrap();
+        }
+    }
+}

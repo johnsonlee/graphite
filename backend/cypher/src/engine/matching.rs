@@ -8,7 +8,7 @@ use crate::eval::Evaluator;
 use crate::semantics::cypher_equals;
 use crate::value::{EdgeRef, MethodRef, NodeRef, PathValue, SourceIdx, Value};
 use crate::CypherResult;
-use graphite_storage::graph::EdgeFamily;
+use graphite_storage::graph::KNOWN_RELATIONSHIP_TYPES;
 use graphite_storage::node::TAG_COUNT;
 use graphite_storage::Edge;
 use std::sync::Arc;
@@ -69,23 +69,7 @@ pub fn rel_type_matches(types: &[String], e: &Edge) -> bool {
     if types.is_empty() {
         return true;
     }
-    let fam = e.family();
-    types.iter().any(|t| {
-        let t = t.as_str();
-        match fam {
-            EdgeFamily::DataFlow => {
-                t.eq_ignore_ascii_case("DATAFLOW") || t.eq_ignore_ascii_case("DATA_FLOW")
-            }
-            EdgeFamily::Call => t.eq_ignore_ascii_case("CALL"),
-            EdgeFamily::Type => t.eq_ignore_ascii_case("TYPE"),
-            EdgeFamily::ControlFlow => {
-                t.eq_ignore_ascii_case("CONTROL_FLOW") || t.eq_ignore_ascii_case("CONTROLFLOW")
-            }
-            EdgeFamily::Resource => {
-                t.eq_ignore_ascii_case("RESOURCE") || t.eq_ignore_ascii_case(e.rel_type())
-            }
-        }
-    })
+    types.iter().any(|t| e.matches_type(t))
 }
 
 /// True when the type list can match at least one edge family (`resolveEdgeType`).
@@ -93,23 +77,11 @@ pub fn rel_types_resolvable(types: &[String]) -> bool {
     if types.is_empty() {
         return true;
     }
-    const KNOWN: [&str; 12] = [
-        "DATAFLOW",
-        "DATA_FLOW",
-        "CALL",
-        "TYPE",
-        "CONTROL_FLOW",
-        "CONTROLFLOW",
-        "RESOURCE",
-        "RESOURCE_OPEN",
-        "RESOURCE_LOAD",
-        "RESOURCE_BUNDLE_CANDIDATE",
-        "RESOURCE_LOOKUP",
-        "RESOURCE_KEYS",
-    ];
-    types
-        .iter()
-        .any(|t| KNOWN.iter().any(|k| k.eq_ignore_ascii_case(t)))
+    types.iter().any(|t| {
+        KNOWN_RELATIONSHIP_TYPES
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(t))
+    })
 }
 
 pub struct Matcher<'a> {
@@ -196,6 +168,13 @@ impl<'a> Matcher<'a> {
         next: &mut dyn FnMut(Row, &mut MatchState) -> CypherResult<bool>,
     ) -> CypherResult<bool> {
         let first = &pattern.nodes[0];
+        if let Value::Node(node) = &cand {
+            if pattern.rels.is_empty() {
+                self.ex.reference_kind(*node)?;
+            } else {
+                self.ex.candidate_kind(*node)?;
+            }
+        }
         if !self.node_matches(&cand, first, row)? {
             return Ok(true);
         }
@@ -235,12 +214,9 @@ impl<'a> Matcher<'a> {
             if let Some(existing) = crate::semantics::short_get(row, v) {
                 let ok = match (&class, existing) {
                     (NodeClass::Method, Value::Method(_)) => true,
-                    (NodeClass::Tags(tags), Value::Node(n)) => self
-                        .ex
-                        .graph(n.source)
-                        .node_tag(n.id)
-                        .map(|t| tags.contains(&t))
-                        .unwrap_or(false),
+                    (NodeClass::Tags(tags), Value::Node(n)) => {
+                        tags.contains(&self.ex.candidate_kind(*n)?)
+                    }
                     _ => false,
                 };
                 if !ok {
@@ -268,6 +244,12 @@ impl<'a> Matcher<'a> {
             }
             NodeClass::Tags(tags) => {
                 for (si, src) in self.ex.sources.iter().enumerate() {
+                    // A missing earlier posting changes even a nonempty LIMIT prefix.
+                    // Verify membership, then validate only records consumed by the walk.
+                    src.membership(
+                        self.ex,
+                        (!first.labels.is_empty()).then_some(tags.as_slice()),
+                    )?;
                     let walk =
                         MergedWalk::new(tags.iter().map(|&tag| (tag, src.graph.ids_by_tag(tag))));
                     for (_, id) in walk {
@@ -388,10 +370,10 @@ impl<'a> Matcher<'a> {
                 next,
             );
         }
-        let edges = self.edge_iter(cur, rel.direction);
+        let edges = self.edge_iter(cur, rel.direction)?;
         for e in edges {
             self.ex.tick()?;
-            if !self.edge_ok(cur.source, &e, rel, row, state)? {
+            if !self.edge_ok(cur, &e, rel, row, state)? {
                 continue;
             }
             let tgt_id = if e.from == cur.id && rel.direction != Direction::Incoming {
@@ -512,13 +494,13 @@ impl<'a> Matcher<'a> {
                 return Ok(true);
             }
         }
-        let edges = self.edge_iter(cur, rel.direction);
+        let edges = self.edge_iter(cur, rel.direction)?;
         for e in edges {
             self.ex.tick()?;
             if path.iter().any(|p| p.edge == e) {
                 continue;
             }
-            if !self.edge_ok(cur.source, &e, rel, row, state)? {
+            if !self.edge_ok(cur, &e, rel, row, state)? {
                 continue;
             }
             let tgt_id = if e.from == cur.id && rel.direction != Direction::Incoming {
@@ -568,20 +550,27 @@ impl<'a> Matcher<'a> {
         Ok(true)
     }
 
-    // Construct both CSR slices before yielding anything. neighbors() performs
-    // the range access eagerly; Edge construction thereafter is infallible. This
+    // Check both requested row ranges before yielding; edge construction then cannot fail. This
     // preserves malformed-adjacency visibility even when the consumer stops early.
     // Keep outgoing-before-incoming order and suppress only incoming self-loops.
-    fn edge_iter(&self, n: NodeRef, dir: Direction) -> impl Iterator<Item = Edge> + '_ {
-        let g = self.ex.graph(n.source);
-        let outgoing = (dir != Direction::Incoming).then(|| g.outgoing(n.id));
-        let incoming = (dir != Direction::Outgoing).then(|| g.incoming(n.id));
-        outgoing.into_iter().flatten().chain(
+    fn edge_iter(
+        &self,
+        n: NodeRef,
+        dir: Direction,
+    ) -> CypherResult<impl Iterator<Item = Edge> + '_> {
+        let src = &self.ex.sources[n.source as usize];
+        let outgoing = (dir != Direction::Incoming)
+            .then(|| src.adjacent_edges(self.ex, n.id, false))
+            .transpose()?;
+        let incoming = (dir != Direction::Outgoing)
+            .then(|| src.adjacent_edges(self.ex, n.id, true))
+            .transpose()?;
+        Ok(outgoing.into_iter().flatten().chain(
             incoming
                 .into_iter()
                 .flatten()
                 .filter(move |e| dir != Direction::Both || e.from != e.to),
-        )
+        ))
     }
 
     /// Edges of `n` in a direction; BOTH = outgoing then incoming (skipping self-loops on the incoming side).
@@ -600,7 +589,7 @@ impl<'a> Matcher<'a> {
 
     fn edge_ok(
         &self,
-        source: SourceIdx,
+        cur: NodeRef,
         e: &Edge,
         rel: &RelPattern,
         row: &Row,
@@ -609,6 +598,12 @@ impl<'a> Matcher<'a> {
         if !rel_type_matches(&rel.types, e) {
             return Ok(false);
         }
+        let source = cur.source;
+        self.ex.reference_kind(cur)?;
+        self.ex.reference_kind(NodeRef {
+            source,
+            id: if e.from == cur.id { e.to } else { e.from },
+        })?;
         if state.is_used(source, e) {
             return Ok(false);
         }
@@ -628,15 +623,7 @@ impl<'a> Matcher<'a> {
         }
         for (k, expr) in &rel.properties {
             let expected = self.ev.eval(expr, row)?;
-            let er = EdgeRef {
-                property_id: None,
-                source,
-                edge: *e,
-            };
-            let actual = super::props::rel_property(self.ex.graph(source), er, k, None);
-            if !matches!(k.as_str(), "kind" | "virtual" | "dynamic") {
-                return Ok(false);
-            }
+            let actual = super::props::relationship_field(e, k);
             if cypher_equals(&actual, &expected) != Some(true) {
                 return Ok(false);
             }

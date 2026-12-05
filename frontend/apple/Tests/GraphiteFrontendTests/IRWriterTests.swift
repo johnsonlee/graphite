@@ -43,6 +43,9 @@ final class IRWriterTests: XCTestCase {
             case .classOrigins: return "classOrigins"
             case .enumValues: return "enumValues"
             case .artifactDependencies: return "artifactDependencies"
+            case .dataset: return "dataset"
+            case .factRecord: return "factRecord"
+            case .qualificationItem: return "qualificationItem"
             case .trailer: return "trailer"
             }
         }
@@ -109,6 +112,72 @@ final class IRWriterTests: XCTestCase {
         XCTAssertEqual(Array(data), [0xAC, 0x02])
         XCTAssertEqual(IRError.truncated.description, "IR stream is truncated")
         XCTAssertEqual(IRError.malformedLength.description, "IR stream has a malformed chunk length")
+    }
+
+    func testCanonicalTrailerCountsRemainVisibleBesideCompleteness() throws {
+        func read(_ trailer: [UInt8]) throws -> GraphiteIRTrailer {
+            // A trailer-only carrier exercises the inspection API, not full stream validation.
+            var chunk = Data([0x7a])
+            IRStream.appendVarint(UInt64(trailer.count), to: &chunk)
+            chunk.append(contentsOf: trailer)
+            var stream = Data()
+            IRStream.appendVarint(UInt64(chunk.count), to: &stream)
+            stream.append(chunk)
+            let chunks = try IRStream.chunks(of: stream)
+            return try XCTUnwrap(chunks.first).trailer
+        }
+        for count: UInt8 in [0, 1] {
+            let trailer = try read([0x30, count, 0x22, 0, 0x28, 0, 0x40, 9])
+            XCTAssertTrue(trailer.hasFactCount)
+            XCTAssertEqual(trailer.factCount, UInt64(count))
+            XCTAssertTrue(trailer.hasCompleteness)
+            XCTAssertTrue(trailer.hasQualificationCount)
+            XCTAssertTrue(trailer.unknownFields.data.suffix(2).elementsEqual([0x40, 9]))
+        }
+        XCTAssertEqual(try read([0x30, 7, 0x30, 0]).factCount, 0)
+        XCTAssertFalse(try read([0x22, 0]).hasFactCount)
+    }
+
+    func testTrailerUsesIndependentCanonicalFieldNumbers() throws {
+        var trailer = GraphiteIRTrailer()
+        trailer.completeness = GraphiteIRCompleteness()
+        trailer.qualificationCount = 0
+        trailer.factCount = 0
+        XCTAssertEqual(Array(try trailer.serializedData()), [0x22, 0, 0x28, 0, 0x30, 0])
+        let decoded = try GraphiteIRTrailer(serializedBytes: trailer.serializedData())
+        XCTAssertTrue(decoded.hasCompleteness)
+        XCTAssertTrue(decoded.hasQualificationCount)
+        XCTAssertTrue(decoded.hasFactCount)
+    }
+
+    func testQualificationFramesRequireV3AndKeepIndependentTrailerCounts() throws {
+        for version: UInt32 in [2, 3] {
+            let url = temporaryFile()
+            defer { try? FileManager.default.removeItem(at: url) }
+            var header = GraphiteIRHeader()
+            header.schemaVersion = version
+            header.requiredCapabilities = [version == 3 ? "graphite.dataset/2" : "graphite.dataset/1"]
+            let writer = try IRWriter(url: url, header: header)
+            let item = Data(#"{"kind":"run","id":"extract","source":{"kind":"inline","provenance":{}}}"#.utf8)
+            XCTAssertThrowsError(try writer.addQualification(item))
+            writer.recordCompleteness()
+            try writer.declareDataset(recordScope: "producer:records", nodeScope: "producer:nodes", spec: Data("{}".utf8))
+            if version == 3 { try writer.addQualification(item) }
+            else { XCTAssertThrowsError(try writer.addQualification(item)) }
+            try writer.finish()
+            let chunks = try IRStream.chunks(of: try Data(contentsOf: url))
+            XCTAssertEqual(chunks.last?.trailer.hasCompleteness, true)
+            XCTAssertEqual(chunks.last?.trailer.hasFactCount, true)
+            XCTAssertEqual(chunks.last?.trailer.factCount, 0)
+            XCTAssertEqual(chunks.last?.trailer.hasQualificationCount, version == 3)
+            XCTAssertEqual(chunks.last?.trailer.qualificationCount, version == 3 ? 1 : 0)
+            let frames = chunks.compactMap { chunk -> Data? in
+                if case .qualificationItem(let data) = chunk.chunk { return data }
+                return nil
+            }
+            XCTAssertEqual(frames, version == 3 ? [item] : [])
+            XCTAssertThrowsError(try writer.addQualification(item))
+        }
     }
 
     /// The header's options are a protobuf map: without deterministic ordering their bytes

@@ -13,8 +13,6 @@ import io.johnsonlee.graphite.graph.ImmutableDeclaredTypeStorage
 import io.johnsonlee.graphite.graph.MemberTypeKey
 import io.johnsonlee.graphite.graph.MethodTypes
 
-private const val GENERIC_TYPE_PROPERTY = "generic_type"
-private const val TYPE_INFO_PROPERTY = "type_info"
 private const val GENERIC_PARAMETER_TYPES_PROPERTY = "generic_parameter_types"
 private const val PARAMETER_TYPE_INFO_PROPERTY = "parameter_type_info"
 private const val TYPE_PARAMETERS_PROPERTY = "type_parameters"
@@ -40,7 +38,7 @@ object DeclaredTypeProperties {
     // Asked for every property read of every node: the instance check first, then two
     // comparisons, not a list search.
     fun isNodeProperty(node: Node, property: String): Boolean =
-        supportsNode(node) && (property == GENERIC_TYPE_PROPERTY || property == TYPE_INFO_PROPERTY)
+        supportsDeclaredNodeProperties(node) && (property == GENERIC_TYPE_PROPERTY || property == TYPE_INFO_PROPERTY)
 
     fun hasNodeProperties(node: Node, graph: Graph?): Boolean = nodeBinding(node, graph) != null
 
@@ -169,10 +167,8 @@ object DeclaredTypeProperties {
             else -> null
         }
 
-    private fun supportsNode(node: Node): Boolean = node is FieldNode || node is ParameterNode || node is ReturnNode
-
     private fun nodeBinding(node: Node, graph: Graph?): Pair<DeclaredTypeTable, Int>? {
-        val table = if (supportsNode(node)) graph?.declaredTypes() else null
+        val table = if (supportsDeclaredNodeProperties(node)) graph?.declaredTypes() else null
         if (table == null || table.types.isEmpty()) return null
         return bind(node, table, lastNodeBinding) {
             // A persisted graph binds its own nodes by the string IDs their records carry; the key

@@ -319,3 +319,79 @@ fn jvm_written_class_literals_read_natively() {
         }
     }
 }
+
+#[test]
+fn public_projection_preserves_float_width_and_dynamic_property_precedence() {
+    use graphite_cypher::engine::props::{node_display_properties, node_properties, node_property};
+    use graphite_storage::node::{AnyValue, Node};
+
+    let temp = Temp::new();
+    let names = ["name", "id", "type", "caller_signature", "repeated"];
+    let nodes: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(id, name)| json!({"id":id, "kind":"StringConstant", "value":name}))
+        .collect();
+    let input = json!({"version":1, "methods":[], "nodes":nodes, "edges":[]});
+    let graph_dir = temp.0.join("public-properties");
+    graphite_storage::interchange::import_json(input.to_string().as_bytes(), &graph_dir).unwrap();
+    let graph = Graph::load(&graph_dir).unwrap();
+    for kind in [
+        NodeKind::FloatConstant(1.25),
+        NodeKind::DoubleConstant(1.25),
+    ] {
+        let node = Node { id: 42, kind };
+        let full = node_properties(&graph, &node);
+        let display = node_display_properties(&graph, &node);
+        for value in [
+            &node_property(&graph, &node, "value"),
+            &full["value"],
+            &display["value"],
+        ] {
+            match (&node.kind, value) {
+                (NodeKind::FloatConstant(a), Value::Float32(b)) => {
+                    assert_eq!(a.to_bits(), b.to_bits())
+                }
+                (NodeKind::DoubleConstant(a), Value::Float(b)) => {
+                    assert_eq!(a.to_bits(), b.to_bits())
+                }
+                other => panic!("projected floating point width changed: {other:?}"),
+            }
+        }
+    }
+    let [name, id, ty, detail, repeated] =
+        names.map(|key| graph.strings().index_of(key).unwrap() as u32);
+    let node = Node {
+        id: 42,
+        kind: NodeKind::Annotation {
+            name,
+            class_name: name,
+            member_name: name,
+            values: vec![
+                (name, AnyValue::Int(5)),
+                (id, AnyValue::Int(6)),
+                (ty, AnyValue::Null),
+                (detail, AnyValue::Int(7)),
+                (repeated, AnyValue::Int(8)),
+                (repeated, AnyValue::Int(9)),
+            ],
+        },
+    };
+    assert!(matches!(node_property(&graph, &node, "id"), Value::Int(42)));
+    assert_eq!(node_property(&graph, &node, "name").as_str(), Some("name"));
+    assert_eq!(
+        node_property(&graph, &node, "type").as_str(),
+        Some("AnnotationNode")
+    );
+    assert!(matches!(
+        node_property(&graph, &node, "repeated"),
+        Value::Int(8)
+    ));
+    let full = node_properties(&graph, &node);
+    assert!(matches!(full["name"], Value::Int(5)));
+    assert!(matches!(full["id"], Value::Int(6)));
+    assert!(matches!(full["type"], Value::Null));
+    assert!(matches!(full["caller_signature"], Value::Int(7)));
+    assert!(matches!(full["repeated"], Value::Int(9)));
+    assert!(!node_display_properties(&graph, &node).contains_key("caller_signature"));
+}

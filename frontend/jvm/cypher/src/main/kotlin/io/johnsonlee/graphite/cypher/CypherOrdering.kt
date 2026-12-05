@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.cypher
 
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
 import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.core.Node
 
@@ -109,12 +110,12 @@ private fun compareFloatingPoint(a: Double, b: Double): Int =
         else -> a.compareTo(b)
     }
 
-private fun isNodeOrderValue(value: Any): Boolean = value is Node || value is QualifiedNode
+private fun isNodeOrderValue(value: Any): Boolean = value is Node || value is QualifiedNode || value is RelationshipEndpoint
 
 private fun compareNodes(a: Any, b: Any): Int {
     val graphComparison = orderGraphId(a).compareTo(orderGraphId(b))
     if (graphComparison != 0) return graphComparison
-    return requireNotNull(nodeValue(a)).id.value.compareTo(requireNotNull(nodeValue(b)).id.value)
+    return (entityId(a) as Int).compareTo(entityId(b) as Int)
 }
 
 private fun isRelationshipOrderValue(value: Any): Boolean = value is Edge || value is QualifiedEdge
@@ -138,7 +139,7 @@ private fun isPathOrderValue(value: Any): Boolean = value is PathFinder.Path || 
 
 private fun pathElements(value: Any): List<Any> =
     when (value) {
-        is PathFinder.Path -> interleavePath(value.nodes, value.edges)
+        is PathFinder.Path -> interleavePath(value.nodeBindings(), value.edges)
         // The caller has checked isPathOrderValue for both operands.
         else -> (value as QualifiedPath).let { interleavePath(it.nodes, it.edges) }
     }

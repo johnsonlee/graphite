@@ -42,7 +42,9 @@ class GraphStoreLayoutTest : GraphStoreTestFixture() {
         val dir = Files.createTempDirectory("backward-test")
         try {
             GraphStore.save(graph, dir)
-            GraphStore.buildNodeIndex(dir.resolve(GraphStore.NODE_DATA_FILE), dir.resolve("graph.nodeindex"), StringTable.load(dir))
+            GraphStore.buildNodeIndex(
+                dir.graphFile(GraphStore.NODE_DATA_FILE), dir.graphFile("graph.nodeindex"), StringTable.load(dir.graphFiles())
+            )
             val loaded = GraphStore.load(dir)
             // Verify incoming edges for every node
             for (node in graph.nodes(Node::class.java)) {
@@ -61,9 +63,9 @@ class GraphStoreLayoutTest : GraphStoreTestFixture() {
         val dir = Files.createTempDirectory("no-backward-test")
         try {
             GraphStore.save(graph, dir)
-            assertFalse(Files.exists(dir.resolve("backward.graph")))
-            assertFalse(Files.exists(dir.resolve("backward.properties")))
-            assertFalse(Files.exists(dir.resolve("backward.offsets")))
+            assertFalse(Files.exists(dir.graphFile("backward.graph")))
+            assertFalse(Files.exists(dir.graphFile("backward.properties")))
+            assertFalse(Files.exists(dir.graphFile("backward.offsets")))
         } finally {
             dir.toFile().deleteRecursively()
         }
@@ -127,7 +129,7 @@ class GraphStoreLayoutTest : GraphStoreTestFixture() {
             assertEquals(3, table.size())
 
             // Also verify after reload
-            val loaded = StringTable.load(dir)
+            val loaded = StringTable.load(dir.graphFiles())
             assertEquals(3, loaded.size())
         } finally {
             dir.toFile().deleteRecursively()

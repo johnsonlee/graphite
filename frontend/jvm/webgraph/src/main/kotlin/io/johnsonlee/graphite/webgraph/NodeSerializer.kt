@@ -6,23 +6,22 @@ import io.johnsonlee.graphite.core.CallEdge
 import io.johnsonlee.graphite.core.ComparisonOp
 import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.ControlFlowKind
-import io.johnsonlee.graphite.core.DataFlowEdge
 import io.johnsonlee.graphite.core.DataFlowKind
 import io.johnsonlee.graphite.core.Edge
+import io.johnsonlee.graphite.core.LegacyStorageFormat
+import io.johnsonlee.graphite.core.LegacySidecarLayout
+import io.johnsonlee.graphite.core.LegacyValueTags
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
-import io.johnsonlee.graphite.core.ResourceEdge
-import io.johnsonlee.graphite.core.ResourceRelation
 import io.johnsonlee.graphite.core.TypeDescriptor
-import io.johnsonlee.graphite.core.TypeEdge
 import io.johnsonlee.graphite.core.TypeRelation
+import io.johnsonlee.graphite.graph.UnsupportedGraphEncodingException
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import java.io.DataInput
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.RandomAccessFile
-import java.nio.ByteBuffer
 
 /**
  * Serializes and deserializes graph nodes and metadata to/from binary files using [DataOutputStream]/[DataInputStream] with a [StringTable]
@@ -87,7 +86,7 @@ internal object NodeSerializer {
     internal const val MAGIC_COMPARISONS = 0x47524300 // "GRC"
     internal const val MAGIC_NODEOFFSETS = 0x47524C00 // "GRL"
     internal const val MAGIC_TYPEINDEX = 0x47525400 // "GRT"
-    internal const val MAGIC_BRANCHDEFS = 0x47524400 // "GRD"
+    internal const val MAGIC_BRANCHDEFS = LegacySidecarLayout.GRD_MAGIC // "GRD"
     internal const val MAGIC_METADATA_TRAILER = 0x47525800 // "GRX", appended to graph.metadata
     internal const val MAGIC_SYNTHETIC_IDENTITIES = 0x47525300 // "GRS", appended to graph.metadata
     internal const val MAGIC_CALL_SITE_ORDINALS = 0x47525100 // "GRQ", the graph.callsite-ordinals sidecar
@@ -102,15 +101,15 @@ internal object NodeSerializer {
     internal const val HEX_DIGIT_BITS = 4
 
     /** Format version of the optional `graph.branchdefs` sidecar, independent of [FORMAT_VERSION]. */
-    internal const val BRANCH_DEFINITIONS_VERSION: Int = 1
+    internal const val BRANCH_DEFINITIONS_VERSION: Int = LegacySidecarLayout.GRD_VERSION
 
     /** Length of the SHA-256 digests carried by the sidecar. */
     internal const val DIGEST_BYTES: Int = 32
     internal const val DIGEST_ALGORITHM: String = "SHA-256"
 
     /** Current format version (occupies the low byte of the 4-byte header int). */
-    const val FORMAT_VERSION: Int = 3
-    internal const val LEGACY_FORMAT_VERSION: Int = 1
+    const val FORMAT_VERSION: Int = LegacyStorageFormat.CURRENT_VERSION
+    internal const val LEGACY_FORMAT_VERSION: Int = LegacyStorageFormat.MIN_READABLE_VERSION
     internal const val TRANSITIONAL_FORMAT_VERSION: Int = 2
     /** Version 3 introduced the labelled edge families and the artifact metadata. */
     const val LABELLED_EDGE_FORMAT_VERSION: Int = 3
@@ -128,7 +127,7 @@ internal object NodeSerializer {
     fun readHeader(dis: DataInput, expectedMagic: Int): Int {
         val h = dis.readInt()
         val prefix = h and HEADER_MAGIC_MASK
-        require(prefix == expectedMagic) {
+        integrity(prefix == expectedMagic) {
             "Invalid file magic: expected 0x${expectedMagic.toString(HEX_RADIX)}, got 0x${prefix.toString(HEX_RADIX)}"
         }
         val version = h and BYTE_MASK
@@ -140,7 +139,7 @@ internal object NodeSerializer {
     fun readHeader(raf: RandomAccessFile, expectedMagic: Int): Int {
         val h = raf.readInt()
         val prefix = h and HEADER_MAGIC_MASK
-        require(prefix == expectedMagic) {
+        integrity(prefix == expectedMagic) {
             "Invalid file magic: expected 0x${expectedMagic.toString(HEX_RADIX)}, got 0x${prefix.toString(HEX_RADIX)}"
         }
         val version = h and BYTE_MASK
@@ -149,41 +148,23 @@ internal object NodeSerializer {
     }
 
     private fun validateVersion(version: Int, expectedMagic: Int) {
-        require(version in LEGACY_FORMAT_VERSION..FORMAT_VERSION) {
-            "Unsupported GraphStore format version $version for 0x${expectedMagic.toString(HEX_RADIX)}. " +
-                "This build supports versions $LEGACY_FORMAT_VERSION to $FORMAT_VERSION."
+        if (version !in LEGACY_FORMAT_VERSION..FORMAT_VERSION) {
+            throw UnsupportedGraphEncodingException(
+                "Unsupported GraphStore format version $version for 0x${expectedMagic.toString(HEX_RADIX)}. " +
+                    "This build supports versions $LEGACY_FORMAT_VERSION to $FORMAT_VERSION.")
         }
     }
 
-    // Node type tags
-    internal const val TAG_INT_CONSTANT = 0
-    internal const val TAG_STRING_CONSTANT = 1
-    internal const val TAG_LONG_CONSTANT = 2
-    internal const val TAG_FLOAT_CONSTANT = 3
-    internal const val TAG_DOUBLE_CONSTANT = 4
-    internal const val TAG_BOOLEAN_CONSTANT = 5
-    internal const val TAG_NULL_CONSTANT = 6
-    internal const val TAG_ENUM_CONSTANT = 7
-    internal const val TAG_LOCAL_VARIABLE = 8
-    internal const val TAG_FIELD_NODE = 9
-    internal const val TAG_PARAMETER_NODE = 10
-    internal const val TAG_RETURN_NODE = 11
-    internal const val TAG_CALL_SITE_NODE = 12
-    internal const val TAG_ANNOTATION_NODE = 13
-    internal const val TAG_RESOURCE_VALUE_NODE = 14
-    internal const val TAG_RESOURCE_FILE_NODE = 15
-    internal const val TAG_CLASS_CONSTANT = 16
-
     // Value type tags (for heterogeneous value lists like enum constructor args)
-    internal const val VAL_INT = 0
-    internal const val VAL_LONG = 1
-    internal const val VAL_STRING = 2
-    internal const val VAL_FLOAT = 3
-    internal const val VAL_DOUBLE = 4
-    internal const val VAL_BOOLEAN = 5
-    internal const val VAL_NULL = 6
-    internal const val VAL_ENUM_REF = 7
-    internal const val VAL_LIST = 8
+    internal const val VAL_INT = LegacyValueTags.VAL_INT
+    internal const val VAL_LONG = LegacyValueTags.VAL_LONG
+    internal const val VAL_STRING = LegacyValueTags.VAL_STRING
+    internal const val VAL_FLOAT = LegacyValueTags.VAL_FLOAT
+    internal const val VAL_DOUBLE = LegacyValueTags.VAL_DOUBLE
+    internal const val VAL_BOOLEAN = LegacyValueTags.VAL_BOOLEAN
+    internal const val VAL_NULL = LegacyValueTags.VAL_NULL
+    internal const val VAL_ENUM_REF = LegacyValueTags.VAL_ENUM_REF
+    internal const val VAL_LIST = LegacyValueTags.VAL_LIST
 
     /**
      * Encode an edge type into an 8-bit label.
@@ -195,17 +176,7 @@ internal object NodeSerializer {
      * bit 7: reserved
      * ```
      */
-    fun encodeEdge(edge: Edge): Int =
-        when (edge) {
-            is DataFlowEdge -> EDGE_FAMILY_DATAFLOW or (edge.kind.ordinal shl V3_EDGE_KIND_SHIFT)
-            is CallEdge ->
-                EDGE_FAMILY_CALL or
-                    ((if (edge.isVirtual) 1 else 0) shl V3_EDGE_KIND_SHIFT) or
-                    ((if (edge.isDynamic) 1 else 0) shl CALL_EDGE_DYNAMIC_SHIFT)
-            is TypeEdge -> EDGE_FAMILY_TYPE or (edge.kind.ordinal shl V3_EDGE_KIND_SHIFT)
-            is ControlFlowEdge -> EDGE_FAMILY_CONTROL_FLOW or (edge.kind.ordinal shl V3_EDGE_KIND_SHIFT)
-            is ResourceEdge -> EDGE_FAMILY_RESOURCE or (edge.kind.ordinal shl V3_EDGE_KIND_SHIFT)
-        }
+    fun encodeEdge(edge: Edge): Int = encodeLegacyEdge(edge)
 
     /**
      * Decode an 8-bit label back into an [Edge].
@@ -220,39 +191,11 @@ internal object NodeSerializer {
         }
     }
 
-    private fun decodeEdgeV2(label: Int, from: NodeId, to: NodeId, comparison: BranchComparison?): Edge {
-        val family = label and V2_EDGE_FAMILY_MASK
-        return when (family) {
-            EDGE_FAMILY_DATAFLOW -> DataFlowEdge(from, to, DataFlowKind.entries[(label shr V2_EDGE_KIND_SHIFT) and EDGE_KIND_MASK])
-            EDGE_FAMILY_CALL ->
-                CallEdge(
-                    from,
-                    to,
-                    isVirtual = ((label shr CALL_EDGE_VIRTUAL_SHIFT_V2) and 1) == 1,
-                    isDynamic = ((label shr CALL_EDGE_DYNAMIC_SHIFT_V2) and 1) == 1)
-            EDGE_FAMILY_TYPE -> TypeEdge(from, to, TypeRelation.entries[(label shr V2_EDGE_KIND_SHIFT) and EDGE_KIND_MASK])
-            // The v2 family mask has exactly two bits; the remaining value is ControlFlow.
-            else -> ControlFlowEdge(from, to, ControlFlowKind.entries[(label shr V2_EDGE_KIND_SHIFT) and EDGE_KIND_MASK], comparison)
-        }
-    }
+    private fun decodeEdgeV2(label: Int, from: NodeId, to: NodeId, comparison: BranchComparison?): Edge =
+        decodeLegacyEdgeV2(label, from, to, comparison)
 
-    private fun decodeEdgeV3(label: Int, from: NodeId, to: NodeId, comparison: BranchComparison?): Edge {
-        val family = label and V3_EDGE_FAMILY_MASK
-        return when (family) {
-            EDGE_FAMILY_DATAFLOW -> DataFlowEdge(from, to, DataFlowKind.entries[(label shr V3_EDGE_KIND_SHIFT) and EDGE_KIND_MASK])
-            EDGE_FAMILY_CALL ->
-                CallEdge(
-                    from,
-                    to,
-                    isVirtual = ((label shr V3_EDGE_KIND_SHIFT) and 1) == 1,
-                    isDynamic = ((label shr CALL_EDGE_DYNAMIC_SHIFT) and 1) == 1)
-            EDGE_FAMILY_TYPE -> TypeEdge(from, to, TypeRelation.entries[(label shr V3_EDGE_KIND_SHIFT) and EDGE_KIND_MASK])
-            EDGE_FAMILY_CONTROL_FLOW ->
-                ControlFlowEdge(from, to, ControlFlowKind.entries[(label shr V3_EDGE_KIND_SHIFT) and EDGE_KIND_MASK], comparison)
-            EDGE_FAMILY_RESOURCE -> ResourceEdge(from, to, ResourceRelation.entries[(label shr V3_EDGE_KIND_SHIFT) and EDGE_KIND_MASK])
-            else -> throw IllegalArgumentException("Unknown edge family: $family")
-        }
-    }
+    private fun decodeEdgeV3(label: Int, from: NodeId, to: NodeId, comparison: BranchComparison?): Edge =
+        decodeLegacyEdgeV3(label, from, to, comparison)
 
     /** Header and the copy of the binding digest, before the sidecar's index. */
     internal const val CALL_SITE_ORDINALS_PREAMBLE_BYTES = Int.SIZE_BYTES + DIGEST_BYTES
@@ -264,9 +207,6 @@ internal object NodeSerializer {
     /** Bytes per verified block of entries: the ordinal entries' blocks line up with their heads. */
     internal const val CALL_SITE_ORDINAL_BLOCK_BYTES = CALL_SITE_ORDINAL_BLOCK_ENTRIES * CALL_SITE_ORDINAL_ENTRY_BYTES
     internal const val CALL_SITE_ORDINALS_BINDING_BYTES = Int.SIZE_BYTES + DIGEST_BYTES
-
-    /** One persisted entry: the member's string table index and the raw fingerprint. */
-    internal const val SYNTHETIC_IDENTITY_ENTRY_BYTES = Int.SIZE_BYTES + FINGERPRINT_BYTES
 
     /** More entries than any corpus has; a count above it is a corrupt section, not an allocation. */
     internal const val MAX_SYNTHETIC_IDENTITIES = 1 shl 24
@@ -337,17 +277,7 @@ data class GraphMetadata(
  */
 internal class LazySyntheticIdentities(private val count: Int, private val records: ByteArray, private val strings: StringTable) :
     AbstractMap<String, String>() {
-    private val decoded: Map<String, String> by lazy {
-        val buffer = ByteBuffer.wrap(records)
-        val fingerprint = ByteArray(NodeSerializer.FINGERPRINT_BYTES)
-        val map = LinkedHashMap<String, String>(count * 2)
-        repeat(count) {
-            val member = strings.get(buffer.getInt())
-            buffer.get(fingerprint)
-            map[member] = encodeGraphFingerprint(fingerprint)
-        }
-        map
-    }
+    private val decoded by lazy { LegacyMetadataLayout.decodeIdentities(count, records, strings) }
 
     override val entries: Set<Map.Entry<String, String>>
         get() = decoded.entries

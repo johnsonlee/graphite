@@ -349,12 +349,14 @@ pub fn select_sites(
         let unselected: Vec<String> = leaves(graph, *origin)
             .into_iter()
             .filter(|derived| !chosen.contains(derived))
-            .filter_map(|derived| callee_of(graph, derived))
-            .collect();
+            .map(|derived| callee_of(graph, derived))
+            .collect::<Result<_, _>>()
+            .map_err(|why| format!("select rule {index}: {why}"))?;
         if unselected.is_empty() {
             continue;
         }
-        let (key, _) = key_of(graph, *origin).expect("an origin is a call site");
+        let (key, _) =
+            key_of(graph, *origin).map_err(|why| format!("select rule {index}: {why}"))?;
         return Err(format!(
             "select rule {index}: the query selected {} of the {} function values that the call \
              {} -> {} #{} runs, and folding that call would fold the other(s) too: {}. Select \
@@ -371,11 +373,21 @@ pub fn select_sites(
     Ok(sites)
 }
 
-/// The callee signature of call site `id`, for a message.
-fn callee_of(graph: &graphite_storage::Graph, id: u32) -> Option<String> {
-    match graph.node(id)?.kind {
-        NodeKind::CallSite { callee, .. } => Some(callee.signature(graph.strings())),
-        _ => None,
+/// Checked access also covers dependencies not returned by the select query itself.
+fn read_node(
+    graph: &graphite_storage::Graph,
+    id: u32,
+) -> Result<Option<graphite_storage::Node>, String> {
+    graph
+        .checked_node(id, || Ok::<_, std::convert::Infallible>(()))
+        .map_err(|error| format!("cannot read required fold node {id}: {error}"))
+}
+
+/// The callee signature of call site `id`, for a message. An unreadable body is not absent.
+fn callee_of(graph: &graphite_storage::Graph, id: u32) -> Result<String, String> {
+    match read_node(graph, id)?.map(|node| node.kind) {
+        Some(NodeKind::CallSite { callee, .. }) => Ok(callee.signature(graph.strings())),
+        _ => Err(format!("required fold body, node {id}, is not a call site")),
     }
 }
 
@@ -389,9 +401,7 @@ struct Site {
 /// The call site a row's node `id` folds as, `None` for a derived call site that was
 /// resolved from no call, or why it cannot be folded.
 fn selected_site(graph: &graphite_storage::Graph, id: u32) -> Result<Option<Site>, String> {
-    let node = graph
-        .node(id)
-        .ok_or_else(|| "is not a node of the graph".to_string())?;
+    let node = read_node(graph, id)?.ok_or_else(|| "is not a node of the graph".to_string())?;
     let NodeKind::CallSite { ordinal, .. } = &node.kind else {
         return Err(format!(
             "is a {} node, not a CallSite",
@@ -412,7 +422,7 @@ fn selected_site(graph: &graphite_storage::Graph, id: u32) -> Result<Option<Site
         None => return Ok(None),
     };
     let derived_from = (origin != id).then_some(origin);
-    let (key, erased) = key_of(graph, origin).expect("an origin is a call site");
+    let (key, erased) = key_of(graph, origin)?;
     let result_type = if erased {
         result_type_of(graph, origin, &key)?
     } else {
@@ -444,7 +454,8 @@ fn bytecode_origin(
         let Some(origin) = graph.call_site_origin(current) else {
             return Ok(None);
         };
-        let Some(NodeKind::CallSite { ordinal, .. }) = graph.node(origin).map(|n| n.kind) else {
+        let Some(NodeKind::CallSite { ordinal, .. }) = read_node(graph, origin)?.map(|n| n.kind)
+        else {
             return Err(format!(
                 "is a derived call site whose origin, node {origin}, is not a call site"
             ));
@@ -480,8 +491,9 @@ fn leaves(graph: &graphite_storage::Graph, id: u32) -> BTreeSet<u32> {
 }
 
 /// The key of call site `id`, and whether its callee returns an erased `java.lang.Object`.
-fn key_of(graph: &graphite_storage::Graph, id: u32) -> Option<(CallSiteKey, bool)> {
-    let node = graph.node(id)?;
+fn key_of(graph: &graphite_storage::Graph, id: u32) -> Result<(CallSiteKey, bool), String> {
+    let node = read_node(graph, id)?
+        .ok_or_else(|| format!("required fold origin, node {id}, is missing"))?;
     let NodeKind::CallSite {
         caller,
         callee,
@@ -489,7 +501,9 @@ fn key_of(graph: &graphite_storage::Graph, id: u32) -> Option<(CallSiteKey, bool
         ..
     } = &node.kind
     else {
-        return None;
+        return Err(format!(
+            "required fold origin, node {id}, is not a call site"
+        ));
     };
     let strings = graph.strings();
     let key = CallSiteKey {
@@ -497,10 +511,11 @@ fn key_of(graph: &graphite_storage::Graph, id: u32) -> Option<(CallSiteKey, bool
         caller_descriptor: caller.descriptor(strings),
         callee: callee.signature(strings),
         callee_descriptor: callee.descriptor(strings),
-        ordinal: (*ordinal)?,
+        ordinal: (*ordinal)
+            .ok_or_else(|| format!("required fold origin, node {id}, has no call-site ordinal"))?,
     };
     let erased = strings.get(callee.return_type as usize) == "java.lang.Object";
-    Some((key, erased))
+    Ok((key, erased))
 }
 
 /// What the function values a call on an erased callee runs really return: the return
@@ -513,11 +528,15 @@ fn result_type_of(
 ) -> Result<Option<String>, String> {
     let mut types: Vec<String> = Vec::new();
     for derived in leaves(graph, origin).into_iter().filter(|d| *d != origin) {
-        if let Some(NodeKind::CallSite { callee, .. }) = graph.node(derived).map(|n| n.kind) {
-            let name = graph.strings().get(callee.return_type as usize).to_string();
-            if !types.contains(&name) {
-                types.push(name);
-            }
+        let Some(NodeKind::CallSite { callee, .. }) = read_node(graph, derived)?.map(|n| n.kind)
+        else {
+            return Err(format!(
+                "required fold body, node {derived}, is not a call site"
+            ));
+        };
+        let name = graph.strings().get(callee.return_type as usize).to_string();
+        if !types.contains(&name) {
+            types.push(name);
         }
     }
     match types.as_slice() {
@@ -887,6 +906,180 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cmd.get_args().count(), 3);
+    }
+
+    fn dependency_fixture(
+        bad: Option<(u32, &str)>,
+        erased: bool,
+        ordinal_mode: &str,
+    ) -> (tempfile::TempDir, graphite_storage::Graph) {
+        use sha2::{Digest, Sha256};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("graph");
+        let method = |class: &str, name: &str, result: &str| {
+            json!({
+                "declaringClass":class,"name":name,"parameterTypes":[],"returnType":result
+            })
+        };
+        let caller = method("Sample", "run", "void");
+        let callees = [
+            method(
+                "Supplier",
+                "get",
+                if erased {
+                    "java.lang.Object"
+                } else {
+                    "boolean"
+                },
+            ),
+            method("Body", "one", "java.lang.Boolean"),
+            method("Body", "two", "java.lang.Boolean"),
+        ];
+        let nodes: Vec<_> = callees.iter().enumerate().map(|(id, callee)| json!({
+            "id":id,"kind":"CallSite","caller":caller,"callee":callee,"line":1,"receiver":null,"arguments":[]
+        })).collect();
+        let input = json!({"version":1,"methods":[caller],"nodes":nodes,"edges":[]});
+        graphite_storage::interchange::import_json(input.to_string().as_bytes(), &dir).unwrap();
+        if let Some((id, corruption)) = bad {
+            let graph = graphite_storage::Graph::load(&dir).unwrap();
+            let start = graph.node_offset(id).unwrap();
+            let end = graph.node_offset(id + 1).unwrap_or(graph.nodedata().len());
+            drop(graph);
+            let mut bytes = std::fs::read(dir.join("graph.nodedata")).unwrap();
+            match corruption {
+                "sid" => bytes[start + 5..start + 9].copy_from_slice(&i32::MAX.to_be_bytes()),
+                "frame" => bytes[end - 4..end].copy_from_slice(&i32::MAX.to_be_bytes()),
+                "kind" => bytes[start + 4] = 250,
+                _ => panic!("unknown fixture corruption"),
+            }
+            std::fs::write(dir.join("graph.nodedata"), bytes).unwrap();
+        }
+        // A literal small GRQ04 sidecar: one ordinal block plus derived-origin pairs.
+        // Preserve the same metadata binding required by the production reader.
+        let ordinals: Vec<(i32, i32)> = if ordinal_mode == "missing-origin-ordinal" {
+            vec![(1, -1), (2, -2)]
+        } else {
+            vec![(0, 0), (1, -1), (2, -2)]
+        };
+        let origins = match ordinal_mode {
+            "no-origin" => vec![],
+            "missing-origin-node" => vec![(1, 99)],
+            _ => vec![(1, 0), (2, 0)],
+        };
+        if ordinal_mode != "no-sidecar" {
+            let mut entries = Vec::new();
+            for (id, value) in ordinals.iter().chain(origins.iter()) {
+                entries.extend(id.to_be_bytes());
+                entries.extend(value.to_be_bytes());
+            }
+            let mut index = Vec::new();
+            index.extend((ordinals.len() as i32).to_be_bytes());
+            index.extend((origins.len() as i32).to_be_bytes());
+            index.extend(ordinals[0].0.to_be_bytes());
+            index.extend(Sha256::digest(&entries));
+            let binding = Sha256::digest(&index);
+            let mut bytes = 0x47525104i32.to_be_bytes().to_vec();
+            bytes.extend(binding);
+            bytes.extend(index);
+            bytes.extend(entries);
+            std::fs::write(dir.join("graph.callsite-ordinals"), bytes).unwrap();
+            let mut metadata = std::fs::read(dir.join("graph.metadata")).unwrap();
+            metadata.extend(0x47524202i32.to_be_bytes());
+            metadata.extend(binding);
+            std::fs::write(dir.join("graph.metadata"), metadata).unwrap();
+        }
+        graphite_storage::manifest::GraphManifest::write_dir(&dir).unwrap();
+        let graph = graphite_storage::Graph::load(&dir).unwrap();
+        (root, graph)
+    }
+
+    fn dependency_selection(
+        graph: graphite_storage::Graph,
+        selected: u32,
+    ) -> Result<Vec<Selected>, String> {
+        let executor = Executor::single("persisted", std::sync::Arc::new(graph));
+        let query = format!("MATCH (cs) WHERE cs.id = {selected} RETURN cs");
+        let rows = executor
+            .execute(&query, None)
+            .expect("selected row remains readable");
+        assert_eq!(rows.rows.len(), 1);
+        select_sites(&executor, 7, &query)
+    }
+
+    #[test]
+    fn fold_checks_followed_origins_even_when_the_selected_row_is_valid() {
+        for corruption in ["sid", "frame"] {
+            let (_root, graph) = dependency_fixture(Some((0, corruption)), false, "bound");
+            let failure = dependency_selection(graph, 1).unwrap_err();
+            assert!(
+                failure.contains("select rule 7") && failure.contains("required fold node 0"),
+                "{corruption}: {failure}"
+            );
+        }
+    }
+
+    #[test]
+    fn fold_checks_derived_return_types_and_diagnostic_callees_instead_of_omitting_them() {
+        for erased in [true, false] {
+            for corruption in ["sid", "frame"] {
+                let (_root, graph) = dependency_fixture(Some((2, corruption)), erased, "bound");
+                // An erased origin reads all bodies' return types; selecting a single
+                // non-erased body consumes the other body's diagnostic signature.
+                let failure = dependency_selection(graph, if erased { 0 } else { 1 }).unwrap_err();
+                assert!(
+                    failure.contains("required fold node 2"),
+                    "{erased}/{corruption}: {failure}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fold_preserves_query_admission_failure_for_unknown_dependency_kinds() {
+        for (bad, selected) in [(0, 1), (2, 0)] {
+            let (_root, graph) = dependency_fixture(Some((bad, "kind")), true, "bound");
+            let executor = Executor::single("persisted", std::sync::Arc::new(graph));
+            // Unlike a malformed value in a known CallSite, an unknown kind
+            // prevents query-domain admission before fold can consume its rows.
+            let query = format!("MATCH (cs) WHERE cs.id = {selected} RETURN cs");
+            let failure = select_sites(&executor, 7, &query).unwrap_err();
+            assert!(
+                failure.contains("select rule 7: the query failed:")
+                    && failure.contains("Unknown node tag: 250"),
+                "{bad}/{selected}: {failure}"
+            );
+        }
+    }
+
+    #[test]
+    fn fold_keeps_valid_selection_and_missing_ordinal_origin_distinctions() {
+        let (_root, graph) = dependency_fixture(None, true, "bound");
+        let selected = dependency_selection(graph, 0).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].key.callee, "Supplier.get()");
+        assert_eq!(selected[0].key.ordinal, 0);
+        assert_eq!(
+            selected[0].result_type.as_deref(),
+            Some("java.lang.Boolean")
+        );
+        let (_root, graph) = dependency_fixture(None, false, "bound");
+        assert!(dependency_selection(graph, 1)
+            .unwrap_err()
+            .contains("function values"));
+        let (_root, graph) = dependency_fixture(None, false, "no-origin");
+        assert!(dependency_selection(graph, 1).unwrap().is_empty());
+        let (_root, graph) = dependency_fixture(None, false, "no-sidecar");
+        assert!(dependency_selection(graph, 1)
+            .unwrap_err()
+            .contains("older frontend"));
+        let (_root, graph) = dependency_fixture(None, false, "missing-origin-ordinal");
+        assert!(dependency_selection(graph, 1)
+            .unwrap_err()
+            .contains("origin, node 0, has no call-site ordinal"));
+        let (_root, graph) = dependency_fixture(None, false, "missing-origin-node");
+        assert!(dependency_selection(graph, 1)
+            .unwrap_err()
+            .contains("origin, node 99, is not a call site"));
     }
 
     /// Against the real fixture graph CI builds: every CallSite row yields its key, a

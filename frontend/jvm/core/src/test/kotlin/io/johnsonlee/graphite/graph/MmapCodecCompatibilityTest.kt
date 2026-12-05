@@ -7,6 +7,7 @@ import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.ControlFlowKind
 import io.johnsonlee.graphite.core.DataFlowEdge
 import io.johnsonlee.graphite.core.DataFlowKind
+import io.johnsonlee.graphite.core.LegacyNodeTags
 import io.johnsonlee.graphite.core.LocalVariable
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.core.ResourceEdge
@@ -27,11 +28,28 @@ internal class MmapCodecCompatibilityTest : MmapGraphBuilderTestSupport() {
     }
 
     @Test
+    fun `legacy node tags keep their wire identities and literal constant group`() {
+        val persistedNames = listOf(
+            "IntConstant", "StringConstant", "LongConstant", "FloatConstant", "DoubleConstant",
+            "BooleanConstant", "NullConstant", "EnumConstant", "LocalVariable", "FieldNode",
+            "ParameterNode", "ReturnNode", "CallSiteNode", "AnnotationNode", "ResourceValueNode",
+            "ResourceFileNode", "ClassConstant")
+        for ((tag, name) in persistedNames.withIndex()) {
+            assertEquals(name, LegacyNodeTags.classForTag(tag)?.simpleName)
+            assertEquals(tag in 0..7 || tag == 16, LegacyNodeTags.isConstant(tag))
+        }
+        for (unknown in listOf(-1, 255)) {
+            assertEquals(null, LegacyNodeTags.classForTag(unknown))
+            assertEquals(false, LegacyNodeTags.isConstant(unknown))
+        }
+    }
+
+    @Test
     fun `deserializeNode supports legacy string type descriptors`() {
         val method = makeMethod("com.example.Owner", "method")
         val bytes = bytes {
             writeInt(7)
-            writeByte(MmapGraphBuilder.TAG_LOCAL_VARIABLE)
+            writeByte(LegacyNodeTags.TAG_LOCAL_VARIABLE)
             MmapGraphBuilder.writeString(this, "value")
             MmapGraphBuilder.writeString(this, "java.lang.String")
             writeInt(0)

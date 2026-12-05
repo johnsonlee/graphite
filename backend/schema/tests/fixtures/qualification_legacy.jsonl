@@ -1,0 +1,5 @@
+{"kind":"domain","id":"all","key":{"kind":"scope"},"parent":null,"split":null}
+{"kind":"domain","id":"left","key":{"kind":"named","key":{"definition":{"namespace":"test","name":"occurrence","version":"1"},"roles":{"text":{"kind":"string","value":"left"}}}},"parent":"all","split":{"dimension":{"namespace":"test","name":"occurrence","version":"1"},"branch":"left"}}
+{"kind":"domain","id":"right","key":{"kind":"named","key":{"definition":{"namespace":"test","name":"occurrence","version":"1"},"roles":{"text":{"kind":"string","value":"right"}}}},"parent":"all","split":{"dimension":{"namespace":"test","name":"occurrence","version":"1"},"branch":"right"}}
+{"kind":"claim","id":"scope-complete","domain":"all","definition":{"namespace":"test","name":"occurrence","version":"1"},"conditions":{"env":"prod"},"coverage":{"kind":"complete"},"bases":[],"legacy_index":0,"legacy_domain":"producer-v0/all-methods"}
+{"kind":"run","id":"legacy","source":{"kind":"legacy_index","index":0}}

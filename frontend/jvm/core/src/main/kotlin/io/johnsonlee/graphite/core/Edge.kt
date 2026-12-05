@@ -24,18 +24,6 @@ data class DataFlowEdge(
     val kind: DataFlowKind
 ) : Edge
 
-enum class DataFlowKind {
-    ASSIGN,           // Direct assignment
-    PARAMETER_PASS,   // Argument passed to parameter
-    RETURN_VALUE,     // Value returned from method
-    FIELD_STORE,      // Value stored to field
-    FIELD_LOAD,       // Value loaded from field
-    ARRAY_STORE,      // Value stored to array
-    ARRAY_LOAD,       // Value loaded from array
-    CAST,             // Type cast
-    PHI               // SSA phi node merge
-}
-
 /**
  * Resource graph relationship.
  *
@@ -48,14 +36,6 @@ data class ResourceEdge(
     override val to: NodeId,
     val kind: ResourceRelation
 ) : Edge
-
-enum class ResourceRelation {
-    OPENS,              // ResourceFileNode -> CallSiteNode
-    LOADS,              // ResourceFileNode -> CallSiteNode for parsers/loaders/bundles
-    BUNDLE_CANDIDATE,   // ResourceFileNode -> CallSiteNode for ResourceBundle candidate resolution
-    LOOKUP,             // ResourceFileNode -> CallSiteNode/FieldNode
-    ENUMERATES          // ResourceFileNode -> CallSiteNode for getKeys()/enumeration-style APIs
-}
 
 /**
  * Method call relationship.
@@ -77,11 +57,6 @@ data class TypeEdge(
     val kind: TypeRelation
 ) : Edge
 
-enum class TypeRelation {
-    EXTENDS,
-    IMPLEMENTS
-}
-
 /**
  * Control flow within a method.
  *
@@ -100,16 +75,6 @@ data class ControlFlowEdge(
     val comparison: BranchComparison? = null
 ) : Edge
 
-enum class ControlFlowKind {
-    SEQUENTIAL,
-    BRANCH_TRUE,
-    BRANCH_FALSE,
-    SWITCH_CASE,
-    SWITCH_DEFAULT,
-    EXCEPTION,
-    RETURN
-}
-
 /**
  * Describes the JVM-level comparison at a branch point.
  *
@@ -123,10 +88,6 @@ data class BranchComparison(
     val operator: ComparisonOp,
     val comparandNodeId: NodeId
 )
-
-enum class ComparisonOp {
-    EQ, NE, LT, GE, GT, LE
-}
 
 /**
  * A statement that writes a local: `local = <constant>` when [constantNodeId] is
@@ -179,7 +140,7 @@ data class BranchScope(
 ) {
     companion object {
         /** Number of ints per definition in the packed form used by graph builders. */
-        const val DEFINITION_STRIDE = 3
+        const val DEFINITION_STRIDE = LegacySidecarLayout.WRITE_STRIDE
 
         /** The packed constant id of a write whose value is not a constant. */
         const val NO_CONSTANT = -1
@@ -196,9 +157,9 @@ data class BranchScope(
             return List(packed.size / DEFINITION_STRIDE) { index ->
                 val base = index * DEFINITION_STRIDE
                 LocalDefinition(
-                    stmtOrdinal = packed[base],
-                    localNodeId = NodeId(packed[base + 1]),
-                    constantNodeId = packed[base + 2].takeIf { it != NO_CONSTANT }?.let(::NodeId)
+                    stmtOrdinal = packed[base + LegacySidecarLayout.WRITE_STATEMENT_ORDINAL],
+                    localNodeId = NodeId(packed[base + LegacySidecarLayout.WRITE_LOCAL]),
+                    constantNodeId = packed[base + LegacySidecarLayout.WRITE_CONSTANT].takeIf { it != NO_CONSTANT }?.let(::NodeId)
                 )
             }
         }
@@ -219,9 +180,9 @@ data class BranchScope(
             val packed = IntArray(definitions.size * DEFINITION_STRIDE)
             definitions.forEachIndexed { index, definition ->
                 val base = index * DEFINITION_STRIDE
-                packed[base] = definition.stmtOrdinal
-                packed[base + 1] = definition.localNodeId.value
-                packed[base + 2] = definition.constantNodeId?.value ?: NO_CONSTANT
+                packed[base + LegacySidecarLayout.WRITE_STATEMENT_ORDINAL] = definition.stmtOrdinal
+                packed[base + LegacySidecarLayout.WRITE_LOCAL] = definition.localNodeId.value
+                packed[base + LegacySidecarLayout.WRITE_CONSTANT] = definition.constantNodeId?.value ?: NO_CONSTANT
             }
             return packed
         }

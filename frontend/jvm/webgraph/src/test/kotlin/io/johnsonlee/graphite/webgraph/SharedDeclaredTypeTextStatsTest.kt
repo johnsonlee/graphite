@@ -124,7 +124,7 @@ class SharedDeclaredTypeTextStatsTest {
         originals.forEachIndexed { index, table ->
             GraphStore.save(DefaultGraph.Builder().apply { setDeclaredTypes(table) }.build(), paths[index])
         }
-        val loaded = paths.map { DeclaredTypeStore.load(it) }
+        val loaded = paths.map { DeclaredTypeStore.load(it.graphFiles()) }
         val executor = Executors.newFixedThreadPool(4)
         try {
             val tasks = (0 until 8).map { task -> Callable {
@@ -139,9 +139,10 @@ class SharedDeclaredTypeTextStatsTest {
         loaded.forEachIndexed { index, table ->
             val values = linkedSetOf("!new-global-prefix")
             DeclaredTypeStore.collectStrings(table, values)
-            val strings = StringTable.build(values, paths[index], true)
-            DeclaredTypeStore.save(table, paths[index], strings)
-            assertEquals(originals[index], DeclaredTypeStore.load(paths[index]))
+            val files = paths[index].graphFiles()
+            val strings = StringTable.build(values, files, true)
+            DeclaredTypeStore.save(table, files, strings)
+            assertEquals(originals[index], DeclaredTypeStore.load(files))
         }
     }
 

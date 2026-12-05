@@ -519,14 +519,14 @@ impl CompactTable {
     }
     fn kind(&self, id: usize) -> &str {
         if self.structural {
-            ["class", "primitive", "array", "variable", "wildcard"][id]
+            crate::sidecar_wire::TYPE_KINDS[id]
         } else {
             self.texts.text(id)
         }
     }
     fn variance(&self, id: usize) -> &str {
         if self.structural {
-            ["", "extends", "super", "unbounded"][id]
+            crate::sidecar_wire::TYPE_VARIANCES[id]
         } else {
             self.texts.text(id)
         }
@@ -603,7 +603,10 @@ impl CompactTable {
             ))
         }
     }
-    pub(super) fn validate_scopes(&self) -> Result<(), super::TypeError> {
+    pub(super) fn validate_scopes(
+        &self,
+        progress: super::Progress<'_>,
+    ) -> Result<(), super::TypeError> {
         if !self.structural {
             return Ok(());
         }
@@ -618,6 +621,9 @@ impl CompactTable {
                     .flat_map(|(_, c)| c.type_parameters.iter().map(|p| p.scope)),
             )
         {
+            if let Some(check) = progress {
+                check(1, 0)?;
+            }
             let tag = scope & 7;
             let row = scope >> 3;
             let valid = match tag {
@@ -1268,6 +1274,52 @@ impl DeclaredTypes {
             Storage::Compact(t) => t.scope(scope),
             Storage::Owned(_) => unreachable!("owned views do not use scope IDs"),
         }
+    }
+    /// Physical member/parameter scope rows survive descriptor formatting in GTY04–05.
+    pub(crate) fn stored_scope(
+        &self,
+        family: &str,
+        row: usize,
+        formal: usize,
+    ) -> Option<(u8, usize)> {
+        let Storage::Compact(t) = &self.storage else {
+            return None;
+        };
+        if !t.structural {
+            return None;
+        }
+        let raw = match family {
+            "DeclaredType" => t.types[row].scope,
+            "DeclaredMethod" => {
+                t.method_formals[t.methods.get_index(row)?.1.formals()][formal].scope
+            }
+            "DeclaredClass" => t.classes.get_index(row)?.1.type_parameters[formal].scope,
+            _ => return None,
+        };
+        Some(((raw & 7) as u8, (raw >> 3) as usize))
+    }
+    pub(crate) fn erased_members(&self, method: bool, row: usize) -> Option<usize> {
+        let Storage::Compact(t) = &self.storage else {
+            return None;
+        };
+        if !t.descriptorless {
+            return None;
+        }
+        if method {
+            Some(t.methods.get_index(row)?.0.ids()[2])
+        } else {
+            Some(t.fields.get_index(row)?.0.ids()[2])
+        }
+    }
+    pub(crate) fn erased_signatures(&self) -> impl ExactSizeIterator<Item = (&[u32], usize)> {
+        let t = match &self.storage {
+            Storage::Compact(t) => Some(t),
+            _ => None,
+        };
+        (0..t.map_or(0, |t| t.signatures.len())).map(move |i| {
+            let s = t.unwrap().signatures.get(i);
+            (s.parameters, s.returns)
+        })
     }
     pub fn type_count(&self) -> usize {
         match &self.storage {

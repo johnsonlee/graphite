@@ -29,6 +29,7 @@ internal class CallSitePredicateRuntime(
     }
 
     fun matches(stringId: Int): Boolean {
+        integrity(stringId in 0 until stringTable.size()) { "String reference $stringId outside dictionary of size ${stringTable.size()}" }
         requiredTrigramSignature?.let { required ->
             if (trigramSignatures[stringId] and required != required) return false
         }

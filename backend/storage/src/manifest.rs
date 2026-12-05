@@ -27,7 +27,7 @@ pub const SEAL: &str = "seal";
 /// The files every graph writer produces; a manifest that does not list them all is
 /// not the inventory of a complete graph.
 /// One list with the container's: `backend/storage/schema/graph-files.txt` defines it.
-pub const REQUIRED_FILES: [&str; 9] = crate::container::REQUIRED_ENTRIES;
+pub use crate::required_files::REQUIRED_FILES;
 /// The storage format this reader understands; a later one is refused by name.
 pub const CURRENT_STORAGE_FORMAT: u32 = 1;
 
@@ -203,26 +203,42 @@ pub fn read(src: &GraphSource) -> Result<Option<GraphManifest>, String> {
 /// Refuses a graph whose listed files are missing or not the size the manifest
 /// records. Cheap enough for every load.
 pub fn check_sizes(src: &GraphSource) -> Result<Option<GraphManifest>, String> {
-    let Some(manifest) = read(src)? else {
+    check_sizes_checked(src).map_err(|error| match error {
+        crate::graph::GraphError::Integrity(message) => message,
+        crate::graph::GraphError::Io(path, error) => format!("{path}: {error}"),
+        error => error.to_string(),
+    })
+}
+
+pub(crate) fn check_sizes_checked(
+    src: &GraphSource,
+) -> Result<Option<GraphManifest>, crate::graph::GraphError> {
+    use crate::graph::GraphError;
+    let manifest = match src.bytes(FILE_NAME) {
+        Ok(Some(bytes)) => Some(GraphManifest::parse(&bytes).map_err(GraphError::Integrity)?),
+        Ok(None) => None,
+        Err((path, error)) => return Err(GraphError::Io(path, error)),
+    };
+    let Some(manifest) = manifest else {
         return Ok(None);
     };
     for (name, entry) in &manifest.entries {
         match src.size(name) {
             Ok(Some(size)) if size == entry.size => {}
             Ok(Some(size)) => {
-                return Err(format!(
+                return Err(GraphError::Integrity(format!(
                 "{}: {size} bytes, but {FILE_NAME} lists {}; the graph was modified or cut short",
                 src.describe(name),
                 entry.size
-            ))
+            )))
             }
             Ok(None) => {
-                return Err(format!(
+                return Err(GraphError::Integrity(format!(
                     "{}: listed in {FILE_NAME} but missing",
                     src.describe(name)
-                ))
+                )))
             }
-            Err((path, e)) => return Err(format!("{path}: {e}")),
+            Err((path, e)) => return Err(GraphError::Io(path, e)),
         }
     }
     Ok(Some(manifest))

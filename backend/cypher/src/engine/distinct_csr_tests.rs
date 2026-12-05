@@ -58,7 +58,7 @@ fn multigraph_csr_distinct_preserves_first_seen_rows_order_all_provenance_and_al
                 .is_some());
             let raw = raw_distinct_string_ids(
                 &ex,
-                &graph,
+                &ex.sources[0],
                 TAG_CALL_SITE_NODE,
                 StringField::CallSite(field),
                 false,
@@ -150,12 +150,14 @@ fn only_multigraph_callsite_properties_use_csr_other_fields_and_single_sources_k
     ] {
         assert!(!graph.ids_by_tag(tag).is_empty());
         let ex = Executor::new(sources(&graph), true);
-        let actual = indexed_distinct_string_ids(&ex, &graph, tag, field, false, Some(1)).unwrap();
+        let actual =
+            indexed_distinct_string_ids(&ex, &ex.sources[0], tag, field, false, Some(1)).unwrap();
         assert_eq!(
             ex.poll.load(Ordering::Relaxed),
             graph.ids_by_tag(tag).len() as u64
         );
-        let expected = raw_distinct_string_ids(&multi, &graph, tag, field, false, Some(1)).unwrap();
+        let expected =
+            raw_distinct_string_ids(&multi, &multi.sources[0], tag, field, false, Some(1)).unwrap();
         assert_eq!(actual, expected);
         compare(
             &ex,
@@ -165,7 +167,7 @@ fn only_multigraph_callsite_properties_use_csr_other_fields_and_single_sources_k
     let single = Executor::single("single", graph.clone());
     let actual = indexed_distinct_string_ids(
         &single,
-        &graph,
+        &single.sources[0],
         TAG_CALL_SITE_NODE,
         StringField::CallSite(2),
         false,
@@ -182,7 +184,7 @@ fn only_multigraph_callsite_properties_use_csr_other_fields_and_single_sources_k
         actual,
         raw_distinct_string_ids(
             &oracle,
-            &graph,
+            &oracle.sources[0],
             TAG_CALL_SITE_NODE,
             StringField::CallSite(2),
             false,
@@ -197,7 +199,7 @@ fn only_multigraph_callsite_properties_use_csr_other_fields_and_single_sources_k
     let warm = Executor::new(sources(&graph), true);
     let ids = indexed_distinct_string_ids(
         &warm,
-        &graph,
+        &warm.sources[0],
         TAG_CALL_SITE_NODE,
         StringField::CallSite(2),
         false,
@@ -314,6 +316,8 @@ fn malformed_empty_unsorted_duplicate_and_stale_index_sources_keep_raw_distinct_
         (vec![], Damage::None),
         (ids.to_vec(), Damage::Index),
     ] {
+        let inventory_damage =
+            ids.len() != graph.ids_by_tag(TAG_CALL_SITE_NODE).len() || ids.contains(&u32::MAX);
         let (_path, changed) = variant(&graph, &ids, damage);
         assert!(changed
             .validated_ordered_call_site(0, || Ok::<_, ()>(()))
@@ -333,32 +337,30 @@ fn malformed_empty_unsorted_duplicate_and_stale_index_sources_keep_raw_distinct_
             true,
         );
         for tail in ["", " LIMIT 1", " ORDER BY value LIMIT 11"] {
-            compare(
-                &ex,
-                &format!("MATCH(n:CallSite) RETURN DISTINCT n.caller_class AS value{tail}"),
-            );
+            let query = format!("MATCH(n:CallSite) RETURN DISTINCT n.caller_class AS value{tail}");
+            if inventory_damage {
+                assert!(
+                    matches!(ex.execute(&query, None), Err(crate::CypherError::Integrity { graph, .. }) if graph == "z-raw-first")
+                );
+            } else {
+                compare(&ex, &query);
+            }
         }
     }
 }
 
-fn panic_text(panic: Box<dyn std::any::Any + Send>) -> String {
-    panic
-        .downcast_ref::<String>()
-        .cloned()
-        .unwrap_or_else(|| panic.downcast_ref::<&str>().unwrap().to_string())
-}
-
 #[test]
-fn malformed_sid_and_truncated_late_records_preserve_raw_results_or_original_panic() {
+fn raw_distinct_checks_the_consumed_record_in_each_required_source() {
     let Some(graph) = fixture() else { return };
     let ids = graph.ids_by_tag(TAG_CALL_SITE_NODE);
     let query = "MATCH(n:CallSite) RETURN DISTINCT n.caller_class AS value LIMIT 1";
-    for (damage, panics) in [
-        (Damage::BadSid(0), true),
-        (Damage::BadSid(1), false),
-        (Damage::Truncated(true), false),
-        (Damage::Truncated(false), true),
+    for damage in [
+        Damage::BadSid(0),
+        Damage::BadSid(1),
+        Damage::Truncated(true),
+        Damage::Truncated(false),
     ] {
+        let unused_sibling = matches!(damage, Damage::BadSid(1));
         let (_path, changed) = variant(&graph, ids, damage);
         assert!(changed
             .validated_ordered_call_site(0, || Ok::<_, ()>(()))
@@ -380,20 +382,13 @@ fn malformed_sid_and_truncated_late_records_preserve_raw_results_or_original_pan
             ],
             true,
         );
-        if !panics {
-            compare(&ex, query);
-            continue;
+        if unused_sibling {
+            assert_eq!(ex.execute(query, None).unwrap().rows.len(), 1);
+        } else {
+            assert!(
+                matches!(ex.execute(query, None), Err(crate::CypherError::Integrity { graph, .. }) if graph == "later-malformed")
+            );
         }
-        let clauses = parse(query).unwrap();
-        let actual = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            distinct_string_property(&ex, &clauses)
-        }))
-        .expect_err("all later sources must still be observed despite global LIMIT");
-        let expected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            distinct_string_property_with_ids(&ex, &clauses, raw_distinct_string_ids)
-        }))
-        .expect_err("raw oracle must expose the same malformed tail");
-        assert_eq!(panic_text(actual), panic_text(expected));
     }
 }
 
@@ -470,7 +465,7 @@ fn real64_distinct_all_properties_preserve_raw_order_provenance_limits_and_probe
         );
         let first = raw_distinct_string_ids(
             &ex,
-            &sources[0].graph,
+            &sources[0],
             TAG_CALL_SITE_NODE,
             StringField::CallSite(property),
             false,

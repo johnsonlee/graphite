@@ -37,7 +37,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 /**
- * The JVM codecs of the node record against its one definition, `backend/storage/schema/node-records.txt`: the tags it names,
+ * The JVM codecs against the independent historical fixture `backend/storage/schema/node-records.txt`: the tags it names,
  * and for every golden record it holds, the bytes the writer produces and the fields, by name and type, the schema says those
  * bytes hold. The Rust codecs are held to the same file in `node_schema_tests.rs`, so a field added on one side and not the
  * other fails on the side that was left behind.
@@ -56,7 +56,7 @@ class NodeRecordSchemaTest {
      * not: every tagged value, an absent and a present case of every optional field, empty lists. The Rust test expects the
      * same values.
      */
-    private val samples: List<Node> = listOf(
+    internal val samples: List<Node> = listOf(
         IntConstant(NodeId(0), -42),
         StringConstant(NodeId(1), "hello"),
         LongConstant(NodeId(2), 1234567890123L),
@@ -370,7 +370,7 @@ class NodeRecordSchemaTest {
     @Test
     fun `the required files are the ones the schema lists`() {
         val listed = javaClass.getResourceAsStream("/graph-files.txt")!!.bufferedReader().readLines()
-            .map(String::trim).filter { it.startsWith("required ") }.map { it.removePrefix("required ") }
+            .map(String::trim).filter { it.startsWith("required ") }.map { it.removePrefix("required ").substringBefore(' ') }
         assertEquals(listed, GraphManifest.REQUIRED_FILES)
     }
 

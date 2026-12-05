@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.input
 
+import preservation.abi.OldApiCalls
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -21,6 +22,15 @@ class MethodObservationTest {
         fun observation(calls: Map<Int, Int> = mapOf(0 to 2), reasons: Map<Int, List<String>> = mapOf(1 to listOf("unsupported")),
                         before: Int? = 5, after: Int? = 3) = MethodFoldObservation(calls, reasons, before, after)
         val expected = observation()
+        val identity = JvmMethodIdentity("example.Owner", "load", "(I)Ljava/lang/String;")
+        assertEquals("example.Owner.load(I)Ljava/lang/String;", OldApiCalls.identity(identity))
+        assertFalse(OldApiCalls.identity(identity) == OldApiCalls.identity(
+            JvmMethodIdentity("example.Owner", "load", "(I)Ljava/lang/Object;")))
+        assertTrue(OldApiCalls.agrees(expected, observation()))
+        for (different in listOf(observation(calls = mapOf(0 to 1)), observation(reasons = emptyMap()),
+            observation(before = null), observation(after = 4))) {
+            assertFalse(OldApiCalls.agrees(expected, different))
+        }
         assertTrue(expected.agreesWith(observation()))
         assertFalse(expected.agreesWith(observation(calls = mapOf(0 to 1))))
         assertFalse(expected.agreesWith(observation(reasons = emptyMap())))

@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.cypher
 
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
 import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.core.Node
 
@@ -115,8 +116,8 @@ internal fun rangeValues(args: List<Any?>, checkCancelled: (() -> Unit)?): List<
 internal fun pathNodes(value: Any?, checkCancelled: (() -> Unit)?): List<*>? =
     when (value) {
         is QualifiedPath -> value.nodes
-        is PathFinder.Path -> value.nodes
-        is List<*> -> filterList(value, checkCancelled) { it is Node || it is QualifiedNode }
+        is PathFinder.Path -> value.nodeBindings()
+        is List<*> -> filterList(value, checkCancelled) { it is Node || it is QualifiedNode || it is RelationshipEndpoint }
         else -> null
     }
 

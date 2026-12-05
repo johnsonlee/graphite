@@ -299,18 +299,13 @@ private fun assertSplitProjection(loaded: MappedWebGraphBackedGraph) {
 
 private fun assertProjectionFailures(loaded: MappedWebGraphBackedGraph) {
     loaded.resetCallSiteScanMetrics()
-    // Which worker fails and when the other one sees it is decided here, not by the scheduler. The inline worker finds its two
-    // rows within 81 nodes and fails when it accounts for them; the background worker accounts for its first 1,024 nodes in the
-    // middle of its range, waits there until the inline worker has failed and left, and meets the abort at its next poll. (A
-    // background worker that starts later meets it at its first.) When whichever worker accounted first failed, a background
-    // worker that got there first failed alone, the inline worker had already finished its range, no worker was aborted, and
-    // the count below was 0 once in twelve runs on a loaded host.
-    val inlineFailed = CountDownLatch(1)
+    val projectionFailureClaimed = AtomicBoolean()
+    val projectionWorkersStarted = CountDownLatch(2)
     val projectionFailure =
         assertFailsWith<IllegalStateException> {
             loaded.distinctStringPropertyDisjunction(
                 CallSiteNode::class.java,
-                listOf(StringPropertyPredicate("caller_class", null, StringMatchMode.CONTAINS, "Target")),
+                listOf(StringPropertyPredicate("caller_class", null, StringMatchMode.CONTAINS, "NeverMatches")),
                 projectedProperties = listOf("caller_class"),
                 limit = 2,
                 workConsumer =
@@ -318,16 +313,12 @@ private fun assertProjectionFailures(loaded: MappedWebGraphBackedGraph) {
                         override val segmentWorkerCount: Int = 1
 
                         override fun consume(workUnits: Long) {
-                            if (!Thread.currentThread().name.startsWith("graphite-callsite-segment-")) {
-                                inlineFailed.countDown()
-                                error("parallel projection budget failure")
-                            }
-                            check(inlineFailed.await(5, TimeUnit.SECONDS))
-                            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-                            while (loaded.callSiteScanActiveWorkers() > 1) {
-                                check(System.nanoTime() < deadline) { "The failed inline worker never left its scan" }
-                                Thread.onSpinWait()
-                            }
+                            val failThisWorker = projectionFailureClaimed.compareAndSet(false, true)
+                            projectionWorkersStarted.countDown()
+                            check(projectionWorkersStarted.await(5, TimeUnit.SECONDS))
+                            if (failThisWorker) error("parallel projection budget failure")
+                            // The peer must publish failure before this worker resumes its scan.
+                            awaitFailedWorkerExit(loaded, 2)
                         }
                     })
         }
@@ -425,9 +416,7 @@ private fun assertParallelFailures(loaded: MappedWebGraphBackedGraph) {
                                 firstBatchReached.countDown()
                                 check(firstBatchReached.await(5, TimeUnit.SECONDS))
                                 if (failThisWorker) error("parallel scan budget failure")
-                                while (loaded.callSiteScanActiveWorkers() == expectedWorkers) {
-                                    Thread.onSpinWait()
-                                }
+                                awaitFailedWorkerExit(loaded, expectedWorkers)
                             })
                     .orEmpty()
                     .toList()
@@ -492,6 +481,14 @@ private fun awaitInterruptionTaken(request: Thread) {
     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
     while (request.isInterrupted || request.state != Thread.State.WAITING) {
         check(System.nanoTime() < deadline) { "The interrupted request never waited for its workers again: ${request.state}" }
+        Thread.onSpinWait()
+    }
+}
+
+private fun awaitFailedWorkerExit(loaded: MappedWebGraphBackedGraph, expectedWorkers: Int) {
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+    while (loaded.callSiteScanActiveWorkers() == expectedWorkers) {
+        check(System.nanoTime() - deadline < 0) { "Failed CallSite worker did not exit" }
         Thread.onSpinWait()
     }
 }

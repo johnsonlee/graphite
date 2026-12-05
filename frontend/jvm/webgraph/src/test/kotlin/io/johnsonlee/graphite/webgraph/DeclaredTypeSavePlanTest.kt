@@ -81,7 +81,8 @@ class DeclaredTypeSavePlanTest {
     }
 
     @Test
-    fun `GraphStore reuses its format plan and upgrades both loaders when resaving the same directory`() = directory { dir ->
+    fun `GraphStore reuses its format plan and upgrades both loaders when resaving the same directory`() = directory { root ->
+        val dir = Files.createDirectory(root.resolve("graph"))
         val reads = IntArray(table.types.size)
         val observed = table.copy(types = object : AbstractList<DeclaredType>() {
             override val size = table.types.size
@@ -102,8 +103,8 @@ class DeclaredTypeSavePlanTest {
                     assertEquals(table, restored.declaredTypes())
                     GraphStore.save(restored, dir)
                     assertEquals(HEADER_BASE + 5, header(dir))
-                    assertEquals(table, DeclaredTypeStore.load(dir))
-                    assertEquals(-1, StringTable.load(dir).findId(descriptor))
+                    assertEquals(table, DeclaredTypeStore.load(dir.graphFiles()))
+                    assertEquals(-1, StringTable.load(dir.graphFiles()).findId(descriptor))
                 } finally { (restored as? AutoCloseable)?.close() }
             }
         }
@@ -152,7 +153,7 @@ class DeclaredTypeSavePlanTest {
         }
     }
 
-    private fun header(dir: Path): Int = ByteBuffer.wrap(Files.readAllBytes(dir.resolve("graph.types"))).int
+    private fun header(dir: Path): Int = ByteBuffer.wrap(Files.readAllBytes(dir.graphFile("graph.types"))).int
 
     private fun directory(block: (Path) -> Unit) {
         val dir = Files.createTempDirectory("declared-type-save-plan")

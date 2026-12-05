@@ -228,19 +228,6 @@ impl<'a> PairPlan<'a> {
     }
 }
 
-/// Bounded maintenance retains the original stage order and exact work charges,
-/// including budgets inherited through a cancellation-token parent.
-fn has_work_budget(ex: &Executor) -> bool {
-    let mut token = Some(ex.cancel.as_ref());
-    while let Some(current) = token {
-        if current.work.is_some() {
-            return true;
-        }
-        token = current.parent.as_deref();
-    }
-    false
-}
-
 pub(super) fn try_execute(
     ex: &Executor,
     ev: &Evaluator,
@@ -251,7 +238,7 @@ pub(super) fn try_execute(
     if DISABLED.with(|disabled| disabled.get()) {
         return Ok(None);
     }
-    if super::super::optimizations_disabled() || has_work_budget(ex) {
+    if super::super::optimizations_disabled() || ex.has_work_budget() {
         return Ok(None);
     }
     let Some(plan) = PairPlan::build(clauses) else {

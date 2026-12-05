@@ -1,6 +1,7 @@
 package io.johnsonlee.graphite.webgraph
 
 import io.johnsonlee.graphite.core.FieldNode
+import io.johnsonlee.graphite.core.LegacyNodeTags
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.ParameterNode
 import io.johnsonlee.graphite.core.ReturnNode
@@ -59,9 +60,9 @@ internal class MappedPropertyTextCandidates(
 
     private fun declaredKind(tag: Int): Int =
         when (tag) {
-            NodeSerializer.TAG_FIELD_NODE -> FIELD
-            NodeSerializer.TAG_PARAMETER_NODE -> PARAMETER
-            NodeSerializer.TAG_RETURN_NODE -> RETURN
+            LegacyNodeTags.TAG_FIELD_NODE -> FIELD
+            LegacyNodeTags.TAG_PARAMETER_NODE -> PARAMETER
+            LegacyNodeTags.TAG_RETURN_NODE -> RETURN
             else -> 0
         }
 
@@ -70,17 +71,17 @@ internal class MappedPropertyTextCandidates(
         val tag = data.get(offset + Int.SIZE_BYTES).toInt()
         if (isNonStringConstant(tag)) return false
         return when (tag) {
-            NodeSerializer.TAG_STRING_CONSTANT,
-            NodeSerializer.TAG_CLASS_CONSTANT -> matches(fields, matcher)
-            NodeSerializer.TAG_LOCAL_VARIABLE,
-            NodeSerializer.TAG_PARAMETER_NODE -> matchesRange(fields, methodEnd(fields + 2 * Int.SIZE_BYTES), matcher)
-            NodeSerializer.TAG_FIELD_NODE -> matchesRange(fields, fields + FIELD_STRING_BYTES, matcher)
-            NodeSerializer.TAG_CALL_SITE_NODE -> matchesRange(fields, methodEnd(methodEnd(fields)), matcher)
-            NodeSerializer.TAG_RETURN_NODE -> {
+            LegacyNodeTags.TAG_STRING_CONSTANT,
+            LegacyNodeTags.TAG_CLASS_CONSTANT -> matches(fields, matcher)
+            LegacyNodeTags.TAG_LOCAL_VARIABLE,
+            LegacyNodeTags.TAG_PARAMETER_NODE -> matchesRange(fields, methodEnd(fields + 2 * Int.SIZE_BYTES), matcher)
+            LegacyNodeTags.TAG_FIELD_NODE -> matchesRange(fields, fields + FIELD_STRING_BYTES, matcher)
+            LegacyNodeTags.TAG_CALL_SITE_NODE -> matchesRange(fields, methodEnd(methodEnd(fields)), matcher)
+            LegacyNodeTags.TAG_RETURN_NODE -> {
                 val end = methodEnd(fields)
                 matchesRange(fields, end, matcher) || optionalStringMatches(end, matcher)
             }
-            NodeSerializer.TAG_RESOURCE_FILE_NODE ->
+            LegacyNodeTags.TAG_RESOURCE_FILE_NODE ->
                 matchesRange(fields, fields + RESOURCE_FILE_STRING_BYTES, matcher) ||
                     optionalStringMatches(fields + RESOURCE_FILE_STRING_BYTES, matcher)
             // Heterogeneous values and dynamic annotation accessors need their complete semantics.
@@ -89,7 +90,7 @@ internal class MappedPropertyTextCandidates(
     }
 
     private fun isNonStringConstant(tag: Int): Boolean =
-        tag in NodeSerializer.TAG_INT_CONSTANT..NodeSerializer.TAG_NULL_CONSTANT && tag != NodeSerializer.TAG_STRING_CONSTANT
+        tag in LegacyNodeTags.TAG_INT_CONSTANT..LegacyNodeTags.TAG_NULL_CONSTANT && tag != LegacyNodeTags.TAG_STRING_CONSTANT
 
     private fun optionalStringMatches(position: Int, matcher: BoundedStringMatcher): Boolean =
         data.get(position).toInt() != 0 && matches(position + 1, matcher)

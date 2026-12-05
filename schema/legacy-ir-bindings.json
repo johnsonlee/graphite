@@ -1,0 +1,564 @@
+{
+  "versions": [
+    1,
+    2
+  ],
+  "nodes": {
+    "IntConstant": {
+      "oneof": 2,
+      "name": "int_constant",
+      "message": "IntConstant",
+      "fields": {
+        "value": {
+          "field": 1,
+          "wire": "int32",
+          "read": "scalar"
+        }
+      }
+    },
+    "LongConstant": {
+      "oneof": 3,
+      "name": "long_constant",
+      "message": "LongConstant",
+      "fields": {
+        "value": {
+          "field": 1,
+          "wire": "int64",
+          "read": "scalar"
+        }
+      }
+    },
+    "FloatConstant": {
+      "oneof": 4,
+      "name": "float_constant",
+      "message": "FloatConstant",
+      "fields": {
+        "value": {
+          "field": 1,
+          "wire": "float",
+          "read": "scalar"
+        }
+      }
+    },
+    "DoubleConstant": {
+      "oneof": 5,
+      "name": "double_constant",
+      "message": "DoubleConstant",
+      "fields": {
+        "value": {
+          "field": 1,
+          "wire": "double",
+          "read": "scalar"
+        }
+      }
+    },
+    "BooleanConstant": {
+      "oneof": 6,
+      "name": "boolean_constant",
+      "message": "BooleanConstant",
+      "fields": {
+        "value": {
+          "field": 1,
+          "wire": "bool",
+          "read": "scalar"
+        }
+      }
+    },
+    "StringConstant": {
+      "oneof": 7,
+      "name": "string_constant",
+      "message": "StringConstant",
+      "fields": {
+        "value": {
+          "field": 1,
+          "wire": "uint32",
+          "read": "string"
+        }
+      },
+      "doc": [
+        "`value` is a string id."
+      ]
+    },
+    "NullConstant": {
+      "oneof": 8,
+      "name": "null_constant",
+      "message": "NullConstant",
+      "fields": {}
+    },
+    "EnumConstant": {
+      "oneof": 9,
+      "name": "enum_constant",
+      "message": "EnumConstant",
+      "fields": {
+        "enumType": {
+          "field": 1,
+          "wire": "TypeRef",
+          "read": "type",
+          "name": "enum_type"
+        },
+        "enumName": {
+          "field": 2,
+          "wire": "uint32",
+          "read": "string",
+          "name": "enum_name",
+          "doc": [
+            "String id of the case name."
+          ]
+        },
+        "constructorArgs": {
+          "field": 3,
+          "wire": "Value",
+          "read": "value",
+          "name": "constructor_args",
+          "presence": "repeated",
+          "doc": [
+            "User-defined constructor arguments, name and ordinal excluded."
+          ]
+        }
+      }
+    },
+    "LocalVariable": {
+      "oneof": 10,
+      "name": "local_variable",
+      "message": "LocalVariable",
+      "fields": {
+        "name": {
+          "field": 1,
+          "wire": "uint32",
+          "read": "string",
+          "doc": [
+            "String id."
+          ]
+        },
+        "type": {
+          "field": 2,
+          "wire": "TypeRef",
+          "read": "type"
+        },
+        "method": {
+          "field": 3,
+          "wire": "MethodRef",
+          "read": "method"
+        }
+      }
+    },
+    "FieldNode": {
+      "oneof": 11,
+      "name": "field",
+      "message": "Field",
+      "fields": {
+        "descriptor": {
+          "field": 1,
+          "wire": "FieldRef",
+          "read": "field",
+          "name": "field"
+        },
+        "isStatic": {
+          "field": 2,
+          "wire": "bool",
+          "read": "scalar",
+          "name": "is_static"
+        }
+      }
+    },
+    "ParameterNode": {
+      "oneof": 12,
+      "name": "parameter",
+      "message": "Parameter",
+      "fields": {
+        "index": {
+          "field": 1,
+          "wire": "uint32",
+          "read": "scalar"
+        },
+        "type": {
+          "field": 2,
+          "wire": "TypeRef",
+          "read": "type"
+        },
+        "method": {
+          "field": 3,
+          "wire": "MethodRef",
+          "read": "method"
+        }
+      }
+    },
+    "ReturnNode": {
+      "oneof": 13,
+      "name": "return",
+      "message": "Return",
+      "fields": {
+        "method": {
+          "field": 1,
+          "wire": "MethodRef",
+          "read": "method"
+        },
+        "actualType": {
+          "field": 2,
+          "wire": "TypeRef",
+          "read": "presentType",
+          "name": "actual_type",
+          "doc": [
+            "The resolved actual type when it differs from the declared one (generics)."
+          ]
+        }
+      }
+    },
+    "ResourceFileNode": {
+      "oneof": 14,
+      "name": "resource_file",
+      "message": "ResourceFile",
+      "fields": {
+        "path": {
+          "field": 1,
+          "wire": "string",
+          "read": "scalar"
+        },
+        "source": {
+          "field": 2,
+          "wire": "string",
+          "read": "scalar"
+        },
+        "format": {
+          "field": 3,
+          "wire": "string",
+          "read": "scalar"
+        },
+        "profile": {
+          "field": 4,
+          "wire": "string",
+          "read": "scalar",
+          "presence": "optional"
+        }
+      },
+      "doc": [
+        "A non-code file the program reads: `path` within the input, `source` (the artifact or",
+        "module it came from), `format` (\"plist\", \"strings\", \"properties\", \"yaml\", ...),",
+        "`profile` when the file is one variant of several (Spring profiles, build configs)."
+      ]
+    },
+    "ResourceValueNode": {
+      "oneof": 15,
+      "name": "resource_value",
+      "message": "ResourceValue",
+      "fields": {
+        "path": {
+          "field": 1,
+          "wire": "string",
+          "read": "scalar"
+        },
+        "key": {
+          "field": 2,
+          "wire": "string",
+          "read": "scalar"
+        },
+        "value": {
+          "field": 3,
+          "wire": "Value",
+          "read": "value"
+        },
+        "format": {
+          "field": 4,
+          "wire": "string",
+          "read": "scalar"
+        },
+        "profile": {
+          "field": 5,
+          "wire": "string",
+          "read": "scalar",
+          "presence": "optional"
+        }
+      }
+    },
+    "CallSiteNode": {
+      "oneof": 16,
+      "name": "call_site",
+      "message": "CallSite",
+      "fields": {
+        "caller": {
+          "field": 1,
+          "wire": "MethodRef",
+          "read": "method"
+        },
+        "callee": {
+          "field": 2,
+          "wire": "MethodRef",
+          "read": "method"
+        },
+        "lineNumber": {
+          "field": 3,
+          "wire": "int32",
+          "read": "scalar",
+          "name": "line",
+          "presence": "optional"
+        },
+        "receiver": {
+          "field": 4,
+          "wire": "uint32",
+          "read": "reference",
+          "presence": "optional"
+        },
+        "arguments": {
+          "field": 5,
+          "wire": "uint32",
+          "read": "reference",
+          "presence": "repeated"
+        },
+        "ordinal": {
+          "field": 6,
+          "wire": "sint32",
+          "read": "scalar",
+          "presence": "optional",
+          "since": 2,
+          "doc": [
+            "IR v2. Negative ordinals identify derived call sites."
+          ]
+        },
+        "origin": {
+          "field": 7,
+          "wire": "uint32",
+          "read": "origin",
+          "presence": "optional",
+          "since": 2,
+          "doc": [
+            "IR v2. Source call-site IR node ID for a derived call site."
+          ]
+        }
+      },
+      "doc": [
+        "A call expression in `caller`'s body to `callee`. `receiver` and `arguments` are node",
+        "ids of the value nodes the call reads, when the frontend tracks them."
+      ]
+    },
+    "AnnotationNode": {
+      "oneof": 17,
+      "name": "annotation",
+      "message": "Annotation",
+      "fields": {
+        "name": {
+          "field": 1,
+          "wire": "string",
+          "read": "scalar"
+        },
+        "className": {
+          "field": 2,
+          "wire": "string",
+          "read": "scalar",
+          "name": "class_name"
+        },
+        "memberName": {
+          "field": 3,
+          "wire": "string",
+          "read": "scalar",
+          "name": "member_name"
+        },
+        "values": {
+          "field": 4,
+          "wire": "NamedValue",
+          "read": "attributes",
+          "presence": "repeated"
+        }
+      },
+      "doc": [
+        "Metadata attached to a class or one of its members: `name` is the annotation's",
+        "qualified name (or the Swift attribute, \"@objc\"), `class_name` the declaring type,",
+        "`member_name` the method or field, or \"<class>\" for the type itself."
+      ]
+    },
+    "ClassConstant": {
+      "oneof": 18,
+      "name": "class_constant",
+      "message": "ClassConstant",
+      "fields": {
+        "value": {
+          "field": 1,
+          "wire": "uint32",
+          "read": "string",
+          "name": "descriptor_string"
+        }
+      },
+      "since": 2
+    }
+  },
+  "edges": {
+    "DataFlowEdge": {
+      "oneof": 3,
+      "name": "data_flow",
+      "message": "DataFlowEdge",
+      "fields": {
+        "kind": {
+          "field": 1,
+          "wire": "DataFlowKind",
+          "read": "enum"
+        }
+      }
+    },
+    "ResourceEdge": {
+      "oneof": 4,
+      "name": "resource",
+      "message": "ResourceEdge",
+      "fields": {
+        "kind": {
+          "field": 1,
+          "wire": "ResourceRelation",
+          "read": "enum"
+        }
+      }
+    },
+    "CallEdge": {
+      "oneof": 5,
+      "name": "call",
+      "message": "CallEdge",
+      "fields": {
+        "virtual": {
+          "field": 1,
+          "wire": "bool",
+          "read": "scalar",
+          "name": "is_virtual"
+        },
+        "dynamic": {
+          "field": 2,
+          "wire": "bool",
+          "read": "scalar",
+          "name": "is_dynamic"
+        }
+      }
+    },
+    "TypeEdge": {
+      "oneof": 6,
+      "name": "type",
+      "message": "TypeEdge",
+      "fields": {
+        "kind": {
+          "field": 1,
+          "wire": "TypeRelation",
+          "read": "enum"
+        }
+      }
+    },
+    "ControlFlowEdge": {
+      "oneof": 7,
+      "name": "control_flow",
+      "message": "ControlFlowEdge",
+      "fields": {
+        "kind": {
+          "field": 1,
+          "wire": "ControlFlowKind",
+          "read": "enum"
+        },
+        "comparison": {
+          "field": 2,
+          "wire": "BranchComparison",
+          "read": "comparison",
+          "presence": "optional"
+        }
+      }
+    }
+  },
+  "enums": {
+    "DataFlowKind": {
+      "error": "data-flow edge has no kind",
+      "values": {
+        "DATA_FLOW_KIND_UNSPECIFIED": 0,
+        "ASSIGN": 1,
+        "PARAMETER_PASS": 2,
+        "RETURN_VALUE": 3,
+        "FIELD_STORE": 4,
+        "FIELD_LOAD": 5,
+        "ARRAY_STORE": 6,
+        "ARRAY_LOAD": 7,
+        "CAST": 8,
+        "PHI": 9
+      }
+    },
+    "ResourceRelation": {
+      "error": "resource edge has no kind",
+      "values": {
+        "RESOURCE_RELATION_UNSPECIFIED": 0,
+        "OPENS": 1,
+        "LOADS": 2,
+        "BUNDLE_CANDIDATE": 3,
+        "LOOKUP": 4,
+        "ENUMERATES": 5
+      }
+    },
+    "TypeRelation": {
+      "error": "type relation has no kind",
+      "values": {
+        "TYPE_RELATION_UNSPECIFIED": 0,
+        "EXTENDS": 1,
+        "IMPLEMENTS": 2
+      }
+    },
+    "ControlFlowKind": {
+      "error": "control-flow edge has no kind",
+      "values": {
+        "CONTROL_FLOW_KIND_UNSPECIFIED": 0,
+        "SEQUENTIAL": 1,
+        "BRANCH_TRUE": 2,
+        "BRANCH_FALSE": 3,
+        "SWITCH_CASE": 4,
+        "SWITCH_DEFAULT": 5,
+        "EXCEPTION": 6,
+        "RETURN": 7
+      }
+    },
+    "ComparisonOp": {
+      "error": "branch comparison has no operator",
+      "values": {
+        "COMPARISON_OP_UNSPECIFIED": 0,
+        "EQ": 1,
+        "NE": 2,
+        "LT": 3,
+        "GE": 4,
+        "GT": 5,
+        "LE": 6
+      }
+    }
+  },
+  "comparison": {
+    "operator": {
+      "field": 1,
+      "wire": "ComparisonOp",
+      "read": "enum"
+    },
+    "comparand": {
+      "field": 2,
+      "wire": "uint32",
+      "read": "reference"
+    }
+  },
+  "descriptorOrder": [
+    "Node",
+    "IntConstant",
+    "LongConstant",
+    "FloatConstant",
+    "DoubleConstant",
+    "BooleanConstant",
+    "StringConstant",
+    "NullConstant",
+    "ClassConstant",
+    "EnumConstant",
+    "LocalVariable",
+    "Field",
+    "Parameter",
+    "Return",
+    "ResourceFile",
+    "ResourceValue",
+    "CallSite",
+    "Annotation",
+    "EdgeBatch",
+    "Edge",
+    "DataFlowEdge",
+    "DataFlowKind",
+    "ResourceEdge",
+    "ResourceRelation",
+    "CallEdge",
+    "TypeEdge",
+    "TypeRelation",
+    "ControlFlowEdge",
+    "ControlFlowKind",
+    "BranchComparison",
+    "ComparisonOp"
+  ]
+}

@@ -276,6 +276,12 @@ pub fn tools() -> Vec<ToolDef> {
                 &[],
             ),
         },
+        ToolDef {
+            name: "facts",
+            description: "Inspect declared typed fact families, discover published projection revisions and their required operations, or select records across explicit graph snapshots. Projection discovery reports supported bindings, missing definitions and unsupported operations per snapshot; it does not validate record payloads. Execute published projections, inspect record evidence, or evaluate typed coverage domains including narrower exceptions. With legacy:true, discover coverage_rules for recorded JVM method bodies and evaluate their exact MethodDeclaration domains. Supports third-party definitions, typed predicates and field projection; reports coverage separately from execution completion. Uses shared query capacity and timeout limits.",
+            input_schema: serde_json::from_str::<Value>(include_str!("facts-openapi.json"))
+                .expect("embedded facts OpenAPI operation is valid")["post"]["requestBody"]["content"]["application/json"]["schema"].clone(),
+        },
     ]
 }
 
@@ -533,6 +539,18 @@ pub fn plan(tool: &str, args: &Map<String, Value>) -> Result<ApiCall, String> {
         })),
         "openapi" => Ok(ApiCall::get("/openapi.json".to_string())),
         "cypher" => plan_cypher(&a),
+        "facts" => {
+            let body = Value::Object(args.clone());
+            graphite_schema::decode_item::<crate::facts::Request>(
+                &serde_json::to_vec(&body).map_err(|error| error.to_string())?,
+            )
+            .map_err(|error| error.to_string())?;
+            let mut call = ApiCall::post("/api/facts".into(), body);
+            // Keep the bounded fact response intact: pretty-printing deeply nested
+            // typed values can expand it far beyond the endpoint's output budget.
+            call.text = true;
+            Ok(call)
+        }
         "capabilities" => Ok(ApiCall::get("/api/capabilities".to_string())),
         "hierarchy" => {
             let graph_id = a.string("graph_id")?;
@@ -1319,7 +1337,7 @@ mod tests {
     }
 
     #[test]
-    fn the_thirteen_npm_tools_come_first_in_order_then_schema() {
+    fn the_thirteen_npm_tools_come_first_then_schema_and_facts() {
         let names: Vec<&str> = tools().iter().map(|t| t.name).collect();
         assert_eq!(
             names,
@@ -1340,7 +1358,8 @@ mod tests {
                 "schema",
                 "capabilities",
                 "hierarchy",
-                "injections"
+                "injections",
+                "facts"
             ]
         );
         for tool in tools() {
@@ -1734,7 +1753,7 @@ mod tests {
             .handle(&json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"}))
             .await
             .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 17);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 18);
         assert_eq!(list["result"]["tools"][0]["name"], "graphs");
         assert!(list["result"]["tools"][2]["inputSchema"]["properties"]["query"].is_object());
 
@@ -2067,7 +2086,7 @@ mod tests {
         let body: Value =
             serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
                 .unwrap();
-        assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 17);
+        assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 18);
 
         let accepted = app
             .clone()

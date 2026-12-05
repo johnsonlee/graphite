@@ -4,6 +4,7 @@ use super::boundary::*;
 use super::constants::*;
 use super::external::{summarize, ExternalDependency};
 use super::util::{humanize_identifier, slugify};
+use graphite_storage::metadata::{CheckedOrigins, MetadataReadError};
 use graphite_storage::node::TAG_CALL_SITE_NODE;
 use graphite_storage::Graph;
 use indexmap::{IndexMap, IndexSet};
@@ -230,11 +231,12 @@ fn build_rationale(unit_count: usize, representative: &str, has_entrypoints: boo
 /// Cluster internal package units into containers and classify external dependencies.
 pub fn infer_layout(
     g: &Graph,
+    origins: &mut CheckedOrigins<'_>,
     boundary: &str,
     endpoint_classes: &[String],
     endpoint_paths: &IndexMap<String, Vec<String>>,
     limit: usize,
-) -> ContainerLayout {
+) -> Result<ContainerLayout, MetadataReadError> {
     let mut internal_classes: IndexSet<String> = IndexSet::new();
     let mut method_counts: IndexMap<String, i64> = IndexMap::new();
     for m in g.methods() {
@@ -512,12 +514,12 @@ pub fn infer_layout(
         c.external_calls = external_calls.get(&c.id).copied().unwrap_or(0);
     }
 
-    ContainerLayout {
+    Ok(ContainerLayout {
         system_boundary: boundary.to_string(),
         containers,
         unit_to_container,
-        external_dependencies: summarize(g, &external_weights),
-    }
+        external_dependencies: summarize(origins, &external_weights)?,
+    })
 }
 
 /// The C4 runtime container. A library has no deployable runtime, so it gets none.

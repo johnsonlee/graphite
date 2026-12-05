@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
@@ -745,7 +746,7 @@ test('unparsable files are warned about and excluded from import resolution whil
 test('library symbol identities survive vendoring and different target library declarations', async t => {
   const root = fixture(t, { 'main.mjs': `export function log(s) { console.log(s); console.log(s); return Promise.resolve(s); }` });
   const expected = analyze(root);
-  const sandbox = fixture(t, { 'frontend/package.json': '{"type":"module"}' });
+  const sandbox = fixture(t, { 'frontend/package.json': fs.readFileSync(new URL('../package.json', import.meta.url),'utf8') });
   const frontend = path.join(sandbox, 'frontend');
   const vendored = path.join(sandbox, 'vendor', 'compiler');
   fs.cpSync(path.dirname(path.dirname(ts.sys.getExecutingFilePath())), vendored, { recursive: true });
@@ -1120,4 +1121,114 @@ test('property reads keep short key locations for wrapper bodies, long chains an
   assert.ok(propertyFlows(g,'deep','deepSink'));
   assert.ok(propertyFlows(g,'stored','dynamicSink'));
   assert.ok(propertyFlows(g,'large','largeSink'));
+});
+
+test('source inventory preserves unused native identities, explicit operands and effective parameter values', t => {
+  const source = 'function f(x=7){}; function outer(){function unused(){}}; f(); f(undefined); f(...[]); f(...[2,2]); f(...xs);';
+  const root = fixture(t, {'a/same.js': source, 'b/same.js':'function unused(){}', 'c/bad.js':'function broken( {'});
+  const graph = analyze(root,()=>{});
+  const { spec, records, producerNodeScope } = graph.facts;
+  assert.equal(graph.version,3);
+  assert.deepEqual(graph.requiredCapabilities,['graphite.dataset/2']);
+  const claims = graph.facts.qualificationItems.filter(item => item.kind === 'claim');
+  assert.equal(spec.qualification.counts.claims,claims.length);
+  assert.deepEqual(spec.qualification.counts,{runs:1,bases:2,batches:0,batch_members:0,assignments:5,domains:1,claims:4});
+  assert.deepEqual(claims.map(c => c.coverage.kind), ['complete','partial','partial','partial']);
+  assert.deepEqual(claims.map(c => c.legacy_domain), spec.coverage.map(c => c.domain));
+  assert.deepEqual(graph.facts.qualificationItems.find(i => i.kind === 'basis').source.run,
+    {scope:spec.scope,id:'extract'});
+  const family = name => records.filter(row=>row.reference.definition.name===name);
+  const inputs = family('InputFile'), decls = family('FunctionDeclaration'), sites = family('CallSyntax');
+  assert.deepEqual(inputs.map(row=>[row.roles.path.value,row.roles.status.value]),[
+    ['a/same.js','analyzed'],['b/same.js','analyzed'],['c/bad.js','syntax-errors']
+  ]);
+  assert.ok(inputs.every(row=>/^[0-9a-f]{64}$/.test(row.roles.text_sha256.value)));
+  assert.equal(spec.runs[0].options.positions,'UTF-16 code units [start,end)');
+  assert.deepEqual(spec.coverage.map(c=>c.coverage.kind),['complete','partial','partial','partial']);
+  assert.deepEqual(spec.families.map(f=>f.count),[3,4,5,5,1,0]);
+  const unused = decls.filter(d=>d.roles.name?.value==='unused');
+  assert.equal(unused.length,2);
+  assert.notDeepEqual(unused[0].roles.file.value,unused[1].roles.file.value);
+  assert.ok(unused.some(d=>d.roles.lexical_parent?.value.id===decls.find(x=>x.roles.name?.value==='outer').reference.id));
+  const fn = decls.find(row=>row.roles.name.value==='f');
+  const init = fn.roles.parameters.value[0].value.default_expression.value;
+  assert.equal(source.slice(init.start.value,init.end.value),'7');
+  assert.ok(sites.every(s=>s.roles.callee_expression.value.literal_name.value==='f'));
+  assert.deepEqual(sites.map(s=>s.roles.operands.value.length),[0,1,1,1,1]);
+  assert.equal(sites[1].roles.operands.value[0].value.undefined_identifier.value,true);
+  const evals = family('CallEvaluation');
+  const args = evals.map(e=>e.roles.explicit_operands.value.map(a=>[
+    a.value.form.value,a.value.evaluated.value.map(n=>n.value.id)
+  ]));
+  assert.deepEqual(args[0],[]);
+  assert.equal(args[1][0][0],'ordinary');
+  assert.deepEqual(args[2],[['fixed-spread',[]]]);
+  assert.equal(args[3][0][0],'fixed-spread');
+  assert.equal(args[3][0][1].length,2);
+  assert.equal(args[3][0][1][0],args[3][0][1][1]);
+  assert.equal(args[4][0][0],'unknown-spread');
+  for (const [i,e] of evals.entries()) {
+    assert.deepEqual(e.roles.parameter_implementation.value,fn.reference);
+    assert.deepEqual(e.roles.site.value,sites[i].reference);
+    const node = e.roles.call_node.value;
+    assert.equal(node.scope,producerNodeScope);
+    assert.deepEqual(e.roles.effective_arguments.value.map(v=>v.value.id),graph.nodes[node.id].arguments);
+  }
+  assert.deepEqual(evals.map(e=>e.roles.evaluated_defaults.value.map(x=>x.value.applicability.value)),
+    [['always'],['always'],['always'],[],['maybe']]);
+  assert.equal(evals[4].roles.evaluated_defaults.value[0].value.parameter_index.value,0);
+  assert.equal(graph.nodes[evals[4].roles.evaluated_defaults.value[0].value.value.value.id].value,7);
+  assert.notEqual(evals[1].roles.effective_arguments.value[0].value.id,args[1][0][1][0]);
+  for (const e of evals.slice(0,3)) assert.equal(graph.nodes[e.roles.effective_arguments.value[0].value.id].value,7);
+  assert.ok(records.every(r=>r.reference.scope===spec.scope));
+});
+
+test('an empty parsed module advertises complete zero families and a content-bound scope', t => {
+  const root = fixture(t, {'main.mjs':'// nothing to call'});
+  const before = analyze(root).facts;
+  assert.deepEqual(before.spec.families.map(f=>f.count),[1,0,0,0,1,0]);
+  assert.deepEqual(before.spec.qualification.counts,{runs:1,bases:2,batches:0,batch_members:0,assignments:5,domains:1,claims:4});
+  assert.ok(before.spec.coverage.every(c=>c.coverage.kind==='complete'));
+  fs.writeFileSync(path.join(root,'main.mjs'),'// changed text');
+  assert.notEqual(analyze(root).facts.spec.scope,before.spec.scope);
+});
+
+test('an unchanged call syntax can have different modeled argument values in different input contexts', t => {
+  const caller = "import {f} from './impl.mjs'; f();";
+  const evaluate = declaration => {
+    const dir = fixture(t, {'caller.mjs': caller, 'impl.mjs': declaration});
+    const graph = analyze(dir);
+    const rows = graph.facts.records;
+    const row = name => rows.find(r => r.reference.definition.name === name);
+    const site = row('CallSyntax'), evaluation = row('CallEvaluation');
+    assert.deepEqual(evaluation.roles.site.value,site.reference);
+    assert.deepEqual(evaluation.roles.parameter_implementation.value,row('FunctionDeclaration').reference);
+    const context = row('EvaluationInputs');
+    const model = graph.facts.qualificationItems.find(item => item.kind === 'basis' && item.source.kind === 'derived');
+    assert.deepEqual(model.source.context.roles.inputs.value,context.reference);
+    assert.deepEqual(model.source.premises,[{kind:'record',reference:context.reference},
+      {kind:'coverage',reference:{scope:context.reference.scope,id:'InputFile'}}]);
+    const manifest = createHash('sha256');
+    for (const [file,code] of [['caller.mjs',caller],['impl.mjs',declaration]]) {
+      const hash = createHash('sha256').update(code,'utf16le').digest('hex');
+      manifest.update(JSON.stringify([file,hash,'analyzed']) + '\n');
+    }
+    const digest = context.roles.input_manifest_sha256.value;
+    assert.equal(digest,manifest.digest('hex'));
+    assert.equal(context.roles.input_count.value,2);
+    return {site:site.roles, evaluation:evaluation.roles, nodes:graph.nodes, digest};
+  };
+  const withDefault = evaluate("export function f(x='default'){}");
+  const withoutDefault = evaluate('export function f(x){}');
+  assert.notEqual(withDefault.digest,withoutDefault.digest);
+  for (const {site} of [withDefault, withoutDefault]) {
+    assert.equal(caller.slice(site.start.value,site.end.value),'f()');
+    assert.deepEqual(site.operands.value,[]);
+    assert.equal(site.callee_expression.value.literal_name.value,'f');
+  }
+  assert.equal(withDefault.evaluation.evaluated_defaults.value[0].value.applicability.value,'always');
+  assert.deepEqual(withoutDefault.evaluation.evaluated_defaults.value,[]);
+  const effective = ({nodes,evaluation}) => nodes[evaluation.effective_arguments.value[0].value.id];
+  assert.equal(effective(withDefault).value,'default');
+  assert.equal(effective(withoutDefault).varType,'undefined');
 });

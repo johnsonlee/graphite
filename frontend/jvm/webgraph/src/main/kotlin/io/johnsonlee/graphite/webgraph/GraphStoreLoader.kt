@@ -38,26 +38,26 @@ internal fun loadEagerGraph(dir: Path): Graph {
     val stringTable = stringTableFuture.join()
     val labelBytes = labelsFuture.join()
 
-    val cumulativeOutdeg = loadCumulativeOutdeg(dir, forward)
-    // The generation this load reads: the transpose is derived from it, whatever the directory holds when it is first asked for.
+    val cumulativeOutdeg = buildCumulativeOutdeg(forward, dir.resolve(GraphStore.FORWARD_GRAPH).toString())
     val identity = GraphManifest.identity(dir)
     val backward = lazy { loadBackwardGraph(dir, forward, identity) }
 
-    // Not a required file (graph-files.txt): a writer with no branch comparison to record writes none, as the importer of
-    // another frontend's graph does. A sealed directory that lists the file and lost it was refused above, by its size.
-    val comparisons = dir.resolve(GraphStore.COMPARISONS_FILE)
-    val comparisonMap =
-        if (!Files.exists(comparisons)) emptyMap()
-        else DataInputStream(BufferedInputStream(comparisons.toFile().inputStream())).use { dis -> NodeSerializer.readComparisons(dis) }
-    val comparisonLookup = MapBranchComparisonLookup(comparisonMap)
+    val comparisonLookup = loadBranchComparisonLookup(dir.resolve(GraphStore.COMPARISONS_FILE)) { path ->
+        DataInputStream(BufferedInputStream(Files.newInputStream(path))).use { input ->
+            MapBranchComparisonLookup(NodeSerializer.readComparisons(input))
+        }
+    }
 
     val callSiteOrdinals = loadPersistedCallSiteOrdinals(dir)
     val nodesById = mutableMapOf<Int, Node>()
-    DataInputStream(BufferedInputStream(dir.resolve(GraphStore.NODE_DATA_FILE).toFile().inputStream())).use { dis ->
-        NodeSerializer.readHeader(dis, NodeSerializer.MAGIC_NODEDATA)
-        val count = dis.readInt()
-        repeat(count) {
-            val node = readGraphNode(dis, stringTable, nodeDataVersion, callSiteOrdinals)
+    LegacyNodeFile(dir.resolve(GraphStore.NODE_DATA_FILE)).use { file ->
+        val frames = LegacyPhysicalFrames.read(dir, file, nodeDataVersion, nodeCount)
+        for ((i, offset) in frames.starts.withIndex()) {
+            if (!frames.isCurrentOccurrence(i)) continue
+            file.seek(offset)
+            frames.validate(offset, file, nodeDataVersion, stringTable) { id -> frames.offset(id) >= 0 }
+            file.seek(offset)
+            val node = readGraphNode(file, stringTable, nodeDataVersion, callSiteOrdinals)
             nodesById[node.id.value] = node
         }
     }
@@ -92,11 +92,15 @@ internal fun loadMappedGraph(
     val (nodeDataVersion, nodeCount) = readGraphNodeDataHeader(dir)
     val metadataFile = dir.resolve(GraphStore.METADATA_FILE)
     val forwardFuture = CompletableFuture.supplyAsync { BVGraph.load(dir.resolve(GraphStore.FORWARD_GRAPH).toString()) }
-    val stringTableFuture = CompletableFuture.supplyAsync { StringTable.load(dir, DeclaredTypeStore.needsSerializedStrings(dir)) }
+    val stringTableFuture = CompletableFuture.supplyAsync {
+        StringTable.loadMapped(dir, DeclaredTypeStore.needsSerializedStrings(dir))
+    }
     val nodeIndexFuture = CompletableFuture.supplyAsync { readMappedNodeIndex(dir) }
     val labelsFuture = CompletableFuture.supplyAsync { BinIO.loadBytes(dir.resolve(GraphStore.LABELS_FILE).toString()) }
     val methodCountFuture = CompletableFuture.supplyAsync { readPersistedMetadataMethodCount(metadataFile) }
-    val comparisonFuture = CompletableFuture.supplyAsync { MappedBranchComparisonLookup.load(dir.resolve(GraphStore.COMPARISONS_FILE)) }
+    val comparisonFuture = CompletableFuture.supplyAsync {
+        loadBranchComparisonLookup(dir.resolve(GraphStore.COMPARISONS_FILE), MappedBranchComparisonLookup::load)
+    }
 
     val nodeDataPath = dir.resolve(GraphStore.NODE_DATA_FILE)
     val channel = FileChannel.open(nodeDataPath, StandardOpenOption.READ)
@@ -109,10 +113,9 @@ internal fun loadMappedGraph(
     val nodeIndex = joinGraphLoad(nodeIndexFuture)
     val methodCount = joinGraphLoad(methodCountFuture)
     val comparisonLookup = joinGraphLoad(comparisonFuture)
-    // The generation this load reads: the transpose is derived from it, whatever the directory holds when it is first asked for.
     val identity = GraphManifest.identity(dir)
     val backward = lazy { loadBackwardGraph(dir, forward, identity) }
-    val cumulativeOutdeg = loadCumulativeOutdeg(dir, forward)
+    val cumulativeOutdeg = buildCumulativeOutdeg(forward, dir.resolve(GraphStore.FORWARD_GRAPH).toString())
     val metadata = lazy { loadGraphMetadataWithTrailer(dir, stringTable) }
     val branchDefinitions = lazy {
         loadPersistedBranchDefinitions(
@@ -123,7 +126,7 @@ internal fun loadMappedGraph(
     val graph =
         MappedWebGraphBackedGraph(
             nodes = MappedNodeStorage(mappedBuffer, nodeDataVersion, stringTable, nodeIndex.nodeOffsets, nodeIndex.nodeTypeIndex),
-            edges = MappedEdgeStorage(forward, backward, labelBytes, cumulativeOutdeg, labelBytes.size.toLong(), comparisonLookup),
+            edges = MappedEdgeStorage(forward, backward, labelBytes, cumulativeOutdeg, cumulativeOutdeg.last().toLong(), comparisonLookup),
             sidecars =
                 MappedGraphSidecars(
                     metadataFile.toFile(),

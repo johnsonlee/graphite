@@ -67,7 +67,7 @@ esac
     assert!(home.path().join("probed").is_file());
     assert!(!home.path().join(".graphite/frontends/js/2.6.0").exists());
 
-    write_asset("#!/bin/sh\n[ -z \"$BUN_BE_BUN$BUN_OPTIONS\" ] || exit 1\necho 'graphite 2.6.0'\n");
+    write_asset("#!/bin/sh\n[ -z \"$BUN_BE_BUN$BUN_OPTIONS\" ] || exit 1\n[ \"$1\" = --version ] || exit 2\necho 'graphite 2.6.0'\n");
     let first = run(&install);
     assert!(first.status.success(), "{first:?}");
     std::fs::remove_file(curl).unwrap(); // From here on PATH is empty of tools.

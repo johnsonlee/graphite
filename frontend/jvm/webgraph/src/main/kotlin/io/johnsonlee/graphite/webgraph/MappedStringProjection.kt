@@ -1,6 +1,7 @@
 package io.johnsonlee.graphite.webgraph
 
 import io.johnsonlee.graphite.core.CallSiteNode
+import io.johnsonlee.graphite.core.LegacyNodeTags
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.checkThreadInterrupted
 import io.johnsonlee.graphite.graph.GraphWorkConsumer
@@ -261,7 +262,7 @@ private fun MappedGraphContext.isCurrentCallSiteRecord(nodeId: Int): Boolean {
     val offset = nodeOffsets.offset(nodeId)
     return offset >= 0L &&
         offset <= mappedNodeData.limit() - NODE_HEADER_BYTES &&
-        mappedNodeData.get(offset.toInt() + Int.SIZE_BYTES).toInt() == NodeSerializer.TAG_CALL_SITE_NODE
+        mappedNodeData.get(offset.toInt() + Int.SIZE_BYTES).toInt() == LegacyNodeTags.TAG_CALL_SITE_NODE
 }
 
 internal fun MappedGraphContext.projectStringPropertyDisjunction(
@@ -269,13 +270,16 @@ internal fun MappedGraphContext.projectStringPropertyDisjunction(
     predicates: List<StringPropertyPredicate>,
     projectedProperties: List<String>,
     limit: Int,
-    workConsumer: GraphWorkConsumer?
+    workConsumer: GraphWorkConsumer?,
+    check: (() -> Unit)? = null
 ): List<StringPropertyProjectionRow>? {
     val unsupported = type != CallSiteNode::class.java || predicates.isEmpty() || limit < 0
-    if (unsupported || !validProjectionProperties(type, predicates, projectedProperties)) return null
+    val supported = !unsupported && validProjectionProperties(type, predicates, projectedProperties)
+    if (!supported || !canProjectColumns(type, workConsumer, check)) return null
     val preferred =
         when (workConsumer) {
-            is PreferredRawGraphWorkBatchConsumer -> rawCallSiteStringProjection(predicates, projectedProperties, limit, workConsumer)
+            is PreferredRawGraphWorkBatchConsumer ->
+                rawCallSiteStringProjection(predicates, projectedProperties, limit, workConsumer, check)
             else -> null
         }
             ?: when (workConsumer) {
@@ -285,6 +289,7 @@ internal fun MappedGraphContext.projectStringPropertyDisjunction(
             }
     return preferred
         ?: callSiteStringIndex?.let { index ->
+            if (check != null && workConsumer is PreferredRawGraphWorkBatchConsumer) supportsCheckedStringColumns(type, check)
             callSiteStringIndexLookupCount.incrementAndGet()
             index.projectRows(predicates, projectedProperties, limit, workConsumer)
         }
@@ -333,7 +338,8 @@ internal fun MappedGraphContext.rawCallSiteStringProjection(
     predicates: List<StringPropertyPredicate>,
     projectedProperties: List<String>,
     limit: Int,
-    workConsumer: GraphWorkConsumer
+    workConsumer: GraphWorkConsumer,
+    check: (() -> Unit)? = null
 ): List<StringPropertyProjectionRow>? {
     if (limit <= 0) return emptyList()
     callSiteStringLookupEntryCount.incrementAndGet()
@@ -342,8 +348,9 @@ internal fun MappedGraphContext.rawCallSiteStringProjection(
     val projectedPropertyIndexes = projectedProperties.map(::requiredCallSiteStringPropertyIndex)
     return rawProjectionMatches[cacheKey]?.let { cachedNodeIds ->
         consumeGraphWork(workConsumer, cachedNodeIds.size.coerceAtLeast(1).toLong())
+        if (check != null) validateRawMatchPrefix(cachedNodeIds, limit, check)
         projectRawCallSiteRows(cachedNodeIds, projectedPropertyIndexes)
-    } ?: probeRawCallSiteProjection(predicates, projectedPropertyIndexes, predicatePropertyIndexes, limit, cacheKey, workConsumer)
+    } ?: probeRawCallSiteProjection(predicates, projectedPropertyIndexes, predicatePropertyIndexes, limit, cacheKey, workConsumer, check)
 }
 
 private fun MappedGraphContext.probeRawCallSiteProjection(
@@ -352,7 +359,8 @@ private fun MappedGraphContext.probeRawCallSiteProjection(
     predicatePropertyIndexes: List<Int>,
     limit: Int,
     cacheKey: RawProjectionMatchKey,
-    workConsumer: GraphWorkConsumer
+    workConsumer: GraphWorkConsumer,
+    check: (() -> Unit)?
 ): List<StringPropertyProjectionRow>? {
     val sharedStates = mutableMapOf<StringPredicateKey, BoundedStringMatcher>()
     val matchStates =
@@ -380,6 +388,7 @@ private fun MappedGraphContext.probeRawCallSiteProjection(
             }
             inspected++
             accounting.consume()
+            check?.let { validatePostingFrame(nodeId, it) }
             var matched = false
             withRawCallSiteStringIds(nodeId) { callerClass, callerName, calleeClass, calleeName ->
                 stringIds[CALLER_CLASS_PROPERTY_INDEX] = callerClass

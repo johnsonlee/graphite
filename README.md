@@ -368,9 +368,9 @@ sibling `libexec/`, `graphite-frontend-jvm` on `PATH`, then `~/.graphite/fronten
 It finds `java` through `GRAPHITE_JAVA`, `JAVA_HOME`, then `PATH`. The release also ships
 `graphite.jar` on its own; `java -jar graphite.jar build|query|serve` still works.
 
-### Inputs by language
+### Inputs and frontends
 
-`graphite build` detects Swift packages and Xcode projects/workspaces; other inputs
+`graphite build` detects Swift packages, Xcode projects/workspaces, ELF, Mach-O and IPA packages; other inputs
 use the JVM frontend by default. `--lang jvm|apple|js` overrides detection; `swift`,
 `ios` and `macos` are aliases for `apple`, while `ts` and `es` are aliases for `js`.
 Use `--lang apple` when supplying an existing `--index-store` without a project,
@@ -384,6 +384,13 @@ executable directly.
 | JavaScript artifacts | `.js`, `.mjs`, `.cjs`, or an artifact directory | js | explicitly select `--lang js`; compile TypeScript/JSX inputs first |
 | Swift package | `Package.swift`, or a directory holding one | apple | runs `swift build`, graphs every built target the manifest lists (custom `path:` included) from its index store; `--skip-build` when it is already built |
 | Swift app (Xcode) | `.xcodeproj`, `.xcworkspace` | apple | runs `xcodebuild` on the project's only scheme (`--scheme` otherwise), with `--destination`, `--configuration`, `--derived-data`; or `--index-store` + `--sources` for a store Xcode already wrote |
+
+Native binaries use a built-in reader. `graphite build --input-format elf libpay.so -o pay`
+records section locations, relocations, symbols and load requests as typed facts. For a
+Mach-O image or IPA, `--debug-image <dSYM object>` records UUID and architecture
+correspondence. An APK uses the Android frontend by default. Select
+`--input-format apk-native` to inventory its packaged ELF images.
+[Native input coverage and queries](frontend/native/README.md)
 
 For APK inputs, Graphite uses Android platform jars to resolve the APK's target
 API level. Pass `--android-sdk` with the Android SDK root. If omitted,
@@ -441,6 +448,8 @@ stream of protobuf chunks) and `graphite import <ir> -o <graph>` persists it wit
 JVM frontend's writer; `build` does both steps and removes the IR. The frontend itself
 speaks a three-command protocol (`describe`, `build --out`, `version`) and can be run on
 its own, or built from source with `frontend/apple/swift.sh build -c release`.
+Linux source builds require OpenSSL development headers (`libssl-dev` on Ubuntu)
+and the deployed binary uses the matching `libcrypto` runtime. macOS uses system CommonCrypto.
 
 For a project or workspace the frontend picks the scheme when there is exactly one
 (shared schemes, as `xcodebuild -list` reports them) and asks for `--scheme` otherwise; it
@@ -761,8 +770,12 @@ graph.resources.list("**/*.xml").forEach { entry ->
 
 ### Query Resources With Cypher
 
-Resources are also indexed into the graph, so you can query them with Cypher and
-cross-reference them with call sites:
+Resource queries depend on what the frontend extracted. The JVM frontend records
+resource files and file-level links to call sites; it does not create
+`ResourceValue` nodes from file contents. The Apple frontend emits values for
+selected resources. The first two queries below require those value nodes (or
+values supplied by another producer). Zero rows do not establish that a key is
+absent from the input unless key extraction covered that resource.
 
 ```cypher
 // Structured resource values
@@ -774,8 +787,8 @@ MATCH (r:ResourceValue)
 WHERE r.key IN ["feature.enabled", "service.endpoint", "service.@enabled"]
 RETURN r.path, r.key, r.value
 
-// Which call sites read a specific key
-MATCH (r:ResourceValue {key: "feature.mode"})-[:RESOURCE_LOOKUP]->(cs:CallSiteNode)
+// Which call sites perform lookups against a resource file (JVM)
+MATCH (r:ResourceFile {path: "application.properties"})-[:RESOURCE_LOOKUP]->(cs:CallSiteNode)
 RETURN cs.caller_signature, cs.callee_signature
 
 // Resource files opened by code
@@ -783,16 +796,16 @@ MATCH (f:ResourceFile)-[e:RESOURCE_OPEN|RESOURCE_LOAD|RESOURCE_BUNDLE_CANDIDATE]
 RETURN f.path, e.kind, cs.caller_signature, cs.callee_signature
 ```
 
-Resource relationships are exposed as dedicated edge types:
+Resource relationships are exposed as dedicated edge types. `RESOURCE_CONTAINS`
+is not implemented; a file and a value sharing a path do not imply such an edge.
 
 | Type | Meaning |
 |------|---------|
-| `RESOURCE_CONTAINS` | `ResourceFile -> ResourceValue` |
 | `RESOURCE_OPEN` | Resource file opened directly by code |
 | `RESOURCE_LOAD` | Resource content loaded by parsers/bundles |
 | `RESOURCE_BUNDLE_CANDIDATE` | `ResourceBundle.getBundle(...)` candidate resolution |
-| `RESOURCE_LOOKUP` | Concrete key/value lookup (`getProperty`, `getString`, `getObject`) |
-| `RESOURCE_KEYS` | Key enumeration (`getKeys`) |
+| `RESOURCE_LOOKUP` | File-level link to a lookup (`getProperty`, `getString`, `getObject`); not proof of an extracted key/value |
+| `RESOURCE_KEYS` | File-level link to a key-enumeration call (`getKeys`) |
 
 Resource path indexing currently covers:
 - `.properties`

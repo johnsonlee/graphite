@@ -462,6 +462,8 @@ abstract class GraphStoreTestFixture {
 
     internal fun createLegacyV1GraphDir(): LegacyV1Fixture {
         val dir = Files.createTempDirectory("legacy-v1-graph")
+        // This oracle rewrites a deliberately flat legacy directory in the original wire format.
+        Files.delete(dir)
         val method = MethodDescriptor(TypeDescriptor("com.example.Foo"), "bar", emptyList(), TypeDescriptor("void"))
         val returnNode = ReturnNode(NodeId(1), method)
         val annotationNode = AnnotationNode(NodeId(2), "javax.annotation.Nullable", "com.example.Foo", "bar", mapOf("value" to "hello"))
@@ -621,12 +623,16 @@ internal fun rewriteCallSiteStringIndexChecksum(bytes: ByteArray) {
     input.putLong(checksum.value)
 }
 
+/** Physical codec assertions follow the generation selected at the time of access. */
+internal fun Path.graphFiles(): Path = DirectoryGeneration.read(this)?.let { resolve(it.child) } ?: this
+
+internal fun Path.graphFile(name: String): Path = graphFiles().resolve(name)
 /**
  * Removes the manifest a save sealed [dir] with, so the directory reads as one a writer before manifests produced. Tests that tamper with
  * a file to exercise a reader's own validation call this; a sealed graph refuses the tampered file before that validation runs.
  */
 internal fun unsealGraph(dir: java.nio.file.Path) {
-    java.nio.file.Files.deleteIfExists(dir.resolve(GraphManifest.FILE_NAME))
+    java.nio.file.Files.deleteIfExists(dir.graphFile(GraphManifest.FILE_NAME))
 }
 
 /**

@@ -8,7 +8,7 @@
 // For information on using the generated types, please see the documentation:
 //   https://github.com/apple/swift-protobuf/
 
-/// Graphite Graph IR, schema version 1.
+/// Graphite Graph IR, schema versions 1 through 3.
 ///
 /// What a language frontend hands to the backend: the program graph as the JVM frontend's
 /// core model expresses it today (nodes, edges, methods, type relations, annotations,
@@ -30,6 +30,11 @@
 /// Compatibility. Fields are only ever added; a reader ignores unknown fields; a header
 /// whose `schema_version` a reader does not know is refused.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
+import Foundation
+#endif
 import SwiftProtobuf
 
 // If the compiler emits an error on this type, it is because this file
@@ -496,6 +501,32 @@ public nonisolated struct GraphiteIRChunk: Sendable {
     set {chunk = .artifactDependencies(newValue)}
   }
 
+  /// IR v2, required capability graphite.dataset/1. One spec precedes all fact records.
+  public var dataset: GraphiteIRDatasetSpec {
+    get {
+      if case .dataset(let v)? = chunk {return v}
+      return GraphiteIRDatasetSpec()
+    }
+    set {chunk = .dataset(newValue)}
+  }
+
+  public var factRecord: Data {
+    get {
+      if case .factRecord(let v)? = chunk {return v}
+      return Data()
+    }
+    set {chunk = .factRecord(newValue)}
+  }
+
+  /// IR v3 requires graphite.dataset/2. A v3 inventory may declare a separately counted qualification stream.
+  public var qualificationItem: Data {
+    get {
+      if case .qualificationItem(let v)? = chunk {return v}
+      return Data()
+    }
+    set {chunk = .qualificationItem(newValue)}
+  }
+
   public var trailer: GraphiteIRTrailer {
     get {
       if case .trailer(let v)? = chunk {return v}
@@ -516,6 +547,11 @@ public nonisolated struct GraphiteIRChunk: Sendable {
     case classOrigins(GraphiteIRClassOriginBatch)
     case enumValues(GraphiteIREnumValueBatch)
     case artifactDependencies(GraphiteIRArtifactDependencyBatch)
+    /// IR v2, required capability graphite.dataset/1. One spec precedes all fact records.
+    case dataset(GraphiteIRDatasetSpec)
+    case factRecord(Data)
+    /// IR v3 requires graphite.dataset/2. A v3 inventory may declare a separately counted qualification stream.
+    case qualificationItem(Data)
     case trailer(GraphiteIRTrailer)
 
   }
@@ -528,7 +564,7 @@ public nonisolated struct GraphiteIRHeader: Sendable {
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  /// Always 1 for this file.
+  /// 1 for legacy graphs, 2 for graphite.dataset/1, 3 for graphite.dataset/2 including projections and qualifications.
   public var schemaVersion: UInt32 = 0
 
   /// The source language: "jvm", "swift", "objc", "typescript", ...
@@ -555,12 +591,34 @@ public nonisolated struct GraphiteIRHeader: Sendable {
   /// Frontend options that shaped the graph, for the record (include filters, ...).
   public var options: Dictionary<String,String> = [:]
 
+  public var requiredCapabilities: [String] = []
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _frontend: GraphiteIRFrontend? = nil
   fileprivate var _source: GraphiteIRSource? = nil
+}
+
+/// All scopes are explicit producer-local handles. The importer maps record references
+/// to the committed dataset and IR zero-based NodeRefs to saved graph IDs. JSON items
+/// use the versioned graphite.dataset/1 tagged fact wire (at most 4 MiB each).
+public nonisolated struct GraphiteIRDatasetSpec: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var producerRecordScope: String = String()
+
+  public var producerNodeScope: String = String()
+
+  /// DatasetSpec.scope / base_binding must equal the respective local handles.
+  public var specJson: Data = Data()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
 }
 
 public nonisolated struct GraphiteIRFrontend: Sendable {
@@ -620,11 +678,33 @@ public nonisolated struct GraphiteIRTrailer: Sendable {
   /// Clears the value of `completeness`. Subsequent reads from it will return its default value.
   public mutating func clearCompleteness() {self._completeness = nil}
 
+  /// Required only for v3, including zero.
+  public var qualificationCount: UInt64 {
+    get {_qualificationCount ?? 0}
+    set {_qualificationCount = newValue}
+  }
+  /// Returns true if `qualificationCount` has been explicitly set.
+  public var hasQualificationCount: Bool {self._qualificationCount != nil}
+  /// Clears the value of `qualificationCount`. Subsequent reads from it will return its default value.
+  public mutating func clearQualificationCount() {self._qualificationCount = nil}
+
+  /// Fact count uses field 6; field 4 is completeness.
+  public var factCount: UInt64 {
+    get {_factCount ?? 0}
+    set {_factCount = newValue}
+  }
+  /// Returns true if `factCount` has been explicitly set.
+  public var hasFactCount: Bool {self._factCount != nil}
+  /// Clears the value of `factCount`. Subsequent reads from it will return its default value.
+  public mutating func clearFactCount() {self._factCount = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _completeness: GraphiteIRCompleteness? = nil
+  fileprivate var _qualificationCount: UInt64? = nil
+  fileprivate var _factCount: UInt64? = nil
 }
 
 /// The build's completeness evidence, in the vocabulary of docs/analysis-completeness.md. The
@@ -989,6 +1069,8 @@ public nonisolated struct GraphiteIRNodeBatch: Sendable {
   public init() {}
 }
 
+/// BEGIN GENERATED LEGACY GRAPH IR
+/// Generated from schema/legacy-ir-bindings.json and the legacy node/edge catalogues.
 public nonisolated struct GraphiteIRNode: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -1126,6 +1208,14 @@ public nonisolated struct GraphiteIRNode: Sendable {
     set {kind = .annotation(newValue)}
   }
 
+  public var classConstant: GraphiteIRClassConstant {
+    get {
+      if case .classConstant(let v)? = kind {return v}
+      return GraphiteIRClassConstant()
+    }
+    set {kind = .classConstant(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Kind: Equatable, Sendable {
@@ -1145,6 +1235,7 @@ public nonisolated struct GraphiteIRNode: Sendable {
     case resourceValue(GraphiteIRResourceValue)
     case callSite(GraphiteIRCallSite)
     case annotation(GraphiteIRAnnotation)
+    case classConstant(GraphiteIRClassConstant)
 
   }
 
@@ -1228,6 +1319,18 @@ public nonisolated struct GraphiteIRNullConstant: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct GraphiteIRClassConstant: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var descriptorString: UInt32 = 0
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1452,57 +1555,77 @@ public nonisolated struct GraphiteIRResourceValue: Sendable {
 
 /// A call expression in `caller`'s body to `callee`. `receiver` and `arguments` are node
 /// ids of the value nodes the call reads, when the frontend tracks them.
-public nonisolated struct GraphiteIRCallSite: Sendable {
+public nonisolated struct GraphiteIRCallSite: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
   public var caller: GraphiteIRMethodRef {
-    get {_caller ?? GraphiteIRMethodRef()}
-    set {_caller = newValue}
+    get {_storage._caller ?? GraphiteIRMethodRef()}
+    set {_uniqueStorage()._caller = newValue}
   }
   /// Returns true if `caller` has been explicitly set.
-  public var hasCaller: Bool {self._caller != nil}
+  public var hasCaller: Bool {_storage._caller != nil}
   /// Clears the value of `caller`. Subsequent reads from it will return its default value.
-  public mutating func clearCaller() {self._caller = nil}
+  public mutating func clearCaller() {_uniqueStorage()._caller = nil}
 
   public var callee: GraphiteIRMethodRef {
-    get {_callee ?? GraphiteIRMethodRef()}
-    set {_callee = newValue}
+    get {_storage._callee ?? GraphiteIRMethodRef()}
+    set {_uniqueStorage()._callee = newValue}
   }
   /// Returns true if `callee` has been explicitly set.
-  public var hasCallee: Bool {self._callee != nil}
+  public var hasCallee: Bool {_storage._callee != nil}
   /// Clears the value of `callee`. Subsequent reads from it will return its default value.
-  public mutating func clearCallee() {self._callee = nil}
+  public mutating func clearCallee() {_uniqueStorage()._callee = nil}
 
   public var line: Int32 {
-    get {_line ?? 0}
-    set {_line = newValue}
+    get {_storage._line ?? 0}
+    set {_uniqueStorage()._line = newValue}
   }
   /// Returns true if `line` has been explicitly set.
-  public var hasLine: Bool {self._line != nil}
+  public var hasLine: Bool {_storage._line != nil}
   /// Clears the value of `line`. Subsequent reads from it will return its default value.
-  public mutating func clearLine() {self._line = nil}
+  public mutating func clearLine() {_uniqueStorage()._line = nil}
 
   public var receiver: UInt32 {
-    get {_receiver ?? 0}
-    set {_receiver = newValue}
+    get {_storage._receiver ?? 0}
+    set {_uniqueStorage()._receiver = newValue}
   }
   /// Returns true if `receiver` has been explicitly set.
-  public var hasReceiver: Bool {self._receiver != nil}
+  public var hasReceiver: Bool {_storage._receiver != nil}
   /// Clears the value of `receiver`. Subsequent reads from it will return its default value.
-  public mutating func clearReceiver() {self._receiver = nil}
+  public mutating func clearReceiver() {_uniqueStorage()._receiver = nil}
 
-  public var arguments: [UInt32] = []
+  public var arguments: [UInt32] {
+    get {_storage._arguments}
+    set {_uniqueStorage()._arguments = newValue}
+  }
+
+  /// IR v2. Negative ordinals identify derived call sites.
+  public var ordinal: Int32 {
+    get {_storage._ordinal ?? 0}
+    set {_uniqueStorage()._ordinal = newValue}
+  }
+  /// Returns true if `ordinal` has been explicitly set.
+  public var hasOrdinal: Bool {_storage._ordinal != nil}
+  /// Clears the value of `ordinal`. Subsequent reads from it will return its default value.
+  public mutating func clearOrdinal() {_uniqueStorage()._ordinal = nil}
+
+  /// IR v2. Source call-site IR node ID for a derived call site.
+  public var origin: UInt32 {
+    get {_storage._origin ?? 0}
+    set {_uniqueStorage()._origin = newValue}
+  }
+  /// Returns true if `origin` has been explicitly set.
+  public var hasOrigin: Bool {_storage._origin != nil}
+  /// Clears the value of `origin`. Subsequent reads from it will return its default value.
+  public mutating func clearOrigin() {_uniqueStorage()._origin = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _caller: GraphiteIRMethodRef? = nil
-  fileprivate var _callee: GraphiteIRMethodRef? = nil
-  fileprivate var _line: Int32? = nil
-  fileprivate var _receiver: UInt32? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
 /// Metadata attached to a class or one of its members: `name` is the annotation's
@@ -1868,7 +1991,7 @@ nonisolated extension GraphiteIRComparisonOp: SwiftProtobuf._ProtoNameProviding 
 
 nonisolated extension GraphiteIRChunk: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Chunk"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}header\0\u{1}strings\0\u{1}nodes\0\u{1}edges\0\u{1}methods\0\u{3}type_relations\0\u{3}class_origins\0\u{3}enum_values\0\u{3}artifact_dependencies\0\u{2}\u{6}trailer\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}header\0\u{1}strings\0\u{1}nodes\0\u{1}edges\0\u{1}methods\0\u{3}type_relations\0\u{3}class_origins\0\u{3}enum_values\0\u{3}artifact_dependencies\0\u{1}dataset\0\u{3}fact_record\0\u{3}qualification_item\0\u{2}\u{3}trailer\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1993,6 +2116,35 @@ nonisolated extension GraphiteIRChunk: SwiftProtobuf.Message, SwiftProtobuf._Mes
           self.chunk = .artifactDependencies(v)
         }
       }()
+      case 10: try {
+        var v: GraphiteIRDatasetSpec?
+        var hadOneofValue = false
+        if let current = self.chunk {
+          hadOneofValue = true
+          if case .dataset(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.chunk = .dataset(v)
+        }
+      }()
+      case 11: try {
+        var v: Data?
+        try decoder.decodeSingularBytesField(value: &v)
+        if let v = v {
+          if self.chunk != nil {try decoder.handleConflictingOneOf()}
+          self.chunk = .factRecord(v)
+        }
+      }()
+      case 12: try {
+        var v: Data?
+        try decoder.decodeSingularBytesField(value: &v)
+        if let v = v {
+          if self.chunk != nil {try decoder.handleConflictingOneOf()}
+          self.chunk = .qualificationItem(v)
+        }
+      }()
       case 15: try {
         var v: GraphiteIRTrailer?
         var hadOneofValue = false
@@ -2053,6 +2205,18 @@ nonisolated extension GraphiteIRChunk: SwiftProtobuf.Message, SwiftProtobuf._Mes
       guard case .artifactDependencies(let v)? = self.chunk else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
     }()
+    case .dataset?: try {
+      guard case .dataset(let v)? = self.chunk else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
+    }()
+    case .factRecord?: try {
+      guard case .factRecord(let v)? = self.chunk else { preconditionFailure() }
+      try visitor.visitSingularBytesField(value: v, fieldNumber: 11)
+    }()
+    case .qualificationItem?: try {
+      guard case .qualificationItem(let v)? = self.chunk else { preconditionFailure() }
+      try visitor.visitSingularBytesField(value: v, fieldNumber: 12)
+    }()
     case .trailer?: try {
       guard case .trailer(let v)? = self.chunk else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 15)
@@ -2071,7 +2235,7 @@ nonisolated extension GraphiteIRChunk: SwiftProtobuf.Message, SwiftProtobuf._Mes
 
 nonisolated extension GraphiteIRHeader: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Header"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}schema_version\0\u{1}language\0\u{1}frontend\0\u{1}source\0\u{1}options\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}schema_version\0\u{1}language\0\u{1}frontend\0\u{1}source\0\u{1}options\0\u{3}required_capabilities\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2084,6 +2248,7 @@ nonisolated extension GraphiteIRHeader: SwiftProtobuf.Message, SwiftProtobuf._Me
       case 3: try { try decoder.decodeSingularMessageField(value: &self._frontend) }()
       case 4: try { try decoder.decodeSingularMessageField(value: &self._source) }()
       case 5: try { try decoder.decodeMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: &self.options) }()
+      case 6: try { try decoder.decodeRepeatedStringField(value: &self.requiredCapabilities) }()
       default: break
       }
     }
@@ -2109,6 +2274,9 @@ nonisolated extension GraphiteIRHeader: SwiftProtobuf.Message, SwiftProtobuf._Me
     if !self.options.isEmpty {
       try visitor.visitMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: self.options, fieldNumber: 5)
     }
+    if !self.requiredCapabilities.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.requiredCapabilities, fieldNumber: 6)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2118,6 +2286,47 @@ nonisolated extension GraphiteIRHeader: SwiftProtobuf.Message, SwiftProtobuf._Me
     if lhs._frontend != rhs._frontend {return false}
     if lhs._source != rhs._source {return false}
     if lhs.options != rhs.options {return false}
+    if lhs.requiredCapabilities != rhs.requiredCapabilities {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension GraphiteIRDatasetSpec: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DatasetSpec"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}producer_record_scope\0\u{3}producer_node_scope\0\u{3}spec_json\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.producerRecordScope) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.producerNodeScope) }()
+      case 3: try { try decoder.decodeSingularBytesField(value: &self.specJson) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.producerRecordScope.isEmpty {
+      try visitor.visitSingularStringField(value: self.producerRecordScope, fieldNumber: 1)
+    }
+    if !self.producerNodeScope.isEmpty {
+      try visitor.visitSingularStringField(value: self.producerNodeScope, fieldNumber: 2)
+    }
+    if !self.specJson.isEmpty {
+      try visitor.visitSingularBytesField(value: self.specJson, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: GraphiteIRDatasetSpec, rhs: GraphiteIRDatasetSpec) -> Bool {
+    if lhs.producerRecordScope != rhs.producerRecordScope {return false}
+    if lhs.producerNodeScope != rhs.producerNodeScope {return false}
+    if lhs.specJson != rhs.specJson {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -2200,7 +2409,7 @@ nonisolated extension GraphiteIRSource: SwiftProtobuf.Message, SwiftProtobuf._Me
 
 nonisolated extension GraphiteIRTrailer: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Trailer"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}node_count\0\u{3}edge_count\0\u{3}string_count\0\u{1}completeness\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}node_count\0\u{3}edge_count\0\u{3}string_count\0\u{1}completeness\0\u{3}qualification_count\0\u{3}fact_count\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2212,6 +2421,8 @@ nonisolated extension GraphiteIRTrailer: SwiftProtobuf.Message, SwiftProtobuf._M
       case 2: try { try decoder.decodeSingularUInt64Field(value: &self.edgeCount) }()
       case 3: try { try decoder.decodeSingularUInt64Field(value: &self.stringCount) }()
       case 4: try { try decoder.decodeSingularMessageField(value: &self._completeness) }()
+      case 5: try { try decoder.decodeSingularUInt64Field(value: &self._qualificationCount) }()
+      case 6: try { try decoder.decodeSingularUInt64Field(value: &self._factCount) }()
       default: break
       }
     }
@@ -2234,6 +2445,12 @@ nonisolated extension GraphiteIRTrailer: SwiftProtobuf.Message, SwiftProtobuf._M
     try { if let v = self._completeness {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
     } }()
+    try { if let v = self._qualificationCount {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 5)
+    } }()
+    try { if let v = self._factCount {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 6)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2242,6 +2459,8 @@ nonisolated extension GraphiteIRTrailer: SwiftProtobuf.Message, SwiftProtobuf._M
     if lhs.edgeCount != rhs.edgeCount {return false}
     if lhs.stringCount != rhs.stringCount {return false}
     if lhs._completeness != rhs._completeness {return false}
+    if lhs._qualificationCount != rhs._qualificationCount {return false}
+    if lhs._factCount != rhs._factCount {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -2878,7 +3097,7 @@ nonisolated extension GraphiteIRNodeBatch: SwiftProtobuf.Message, SwiftProtobuf.
 
 nonisolated extension GraphiteIRNode: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Node"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{3}int_constant\0\u{3}long_constant\0\u{3}float_constant\0\u{3}double_constant\0\u{3}boolean_constant\0\u{3}string_constant\0\u{3}null_constant\0\u{3}enum_constant\0\u{3}local_variable\0\u{1}field\0\u{1}parameter\0\u{1}return\0\u{3}resource_file\0\u{3}resource_value\0\u{3}call_site\0\u{1}annotation\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{3}int_constant\0\u{3}long_constant\0\u{3}float_constant\0\u{3}double_constant\0\u{3}boolean_constant\0\u{3}string_constant\0\u{3}null_constant\0\u{3}enum_constant\0\u{3}local_variable\0\u{1}field\0\u{1}parameter\0\u{1}return\0\u{3}resource_file\0\u{3}resource_value\0\u{3}call_site\0\u{1}annotation\0\u{3}class_constant\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3095,6 +3314,19 @@ nonisolated extension GraphiteIRNode: SwiftProtobuf.Message, SwiftProtobuf._Mess
           self.kind = .annotation(v)
         }
       }()
+      case 18: try {
+        var v: GraphiteIRClassConstant?
+        var hadOneofValue = false
+        if let current = self.kind {
+          hadOneofValue = true
+          if case .classConstant(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.kind = .classConstant(v)
+        }
+      }()
       default: break
       }
     }
@@ -3172,6 +3404,10 @@ nonisolated extension GraphiteIRNode: SwiftProtobuf.Message, SwiftProtobuf._Mess
     case .annotation?: try {
       guard case .annotation(let v)? = self.kind else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
+    }()
+    case .classConstant?: try {
+      guard case .classConstant(let v)? = self.kind else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 18)
     }()
     case nil: break
     }
@@ -3380,6 +3616,36 @@ nonisolated extension GraphiteIRNullConstant: SwiftProtobuf.Message, SwiftProtob
   }
 
   public static func ==(lhs: GraphiteIRNullConstant, rhs: GraphiteIRNullConstant) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension GraphiteIRClassConstant: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ClassConstant"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}descriptor_string\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.descriptorString) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.descriptorString != 0 {
+      try visitor.visitSingularUInt32Field(value: self.descriptorString, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: GraphiteIRClassConstant, rhs: GraphiteIRClassConstant) -> Bool {
+    if lhs.descriptorString != rhs.descriptorString {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -3700,53 +3966,111 @@ nonisolated extension GraphiteIRResourceValue: SwiftProtobuf.Message, SwiftProto
 
 nonisolated extension GraphiteIRCallSite: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".CallSite"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}caller\0\u{1}callee\0\u{1}line\0\u{1}receiver\0\u{1}arguments\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}caller\0\u{1}callee\0\u{1}line\0\u{1}receiver\0\u{1}arguments\0\u{1}ordinal\0\u{1}origin\0")
+
+  fileprivate class _StorageClass {
+    var _caller: GraphiteIRMethodRef? = nil
+    var _callee: GraphiteIRMethodRef? = nil
+    var _line: Int32? = nil
+    var _receiver: UInt32? = nil
+    var _arguments: [UInt32] = []
+    var _ordinal: Int32? = nil
+    var _origin: UInt32? = nil
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _caller = source._caller
+      _callee = source._callee
+      _line = source._line
+      _receiver = source._receiver
+      _arguments = source._arguments
+      _ordinal = source._ordinal
+      _origin = source._origin
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularMessageField(value: &self._caller) }()
-      case 2: try { try decoder.decodeSingularMessageField(value: &self._callee) }()
-      case 3: try { try decoder.decodeSingularInt32Field(value: &self._line) }()
-      case 4: try { try decoder.decodeSingularUInt32Field(value: &self._receiver) }()
-      case 5: try { try decoder.decodeRepeatedUInt32Field(value: &self.arguments) }()
-      default: break
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularMessageField(value: &_storage._caller) }()
+        case 2: try { try decoder.decodeSingularMessageField(value: &_storage._callee) }()
+        case 3: try { try decoder.decodeSingularInt32Field(value: &_storage._line) }()
+        case 4: try { try decoder.decodeSingularUInt32Field(value: &_storage._receiver) }()
+        case 5: try { try decoder.decodeRepeatedUInt32Field(value: &_storage._arguments) }()
+        case 6: try { try decoder.decodeSingularSInt32Field(value: &_storage._ordinal) }()
+        case 7: try { try decoder.decodeSingularUInt32Field(value: &_storage._origin) }()
+        default: break
+        }
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    try { if let v = self._caller {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
-    } }()
-    try { if let v = self._callee {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
-    } }()
-    try { if let v = self._line {
-      try visitor.visitSingularInt32Field(value: v, fieldNumber: 3)
-    } }()
-    try { if let v = self._receiver {
-      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 4)
-    } }()
-    if !self.arguments.isEmpty {
-      try visitor.visitPackedUInt32Field(value: self.arguments, fieldNumber: 5)
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      try { if let v = _storage._caller {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+      } }()
+      try { if let v = _storage._callee {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+      } }()
+      try { if let v = _storage._line {
+        try visitor.visitSingularInt32Field(value: v, fieldNumber: 3)
+      } }()
+      try { if let v = _storage._receiver {
+        try visitor.visitSingularUInt32Field(value: v, fieldNumber: 4)
+      } }()
+      if !_storage._arguments.isEmpty {
+        try visitor.visitPackedUInt32Field(value: _storage._arguments, fieldNumber: 5)
+      }
+      try { if let v = _storage._ordinal {
+        try visitor.visitSingularSInt32Field(value: v, fieldNumber: 6)
+      } }()
+      try { if let v = _storage._origin {
+        try visitor.visitSingularUInt32Field(value: v, fieldNumber: 7)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: GraphiteIRCallSite, rhs: GraphiteIRCallSite) -> Bool {
-    if lhs._caller != rhs._caller {return false}
-    if lhs._callee != rhs._callee {return false}
-    if lhs._line != rhs._line {return false}
-    if lhs._receiver != rhs._receiver {return false}
-    if lhs.arguments != rhs.arguments {return false}
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._caller != rhs_storage._caller {return false}
+        if _storage._callee != rhs_storage._callee {return false}
+        if _storage._line != rhs_storage._line {return false}
+        if _storage._receiver != rhs_storage._receiver {return false}
+        if _storage._arguments != rhs_storage._arguments {return false}
+        if _storage._ordinal != rhs_storage._ordinal {return false}
+        if _storage._origin != rhs_storage._origin {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

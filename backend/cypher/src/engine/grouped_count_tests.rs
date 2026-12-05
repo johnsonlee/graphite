@@ -57,7 +57,7 @@ fn grouped_csr_counts_match_complete_raw_rows_first_encounters_and_stable_count_
             .validated_ordered_call_site(field, || Ok::<_, ()>(()))
             .unwrap()
             .is_some());
-        let raw = raw_call_site_property_counts(&ex, &graph, field).unwrap();
+        let raw = raw_call_site_property_counts(&ex, &ex.sources[0], field).unwrap();
         let first = raw.first().unwrap();
         let query = format!("MATCH (n:CallSite) RETURN n.{property} AS value, count(*) AS c");
         let actual = compare(&ex, &query);
@@ -119,10 +119,11 @@ fn grouped_csr_reads_group_headers_without_enumerating_warm_posting_runs() {
             .unwrap()
             .is_some());
         let indexed = Executor::single("indexed", graph.clone());
-        let actual = indexed_call_site_property_counts(&indexed, &graph, field).unwrap();
+        let actual =
+            indexed_call_site_property_counts(&indexed, &indexed.sources[0], field).unwrap();
         assert_eq!(indexed.poll.load(Ordering::Relaxed), actual.len() as u64);
         let raw = Executor::single("raw", graph.clone());
-        let expected = raw_call_site_property_counts(&raw, &graph, field).unwrap();
+        let expected = raw_call_site_property_counts(&raw, &raw.sources[0], field).unwrap();
         assert_eq!(
             raw.poll.load(Ordering::Relaxed),
             graph.count_by_tag(TAG_CALL_SITE_NODE) as u64
@@ -279,6 +280,7 @@ fn malformed_domains_and_index_keep_the_original_raw_counts_and_source_order() {
         (vec![], false),
         (ids.to_vec(), true),
     ] {
+        let inventory_damage = changed.len() != ids.len() || changed.contains(&u32::MAX);
         let (_path, changed) = variant(&graph, &changed, broken_index, None);
         assert!(changed
             .validated_ordered_call_site(0, || Ok::<_, ()>(()))
@@ -299,14 +301,21 @@ fn malformed_domains_and_index_keep_the_original_raw_counts_and_source_order() {
         );
         for property in ["caller_class", "callee_class"] {
             let prefix = format!("MATCH (n:CallSite) RETURN n.{property} AS value, count(*) AS c");
-            compare(&ex, &prefix);
-            compare(&ex, &format!("{prefix} ORDER BY c DESC LIMIT 11"));
+            for query in [prefix.clone(), format!("{prefix} ORDER BY c DESC LIMIT 11")] {
+                if inventory_damage {
+                    assert!(
+                        matches!(ex.execute(&query, None), Err(crate::CypherError::Integrity { graph, .. }) if graph == "z-first-raw")
+                    );
+                } else {
+                    compare(&ex, &query);
+                }
+            }
         }
     }
 }
 
 #[test]
-fn invalid_raw_string_ids_keep_selected_field_panic_and_unselected_field_results() {
+fn raw_grouping_rejects_a_consumed_record_with_invalid_string_id() {
     let Some(graph) = fixture() else { return };
     let ids = graph.ids_by_tag(TAG_CALL_SITE_NODE);
     let query =
@@ -332,24 +341,14 @@ fn invalid_raw_string_ids_keep_selected_field_panic_and_unselected_field_results
         );
         if field == 1 {
             compare(&ex, query);
-            continue;
+            assert!(ex.execute(query, None).is_ok());
+        } else {
+            assert!(
+                matches!(ex.execute(query, None), Err(crate::CypherError::Integrity {
+            graph, node: Some(id), reason,
+        }) if graph == "b-bad" && id == *ids.last().unwrap() && reason.contains("4294967295"))
+            );
         }
-        let clauses = parse(query).unwrap();
-        let actual = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            grouped_call_site_property(&ex, &clauses)
-        }))
-        .expect_err("selected malformed SID must keep its old panic");
-        let expected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            grouped_call_site_property_with_counts(&ex, &clauses, raw_call_site_property_counts)
-        }))
-        .expect_err("raw oracle must panic");
-        let text = |panic: Box<dyn std::any::Any + Send>| {
-            panic
-                .downcast_ref::<String>()
-                .cloned()
-                .unwrap_or_else(|| panic.downcast_ref::<&str>().unwrap().to_string())
-        };
-        assert_eq!(text(actual), text(expected));
     }
 }
 
@@ -431,7 +430,7 @@ fn real64_grouped_counts_preserve_raw_counts_sources_first_ties_and_probes() {
         .rows
         .iter()
         .all(|row| !QueryResult::graph_ids(row).is_empty()));
-    let first_source = raw_call_site_property_counts(&ex, &sources[0].graph, 2).unwrap();
+    let first_source = raw_call_site_property_counts(&ex, &sources[0], 2).unwrap();
     let (&first_key, _) = first_source.first().unwrap();
     assert_eq!(
         raw.rows[0]["value"].as_str(),

@@ -51,7 +51,7 @@ class SyntheticIdentityPersistenceTest {
         }
     }
 
-    private fun metadata(dir: Path): Path = dir.resolve("graph.metadata")
+    private fun metadata(dir: Path): Path = dir.graphFile("graph.metadata")
 
     private fun assertLoaded(loaded: Graph) {
         assertEquals(mapOf(classKey to classFingerprint, methodKey to methodFingerprint), loaded.syntheticIdentities())

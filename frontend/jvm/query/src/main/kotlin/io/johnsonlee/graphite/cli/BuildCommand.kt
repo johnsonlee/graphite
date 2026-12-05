@@ -5,6 +5,7 @@ import io.johnsonlee.graphite.input.FoldPlan
 import io.johnsonlee.graphite.input.FoldReport
 import io.johnsonlee.graphite.input.LoaderConfig
 import io.johnsonlee.graphite.sootup.JavaProjectLoader
+import io.johnsonlee.graphite.webgraph.FactBuildSession
 import io.johnsonlee.graphite.webgraph.GraphStore
 import java.nio.file.Files
 import java.nio.file.Path
@@ -13,10 +14,10 @@ import picocli.CommandLine.Command
 import picocli.CommandLine.Option
 import picocli.CommandLine.Parameters
 
-@Command(name = "build", description = ["Build graph from JAR/WAR/APK/directory and save to disk"])
+@Command(name = "build", description = ["Build graph from JAR/WAR/AAR/APK/directory and save to disk"])
 class BuildCommand : Callable<Int> {
 
-    @Parameters(index = "0", description = ["Input JAR, WAR, APK, or class directory"]) lateinit var input: Path
+    @Parameters(index = "0", description = ["Input JAR, WAR, AAR, APK, or class directory"]) lateinit var input: Path
 
     @Option(names = ["-o", "--output"], description = ["Output directory for saved graph"], required = true) lateinit var output: Path
 
@@ -28,7 +29,7 @@ class BuildCommand : Callable<Int> {
 
     @Option(
         names = ["--include-libs"],
-        description = ["Include library JARs from WEB-INF/lib or BOOT-INF/lib, or Android platform classes for APK inputs"])
+        description = ["Include library JARs from WEB-INF/lib, BOOT-INF/lib or AAR libs/, or Android platform classes for APK inputs"])
     var includeLibs: Boolean = false
 
     @Option(
@@ -141,13 +142,18 @@ class BuildCommand : Callable<Int> {
 
     private fun loadAndSave(config: LoaderConfig, report: () -> FoldReport?): Int {
         System.err.println("Loading bytecode from: $input")
-        val graph = JavaProjectLoader(config).load(input)
-        val nodeCount = graph.nodes(Node::class.java).count()
-        System.err.println("Graph built: $nodeCount nodes")
-        return completeBuild(graph, report())
+        return GraphStore.newFactSession().use { session ->
+            val version = GraphiteVersionProvider().version.single().removePrefix("graphite ")
+            val graph = JavaProjectLoader(config).loadFacts(input, session, version, foldFile?.let(InputDigest::sha256))
+            (graph as java.io.Closeable).use {
+                val nodeCount = graph.nodes(Node::class.java).count()
+                System.err.println("Graph built: $nodeCount nodes")
+                completeBuild(graph, session, report())
+            }
+        }
     }
 
-    private fun completeBuild(graph: io.johnsonlee.graphite.graph.Graph, report: FoldReport?): Int {
+    private fun completeBuild(graph: io.johnsonlee.graphite.graph.Graph, session: FactBuildSession, report: FoldReport?): Int {
         if (report != null) FoldConfig.summary(report).forEach(System.err::println)
         return if (foldStrict && report != null && report.unmatched.isNotEmpty()) {
             commandError(
@@ -155,10 +161,7 @@ class BuildCommand : Callable<Int> {
                     "see the warnings above for the nearest calls and fix the rule or drop it")
         } else {
             System.err.println("Saving to: $output")
-            GraphStore.save(graph, output, prepareCallSiteStringIndex = true)
-            // A report describes this build only; remove one left by an earlier build without rules.
-            val reportFile = output.resolve(FoldConfig.REPORT_FILE)
-            if (report != null) Files.writeString(reportFile, FoldConfig.render(report)) else Files.deleteIfExists(reportFile)
+            GraphStore.saveBuild(graph, session, output, report?.let(FoldConfig::render))
             System.err.println("Done.")
             0
         }

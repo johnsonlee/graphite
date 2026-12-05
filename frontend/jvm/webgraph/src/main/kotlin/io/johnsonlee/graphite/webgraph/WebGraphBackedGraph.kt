@@ -14,7 +14,10 @@ import io.johnsonlee.graphite.graph.ClassOverview
 import io.johnsonlee.graphite.graph.DeclaredTypeTable
 import io.johnsonlee.graphite.graph.EnumValueIndexSource
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.GraphWorkConsumer
 import io.johnsonlee.graphite.graph.MethodPattern
+import io.johnsonlee.graphite.graph.PersistedNodeIntegrity
+import java.util.function.IntPredicate
 
 /**
  * A [Graph] implementation backed by WebGraph's compressed adjacency structure.
@@ -25,7 +28,31 @@ import io.johnsonlee.graphite.graph.MethodPattern
 // The implementation exposes Graph's stable capability contract; private responsibilities remain small.
 @Suppress("TooManyFunctions")
 internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStorage, sidecars: EagerGraphSidecars) :
-    Graph, EnumValueIndexSource {
+    Graph, EnumValueIndexSource, PersistedNodeIntegrity, java.io.Closeable {
+    // Eager loading validates every physical record before publishing this graph.
+    override fun validateNodeRecords(types: Set<Class<out Node>>?, check: () -> Unit) = check()
+
+    override fun validateNodeMembers(type: Class<out Node>, check: () -> Unit) = check()
+
+    override fun checkedNodes(
+        type: Class<out Node>, posting: IntPredicate?, inspected: GraphWorkConsumer?, check: () -> Unit
+    ): Sequence<Node> =
+        nodes(type).filter { node -> inspected?.consume(); posting?.test(node.id.value) != false }.onEach { check() }
+
+    override fun checkedNodeCount(type: Class<out Node>, check: () -> Unit): Long {
+        check()
+        return nodeCount(type)
+    }
+
+    override fun checkedNode(id: NodeId, check: () -> Unit): Node? {
+        check()
+        return node(id)
+    }
+
+    override fun preservation() = GraphFactSnapshots.preservation(this)
+
+    override fun close() = GraphFactSnapshots.release(this)
+
     private val forward = edges.forward
     private val backward = edges.backward
     private val nodesById = nodes.nodesById
@@ -73,7 +100,7 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
         nodesByType[type]?.size?.toLong()
             ?: nodesByType.entries.asSequence().filter { type.isAssignableFrom(it.key) }.sumOf { it.value.size.toLong() }
 
-    override fun edgeCount(): Long = forwardLabels.size.toLong()
+    override fun edgeCount(): Long = cumulativeOutdeg.last().toLong()
 
     override fun outgoing(id: NodeId): Sequence<Edge> {
         val nodeIdx = id.value
@@ -83,7 +110,7 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
         val labelStart = cumulativeOutdeg[nodeIdx]
         return (0 until outdeg).asSequence().map { i ->
             val to = succs[i]
-            val label = forwardLabels[labelStart + i].toInt() and BYTE_MASK
+            val label = forwardLabels.forwardLabel(labelStart, i, nodeIdx, to)
             val comparison = comparisonForEdge(label, nodeIdx, to, nodeDataVersion, comparisonLookup)
             NodeSerializer.decodeEdge(label, NodeId(nodeIdx), NodeId(to), comparison, nodeDataVersion)
         }
@@ -107,7 +134,7 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
         val succs = forward.successorArray(from)
         val outdeg = forward.outdegree(from)
         val pos = java.util.Arrays.binarySearch(succs, 0, outdeg, to)
-        return if (pos >= 0) forwardLabels[cumulativeOutdeg[from] + pos].toInt() and BYTE_MASK else 0
+        return forwardLabels.forwardLabel(cumulativeOutdeg[from], pos, from, to)
     }
 
     @Suppress("UNCHECKED_CAST")

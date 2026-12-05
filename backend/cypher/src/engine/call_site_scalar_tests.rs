@@ -58,7 +58,18 @@ fn call_site_scalar_executor_matches_full_decode_and_complete_projections() {
                 Value::map(ex.node_result_properties(nr)),
                 Value::map(props::node_result_properties(&graph, &decoded)),
             );
-            assert_eq!(*ex.node(nr).unwrap(), decoded);
+            let actual = ex.node(nr).unwrap();
+            assert_eq!(actual.id, decoded.id);
+            // IEEE equality cannot establish that a stored NaN survived decoding.
+            match (&actual.kind, &decoded.kind) {
+                (NodeKind::FloatConstant(actual), NodeKind::FloatConstant(expected)) => {
+                    assert_eq!(actual.to_bits(), expected.to_bits());
+                }
+                (NodeKind::DoubleConstant(actual), NodeKind::DoubleConstant(expected)) => {
+                    assert_eq!(actual.to_bits(), expected.to_bits());
+                }
+                _ => assert_eq!(*actual, decoded),
+            }
         }
     }
     assert!(call_sites > 0 && other_kinds > 0);
@@ -129,17 +140,20 @@ fn call_site_scalar_qualified_sources_and_executor_epochs_do_not_alias() {
 fn call_site_scalar_preserves_scan_work_late_errors_probe_and_cancellation() {
     let Some(graph) = fixture() else { return };
     let id = graph.ids_by_tag(TAG_CALL_SITE_NODE)[0];
-    let full = graph.node(id).unwrap();
     let cancel = CancelToken::new();
     cancel.cancel();
     let cancelled = Executor::single("fixture", graph.clone()).with_cancel(cancel);
     for key in CALL_SITE_PROPERTY_NAMES {
-        same(
-            cancelled.node_property(NodeRef { source: 0, id }, key),
-            props::node_property(&graph, &full, key),
-        );
+        assert!(cancelled
+            .node_property(NodeRef { source: 0, id }, key)
+            .is_null());
+        assert!(matches!(
+            cancelled.check_access_failure(),
+            Err(CypherError::Cancelled)
+        ));
     }
-    // Property reads own neither scan work nor polling; their caller still does.
+    // Checked accesses now observe cancellation through the publication boundary,
+    // while retaining the independent legacy scan/work counter.
     assert_eq!(cancelled.poll.load(Ordering::Relaxed), 0);
     assert!(matches!(cancelled.tick(), Err(CypherError::Cancelled)));
     assert!(matches!(

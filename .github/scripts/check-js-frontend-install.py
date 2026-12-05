@@ -83,6 +83,10 @@ def check(root, cli, assets, version, target, source_frontend):
                     shutil.copyfile(assets / asset.name, asset)
                 run(home, "frontend", "install", selector, path=install_tools)
                 version_dir = home / ".graphite/frontends/js" / version
+                installed_version = subprocess.check_output(
+                    [version_dir / asset.name, "--version"], cwd=work,
+                    env={"HOME": str(home), "PATH": str(runtime)}, text=True).strip()
+                assert installed_version == f"graphite {version}", installed_version
                 for alias in SELECTORS:
                     info = json.loads(run(home, "frontend", "describe", alias).stdout)
                     assert "es" in info["aliases"], info
@@ -102,8 +106,20 @@ def check(root, cli, assets, version, target, source_frontend):
         node = shutil.which("node")
         if not node:
             raise RuntimeError("Comparing against the development frontend requires Node")
+        # The standalone package embeds its release version. Stage the same version
+        # for Node so the saved provenance and content-derived scope can compare exactly.
+        source_dist = source_frontend.resolve().parent
+        staged = root / "reference-frontend"
+        shutil.copytree(source_dist, staged / "dist")
+        manifest = json.loads((source_dist.parent / "package.json").read_text())
+        manifest["version"] = version
+        (staged / "package.json").write_text(json.dumps(manifest))
+        (staged / "node_modules").symlink_to(source_dist.parent / "node_modules", target_is_directory=True)
+        entry = staged / "dist" / source_frontend.name
+        actual = subprocess.check_output([node, entry, "--version"], text=True).strip()
+        assert actual == f"graphite {version}", actual
         run(reader, "build", "--lang", "js", "app.mjs", "-o", "reference.graphite",
-            extra_env={"GRAPHITE_FRONTEND_JS": str(source_frontend.resolve()), "GRAPHITE_NODE": node})
+            extra_env={"GRAPHITE_FRONTEND_JS": str(entry), "GRAPHITE_NODE": node})
 
     sibling = work / "saved"
     sibling.mkdir()

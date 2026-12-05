@@ -1,16 +1,20 @@
-# The files every graph writer produces: the one definition of the list.
-#
-# A graph.manifest that does not name all of them is not the inventory of a complete graph,
-# and a container without them is not a graph. The Rust list (container.rs REQUIRED_ENTRIES,
-# which manifest.rs uses) and the JVM list (GraphManifest.REQUIRED_FILES) are tested against
-# this file, so a file made mandatory on one side only fails in CI.
+# Required writer files and fact-base binding components for Rust and JVM.
+# The first column is the sealed writer requirement.
+# A binding flag marks participation in the ordered fact-base digest.
+# nodeoffsets is mandatory for new writes and optional for historical bindings.
 
-required forward.graph
+required forward.graph binding-required
 required forward.offsets
-required forward.properties
-required graph.labels
-required graph.metadata
-required graph.nodedata
-required graph.nodeoffsets
-required graph.strings
+required forward.properties binding-required
+optional graph.branchdefs binding-optional
+optional graph.callsite-ordinals binding-optional
+optional graph.comparisons binding-optional
+optional graph.completeness binding-optional
+required graph.labels binding-required
+required graph.metadata binding-required
+required graph.nodedata binding-required
+required graph.nodeoffsets binding-optional
+optional graph.resources binding-optional
+required graph.strings binding-required
 required graph.typeindex
+optional graph.types binding-optional

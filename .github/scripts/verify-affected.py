@@ -31,7 +31,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Who depends on whom (reverse edges), from each Cargo.toml and build.gradle.kts.
 CARGO_DEPENDENTS = {
-    "graphite-storage": ["graphite-cypher", "graphite-explore", "graphite-cli", "graphite-tck"],
+    "graphite-schema": ["graphite-storage", "graphite-native"],
+    "graphite-native": ["graphite-cli"],
+    "graphite-storage": ["graphite-native", "graphite-cypher", "graphite-explore", "graphite-cli", "graphite-tck"],
     "graphite-cypher": ["graphite-explore", "graphite-cli", "graphite-tck"],
     "graphite-explore": ["graphite-cli"],
     "graphite-cli": [],
@@ -39,6 +41,8 @@ CARGO_DEPENDENTS = {
     "graphite-benchmark": [],
 }
 CARGO_DIRS = {
+    "backend/schema/": "graphite-schema",
+    "frontend/native/": "graphite-native",
     "backend/storage/": "graphite-storage",
     "backend/cypher/": "graphite-cypher",
     "backend/explore/": "graphite-explore",
@@ -59,7 +63,7 @@ GRADLE_DEPENDENTS = {
 # generated from it.
 EVERYTHING = (
     "Cargo.toml", "Cargo.lock", "build.gradle.kts", "settings.gradle.kts", "gradle/", "gradle.properties",
-    "backend/storage/schema/",
+    "backend/storage/schema/", "schema/", "ir/",
 )
 
 

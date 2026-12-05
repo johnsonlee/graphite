@@ -188,6 +188,8 @@ fn error_kind(error: &CypherError) -> &'static str {
         CypherError::Standard { .. } => "standard",
         CypherError::Parse { .. } | CypherError::Syntax { .. } => "parse",
         CypherError::Runtime(_) => "runtime",
+        CypherError::Integrity { .. } => "integrity_failed",
+        CypherError::UnsupportedData { .. } => "unsupported_data",
         CypherError::Aggregation(_) => "aggregation",
         CypherError::NotImplemented(_) => "not_implemented",
         CypherError::Cancelled => "cancelled",
@@ -503,6 +505,38 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_and_integrity_budget_failures_are_not_standard_tck_diagnostics() {
+        let failures = [
+            (
+                CypherError::Integrity {
+                    graph: "fixture".into(),
+                    node: Some(7),
+                    reason: "invalid record".into(),
+                },
+                "integrity_failed",
+            ),
+            (
+                CypherError::UnsupportedData {
+                    graph: "fixture".into(),
+                    node: Some(7),
+                    reason: "unknown node tag".into(),
+                },
+                "unsupported_data",
+            ),
+        ];
+        for (error, kind) in failures {
+            assert_eq!(error_kind(&error), kind);
+            assert_eq!(error.diagnostic(), None);
+        }
+        let standard = CypherError::execution("TypeError", "InvalidArgumentType", "bad argument");
+        assert_eq!(error_kind(&standard), "standard");
+        let diagnostic = standard.diagnostic().unwrap();
+        assert_eq!(diagnostic.error_type, "TypeError");
+        assert_eq!(diagnostic.phase, "runtime");
+        assert_eq!(diagnostic.detail, "InvalidArgumentType");
+    }
 
     #[test]
     fn registered_procedure_data_flows_through_native_argument_evaluation_and_yield() {

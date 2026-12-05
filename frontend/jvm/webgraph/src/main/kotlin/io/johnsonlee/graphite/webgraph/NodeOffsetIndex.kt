@@ -83,11 +83,14 @@ internal class MappedNodeOffsetIndex private constructor(
         private const val MISSING_OFFSET = -1L
 
         fun load(path: Path): MappedNodeOffsetIndex {
+            integrity(path.toFile().length() >= DATA_START) { "Truncated node offset header" }
             val count = DataInputStream(BufferedInputStream(path.toFile().inputStream())).use { dis ->
                 NodeSerializer.readHeader(dis, NodeSerializer.MAGIC_NODEOFFSETS)
                 dis.readInt()
             }
-            require(count >= 0) { "Invalid mapped node offset count: $count" }
+            integrity(count >= 0 && path.toFile().length() == DATA_START + count.toLong() * Long.SIZE_BYTES) {
+                "Invalid node offsets count or size: $count"
+            }
 
             val channel = FileChannel.open(path, StandardOpenOption.READ)
             val mapped = try {

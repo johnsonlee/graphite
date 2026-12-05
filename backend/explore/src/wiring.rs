@@ -14,6 +14,8 @@
 //! it, and an annotation on a parameter is not in the graph, so a qualifier is read from the
 //! member that carries the parameter.
 
+use graphite_cypher::{CypherError, CypherResult};
+use graphite_storage::metadata::CheckedAnnotations;
 use graphite_storage::node::TAG_FIELD_NODE;
 use graphite_storage::{AnyValue, Graph, MethodDesc, NodeKind, StrId};
 use serde_json::{json, Value as J};
@@ -326,60 +328,70 @@ pub struct Wiring {
 type Annotations = [(StrId, Vec<(StrId, AnyValue)>)];
 
 /// The non-empty strings of an attribute's value: one, or each element of an array.
-fn texts(g: &Graph, value: Option<&AnyValue>) -> Vec<String> {
-    let strings: Vec<&str> = match value {
-        Some(AnyValue::Str(s)) => vec![g.str(*s)],
-        Some(AnyValue::List(items)) => items
-            .iter()
-            .filter_map(|item| match item {
-                AnyValue::Str(s) => Some(g.str(*s)),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
-    strings
-        .into_iter()
-        .filter(|text| !text.is_empty())
-        .map(str::to_string)
-        .collect()
+fn text(g: &Graph, id: StrId) -> CypherResult<&str> {
+    g.metadata_string(id)
+        .map_err(|e| crate::routes::node_read_error(g.dir.display().to_string(), e))
 }
-
-/// The bean names `annotations` give, the first being the name and the rest its aliases: a
-/// naming annotation's attribute (an array names one bean several times), or a stereotype's
-/// `value`.
-fn declared_names(g: &Graph, annotations: &Annotations, stereotype: Option<StrId>) -> Vec<String> {
+fn texts(g: &Graph, value: Option<&AnyValue>) -> CypherResult<Vec<String>> {
+    let mut out = Vec::new();
+    let mut push = |id| -> CypherResult<()> {
+        let value = text(g, id)?;
+        if !value.is_empty() {
+            out.push(value.to_owned());
+        }
+        Ok(())
+    };
+    match value {
+        Some(AnyValue::Str(id)) => push(*id)?,
+        Some(AnyValue::List(items)) => {
+            for item in items {
+                if let AnyValue::Str(id) = item {
+                    push(*id)?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(out)
+}
+fn declared_names(
+    g: &Graph,
+    annotations: &Annotations,
+    stereotype: Option<StrId>,
+) -> CypherResult<Vec<String>> {
     for (fqn, attributes) in annotations {
-        let annotation = g.str(*fqn);
-        let attribute = |name: &str| {
-            let value = attributes.iter().find(|(key, _)| g.str(*key) == name);
-            texts(g, value.map(|(_, v)| v))
+        let annotation = text(g, *fqn)?;
+        let attribute = |name: &str| -> CypherResult<Vec<String>> {
+            for (key, value) in attributes {
+                if text(g, *key)? == name {
+                    return texts(g, Some(value));
+                }
+            }
+            Ok(Vec::new())
         };
-        let named = name_attribute(annotation)
-            .map(attribute)
-            .find(|names| !names.is_empty());
-        if let Some(names) = named {
-            return names;
+        for name in name_attribute(annotation) {
+            let names = attribute(name)?;
+            if !names.is_empty() {
+                return Ok(names);
+            }
         }
         if Some(*fqn) == stereotype {
-            let names = attribute("value");
+            let names = attribute("value")?;
             if !names.is_empty() {
-                return names;
+                return Ok(names);
             }
         }
     }
-    Vec::new()
+    Ok(Vec::new())
 }
-
-/// The one name `annotations` ask for or give.
 fn declared_name(
     g: &Graph,
     annotations: &Annotations,
     stereotype: Option<StrId>,
-) -> Option<String> {
-    declared_names(g, annotations, stereotype)
+) -> CypherResult<Option<String>> {
+    Ok(declared_names(g, annotations, stereotype)?
         .into_iter()
-        .next()
+        .next())
 }
 
 /// A bean's name and aliases: what its annotations declare, else `default`.
@@ -393,44 +405,68 @@ fn bean_names(declared: Vec<String>, default: impl FnOnce() -> String) -> (Strin
 
 struct Reader<'g> {
     g: &'g Graph,
+    annotations: Option<CheckedAnnotations<'g>>,
     /// What each annotation type of the graph means, itself or through the annotations it carries.
     roles: HashMap<StrId, Option<(Role, &'static str)>>,
 }
 
 impl<'g> Reader<'g> {
+    fn annotations(&mut self) -> CypherResult<&CheckedAnnotations<'g>> {
+        if self.annotations.is_none() {
+            self.annotations = Some(self.g.checked_annotations().map_err(|error| {
+                crate::routes::node_read_error(self.g.dir.display().to_string(), error)
+            })?);
+        }
+        Ok(self
+            .annotations
+            .as_ref()
+            .expect("successful checked lookup"))
+    }
+
     /// The role of `annotation`: its own, or the role of an annotation its type carries (a
     /// stereotype the application declares, `@Service`-like, is in the graph with its own
     /// class annotations).
-    fn role(&mut self, annotation: StrId, depth: usize) -> Option<(Role, &'static str)> {
+    fn role(
+        &mut self,
+        annotation: StrId,
+        depth: usize,
+    ) -> CypherResult<Option<(Role, &'static str)>> {
         if let Some(known) = self.roles.get(&annotation) {
-            return *known;
+            return Ok(*known);
         }
-        let name = self.g.str(annotation);
+        let name = text(self.g, annotation)?;
         let mut role = role_of(name);
         if role.is_none() && depth < META_DEPTH {
-            // Marked before descending, so two annotation types that carry each other end.
             self.roles.insert(annotation, None);
-            let carried: Vec<StrId> = self
-                .g
-                .member_annotations(name, CLASS_MEMBER)
+            let carried: Vec<_> = self
+                .annotations()?
+                .get(name, CLASS_MEMBER)
                 .iter()
                 .map(|(fqn, _)| *fqn)
                 .collect();
-            role = carried
-                .into_iter()
-                .find_map(|meta| self.role(meta, depth + 1))
-                .filter(|(role, _)| *role == Role::Component);
+            for meta in carried {
+                if let Some(found) = self.role(meta, depth + 1)? {
+                    role = (found.0 == Role::Component).then_some(found);
+                    break;
+                }
+            }
         }
         self.roles.insert(annotation, role);
-        role
+        Ok(role)
     }
-
-    fn first(&mut self, annotations: &Annotations, wanted: Role) -> Option<(StrId, &'static str)> {
-        annotations.iter().find_map(|(fqn, _)| {
-            self.role(*fqn, 0)
-                .filter(|(role, _)| *role == wanted)
-                .map(|(_, framework)| (*fqn, framework))
-        })
+    fn first(
+        &mut self,
+        annotations: &Annotations,
+        wanted: Role,
+    ) -> CypherResult<Option<(StrId, &'static str)>> {
+        for (fqn, _) in annotations {
+            if let Some((role, framework)) = self.role(*fqn, 0)? {
+                if role == wanted {
+                    return Ok(Some((*fqn, framework)));
+                }
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -438,11 +474,12 @@ impl<'g> Reader<'g> {
 /// its annotated members and nothing else. `step` is called once before anything is read and
 /// once for every annotated member, method and field the pass examines; its error ends the
 /// pass, which is how a request's budget, deadline and cancellation reach it.
-pub fn extract<E>(g: &Graph, step: &mut dyn FnMut() -> Result<(), E>) -> Result<Wiring, E> {
+pub fn extract(g: &Graph, step: &mut dyn FnMut() -> CypherResult<()>) -> CypherResult<Wiring> {
     step()?;
     let mut wiring = Wiring::default();
     let mut reader = Reader {
         g,
+        annotations: None,
         roles: HashMap::new(),
     };
     // (class, member) of every annotated member that declares or receives a bean.
@@ -451,11 +488,11 @@ pub fn extract<E>(g: &Graph, step: &mut dyn FnMut() -> Result<(), E>) -> Result<
     let mut injected: HashMap<(String, String), StrId> = HashMap::new();
     for (key, annotations) in &g.metadata.member_annotations {
         step()?;
-        let Some((class, member)) = g.str(*key).rsplit_once('#') else {
+        let Some((class, member)) = text(g, *key)?.rsplit_once('#') else {
             continue;
         };
         if member == CLASS_MEMBER {
-            if let Some((annotation, framework)) = reader.first(annotations, Role::Component) {
+            if let Some((annotation, framework)) = reader.first(annotations, Role::Component)? {
                 let Some(class_id) = g.strings().index_of(class) else {
                     continue;
                 };
@@ -464,10 +501,10 @@ pub fn extract<E>(g: &Graph, step: &mut dyn FnMut() -> Result<(), E>) -> Result<
             continue;
         }
         let at = (class.to_string(), member.to_string());
-        if let Some((annotation, framework)) = reader.first(annotations, Role::Factory) {
+        if let Some((annotation, framework)) = reader.first(annotations, Role::Factory)? {
             wiring.frameworks.insert(framework);
             factories.insert(at, annotation);
-        } else if let Some((annotation, framework)) = reader.first(annotations, Role::Injection) {
+        } else if let Some((annotation, framework)) = reader.first(annotations, Role::Injection)? {
             wiring.frameworks.insert(framework);
             injected.insert(at, annotation);
         }
@@ -478,17 +515,25 @@ pub fn extract<E>(g: &Graph, step: &mut dyn FnMut() -> Result<(), E>) -> Result<
 
     // A stereotype the application declares carries the annotation that makes its users beans;
     // the annotation type itself is not one.
-    bean_classes.retain(|&(class_id, _, _)| {
-        let supertypes = g.supertypes(g.str(class_id));
-        !supertypes
-            .iter()
-            .any(|&parent| g.str(parent) == ANNOTATION_TYPE)
-    });
+    let mut retained = Vec::new();
+    for entry @ (class_id, _, _) in bean_classes {
+        let mut annotation_type = false;
+        for &parent in g.supertypes(text(g, class_id)?) {
+            if text(g, parent)? == ANNOTATION_TYPE {
+                annotation_type = true;
+                break;
+            }
+        }
+        if !annotation_type {
+            retained.push(entry);
+        }
+    }
+    let bean_classes = retained;
     for &(class_id, annotation, framework) in &bean_classes {
         wiring.frameworks.insert(framework);
-        let class = g.str(class_id);
-        let annotations = g.member_annotations(class, CLASS_MEMBER);
-        let (name, aliases) = bean_names(declared_names(g, annotations, Some(annotation)), || {
+        let class = text(g, class_id)?;
+        let annotations = reader.annotations()?.get(class, CLASS_MEMBER);
+        let (name, aliases) = bean_names(declared_names(g, annotations, Some(annotation))?, || {
             default_bean_name(class)
         });
         wiring.beans.push(Bean {
@@ -496,8 +541,8 @@ pub fn extract<E>(g: &Graph, step: &mut dyn FnMut() -> Result<(), E>) -> Result<
             aliases,
             bean_type: class.to_string(),
             source: Source::Class,
-            annotation: g.str(annotation).to_string(),
-            preferred: reader.first(annotations, Role::Preference).is_some(),
+            annotation: text(g, annotation)?.to_string(),
+            preferred: reader.first(annotations, Role::Preference)?.is_some(),
         });
     }
 
@@ -507,22 +552,22 @@ pub fn extract<E>(g: &Graph, step: &mut dyn FnMut() -> Result<(), E>) -> Result<
     let mut constructors: HashMap<StrId, Vec<&MethodDesc>> = HashMap::new();
     for method in g.methods() {
         step()?;
-        let (class, name) = (g.str(method.declaring_class), g.str(method.name));
+        let (class, name) = (text(g, method.declaring_class)?, text(g, method.name)?);
         let at = (class.to_string(), name.to_string());
-        let member = g.member_annotations(class, name);
+        let member = reader.annotations()?.get(class, name);
         if let Some(annotation) = factories.get(&at) {
             let (bean_name, aliases) =
-                bean_names(declared_names(g, member, None), || name.to_string());
+                bean_names(declared_names(g, member, None)?, || name.to_string());
             wiring.beans.push(Bean {
                 name: bean_name,
                 aliases,
-                bean_type: g.str(method.return_type).to_string(),
+                bean_type: text(g, method.return_type)?.to_string(),
                 source: Source::Factory {
                     class: at.0.clone(),
                     method: at.1.clone(),
                 },
-                annotation: g.str(*annotation).to_string(),
-                preferred: reader.first(member, Role::Preference).is_some(),
+                annotation: text(g, *annotation)?.to_string(),
+                preferred: reader.first(member, Role::Preference)?.is_some(),
             });
             parameters(
                 g,
@@ -531,7 +576,7 @@ pub fn extract<E>(g: &Graph, step: &mut dyn FnMut() -> Result<(), E>) -> Result<
                 PointKind::FactoryParameter,
                 member,
                 Some(*annotation),
-            );
+            )?;
         } else if let Some(annotation) = injected.get(&at) {
             let kind = if name == CONSTRUCTOR {
                 PointKind::Constructor
@@ -545,7 +590,7 @@ pub fn extract<E>(g: &Graph, step: &mut dyn FnMut() -> Result<(), E>) -> Result<
                 kind,
                 member,
                 Some(*annotation),
-            );
+            )?;
         }
         if name == CONSTRUCTOR && bean_class_ids.contains(&method.declaring_class) {
             constructors
@@ -555,7 +600,7 @@ pub fn extract<E>(g: &Graph, step: &mut dyn FnMut() -> Result<(), E>) -> Result<
         }
     }
     for (class_id, declared) in constructors {
-        let at = (g.str(class_id).to_string(), CONSTRUCTOR.to_string());
+        let at = (text(g, class_id)?.to_string(), CONSTRUCTOR.to_string());
         if let ([only], false) = (declared.as_slice(), injected.contains_key(&at)) {
             parameters(
                 g,
@@ -564,7 +609,7 @@ pub fn extract<E>(g: &Graph, step: &mut dyn FnMut() -> Result<(), E>) -> Result<
                 PointKind::Constructor,
                 &[],
                 None,
-            );
+            )?;
         }
     }
 
@@ -583,6 +628,24 @@ pub fn extract<E>(g: &Graph, step: &mut dyn FnMut() -> Result<(), E>) -> Result<
         let mut found = Vec::new();
         for &id in g.ids_by_tag(TAG_FIELD_NODE) {
             step()?;
+            g.validate_node_record(id, &mut *step)
+                .map_err(|e| match e {
+                    graphite_storage::node::NodeReadError::Control(e) => e,
+                    graphite_storage::node::NodeReadError::Invalid { node, reason } => {
+                        CypherError::Integrity {
+                            graph: g.dir.display().to_string(),
+                            node,
+                            reason,
+                        }
+                    }
+                    graphite_storage::node::NodeReadError::Unsupported { node, reason } => {
+                        CypherError::UnsupportedData {
+                            graph: g.dir.display().to_string(),
+                            node,
+                            reason,
+                        }
+                    }
+                })?;
             let Some(NodeKind::Field {
                 declaring_class,
                 name,
@@ -592,17 +655,20 @@ pub fn extract<E>(g: &Graph, step: &mut dyn FnMut() -> Result<(), E>) -> Result<
             else {
                 continue;
             };
-            let at = (g.str(declaring_class).to_string(), g.str(name).to_string());
+            let at = (
+                text(g, declaring_class)?.to_string(),
+                text(g, name)?.to_string(),
+            );
             if let Some(annotation) = fields.get(&at) {
-                let member = g.member_annotations(&at.0, &at.1);
+                let member = reader.annotations()?.get(&at.0, &at.1);
                 found.push(InjectionPoint {
-                    qualifier: declared_name(g, member, None),
+                    qualifier: declared_name(g, member, None)?,
                     class: at.0,
                     member: at.1,
                     kind: PointKind::Field,
                     index: None,
-                    required_type: g.str(field_type).to_string(),
-                    annotation: Some(g.str(*annotation).to_string()),
+                    required_type: text(g, field_type)?.to_string(),
+                    annotation: Some(text(g, *annotation)?.to_string()),
                 });
             }
         }
@@ -632,34 +698,37 @@ fn parameters(
     kind: PointKind,
     member: &Annotations,
     annotation: Option<StrId>,
-) {
+) -> CypherResult<()> {
     // A member's qualifier names its one dependency; with several parameters it names none of them.
     let qualifier = if method.parameter_types.len() == 1 && kind != PointKind::FactoryParameter {
-        declared_name(g, member, None)
+        declared_name(g, member, None)?
     } else {
         None
     };
     for (index, parameter) in method.parameter_types.iter().enumerate() {
         points.push(InjectionPoint {
-            class: g.str(method.declaring_class).to_string(),
-            member: g.str(method.name).to_string(),
+            class: text(g, method.declaring_class)?.to_string(),
+            member: text(g, method.name)?.to_string(),
             kind,
             index: Some(index),
-            required_type: g.str(*parameter).to_string(),
+            required_type: text(g, *parameter)?.to_string(),
             qualifier: qualifier.clone(),
-            annotation: annotation.map(|a| g.str(a).to_string()),
+            annotation: annotation
+                .map(|a| text(g, a).map(str::to_owned))
+                .transpose()?,
         });
     }
+    Ok(())
 }
 
 /// Every type each bean can be injected as: its own and, through the build's hierarchy, each
 /// of its supertypes. One walk per bean, so filling a point is a lookup whatever the number
 /// of beans.
-fn candidates_by_type<E>(
+fn candidates_by_type(
     g: &Graph,
     beans: &[Bean],
-    step: &mut dyn FnMut() -> Result<(), E>,
-) -> Result<HashMap<String, Vec<usize>>, E> {
+    step: &mut dyn FnMut() -> CypherResult<()>,
+) -> CypherResult<HashMap<String, Vec<usize>>> {
     let mut by_type: HashMap<String, Vec<usize>> = HashMap::new();
     for (index, bean) in beans.iter().enumerate() {
         let mut seen: HashSet<StrId> = HashSet::new();
@@ -668,8 +737,8 @@ fn candidates_by_type<E>(
             step()?;
             by_type.entry(current.to_string()).or_default().push(index);
             for &parent in g.supertypes(current) {
-                if seen.insert(parent) && g.str(parent) != bean.bean_type {
-                    pending.push(g.str(parent));
+                if seen.insert(parent) && text(g, parent)? != bean.bean_type {
+                    pending.push(text(g, parent)?);
                 }
             }
         }
@@ -679,15 +748,15 @@ fn candidates_by_type<E>(
 
 /// The view as the service answers it: beans, then each injection point with the beans that
 /// fill it. `class` keeps the points of one class; `limit` bounds the points and the beans.
-pub fn payload<E>(
+pub fn payload(
     g: &Graph,
     class: Option<&str>,
     limit: usize,
-    step: &mut dyn FnMut() -> Result<(), E>,
-) -> Result<J, E> {
+    step: &mut dyn FnMut() -> CypherResult<()>,
+) -> CypherResult<J> {
     let wiring = extract(g, step)?;
     let by_type = candidates_by_type(g, &wiring.beans, step)?;
-    let known = |name: &str| g.class_origin(name).is_some() || !g.supertypes(name).is_empty();
+    let mut origins = g.checked_origins();
     let bean_json = |bean: &Bean| {
         let mut out = json!({
             "name": bean.name,
@@ -719,7 +788,33 @@ pub fn payload<E>(
             .get(&point.required_type)
             .cloned()
             .unwrap_or_default();
-        let (resolution, candidates) = resolve(point, &wiring.beans, fitting, &known);
+        let mut lookup_error = None;
+        let mut known_value = None;
+        // Only an unresolved candidate set needs external-vs-local classification.
+        if fitting.is_empty()
+            || point.qualifier.as_ref().is_some_and(|q| {
+                !fitting
+                    .iter()
+                    .any(|&i| &wiring.beans[i].name == q || wiring.beans[i].aliases.contains(q))
+            })
+        {
+            match origins.get(&point.required_type) {
+                Ok(value) => {
+                    known_value =
+                        Some(value.is_some() || !g.supertypes(&point.required_type).is_empty())
+                }
+                Err(error) => lookup_error = Some(error),
+            }
+        }
+        if let Some(error) = lookup_error {
+            return Err(crate::routes::node_read_error(
+                g.dir.display().to_string(),
+                error,
+            ));
+        }
+        let (resolution, candidates) = resolve(point, &wiring.beans, fitting, &|_| {
+            known_value.unwrap_or(false)
+        });
         *counts.entry(resolution.as_str()).or_default() += 1;
         if injections.len() < limit {
             injections.push(json!({

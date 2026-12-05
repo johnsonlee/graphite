@@ -203,9 +203,11 @@ internal class ErasedDeclaredTypePlan private constructor(
     fun write(output: DataOutputStream) {
         output.writeInt(signatures.size)
         signatures.forEach { signature ->
+            // BEGIN generated sidecar signature-write
             output.writeInt(signature.parameters.size)
             signature.parameters.forEach(output::writeInt)
             output.writeInt(signature.returns)
+            // END generated sidecar signature-write
         }
     }
 
@@ -368,12 +370,14 @@ internal class ErasedDeclaredTypeContext(
             repeat(count) { index ->
                 require(bytes.remaining() >= SIGNATURE_MIN_BYTES) { StructuralDeclaredTypeWire.TRUNCATED }
                 offsets[index] = bytes.position()
+                // BEGIN generated sidecar signature-validate
                 val parameters = bytes.int
                 require(parameters >= 0 && parameters <= (bytes.remaining() - Int.SIZE_BYTES) / Int.SIZE_BYTES) {
                     "Invalid erased signature parameter count"
                 }
                 repeat(parameters) { raw.length(bytes.int, utf8 = true) }
                 raw.length(bytes.int, utf8 = true, allowVoid = true)
+                // END generated sidecar signature-validate
             }
             val context = ErasedDeclaredTypeContext(bytes, raw, offsets)
             val seen = HashMap<Int, MutableList<Int>>()

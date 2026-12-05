@@ -30,7 +30,7 @@ class SparseNodeIdTest {
         try {
             GraphStore.save(builder.build(), dir)
             assertEquals(GraphManifest.verify(dir), emptyList())
-            val offsets = Files.size(dir.resolve("graph.nodeoffsets"))
+            val offsets = Files.size(dir.graphFile("graph.nodeoffsets"))
             assertEquals(GraphStoreTestSizes.offsetIndexBytes(high), offsets)
             for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
                 val graph = GraphStore.load(dir, mode)

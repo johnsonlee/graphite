@@ -158,12 +158,14 @@ fn attempt_locked(output: &Path, id: &Handle, meta: &fs::Metadata) -> Option<boo
         _ => return None,
     };
     let archive = graphite_storage::Container::open(output).ok()?;
-    use graphite_storage::io::{check_header, read_i32_at, MAGIC_NODEDATA};
+    use graphite_storage::io::{
+        check_header, read_i32_at, CURRENT_FORMAT_VERSION, MAGIC_NODEDATA, MIN_READABLE_VERSION,
+    };
     let nodes = archive.bytes("graph.nodedata")?;
     if nodes.len() < 8
         || !matches!(
             check_header(read_i32_at(&nodes, 0), MAGIC_NODEDATA),
-            Some(1..=3)
+            Some(MIN_READABLE_VERSION..=CURRENT_FORMAT_VERSION)
         )
     {
         return None;

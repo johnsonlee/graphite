@@ -6,6 +6,9 @@ all remaining schema content with the legacy document.
 """
 import copy
 import json
+from pathlib import Path
+
+FACTS_PATH = "/api/facts"
 
 DIALECT_PATHS = (
     "/api/graphs/{graphId}/cypher",
@@ -78,7 +81,7 @@ def without_reviewed_dialect(document):
                     for index, parameter in enumerate(parameters)
                     if isinstance(parameter, dict) and parameter.get("name") == "dialect"
                 ]
-                if len(dialects) != 1 or dialects[0][1] != DIALECT_PARAMETER:
+                if len(dialects) != 1 or not same_schema(dialects[0][1], DIALECT_PARAMETER):
                     raise ValueError(f"{method} {path}: reviewed dialect parameter differs")
                 index, _ = dialects[0]
                 reviewed.add(("parameter", ("paths", path, method, "parameters", index)))
@@ -87,7 +90,7 @@ def without_reviewed_dialect(document):
                     schema_path = ("paths", path, method, "requestBody", "content", "application/json", "schema")
                     schema = operation["requestBody"]["content"]["application/json"]["schema"]
                     properties = schema["properties"]
-                    if properties.get("dialect") != DIALECT_SCHEMA:
+                    if not same_schema(properties.get("dialect"), DIALECT_SCHEMA):
                         raise ValueError(f"{method} {path}: reviewed dialect body property differs")
                     if "dialect" in schema.get("required", []):
                         raise ValueError(f"{method} {path}: dialect must remain optional")
@@ -102,6 +105,21 @@ def without_reviewed_dialect(document):
     for properties in properties_to_remove:
         del properties["dialect"]
     return normalized
+
+
+def same_schema(left, right):
+    # JSON booleans and numbers are distinct even though Python considers True == 1.
+    return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
+
+
+def declared_operations(paths):
+    verbs = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
+    return {(method.upper(), path) for path, item in paths.items() for method in item if method in verbs}
+
+
+def facts_path_item():
+    """The full reviewed path item shipped with the native server."""
+    return load_schema((Path(__file__).resolve().parents[1] / "explore/src/facts-openapi.json").read_text())
 
 
 # The paging parameter the Rust Cypher routes add (reviewed, checked by parity.py's
@@ -122,7 +140,7 @@ def without_reviewed_offset(document):
         for method, operation in document.get("paths", {}).get(path, {}).items():
             parameters = operation.get("parameters", [])
             offsets = [p for p in parameters if isinstance(p, dict) and p.get("name") == "offset"]
-            if offsets != [OFFSET_PARAMETER]:
+            if not same_schema(offsets, [OFFSET_PARAMETER]):
                 raise ValueError(f"{method} {path}: reviewed offset parameter differs")
             parameters.remove(OFFSET_PARAMETER)
     return document
@@ -137,6 +155,11 @@ def legacy_schema_pair(legacy_raw, rust_raw, rust_only_paths):
             if not isinstance(document["info"]["version"], str):
                 raise ValueError("OpenAPI build version must remain a string")
             document["info"]["version"] = "<volatile>"
+    if FACTS_PATH in legacy.get("paths", {}):
+        raise ValueError("JVM OpenAPI advertises unsupported POST /api/facts")
+    if not same_schema(rust.get("paths", {}).get(FACTS_PATH), facts_path_item()):
+        raise ValueError("native /api/facts path item differs from the reviewed contract")
+    del rust["paths"][FACTS_PATH]
     for path in rust_only_paths:
         rust.get("paths", {}).pop(path, None)
     return legacy, rust

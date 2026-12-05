@@ -1,5 +1,7 @@
 package io.johnsonlee.graphite.cypher
 
+import io.johnsonlee.graphite.graph.RelationshipEndpointSource
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
 import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
@@ -20,22 +22,30 @@ object PathFinder {
         val direction: Direction,
         val workTracker: CypherWorkTracker? = null,
         val edgePredicate: ((Edge) -> Boolean)? = null,
-        val nodePredicate: ((Node) -> Boolean)? = null
+        val nodePredicate: ((RelationshipEndpoint) -> Boolean)? = null,
+        val requestedTypes: List<String> = emptyList()
     )
 
+    private data class TraversedEdge(val edge: Edge, val checkedEndpoint: RelationshipEndpoint?)
+
     internal class SearchState(
-        val node: Node,
+        val node: RelationshipEndpoint,
         val incomingEdge: Edge?,
         val parent: SearchState?,
         val depth: Int
     )
 
     internal class PathMatch(private val state: SearchState) {
-        fun endNode(): Node = state.node
+        fun endNode(): RelationshipEndpoint = state.node
 
         fun materialize(workTracker: CypherWorkTracker?): Path {
+            val (nodes, edges) = trail(workTracker)
+            return Path(nodes.map(RelationshipEndpoint::read), edges)
+        }
+
+        fun trail(workTracker: CypherWorkTracker?): Pair<List<RelationshipEndpoint>, List<Edge>> {
             workTracker?.consume(state.depth.toLong() * 2 + 1)
-            val nodes = ArrayList<Node>(state.depth + 1)
+            val nodes = ArrayList<RelationshipEndpoint>(state.depth + 1)
             val edges = ArrayList<Edge>(state.depth)
             var cursor: SearchState? = state
             while (cursor != null) {
@@ -45,7 +55,7 @@ object PathFinder {
             }
             nodes.reverse()
             edges.reverse()
-            return Path(nodes, edges)
+            return nodes to edges
         }
     }
 
@@ -72,7 +82,7 @@ object PathFinder {
     ): List<Path> {
         val options = SearchOptions(targets, edgeType, minDepth, maxDepth, direction)
         return sources.asSequence().flatMap { source ->
-            val startNode = loadNode(graph, source, workTracker = null)
+            val startNode = loadNode(graph, source, options)
             if (startNode == null) emptySequence() else breadthFirst(graph, startNode, options)
         }.map { it.materialize(workTracker = null) }.toList()
     }
@@ -83,7 +93,7 @@ object PathFinder {
         options: SearchOptions
     ): Sequence<PathMatch> = sequence {
         for (source in sources) {
-            val startNode = loadNode(graph, source, options.workTracker) ?: continue
+            val startNode = loadNode(graph, source, options) ?: continue
             yieldAll(depthFirst(graph, startNode, options))
         }
     }
@@ -91,7 +101,7 @@ object PathFinder {
     /** Preserve the public [findPaths] shortest-first contract. */
     private fun breadthFirst(
         graph: Graph,
-        startNode: Node,
+        startNode: RelationshipEndpoint,
         options: SearchOptions
     ): Sequence<PathMatch> = sequence {
         val queue = ArrayDeque<SearchState>()
@@ -101,10 +111,11 @@ object PathFinder {
             val state = queue.removeFirst()
             if (matchesTarget(state, options)) yield(PathMatch(state))
             if (canExpand(state.depth, options.maxDepth)) {
-                for (edge in edgesForDirection(graph, state.node.id, options)) {
+                for (candidate in edgesForDirection(graph, state.node, options)) {
+                    val edge = candidate.edge
                     if (!hasAncestorEdge(state, edge)) {
                         val nextId = nextNodeId(edge, state.node.id, options.direction)
-                        loadNode(graph, nextId, options.workTracker)?.let { nextNode ->
+                        loadEndpoint(graph, nextId, options, candidate)?.let { nextNode ->
                             queue.add(SearchState(nextNode, edge, state, state.depth + 1))
                         }
                     }
@@ -124,7 +135,7 @@ object PathFinder {
      */
     private fun depthFirst(
         graph: Graph,
-        startNode: Node,
+        startNode: RelationshipEndpoint,
         options: SearchOptions
     ): Sequence<PathMatch> = sequence {
         val deadSuffixMemo = LinkedHashMap<ExpansionKey, Unit>()
@@ -136,7 +147,7 @@ object PathFinder {
             return@sequence
         }
 
-        val startEdges = edgesForDirection(graph, startNode.id, options).iterator()
+        val startEdges = edgesForDirection(graph, startNode, options).iterator()
         if (!startEdges.hasNext()) return@sequence
         val stack = ArrayDeque<SearchFrame>()
         stack.addLast(SearchFrame(start, startEdges))
@@ -176,13 +187,14 @@ object PathFinder {
     }
 
     private fun advanceFrame(graph: Graph, frame: SearchFrame, options: SearchOptions): SearchState? {
-        val edge = frame.edges.next()
+        val candidate = frame.edges.next()
+        val edge = candidate.edge
         return if (hasAncestorEdge(frame.state, edge)) {
             frame.prefixEdgeBlocked = true
             null
         } else {
             val nextId = nextNodeId(edge, frame.state.node.id, options.direction)
-            loadNode(graph, nextId, options.workTracker)?.let { node ->
+            loadEndpoint(graph, nextId, options, candidate)?.let { node ->
                 SearchState(node, edge, frame.state, frame.state.depth + 1)
             }
         }
@@ -195,9 +207,10 @@ object PathFinder {
         start: SearchState,
         options: SearchOptions
     ): Sequence<PathMatch> = sequence {
-        for (edge in edgesForDirection(graph, start.node.id, options)) {
+        for (candidate in edgesForDirection(graph, start.node, options)) {
+            val edge = candidate.edge
             val nextId = nextNodeId(edge, start.node.id, options.direction)
-            val nextNode = loadNode(graph, nextId, options.workTracker) ?: continue
+            val nextNode = loadEndpoint(graph, nextId, options, candidate) ?: continue
             val nextState = SearchState(nextNode, edge, start, depth = 1)
             if (matchesTarget(nextState, options)) yield(PathMatch(nextState))
         }
@@ -211,7 +224,7 @@ object PathFinder {
         deadSuffixMemo: LinkedHashMap<ExpansionKey, Unit>
     ): SearchFrame? {
         if (ExpansionKey(nodeId.value, state.depth) in deadSuffixMemo) return null
-        val edges = edgesForDirection(graph, nodeId, options).iterator()
+        val edges = edgesForDirection(graph, state.node, options).iterator()
         return if (edges.hasNext()) SearchFrame(state, edges) else null
     }
 
@@ -237,7 +250,7 @@ object PathFinder {
 
     private data class SearchFrame(
         val state: SearchState,
-        val edges: Iterator<Edge>,
+        val edges: Iterator<TraversedEdge>,
         var foundMatch: Boolean = false,
         var prefixEdgeBlocked: Boolean = false
     )
@@ -252,14 +265,19 @@ object PathFinder {
             (options.targets == null || state.node.id in options.targets) &&
             (options.nodePredicate?.invoke(state.node) != false)
 
-    private fun edgesForDirection(graph: Graph, nodeId: NodeId, options: SearchOptions): Sequence<Edge> =
-        when (options.direction) {
-            Direction.OUTGOING -> filteredEdges(graph.outgoing(nodeId), options)
-            Direction.INCOMING -> filteredEdges(graph.incoming(nodeId), options)
-            Direction.BOTH -> filteredEdges(graph.outgoing(nodeId), options) +
-                filteredEdges(graph.incoming(nodeId), options)
-                    .filterNot { it.from == nodeId && it.to == nodeId }
+    private fun edgesForDirection(graph: Graph, source: RelationshipEndpoint, options: SearchOptions): Sequence<TraversedEdge> {
+        val nodeId = source.id
+        return when (options.direction) {
+            Direction.OUTGOING -> filteredEdges(graph, source, graph.outgoing(nodeId), options)
+            Direction.INCOMING -> filteredEdges(graph, source, graph.incoming(nodeId), options)
+            Direction.BOTH -> sequence {
+                yieldAll(filteredEdges(graph, source, graph.outgoing(nodeId), options))
+                yieldAll(filteredEdges(graph, source, graph.incoming(nodeId), options)
+                    .filterNot { it.edge.from == nodeId && it.edge.to == nodeId })
+            }
         }
+
+    }
 
     private fun nextNodeId(edge: Edge, current: NodeId, direction: Direction): NodeId = when (direction) {
         Direction.OUTGOING -> edge.to
@@ -267,20 +285,30 @@ object PathFinder {
         Direction.BOTH -> if (edge.from == current) edge.to else edge.from
     }
 
-    private fun loadNode(graph: Graph, nodeId: NodeId, workTracker: CypherWorkTracker?): Node? {
-        workTracker?.consume()
-        return graph.node(nodeId)
+    private fun loadNode(graph: Graph, nodeId: NodeId, options: SearchOptions): RelationshipEndpoint? {
+        options.workTracker?.consume()
+        if (graph is RelationshipEndpointSource) return graph.endpoint(nodeId) { options.workTracker?.checkCancelled() }
+        return readQueryNode(graph, nodeId, referenced = false) { options.workTracker?.checkCancelled() }?.asEndpoint()
+    }
+
+    private fun loadEndpoint(graph: Graph, id: NodeId, options: SearchOptions, candidate: TraversedEdge): RelationshipEndpoint? {
+        options.workTracker?.consume()
+        return candidate.checkedEndpoint ?: graph.node(id)?.asEndpoint()
     }
 
     private fun filteredEdges(
+        graph: Graph,
+        source: RelationshipEndpoint,
         edges: Sequence<Edge>,
         options: SearchOptions
-    ): Sequence<Edge> = sequence {
+    ): Sequence<TraversedEdge> = sequence {
         for (edge in edges) {
             options.workTracker?.consume()
-            val typeMatches = options.edgeType?.isInstance(edge) != false
-            val predicateMatches = options.edgePredicate?.invoke(edge) != false
-            if (typeMatches && predicateMatches) yield(edge)
+            if (options.edgeType?.isInstance(edge) == false || !matchesEdgeTypes(edge, options.requestedTypes)) continue
+            source.checkFrame()
+            val target = nextNodeId(edge, source.id, options.direction)
+            val checked = graph.persistedEndpoint(target, options.workTracker)
+            if (options.edgePredicate?.invoke(edge) != false) yield(TraversedEdge(edge, checked))
         }
     }
 

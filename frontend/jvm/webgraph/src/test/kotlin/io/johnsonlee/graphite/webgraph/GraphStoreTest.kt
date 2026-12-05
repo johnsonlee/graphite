@@ -73,14 +73,14 @@ class GraphStoreTest : GraphStoreTestFixture() {
             GraphStore.save(graph, first)
             Thread.sleep(1_100)
             GraphStore.save(graph, second)
-            val names = Files.list(first).use { it.map { p -> p.fileName.toString() }.toList() }.sorted()
-            assertEquals(names, Files.list(second).use { it.map { p -> p.fileName.toString() }.toList() }.sorted())
+            val names = Files.list(first.graphFiles()).use { it.map { p -> p.fileName.toString() }.toList() }.sorted()
+            assertEquals(names, Files.list(second.graphFiles()).use { it.map { p -> p.fileName.toString() }.toList() }.sorted())
             for (name in names) {
                 assertTrue(
-                    Files.readAllBytes(first.resolve(name)).contentEquals(Files.readAllBytes(second.resolve(name))),
+                    Files.readAllBytes(first.graphFile(name)).contentEquals(Files.readAllBytes(second.graphFile(name))),
                     "$name differs between two saves of the same graph")
             }
-            val properties = Files.readAllLines(first.resolve("forward.properties"))
+            val properties = Files.readAllLines(first.graphFile("forward.properties"))
             assertTrue(properties.none { it.startsWith("#") }, "forward.properties still carries comments: $properties")
             assertTrue(properties.any { it.startsWith("arcs=") })
             // The stripped file still loads: the persisted graph round-trips.

@@ -187,28 +187,28 @@ class DeclaredKeySummaryTest {
                     ReturnNode(NodeId(5), declared))) addNode(node)
             }.build()
             GraphStore.save(graph, dir)
-            val sidecar = dir.resolve(DeclaredKeySummaryBuilder.FILE_NAME)
-            val decoded = DecodedDeclaredKeys.decode(Files.readAllBytes(sidecar))
-            val types = Files.readAllBytes(dir.resolve("graph.types"))
+            fun sidecar() = dir.graphFile(DeclaredKeySummaryBuilder.FILE_NAME)
+            val decoded = DecodedDeclaredKeys.decode(Files.readAllBytes(sidecar()))
+            val types = Files.readAllBytes(dir.graphFile("graph.types"))
             assertContentEquals(MessageDigest.getInstance("SHA-256").digest(types), decoded.typesDigest)
             // The node layout binding: the SHA-256 of graph.nodedata, recorded in forward.properties as well.
-            val nodedata = Files.readAllBytes(dir.resolve("graph.nodedata"))
+            val nodedata = Files.readAllBytes(dir.graphFile("graph.nodedata"))
             assertContentEquals(MessageDigest.getInstance("SHA-256").digest(nodedata), decoded.layoutDigest)
             assertEquals(
                 HexFormat.of().formatHex(decoded.layoutDigest),
-                ForwardProperties.read(dir, ForwardProperties.NODE_LAYOUT_KEY)
+                ForwardProperties.read(dir.graphFiles(), ForwardProperties.NODE_LAYOUT_KEY)
             )
             assertEquals(DecodedDeclaredKeys.expected(graph), decoded.partitions)
             assertEquals(1, decoded.fieldCount)
             assertEquals(1, decoded.methodCount)
             // A save without declarations removes the sidecar an earlier save left.
             GraphStore.save(DefaultGraph.Builder().apply { addNode(field(1, "name")) }.build(), dir)
-            assertFalse(Files.exists(sidecar))
-            assertTrue(Files.exists(dir.resolve("graph.nodedata")))
+            assertFalse(Files.exists(sidecar()))
+            assertTrue(Files.exists(dir.graphFile("graph.nodedata")))
             // A graph without declarations still records its node layout.
             assertEquals(
-                HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(dir.resolve("graph.nodedata")))),
-                ForwardProperties.read(dir, ForwardProperties.NODE_LAYOUT_KEY)
+                HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(dir.graphFile("graph.nodedata")))),
+                ForwardProperties.read(dir.graphFiles(), ForwardProperties.NODE_LAYOUT_KEY)
             )
         } finally {
             Files.walk(dir).sorted(Comparator.reverseOrder()).forEach(Files::delete)
@@ -234,25 +234,27 @@ class DeclaredKeySummaryTest {
             val secondDir = Files.createDirectory(root.resolve("second"))
             GraphStore.save(first, firstDir)
             GraphStore.save(second, secondDir)
+            val firstFiles = firstDir.graphFiles()
+            val secondFiles = secondDir.graphFiles()
             val typesKey = ForwardProperties.DECLARED_TYPES_KEY
             val layoutKey = ForwardProperties.NODE_LAYOUT_KEY
-            assertEquals(ForwardProperties.read(firstDir, typesKey), ForwardProperties.read(secondDir, typesKey), "one table")
-            assertNotEquals(ForwardProperties.read(firstDir, layoutKey), ForwardProperties.read(secondDir, layoutKey), "two layouts")
-            val firstKeys = DecodedDeclaredKeys.decode(Files.readAllBytes(firstDir.resolve(DeclaredKeySummaryBuilder.FILE_NAME)))
-            val secondKeys = DecodedDeclaredKeys.decode(Files.readAllBytes(secondDir.resolve(DeclaredKeySummaryBuilder.FILE_NAME)))
+            assertEquals(ForwardProperties.read(firstFiles, typesKey), ForwardProperties.read(secondFiles, typesKey), "one table")
+            assertNotEquals(ForwardProperties.read(firstFiles, layoutKey), ForwardProperties.read(secondFiles, layoutKey), "two layouts")
+            val firstKeys = DecodedDeclaredKeys.decode(Files.readAllBytes(firstDir.graphFile(DeclaredKeySummaryBuilder.FILE_NAME)))
+            val secondKeys = DecodedDeclaredKeys.decode(Files.readAllBytes(secondDir.graphFile(DeclaredKeySummaryBuilder.FILE_NAME)))
             assertContentEquals(firstKeys.typesDigest, secondKeys.typesDigest)
             assertEquals(listOf(DecodedPartition(2, 1), DecodedPartition(1, 1)), firstKeys.partitions[0])
             assertEquals(listOf(DecodedPartition(1, 1), DecodedPartition(2, 1)), secondKeys.partitions[0])
-            assertEquals(HexFormat.of().formatHex(secondKeys.layoutDigest), ForwardProperties.read(secondDir, layoutKey))
-            assertNotEquals(HexFormat.of().formatHex(secondKeys.layoutDigest), ForwardProperties.read(firstDir, layoutKey))
+            assertEquals(HexFormat.of().formatHex(secondKeys.layoutDigest), ForwardProperties.read(secondFiles, layoutKey))
+            assertNotEquals(HexFormat.of().formatHex(secondKeys.layoutDigest), ForwardProperties.read(firstFiles, layoutKey))
             // The second graph's presence sidecar under the first graph's directory: bound to the same
             // table, but not to these nodes, so it reads as absent and the first graph's answers come
             // from its table. Accepted, it would have said node 1 has no declaration.
             val presence = DeclaredPresence.FILE_NAME
-            val own = Files.readAllBytes(firstDir.resolve(presence))
-            Files.copy(secondDir.resolve(presence), firstDir.resolve(presence), StandardCopyOption.REPLACE_EXISTING)
+            val own = Files.readAllBytes(firstDir.graphFile(presence))
+            Files.copy(secondDir.graphFile(presence), firstDir.graphFile(presence), StandardCopyOption.REPLACE_EXISTING)
             val nodeBits = 5
-            assertNull(DeclaredPresence.load(firstDir, nodeBits, 0))
+            assertNull(DeclaredPresence.load(firstDir.graphFiles(), nodeBits, 0))
             val swapped = GraphStore.loadMapped(firstDir)
             try {
                 val binding = assertNotNull(swapped.declaredTypeBinding(), "a GTY05 mapped graph binds by IDs")
@@ -267,8 +269,8 @@ class DeclaredKeySummaryTest {
                     ).rows
                 )
             } finally { (swapped as? AutoCloseable)?.close() }
-            Files.write(firstDir.resolve(presence), own)
-            val restored = assertNotNull(DeclaredPresence.load(firstDir, nodeBits, 0))
+            Files.write(firstDir.graphFile(presence), own)
+            val restored = assertNotNull(DeclaredPresence.load(firstDir.graphFiles(), nodeBits, 0))
             assertEquals(DeclaredTypeBinding.PRESENT, restored.node(1))
             assertEquals(DeclaredTypeBinding.ABSENT, restored.node(2))
             assertEquals(DeclaredTypeBinding.PRESENT, restored.node(3))

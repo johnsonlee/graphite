@@ -1,3 +1,4 @@
+import CGraphiteIndex
 import Foundation
 import SwiftParser
 import SwiftSyntax
@@ -70,6 +71,13 @@ public struct SyntaxDeclaration: Equatable {
 /// What one parse of a file contributes: literal call arguments, declaration attributes
 /// and declared signatures.
 public struct SyntaxFacts {
+    /// SHA-256 of the UTF-8 bytes supplied to this syntax parser. The compiler index has its own identity.
+    public internal(set) var sourceSHA256: String?
+    static func digest(_ bytes: [UInt8]) -> String {
+        var hash = [UInt8](repeating: 0, count: 32)
+        gindex_source_sha256(bytes, bytes.count, &hash)
+        return hash.map { String(format: "%02x", $0) }.joined()
+    }
     public var calls: [SourcePosition: SyntaxCall] = [:]
     /// Keyed by the declared name token, never by a textual method signature.
     public var functionFlows: [SourcePosition: SyntaxFunctionFlow] = [:]
@@ -90,6 +98,7 @@ public struct SyntaxFacts {
         let tree = Parser.parse(source: source)
         let visitor = FactVisitor(path: path, converter: SourceLocationConverter(fileName: path, tree: tree))
         visitor.walk(tree)
+        visitor.facts.sourceSHA256 = digest(Array(source.utf8))
         return visitor.facts
     }
 }

@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
 """A schema evolution, rehearsed for real: one field added, compiled, and round-tripped.
 
-    rehearse-evolution.py [--jvm] [--keep]
+    rehearse-evolution.py [--jvm] [--gradle-offline] [--keep]
 
 `test_generate.py` shows that one schema line reaches the text of every generated codec.
 This runs it. In a copy of the Rust workspace it
 
-1. adds an optional name to a parameter, one schema line
-   (`kind 10 Parameter ... method:method name:sid?`);
+1. adds one optional name field to Parameter in `schema/legacy-nodes.json` and
+   allocates its optional string-ID field in the separate versioned IR binding;
 2. runs the generator;
-3. gives the field to the two Rust models the compiler then names, `NodeKind::Parameter`
-   and the importer's `InputNode::Parameter`, and touches nothing else: no reader, no
-   writer, no string collection;
+3. gives the field to `NodeKind::Parameter`; the importer model, reader, writer and
+   string collection must all follow from the catalogue without hand edits;
 4. compiles `graphite-storage` and runs a test that imports a graph whose parameter carries
    a name no other record holds, loads it, and reads the name back (and an absent one).
 
@@ -33,8 +32,11 @@ Rust steps cannot show (review of #229: "evolved Kotlin is not compiled by this 
 
 The copy lives under the workspace's `target/` so its builds are reused between runs;
 `--keep` leaves the sources in place for inspection.
+Use `--gradle-offline` with `--jvm` after a normal JVM build has resolved dependencies
+into the same Gradle user home.
 """
 import os
+import json
 import shutil
 import subprocess
 import sys
@@ -42,23 +44,16 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 WORK = os.path.join(ROOT, "target", "schema-rehearsal")
-MEMBERS = ["Cargo.toml", "Cargo.lock", "backend", "cli", "benchmark", "tck"]
-JVM_MEMBERS = ["settings.gradle.kts", "build.gradle.kts", "gradle.properties", "gradlew", "gradle", "detekt.yml",
-               "frontend/jvm", "ir"]
+MEMBERS = ["Cargo.toml", "Cargo.lock", "backend", "cli", "benchmark", "tck", "schema", "frontend/native", "ir", "frontend/jvm"]
+JVM_MEMBERS = ["settings.gradle.kts", "build.gradle.kts", "gradle.properties", "gradlew", "gradle", "detekt.yml"]
 
 EDITS = [
-    ("backend/storage/schema/node-records.txt",
-     "kind 10 Parameter index:i32 type:type method:method",
-     "kind 10 Parameter index:i32 type:type method:method name:sid?"),
-    # The models: what a developer writes by hand after the schema line.
+    # The models: what a developer writes by hand after the catalogue field.
     ("backend/storage/src/node.rs",
      "    Parameter {\n        index: i32,\n        param_type: StrId,\n        method: MethodDesc,\n    },",
      "    Parameter {\n        index: i32,\n        param_type: StrId,\n        method: MethodDesc,\n"
      "        name: Option<StrId>,\n    },"),
-    ("backend/storage/src/interchange.rs",
-     "    Parameter {\n        index: i32,\n        param_type: String,\n        method: Method,\n    },",
-     "    Parameter {\n        index: i32,\n        param_type: String,\n        method: Method,\n"
-     "        #[serde(default)]\n        name: Option<String>,\n    },"),
+
 ]
 
 JVM_EDITS = [
@@ -99,6 +94,7 @@ fn a_field_added_to_the_schema_is_imported_stored_and_read_back() {
     ]});
     graphite_storage::interchange::import_json(graph.to_string().as_bytes(), &dir).unwrap();
     let loaded = Graph::load(&dir).unwrap();
+    assert_eq!(loaded.node_version(), graphite_storage::io::CURRENT_FORMAT_VERSION);
     assert_eq!(parameter(&loaded, 0), (0, Some("orderIdentifier".to_string())));
     assert_eq!(parameter(&loaded, 1), (1, None));
     // The record after the evolved one still decodes: the new field has its place in the layout.
@@ -114,6 +110,7 @@ fn the_graph_the_evolved_jvm_writer_saved_is_read_by_the_evolved_rust_reader() {
         return; // The Rust-only rehearsal runs the other test by name and never this one.
     };
     let loaded = Graph::load(std::path::Path::new(&dir)).unwrap();
+    assert_eq!(loaded.node_version(), graphite_storage::io::CURRENT_FORMAT_VERSION);
     assert_eq!(parameter(&loaded, 1), (0, Some("orderIdentifier".to_string())));
     assert_eq!(parameter(&loaded, 2), (1, None));
     assert!(matches!(loaded.node(3).unwrap().kind, NodeKind::Return { actual_type: None, .. }));
@@ -126,6 +123,7 @@ JVM_DONE = "evolution-rehearsal-jvm: spilled, saved, read back, and the Rust imp
 JVM_TEST = r'''// Written by backend/storage/schema/rehearse-evolution.py: the evolved record on the JVM.
 package io.johnsonlee.graphite.cli
 
+import io.johnsonlee.graphite.core.LegacyStorageFormat
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.core.ParameterNode
@@ -134,6 +132,8 @@ import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.MmapGraphBuilder
 import io.johnsonlee.graphite.webgraph.GraphStore
+import java.io.DataInputStream
+import java.nio.file.Files
 import java.nio.file.Path
 
 private val EXPECTED = listOf(0 to "orderIdentifier", 1 to null)
@@ -160,6 +160,11 @@ fun main(args: Array<String>) {
     val spilled = builder.build()
     check(names(spilled, 1) == EXPECTED) { "the build spill: ${names(spilled, 1)}" }
     GraphStore.save(spilled, saved)
+    for (path in listOf(imported, saved)) {
+        DataInputStream(Files.newInputStream(path.resolve("graph.nodedata"))).use {
+            check(it.readInt() == (0x47524e00 or LegacyStorageFormat.CURRENT_VERSION))
+        }
+    }
     (spilled as? AutoCloseable)?.close()
     held("saved by the JVM, read eagerly", GraphStore.load(saved, GraphStore.LoadMode.EAGER), 1)
     held("saved by the JVM, read mapped", GraphStore.load(saved, GraphStore.LoadMode.MAPPED), 1)
@@ -209,6 +214,7 @@ def clear_sources(source):
 
 def main():
     keep, jvm = "--keep" in sys.argv[1:], "--jvm" in sys.argv[1:]
+    gradle_offline = "--gradle-offline" in sys.argv[1:]
     members = MEMBERS + (JVM_MEMBERS if jvm else [])
     listed = run(["git", "ls-files", "-co", "--exclude-standard", "-z", "--"] + members, cwd=ROOT).split("\0")
     source = os.path.join(WORK, "workspace")
@@ -219,12 +225,42 @@ def main():
             target = os.path.join(source, path)
             os.makedirs(os.path.dirname(target), exist_ok=True)
             shutil.copy(os.path.join(ROOT, path), target)  # with the mode: gradlew is run from the copy
-    # The generator writes the Kotlin codecs too; without --jvm they are not compiled.
-    generate = __import__("importlib").import_module("generate")
-    for generated in (generate.WEBGRAPH, generate.SPILL):
-        os.makedirs(os.path.dirname(os.path.join(source, generated)), exist_ok=True)
+    # The same catalogue drives generated InputNode, collection, spill and record codecs.
+    # Only the explicit Rust/Kotlin domain models require a corresponding manual field.
+    catalogue_path = os.path.join(source, "schema/legacy-nodes.json")
+    with open(catalogue_path, encoding="utf-8") as f:
+        catalogue = json.load(f)
+    parameter, = [node for node in catalogue if node["tag"] == 10]
+    if any(field["name"] == "name" for field in parameter["fields"]):
+        sys.exit("rehearse-evolution: Parameter already has the rehearsal field")
+    parameter["fields"].append({"name": "name", "wire": "optional-string",
+                                "role": {"name": "name", "as": "optional-text"}})
+    with open(catalogue_path, "w", encoding="utf-8") as f:
+        json.dump(catalogue, f, indent=2)
+        f.write("\n")
+    # Transport field numbers are a separate versioned binding, not inferred from
+    # storage position. Evolve it too; strict role validation remains enabled.
+    ir_path = os.path.join(source, "schema/legacy-ir-bindings.json")
+    with open(ir_path, encoding="utf-8") as f:
+        ir = json.load(f)
+    fields = ir["nodes"][parameter["name"]]["fields"]
+    if "name" in fields or any(field["field"] == 4 for field in fields.values()):
+        sys.exit("rehearse-evolution: Parameter IR field 4 is already allocated")
+    fields["name"] = {"field": 4, "wire": "uint32", "read": "string", "presence": "optional"}
+    with open(ir_path, "w", encoding="utf-8") as f:
+        json.dump(ir, f, indent=2)
+        f.write("\n")
+    # A changed physical record layout must not be published under the old header.
+    # This mutation belongs only to the isolated rehearsal, not the production schema.
+    format_path = os.path.join(source, "schema/legacy-storage-format.json")
+    with open(format_path, encoding="utf-8") as f:
+        storage_format = json.load(f)
+    storage_format["currentVersion"] += 1
+    with open(format_path, "w", encoding="utf-8") as f:
+        json.dump(storage_format, f, indent=2)
+        f.write("\n")
     edit(source, EDITS + (JVM_EDITS if jvm else []))
-    run([sys.executable, os.path.join(source, "backend/storage/schema/generate.py")])
+    run([sys.executable, os.path.join(source, "schema/generate_legacy_nodes.py")])
     tests = os.path.join(source, "backend/storage/tests")
     os.makedirs(tests, exist_ok=True)
     with open(os.path.join(tests, "evolution_rehearsal.rs"), "w", encoding="utf-8") as f:
@@ -241,7 +277,10 @@ def main():
     if jvm:
         with open(os.path.join(source, JVM_MAIN), "w", encoding="utf-8") as f:
             f.write(JVM_TEST)
-        run([os.path.join(source, "gradlew"), ":query:shadowJar", "--no-daemon", "-q"], cwd=source)
+        gradle = [os.path.join(source, "gradlew"), ":query:shadowJar", "--no-daemon", "-q"]
+        if gradle_offline:
+            gradle.append("--offline")
+        run(gradle, cwd=source)
         jar = os.path.join(source, "frontend/jvm/query/build/libs/graphite.jar")
         out = run(["java", "-Xmx1g", "-cp", jar, "io.johnsonlee.graphite.cli.EvolutionRehearsalKt", imported, saved])
         if JVM_DONE not in out:
@@ -251,7 +290,7 @@ def main():
     if not keep:
         clear_sources(source)
         shutil.rmtree(graphs, ignore_errors=True)
-    print("rehearse-evolution: one schema line and two Rust model fields; the evolved record is imported, stored and "
+    print("rehearse-evolution: one catalogue field with its IR binding and one Rust model field; the evolved record is imported, stored and "
           "read back" + ("; one Kotlin model field: the evolved JVM codecs compile, spill, save and read it, and each "
                          "language reads the graph the other wrote" if jvm else ""))
 

@@ -42,6 +42,7 @@ fn read_code(r: &mut BitReader, code: Code) -> u64 {
         Code::Unary => r.read_unary(),
         Code::Gamma => r.read_gamma(),
         Code::Delta => r.read_delta(),
+        Code::Zeta(3) => r.read_zeta3(),
         Code::Zeta(k) => r.read_zeta(k),
         Code::Nibble => {
             // Nibble code: groups of 4 bits, MSB continuation flag.
@@ -326,16 +327,27 @@ impl BvGraph {
             }
         }
 
-        // Residuals.
-        let mut residuals: Vec<u32> = Vec::with_capacity(left);
+        // During CSR construction the scratch row is discarded if decoding fails.
+        // With nothing to merge, write residuals to that row in their decoded order.
+        let residual_only = prefix.is_some() && copied.is_empty() && intervals.is_empty();
+        let mut residuals = Vec::new();
+        let decoded = if residual_only {
+            &mut *out
+        } else {
+            residuals.reserve_exact(left);
+            &mut residuals
+        };
         if left != 0 {
             let first = nat2int(read_code(&mut r, p.residual_code));
             let mut prev = (node as i64 + first) as u64;
-            residuals.push(prev as u32);
+            decoded.push(prev as u32);
             for _ in 1..left {
                 prev += read_code(&mut r, p.residual_code) + 1;
-                residuals.push(prev as u32);
+                decoded.push(prev as u32);
             }
+        }
+        if residual_only {
+            return;
         }
 
         // Merge the three sorted sources.

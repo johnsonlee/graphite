@@ -1,6 +1,6 @@
 use super::*;
 use crate::ast::Clause;
-use crate::engine::{QueryResult, Source};
+use crate::engine::{CancelToken, QueryResult, Source};
 use crate::materialize::materialize;
 use crate::parser::parse;
 use crate::CypherError;
@@ -338,10 +338,10 @@ fn invalid_class_ids_fall_through_only_when_where_reads_class() {
         })
         .unwrap();
         assert_eq!(refs(&rows), [(0, 0)]);
-        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-            || ex.execute_clauses(&clauses, None)
-        ))
-        .is_err());
+        assert!(matches!(
+            ex.execute_clauses(&clauses, None),
+            Err(CypherError::Integrity { .. })
+        ));
     }
     assert!(ex
         .execute("MATCH (m:Method) WHERE m.graphId = 'g3' RETURN m", None)
@@ -604,4 +604,292 @@ fn element_ids_carry_the_complete_method_identity() {
         "g0:Method:fixture.types.Holder.echo(Ljava/util/List;)Lfixture/types/Holder;"
     );
     assert_ne!(id(&cross, "qualifiedId", 0), id(&cross, "qualifiedId", 2));
+}
+
+#[test]
+fn malformed_method_consumers_return_typed_integrity_errors() {
+    for field in 0..4 {
+        for expression in [
+            "m.class",
+            "m.name",
+            "m.parameter_types",
+            "m.return_type",
+            "m",
+            "properties(m)",
+            "keys(m)",
+            "elementId(m)",
+            "m.generic_return_type",
+            "m.generic_return_type IS NULL",
+        ] {
+            let Some(mut graph) = fixture() else { return };
+            graph.metadata.methods.truncate(1);
+            let invalid = graph.strings().len() as u32;
+            let method = &mut graph.metadata.methods[0];
+            match field {
+                0 => method.declaring_class = invalid,
+                1 => method.name = invalid,
+                2 => method.parameter_types[0] = invalid,
+                _ => method.return_type = invalid,
+            }
+            let reads = match expression {
+                "m.class" => field == 0,
+                "m.name" => field == 1,
+                "m.parameter_types" => field == 2,
+                "m.return_type" => field == 3,
+                _ => true,
+            };
+            let ex = Executor::new(vec![source("g", Arc::new(graph))], true);
+            let query = format!("MATCH (m:Method) RETURN {expression} AS value");
+            let result = ex.execute(&query, None);
+            if reads {
+                assert!(
+                    matches!(result, Err(CypherError::Integrity { .. })),
+                    "{field} {query}: {result:?}"
+                );
+            } else {
+                assert!(result.is_ok(), "unread field {field} {query}: {result:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn malformed_method_unread_fields_remain_unconsumed() {
+    for no_table in [false, true] {
+        let Some(mut graph) = fixture() else { return };
+        graph.metadata.methods.truncate(1);
+        let invalid = graph.strings().len() as u32;
+        graph.metadata.methods[0].return_type = invalid;
+        if no_table {
+            graph.update_declared_types(|table| *table = None);
+        }
+        let ex = Executor::new(vec![source("g", Arc::new(graph))], true);
+        for expression in [
+            "count(m)",
+            "m.graphId",
+            "m.type",
+            "m.unknown",
+            "m.signature",
+            "toString(m)",
+        ] {
+            let query = format!("MATCH (m:Method) RETURN {expression} AS value");
+            assert!(ex.execute(&query, None).is_ok(), "{query}");
+        }
+        if no_table {
+            for key in crate::engine::props::GENERIC_METHOD_KEYS {
+                for expression in [key.to_string(), format!("{key} IS NULL")] {
+                    let query = format!("MATCH (m:Method) RETURN m.{expression} AS value");
+                    assert!(ex.execute(&query, None).is_ok(), "{query}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn malformed_method_declaration_partitions_fail_for_legacy_and_shared_tables() {
+    for variable in ["GRAPHITE_TYPES_V1_FIXTURE", "GRAPHITE_TYPES_V4_FIXTURE"] {
+        let Some(path) = std::env::var_os(variable) else {
+            assert!(
+                std::env::var_os("GRAPHITE_REQUIRE_ALL_TYPES_FIXTURES").is_none(),
+                "{variable} required"
+            );
+            continue;
+        };
+        for key in crate::engine::props::GENERIC_METHOD_KEYS {
+            let mut graph = Graph::load(std::path::Path::new(&path)).unwrap();
+            assert!(graph.declared_types().is_some());
+            graph.metadata.methods.truncate(1);
+            graph.metadata.methods[0].return_type = graph.strings().len() as u32;
+            let ex = Executor::new(vec![source("g", Arc::new(graph))], true);
+            for query in [
+                format!("MATCH (m:Method) RETURN m.{key} AS value"),
+                format!("MATCH (m:Method) RETURN m.{key} IS NULL AS absent, count(*) AS n"),
+            ] {
+                assert!(
+                    matches!(ex.execute(&query, None), Err(CypherError::Integrity { .. })),
+                    "{variable}: {query}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn selected_method_validation_propagates_control_before_invalid_sid() {
+    use graphite_storage::node::{MethodStringField, NodeReadError};
+    let Some(mut graph) = fixture() else { return };
+    graph.metadata.methods[0].declaring_class = graph.strings().len() as u32;
+    let method = &graph.methods()[0];
+    // Entry and per-value checks retain cancellation instead of disguising it as corruption.
+    for fail_at in [1, 2] {
+        let mut calls = 0;
+        let result = graph.validate_method_record(
+            method,
+            |_| true,
+            || {
+                calls += 1;
+                if calls == fail_at {
+                    Err("cancelled")
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(matches!(result, Err(NodeReadError::Control("cancelled"))));
+    }
+    // Selecting no invalid field still runs the final control check.
+    let mut calls = 0;
+    let result = graph.validate_method_record(
+        method,
+        |field| field == MethodStringField::Name,
+        || {
+            calls += 1;
+            if calls == 3 {
+                Err("deadline")
+            } else {
+                Ok(())
+            }
+        },
+    );
+    assert!(matches!(result, Err(NodeReadError::Control("deadline"))));
+}
+
+#[test]
+fn bounded_method_fields_defer_deadlines_but_full_results_keep_exact_controls() {
+    use crate::engine::method_integrity::MethodRead;
+    use crate::value::MethodRef;
+    use graphite_storage::node::MethodStringField as Field;
+    let Some(graph) = fixture() else { return };
+    let ex = Executor::new(vec![source("g", Arc::new(graph))], false)
+        .with_cancel(CancelToken::with_timeout(0));
+    let method = MethodRef {
+        source: 0,
+        index: 0,
+    };
+    // An already elapsed but unsignalled deadline detects exact clock reads
+    // deterministically, without timing a workload or sleeping.
+    for read in [
+        MethodRead::Field(Field::DeclaringClass),
+        MethodRead::Field(Field::Name),
+        MethodRead::Field(Field::ReturnType),
+        MethodRead::Field(Field::ParameterTypes),
+        MethodRead::Signature,
+    ] {
+        assert!(ex.validate_method_read(method, read).is_ok());
+    }
+    assert_eq!(
+        ex.validate_result_nodes(&Value::list(vec![Value::list(vec![Value::Method(method)])])),
+        Err(CypherError::Timeout(0))
+    );
+}
+
+#[test]
+fn bounded_method_reads_preserve_signalled_control_and_error_precedence() {
+    use crate::engine::method_integrity::MethodRead;
+    use crate::value::MethodRef;
+    use graphite_storage::node::MethodStringField as Field;
+    let Some(mut graph) = fixture() else { return };
+    graph.metadata.methods[0].declaring_class = u32::MAX;
+    let graph = Arc::new(graph);
+    let method = MethodRef {
+        source: 0,
+        index: 0,
+    };
+    let expired = Executor::new(vec![source("g", graph.clone())], false)
+        .with_cancel(CancelToken::with_timeout(0));
+    assert!(expired
+        .validate_method_read(method, MethodRead::Field(Field::Name))
+        .is_ok());
+    assert_eq!(
+        expired.validate_method_read(method, MethodRead::Field(Field::DeclaringClass)),
+        Err(CypherError::Timeout(0)),
+        "a deadline still precedes corruption in a selected field"
+    );
+    let ordinary = Executor::new(vec![source("g", graph.clone())], false);
+    assert!(matches!(
+        ordinary.validate_method_read(method, MethodRead::Field(Field::DeclaringClass)),
+        Err(CypherError::Integrity { .. })
+    ));
+    let parent = CancelToken::new();
+    parent.cancel();
+    let cancelled = Executor::new(vec![source("g", graph)], false)
+        .with_cancel(CancelToken::child_with_limits(parent, 60_000, 100));
+    assert_eq!(
+        cancelled.validate_method_read(method, MethodRead::Field(Field::Name)),
+        Err(CypherError::Cancelled)
+    );
+}
+
+#[test]
+fn long_selected_method_parameters_retain_deadline_checks() {
+    use crate::engine::method_integrity::MethodRead;
+    use crate::value::MethodRef;
+    use graphite_storage::node::MethodStringField as Field;
+    let Some(mut graph) = fixture() else { return };
+    let valid = graph.methods()[0].declaring_class;
+    graph.metadata.methods[0].parameter_types = vec![valid; 1025];
+    let graph = Arc::new(graph);
+    let method = MethodRef {
+        source: 0,
+        index: 0,
+    };
+    for read in [
+        MethodRead::Signature,
+        MethodRead::Field(Field::ParameterTypes),
+    ] {
+        let ex = Executor::new(vec![source("g", graph.clone())], false)
+            .with_cancel(CancelToken::with_timeout(0));
+        assert!(
+            ex.validate_method_read(method, MethodRead::Field(Field::Name))
+                .is_ok(),
+            "an unselected parameter inventory is not consumed"
+        );
+        assert_eq!(
+            ex.validate_method_read(method, read),
+            Err(CypherError::Timeout(0))
+        );
+    }
+}
+
+#[test]
+fn scalar_procedure_result_cannot_publish_after_provider_cancellation() {
+    use crate::procedures::{ProcedureField, ProcedureRegistry, ProcedureSignature, ProcedureType};
+    for timeout in [false, true] {
+        let cancel = CancelToken::new();
+        let provider_cancel = cancel.clone();
+        let mut registry = ProcedureRegistry::new();
+        registry
+            .register(
+                ProcedureSignature {
+                    name: "app.finish".into(),
+                    inputs: vec![],
+                    outputs: vec![ProcedureField {
+                        name: "value".into(),
+                        value_type: ProcedureType::Integer,
+                        nullable: false,
+                    }],
+                },
+                move |_| {
+                    if timeout {
+                        provider_cancel.timeout(17);
+                    } else {
+                        provider_cancel.cancel();
+                    }
+                    Ok(vec![vec![Value::Int(7)]])
+                },
+            )
+            .unwrap();
+        let ex = Executor::new(vec![], false)
+            .with_cancel(cancel)
+            .with_procedures(Arc::new(registry));
+        assert_eq!(
+            ex.execute("CALL app.finish()", None).unwrap_err(),
+            if timeout {
+                CypherError::Timeout(17)
+            } else {
+                CypherError::Cancelled
+            }
+        );
+    }
 }

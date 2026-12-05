@@ -1,7 +1,7 @@
 use super::*;
 use crate::node::NodeKind;
 
-fn record(counts: [i32; 3]) -> Vec<u8> {
+pub(super) fn record(counts: [i32; 3]) -> Vec<u8> {
     let mut data = 99u32.to_be_bytes().to_vec();
     data.push(TAG_CALL_SITE_NODE);
     for (class, name, count) in [(0u32, 1u32, counts[0]), (2, 3, counts[1])] {
@@ -36,7 +36,7 @@ fn fields(node: Node) -> CallSiteStrings {
 
 #[test]
 fn call_site_scalar_complete_framing_matches_all_versions_and_negative_counts() {
-    for version in 1..=3 {
+    for version in 1..=crate::io::CURRENT_FORMAT_VERSION {
         for counts in [[0, 0, 0], [2, 3, 4], [-1, -7, -2], [0, 1, -1]] {
             let mut data = vec![0x55; 7];
             data.extend(record(counts));
@@ -60,7 +60,7 @@ fn call_site_scalar_complete_framing_matches_all_versions_and_negative_counts() 
 fn call_site_scalar_rejects_every_truncated_prefix_including_unselected_tail() {
     for counts in [[0, 0, 0], [2, 3, 4]] {
         let data = record(counts);
-        for version in 1..=3 {
+        for version in 1..=crate::io::CURRENT_FORMAT_VERSION {
             for end in 0..data.len() {
                 assert!(Node::read(&data[..end], 0, version).is_err());
                 assert_eq!(
@@ -117,7 +117,7 @@ fn descriptor(out: &mut Vec<u8>, name: &str, fields: &[(u8, &str)]) {
     }
     out.extend([0x78, 0x70]);
 }
-fn strings(values: &[&str]) -> StringTable {
+pub(super) fn strings(values: &[&str]) -> StringTable {
     let units: Vec<Vec<u16>> = values
         .iter()
         .map(|value| value.encode_utf16().collect())

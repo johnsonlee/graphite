@@ -10,7 +10,7 @@ fn record(id: u32, value: i32) -> Vec<u8> {
 
 #[test]
 fn int_scalar_complete_record_matches_full_decode_for_all_versions_and_boundaries() {
-    for version in 1..=3 {
+    for version in 1..=crate::io::CURRENT_FORMAT_VERSION {
         for value in [i32::MIN, -1, 0, 1, i32::MAX] {
             let mut bytes = vec![0x55; 7];
             bytes.extend(record(123, value));

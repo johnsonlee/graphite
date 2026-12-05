@@ -28,7 +28,9 @@ use repr::{CompactTable, Storage, StoredType, Texts};
 #[error("graph.types: {0}")]
 pub struct TypeError(pub String);
 
+type Progress<'a> = Option<&'a dyn Fn(u64, u64) -> Result<(), TypeError>>;
 struct Reader<'a> {
+    progress: Progress<'a>,
     bytes: &'a [u8],
     pos: usize,
     strings: IndexSet<Arc<str>>,
@@ -41,6 +43,7 @@ impl<'a> Reader<'a> {
     fn at(bytes: &'a [u8], pos: usize) -> Self {
         Self {
             bytes,
+            progress: None,
             pos,
             strings: IndexSet::new(),
             dictionary: Vec::new(),
@@ -51,6 +54,9 @@ impl<'a> Reader<'a> {
     }
 
     fn take(&mut self, len: usize) -> Result<&'a [u8], TypeError> {
+        if let Some(check) = self.progress {
+            check(1, len as u64)?;
+        }
         let end = self
             .pos
             .checked_add(len)
@@ -89,6 +95,9 @@ impl<'a> Reader<'a> {
         let len = self.int()?;
         if len < 0 {
             return Err(TypeError("negative string length".into()));
+        }
+        if self.progress.is_some() && len as usize > graphite_schema::MAX_WIRE_BYTES {
+            return Err(TypeError("type text exceeds portable field limit".into()));
         }
         std::str::from_utf8(self.take(len as usize)?).map_err(|_| TypeError("invalid UTF-8".into()))
     }
@@ -150,6 +159,7 @@ impl<'a> Reader<'a> {
     fn parameters(&mut self, count: usize) -> Result<Vec<TypeParameter<usize, u64>>, TypeError> {
         (0..self.section_count(if self.structural { 16 } else { 12 })?)
             .map(|_| {
+                // BEGIN generated sidecar formal-read
                 Ok(TypeParameter {
                     name: self.string()?,
                     scope: if self.structural {
@@ -163,6 +173,7 @@ impl<'a> Reader<'a> {
                     },
                     bounds: self.references(count)?,
                 })
+                // END generated sidecar formal-read
             })
             .collect()
     }
@@ -175,9 +186,15 @@ impl<'a> Reader<'a> {
         }
     }
     fn structural_type(&mut self, count: usize) -> Result<TypeExpr<usize, u64>, TypeError> {
+        // BEGIN generated sidecar type-structural-read
         let tags = self.take(4)?;
-        let (kind, variance, scope_tag) = (tags[0], tags[1], tags[2]);
-        if kind > 4 || variance > 3 || tags[3] != 0 {
+        let kind = tags[0];
+        let variance = tags[1];
+        let scope_tag = tags[2];
+        if usize::from(kind) >= crate::sidecar_wire::TYPE_KINDS.len()
+            || usize::from(variance) >= crate::sidecar_wire::TYPE_VARIANCES.len()
+            || tags[3] != 0
+        {
             return Err(TypeError(
                 "invalid structural type tags or reserved byte".into(),
             ));
@@ -195,15 +212,19 @@ impl<'a> Reader<'a> {
             _ => return Err(TypeError("invalid optional name string ID".into())),
         };
         let scope = self.scope_reference(scope_tag)?;
+        let owner = self.optional(count)?;
+        let component = self.optional(count)?;
+        let arguments = self.references(count)?;
         Ok(TypeExpr {
             kind: kind as usize,
             variance: variance as usize,
             name,
             scope,
-            owner: self.optional(count)?,
-            component: self.optional(count)?,
-            arguments: self.references(count)?,
+            owner,
+            component,
+            arguments,
         })
+        // END generated sidecar type-structural-read
     }
     fn signatures(
         &mut self,
@@ -219,12 +240,14 @@ impl<'a> Reader<'a> {
         let state = std::collections::hash_map::RandomState::new();
         for _ in 0..count {
             // A reference is bounded by the type count, which the wire carries as an i32.
+            // BEGIN generated sidecar signature-read
             let parameters: Vec<u32> = self
                 .references(types.len())?
                 .into_iter()
                 .map(|row| row as u32)
                 .collect();
             let returns = self.reference(types.len())?;
+            // END generated sidecar signature-read
             let signature = raw::RawSignature {
                 parameters: &parameters,
                 returns,
@@ -260,7 +283,12 @@ impl<'a> Reader<'a> {
         Ok(signatures)
     }
     fn key(&mut self) -> Result<[usize; 3], TypeError> {
-        Ok([self.string()?, self.string()?, self.string()?])
+        // BEGIN generated sidecar key-read
+        let owner = self.string()?;
+        let name = self.string()?;
+        let descriptor = self.string()?;
+        Ok([owner, name, descriptor])
+        // END generated sidecar key-read
     }
 }
 impl Texts for Reader<'_> {
@@ -471,7 +499,7 @@ impl DeclaredTypes {
         source: &GraphSource,
         strings: &StringTable,
     ) -> Result<Option<Self>, TypeError> {
-        if Self::needs_shared_strings(source)? && strings.serialized_digest().is_none() {
+        if strings.serialized_digest().is_none() && Self::needs_shared_strings(source)? {
             let bytes = source
                 .require("graph.strings")
                 .map_err(|(p, e)| TypeError(format!("{p}: {e}")))?;
@@ -496,18 +524,49 @@ impl DeclaredTypes {
         metadata: &[u8],
         strings: Option<&'a StringTable>,
     ) -> Result<Self, TypeError> {
+        Self::parse_verified(bytes, Sha256::digest(metadata).into(), strings, None)
+    }
+    pub(crate) fn for_fact_projection(
+        bytes: &[u8],
+        metadata_digest: [u8; 32],
+        strings: &StringTable,
+        control: &dyn crate::facts::FactControl,
+    ) -> Result<Self, crate::facts::FactError> {
+        let error = std::cell::Cell::new(None);
+        let check = |work, n| {
+            control.checkpoint(work, n).map_err(|e| {
+                error.set(Some(e));
+                TypeError("projection interrupted".into())
+            })
+        };
+        Self::parse_verified(bytes, metadata_digest, Some(strings), Some(&check)).map_err(|e| {
+            error
+                .take()
+                .unwrap_or_else(|| crate::facts::FactError::Integrity(e.to_string()))
+        })
+    }
+    fn parse_verified<'a>(
+        bytes: &'a [u8],
+        metadata_digest: [u8; 32],
+        strings: Option<&'a StringTable>,
+        progress: Progress<'a>,
+    ) -> Result<Self, TypeError> {
         let mut r = Reader::at(bytes, 0);
+        r.progress = progress;
         let version = r.int()?;
-        if !matches!(version, 0x47545901..=0x47545905) {
+        if !matches!(
+            version,
+            crate::sidecar_wire::GTY_INLINE..=crate::sidecar_wire::GTY_ERASED
+        ) {
             return Err(TypeError("unsupported header/version".into()));
         }
-        if r.take(32)? != Sha256::digest(metadata).as_slice() {
+        if r.take(32)? != metadata_digest {
             return Err(TypeError("metadata digest mismatch".into()));
         }
-        if version == 0x47545902 {
+        if version == crate::sidecar_wire::GTY_DICTIONARY {
             r.dictionary()?;
-        } else if version >= 0x47545903 {
-            r.structural = version >= 0x47545904;
+        } else if version >= crate::sidecar_wire::GTY_SHARED {
+            r.structural = version >= crate::sidecar_wire::GTY_STRUCTURAL;
             let strings = strings.ok_or_else(|| {
                 TypeError("GTY03–GTY05 requires verified graph.strings context".into())
             })?;
@@ -522,9 +581,10 @@ impl DeclaredTypes {
         let count = r.section_count(if r.structural { 24 } else { 28 })?;
         let mut table = CompactTable::default();
         table.structural = r.structural;
-        table.descriptorless = version == 0x47545905;
+        table.descriptorless = version == crate::sidecar_wire::GTY_ERASED;
         // A canonical dictionary lets members key by ID; any other shape keeps text keys.
-        table.shared_ids = r.shared.is_some_and(StringTable::canonical_dictionary);
+        table.shared_ids =
+            progress.is_none() && r.shared.is_some_and(StringTable::canonical_dictionary);
         table
             .types
             .try_reserve_exact(count)
@@ -533,6 +593,7 @@ impl DeclaredTypes {
             let decoded = if r.structural {
                 r.structural_type(count)?
             } else {
+                // BEGIN generated sidecar type-plain-read
                 TypeExpr {
                     kind: r.string()?,
                     name: r.string()?,
@@ -542,6 +603,7 @@ impl DeclaredTypes {
                     variance: r.string()?,
                     arguments: r.references(count)?,
                 }
+                // END generated sidecar type-plain-read
             };
             table.types.push(StoredType::try_from(decoded)?);
         }
@@ -559,7 +621,9 @@ impl DeclaredTypes {
             .map_err(|error| TypeError(format!("field section allocation: {error}")))?;
         for _ in 0..field_count {
             let key = if table.descriptorless {
+                // BEGIN generated sidecar erased-field-key
                 let key = [r.string()?, r.string()?, r.reference(count)?];
+                // END generated sidecar erased-field-key
                 raw_validation.validate(&table.types, &r, key[2], false)?;
                 raw::check_descriptor_length(raw::type_descriptor_length(
                     &table.types,
@@ -581,19 +645,23 @@ impl DeclaredTypes {
             .map_err(|error| TypeError(format!("method section allocation: {error}")))?;
         for _ in 0..method_count {
             let key = if table.descriptorless {
+                // BEGIN generated sidecar erased-method-key
                 [
                     r.string()?,
                     r.string()?,
                     r.reference(table.signatures.len())?,
                 ]
+                // END generated sidecar erased-method-key
             } else {
                 r.key()?
             };
+            // BEGIN generated sidecar method-read
             let method = MethodTypes {
                 parameters: r.references(count)?,
                 returns: r.reference(count)?,
                 type_parameters: r.parameters(count)?,
             };
+            // END generated sidecar method-read
             if !table.insert_method(&r, key, method) {
                 return Err(TypeError("duplicate method".into()));
             }
@@ -604,11 +672,13 @@ impl DeclaredTypes {
             .map_err(|error| TypeError(format!("class section allocation: {error}")))?;
         for _ in 0..class_count {
             let key = r.string()?;
+            // BEGIN generated sidecar class-read
             let class = ClassTypes {
                 type_parameters: r.parameters(count)?,
                 superclass: r.optional(count)?,
                 interfaces: r.references(count)?,
             };
+            // END generated sidecar class-read
             if !table.insert_class(&r, key, class) {
                 return Err(TypeError("duplicate class".into()));
             }
@@ -616,28 +686,43 @@ impl DeclaredTypes {
         if r.pos != bytes.len() {
             return Err(TypeError("trailing bytes".into()));
         }
-        table.validate_scopes()?;
-        table.finish_method_buffers();
+        table.validate_scopes(progress)?;
+        if progress.is_none() {
+            table.finish_method_buffers();
+        }
         table.texts = match r.shared {
             Some(strings) => repr::TextStore::Shared(strings.clone()),
             None => repr::TextStore::Owned(r.strings.into_iter().collect()),
         };
-        table.finish_id_index();
+        if progress.is_none() {
+            table.finish_id_index();
+        }
         let mut table = Self {
             storage: Storage::Compact(Box::new(table)),
         };
-        table.validate()?;
-        if let Storage::Compact(compact) = &mut table.storage {
-            compact.finish_text_summary();
+        if progress.is_some() {
+            table.validate_with(progress)?;
+        } else {
+            table.validate()?;
+        }
+        if progress.is_none() {
+            if let Storage::Compact(compact) = &mut table.storage {
+                compact.finish_text_summary();
+            }
         }
         Ok(table)
     }
     fn validate(&self) -> Result<(), TypeError> {
+        self.validate_with(None)
+    }
+    fn validate_with(&self, progress: Progress<'_>) -> Result<(), TypeError> {
         let mut state = vec![0u8; self.type_count()];
         let mut heights = vec![0usize; self.type_count()];
         let mut expanded_nodes = vec![0usize; self.type_count()];
         let mut expanded_bytes = vec![0usize; self.type_count()];
+        #[allow(clippy::too_many_arguments)]
         fn visit(
+            progress: Progress<'_>,
             table: &DeclaredTypes,
             id: usize,
             depth: usize,
@@ -646,6 +731,9 @@ impl DeclaredTypes {
             expanded_nodes: &mut [usize],
             expanded_bytes: &mut [usize],
         ) -> Result<usize, TypeError> {
+            if let Some(check) = progress {
+                check(1, 0)?;
+            }
             if state[id] == 1 {
                 return Err(TypeError("cyclic type expression".into()));
             }
@@ -721,6 +809,7 @@ impl DeclaredTypes {
             {
                 height = height.max(
                     1 + visit(
+                        progress,
                         table,
                         *next,
                         depth + 1,
@@ -749,6 +838,7 @@ impl DeclaredTypes {
         }
         for id in 0..self.type_count() {
             visit(
+                progress,
                 self,
                 id,
                 1,
@@ -845,7 +935,7 @@ mod tests {
 
     pub(super) fn fixture() -> Vec<u8> {
         let mut out = Vec::new();
-        int(&mut out, 0x47545901);
+        int(&mut out, crate::sidecar_wire::GTY_INLINE);
         out.extend(Sha256::digest(b"metadata"));
         int(&mut out, 5);
         row(&mut out, "class", "java.util.List", "", -1, "", &[2]);

@@ -182,6 +182,14 @@ fn fixture_with_callsite(with_callsite: bool) -> (Fixture, Arc<Graph>) {
 }
 
 fn fixture_with_annotation_needle(with_callsite: bool, needle: &str) -> (Fixture, Arc<Graph>) {
+    fixture_with_dictionary_order(with_callsite, needle, false)
+}
+
+fn fixture_with_dictionary_order(
+    with_callsite: bool,
+    needle: &str,
+    reverse: bool,
+) -> (Fixture, Arc<Graph>) {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let fixture = Fixture(std::env::temp_dir().join(format!(
         "graphite-annotation-proof-{}-{}",
@@ -216,9 +224,12 @@ fn fixture_with_annotation_needle(with_callsite: bool, needle: &str) -> (Fixture
     ];
     let mut sorted = names.to_vec();
     sorted.sort_unstable();
+    if reverse {
+        sorted.reverse();
+    }
     let ids: Vec<u32> = names
         .iter()
-        .map(|name| sorted.binary_search(name).unwrap() as u32)
+        .map(|name| sorted.iter().position(|value| value == name).unwrap() as u32)
         .collect();
     let mut data = Vec::new();
     i32_to(&mut data, 0x47524e02);
@@ -227,7 +238,7 @@ fn fixture_with_annotation_needle(with_callsite: bool, needle: &str) -> (Fixture
     let mut offsets = Vec::new();
     i32_to(&mut offsets, 0x47524c01);
     i32_to(&mut offsets, nodes);
-    let attrs = vec![
+    let mut attrs = vec![
         (3, AnyValue::Str(5)),
         (4, AnyValue::Str(6)),
         (7, AnyValue::Str(5)),
@@ -251,6 +262,9 @@ fn fixture_with_annotation_needle(with_callsite: bool, needle: &str) -> (Fixture
         (20, AnyValue::Null),
         (21, AnyValue::Str(22)),
     ];
+    if reverse {
+        attrs.push((3, AnyValue::Str(6)));
+    }
     for id in 0..2 {
         offsets.extend_from_slice(&(data.len() as i64 + 1).to_be_bytes());
         i32_to(&mut data, id);
@@ -882,7 +896,7 @@ fn callsite_bitmap_must_not_discard_annotation_only_property_matches() {
 }
 
 #[test]
-fn absent_annotations_restore_callsite_batch_route_without_filtering_possible_matches() {
+fn mixed_annotation_and_callsite_predicates_preserve_ordered_matches() {
     let (_fixture, graph) = fixture_with_callsite(true);
     let ex = Executor::new(
         ["first", "second"]
@@ -895,27 +909,15 @@ fn absent_annotations_restore_callsite_batch_route_without_filtering_possible_ma
         true,
     );
     let cases = [
-        ("MATCH (n) WHERE n.caller_class CONTAINS 'MissingAtom' RETURN n.id AS id", true, vec![]),
-        ("MATCH (n) WHERE n.caller_class CONTAINS 'NoCallSiteNeedle' RETURN n.id AS id", false, vec![0, 0]),
-        ("MATCH (n) WHERE n.caller_class CONTAINS 'Owner' OR n.caller_class CONTAINS 'NoCallSiteNeedle' RETURN n.id AS id LIMIT 1", false, vec![0]),
-        ("MATCH (n:CallSite) WHERE n.caller_class CONTAINS 'Owner' RETURN n.id AS id", true, vec![2, 2]),
-        ("MATCH (n) WHERE n.callee_class CONTAINS 'Owner' RETURN n.id AS id", true, vec![2, 2]),
-        ("MATCH (n) WHERE any(k IN keys(n) WHERE toString(n[k]) CONTAINS 'MissingAtom') RETURN n.id AS id", false, vec![]),
+        ("MATCH (n) WHERE n.caller_class CONTAINS 'MissingAtom' RETURN n.id AS id", vec![]),
+        ("MATCH (n) WHERE n.caller_class CONTAINS 'NoCallSiteNeedle' RETURN n.id AS id", vec![0, 0]),
+        ("MATCH (n) WHERE n.caller_class CONTAINS 'Owner' OR n.caller_class CONTAINS 'NoCallSiteNeedle' RETURN n.id AS id LIMIT 1", vec![0]),
+        ("MATCH (n:CallSite) WHERE n.caller_class CONTAINS 'Owner' RETURN n.id AS id", vec![2, 2]),
+        ("MATCH (n) WHERE n.callee_class CONTAINS 'Owner' RETURN n.id AS id", vec![2, 2]),
+        ("MATCH (n) WHERE any(k IN keys(n) WHERE toString(n[k]) CONTAINS 'MissingAtom') RETURN n.id AS id", vec![]),
     ];
-    for (query, expected_batch, ids) in cases {
+    for (query, ids) in cases {
         let clauses = crate::parser::parse(query).unwrap();
-        let Clause::Match { patterns, .. } = &clauses[0] else {
-            unreachable!()
-        };
-        let Clause::Where(predicate) = &clauses[1] else {
-            unreachable!()
-        };
-        let plan = ScanPlan::build(patterns, Some(predicate)).expect("pushable test clause");
-        assert_eq!(
-            plan.can_batch_callsite_sources(&ex, &[0, 1]).unwrap(),
-            expected_batch,
-            "route: {query}"
-        );
         let actual = ex.execute_clauses(&clauses, None).unwrap();
         let expected = ex.execute_clauses(&generic_oracle(&clauses), None).unwrap();
         assert_eq!(actual.columns, expected.columns, "{query}");
@@ -940,22 +942,15 @@ fn absent_annotations_restore_callsite_batch_route_without_filtering_possible_ma
     let clauses =
         crate::parser::parse("MATCH (n) WHERE n.caller_class CONTAINS 'MissingAtom' RETURN n")
             .unwrap();
-    let Clause::Match { patterns, .. } = &clauses[0] else {
-        unreachable!()
-    };
-    let Clause::Where(predicate) = &clauses[1] else {
-        unreachable!()
-    };
-    let plan = ScanPlan::build(patterns, Some(predicate)).unwrap();
     ex.cancel.cancel();
     assert!(matches!(
-        plan.can_batch_callsite_sources(&ex, &[0, 1]),
+        ex.execute_clauses(&clauses, None),
         Err(crate::CypherError::Cancelled)
     ));
 }
 
 #[test]
-fn later_annotation_match_prevents_batching_after_an_absent_first_source() {
+fn later_annotation_match_survives_an_absent_first_source() {
     let (_first_fixture, first) = fixture_with_annotation_needle(true, "UnrelatedAnnotation");
     let (_second_fixture, second) = fixture_with_callsite(true);
     let ex = Executor::new(
@@ -974,25 +969,6 @@ fn later_annotation_match_prevents_batching_after_an_absent_first_source() {
     for suffix in ["", " LIMIT 1"] {
         let text = format!("MATCH (n) WHERE n.caller_class CONTAINS 'NoCallSiteNeedle' RETURN n.id AS id, n.graphId AS gid, n.caller_class AS caller, n{suffix}");
         let clauses = crate::parser::parse(&text).unwrap();
-        let Clause::Match { patterns, .. } = &clauses[0] else {
-            unreachable!()
-        };
-        let Clause::Where(predicate) = &clauses[1] else {
-            unreachable!()
-        };
-        let plan = ScanPlan::build(patterns, Some(predicate)).unwrap();
-        assert!(
-            plan.can_batch_callsite_sources(&ex, &[0]).unwrap(),
-            "first source proves absence"
-        );
-        assert!(
-            !plan.can_batch_callsite_sources(&ex, &[1]).unwrap(),
-            "second source may match"
-        );
-        assert!(
-            !plan.can_batch_callsite_sources(&ex, &[0, 1]).unwrap(),
-            "a later possible match requires merged execution"
-        );
         let actual = ex.execute_clauses(&clauses, None).unwrap();
         let expected = ex.execute_clauses(&generic_oracle(&clauses), None).unwrap();
         assert_eq!(actual.columns, expected.columns, "{text}");
@@ -1228,5 +1204,91 @@ fn rendered_annotation_boundaries_and_values_match_independent_generic_results()
                 .unwrap()
                 .starts_with("{alpha=x, beta=y, values=x, nested="));
         }
+    }
+}
+
+#[test]
+fn unordered_dictionary_does_not_prove_annotation_keys_absent_after_domain_validation() {
+    let (_fixture, graph) = fixture_with_dictionary_order(false, "NoCallSiteNeedle", true);
+    assert!(!graph.strings().canonical_dictionary());
+    assert!(graph.strings().index_of("alpha").is_none());
+    graph
+        .validate_node_records(Some(&[TAG_ANNOTATION_NODE]), || {
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+    assert!(graph.type_index_layout_is_current_unique(Some(&[TAG_ANNOTATION_NODE])));
+    let ex = Executor::single("unordered", graph);
+    // Duplicate dynamic keys keep the historical first-scalar/last-map split.
+    let full = ex
+        .execute(
+            "MATCH (a:Annotation) WHERE a.alpha = 'x' RETURN properties(a) AS full",
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        full.rows.len(),
+        1,
+        "a present key must not become an empty result"
+    );
+    assert_eq!(materialize(&full.rows[0]["full"], &ex)["alpha"], "y");
+    for query in [
+        "MATCH (a:Annotation) WHERE a.alpha CONTAINS 'x' RETURN a.alpha AS value",
+        "MATCH (a:Annotation) WHERE a.alpha IS NOT NULL RETURN a.alpha AS value",
+    ] {
+        let rows = ex.execute(query, None).unwrap().rows;
+        assert!(!rows.is_empty(), "{query}");
+        assert!(
+            rows.iter().all(|row| row["value"].as_str() == Some("x")),
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn selected_annotation_value_keeps_unused_siblings_and_contextual_key_absence() {
+    let (_control, original) = fixture_with_callsite(true);
+    let (saved, target) = fixture_with_callsite(true);
+    let path = saved.0.join("graph.nodedata");
+    let offset = target.node_offset(0).unwrap();
+    drop(target);
+    let mut bytes = std::fs::read(&path).unwrap();
+    assert_eq!(bytes[offset + 25], 2); // first attribute alpha is a string
+    bytes[offset + 26..offset + 30].copy_from_slice(&u32::MAX.to_be_bytes());
+    std::fs::write(&path, bytes).unwrap();
+    let broken = Arc::new(Graph::load(&saved.0).unwrap());
+    for query in [
+        "MATCH (n:Annotation) RETURN n.beta AS value",
+        "MATCH (n:Annotation) WHERE n.beta CONTAINS 'y' RETURN n.beta AS value",
+        "MATCH (n:Annotation) RETURN n.absentKey AS value",
+        "MATCH (n) WHERE n.absentKey CONTAINS 'never-present' RETURN n.id AS value",
+        "MATCH (n:Annotation) RETURN keys(n) AS value",
+    ] {
+        let rendered = |graph: &Arc<Graph>| {
+            let ex = Executor::single("annotations", graph.clone());
+            let result = ex.execute(query, None).unwrap();
+            let rows: Vec<_> = result
+                .rows
+                .into_iter()
+                .map(|row| materialize(&Value::map(row), &ex))
+                .collect();
+            ex.check_access_failure().unwrap();
+            rows
+        };
+        assert_eq!(rendered(&broken), rendered(&original), "{query}");
+    }
+    for query in [
+        "MATCH (n:Annotation) RETURN n.alpha",
+        "MATCH (n:Annotation) WHERE n.alpha CONTAINS 'x' RETURN n.id",
+        "MATCH (n:Annotation) RETURN n.values",
+        "MATCH (n:Annotation) RETURN properties(n)",
+    ] {
+        assert!(
+            matches!(
+                Executor::single("annotations", broken.clone()).execute(query, None),
+                Err(crate::CypherError::Integrity { node: Some(0), .. })
+            ),
+            "{query}"
+        );
     }
 }

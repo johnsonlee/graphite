@@ -380,7 +380,7 @@ fn persisted_jvm_scalar_filters_match_generic_rows_and_probe() {
 }
 
 #[test]
-fn late_bad_callsite_sids_decline_filtered_early_stop_and_keep_eager_first_error() {
+fn late_bad_callsite_sids_allow_unread_filtered_tail_but_fail_when_consumed() {
     use graphite_storage::node::{NODE_HEADER_BYTES, TAG_CALL_SITE_NODE};
     let Some(path) = std::env::var_os("GRAPHITE_INDEX_FIXTURE") else {
         assert!(std::env::var_os("GRAPHITE_REQUIRE_ALL_TYPES_FIXTURES").is_none());
@@ -424,11 +424,11 @@ fn late_bad_callsite_sids_decline_filtered_early_stop_and_keep_eager_first_error
     let bad_first = damaged(0, u32::MAX - 1);
     let bad_late = damaged(1, u32::MAX);
     let payload = |result: std::thread::Result<crate::CypherResult<QueryResult>>| {
-        let panic = result.expect_err("the original complete projection must expose the bad SID");
-        panic
-            .downcast_ref::<String>()
-            .cloned()
-            .unwrap_or_else(|| panic.downcast_ref::<&str>().unwrap().to_string())
+        let error = result
+            .expect("checked malformed access must not panic")
+            .unwrap_err();
+        assert!(matches!(error, CypherError::Integrity { .. }));
+        error
     };
     for first_bad in [false, true] {
         let input = vec![
@@ -456,18 +456,36 @@ fn late_bad_callsite_sids_decline_filtered_early_stop_and_keep_eager_first_error
                 assert_eq!(projected_filter_limit(&clauses, &[Row::new()]), Some(limit));
                 assert_eq!(
                     validated_projected_filter_limit(&ex, &clauses, &[Row::new()]).unwrap(),
-                    None
+                    Some(limit)
                 );
                 let run = |query: &str| {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         ex.execute(query, None)
                     }))
                 };
-                let actual = payload(run(&query));
-                let expected = payload(run(&generic(&query)));
-                assert_eq!(actual, expected, "first_bad={first_bad}: {query}");
+                let actual = run(&query).unwrap().unwrap();
+                let control = Executor::new(
+                    vec![
+                        Source {
+                            id: Arc::from("first"),
+                            graph: fixture.graphs[0].clone(),
+                        },
+                        Source {
+                            id: Arc::from("later"),
+                            graph: fixture.graphs[1].clone(),
+                        },
+                    ],
+                    true,
+                )
+                .execute(&query, None)
+                .unwrap();
+                assert_eq!(format!("{:?}", actual.rows), format!("{:?}", control.rows));
+                let complete = query.rsplit_once(" LIMIT ").unwrap().0;
+                let actual = payload(run(complete));
+                let expected = payload(run(&generic(complete)));
+                assert_eq!(actual, expected, "first_bad={first_bad}: {complete}");
                 assert!(
-                    actual.contains(if first_bad {
+                    actual.to_string().contains(if first_bad {
                         "4294967294"
                     } else {
                         "4294967295"
@@ -480,7 +498,7 @@ fn late_bad_callsite_sids_decline_filtered_early_stop_and_keep_eager_first_error
 }
 
 #[test]
-fn uncertified_field_string_getters_keep_late_bad_sids_on_eager_path() {
+fn uncertified_field_string_getters_validate_late_bad_sids_only_when_consumed() {
     use graphite_storage::node::{NODE_HEADER_BYTES, TAG_FIELD_NODE};
     let method = json!({"declaringClass":"C","name":"f","parameterTypes":[],"returnType":"void"});
     let fixture = Fixture::from_inputs(["first", "later"].map(|name| json!({
@@ -530,18 +548,25 @@ fn uncertified_field_string_getters_keep_late_bad_sids_on_eager_path() {
         assert_eq!(projected_filter_limit(&clauses, &[Row::new()]), Some(limit));
         assert_eq!(
             validated_projected_filter_limit(&ex, &clauses, &[Row::new()]).unwrap(),
-            None
+            Some(limit)
         );
         let payload = |query: &str| {
-            let panic =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ex.execute(query, None)))
-                    .expect_err("a later Field.name SID is not total");
-            panic
-                .downcast_ref::<String>()
-                .cloned()
-                .unwrap_or_else(|| panic.downcast_ref::<&str>().unwrap().to_string())
+            let error = ex.execute(query, None).unwrap_err();
+            assert!(
+                matches!(&error, CypherError::Integrity { graph, reason, .. } if graph == "later" && reason.contains("4294967295"))
+            );
+            error
         };
-        assert_eq!(payload(&query), payload(&generic(&query)));
+        let actual = ex.execute(&query, None).unwrap();
+        assert_eq!(actual.rows.len(), limit);
+        if limit > 0 {
+            assert_eq!(
+                actual.rows[0].get("c").and_then(Value::as_str),
+                Some("first")
+            );
+        }
+        let complete = query.rsplit_once(" LIMIT ").unwrap().0;
+        assert_eq!(payload(complete), payload(&generic(complete)));
         let literal =
             format!("MATCH(n:Field) WITH 'fixed' AS c WHERE c IS NOT NULL RETURN c LIMIT {limit}");
         assert_eq!(
@@ -554,9 +579,18 @@ fn uncertified_field_string_getters_keep_late_bad_sids_on_eager_path() {
             validated_projected_filter_limit(&ex, &parse(&id).unwrap(), &[Row::new()]).unwrap(),
             Some(limit)
         );
-        assert_eq!(
-            format!("{:?}", ex.execute(&id, None).unwrap()),
-            format!("{:?}", ex.execute(&generic(&id), None).unwrap())
-        );
+        // These total projections already admit early stop on a65. The
+        // unpublished all-node admission made the unconsumed Field.name fail.
+        for (query, expected) in [(&id, "0"), (&literal, "fixed")] {
+            let result = ex.execute(query, None).unwrap();
+            assert_eq!(result.rows.len(), limit);
+            if limit > 0 {
+                let value = &result.rows[0]["c"];
+                assert!(
+                    matches!(value, Value::Int(0) if expected == "0")
+                        || value.as_str() == Some(expected)
+                );
+            }
+        }
     }
 }

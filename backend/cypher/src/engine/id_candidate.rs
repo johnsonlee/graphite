@@ -149,13 +149,39 @@ impl<'a> IdCandidatePlan<'a> {
                 if ids.is_empty() {
                     continue;
                 }
+                let mut remaining = None;
+                let mut emit_supported = || -> CypherResult<bool> {
+                    let count = match remaining.as_mut() {
+                        Some(count) => count,
+                        None => {
+                            let support = src
+                                .graph
+                                .occurrence_support(tag, self.wanted, || {
+                                    ex.cancel.integrity_checkpoint()
+                                })
+                                .map_err(|error| {
+                                    super::node_integrity::read_error(&src.id, error)
+                                })?;
+                            remaining.insert(support)
+                        }
+                    };
+                    if *count == 0 {
+                        return Err(crate::CypherError::Integrity {
+                            graph: src.id.to_string(),
+                            node: Some(self.wanted),
+                            reason: "type-index occurrence missing from physical history".into(),
+                        });
+                    }
+                    *count -= 1;
+                    emit(source as SourceIdx, self.wanted)
+                };
                 if src.graph.ids_by_tag_sorted(tag) {
                     ex.tick()?;
                     let first = ids.partition_point(|&id| id < self.wanted);
                     let end = ids.partition_point(|&id| id <= self.wanted);
                     for _ in first..end {
                         ex.tick()?;
-                        if !emit(source as SourceIdx, self.wanted)? {
+                        if !emit_supported()? {
                             return Ok(false);
                         }
                     }
@@ -163,11 +189,15 @@ impl<'a> IdCandidatePlan<'a> {
                 }
                 for &id in ids {
                     ex.tick()?;
-                    if id == self.wanted && !emit(source as SourceIdx, id)? {
+                    if id == self.wanted && !emit_supported()? {
                         return Ok(false);
                     }
                 }
             }
+            // Stopping inside emit consumed a positive occurrence only. Exhaustion,
+            // including an empty equal range or moving on to another source, claims
+            // there is no further occurrence of this ID in the selected inventory.
+            src.membership(ex, Some(&self.tags))?;
         }
         Ok(true)
     }

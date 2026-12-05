@@ -323,3 +323,54 @@ fn superclass_references_cannot_bypass_the_owned_chain_depth_limit() {
     };
     assert!(error.to_string().contains("superclass nesting exceeds 128"));
 }
+
+#[test]
+fn controlled_dictionary_decode_charges_references_bulk_copy_and_expanded_prefixes() {
+    use std::cell::Cell;
+    // The dictionary expands well beyond the serialized bytes through a common prefix.
+    let mut content = vec![120];
+    content.extend([b'x'; 120]);
+    for _ in 1..4096 {
+        content.extend([0, 120]);
+    }
+    let stream = wire(true, 4096, 4096, &bytes(&content));
+    let digest = Sha256::digest(&stream).into();
+    for stop in [1, stream.len() as u64, 128 * 1024] {
+        let charged = Cell::new(0u64);
+        let control = |work, bytes| {
+            let total = charged.get() + work + bytes;
+            charged.set(total);
+            if total >= stop {
+                Err(FactError::Interrupted)
+            } else {
+                Ok(())
+            }
+        };
+        assert!(matches!(
+            StringTable::from_verified_for_facts(&stream, digest, &control),
+            Err(FactError::Interrupted)
+        ));
+        assert!(charged.get() >= stop);
+    }
+    let table = StringTable::from_verified_for_facts(&stream, digest, &()).unwrap();
+    assert_eq!(table.strict_get(4095).unwrap(), "x".repeat(120));
+    assert_eq!(table.serialized_digest(), Some(&digest));
+}
+
+#[test]
+fn controlled_dictionary_preserves_scalars_across_window_and_surrogate_boundaries() {
+    let mut value = vec![b'a'; 65535];
+    value.extend("📖".as_bytes());
+    // fastutil's negative continuation bytes encode 65539 = 4*128^2+3.
+    let mut encoded = vec![!4u8, !0u8, 3];
+    encoded.extend_from_slice(&value);
+    let stream = wire(true, 1, 1, &bytes(&encoded));
+    let table =
+        StringTable::from_verified_for_facts(&stream, Sha256::digest(&stream).into(), &()).unwrap();
+    assert_eq!(table.strict_get(0).unwrap().as_bytes(), value);
+    let stream = wire(false, 2, 1, &chars(&[2, 0xd83d, 0xdcd6, 1, 0xd800]));
+    let table =
+        StringTable::from_verified_for_facts(&stream, Sha256::digest(&stream).into(), &()).unwrap();
+    assert_eq!(table.strict_get(0).unwrap(), "📖");
+    assert!(table.strict_get(1).is_err());
+}

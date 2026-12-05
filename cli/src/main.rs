@@ -18,8 +18,10 @@
 
 mod build;
 mod build_args;
+mod build_native;
 mod build_output;
 mod build_ts;
+mod facts;
 mod fold;
 mod frontend;
 mod install;
@@ -65,8 +67,8 @@ struct Cli {
 enum Command {
     /// Build a .graphite archive with a JVM, JavaScript, or Apple frontend
     #[command(
-        override_usage = "graphite build [--lang <LANG>] [FRONTEND_ARGS]... -o <OUTPUT>",
-        after_help = "Build writes a .graphite archive and its .sha256 sidecar, appending .graphite to -o when needed. -o app and -o app.graphite both write app.graphite. Existing verified archives are rebuilt in place. A trailing directory separator is rejected; use graphite unpack for directory output. When appending the suffix, build reports the archive path and warns if the old directory still exists.\n\nUse --lang js (aliases: javascript, ts, typescript, es) for compiled JavaScript artifacts. A Swift package, .xcodeproj, or .xcworkspace selects apple (aliases: swift, ios, macos). Other inputs default to jvm (aliases: java, kotlin, android). Use --frontend <PATH> to select a JVM JAR/launcher or Apple executable explicitly; pair it with --lang jvm for JVM. Place --lang and --profile before the -- separator. Arguments after -- are frontend inputs.\n\n  graphite build app.jar -o app\n  graphite build --lang js dist -o app.graphite\n  graphite build --profile -o app.graphite -- app.jar\n\nThis is shell help. For options reported by the installed frontend, run graphite build --help (JVM) or graphite build --lang js --help. Direct frontend commands keep their own output format; use graphite unpack app.graphite app/ to obtain a graph directory."
+        override_usage = "graphite build [--lang <LANG> | --input-format <FORMAT>] [FRONTEND_ARGS]... -o <OUTPUT>",
+        after_help = "Build writes a .graphite archive and its .sha256 sidecar, appending .graphite to -o when needed. -o app and -o app.graphite both write app.graphite. Existing verified archives are rebuilt in place. A trailing directory separator is rejected; use graphite unpack for directory output. When appending the suffix, build reports the archive path and warns if the old directory still exists.\n\nUse --lang js (aliases: javascript, ts, typescript, es) for compiled JavaScript artifacts. A Swift package, .xcodeproj, or .xcworkspace selects apple (aliases: swift, ios, macos). ELF, Mach-O and IPA inputs are recognized from their contents. Use --input-format elf|macho|ipa for an explicit format or apk-native for the native members of an APK. See graphite frontend describe native for supported questions. Other inputs default to jvm (aliases: java, kotlin, android). Use --frontend <PATH> to select a JVM JAR/launcher or Apple executable explicitly; pair it with --lang jvm for JVM. Place --lang and --profile before the -- separator. Arguments after -- are frontend inputs.\n\n  graphite build app.jar -o app\n  graphite build --lang js dist -o app.graphite\n  graphite build --profile -o app.graphite -- app.jar\n\nThis is shell help. For options reported by the installed frontend, run graphite build --help (JVM) or graphite build --lang js --help. Direct frontend commands keep their own output format; use graphite unpack app.graphite app/ to obtain a graph directory."
     )]
     Build(BuildArgs),
     /// Import a Graph IR written by a language frontend (.graphite-ir) and save the graph
@@ -107,6 +109,11 @@ enum Command {
     Verify(pack::VerifyArgs),
     /// Describe a .graphite file as JSON: entries, sizes, fingerprint, file digest
     Info(pack::InfoArgs),
+    /// Import, inspect and select typed facts attached to a saved graph
+    Facts {
+        #[command(subcommand)]
+        command: facts::Command,
+    },
 }
 
 /// `graphite mcp`: the graph selection of `serve`, no port.
@@ -129,7 +136,7 @@ enum FrontendCommand {
     List,
     /// Describe a frontend as JSON: kind, path, version, accepted inputs
     Describe {
-        /// Language: jvm (java/kotlin/android), js (javascript/ts/typescript/es), apple (swift/ios/macos)
+        /// Frontend name: jvm, js, apple or the built-in native binary reader
         lang: String,
     },
     /// Download a frontend from a GitHub release into ~/.graphite/frontends
@@ -197,6 +204,7 @@ fn main() -> std::process::ExitCode {
         Command::Unpack(args) => pack::unpack(args),
         Command::Verify(args) => pack::verify(args),
         Command::Info(args) => pack::info(args),
+        Command::Facts { command } => facts::run(command),
     };
     match outcome {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -214,6 +222,9 @@ fn exit_code(code: i32) -> std::process::ExitCode {
 fn frontend_command(env: &frontend::Env, command: FrontendCommand) -> Result<(), String> {
     match command {
         FrontendCommand::List => {
+            println!(
+                "native\t{VERSION}\t-\t(built in; --input-format elf, macho, ipa, apk-native)"
+            );
             for lang in frontend::LANGS {
                 let name = lang.name();
                 let aliases = if lang == frontend::Lang::Js {
@@ -235,15 +246,23 @@ fn frontend_command(env: &frontend::Env, command: FrontendCommand) -> Result<(),
             }
             Ok(())
         }
+        FrontendCommand::Describe { lang } if lang == "native" => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&build_native::describe())
+                    .map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
         FrontendCommand::Describe { lang } => {
             let lang = frontend::Lang::parse(&lang)?;
             let fe = frontend::locate(env, lang)
                 .ok_or_else(|| build::missing_frontend_message_for(lang.name()))?;
             let version = frontend_version(env, &fe);
-            let own = if lang == frontend::Lang::Apple {
-                Some(frontend::own_description(&fe)?)
-            } else {
-                None
+            let own = match lang {
+                frontend::Lang::Apple => Some(frontend::own_description(&fe)?),
+                frontend::Lang::Js => frontend::web_description(&fe, env)?,
+                frontend::Lang::Jvm => None,
             };
             let text =
                 serde_json::to_string_pretty(&frontend::describe(&fe, version, own.as_ref()))
@@ -357,6 +376,19 @@ fn query_unguarded(args: QueryArgs) -> Result<(), String> {
     let result = executor
         .execute(&args.query, None)
         .map_err(|e| e.to_string())?;
+    let output = render_query_result(&executor, &result, &args.format)?;
+    print!("{output}");
+    Ok(())
+}
+
+/// Build the whole result before publishing stdout: formatting may dereference nodes.
+fn render_query_result(
+    executor: &Executor,
+    result: &graphite_cypher::engine::QueryResult,
+    format: &str,
+) -> Result<String, String> {
+    use std::fmt::Write as _;
+    let mut output = String::new();
     let columns = &result.columns;
     let value = |row: &graphite_cypher::engine::Row, col: &str| {
         row.get(col)
@@ -365,7 +397,7 @@ fn query_unguarded(args: QueryArgs) -> Result<(), String> {
     };
 
     // An unrecognised format falls through to the table, as the `when` branch does.
-    match args.format.to_lowercase().as_str() {
+    match format.to_lowercase().as_str() {
         "json" => {
             let rows: Vec<J> = result
                 .rows
@@ -373,7 +405,7 @@ fn query_unguarded(args: QueryArgs) -> Result<(), String> {
                 .map(|row| {
                     let mut obj = Map::new();
                     for col in columns {
-                        obj.insert(col.clone(), raw_json(&value(row, col), &executor));
+                        obj.insert(col.clone(), raw_json(&value(row, col), executor));
                     }
                     J::Object(obj)
                 })
@@ -389,12 +421,17 @@ fn query_unguarded(args: QueryArgs) -> Result<(), String> {
             ordered.insert("columns".into(), out["columns"].clone());
             ordered.insert("rows".into(), J::Array(rows));
             ordered.insert("rowCount".into(), out["rowCount"].clone());
-            println!("{}", graphite_cypher::gson::to_pretty(&J::Object(ordered)));
+            writeln!(
+                &mut output,
+                "{}",
+                graphite_cypher::gson::to_pretty(&J::Object(ordered))
+            )
+            .unwrap();
         }
         "csv" => {
             // A result with no columns prints nothing at all, not even a blank line.
             if !columns.is_empty() {
-                println!("{}", columns.join(","));
+                writeln!(&mut output, "{}", columns.join(",")).unwrap();
                 for row in &result.rows {
                     let cells: Vec<String> = columns
                         .iter()
@@ -406,20 +443,20 @@ fn query_unguarded(args: QueryArgs) -> Result<(), String> {
                             graphite_cypher::value::Value::Str(s) => {
                                 format!("\"{}\"", s.replace('"', "\"\""))
                             }
-                            other => java_to_string(&other, &executor),
+                            other => java_to_string(&other, executor),
                         })
                         .collect();
-                    println!("{}", cells.join(","));
+                    writeln!(&mut output, "{}", cells.join(",")).unwrap();
                 }
             }
         }
         _ => {
             if columns.is_empty() {
-                println!("(no results)");
-                return Ok(());
+                executor.check_access_failure().map_err(|e| e.to_string())?;
+                return Ok("(no results)\n".into());
             }
             let cell = |row: &graphite_cypher::engine::Row, col: &str| {
-                java_to_string(&value(row, col), &executor)
+                java_to_string(&value(row, col), executor)
             };
             // Width is measured in UTF-16 code units, because `String.length` and
             // `padEnd` on the other side count those, not characters.
@@ -449,21 +486,22 @@ fn query_unguarded(args: QueryArgs) -> Result<(), String> {
                 .enumerate()
                 .map(|(i, col)| pad(col, widths[i]))
                 .collect();
-            println!("{}", header.join(" | "));
+            writeln!(&mut output, "{}", header.join(" | ")).unwrap();
             let rule: Vec<String> = widths.iter().map(|w| "-".repeat(*w)).collect();
-            println!("{}", rule.join("-+-"));
+            writeln!(&mut output, "{}", rule.join("-+-")).unwrap();
             for row in &result.rows {
                 let line: Vec<String> = columns
                     .iter()
                     .enumerate()
                     .map(|(i, col)| pad(&cell(row, col), widths[i]))
                     .collect();
-                println!("{}", line.join(" | "));
+                writeln!(&mut output, "{}", line.join(" | ")).unwrap();
             }
-            println!("\n{} row(s)", result.rows.len());
+            writeln!(&mut output, "\n{} row(s)", result.rows.len()).unwrap();
         }
     }
-    Ok(())
+    executor.check_access_failure().map_err(|e| e.to_string())?;
+    Ok(output)
 }
 
 /// Silences the unused-import warning when the trait is only needed for method
@@ -612,5 +650,32 @@ mod cli_tests {
             build_ts::select_language(&args.args).unwrap(),
             (frontend::Lang::Js, vec![OsString::from("--help")])
         );
+    }
+}
+
+#[cfg(test)]
+mod query_render_integrity_tests {
+    use super::*;
+    #[test]
+    fn all_formats_refuse_missing_explicit_node_without_publishing_a_partial_body() {
+        use graphite_cypher::{
+            engine::QueryResult,
+            value::{NodeRef, Value},
+        };
+        for format in ["json", "csv", "table"] {
+            let ex = Executor::new(vec![], true);
+            let result = QueryResult {
+                columns: vec!["n".into()],
+                rows: vec![[("n".into(), Value::Node(NodeRef { source: 0, id: 7 }))]
+                    .into_iter()
+                    .collect()],
+                compact: None,
+                more: false,
+            };
+            assert!(
+                render_query_result(&ex, &result, format).is_err(),
+                "{format}"
+            );
+        }
     }
 }

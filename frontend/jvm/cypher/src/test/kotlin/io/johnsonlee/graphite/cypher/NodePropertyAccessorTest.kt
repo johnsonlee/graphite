@@ -4,6 +4,7 @@ import io.johnsonlee.graphite.core.AnnotationNode
 import io.johnsonlee.graphite.core.BooleanConstant
 import io.johnsonlee.graphite.core.CallEdge
 import io.johnsonlee.graphite.core.CallSiteNode
+import io.johnsonlee.graphite.core.ClassConstant
 import io.johnsonlee.graphite.core.ConstantNode
 import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.DataFlowEdge
@@ -27,6 +28,9 @@ import io.johnsonlee.graphite.core.ReturnNode
 import io.johnsonlee.graphite.core.StringConstant
 import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.core.TypeEdge
+import io.johnsonlee.graphite.graph.DefaultGraph
+import io.johnsonlee.graphite.graph.RelationshipEndpoint
+import kotlin.test.assertFailsWith
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -43,6 +47,42 @@ class NodePropertyAccessorTest {
     @Before
     fun setup() {
         NodeId.reset()
+    }
+
+    @Test
+    fun `property and display maps preserve typed constants and null presence`() {
+        val id = NodeId(42)
+        val constants = listOf(
+            FloatConstant(id, 1.25f) to 1.25f,
+            DoubleConstant(id, 1.25) to 1.25,
+            LongConstant(id, 17L) to 17L,
+            ClassConstant(id, "[[I") to "[[I",
+            StringConstant(id, "[[I") to "[[I",
+            NullConstant(id) to null
+        )
+        for ((node, value) in constants) {
+            val properties = NodePropertyAccessor.getAllProperties(node)
+            assertEquals(listOf("id", "value"), properties.keys.toList())
+            assertEquals(42, properties["id"])
+            assertEquals(value, properties["value"])
+            assertEquals(mapOf("id" to 42, "type" to node.javaClass.simpleName, "value" to value), displayNodeProperties(node))
+            assertEquals(listOf(node.javaClass.simpleName, "Constant"), CypherFunctions.labels(node))
+        }
+    }
+
+    @Test
+    fun `annotation map and direct lookups retain reserved key and null semantics`() {
+        val attrs = mapOf("id" to "attribute", "name" to "shadow", "type" to null, "caller_signature" to "visible")
+        val node = AnnotationNode(NodeId(9), "sample.Marker", "sample.Owner", "run", attrs)
+        assertEquals(9, NodePropertyAccessor.getProperty(node, "id"))
+        assertEquals("sample.Marker", NodePropertyAccessor.getProperty(node, "name"))
+        assertEquals("AnnotationNode", NodePropertyAccessor.getProperty(node, "type"))
+        assertEquals(attrs.toString(), NodePropertyAccessor.getProperty(node, "values"))
+        val properties = NodePropertyAccessor.getAllProperties(node)
+        assertEquals("attribute", properties["id"])
+        assertEquals("shadow", properties["name"])
+        assertTrue("type" in properties && properties["type"] == null)
+        assertEquals("visible", displayNodeProperties(node)["caller_signature"])
     }
 
     @Test
@@ -401,4 +441,73 @@ class NodePropertyAccessorTest {
         assertEquals("(Ljava/lang/String;)V", all["callee_descriptor"])
         assertEquals(method.descriptor, all["caller_descriptor"])
     }
+
+    @Test
+    fun `fixed kind missing properties validate framing without decoding values`() {
+        for (descriptor in nodeLabelDescriptors.filter { it.type != AnnotationNode::class.java }) {
+            var framed = 0
+            val endpoint = object : RelationshipEndpoint {
+                override val id = NodeId(7)
+                override val type = descriptor.type
+                override fun checkFrame() { framed++ }
+                override fun read(): Node = error("Absent property must not materialize ${type.simpleName}")
+            }
+            assertNull(endpoint.property("__missing_property__", null), descriptor.type.simpleName)
+            assertEquals(1, framed, descriptor.type.simpleName)
+        }
+    }
+
+    @Test
+    fun `lazy property access preserves present values dynamic keys and unknown kinds`() {
+        val constant = ClassConstant(NodeId(7), "[[I")
+        val annotation = AnnotationNode(NodeId(8), "Example", "Owner", "member", mapOf("custom" to "kept", "generic_type" to "dynamic"))
+        for ((node, endpointType) in listOf(
+            constant to ClassConstant::class.java,
+            constant to Node::class.java,
+            annotation to AnnotationNode::class.java
+        )) {
+            var reads = 0
+            val endpoint = object : RelationshipEndpoint {
+                override val id = node.id
+                override val type = endpointType
+                override fun checkFrame() = Unit
+                override fun read(): Node { reads++; return node }
+            }
+            val key = if (node is AnnotationNode) "custom" else "value"
+            assertEquals(if (node is AnnotationNode) "kept" else "[[I", endpoint.property(key, null))
+            assertEquals(1, reads)
+            assertEquals(node.javaClass.simpleName, endpoint.property("type", null))
+            assertEquals(2, reads)
+            if (node is AnnotationNode) {
+                assertNull(endpoint.property("unknown_dynamic_key", null))
+                assertEquals(3, reads)
+                val evaluator = ExpressionEvaluator({ null }, null, null)
+                val generic = CypherExpr.Property(CypherExpr.Literal(endpoint), "generic_type")
+                assertEquals(false, evaluator.evaluate(CypherExpr.IsNull(generic), emptyMap()))
+            } else {
+                assertEquals(listOf("id", "value"), dynamicPropertyKeys(endpoint, null), endpointType.simpleName)
+            }
+        }
+    }
+
+    @Test
+    fun `lazy identity null predicates retain qualified keys without materialization`() {
+        val graph = DefaultGraph.Builder().build()
+        val endpoint = object : RelationshipEndpoint {
+            override val id = NodeId(7)
+            override val type = StringConstant::class.java
+            override fun checkFrame() = Unit
+            override fun read(): Node = error("Identity must not materialize values")
+        }
+        val evaluator = ExpressionEvaluator({ null }, null, graph)
+        val qualified = QualifiedNode("service", graph, endpoint)
+        for (key in listOf("id", "graphId", "elementId", "qualifiedId")) {
+            val property = CypherExpr.Property(CypherExpr.Literal(qualified), key)
+            assertEquals(false, evaluator.evaluate(CypherExpr.IsNull(property), emptyMap()), key)
+        }
+        val id = CypherExpr.Property(CypherExpr.Literal(endpoint), "id")
+        assertEquals(true, evaluator.evaluate(CypherExpr.IsNotNull(id), emptyMap()))
+        assertFailsWith<IllegalStateException> { endpoint.property("type", graph) }
+    }
+
 }

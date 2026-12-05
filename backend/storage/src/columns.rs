@@ -28,9 +28,8 @@ pub struct RawStringField {
     pub offset: usize,
 }
 
-/// Every string id at a fixed offset of its tag's record, generated from the schema. CallSite
-/// has none (its record starts with two methods); the CallSite index owns its four strings.
-pub use crate::schema_generated::RAW_STRING_FIELDS;
+mod generated;
+pub use generated::RAW_STRING_FIELDS;
 
 /// The slot of `(tag, property)` in [`RAW_STRING_FIELDS`], if it is a raw string field.
 pub fn raw_string_field(tag: u8, property: &str) -> Option<usize> {
@@ -235,6 +234,23 @@ mod tests {
             raw_string_field(TAG_CLASS_CONSTANT, "value"),
             Some(RAW_STRING_FIELDS.len() - 1)
         );
+    }
+
+    #[test]
+    fn indexed_strings_use_the_historical_slots_and_bytes() {
+        // A literal big-endian field record: id=5, tag=9, owner=11, name=23, type=47.
+        let bytes = [0, 0, 0, 5, 9, 0, 0, 0, 11, 0, 0, 0, 23, 0, 0, 0, 47];
+        for (key, slot, expected) in [("class", 5, 11), ("name", 6, 23), ("type", 7, 47)] {
+            assert_eq!(raw_string_field(9, key), Some(slot));
+            let field = RAW_STRING_FIELDS[slot];
+            let column = StringColumn::build(&bytes, &[5], &|_| Some(0), field.offset);
+            assert_eq!(column.string_ids(), &[expected]);
+        }
+        assert_eq!(RAW_STRING_FIELDS.len(), 18);
+        assert_eq!(raw_string_field(13, "member"), Some(16));
+        assert_eq!(raw_string_field(14, "key"), Some(13));
+        assert_eq!(raw_string_field(14, "format"), None);
+        assert_eq!(raw_string_field(12, "caller_name"), None);
     }
 
     #[test]

@@ -56,6 +56,7 @@ pub fn java_to_string(v: &Value, ctx: &dyn GraphContext) -> String {
             let entries: Vec<String> = entries.iter().map(|(k, v)| format!("{k}={v}")).collect();
             format!("{{{}}}", entries.join(", "))
         }
+        Value::Rel(r) if r.property_id.is_none() => crate::semantics::edge_to_string(*r, ctx),
         Value::Rel(r) => {
             let e = edge_fields(*r, ctx);
             let body: Vec<String> = e

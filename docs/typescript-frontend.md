@@ -186,11 +186,63 @@ argument flow for external entry points and callbacks; no source invocation is
 invented for them.
 
 For resolved calls, `CallSite.arguments` records effective values after the
-parameter prologue, rather than the original JavaScript argument list. This is
-dataflow normalization, not an executable source rewrite: `f()` and `f(1)` can
-enter `function f(x = 1)` with the same parameter value but different
-`arguments.length`. Original argument arity and the special `arguments` object's
-runtime behavior are not modeled.
+parameter prologue. In `function f(x = 1)`, both `f()` and `f(1)` can enter
+with the same parameter value. Source operand counts are available separately
+in Web facts. The runtime behavior of the special `arguments` object and the
+length of a spread from an unknown iterable remain outside this analysis.
+
+The Web frontend writes interchange v3 with the required capability
+`graphite.dataset/2`. Use `--interchange-version 2` to produce the previous
+`graphite.dataset/1` format for an older consumer. Both versions publish these four families in the namespace
+`graphite.web.emitted-js` and version `1`.
+
+| Family | What a record represents |
+|---|---|
+| `InputFile` | An observed selected artifact, its root-relative path, SHA-256 of the exact parser text encoded as UTF-16LE, and analysis status. |
+| `FunctionDeclaration` | A function-like declaration with a body, including unused functions. Its identity includes the input file, UTF-16 start and exclusive end, and syntax kind. Nested declarations refer to their lexical parent. |
+| `CallSyntax` | One call or constructor expression with its callee span and ordered source operands. `f()`, `f(undefined)`, and `f(...[])` have different syntax records. |
+| `CallEvaluation` | One modeled evaluation linked to the syntax and the saved call node. Explicit operands retain repeated value references and spread form. Evaluated defaults retain the parameter index, modeled applicability and fallback value. Effective arguments retain the ordered values after the parameter prologue. A known parameter implementation can differ from an implicit constructor's target. |
+
+`graphite facts inventory app.graphite` reports the producer version, TypeScript
+options, ordered input identities, family counts and coverage. A skipped input
+has its own status, and coverage for declarations and calls becomes partial.
+Zero counts remain visible for fully analyzed inputs with no matching syntax.
+Use the syntax inventory to count source operands. A default expression can be
+evaluated at multiple modeled call sites.
+
+```sh
+graphite facts select app.graphite --namespace graphite.web.emitted-js --name CallSyntax --version 1
+```
+
+V3 also publishes one `EvaluationInputs` record and the `CallArgumentModel/1`
+rule definition. The input record identifies the producing run, its compiler and
+analysis options, and the count and digest of its complete selected input manifest.
+Each `InputFile` supplies a manifest entry, including skipped inputs.
+
+Input and syntax observations have direct run evidence. Every `CallEvaluation`
+has a shared derived basis for the execution of `CallArgumentModel/1` over
+the selected program. Its premises are the `EvaluationInputs` record and the
+coverage claim for the selected input inventory. A caller can follow each
+evaluation’s `site` and optional `parameter_implementation` references for
+the specific syntax and selected declaration. The shared basis describes the
+whole model run; it does not enumerate every data dependency of an individual
+argument. All four original coverage claims retain their family, domain,
+conditions and gaps. See the [v3 catalogue format](universal-schema-catalog-v3.md).
+
+The importer also reads legacy interchange v1. For v2 and v3, `facts` carries a
+typed `spec`, `records`, and a `producerNodeScope` starting with `producer:`.
+Set `spec.base_binding` to that local scope when the producer supplies ordered
+interchange node IDs. The importer binds those IDs to the saved graph, including
+references nested inside typed records and lists. A supplied physical binding
+must exactly match the saved graph. Record references retain their own dataset
+scope. An unsupported required capability fails the import.
+
+Custom TypeScript producers can pass their own `FactDataset` in a `SourceGraph` to
+`writeInterchange`. The public types in `frontend/web/src/fact-wire.ts` describe
+the supported structural grammar and accept arbitrary family and role names.
+Use decimal strings for 64-bit integers and hexadecimal strings for floating-point
+bits. The importer validates these encodings, the complete definitions and actual
+reference targets before publishing a graph.
 
 A reassigned formal parameter has a separate mutable binding. Property stores
 and loads share a location for a resolved receiver binding and key, including

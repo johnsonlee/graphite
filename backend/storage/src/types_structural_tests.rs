@@ -276,3 +276,9 @@ fn structural_projection_budget_counts_synthesized_scope_utf8_bytes() {
         .0
         .contains("projection budget"));
 }
+
+#[test]
+fn independent_wire_projects_and_reopens_portable_graph_facts() {
+    let wire = fixture("Owner");
+    crate::facts::tests::verify_type_fixture(&wire.bytes, Some(&wire.strings));
+}

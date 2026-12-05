@@ -5,6 +5,7 @@ import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.TypeDescriptor
 import java.io.DataInput
 import java.io.DataOutputStream
+import java.util.IdentityHashMap
 
 internal fun collectGraphMethodStrings(md: MethodDescriptor, dest: MutableSet<String>) {
     dest.add(md.declaringClass.className)
@@ -14,19 +15,36 @@ internal fun collectGraphMethodStrings(md: MethodDescriptor, dest: MutableSet<St
 }
 
 internal fun collectGraphValueStrings(values: List<Any?>, dest: MutableSet<String>) {
-    for (value in values) {
-        collectGraphValueString(value, dest)
+    val parents = ArrayDeque<Pair<List<*>, Iterator<*>>>()
+    val active = IdentityHashMap<List<*>, Boolean>()
+    fun enter(list: List<*>) {
+        require(active.put(list, true) == null) { "Cyclic legacy list" }
+        parents.addLast(list to list.iterator())
+    }
+    enter(values)
+    while (parents.isNotEmpty()) {
+        val (list, children) = parents.last()
+        if (children.hasNext()) {
+            val child = children.next()
+            if (child is List<*>) enter(child) else collectScalarString(child, dest)
+        } else {
+            parents.removeLast()
+            active.remove(list)
+        }
     }
 }
 
 internal fun collectGraphValueString(value: Any?, dest: MutableSet<String>) {
+    if (value is List<*>) collectGraphValueStrings(value, dest) else collectScalarString(value, dest)
+}
+
+private fun collectScalarString(value: Any?, dest: MutableSet<String>) {
     when (value) {
         is String -> dest.add(value)
         is EnumValueReference -> {
             dest.add(value.enumClass)
             dest.add(value.enumName)
         }
-        is List<*> -> value.forEach { collectGraphValueString(it, dest) }
         is Int,
         is Long,
         is Float,
@@ -53,71 +71,6 @@ internal fun readGraphMethodDescriptor(dis: DataInput, strings: StringTable): Me
     val returnType = TypeDescriptor(strings.get(dis.readInt()))
     return MethodDescriptor(className, name, params, returnType)
 }
-
-internal fun writeGraphValue(dos: DataOutputStream, value: Any?, strings: StringTable) {
-    when (value) {
-        is Int -> {
-            dos.writeByte(NodeSerializer.VAL_INT)
-            dos.writeInt(value)
-        }
-        is Long -> {
-            dos.writeByte(NodeSerializer.VAL_LONG)
-            dos.writeLong(value)
-        }
-        is String -> {
-            dos.writeByte(NodeSerializer.VAL_STRING)
-            dos.writeInt(strings.idOf(value))
-        }
-        is Float -> {
-            dos.writeByte(NodeSerializer.VAL_FLOAT)
-            dos.writeFloat(value)
-        }
-        is Double -> {
-            dos.writeByte(NodeSerializer.VAL_DOUBLE)
-            dos.writeDouble(value)
-        }
-        is Boolean -> {
-            dos.writeByte(NodeSerializer.VAL_BOOLEAN)
-            dos.writeBoolean(value)
-        }
-        null -> {
-            dos.writeByte(NodeSerializer.VAL_NULL)
-        }
-        is EnumValueReference -> {
-            dos.writeByte(NodeSerializer.VAL_ENUM_REF)
-            dos.writeInt(strings.idOf(value.enumClass))
-            dos.writeInt(strings.idOf(value.enumName))
-        }
-        is List<*> -> {
-            dos.writeByte(NodeSerializer.VAL_LIST)
-            dos.writeInt(value.size)
-            value.forEach { writeGraphValue(dos, it, strings) }
-        }
-        else -> {
-            dos.writeByte(NodeSerializer.VAL_STRING)
-            dos.writeInt(strings.idOf(value.toString()))
-        }
-    }
-}
-
-internal fun readGraphValue(dis: DataInput, strings: StringTable, formatVersion: Int): Any? =
-    when (dis.readByte().toInt()) {
-        NodeSerializer.VAL_INT -> dis.readInt()
-        NodeSerializer.VAL_LONG -> dis.readLong()
-        NodeSerializer.VAL_STRING -> strings.get(dis.readInt())
-        NodeSerializer.VAL_FLOAT -> dis.readFloat()
-        NodeSerializer.VAL_DOUBLE -> dis.readDouble()
-        NodeSerializer.VAL_BOOLEAN -> dis.readBoolean()
-        NodeSerializer.VAL_NULL -> null
-        NodeSerializer.VAL_ENUM_REF -> EnumValueReference(strings.get(dis.readInt()), strings.get(dis.readInt()))
-        NodeSerializer.VAL_LIST -> {
-            require(formatVersion >= NodeSerializer.TRANSITIONAL_FORMAT_VERSION) {
-                "Encountered list value in GraphStore format version $formatVersion. Re-save the graph with a current Graphite build."
-            }
-            List(dis.readInt()) { readGraphValue(dis, strings, formatVersion) }
-        }
-        else -> strings.get(dis.readInt()) // fallback
-    }
 
 internal fun readGraphAnnotationValue(dis: DataInput, strings: StringTable, formatVersion: Int): Any? {
     return if (formatVersion == NodeSerializer.LEGACY_FORMAT_VERSION) {

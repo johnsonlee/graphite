@@ -61,9 +61,28 @@ object GraphManifest {
     }
 
     /** Writes the manifest of every regular file in [dir]; the files must be complete. Returns the manifest written. */
-    fun write(dir: Path, attributes: Map<String, String> = emptyMap()): Manifest {
-        val names = Files.list(dir).use { paths -> paths.filter(Files::isRegularFile).map { it.fileName.toString() }.toList() }
-        val entries = names.filter { it != FILE_NAME }.sorted().associateWith { name -> describe(dir.resolve(name)) }
+    fun write(dir: Path, attributes: Map<String, String> = emptyMap()): Manifest =
+        writeVerified(dir, emptyMap(), attributes)
+
+    /** Reuse entries verified from the files of the same private, unpublished stage. */
+    internal fun writeVerified(
+        dir: Path, verified: Map<String, Entry>, attributes: Map<String, String> = emptyMap(),
+        describeUnsealed: (Path) -> Entry = ::describe
+    ): Manifest {
+        val names = Files.list(dir).use { paths ->
+            paths.filter(Files::isRegularFile).map { it.fileName.toString() }.toList()
+        }.filter { it != FILE_NAME }.sorted()
+        require(verified.isEmpty() || names.toHashSet().containsAll(verified.keys)) {
+            "A verified graph file is missing from the publication stage"
+        }
+        val entries = names.associateWith { name ->
+            val path = dir.resolve(name)
+            val entry = verified[name]
+            if (entry == null) describeUnsealed(path) else {
+                require(Files.size(path) == entry.size) { "A verified graph file changed size: $name" }
+                entry
+            }
+        }
         val all = linkedMapOf(PRODUCER to producer, STORAGE_FORMAT to CURRENT_STORAGE_FORMAT.toString())
         all.putAll(attributes)
         val text = render(all, entries)
@@ -74,7 +93,7 @@ object GraphManifest {
 
     /** The manifest of [dir], or null for a graph written before manifests existed. */
     fun read(dir: Path): Manifest? {
-        val path = dir.resolve(FILE_NAME)
+        val path = selectedGraphDirectory(dir).resolve(FILE_NAME)
         if (!Files.isRegularFile(path)) return null
         val bytes = Files.readAllBytes(path)
         return parse(bytes, path.toString())
@@ -141,7 +160,7 @@ object GraphManifest {
     fun checkSizes(dir: Path): Manifest? {
         val manifest = read(dir) ?: return null
         for ((name, entry) in manifest.entries) {
-            val path = dir.resolve(name)
+            val path = selectedGraphDirectory(dir).resolve(name)
             if (!Files.isRegularFile(path)) throw GraphIntegrityException("$path: listed in $FILE_NAME but missing")
             val size = Files.size(path)
             if (size != entry.size) {
@@ -159,7 +178,7 @@ object GraphManifest {
             return listOf(damaged.message.orEmpty())
         }
         return manifest?.entries?.mapNotNull { (name, entry) ->
-            val path = dir.resolve(name)
+            val path = selectedGraphDirectory(dir).resolve(name)
             when {
                 !Files.isRegularFile(path) -> "$name: missing"
                 else -> {
@@ -205,3 +224,6 @@ object GraphManifest {
 
     private fun sha256Hex(bytes: ByteArray): String = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
 }
+
+/** Select the currently published directory generation for a path-based inspection. */
+internal fun selectedGraphDirectory(dir: Path): Path = DirectoryGeneration.read(dir)?.locate(dir) ?: dir

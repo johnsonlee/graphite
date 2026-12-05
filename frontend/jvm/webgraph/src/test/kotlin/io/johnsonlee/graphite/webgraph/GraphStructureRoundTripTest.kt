@@ -19,6 +19,7 @@ import io.johnsonlee.graphite.graph.MethodPattern
 import io.johnsonlee.graphite.input.unavailableReason
 import java.io.Closeable
 import java.nio.file.Files
+import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -174,7 +175,7 @@ class GraphStructureRoundTripTest : GraphStoreTestFixture() {
         try {
             GraphStore.save(graph, dir)
 
-            assertTrue(Files.isRegularFile(dir.resolve("graph.resources")))
+            assertTrue(Files.isRegularFile(dir.graphFile("graph.resources")))
             assertEquals(emptyList(), GraphStore.load(dir).resources.list("**").toList())
         } finally {
             dir.toFile().deleteRecursively()
@@ -201,7 +202,7 @@ class GraphStructureRoundTripTest : GraphStoreTestFixture() {
         val dir = Files.createTempDirectory("webgraph-missing-resources-test")
         try {
             GraphStore.save(DefaultGraph.Builder().build(), dir)
-            Files.delete(dir.resolve("graph.resources"))
+            Files.delete(dir.graphFile("graph.resources"))
             unsealGraph(dir)
 
             val loaded = GraphStore.load(dir)
@@ -217,6 +218,37 @@ class GraphStructureRoundTripTest : GraphStoreTestFixture() {
             }
         } finally {
             dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `resaving a legacy graph keeps its resource inventory unavailable`() {
+        val root = Files.createTempDirectory("webgraph-legacy-resources")
+        try {
+            for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
+                assertMissingResourcesSurviveSave(root, mode)
+            }
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    private fun assertMissingResourcesSurviveSave(root: Path, mode: GraphStore.LoadMode) {
+        val source = root.resolve(mode.name)
+        val copy = root.resolve("${mode.name}-copy")
+        GraphStore.save(DefaultGraph.Builder().build(), source)
+        // This fixture predates both the resource inventory and the graph seal.
+        unsealGraph(source)
+        Files.delete(source.graphFile("graph.resources"))
+        GraphStore.openDataset(source, mode).use { snapshot ->
+            GraphStore.save(snapshot.graph, copy)
+            GraphStore.save(snapshot.graph, source)
+        }
+        for (saved in listOf(source, copy)) {
+            assertTrue(Files.notExists(saved.graphFile("graph.resources")), saved.toString())
+            GraphStore.openDataset(saved, mode).use { snapshot ->
+                assertTrue(snapshot.graph.resources.unavailableReason.orEmpty().contains("graph.resources"))
+            }
         }
     }
 

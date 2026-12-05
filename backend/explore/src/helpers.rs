@@ -57,278 +57,37 @@ fn put(map: &mut Map<String, J>, key: &str, value: J) {
     }
 }
 
-/// `nodeToMap(node)`.
-pub fn node_to_map(g: &Graph, node: &Node) -> J {
-    let mut m = Map::new();
-    let id = J::Number(Number::from(node.id as i64));
-    let s = |i: StrId| J::String(g.str(i).to_string());
-    match &node.kind {
-        NodeKind::CallSite { caller, callee, .. } => {
-            m.insert("type".into(), json!("CallSiteNode"));
-            m.insert("id".into(), id);
-            m.insert("caller".into(), json!(caller.signature(g.strings())));
-            m.insert("callee".into(), json!(callee.signature(g.strings())));
-            m.insert(
-                "label".into(),
-                json!(format!(
-                    "{}.{}",
-                    simple_name(g.str(callee.declaring_class)),
-                    g.str(callee.name)
-                )),
-            );
-        }
-        NodeKind::IntConstant(v) => {
-            m.insert("type".into(), json!("IntConstant"));
-            m.insert("id".into(), id);
-            m.insert("value".into(), json!(v));
-            m.insert("label".into(), json!(v.to_string()));
-        }
-        NodeKind::StringConstant(v) => {
-            m.insert("type".into(), json!("StringConstant"));
-            m.insert("id".into(), id);
-            m.insert("value".into(), s(*v));
-            m.insert("label".into(), json!(format!("\"{}\"", g.str(*v))));
-        }
-        NodeKind::EnumConstant {
-            enum_type,
-            enum_name,
-            ..
-        } => {
-            m.insert("type".into(), json!("EnumConstant"));
-            m.insert("id".into(), id);
-            m.insert("enumType".into(), s(*enum_type));
-            m.insert("enumName".into(), s(*enum_name));
-            m.insert(
-                "label".into(),
-                json!(format!(
-                    "{}.{}",
-                    simple_name(g.str(*enum_type)),
-                    g.str(*enum_name)
-                )),
-            );
-        }
-        NodeKind::LongConstant(v) => {
-            m.insert("type".into(), json!("LongConstant"));
-            m.insert("id".into(), id);
-            m.insert("value".into(), json!(v));
-            m.insert("label".into(), json!(format!("{v}L")));
-        }
-        NodeKind::FloatConstant(v) => {
-            m.insert("type".into(), json!("FloatConstant"));
-            m.insert("id".into(), id);
-            m.insert(
-                "value".into(),
-                Number::from_f64(*v as f64)
-                    .map(J::Number)
-                    .unwrap_or(J::Null),
-            );
-            m.insert(
-                "label".into(),
-                json!(format!(
-                    "{}f",
-                    graphite_cypher::semantics::java_float_to_string(*v)
-                )),
-            );
-        }
-        NodeKind::DoubleConstant(v) => {
-            m.insert("type".into(), json!("DoubleConstant"));
-            m.insert("id".into(), id);
-            m.insert(
-                "value".into(),
-                Number::from_f64(*v).map(J::Number).unwrap_or(J::Null),
-            );
-            m.insert(
-                "label".into(),
-                json!(format!(
-                    "{}d",
-                    graphite_cypher::semantics::java_double_to_string(*v)
-                )),
-            );
-        }
-        NodeKind::BooleanConstant(v) => {
-            m.insert("type".into(), json!("BooleanConstant"));
-            m.insert("id".into(), id);
-            m.insert("value".into(), json!(v));
-            m.insert("label".into(), json!(v.to_string()));
-        }
-        NodeKind::NullConstant => {
-            m.insert("type".into(), json!("NullConstant"));
-            m.insert("id".into(), id);
-            m.insert("label".into(), json!("null"));
-        }
-        NodeKind::ClassConstant(v) => {
-            m.insert("type".into(), json!("ClassConstant"));
-            m.insert("id".into(), id);
-            m.insert("value".into(), s(*v));
-            m.insert(
-                "label".into(),
-                json!(format!(
-                    "{}.class",
-                    simple_name(&class_literal_type_name(g.str(*v)))
-                )),
-            );
-        }
-        NodeKind::ResourceFile {
-            path,
-            source,
-            format,
-            profile,
-        } => {
-            m.insert("type".into(), json!("ResourceFileNode"));
-            m.insert("id".into(), id);
-            m.insert("path".into(), s(*path));
-            m.insert("source".into(), s(*source));
-            m.insert("format".into(), s(*format));
-            put(&mut m, "profile", profile.map(s).unwrap_or(J::Null));
-            m.insert("label".into(), s(*path));
-        }
-        NodeKind::ResourceValue {
-            path,
-            key,
-            value,
-            format,
-            profile,
-        } => {
-            m.insert("type".into(), json!("ResourceValueNode"));
-            m.insert("id".into(), id);
-            m.insert("path".into(), s(*path));
-            m.insert("key".into(), s(*key));
-            put(&mut m, "value", any_json(g, value));
-            m.insert("format".into(), s(*format));
-            put(&mut m, "profile", profile.map(s).unwrap_or(J::Null));
-            m.insert(
-                "label".into(),
-                json!(format!(
-                    "{}={}",
-                    g.str(*key),
-                    graphite_cypher::engine::props::any_to_kotlin_string(g, value)
-                )),
-            );
-        }
-        NodeKind::Field {
-            declaring_class,
-            name,
-            field_type,
-            ..
-        } => {
-            m.insert("type".into(), json!("FieldNode"));
-            m.insert("id".into(), id);
-            m.insert("class".into(), s(*declaring_class));
-            m.insert("name".into(), s(*name));
-            m.insert("fieldType".into(), s(*field_type));
-            m.insert(
-                "label".into(),
-                json!(format!(
-                    "{}.{}",
-                    simple_name(g.str(*declaring_class)),
-                    g.str(*name)
-                )),
-            );
-        }
-        NodeKind::Parameter {
-            index,
-            param_type,
-            method,
-        } => {
-            m.insert("type".into(), json!("ParameterNode"));
-            m.insert("id".into(), id);
-            m.insert("index".into(), json!(index));
-            m.insert("paramType".into(), s(*param_type));
-            m.insert("method".into(), json!(method.signature(g.strings())));
-            m.insert("label".into(), json!(format!("param#{index}")));
-        }
-        NodeKind::Return { method, .. } => {
-            m.insert("type".into(), json!("ReturnNode"));
-            m.insert("id".into(), id);
-            m.insert("method".into(), json!(method.signature(g.strings())));
-            m.insert("label".into(), json!("return"));
-        }
-        NodeKind::LocalVariable {
-            name,
-            var_type,
-            method,
-        } => {
-            m.insert("type".into(), json!("LocalVariable"));
-            m.insert("id".into(), id);
-            m.insert("name".into(), s(*name));
-            m.insert("varType".into(), s(*var_type));
-            m.insert("method".into(), json!(method.signature(g.strings())));
-            m.insert("label".into(), s(*name));
-        }
-        NodeKind::Annotation {
-            name,
-            class_name,
-            member_name,
-            values,
-        } => {
-            m.insert("type".into(), json!("AnnotationNode"));
-            m.insert("id".into(), id);
-            m.insert("name".into(), s(*name));
-            m.insert("class".into(), s(*class_name));
-            m.insert("member".into(), s(*member_name));
-            m.insert(
-                "label".into(),
-                json!(format!("@{}", simple_name(g.str(*name)))),
-            );
-            // Annotation attributes are merged in and may overwrite the keys above.
-            for (k, v) in values {
-                put(&mut m, g.str(*k), any_json(g, v));
-            }
-        }
-    }
-    if matches!(
-        node.kind,
-        NodeKind::Field { .. } | NodeKind::Parameter { .. } | NodeKind::Return { .. }
-    ) {
-        // Declared type projections contain only nulls, strings, lists and maps.
-        fn declared_json(v: &graphite_cypher::Value) -> J {
-            use graphite_cypher::Value;
-            match v {
-                Value::Str(s) => json!(s.as_ref()),
-                Value::List(items) => J::Array(items.iter().map(declared_json).collect()),
-                Value::Map(items) => J::Object(
-                    items
-                        .iter()
-                        .map(|(key, value)| (key.clone(), declared_json(value)))
-                        .collect(),
-                ),
-                _ => J::Null,
-            }
-        }
-        for key in ["generic_type", "type_info"] {
-            put(
-                &mut m,
-                key,
-                declared_json(&graphite_cypher::engine::props::node_property(g, node, key)),
-            );
-        }
-        // A table that failed to read is not a node without declarations: the detail says so
-        // beside the nulls instead of passing damaged declaration data off as absent metadata.
-        if let Some(error) = g.declared_types_error() {
-            put(&mut m, "declared_types_error", json!(error.to_string()));
-        }
-    }
-    J::Object(m)
-}
+mod generated;
+pub use generated::{edge_to_map, node_to_map};
 
-/// `edgeToMap(edge)`.
-pub fn edge_to_map(e: &Edge) -> J {
-    let mut m = Map::new();
-    m.insert("from".into(), J::Number(Number::from(e.from as i64)));
-    m.insert("to".into(), J::Number(Number::from(e.to as i64)));
-    m.insert("type".into(), J::String(e.rest_type().to_string()));
-    match e.family() {
-        EdgeFamily::Call => {
-            m.insert("virtual".into(), J::Bool(e.is_virtual()));
-            m.insert("dynamic".into(), J::Bool(e.is_dynamic()));
-        }
-        _ => {
-            if let Some(k) = e.kind_name() {
-                m.insert("kind".into(), J::String(k.to_string()));
-            }
+fn declared_fields(g: &Graph, node: &Node, m: &mut Map<String, J>) {
+    // Declared type projections contain only nulls, strings, lists and maps.
+    fn declared_json(v: &graphite_cypher::Value) -> J {
+        use graphite_cypher::Value;
+        match v {
+            Value::Str(s) => json!(s.as_ref()),
+            Value::List(items) => J::Array(items.iter().map(declared_json).collect()),
+            Value::Map(items) => J::Object(
+                items
+                    .iter()
+                    .map(|(key, value)| (key.clone(), declared_json(value)))
+                    .collect(),
+            ),
+            _ => J::Null,
         }
     }
-    J::Object(m)
+    for &key in generated::DECLARATION_KEYS {
+        put(
+            m,
+            key,
+            declared_json(&graphite_cypher::engine::props::node_property(g, node, key)),
+        );
+    }
+    // A table that failed to read is not a node without declarations: the detail says so
+    // beside the nulls instead of passing damaged declaration data off as absent metadata.
+    if let Some(error) = g.declared_types_error() {
+        put(m, "declared_types_error", json!(error.to_string()));
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -357,7 +116,12 @@ impl Direction {
 
 /// Depth-first subgraph expansion. Edges are recorded even when the target is already
 /// visited or the node cap has been reached, matching the Kotlin traversal.
-pub fn build_subgraph(g: &Graph, center: NodeId, depth: i64, direction: Direction) -> J {
+pub fn build_subgraph(
+    g: &Graph,
+    center: NodeId,
+    depth: i64,
+    direction: Direction,
+) -> Result<J, NodeReadError<std::convert::Infallible>> {
     let mut nodes: Vec<J> = Vec::new();
     let mut edges: Vec<J> = Vec::new();
     let mut visited: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
@@ -369,8 +133,8 @@ pub fn build_subgraph(g: &Graph, center: NodeId, depth: i64, direction: Directio
         &mut nodes,
         &mut edges,
         &mut visited,
-    );
-    json!({ "nodes": nodes, "edges": edges })
+    )?;
+    Ok(json!({ "nodes": nodes, "edges": edges }))
 }
 
 fn visit(
@@ -381,17 +145,17 @@ fn visit(
     nodes: &mut Vec<J>,
     edges: &mut Vec<J>,
     visited: &mut std::collections::HashSet<NodeId>,
-) {
+) -> Result<(), NodeReadError<std::convert::Infallible>> {
     if nodes.len() >= MAX_SUBGRAPH_NODES || !visited.insert(id) || remaining < 0 {
-        return;
+        return Ok(());
     }
-    let node = match g.node(id) {
+    let node = match g.checked_node(id, || Ok::<_, std::convert::Infallible>(()))? {
         Some(n) => n,
-        None => return,
+        None => return Ok(()),
     };
     nodes.push(node_to_map(g, &node));
     if remaining <= 0 {
-        return;
+        return Ok(());
     }
     if direction.outgoing() {
         for e in g.outgoing(id) {
@@ -399,7 +163,7 @@ fn visit(
                 break;
             }
             edges.push(edge_to_map(&e));
-            visit(g, e.to, remaining - 1, direction, nodes, edges, visited);
+            visit(g, e.to, remaining - 1, direction, nodes, edges, visited)?;
         }
     }
     if direction.incoming() {
@@ -408,13 +172,17 @@ fn visit(
                 break;
             }
             edges.push(edge_to_map(&e));
-            visit(g, e.from, remaining - 1, direction, nodes, edges, visited);
+            visit(g, e.from, remaining - 1, direction, nodes, edges, visited)?;
         }
     }
+    Ok(())
 }
 
 /// `/api/overview` — class nodes sized by call-site count, edges by call weight.
-pub fn build_class_overview(g: &Graph, limit: i64) -> J {
+pub fn build_class_overview(
+    g: &Graph,
+    limit: i64,
+) -> Result<J, graphite_storage::metadata::MetadataReadError> {
     let limit = limit.max(0) as usize;
     match g.class_overview.as_ref() {
         Some(o) => {
@@ -422,24 +190,19 @@ pub fn build_class_overview(g: &Graph, limit: i64) -> J {
                 .classes
                 .iter()
                 .take(limit)
-                .map(|(s, c)| (g.str(*s).to_string(), *c))
-                .collect();
+                .map(|(s, c)| Ok((g.metadata_string(*s)?.to_string(), *c)))
+                .collect::<Result<_, graphite_storage::metadata::MetadataReadError>>()?;
             let top: std::collections::HashSet<&str> =
                 classes.iter().map(|(c, _)| c.as_str()).collect();
-            let edges: Vec<J> = o
-                .edges
-                .iter()
-                .filter_map(|(from, to, count)| {
-                    let f = g.str(*from);
-                    let t = g.str(*to);
-                    if top.contains(f) && top.contains(t) {
-                        Some(json!({"from": f, "to": t, "type": "Call", "weight": count}))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            overview_json(classes, edges)
+            let mut edges = Vec::new();
+            for (from, to, count) in &o.edges {
+                let f = g.metadata_string(*from)?;
+                let t = g.metadata_string(*to)?;
+                if top.contains(f) && top.contains(t) {
+                    edges.push(json!({"from": f, "to": t, "type": "Call", "weight": count}));
+                }
+            }
+            Ok(overview_json(classes, edges))
         }
         None => build_class_overview_from_call_sites(g, limit),
     }
@@ -461,7 +224,10 @@ fn overview_json(classes: Vec<(String, i32)>, edges: Vec<J>) -> J {
     json!({ "nodes": nodes, "edges": edges })
 }
 
-fn build_class_overview_from_call_sites(g: &Graph, limit: usize) -> J {
+fn build_class_overview_from_call_sites(
+    g: &Graph,
+    limit: usize,
+) -> Result<J, graphite_storage::metadata::MetadataReadError> {
     use std::collections::HashMap;
     let mut class_counts: HashMap<String, i32> = HashMap::new();
     let mut edge_counts: HashMap<(String, String), i32> = HashMap::new();
@@ -470,10 +236,21 @@ fn build_class_overview_from_call_sites(g: &Graph, limit: usize) -> J {
         .iter()
         .take(MAX_OVERVIEW_CALL_SITES)
     {
-        let s = match g.call_site_strings(id) {
-            Some(s) => s,
-            None => continue,
+        let missing = || NodeReadError::Invalid {
+            node: Some(id),
+            reason: "overview posting references a missing node".into(),
         };
+        let tag = g
+            .checked_endpoint_kind(id, || Ok(()), || Ok(()))?
+            .ok_or_else(missing)?;
+        // A historical posting may refer to a replacement of another kind.
+        if tag != TAG_CALL_SITE_NODE {
+            continue;
+        }
+        if !g.validate_node_record(id, || Ok(()))? {
+            return Err(missing());
+        }
+        let s = g.call_site_strings(id).ok_or_else(missing)?;
         let caller = g.str(s.caller_class).to_string();
         let callee = g.str(s.callee_class).to_string();
         increment_bounded(&mut class_counts, caller.clone(), MAX_OVERVIEW_CLASSES);
@@ -495,7 +272,7 @@ fn build_class_overview_from_call_sites(g: &Graph, limit: usize) -> J {
         .into_iter()
         .map(|((f, t), c)| json!({"from": f, "to": t, "type": "Call", "weight": c}))
         .collect();
-    overview_json(classes, edges)
+    Ok(overview_json(classes, edges))
 }
 
 /// Only add a new key while under the cap; existing keys always increment.

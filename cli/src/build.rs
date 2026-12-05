@@ -524,7 +524,23 @@ fn run_selected(env: &Env, args: &[OsString]) -> i32 {
             return 2;
         }
     };
-    let (choice, args) = match select_frontend(args) {
+    let forwarded = match crate::build_native::route(args) {
+        Ok(crate::build_native::Route::Native(format, native_args)) => {
+            return match crate::build_native::run(format, &native_args) {
+                Ok(()) => 0,
+                Err(reason) => {
+                    eprintln!("Error: {reason}");
+                    1
+                }
+            }
+        }
+        Ok(crate::build_native::Route::Existing(forwarded)) => forwarded,
+        Err(reason) => {
+            eprintln!("Error: {reason}");
+            return 2;
+        }
+    };
+    let (choice, args) = match select_frontend(&forwarded) {
         Ok(selected) => selected,
         Err((code, message)) => {
             eprintln!("Error: {message}");

@@ -9,7 +9,9 @@ permissions:
 
 concurrency:
   group: benchmark-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  # Keep a running measurement's evidence while independent correctness fixes
+  # reach CI. GitHub retains only the newest pending run in this group.
+  cancel-in-progress: false
 
 jobs:
   harness:
@@ -25,6 +27,8 @@ jobs:
         ref: ${{ github.event.pull_request.head.sha }}
         fetch-depth: 0
         persist-credentials: false
+    - name: Test the workflow's JMH progress observer
+      run: python3 .github/scripts/test_benchmark_progress.py
     - name: Resolve product ancestry and trusted controller source
       id: sources
       env:
@@ -150,6 +154,51 @@ jobs:
       run: |
         df -h .
         chmod +x controller/graphite-benchmark
+        # The controller keeps JMH output in files. Relay its phase markers only.
+        python3 - "$$" <<'PYTHON' &
+        import os
+        from pathlib import Path
+        import signal
+        import sys
+        import time
+
+        parent = int(sys.argv[1])
+        stopping = False
+        def stop(signum, frame):
+            global stopping
+            stopping = True
+        signal.signal(signal.SIGTERM, stop)
+
+        def markers(arm):
+            path = Path("benchmark-run/results/frontend") / arm / "jmh.stdout.log"
+            while not path.is_file():
+                yield
+            with path.open("rb") as log:
+                partial = b""
+                while True:
+                    for chunk in iter(lambda: log.read(65536), b""):
+                        lines = chunk.split(b"\n")
+                        tail = lines.pop()
+                        for line in lines:
+                            if partial is not None:
+                                line = partial + line
+                                if len(line) <= 4096 and line.startswith((b"# Benchmark:", b"# Parameters:")):
+                                    print(f"[frontend/{arm}] {line.decode(errors='replace')}", flush=True)
+                            partial = b""
+                        if partial is not None:
+                            partial = partial + tail if len(partial) + len(tail) <= 4096 else None
+                    yield
+
+        streams = [markers(arm) for arm in ("base", "head")]
+        while True:
+            for stream in streams:
+                next(stream)
+            if stopping or os.getppid() != parent:
+                break
+            time.sleep(2)
+        PYTHON
+        observer=$!
+        trap 'kill "$observer" 2>/dev/null || :; wait "$observer" 2>/dev/null || :' EXIT
         controller/graphite-benchmark run \
           --base-source base --head-source head --harness-source trusted \
           --output benchmark-run

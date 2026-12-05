@@ -1,6 +1,9 @@
 package io.johnsonlee.graphite.webgraph
 
+import io.johnsonlee.graphite.core.LegacySidecarLayout
+
 import io.johnsonlee.graphite.core.BranchScope
+import io.johnsonlee.graphite.core.LegacyNodeTags
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import java.io.DataInput
@@ -41,8 +44,10 @@ internal fun encodeBranchDefinitions(branchScopes: List<BranchScopeData>, localD
     buffer.position(NodeSerializer.BRANCH_DEFINITIONS_PREAMBLE_BYTES)
     buffer.putInt(branchScopes.size)
     for (scope in branchScopes) {
+        // BEGIN generated sidecar sides-write
         putPackedDefinitions(buffer, scope.trueDefinitions)
         putPackedDefinitions(buffer, scope.falseDefinitions)
+        // END generated sidecar sides-write
     }
     buffer.putInt(localDefinitions.size)
     for (localId in localDefinitions.keys.sorted()) {
@@ -176,7 +181,13 @@ private fun decodePayloadFields(
         return DecodedBranchDefinitions.rejected("does not match ($scopeCount branch scopes, metadata has $expectedScopeCount)")
     }
     val scopes = ArrayList<Pair<IntArray, IntArray>>(scopeCount)
-    repeat(scopeCount) { scopes += validator.readSide(buffer) to validator.readSide(buffer) }
+    // BEGIN generated sidecar sides-read
+    repeat(scopeCount) {
+        val yes = validator.readSide(buffer)
+        val no = validator.readSide(buffer)
+        scopes += yes to no
+    }
+    // END generated sidecar sides-read
     val localCount = buffer.getInt()
     val maxLocals = minOf(nodeCount, buffer.remaining() / (2 * Int.SIZE_BYTES))
     require(localCount >= 0 && localCount <= maxLocals) { "invalid local count $localCount" }
@@ -198,12 +209,12 @@ private fun decodePayloadFields(
 private class DefinitionValidator(private val nodeTags: BranchDefinitionNodeTags) {
     private val constants = IntOpenHashSet()
 
-    fun isLocal(nodeId: Int): Boolean = nodeTags.tagOf(nodeId) == NodeSerializer.TAG_LOCAL_VARIABLE
+    fun isLocal(nodeId: Int): Boolean = nodeTags.tagOf(nodeId) == LegacyNodeTags.TAG_LOCAL_VARIABLE
 
     private fun isConstant(nodeId: Int): Boolean {
         if (nodeId == BranchScope.NO_CONSTANT || constants.contains(nodeId)) return true
         val tag = nodeTags.tagOf(nodeId)
-        val constant = tag in NodeSerializer.TAG_INT_CONSTANT..NodeSerializer.TAG_ENUM_CONSTANT || tag == NodeSerializer.TAG_CLASS_CONSTANT
+        val constant = LegacyNodeTags.isConstant(tag)
         return constant && constants.add(nodeId)
     }
 
@@ -219,11 +230,11 @@ private class DefinitionValidator(private val nodeTags: BranchDefinitionNodeTags
         var base = 0
         var previousOrdinal = -1
         while (base < packed.size) {
-            val ordinal = packed[base]
+            val ordinal = packed[base + LegacySidecarLayout.WRITE_STATEMENT_ORDINAL]
             require(
                 ordinal >= 0 &&
-                    (tableLocal == NodeSerializer.NO_NODE || packed[base + 1] == tableLocal) &&
-                    isConstant(packed[base + 2])) {
+                    (tableLocal == NodeSerializer.NO_NODE || packed[base + LegacySidecarLayout.WRITE_LOCAL] == tableLocal) &&
+                    isConstant(packed[base + LegacySidecarLayout.WRITE_CONSTANT])) {
                     "invalid definition ${describe(packed, base)} in $where"
                 }
             require(ordinal > previousOrdinal) { "unordered definitions in $where" }
@@ -251,8 +262,8 @@ private class DefinitionValidator(private val nodeTags: BranchDefinitionNodeTags
         var trueBase = 0
         var falseBase = 0
         while (trueBase < trueSide.size && falseBase < falseSide.size) {
-            val trueOrdinal = trueSide[trueBase]
-            val falseOrdinal = falseSide[falseBase]
+            val trueOrdinal = trueSide[trueBase + LegacySidecarLayout.WRITE_STATEMENT_ORDINAL]
+            val falseOrdinal = falseSide[falseBase + LegacySidecarLayout.WRITE_STATEMENT_ORDINAL]
             require(trueOrdinal != falseOrdinal) { "definition ${describe(trueSide, trueBase)} is on both sides of a scope" }
             if (trueOrdinal < falseOrdinal) trueBase += BranchScope.DEFINITION_STRIDE else falseBase += BranchScope.DEFINITION_STRIDE
         }
@@ -261,12 +272,12 @@ private class DefinitionValidator(private val nodeTags: BranchDefinitionNodeTags
     private fun checkSideAgainstTables(side: IntArray, locals: Int2ObjectOpenHashMap<IntArray>, referenced: IntOpenHashSet) {
         var base = 0
         while (base < side.size) {
-            val local = side[base + 1]
+            val local = side[base + LegacySidecarLayout.WRITE_LOCAL]
             val table = locals.get(local)
             require(table != null) { "side definition ${describe(side, base)} has no table" }
             referenced.add(local)
-            val index = indexOfOrdinal(table, side[base])
-            require(index >= 0 && table[index + 2] == side[base + 2]) {
+            val index = indexOfOrdinal(table, side[base + LegacySidecarLayout.WRITE_STATEMENT_ORDINAL])
+            require(index >= 0 && table[index + LegacySidecarLayout.WRITE_CONSTANT] == side[base + LegacySidecarLayout.WRITE_CONSTANT]) {
                 "side definition ${describe(side, base)} is not in the table of local $local"
             }
             base += BranchScope.DEFINITION_STRIDE
@@ -279,7 +290,7 @@ private class DefinitionValidator(private val nodeTags: BranchDefinitionNodeTags
         var high = table.size / BranchScope.DEFINITION_STRIDE - 1
         while (low <= high) {
             val mid = (low + high) ushr 1
-            val candidate = table[mid * BranchScope.DEFINITION_STRIDE]
+            val candidate = table[mid * BranchScope.DEFINITION_STRIDE + LegacySidecarLayout.WRITE_STATEMENT_ORDINAL]
             when {
                 candidate < ordinal -> low = mid + 1
                 candidate > ordinal -> high = mid - 1
@@ -297,5 +308,10 @@ private class DefinitionValidator(private val nodeTags: BranchDefinitionNodeTags
         return IntArray(count * BranchScope.DEFINITION_STRIDE) { buffer.getInt() }
     }
 
-    private fun describe(packed: IntArray, base: Int): String = "[${packed[base]}, ${packed[base + 1]}, ${packed[base + 2]}]"
+    private fun describe(packed: IntArray, base: Int): String {
+        val ordinal = packed[base + LegacySidecarLayout.WRITE_STATEMENT_ORDINAL]
+        val local = packed[base + LegacySidecarLayout.WRITE_LOCAL]
+        val constant = packed[base + LegacySidecarLayout.WRITE_CONSTANT]
+        return "[$ordinal, $local, $constant]"
+    }
 }
