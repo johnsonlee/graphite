@@ -17,7 +17,7 @@
 | 真实系统输入 | 累计候选 `8f95403` 将 PetClinic 3.4.1 的 8 个 Spring Boot JAR 重新构建为独立的图。原生 CLI、HTTP 和 MCP 根据随包路由配置，验证了从网关请求到 `OwnerResource.findAll()` 的一个有源码证据的候选。HTTP 和 MCP 在绑定 11 个快照时结果一致。影响查询找到一个可能的调用点，因覆盖范围不完整，精确数量未知。缺少客户服务依赖时返回 HTTP 400，私有副本发生等长损坏时返回 500，两种错误均无部分结果。恢复字节后，返回原有完整结果。[当前证据](cross-graph-cypher-optimization-attempts.md#verification-196--repeat-public-format-and-system-handoffs-on-the-integrated-candidate-2026-12-05) 独立的有限混合负载中，24 次跨图 Cypher 查询全部完成，系统事实通道返回 24 次完整结果和 48 次限流响应。[混合负载证据](cross-graph-cypher-optimization-attempts.md#verification-198--check-mixed-system-facts-and-cypher-behavior-under-petclinic-load-2026-12-05) |
 | IR trailer | 事实计数使用字段 6，字段 4 承载 completeness。移除预发布事实计数别名的本地版本通过 21 项 JVM IR 测试及 Detekt，以及七项 Swift 6.1.3 IRWriter 测试。当前 Apple 前端产物用 `63663c53` 的两套消费者完成 AcmeShop 目录和归档交接，保留了 13 类事实、244 条记录。Dispatch 完整性查询在两套运行时均返回预期的十条调用记录和一条方法记录。 |
 | 旧读取器兼容性 | 已复现安装的 Rust 2.18 对版本 3 产物的遗漏。新建／导入及普通重新序列化的图现使用共享格式 4；实际安装的 Rust／JVM 2.18 均明确拒绝两种当前写入器的产物。当前读取器保留全部三个类型化常量。历史事实快照保留原字节和格式，不等于迁移，仍具有历史读取器限制。 |
-| 性能／资源 | 确切原生版本 `242a9ea` 的 73 项首访和并发延迟检查均通过。经进程计数确认缓存匹配的两轮加载均达标。使用独立副本首次读盘时，观测到的 AB 轮通过，BA 轮超过 5% 加载耗时上限。CPU 和峰值 RSS 均达标。[实测数据](#当前本机-64-图性能) |
+| 性能／资源 | 确切原生版本 `0a878fa` 对照 main `b197eef15`，两轮首次读盘和两轮经观测确认缓存匹配的 64 图对照均通过。73 项首访和并发 p50/p95 检查均通过。加载、首访和压力阶段的耗时均达标，各阶段也均满足 CPU 和峰值 RSS 的独立限制。[实测数据](#当前本机-64-图性能) |
 | 事实 API | 使用相同的 64 个已保存图对照上一候选时，原生 `8f95403` 的 inventory 与完整两页查询 p50、p95 在两轮均下降。该负载下，两项操作的 p95 分别下降 65–100 和 124–309 毫秒。已核对完整响应内容、超时恢复和超载限流行为。[事实 API 证据](cross-graph-cypher-optimization-attempts.md#attempt-194--reduce-fact-snapshot-binding-time-in-the-64-graph-api-2026-12-05) |
 | 构建／保存 | JVM `19def08` 在本机 macOS arm64 上与 main `b197eef15` 完成两轮对照，均满足 CPU 和峰值 RSS 各自的 5% 上限。两侧使用相同的 4 GiB G1 JVM，完成同一批 64 个真实图的构建、保存和映射回读，并与各自的参考产物逐字节一致。AB 的 CPU 为 330.103 → 329.424 秒（−0.679 秒，−0.21%），BA 为 328.664 → 343.498 秒（+14.834 秒，+4.51%）。AB 的峰值 RSS 为 2,992,013,312 → 2,713,862,144 字节（−278,151,168，−9.30%），BA 为 2,834,726,912 → 2,820,161,536 字节（−14,565,376，−0.51%）。AB 耗时为 230.112 → 227.506 秒，BA 为 227.530 → 232.112 秒。两轮的耗时变化方向相反。[累计证据](cross-graph-cypher-optimization-attempts.md#attempt-216--validate-common-ascii-identifiers-in-one-pass-2026-12-05) |
 | 输入持久化交接 | JVM 和原生 `8f95403` 通过八项 JVM 输入与六项原生二进制输入测试，无跳过。使用真实 PetClinic 类文件时，JAR、WAR 和类目录三种布局均保留同样的 15 项类声明和 92 项方法声明。Web 和 Swift 的交接结果与独立的类型化事实清单一致。两个查询引擎对历史 Signal 图的计数一致。隔离的字段演进演练通过双向存储验证。[当前证据](cross-graph-cypher-optimization-attempts.md#verification-196--repeat-public-format-and-system-handoffs-on-the-integrated-candidate-2026-12-05) 本地工具链编译出的 ELF、Mach-O 和 IPA 样例也通过了独立核对，并可在同一次分页请求中跨格式查询。[原生工具链证据](cross-graph-cypher-optimization-attempts.md#verification-203--preserve-actual-native-toolchain-output-across-a-shared-query-2026-12-05) 当前 JVM 的 APK 输出也通过了原生目录／归档交接。[Android 证据](#android-生产-cli-交接) |
@@ -27,6 +27,19 @@
 第 104–106 次尝试均未证明预期的增量收益，已撤回。第 106 次尝试通过 780 项受影响测试；唯一一轮固定 all64/C4 对照的 16 份完整类型化响应及控制检查均通过，但 CPU 分别从 4.62 升到 4.66 秒、从 4.52 升到 5.22 秒，第一组慢查询的改善在第二组反转。校验扫描实现已精确恢复到 `14ef39fec`。全部观察及限制保留在[优化历史](cross-graph-cypher-optimization-attempts.md)中。这不代表性能恢复；相对已接受基线的上限及未通过项保持不变。
 
 ### 当前本机 64 图性能
+
+本机 macOS arm64 对照确切原生版本 `0a878fa` 和 main `b197eef15`，两侧加载用同一批 64 个真实分片构建的图。每轮使用 8 个 Rayon worker 和 4 路并发请求。八项正确性和稳定性检查均通过；审计逐轮核对了 9,198 份完整 HTTP 响应，每个请求实际使用 64 个图 ID。加载计时以读完注册就绪响应为边界。加载、首访和压力阶段的耗时、CPU 和峰值 RSS 均达标。
+
+| 缓存条件 | 顺序 | Main，毫秒 | 候选，毫秒 | 变化，毫秒 | 加载耗时 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 独立 APFS 副本的首次读取 | AB | 4,011.617 | 3,464.922 | −546.695 | 通过 |
+| 独立 APFS 副本的首次读取 | BA | 3,970.505 | 3,555.140 | −415.365 | 通过 |
+| 两侧均命中缓存 | AB | 2,711.110 | 2,302.133 | −408.976 | 通过 |
+| 两侧均命中缓存 | BA | 2,725.962 | 2,316.600 | −409.362 | 通过 |
+
+候选按组件清单顺序将启动指纹计算分成两组。两组沿用逐文件定位读取和哈希逻辑，64 张图的公开指纹与确切父版本逐一一致。此前同步启动时的预读仍生效。Storage 和 Explore 的 605 项库测试通过，另有 1 项夹具测试被忽略；两个模块的全目标 Clippy 均通过。原始响应、独立审计、缓存计数和可执行文件摘要位于 `/private/tmp/graphite-macos-real64-11e/parallel-fingerprint.W2wlFt/`。
+
+### 此前的本机预读结果
 
 本机 macOS arm64 对照确切原生版本 `242a9ea` 和 main `b197eef15`，使用相同的 64 个真实输入分片、8 个 Rayon worker 和 4 路并发请求。每轮 AB 和 BA 均通过八项正确性和稳定性检查。独立审计逐轮核对了 9,198 份完整响应，并确认每个请求实际使用 64 个图 ID。首次查询阶段和压力阶段的整体耗时均通过。加载计时以读完注册就绪响应为边界。
 
