@@ -522,6 +522,54 @@ impl DirectorySnapshot {
         }
         Ok(())
     }
+    #[cfg(target_os = "macos")]
+    pub(super) fn advise_fact_reads(&self) {
+        use std::os::fd::AsRawFd;
+
+        const F_RDADVISE: i32 = 44;
+        const MIN_FILE_BYTES: u64 = 64 * 1024;
+        const MAX_ADVISE_BYTES: u64 = 8 * 1024 * 1024;
+
+        #[repr(C)]
+        struct ReadAdvice {
+            offset: i64,
+            count: i32,
+        }
+
+        extern "C" {
+            fn fcntl(fd: i32, command: i32, ...) -> i32;
+        }
+
+        if self.query.is_some() {
+            return;
+        }
+        let mut remaining = MAX_ADVISE_BYTES;
+        for entry in self.entries.values() {
+            let Backing::File(file) = &entry.backing else {
+                continue;
+            };
+            if !entry.fingerprinted || remaining == 0 {
+                continue;
+            }
+            let Ok(metadata) = file.metadata() else {
+                continue;
+            };
+            if metadata.len() < MIN_FILE_BYTES {
+                continue;
+            }
+            let count = remaining.min(metadata.len());
+            let advice = ReadAdvice {
+                offset: 0,
+                count: count as i32,
+            };
+            // SAFETY: this Darwin fcntl command takes a pointer to a read
+            // advice structure. The fd and structure are valid for this call.
+            if unsafe { fcntl(file.as_raw_fd(), F_RDADVISE, &advice as *const ReadAdvice) } == 0 {
+                remaining -= count;
+            }
+        }
+    }
+
     pub(super) fn fingerprint(&self) -> io::Result<String> {
         if let Some(query) = &self.query {
             return Err(query.physical_error());

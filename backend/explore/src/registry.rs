@@ -244,7 +244,12 @@ impl GraphRegistry {
         }
         let mode = mode.unwrap_or(self.default_mode);
         // Load before taking the lock so a slow load never blocks readers.
-        let graph = Graph::load(&resolved).map_err(|e| e.to_string())?;
+        let graph = if cancel.is_none() {
+            Graph::load_for_fingerprinting(&resolved)
+        } else {
+            Graph::load(&resolved)
+        }
+        .map_err(|e| e.to_string())?;
         let stats = GraphStats::of(&graph);
         // Hashes every file once per load; what `graphite_graph_info` reports.
         let fingerprint = graph.source().fingerprint().ok();

@@ -105,6 +105,13 @@ impl GraphSource {
         read(self)
     }
 
+    pub(crate) fn advise_fact_reads(&self) {
+        #[cfg(target_os = "macos")]
+        if let Self::CapturedDirectory(directory) = self {
+            directory.advise_fact_reads();
+        }
+    }
+
     pub fn fingerprint(&self) -> Result<String, ContainerError> {
         match self {
             Self::CapturedDirectory(d) => d

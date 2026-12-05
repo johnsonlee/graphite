@@ -338,7 +338,22 @@ impl Graph {
     }
     /// Load and retain a single publication, including files needed by lazy reads.
     pub fn load_source(source: GraphSource) -> Result<Graph, GraphError> {
+        Self::load_source_with_read_advice(source, false)
+    }
+
+    /// Load a graph whose captured files will be fingerprinted at startup.
+    pub fn load_for_fingerprinting(path: &Path) -> Result<Graph, GraphError> {
+        Self::load_source_with_read_advice(GraphSource::open(path)?, true)
+    }
+
+    fn load_source_with_read_advice(
+        source: GraphSource,
+        advise_fact_reads: bool,
+    ) -> Result<Graph, GraphError> {
         let src = source.into_query_source()?;
+        if advise_fact_reads {
+            src.advise_fact_reads();
+        }
         let dir = src.location().to_owned();
         // Before anything is decoded: a file the manifest lists at another size is not the
         // file that was saved, and decoding it would answer from the wrong bytes.
