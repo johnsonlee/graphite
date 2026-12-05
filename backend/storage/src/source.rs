@@ -113,9 +113,18 @@ impl GraphSource {
     }
 
     pub fn fingerprint(&self) -> Result<String, ContainerError> {
+        self.fingerprint_with_parallel(false)
+    }
+
+    /// Fingerprint a startup directory using bounded parallel component reads.
+    pub fn fingerprint_for_startup(&self) -> Result<String, ContainerError> {
+        self.fingerprint_with_parallel(true)
+    }
+
+    fn fingerprint_with_parallel(&self, parallel: bool) -> Result<String, ContainerError> {
         match self {
             Self::CapturedDirectory(d) => d
-                .fingerprint()
+                .fingerprint(parallel)
                 .map_err(|e| ContainerError::Io(d.path.display().to_string(), e)),
             Self::Container(c) => Ok(c.fingerprint().unwrap_or_else(|| c.file_sha256())),
             Self::Dir(p) => crate::container::fingerprint_of(p),

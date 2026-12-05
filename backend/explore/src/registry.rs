@@ -252,7 +252,12 @@ impl GraphRegistry {
         .map_err(|e| e.to_string())?;
         let stats = GraphStats::of(&graph);
         // Hashes every file once per load; what `graphite_graph_info` reports.
-        let fingerprint = graph.source().fingerprint().ok();
+        let fingerprint = if cancel.is_none() {
+            graph.source().fingerprint_for_startup()
+        } else {
+            graph.source().fingerprint()
+        }
+        .ok();
         let (graph, adjacency) = CheckedAdjacency::prepare_registration(&id, graph, cancel)
             .map_err(|error| error.to_string())?;
         let served = Arc::new(ServedGraph {

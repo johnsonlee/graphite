@@ -250,7 +250,7 @@ mod unix {
             let output = root.path().join("copy");
             assert!(snapshot.copy_to(&output).is_err());
             assert!(!output.exists());
-            assert!(snapshot.fingerprint().is_err());
+            assert!(snapshot.fingerprint(false).is_err());
             fs::rename(&path, root.path().join("retired")).unwrap();
             graph(&path, 99);
             assert_eq!(

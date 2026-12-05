@@ -570,30 +570,73 @@ impl DirectorySnapshot {
         }
     }
 
-    pub(super) fn fingerprint(&self) -> io::Result<String> {
+    pub(super) fn fingerprint(&self, parallel: bool) -> io::Result<String> {
         if let Some(query) = &self.query {
             return Err(query.physical_error());
         }
-        let mut manifest = Manifest::default();
-        for (name, entry) in &self.entries {
-            if !entry.fingerprinted || name == MANIFEST_NAME {
-                continue;
+        let selected = self
+            .entries
+            .iter()
+            .filter(|(name, entry)| entry.fingerprinted && name.as_str() != MANIFEST_NAME);
+        let manifest = if parallel && rayon::current_num_threads() > 1 {
+            let weighted: Vec<_> = selected
+                .map(|(name, entry)| (name, entry, entry.backing.size().unwrap_or(0)))
+                .collect();
+            let total = weighted
+                .iter()
+                .fold(0u64, |total, (_, _, size)| total.saturating_add(*size));
+            let split = if total >= 4 * COPY_BUFFER_BYTES as u64 {
+                let mut bytes_left = 0u64;
+                weighted.iter().take(weighted.len().saturating_sub(1)).enumerate()
+                    .map(|(index, (_, _, size))| {
+                        bytes_left = bytes_left.saturating_add(*size);
+                        (index + 1, total.abs_diff(bytes_left.saturating_mul(2)))
+                    })
+                    .min_by_key(|&(_, imbalance)| imbalance)
+                    .map(|(index, _)| index)
+            } else {
+                None
+            };
+            if let Some(split) = split {
+                let (left, right) = weighted.split_at(split);
+                let (left, right) = rayon::join(
+                    || digest_components(left.iter().map(|&(name, entry, _)| (name, entry))),
+                    || digest_components(right.iter().map(|&(name, entry, _)| (name, entry))),
+                );
+                // A contiguous split preserves the first error in component order.
+                let mut left = left?;
+                left.entries.extend(right?.entries);
+                left
+            } else {
+                digest_components(weighted.into_iter().map(|(name, entry, _)| (name, entry)))?
             }
-            let mut sha = ComponentDigest::new()?;
-            let size = entry.backing.copy_to(&mut sha)?;
-            manifest.entries.insert(
-                name.clone(),
-                ManifestEntry {
-                    size,
-                    sha256: crate::container::hex(&sha.finish()?),
-                },
-            );
-        }
+        } else {
+            digest_components(selected)?
+        };
         Ok(crate::container::hex(&Sha256::digest(
             manifest.render().as_bytes(),
         )))
     }
 }
+
+fn digest_components<'a>(
+    entries: impl Iterator<Item = (&'a String, &'a Entry)>,
+) -> io::Result<Manifest> {
+    let mut manifest = Manifest::default();
+    for (name, entry) in entries {
+        let mut sha = ComponentDigest::new()?;
+        let size = entry.backing.copy_to(&mut sha)?;
+        manifest.entries.insert(
+            name.clone(),
+            ManifestEntry {
+                size,
+                sha256: crate::container::hex(&sha.finish()?),
+            },
+        );
+    }
+    Ok(manifest)
+}
+
 fn changed() -> io::Error {
     io::Error::new(
         io::ErrorKind::Interrupted,
@@ -627,8 +670,14 @@ mod tests {
         use std::io::{Seek, SeekFrom};
         let mut shared = &**file;
         shared.seek(SeekFrom::Start(19)).unwrap();
-        assert_eq!(snapshot.fingerprint().unwrap(), expected);
-        assert_eq!(snapshot.fingerprint().unwrap(), expected);
+        assert_eq!(snapshot.fingerprint(false).unwrap(), expected);
+        assert_eq!(snapshot.fingerprint(false).unwrap(), expected);
+        assert_eq!(shared.stream_position().unwrap(), 19);
+        let workers = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        assert_eq!(
+            workers.install(|| snapshot.fingerprint(true)).unwrap(),
+            expected,
+        );
         assert_eq!(shared.stream_position().unwrap(), 19);
         let copied = root.path().join("copied");
         snapshot.copy_to(&copied).unwrap();
@@ -646,8 +695,32 @@ mod tests {
         std::fs::create_dir(&graph).unwrap();
         std::fs::write(graph.join("graph.metadata"), b"replacement").unwrap();
         std::fs::write(graph.join("graph.facts.future-extension"), b"replacement").unwrap();
-        assert_eq!(snapshot.fingerprint().unwrap(), expected);
+        assert_eq!(snapshot.fingerprint(false).unwrap(), expected);
+        assert_eq!(workers.install(|| snapshot.fingerprint(true)).unwrap(), expected);
         assert_eq!(shared.stream_position().unwrap(), 19);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parallel_fingerprint_reports_the_first_component_error() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("graph.a");
+        let second = root.path().join("graph.facts.z");
+        let first_handle = File::create(&first).unwrap();
+        first_handle.set_len(3 * COPY_BUFFER_BYTES as u64).unwrap();
+        let second_handle = File::create(&second).unwrap();
+        second_handle.set_len(3 * COPY_BUFFER_BYTES as u64).unwrap();
+        let mut snapshot = DirectorySnapshot::capture(root.path()).unwrap();
+
+        first_handle.set_len(1).unwrap();
+        snapshot.entries.get_mut("graph.facts.z").unwrap().backing =
+            Backing::File(Arc::new(second_handle));
+        let workers = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let serial = snapshot.fingerprint(false).unwrap_err();
+        let parallel = workers.install(|| snapshot.fingerprint(true)).unwrap_err();
+        assert_eq!(serial.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(parallel.kind(), serial.kind());
+        assert_eq!(parallel.to_string(), serial.to_string());
     }
 
     #[cfg(unix)]
@@ -772,7 +845,7 @@ mod tests {
         std::fs::write(graph.join("graph.nodeoffsets"), b"new offsets").unwrap();
         std::fs::write(graph.join("graph.metadata"), b"new metadata").unwrap();
         std::fs::remove_dir_all(root.path().join("retired")).unwrap();
-        assert_eq!(snapshot.fingerprint().unwrap(), expected);
+        assert_eq!(snapshot.fingerprint(false).unwrap(), expected);
         assert_ne!(crate::container::fingerprint_of(&graph).unwrap(), expected);
         assert_eq!(
             &*snapshot.bytes("graph.nodeoffsets").unwrap().unwrap(),
@@ -782,7 +855,7 @@ mod tests {
         snapshot.copy_to(&copied).unwrap();
         assert_eq!(crate::container::fingerprint_of(&copied).unwrap(), expected);
         // Repeated reads use positioned I/O, not an advancing shared file cursor.
-        assert_eq!(snapshot.fingerprint().unwrap(), expected);
+        assert_eq!(snapshot.fingerprint(false).unwrap(), expected);
     }
 
     #[cfg(windows)]
@@ -832,7 +905,7 @@ mod tests {
             crate::container::fingerprint_of(&target).unwrap(),
             replacement
         );
-        assert_eq!(snapshot.fingerprint().unwrap(), original);
+        assert_eq!(snapshot.fingerprint(false).unwrap(), original);
         snapshot.copy_to(&copied).unwrap();
         for (name, a, b) in components {
             assert_eq!(&*snapshot.bytes(name).unwrap().unwrap(), a);
@@ -870,7 +943,7 @@ mod tests {
         std::fs::rename(&target, &retired).unwrap();
         write(b"metadata B", b"future B");
         assert_ne!(crate::container::fingerprint_of(&target).unwrap(), expected);
-        assert_eq!(snapshot.fingerprint().unwrap(), expected);
+        assert_eq!(snapshot.fingerprint(false).unwrap(), expected);
         snapshot.copy_to(&copied).unwrap();
         for (name, bytes) in [(legacy, &b"metadata A"[..]), (future, &b"future A"[..])] {
             assert_eq!(&*snapshot.bytes(name).unwrap().unwrap(), bytes);
@@ -888,9 +961,9 @@ mod tests {
         let path = root.path().join("graph.metadata");
         std::fs::write(&path, b"original").unwrap();
         let snapshot = DirectorySnapshot::capture(root.path()).unwrap();
-        let original = snapshot.fingerprint().unwrap();
+        let original = snapshot.fingerprint(false).unwrap();
         std::fs::write(&path, b"modified").unwrap();
-        let modified = snapshot.fingerprint().unwrap();
+        let modified = snapshot.fingerprint(false).unwrap();
         assert_ne!(
             modified, original,
             "fingerprints cannot cache stale contents"
@@ -901,7 +974,7 @@ mod tests {
         );
         std::fs::write(&path, b"short").unwrap();
         assert_eq!(
-            snapshot.fingerprint().unwrap_err().kind(),
+            snapshot.fingerprint(false).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
         assert_eq!(
@@ -965,14 +1038,14 @@ mod tests {
         let path = root.path().join("graph.metadata");
         std::fs::write(&path, b"original").unwrap();
         let snapshot = DirectorySnapshot::capture(root.path()).unwrap();
-        let expected = snapshot.fingerprint().unwrap();
+        let expected = snapshot.fingerprint(false).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert!(std::process::Command::new("mkfifo")
             .arg(&path)
             .status()
             .unwrap()
             .success());
-        assert_eq!(snapshot.fingerprint().unwrap(), expected);
+        assert_eq!(snapshot.fingerprint(false).unwrap(), expected);
         assert_eq!(
             &*snapshot.bytes("graph.metadata").unwrap().unwrap(),
             b"original"
