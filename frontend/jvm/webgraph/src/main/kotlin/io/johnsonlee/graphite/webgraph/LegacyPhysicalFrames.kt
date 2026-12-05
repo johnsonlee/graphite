@@ -224,7 +224,20 @@ internal class LegacyNodeFile private constructor(
 
     constructor(path: Path) : this(FastBufferedInputStream(FileInputStream(path.toFile())))
 
+    private val discarded = ByteArray(Long.SIZE_BYTES)
+
     fun seek(offset: Long) = buffer.position(offset)
     fun length(): Long = buffer.length()
+
+    override fun skipBytes(n: Int): Int {
+        // A fastutil skip across the buffer can leave stale bytes visible to the next backward seek.
+        var skipped = 0
+        while (skipped < n) {
+            val count = buffer.read(discarded, 0, minOf(n - skipped, discarded.size))
+            if (count < 0) break
+            skipped += count
+        }
+        return skipped
+    }
     override fun close() = data.close()
 }

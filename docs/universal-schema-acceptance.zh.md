@@ -11,7 +11,7 @@
 | 边界 | 当前结论 |
 | --- | --- |
 | 所需数据错误 | 节点详情、子图、C4、Method、注解／来源、概览和 fold 继续对实际使用的数据返回类型化错误。Rust 和 JVM 的旧版查询按需校验使用的值及所需的记录结构。未读取的同级字段即使损坏，查询仍可返回正确结果。两个公开查询 CLI 都遵循这项规则，包括 JVM 重建旧图节点索引的场景。[维护者决议](https://github.com/johnsonlee/graphite/pull/238#issuecomment-7380223040) |
-| 本地正确性 | 累计 JVM 候选 `19def08` 的七个模块共通过 3,982 项测试，明确跳过 11 项，零失败。七项 Detekt 检查均通过。六个模块的本地行覆盖率为 100%。WebGraph 覆盖 11,494 行，未覆盖的 57 行仍与上一版相同，均位于六个平台文件中。变更过的 JVM 生产文件没有未覆盖行。macOS 原生锁测试已实际执行。跨平台覆盖率合并仍待完成。该候选也在 4 GiB G1 下通过 Tika、Hive 和 Kotlin 编译器三个整包 JAR 的构建、保存和映射回读。[本地证据](cross-graph-cypher-optimization-attempts.md#verification-217--qualify-the-resource-accepted-jvm-revision-2026-12-05) |
+| 本地正确性 | 累计 JVM 候选 `607045f` 的七个模块共通过 3,984 项测试，明确跳过 11 项，零失败。七项 Detekt 均通过。六个模块的本地行覆盖率为 100%。WebGraph 覆盖 11,501 行，未覆盖的 57 行仍与 `19def08` 相同，均位于六个平台文件中。变更过的 JVM 生产文件没有未覆盖行。macOS 原生锁测试已实际执行。跨平台覆盖率合并仍待完成。沿用的 `19def08` 写入器在 4 GiB G1 下通过了 Tika、Hive 和 Kotlin 编译器三个整包 JAR 的构建、保存和映射回读。[旧版读取器与框架扩展证据](#已保存图上的框架扩展) |
 | 托管验证 | #238 在 `5da551732` 有 16 项检查通过、两项按条件跳过，包括重跑成功的 benchmark 正确性／OOM 检查。它以 #239 分支为基线。#239 在 `d1102303` 没有合并冲突，GitHub 报告合并受阻。该提交没有 Actions 运行或检查结果。main 规则要求 `run-unit-test` 和 `benchmark-regression-gate` 通过。[#238 benchmark 作业](https://github.com/johnsonlee/graphite/actions/runs/46975127766/job/144315329785) · [#239](https://github.com/johnsonlee/graphite/pull/239) GitHub 记录的分支 push 发生在 12 月 2 日 17:12 UTC，落在 Actions 故障窗口内。GitHub 确认部分触发事件丢失，需要重新触发。这是当前提交缺少运行记录的最可能原因。[事故报告](https://www.githubstatus.com/incidents/121bhnw0ptrb) |
 | Web 生产验证 | 固定版本的 Next CRUD 和 taskboard 构建通过了独立的操作结果校验、四种保存形态的完整节点和边比对，以及跨两张图的生产 HTTP 查询。带版本号的本地构建也通过 macOS 全新环境下 js、ts、es 的安装检查。 |
 | 真实系统输入 | 累计候选 `8f95403` 将 PetClinic 3.4.1 的 8 个 Spring Boot JAR 重新构建为独立的图。原生 CLI、HTTP 和 MCP 根据随包路由配置，验证了从网关请求到 `OwnerResource.findAll()` 的一个有源码证据的候选。HTTP 和 MCP 在绑定 11 个快照时结果一致。影响查询找到一个可能的调用点，因覆盖范围不完整，精确数量未知。缺少客户服务依赖时返回 HTTP 400，私有副本发生等长损坏时返回 500，两种错误均无部分结果。恢复字节后，返回原有完整结果。[当前证据](cross-graph-cypher-optimization-attempts.md#verification-196--repeat-public-format-and-system-handoffs-on-the-integrated-candidate-2026-12-05) 独立的有限混合负载中，24 次跨图 Cypher 查询全部完成，系统事实通道返回 24 次完整结果和 48 次限流响应。[混合负载证据](cross-graph-cypher-optimization-attempts.md#verification-198--check-mixed-system-facts-and-cypher-behavior-under-petclinic-load-2026-12-05) |
@@ -37,6 +37,12 @@
 确切 JVM 版本 `19def08` 通过公开构建命令将 D8 生成的 APK 保存为 v4 目录，并启用库解析。样例保留原始 `classes.dex` 字节，同时添加内容已知的 `assets/config.json`。已验收的原生运行时 `8f95403` 与 `19def08` 的对应原生源码输入一致，验证了目录和打包后的归档。两种格式导出的规格和六个事实族的 54,723 条类型化记录逐字节一致。计数包含 Android 平台声明。
 
 独立核验比对了 APK 的 SHA-256、应用与平台输入顺序、`AndroidCases` 的 DEX 来源、两个 `sink` 描述符及声明覆盖范围。两种格式的资源路径、摘要、原始字节及文件引用一致。已有的泛型方法 Cypher 查询在 JVM 目录、原生目录及原生归档路径返回相同的列和值。该确切版本的 AAR 回归测试另行覆盖库选择、声明归属、调用与资源。这些结果用于正确性验证。原始证据位于 `/private/tmp/graphite-macos-real64-11e/jvm-ascii-fact-identifier/android-public-cli/`。
+
+### 已保存图上的框架扩展
+
+同一原生 CLI 和 HTTP 服务在没有既有事实清单的 Tika 图上接收了样例提供的 `example.gateway:RouteRequest@1` 定义。按 verb 和 path 筛选两条记录后，返回预期的 POST 记录。响应解析了原调用点及实参节点，保留两个有序槽位对同一实参的引用，并返回限定于样例提交观察的完整性声明。归档导出与 JVM mapped、eager 读取的两条记录一致。JVM 保全式保存再经原生导出，规格和记录均逐字节一致。既有节点计数 Cypher 查询与原图结果一致。路由观察由样例提供，本次未执行框架提取器。
+
+首次 JVM eager 读回在未修改的 Tika 输入上暴露出兼容性回归。Main 可读取该图，而 `19def08` 在校验跳过字段跨过缓冲区边界后回读时报告未知节点标签。`607045f` 使共享旧版文件读取器通过缓冲读取来消耗跳过的字节，并保留截断检查。新增边界回归测试在上一版读取器上失败，在修复后通过。EAGER、MAPPED 和 AUTO 现在均从原始输入加载 222,600 个节点和 240,502 条边。对缺少清单及节点索引的历史图私有副本，MAPPED 重建出的索引条目逐字节一致，文件头使用当前 v4。修复后的 eager 路径也能保存扩展事实，再由原生读取器重新导出。相对 `19def08`，本次只改动旧版读取器及其测试。已完成的真实 64 图构建对照采用映射回读，两轮的 64 个输出均已有索引，因此未经过 eager 或索引重建路径。两轮 JMH 的资源读数仍对应 `19def08`。原 APK 图因已有事实清单，另经验证会被导入命令拒绝且没有发布输出。证据位于 `/private/tmp/graphite-macos-real64-11e/jvm-ascii-fact-identifier/framework-extension/`。
 
 ## `80e6ad379` 的本地输入与系统正确性
 

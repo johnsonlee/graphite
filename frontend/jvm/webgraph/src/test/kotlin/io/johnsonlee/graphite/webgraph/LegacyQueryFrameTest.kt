@@ -1,11 +1,14 @@
 package io.johnsonlee.graphite.webgraph
 
+import it.unimi.dsi.fastutil.io.FastBufferedInputStream
+
 import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.EnumConstant
 import io.johnsonlee.graphite.core.EnumValueReference
 import io.johnsonlee.graphite.core.IntConstant
 import io.johnsonlee.graphite.core.LegacyNodeTags
 import io.johnsonlee.graphite.core.LegacyValueTags
+import io.johnsonlee.graphite.core.LongConstant
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.core.TypeDescriptor
@@ -29,6 +32,45 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 class LegacyQueryFrameTest {
+    @Test
+    fun `rewind after a skip crossing a buffer boundary reads the original bytes`() {
+        val boundary = FastBufferedInputStream.DEFAULT_BUFFER_SIZE
+        val bytes = ByteArray(2 * boundary) { (it % 251).toByte() }
+        val path = Files.createTempFile("legacy-node-reader", ".bin")
+        try {
+            Files.write(path, bytes)
+            LegacyNodeFile(path).use { reader ->
+                assertEquals(0, reader.readUnsignedByte())
+                reader.seek(boundary - 2L)
+                assertEquals(4, reader.skipBytes(4))
+                reader.seek(boundary - 1L)
+                assertEquals((boundary - 1) % 251, reader.readUnsignedByte())
+                reader.seek(bytes.size - 3L)
+                assertEquals(3, reader.skipBytes(4))
+                assertEquals(0, reader.skipBytes(1))
+            }
+        } finally {
+            Files.deleteIfExists(path)
+        }
+    }
+
+    @Test
+    fun `eager loading materializes long constants across buffered validation boundaries`() {
+        val dir = Files.createTempDirectory("legacy-eager-buffer-boundary")
+        try {
+            val builder = DefaultGraph.Builder()
+            val values = List(640) { LongConstant(NodeId(it), Long.MIN_VALUE + it * 71L) }
+            values.forEach { builder.addNode(it) }
+            GraphStore.save(builder.build(), dir)
+            val graph = GraphStore.load(dir, GraphStore.LoadMode.EAGER)
+            (graph as AutoCloseable).use {
+                values.forEach { node -> assertEquals(node, graph.node(node.id)) }
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
     @Test
     fun `Kotlin range and repeat counts preserve empty encodings while a list size must be nonnegative`() {
         frame(LegacyNodeTags.TAG_CALL_SITE_NODE) {
