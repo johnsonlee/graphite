@@ -10,9 +10,9 @@ use crate::metadata::{
     BranchComparison, ClassOverview, Comparisons, Metadata, MetadataError, Resources,
 };
 use crate::node::{
-    read_call_site_scalar_strings, read_call_site_strings, CallSiteStrings, MethodDesc, Node,
-    NodeDecodeError, NodeId, StrId, NODE_HEADER_BYTES, TAG_CALL_SITE_NODE, TAG_COUNT,
-    TAG_INT_CONSTANT,
+    read_call_site_scalar_strings, read_call_site_string, read_call_site_strings, CallSiteStrings,
+    MethodDesc, Node, NodeDecodeError, NodeId, StrId, NODE_HEADER_BYTES, TAG_CALL_SITE_NODE,
+    TAG_COUNT, TAG_INT_CONSTANT,
 };
 use crate::source::{GraphSource, SourceError};
 use crate::strings::{StringTable, StringTableError};
@@ -184,6 +184,7 @@ pub struct Graph {
     /// Complete CallSite framing and in-range scalar IDs, proved on first query.
     /// Cancellation never publishes a partial validation result.
     call_site_scalar_validity: std::sync::OnceLock<bool>,
+    call_site_string_ids_validity: std::sync::OnceLock<()>,
     /// One lazily built column per entry of [`crate::columns::RAW_STRING_FIELDS`].
     string_columns: Vec<std::sync::OnceLock<crate::columns::StringColumn>>,
     /// The build's completeness evidence (`graph.completeness`), read on first use: no
@@ -528,6 +529,7 @@ impl Graph {
             call_site_ordinals,
             property_names_in_dictionary: std::sync::OnceLock::new(),
             call_site_scalar_validity: std::sync::OnceLock::new(),
+            call_site_string_ids_validity: std::sync::OnceLock::new(),
             string_columns: (0..crate::columns::RAW_STRING_FIELDS.len())
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
@@ -1079,6 +1081,115 @@ impl Graph {
         self.query_ordered_call_site_with::<true, E>(property, poll, integrity)
     }
 
+    /// Check multiple selected indexes using one read of certified CallSite
+    /// scalars. A busy property or a layout outside this path leaves it to the
+    /// single-property readers. Ordinary work budgets still use those readers.
+    pub fn try_shared_ordered_call_site_checks<E>(
+        &self,
+        fields: [bool; 4],
+        mut poll: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        const MAX_SCRATCH_BYTES: usize = 4 * 1024 * 1024;
+
+        poll()?;
+        let pending = std::array::from_fn::<_, 4, _>(|field| {
+            fields[field] && self.query_ordered_call_site_valid[field].get() != Some(&true)
+        });
+        let count = pending.iter().filter(|&&required| required).count();
+        if count < 2 {
+            return Ok(count == 0);
+        }
+        if !(self.call_site_string_ids_validity.get().is_some()
+            || self.call_site_scalars_certified())
+            || self.proven_dense_posting_tags().is_none()
+            || !self.ids_by_tag_sorted(TAG_CALL_SITE_NODE)
+        {
+            return Ok(false);
+        }
+        let Some(index) = self.call_site_index.as_ref() else {
+            return Ok(false);
+        };
+        let ids = self.ids_by_tag(TAG_CALL_SITE_NODE);
+        let (Some(&first), Some(&last)) = (ids.first(), ids.last()) else {
+            return Ok(false);
+        };
+        let span = (last - first) as usize + 1;
+        let bytes = span.saturating_mul(std::mem::size_of::<u32>())
+            .saturating_add(ids.len().saturating_mul(std::mem::size_of::<[u32; 4]>()));
+        if ids.len() != index.call_site_count() || bytes > MAX_SCRATCH_BYTES {
+            return Ok(false);
+        }
+
+        let mut properties = pending
+            .into_iter()
+            .enumerate()
+            .filter_map(|(field, required)| required.then_some(field));
+        let leader = properties.next().expect("multiple pending properties");
+        let Some(guard) = self.query_ordered_call_site_gates[leader].try_lock() else {
+            return Ok(false);
+        };
+        let mut leader_guard = Some(guard);
+        if self.query_ordered_call_site_valid[leader].get() == Some(&false)
+            || !self.strings.try_canonical_dictionary(&mut poll)?
+        {
+            return Ok(false);
+        }
+
+        let mut ordinal_by_id = Vec::new();
+        let mut values = Vec::new();
+        if ordinal_by_id.try_reserve_exact(span).is_err()
+            || values.try_reserve_exact(ids.len()).is_err()
+        {
+            return Ok(false);
+        }
+        ordinal_by_id.resize(span, u32::MAX);
+        for (ordinal, &id) in ids.iter().enumerate() {
+            if ordinal & 1023 == 0 {
+                poll()?;
+            }
+            let Some(fields) = self.call_site_strings(id) else {
+                return Ok(false);
+            };
+            ordinal_by_id[(id - first) as usize] = ordinal as u32;
+            values.push([
+                fields.caller_class,
+                fields.caller_name,
+                fields.callee_class,
+                fields.callee_name,
+            ]);
+        }
+        for field in std::iter::once(leader).chain(properties) {
+            let slot = &self.query_ordered_call_site_valid[field];
+            let Some(_guard) = leader_guard.take().or_else(|| {
+                self.query_ordered_call_site_gates[field].try_lock()
+            }) else {
+                return Ok(false);
+            };
+            match slot.get() {
+                Some(true) => continue,
+                Some(false) => return Ok(false),
+                None => {}
+            }
+            let mut visited = 0;
+            let valid = index.validate_property(field, |id, sid| {
+                if visited & 1023 == 0 {
+                    poll()?;
+                }
+                visited += 1;
+                let actual = id.checked_sub(first)
+                    .and_then(|offset| ordinal_by_id.get(offset as usize))
+                    .and_then(|&ordinal| values.get(ordinal as usize));
+                Ok::<_, E>(actual.is_some_and(|fields| fields[field] == sid))
+            })? && visited == ids.len();
+            poll()?;
+            let _ = slot.set(valid);
+            if !valid {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn query_ordered_call_site_with<const COORDINATED: bool, E>(
         &self,
         property: usize,
@@ -1092,6 +1203,25 @@ impl Graph {
                 poll()
             }
         })
+    }
+
+    #[inline]
+    fn lock_query_ordered_call_site<E>(
+        &self,
+        property: usize,
+        mut poll: impl FnMut() -> Result<(), E>,
+    ) -> Result<parking_lot::MutexGuard<'_, ()>, E> {
+        let gate = &self.query_ordered_call_site_gates[property];
+        if let Some(guard) = gate.try_lock() {
+            return Ok(guard);
+        }
+        loop {
+            let guard = gate.try_lock_for(std::time::Duration::from_millis(10));
+            poll()?;
+            if let Some(guard) = guard {
+                return Ok(guard);
+            }
+        }
     }
 
     fn validate_ordered_call_site<const SELECTED: bool, const COORDINATED: bool, E>(
@@ -1115,18 +1245,7 @@ impl Graph {
             return Ok(valid.then_some(index));
         }
         let _proof_guard = if COORDINATED {
-            let gate = &self.query_ordered_call_site_gates[property];
-            let guard = if let Some(guard) = gate.try_lock() {
-                guard
-            } else {
-                loop {
-                    let guard = gate.try_lock_for(std::time::Duration::from_millis(10));
-                    poll(false)?;
-                    if let Some(guard) = guard {
-                        break guard;
-                    }
-                }
-            };
+            let guard = self.lock_query_ordered_call_site(property, || poll(false))?;
             if let Some(valid) = slot.get() {
                 return Ok(valid.then_some(index));
             }
@@ -1164,7 +1283,8 @@ impl Graph {
         }
         // Reuse only an already completed proof for this immutable graph. Do not
         // start another domain scan merely to make ordered validation cheaper.
-        let scalar_certified = self.call_site_scalars_certified();
+        let scalar_certified = self.call_site_scalars_certified()
+            || (SELECTED && self.call_site_string_ids_validity.get().is_some());
         let dense = dense.filter(|_| scalar_certified);
         let mut seen = if dense.is_some() {
             Vec::new()
@@ -1220,41 +1340,39 @@ impl Graph {
                 }
                 Some(word)
             };
-            let fields = if scalar_certified {
-                self.call_site_strings(id)
-            } else if let Some(frames) = frames {
-                if SELECTED {
+            let matches = if scalar_certified {
+                self.node_offset(id).is_some_and(|offset| {
+                    self.nodedata[offset + 4] == TAG_CALL_SITE_NODE
+                        && read_call_site_string(&self.nodedata, offset, property) == sid
+                })
+            } else {
+                let Some(frames) = frames else {
+                    return Ok(false);
+                };
+                let fields = if SELECTED {
                     frames.call_site_framed_scalars(self, id, &mut || poll(true))?
                 } else {
                     frames.call_site_scalars(self, id, &mut || poll(true))?
-                }
-            } else {
-                None
-            };
-            let Some(fields) = fields else {
-                return Ok(false);
-            };
-            // Ordered reads skip losing rows, including their other safe scalar
-            // projections. Every raw field must therefore be a valid dictionary
-            // reference, not only the field supplying this index's sort key.
-            // On failure the caller keeps the original row evaluator and its
-            // encounter-ordered malformed-input panic/error behavior.
-            let fields = [
-                fields.caller_class,
-                fields.caller_name,
-                fields.callee_class,
-                fields.callee_name,
-            ];
-            if (!scalar_certified
-                && (if SELECTED {
-                    fields[property] as usize >= self.strings.len()
+                };
+                let Some(fields) = fields else {
+                    return Ok(false);
+                };
+                let fields = [
+                    fields.caller_class,
+                    fields.caller_name,
+                    fields.callee_class,
+                    fields.callee_name,
+                ];
+                // Selected queries require their sort key. Legacy admission
+                // also checks the other raw CallSite projections.
+                let in_range = if SELECTED {
+                    (fields[property] as usize) < self.strings.len()
                 } else {
-                    fields
-                        .iter()
-                        .any(|field| *field as usize >= self.strings.len())
-                }))
-                || fields[property] != sid
-            {
+                    fields.iter().all(|&field| (field as usize) < self.strings.len())
+                };
+                in_range && fields[property] == sid
+            };
+            if !matches {
                 return Ok(false);
             }
             if let Some(word) = word {
@@ -1400,6 +1518,52 @@ impl Graph {
             // retains its recovery and error order.
             Err(_) => Ok(None),
         }
+    }
+
+    /// Validate the four fixed CallSite string IDs against the complete dictionary.
+    /// Only an already-proven dense layout can establish complete membership here.
+    pub fn call_site_string_ids_valid<E>(
+        &self,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        check()?;
+        if self.proven_dense_posting_tags().is_none() {
+            return Ok(false);
+        }
+        if self.call_site_string_ids_validity.get().is_some() {
+            return Ok(true);
+        }
+        // Reuse the first property's existing admission gate. This proof does
+        // not call ordered validation and never publishes an ordered proof.
+        let _guard = self.lock_query_ordered_call_site(0, &mut check)?;
+        if self.call_site_string_ids_validity.get().is_some() {
+            return Ok(true);
+        }
+        let Some(frames) = self.published_frames() else {
+            return Ok(false);
+        };
+        for (at, &id) in self.ids_by_tag(TAG_CALL_SITE_NODE).iter().enumerate() {
+            if at & 1023 == 0 {
+                check()?;
+            }
+            let Some(fields) = frames.call_site_framed_scalars(self, id, &mut check)? else {
+                return Ok(false);
+            };
+            if [
+                fields.caller_class,
+                fields.caller_name,
+                fields.callee_class,
+                fields.callee_name,
+            ]
+            .iter()
+            .any(|&sid| sid as usize >= self.strings.len())
+            {
+                return Ok(false);
+            }
+        }
+        check()?;
+        let _ = self.call_site_string_ids_validity.set(());
+        Ok(true)
     }
 
     /// Prove complete scalar-read validity, including record references, before

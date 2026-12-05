@@ -859,7 +859,35 @@ impl ScanPlan {
                         certified = false;
                     }
                 }
-                if certified {
+                let fixed_string_contains = |predicate: &StringPredicate| {
+                    predicate.shape == LeafShape::Text
+                        && predicate.op == PushOp::Contains
+                        && !predicate.via_to_string
+                        && !predicate.from_keys
+                };
+                if certified
+                    && !self.has_synthetic
+                    && !ex.has_work_budget()
+                    && tree.is_flat_or()
+                    && fields == [true; 4]
+                    && graph.proven_dense_posting_tags().is_some()
+                    && !(0..4).all(|field| graph.query_ordered_call_site_proven(field))
+                    && predicates.first().is_some_and(|first| {
+                        predicates
+                            .iter()
+                            .all(|p| fixed_string_contains(p) && first.same_test(p))
+                    })
+                    && dictionary.fixed_string_contains_absent(graph, &predicates[0], &ex.cancel)?
+                    && graph.call_site_string_ids_valid(|| ex.cancel.integrity_checkpoint())?
+                {
+                    continue;
+                }
+                if certified
+                    && (ex.has_work_budget()
+                        || !graph.try_shared_ordered_call_site_checks(fields, || {
+                            ex.cancel.integrity_checkpoint()
+                        })?)
+                {
                     for (field, used) in fields.into_iter().enumerate() {
                         if used
                             && ex

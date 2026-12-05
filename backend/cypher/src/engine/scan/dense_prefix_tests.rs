@@ -35,6 +35,56 @@ fn executor() -> Option<Executor> {
 }
 
 #[test]
+fn absent_fixed_fields_skip_ordered_index_proofs_but_reject_a_bad_required_string() {
+    let saved = SavedCalls::new(1);
+    let path = &saved.0;
+    let queries = [false, true].map(|lower| {
+        let literal = if lower { "missing-42" } else { "absent" };
+        let filter = CALL_SITE_PROPS
+            .map(|property| {
+                let expr = if lower {
+                    format!("toLower(coalesce(n.{property}, ''))")
+                } else {
+                    format!("n.{property}")
+                };
+                format!("{expr} CONTAINS '{literal}'")
+            })
+            .join(" OR ");
+        format!("MATCH (n:CallSite) WHERE {filter} RETURN n.caller_class LIMIT 200")
+    });
+    let poll = || Ok::<_, ()>(());
+    let mut graph = Graph::load(path).unwrap();
+    assert!(graph.check_dense_outgoing_registration(poll, poll).unwrap());
+    let graph = Arc::new(graph);
+    for query in &queries {
+        let result = Executor::single("source", graph.clone())
+            .execute(query, None)
+            .unwrap();
+        assert!(result.rows.is_empty());
+        assert!((0..4).all(|field| !graph.query_ordered_call_site_proven(field)));
+    }
+    let matching = queries[1].replace("missing-42", "small");
+    let result = Executor::single("source", graph.clone())
+        .execute(&matching, None)
+        .unwrap();
+    assert_eq!(result.rows.len(), 1);
+    let offset = graph.node_offset(0).unwrap() + 5;
+    drop(graph);
+    let data_path = path.join("graph.nodedata");
+    let mut data = std::fs::read(&data_path).unwrap();
+    data[offset..offset + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+    std::fs::write(&data_path, data).unwrap();
+    graphite_storage::manifest::GraphManifest::write_dir(path).unwrap();
+    let mut damaged = Graph::load(path).unwrap();
+    assert!(damaged.check_dense_outgoing_registration(poll, poll).unwrap());
+    let executor = Executor::single("source", Arc::new(damaged));
+    for query in &queries {
+        let result = executor.execute(query, None);
+        assert!(matches!(result, Err(CypherError::Integrity { .. })), "{result:?}");
+    }
+}
+
+#[test]
 fn certified_dense_prefix_refills_in_order_and_keeps_the_original_fallbacks() {
     let Some(ex) = executor() else { return };
     let graph = ex.graph(0);

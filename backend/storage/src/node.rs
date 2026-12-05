@@ -347,13 +347,32 @@ pub struct CallSiteStrings {
 }
 
 #[inline]
+fn call_site_callee_offset(data: &[u8], caller: usize) -> usize {
+    let params = crate::io::read_i32_at(data, caller + 8).max(0) as usize;
+    caller + 16 + params * 4
+}
+
+/// Read one sort key from a previously checked CallSite frame.
+#[inline]
+pub(crate) fn read_call_site_string(data: &[u8], record_pos: usize, property: usize) -> StrId {
+    let caller = record_pos + NODE_HEADER_BYTES;
+    let offset = match property {
+        0 => caller,
+        1 => caller + 4,
+        2 => call_site_callee_offset(data, caller),
+        3 => call_site_callee_offset(data, caller) + 4,
+        _ => unreachable!("invalid CallSite sort property"),
+    };
+    crate::io::read_i32_at(data, offset) as u32
+}
+
+#[inline]
 pub fn read_call_site_strings(data: &[u8], record_pos: usize) -> CallSiteStrings {
     use crate::io::read_i32_at;
     let p = record_pos + NODE_HEADER_BYTES;
     let caller_class = read_i32_at(data, p) as u32;
     let caller_name = read_i32_at(data, p + 4) as u32;
-    let caller_params = read_i32_at(data, p + 8).max(0) as usize;
-    let callee = p + 16 + caller_params * 4;
+    let callee = call_site_callee_offset(data, p);
     let callee_class = read_i32_at(data, callee) as u32;
     let callee_name = read_i32_at(data, callee + 4) as u32;
     CallSiteStrings {
@@ -801,6 +820,17 @@ mod tests {
             i32(&mut out, v);
         }
         out
+    }
+
+    #[test]
+    fn call_site_sort_keys_account_for_the_caller_parameter_list() {
+        let mut data = vec![0; 11];
+        data.extend(call_site_record());
+        assert!(read_call_site_scalar_frame(&data[11..]).is_some());
+        assert_eq!(
+            [0, 1, 2, 3].map(|property| read_call_site_string(&data, 11, property)),
+            [0, 1, 2, 3],
+        );
     }
 
     #[test]
