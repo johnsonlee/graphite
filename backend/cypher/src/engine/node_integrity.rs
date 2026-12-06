@@ -405,18 +405,15 @@ impl Executor {
         if !self.can_poll_fixed_reads() {
             return token.integrity_checkpoint();
         }
-        // Reuse the existing traversal cadence for bounded reads. Recovery,
-        // variable work and terminal data errors use the full deadline check.
-        thread_local! {
-            static POLL: std::cell::RefCell<(u64, Option<std::time::Instant>, TraversalPoll)> =
-                const { std::cell::RefCell::new((0, None, TraversalPoll { steps: 0 })) };
+        // Fixed-size reads share one cadence for the request. This counter
+        // controls deadline sampling and never charges evaluation work.
+        let step = token
+            .fixed_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if step & 1023 == 0 || token.is_cancelled() {
+            token.integrity_checkpoint()?;
         }
-        POLL.with_borrow_mut(|(epoch, deadline, poll)| {
-            if *epoch != self.epoch || *deadline != token.deadline {
-                (*epoch, *deadline, *poll) = (self.epoch, token.deadline, TraversalPoll::default());
-            }
-            poll.fixed_without_parent(token)
-        })
+        Ok(())
     }
 
     pub(super) fn kind_for_access(&self, node: NodeRef) -> Option<u8> {

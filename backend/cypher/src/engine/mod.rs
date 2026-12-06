@@ -53,6 +53,7 @@ pub struct CancelToken {
     reason: AtomicU64,
     timeout_ms: AtomicU64,
     deadline: Option<Instant>,
+    fixed_reads: AtomicU64,
     parent: Option<Arc<CancelToken>>,
     work: Option<WorkBudget>,
 }

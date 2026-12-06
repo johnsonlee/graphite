@@ -7454,7 +7454,7 @@ A separate parent-relative diagnostic ran both orders on the same frozen candida
 
 ## Attempt 217 — amortize deadline reads on proven node references (2026-12-06)
 
-The required query pressure workload is explicit `--workload complex`. On native macOS arm64, main `b0229d259` and PR #238 `4cfa3cab7` used the same sealed corpus of 64 real graphs, four workers, 20 complete pressure requests per case and both run orders. All 480 pressure responses agreed. In AB, pressure CPU was 348.750 → 438.045 s (+25.60%), elapsed was 90.879 → 117.151 s (+26.272 s), and query-process lifetime peak RSS fell 5.95%. In BA, CPU was 352.513 → 432.720 s (+22.75%), elapsed was 91.506 → 113.612 s (+22.106 s), and lifetime peak RSS fell 5.37%. All six p50 and p95 values worsened in both orders. The samples do not meet pressure acceptance.
+The required query pressure workload is explicit `--workload complex`. On native macOS arm64, main `b0229d259` and PR #238 `4cfa3cab7` used the same sealed corpus of 64 real graphs, four workers, 20 complete pressure requests per case and both run orders. All 480 pressure responses agreed. In AB, pressure CPU was 348.750 → 438.045 s (+25.60%), elapsed was 90.879 → 117.151 s (+26.272 s), and query-process lifetime peak RSS fell 5.95%. In BA, CPU was 352.513 → 432.720 s (+22.75%), elapsed was 93.170 → 113.612 s (+20.442 s), and lifetime peak RSS fell 5.37%. All six p50 and p95 values worsened in both orders. The samples do not meet pressure acceptance.
 
 Separately sampled mixed-workload runs found 38 leaf samples in the monotonic clock for main and 1,794 for the PR, with 1,199 of the latter under checked node references. This is stack attribution rather than a CPU percentage. The isolated change applies the existing 1,024-fixed-step traversal cadence to ordinary deadline-only reference checks. A cancellation signal is still checked on every fixed step. Unproved data, recovery, budgeted and inherited tokens retain exact checkpoints, as does query publication. 507 Cypher library tests and Clippy passed, including the regression for a signalled cancellation and a replaced deadline on a proven node.
 
@@ -7478,3 +7478,20 @@ A native BA pilot against exact `b0229d259` used the same 64 sealed persisted gr
 | Dependency co-use | 2,179.616 → 2,253.310 | 2,393.691 → 2,323.875 |
 
 Keep the change isolated for further attribution. The separately measured AB and BA candidates do not establish a parent-relative speedup, and none of these pilots is formal acceptance. The exact patch, binary hash, samples and profile files are under `/private/tmp/graphite-macos-real64-11e/pr238-complex.doTaY2/`.
+
+## Attempt 219 — share the fixed-read deadline counter inside the request (2026-12-06)
+
+The Attempt 218 pressure sample no longer showed clock reads among the leading leaf costs. It recorded 272 leaf samples in thread-local lookup. Replace the per-thread state on the fixed-read path with a relaxed per-request counter. This counter does not charge work. Explicit cancellation, inherited or metered tokens, cold recovery, terminal data errors and final result publication retain their respective control checks.
+
+On native macOS arm64, an AB pilot matched `b0229d259` against the isolated change on `a792f791e` using the same sealed real64 data, four workers and 20 samples per case and arm. All 240 complete pressure responses matched. All 507 Cypher library tests and Clippy passed. First-use CPU was 16.915 → 18.741 s (+1.826 s, +10.79%). Pressure CPU was 351.130 → 385.400 s (+34.270 s, +9.76%), pressure elapsed was 92.380 → 101.591 s (+9.211 s) and query-process lifetime peak RSS was 20,649,066,496 → 20,578,811,904 bytes (−0.34%).
+
+| Pressure case | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 1,426.626 → 1,590.457 | 1,517.402 → 1,682.217 |
+| Global target support | 1,707.066 → 1,843.000 | 1,781.738 → 1,902.334 |
+| Two-hop dataflow | 2,984.912 → 3,392.594 | 3,046.700 → 3,480.729 |
+| Dataflow degree histogram | 3,600.970 → 3,993.689 | 4,195.987 → 4,393.425 |
+| Dataflow optional sinks | 5,929.001 → 6,514.536 | 6,322.325 → 7,033.670 |
+| Dependency co-use | 2,142.519 → 2,187.876 | 2,386.490 → 2,383.520 |
+
+Keep this candidate local. Its baseline-relative pressure CPU gap is smaller than Attempt 218's BA gap. A distinct run order and baseline pair limit attribution to this increment. The candidate still exceeds the CPU limit and worsens every p50 and five p95 values. Raw evidence and the frozen binary are in `request-poll-ab/` and `request-poll-graphite` beside the Attempt 218 artifacts.
