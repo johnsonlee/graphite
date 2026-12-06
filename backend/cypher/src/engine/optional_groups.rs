@@ -1,9 +1,9 @@
 //! Fuse a deliberately total OPTIONAL one-hop match into its WITH counts.
 //!
-//! Keep the original matcher, unmatched-null row, aggregate states and encounter
-//! order. Only the intermediate matched-row Vec disappears; input seeds and the
-//! grouped result retain their original cardinalities. Arbitrary expressions or
-//! bounded work tokens keep the original clause boundaries.
+//! Keep the aggregate states and encounter order, including unmatched seeds.
+//! A registered immutable forward row can supply its degree directly to the
+//! compact groups. Other admitted paths stream rows from the original matcher.
+//! Arbitrary expressions or bounded work tokens keep the original clause boundaries.
 use super::aggregate_state::DeferredCount;
 use super::*;
 use crate::ast::Direction;
@@ -201,6 +201,31 @@ impl<'a> CompactGroups<'a> {
         self.count(ev, seed, 0)
     }
 
+    fn count_forward_row(
+        &mut self,
+        ex: &Executor,
+        ev: &Evaluator,
+        mut seed: Row,
+        origin: NodeRef,
+    ) -> CypherResult<()> {
+        let source = &ex.sources[origin.source as usize];
+        let mut degree = 0;
+        for edge in source.adjacent_edges(ex, origin.id, false)? {
+            ex.tick()?;
+            if edge.matches_type("DATAFLOW") {
+                if ex.cancel.is_cancelled() {
+                    ex.cancel.integrity_checkpoint()?;
+                }
+                degree += 1;
+            }
+        }
+        if degree != 0 {
+            add_provenance(&mut seed, ex, &Value::Node(origin));
+        }
+        self.count(ev, seed, degree)?;
+        Ok(())
+    }
+
     fn count(&mut self, ev: &Evaluator, mut row: Row, increment: i64) -> CypherResult<bool> {
         let Some(Value::Node(node)) = short_get(&row, self.source) else {
             unreachable!("proved source")
@@ -301,10 +326,29 @@ pub(super) fn try_execute(
         // reach are never touched at all. A reservation the allocator refuses is not an
         // error: the table then grows as it did before (Attempt336).
         let _ = groups.groups.try_reserve(rows.len());
+        // With canonical provenance, repeating the same graph binding or merge
+        // cannot change the group. Once a seed breaks that invariant, keep using
+        // the original matcher for later seeds that may merge into that group.
+        let mut can_fold_forward = ex.cross;
         // Keep seed polling even though the matcher polls edges: sinks have none.
         for (index, seed) in std::mem::take(rows).into_iter().enumerate() {
             if index & 1023 == 0 {
                 ex.cancel.check()?;
+            }
+            if can_fold_forward {
+                can_fold_forward = provenance_in_order(&seed);
+                if can_fold_forward {
+                    let Some(Value::Node(origin)) = short_get(&seed, groups.source) else {
+                        unreachable!("proved source")
+                    };
+                    if ex.proven_outgoing_origin(*origin) {
+                        #[cfg(test)]
+                        FORWARD_FOLDS.with(|hits| hits.set(hits.get() + 1));
+                        let origin = *origin;
+                        groups.count_forward_row(ex, ev, seed, origin)?;
+                        continue;
+                    }
+                }
             }
             let mut produced = false;
             matcher.match_patterns(&seed, plan.patterns, &mut |row| {
@@ -371,6 +415,7 @@ thread_local! {
     static HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static COMPACT_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static COMPACT_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FORWARD_FOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

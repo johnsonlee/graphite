@@ -7599,3 +7599,20 @@ The trusted native AB mixed pilot against `b0229d259` used the same sealed real6
 | Dependency co-use | 2,081.119 → 2,102.941 | 2,199.494 → 2,411.897 |
 
 Keep the candidate. Its baseline-relative pressure CPU gap is 6.491 s smaller than Attempt 222's separate BA pair. The first-use CPU cap is met in this pilot. Pressure still needs another 3.721 s reduction and all six p95 values are above their matched main observations. Exact patch and report are in `registered-point-proof.patch` and `registered-point-proof-ab/`.
+
+## Attempt 225 — count a proved optional forward row without intermediate bindings (2026-12-06)
+
+The real64 oracle has 5,051,914 optional seeds, of which 2,077,094 are sinks, and 2,974,820 qualifying physical edges. The incremental candidate on `2e6883fb5` uses the existing compact optional plan and exact registered forward proof to count one qualifying CSR row per seed. It retains physical edge multiplicity, per-edge cancellation, the existing group update, zero degrees, and source provenance. Only cross-graph seeds with canonical provenance use the shortcut. All declines retain the matcher path. The existing compact correctness test now uses an actual dense registration and verifies the branch with duplicate edges, a nonmatching label, sinks and a noncanonical seed. All 507 Cypher tests and all-target Clippy passed.
+
+The trusted native BA mixed pilot against `b0229d259` used the same sealed real64 data, four clients and 20 requests per case and arm. All 240 pressure responses matched. First-use CPU was 17.039 → 17.487 s (+0.449 s, +2.63%). Pressure CPU was 340.329 → 346.113 s (+5.785 s, +1.70%), elapsed was 88.494 → 89.521 s (+1.027 s) and query-process lifetime peak RSS was 22,946,807,808 → 21,218,787,328 bytes (−7.53%).
+
+| Pressure case | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 1,396.452 → 1,642.010 | 1,452.758 → 1,913.667 |
+| Global target support | 1,653.642 → 1,869.307 | 1,708.449 → 2,370.706 |
+| Two-hop dataflow | 2,963.881 → 3,297.287 | 2,987.524 → 3,418.007 |
+| Dataflow degree histogram | 3,508.763 → 3,805.794 | 3,815.820 → 4,187.770 |
+| Dataflow optional sinks | 5,464.869 → 4,261.702 | 5,841.144 → 5,328.961 |
+| Dependency co-use | 2,081.546 → 2,226.847 | 2,170.900 → 2,447.654 |
+
+Keep the candidate. The optional case improves by 1,203.167 ms at p50 and 512.182 ms at p95 in the matched pair. Both CPU shifts and query lifetime peak RSS meet the resource limits in this pilot. The other five p50 and p95 comparisons still regress. Faster completion of one case can alter overlap within the closed-loop mixed stage, so retain the complete sample set and continue comparing each case to its matching baseline. Exact patch and report are in `optional-forward-fold.patch` and `optional-forward-fold-ba/`.

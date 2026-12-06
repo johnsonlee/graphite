@@ -311,10 +311,17 @@ fn compact_native_counts_keep_sinks_duplicates_source_identity_and_provenance() 
     let label = graph.forward.labels[end - 1];
     graph.forward.targets.insert(end, 1);
     graph.forward.labels.insert(end, label);
+    graph.forward.targets.insert(end + 1, 1);
+    graph
+        .forward
+        .labels
+        .insert(end + 1, graphite_storage::Edge::v3_call_label(false, false));
     for offset in &mut graph.forward.offsets[1..] {
-        *offset += 1;
+        *offset += 2;
     }
-    let graph = Arc::new(graph);
+    let (graph, owner) =
+        crate::engine::CheckedAdjacency::prepare_registration("same", graph, None).unwrap();
+    let owner = Arc::new(owner);
     for dialect in [CypherDialect::Graphite, CypherDialect::OpenCypherM23] {
         let ex = Executor::new(
             (0..2)
@@ -325,7 +332,9 @@ fn compact_native_counts_keep_sinks_duplicates_source_identity_and_provenance() 
                 .collect(),
             true,
         )
-        .with_dialect(dialect);
+        .with_dialect(dialect)
+        .with_checked_adjacency(vec![owner.clone(), owner.clone()])
+        .with_cancel(CancelToken::with_timeout(60_000));
         let seed = |source, id, provenance: Option<&str>| {
             let mut row = Row::from([("a".into(), Value::Node(NodeRef { source, id }))]);
             if let Some(id) = provenance {
@@ -370,8 +379,10 @@ fn compact_native_counts_keep_sinks_duplicates_source_identity_and_provenance() 
         let query = format!("{WITH} RETURN graph, source, degree");
         let clauses = parse(&query).unwrap();
         let before = COMPACT_HITS.with(|hits| hits.get());
+        let folds = FORWARD_FOLDS.with(|hits| hits.get());
         let result = ex.run_segment_seeded(&clauses, seeds.clone()).unwrap();
         assert!(COMPACT_HITS.with(|hits| hits.get()) > before);
+        assert_eq!(FORWARD_FOLDS.with(|hits| hits.get()) - folds, seeds.len());
         same(
             &result,
             &streamed(|| ex.run_segment_seeded(&clauses, seeds.clone())).unwrap(),
@@ -392,6 +403,20 @@ fn compact_native_counts_keep_sinks_duplicates_source_identity_and_provenance() 
         assert_eq!(QueryResult::graph_ids(&result.rows[0]), ["a", "same", "z"]);
         assert_eq!(QueryResult::graph_ids(&result.rows[1]), ["same"]);
         assert!(!result.rows[2].contains_key(INTERNAL_PROVENANCE_KEY));
+        let mut noncanonical = seeds.clone();
+        noncanonical[1].insert(
+            INTERNAL_PROVENANCE_KEY.into(),
+            Value::list(vec![Value::str("z"), Value::str("a")]),
+        );
+        let folds = FORWARD_FOLDS.with(|hits| hits.get());
+        let actual = ex
+            .run_segment_seeded(&clauses, noncanonical.clone())
+            .unwrap();
+        assert_eq!(FORWARD_FOLDS.with(|hits| hits.get()) - folds, 1);
+        same(
+            &actual,
+            &original(|| ex.run_segment_seeded(&clauses, noncanonical)).unwrap(),
+        );
         for tail in [
             "RETURN degree LIMIT 0",
             "RETURN graph, source, degree ORDER BY degree DESC LIMIT 1",
