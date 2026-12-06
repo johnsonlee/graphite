@@ -385,7 +385,25 @@ impl Executor {
     }
 
     pub(super) fn reference_kind(&self, node: NodeRef) -> CypherResult<u8> {
-        self.endpoint_kind(node, || self.cancel.integrity_checkpoint())
+        let token = &self.cancel;
+        if token.deadline.is_none() || token.parent.is_some() || token.work.is_some() {
+            return self.endpoint_kind(node, || token.integrity_checkpoint());
+        }
+        // Match the existing traversal cadence on fixed-size frame lookups.
+        // Recovery and unproved frames still call the exact checkpoint.
+        thread_local! {
+            static POLL: std::cell::RefCell<(u64, Option<std::time::Instant>, TraversalPoll)> =
+                const { std::cell::RefCell::new((0, None, TraversalPoll { steps: 0 })) };
+        }
+        self.endpoint_kind(node, || {
+            POLL.with_borrow_mut(|(epoch, deadline, poll)| {
+                if *epoch != self.epoch || *deadline != token.deadline {
+                    (*epoch, *deadline, *poll) =
+                        (self.epoch, token.deadline, TraversalPoll::default());
+                }
+                poll.fixed_without_parent(token)
+            })
+        })
     }
 
     pub(super) fn kind_for_access(&self, node: NodeRef) -> Option<u8> {
@@ -1110,6 +1128,25 @@ mod occurrence_tests {
     }
     fn executor(cross_kind: bool) -> (Saved, Executor) {
         occurrence_fixture(cross_kind, |_, _| {})
+    }
+
+    #[test]
+    fn warm_reference_keeps_cancellation_and_observes_a_replaced_deadline() {
+        let (_saved, mut ex) = executor(false);
+        let node = NodeRef { source: 0, id: 1 };
+        ex.cancel = super::super::CancelToken::with_timeout(60_000);
+        assert_eq!(ex.reference_kind(node).unwrap(), TAG_CALL_SITE_NODE);
+        assert_eq!(ex.reference_kind(node).unwrap(), TAG_CALL_SITE_NODE);
+        ex.cancel.cancel();
+        assert!(matches!(
+            ex.reference_kind(node),
+            Err(CypherError::Cancelled)
+        ));
+        ex.cancel = super::super::CancelToken::with_timeout(0);
+        assert!(matches!(
+            ex.reference_kind(node),
+            Err(CypherError::Timeout(0))
+        ));
     }
     #[test]
     fn compact_value_projection_validates_call_site_values_after_framing_admission() {
