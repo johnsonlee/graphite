@@ -7650,3 +7650,20 @@ The trusted native BA mixed pilot against `b0229d259` used 64 sealed real graphs
 | Dependency co-use | 2,125.323 → 2,185.763 | 2,192.480 → 2,280.781 |
 
 Keep the change. Candidate CPU and the p50 values of all three affected cases fell compared with the prior candidate from a separate AB panel. Both matched percentile gates remain open for those three cases. Exact patch and report are in `column-forward-proof.patch` and `column-forward-proof-ba/`.
+
+## Attempt 228 — reuse the CallSite frame instead of decoding its scalar layout twice (2026-12-06)
+
+The candidate profile showed the old full CallSite scalar parser under the new required node-reference check. This change on `a8552feec` only read raw scalar offsets after the existing reference check had established the entire CallSite frame. Other node kinds retained their getters, and the selected string ID still underwent bounds validation. Tests compared the raw and checked scalar readers across legacy versions and counts, and directly exercised a bad selected string on a bound CallSite. All 508 Cypher and 391 Storage tests passed, including the isolated storage subprocess. Both Clippy checks passed.
+
+The trusted native AB mixed pilot against `b0229d259` used the same sealed 64 graphs, four clients and 20 requests per case and arm. All 240 pressure responses matched. First-use CPU was 17.236 → 12.243 s (−4.993 s, −28.97%). Pressure CPU was 340.399 → 240.646 s (−99.753 s, −29.30%), elapsed was 87.857 → 63.290 s (−24.567 s), and query-process lifetime peak RSS was 21,308,555,264 → 20,284,604,416 bytes (−4.81%).
+
+| Pressure case | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 1,398.211 → 1,539.578 | 1,425.258 → 1,647.827 |
+| Global target support | 1,658.591 → 1,807.329 | 1,714.661 → 1,912.815 |
+| Two-hop dataflow | 2,957.995 → 352.978 | 2,978.003 → 358.641 |
+| Dataflow degree histogram | 3,513.474 → 2,051.277 | 3,761.803 → 2,291.800 |
+| Dataflow optional sinks | 5,442.810 → 4,257.750 | 5,710.456 → 4,577.559 |
+| Dependency co-use | 2,086.725 → 2,175.682 | 2,163.460 → 2,296.243 |
+
+Revert the production change. The candidate's target support p95 fell by 81.359 ms across separate BA and AB samples, but its matched deficit still exceeds 198 ms, with the overall paired pressure CPU improvement weakening and both other pending p95 deficits widening. This pair does not establish an isolated gain. Exact patch and results are in `scalar-frame-reuse.patch` and `scalar-frame-reuse-ab/`.
