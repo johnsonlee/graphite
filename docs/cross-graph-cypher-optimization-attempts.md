@@ -7633,3 +7633,20 @@ The trusted native AB mixed pilot against `b0229d259` used 64 sealed real graphs
 | Dependency co-use | 2,114.492 → 2,233.204 | 2,302.088 → 2,485.427 |
 
 Keep the change. Caller roll-up, target support and co-use still miss both matched percentile gates. Exact patch and report are in `matched-dataflow-fold.patch` and `matched-dataflow-fold-ab/`.
+
+## Attempt 227 — admit complete framing once per raw column grouping scan (2026-12-06)
+
+The retained query traces placed checked offset work within the raw single- and pair-column grouping loops. This experiment on `8b718c380` reads the whole-domain framing evidence once before each loop. Only exact registered postings can use direct offsets. The loop keeps periodic deadline checks, tests signalled cancellation at each read and runs the original selected string checks. Missing or unproved records and inherited or metered controls use the ordinary offset path. The existing partition fixture exercises the proved scan and budget and cancellation fallbacks. All 508 Cypher and 391 Storage library tests passed, including the separately executed storage subprocess. Both all-target Clippy checks passed.
+
+The trusted native BA mixed pilot against `b0229d259` used 64 sealed real graphs, four clients and 20 requests per case and arm. All 240 pressure responses matched. First-use CPU was 17.101 → 12.206 s (−4.894 s, −28.62%). Pressure CPU was 347.159 → 239.078 s (−108.081 s, −31.13%), elapsed was 90.512 → 63.041 s (−27.471 s) and query-process lifetime peak RSS was 22,130,294,784 → 20,626,604,032 bytes (−6.79%).
+
+| Pressure case | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 1,409.094 → 1,536.431 | 1,521.141 → 1,632.601 |
+| Global target support | 1,671.552 → 1,798.809 | 1,766.949 → 1,994.174 |
+| Two-hop dataflow | 2,950.556 → 347.555 | 2,980.032 → 353.808 |
+| Dataflow degree histogram | 3,628.984 → 2,029.882 | 3,903.713 → 2,194.012 |
+| Dataflow optional sinks | 5,840.322 → 4,127.611 | 6,006.118 → 4,487.481 |
+| Dependency co-use | 2,125.323 → 2,185.763 | 2,192.480 → 2,280.781 |
+
+Keep the change. Candidate CPU and the p50 values of all three affected cases fell compared with the prior candidate from a separate AB panel. Both matched percentile gates remain open for those three cases. Exact patch and report are in `column-forward-proof.patch` and `column-forward-proof-ba/`.

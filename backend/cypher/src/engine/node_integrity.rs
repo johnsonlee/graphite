@@ -247,6 +247,29 @@ impl super::Source {
         })
     }
 
+    /// Callers scan the original posting list and check the deadline at bounded
+    /// iteration intervals. On a fully framed source, read each exact registered
+    /// slot directly while still observing signalled cancellation on every read.
+    pub(super) fn column_scan_offsets<'a>(
+        &'a self,
+        ex: &'a Executor,
+    ) -> impl FnMut(u32) -> CypherResult<usize> + 'a {
+        let proved = ex.can_poll_fixed_reads() && self.graph.registered_postings_are_framed();
+        let mut first = true;
+        move |id| {
+            if proved {
+                if first || ex.cancel.is_cancelled() {
+                    ex.cancel.integrity_checkpoint()?;
+                    first = false;
+                }
+                if let Some(offset) = self.graph.node_offset(id) {
+                    return Ok(offset);
+                }
+            }
+            self.checked_offset(ex, id)
+        }
+    }
+
     pub(super) fn check_string(&self, ex: &Executor, node: u32, sid: u32) -> CypherResult<()> {
         if sid as usize >= self.graph.strings().len() {
             ex.cancel.integrity_checkpoint()?;

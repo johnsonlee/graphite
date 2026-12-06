@@ -1529,12 +1529,13 @@ fn scalar_column_groups(
         return Ok(None);
     };
     let mut counts = IndexMap::new();
+    let mut offset_of = source.column_scan_offsets(ex);
     for &id in graph.ids_by_tag(tag) {
         *polled = polled.wrapping_add(1);
         if *polled & 1023 == 0 {
             ex.cancel.check()?;
         }
-        let offset = source.checked_offset(ex, id)?;
+        let offset = offset_of(id)?;
         let sid = read_string_field(graph.nodedata(), offset, *field);
         source.check_string(ex, id, sid)?;
         counts.entry(sid).or_insert((id, 0)).1 += 1;
@@ -1567,12 +1568,13 @@ fn pair_column_groups(
         return Ok(None);
     };
     let mut counts = IndexMap::new();
+    let mut offset_of = source.column_scan_offsets(ex);
     for &id in graph.ids_by_tag(tag) {
         *polled = polled.wrapping_add(1);
         if *polled & 1023 == 0 {
             ex.cancel.check()?;
         }
-        let offset = source.checked_offset(ex, id)?;
+        let offset = offset_of(id)?;
         let key = [
             read_string_field(graph.nodedata(), offset, *left),
             read_string_field(graph.nodedata(), offset, *right),
@@ -3733,8 +3735,14 @@ mod tests {
             .collect::<Vec<_>>();
         let input = serde_json::json!({"version":1,"methods":[method],"nodes":nodes,"edges":[]});
         graphite_storage::interchange::import_json(input.to_string().as_bytes(), &dir).unwrap();
-        let graph = Arc::new(Graph::load(&dir).unwrap());
-        let ex = executor(&graph, &["a", "b"]);
+        let mut graph = Graph::load(&dir).unwrap();
+        graph
+            .check_dense_outgoing_registration(|| Ok::<_, ()>(()), || Ok(()))
+            .unwrap();
+        assert!(graph.registered_postings_are_framed());
+        let graph = Arc::new(graph);
+        let ex = executor(&graph, &["a", "b"])
+            .with_cancel(crate::engine::CancelToken::with_timeout(60_000));
         let query =
             "MATCH (n:LocalVariable) WITH n.name AS c, n.type AS t, count(*) AS k RETURN c, t, k";
         let clauses = crate::parser::parse(query).unwrap();

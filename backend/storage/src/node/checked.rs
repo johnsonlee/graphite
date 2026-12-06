@@ -1115,6 +1115,13 @@ impl Graph {
         frames.tags.get(id.checked_sub(first)? as usize).copied()
     }
 
+    /// Every posting resolves to its current, completely framed owner in this
+    /// captured generation. Field values still need their normal checks.
+    pub fn registered_postings_are_framed(&self) -> bool {
+        self.published_frames()
+            .is_some_and(|frames| frames.dense_framing_complete.load(Ordering::Acquire))
+    }
+
     /// Available only after all offset slots, physical frames and semantic domains validate.
     pub fn proven_node_endpoints(&self) -> Option<impl NodeEndpointLookup + '_> {
         (self.proven_node_domains() & ALL_NODE_DOMAINS != 0).then_some(ProvenEndpoints(self))
