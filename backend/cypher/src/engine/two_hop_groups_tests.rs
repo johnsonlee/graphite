@@ -6,6 +6,69 @@ use crate::CypherDialect;
 
 const QUERY: &str = "MATCH(a:CallSite)-[:DATAFLOW]->(b)-[:DATAFLOW]->(c) RETURN a.graphId AS graph, count(*) AS paths, count(DISTINCT a) AS starts, count(DISTINCT c) AS destinations ORDER BY paths DESC, graph LIMIT 100";
 
+#[test]
+fn proven_forward_aggregation_matches_the_trail_and_physical_edge_multiplicity() {
+    let path = std::env::temp_dir().join(format!("graphite-proven-trails-{}", std::process::id()));
+    let method = serde_json::json!({"declaringClass":"Owner","name":"run","parameterTypes":[],"returnType":"void"});
+    let input = serde_json::json!({"version":1,"methods":[method],"nodes":[
+        {"id":0,"kind":"CallSite","caller":method,"callee":method,"line":1,"receiver":null,"arguments":[]},
+        {"id":1,"kind":"IntConstant","value":1},{"id":2,"kind":"IntConstant","value":2},
+        {"id":3,"kind":"CallSite","caller":method,"callee":method,"line":2,"receiver":null,"arguments":[]}],
+        "edges":[{"from":0,"to":0,"kind":"ASSIGN"},{"from":0,"to":1,"kind":"ASSIGN"},{"from":1,"to":2,"kind":"ASSIGN"}]});
+    graphite_storage::interchange::import_json(input.to_string().as_bytes(), &path).unwrap();
+    let mut graph = graphite_storage::Graph::load(&path).unwrap();
+    let assign = graph.forward.labels[0];
+    let cast =
+        graphite_storage::Edge::v3_kind_label(graphite_storage::EdgeFamily::DataFlow, "CAST")
+            .unwrap();
+    graph.forward.offsets = vec![0, 5, 7, 7, 7];
+    graph.forward.targets = vec![0, 0, 0, 1, 1, 2, 2];
+    graph.forward.labels = vec![assign, assign, cast, assign, assign, assign, assign];
+    let (graph, owner) =
+        crate::engine::CheckedAdjacency::prepare_registration("same", graph, None).unwrap();
+    let owner = Arc::new(owner);
+    let executor = || {
+        Executor::new(
+            (0..2)
+                .map(|_| Source {
+                    id: Arc::from("same"),
+                    graph: graph.clone(),
+                })
+                .collect(),
+            true,
+        )
+        .with_cancel(CancelToken::with_timeout(60_000))
+        .with_probe()
+    };
+    let matched = executor();
+    let proven = executor().with_checked_adjacency(vec![owner.clone(), owner]);
+    assert!(proven.proven_outgoing_source(0) && proven.proven_outgoing_source(1));
+    let degree = "MATCH (a:CallSite)-[:DATAFLOW]->(b) WITH a.graphId AS graph, a AS source, count(*) AS degree RETURN graph, degree, count(*) AS sources ORDER BY graph, degree LIMIT 100";
+    for query in [
+        QUERY.to_owned(),
+        QUERY.replace("LIMIT 100", "LIMIT 0"),
+        degree.to_owned(),
+    ] {
+        let actual = proven.execute(&query, None).unwrap();
+        let expected = matched.execute(&query, None).unwrap();
+        assert_eq!(actual.columns, expected.columns);
+        assert_eq!(format!("{:?}", actual.rows), format!("{:?}", expected.rows));
+        assert_eq!(actual.more, expected.more);
+        if query == QUERY {
+            assert!(matches!(actual.rows[0]["paths"], Value::Int(28)));
+            assert!(matches!(actual.rows[0]["starts"], Value::Int(2)));
+            assert!(matches!(actual.rows[0]["destinations"], Value::Int(6)));
+            assert_eq!(QueryResult::graph_ids(&actual.rows[0]), ["same"]);
+        } else if query == degree {
+            assert_eq!(actual.rows.len(), 1);
+            assert!(matches!(actual.rows[0]["degree"], Value::Int(5)));
+            assert!(matches!(actual.rows[0]["sources"], Value::Int(2)));
+        }
+    }
+    drop((proven, matched, graph));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
 fn original<T>(run: impl FnOnce() -> T) -> T {
     struct Reset(bool);
     impl Drop for Reset {

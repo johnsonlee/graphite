@@ -303,6 +303,13 @@ impl Executor {
             })
     }
 
+    pub(super) fn proven_outgoing_source(&self, source: SourceIdx) -> bool {
+        self.can_poll_fixed_reads()
+            && self
+                .adjacency_owner(source)
+                .is_some_and(|owner| owner.dense_outgoing)
+    }
+
     fn source_for_node(&self, node: NodeRef) -> CypherResult<&super::Source> {
         self.sources
             .get(node.source as usize)

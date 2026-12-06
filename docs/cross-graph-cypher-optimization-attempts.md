@@ -7616,3 +7616,20 @@ The trusted native BA mixed pilot against `b0229d259` used the same sealed real6
 | Dependency co-use | 2,081.546 → 2,226.847 | 2,170.900 → 2,447.654 |
 
 Keep the candidate. The optional case improves by 1,203.167 ms at p50 and 512.182 ms at p95 in the matched pair. Both CPU shifts and query lifetime peak RSS meet the resource limits in this pilot. The other five p50 and p95 comparisons still regress. Faster completion of one case can alter overlap within the closed-loop mixed stage, so retain the complete sample set and continue comparing each case to its matching baseline. Exact patch and report are in `optional-forward-fold.patch` and `optional-forward-fold-ba/`.
+
+## Attempt 226 — feed the existing dataflow aggregates from proved forward rows (2026-12-06)
+
+The real64 oracle contains 4,489,362 two-hop paths and 2,974,820 positive-degree source rows per request. The candidate on `79b5e4ab0` visits the exact native CallSite postings and their forward CSR rows only when every participating source has a same-generation dense proof and the existing DegreeGroups or TwoHopGroups plan has already admitted the shape. It counts each physical edge, maintains the matcher trail's equality rule for a repeated self-loop, and retains the existing finish, graph identity, provenance and per-node/edge control semantics. Missing proof, other lifecycles and metered requests keep the original matcher. A persisted fixture compares duplicate edges, two distinct self-loop kinds, the same external graph ID on two sources and a zero-degree start with the matcher. All 508 Cypher tests and all-target Clippy passed.
+
+The trusted native AB mixed pilot against `b0229d259` used 64 sealed real graphs, four clients and 20 requests per case and arm. All 240 pressure responses matched. First-use CPU was 17.320 → 12.629 s (−4.691 s, −27.08%). Pressure CPU was 344.699 → 245.256 s (−99.443 s, −28.85%), elapsed was 89.710 → 64.685 s (−25.024 s) and query-process lifetime peak RSS was 21,461,188,608 → 20,442,546,176 bytes (−4.75%). System counters showed no swapouts or pageouts during the observed portion of the run. The three relationship cases now improve their pressure p50 and p95 in this pair.
+
+| Pressure case | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 1,407.195 → 1,559.862 | 1,449.434 → 1,639.701 |
+| Global target support | 1,674.927 → 1,865.546 | 1,715.697 → 1,958.110 |
+| Two-hop dataflow | 2,964.475 → 356.829 | 3,027.848 → 391.906 |
+| Dataflow degree histogram | 3,601.236 → 2,053.594 | 3,733.037 → 2,511.303 |
+| Dataflow optional sinks | 5,597.441 → 4,219.997 | 5,775.984 → 4,773.413 |
+| Dependency co-use | 2,114.492 → 2,233.204 | 2,302.088 → 2,485.427 |
+
+Keep the change. Caller roll-up, target support and co-use still miss both matched percentile gates. Exact patch and report are in `matched-dataflow-fold.patch` and `matched-dataflow-fold-ab/`.

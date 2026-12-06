@@ -28,7 +28,54 @@ struct Group {
     provenance: Row,
 }
 
+impl Group {
+    fn count_path(&mut self, start: NodeRef, destination: NodeRef) {
+        self.paths.add(1);
+        if self.starts.insert(start) {
+            self.start_count.add(1);
+        }
+        if self.destinations.insert(destination) {
+            self.destination_count.add(1);
+        }
+    }
+}
+
 impl<'a> TwoHopGroups<'a> {
+    pub(super) fn try_proven_outgoing(&mut self, matcher: &Matcher) -> CypherResult<bool> {
+        matcher.try_visit_proven_call_sites(|start| {
+            matcher.visit_proven_dataflow(start, |first| {
+                let middle = NodeRef {
+                    source: start.source,
+                    id: first.to,
+                };
+                matcher.visit_proven_dataflow(middle, |second| {
+                    // Relationship trail identity includes endpoints and label,
+                    // including for duplicate entries of the same self-loop.
+                    if first != second {
+                        let index = match self.by_source[start.source as usize] {
+                            Some(index) => index,
+                            None => {
+                                let graph_id = matcher.ex.sources[start.source as usize].id.clone();
+                                let index = self
+                                    .register_source(start.source, Value::Str(graph_id.clone()));
+                                add_provenance_id(&mut self.groups[index].provenance, graph_id);
+                                index
+                            }
+                        };
+                        self.groups[index].count_path(
+                            start,
+                            NodeRef {
+                                source: start.source,
+                                id: second.to,
+                            },
+                        );
+                    }
+                    Ok(())
+                })
+            })
+        })
+    }
+
     pub(super) fn build(
         ex: &Executor,
         items: &'a [ReturnItem],
@@ -135,13 +182,7 @@ impl<'a> TwoHopGroups<'a> {
             }
         };
         let group = self.groups.get_index_mut(index).unwrap().1;
-        group.paths.add(1);
-        if group.starts.insert(start) {
-            group.start_count.add(1);
-        }
-        if group.destinations.insert(destination) {
-            group.destination_count.add(1);
-        }
+        group.count_path(start, destination);
         // The first contributing row preserves absence as well as presence of
         // provenance. Subsequent rows use the same merge operation as aggregation.
         if group.provenance.is_empty() {

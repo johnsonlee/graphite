@@ -23,6 +23,33 @@ struct DegreeGroup {
 }
 
 impl<'a> DegreeGroups<'a> {
+    pub(super) fn try_proven_outgoing(&mut self, matcher: &Matcher) -> CypherResult<bool> {
+        matcher.try_visit_proven_call_sites(|node| {
+            let mut degree = 0;
+            matcher.visit_proven_dataflow(node, |_| {
+                degree += 1;
+                Ok(())
+            })?;
+            if degree != 0 {
+                let graph_id = matcher.ex.sources[node.source as usize].id.clone();
+                let mut provenance = Row::new();
+                add_provenance_id(&mut provenance, graph_id.clone());
+                let mut count = DeferredCount::default();
+                count.add(degree);
+                // Each registered posting visits this physical source once.
+                self.groups.insert(
+                    node,
+                    DegreeGroup {
+                        graph: Value::Str(graph_id),
+                        count,
+                        provenance,
+                    },
+                );
+            }
+            Ok(())
+        })
+    }
+
     pub(super) fn build(
         ex: &Executor,
         items: &'a [ReturnItem],

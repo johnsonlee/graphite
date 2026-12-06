@@ -1141,6 +1141,9 @@ impl Executor {
             if let Some(mut groups) =
                 two_hop_groups::TwoHopGroups::build(self, items, shape, patterns, &rows)
             {
+                if scan.is_none() && hop.is_none() && groups.try_proven_outgoing(matcher)? {
+                    return groups.finish(self);
+                }
                 for row in &rows {
                     self.stream_match(
                         matcher,
@@ -1158,6 +1161,9 @@ impl Executor {
             if let Some(mut groups) =
                 degree_groups::DegreeGroups::build(self, items, shape, patterns, &rows)
             {
+                if scan.is_none() && hop.is_none() && groups.try_proven_outgoing(matcher)? {
+                    return groups.finish(self);
+                }
                 for row in &rows {
                     self.stream_match(
                         matcher,

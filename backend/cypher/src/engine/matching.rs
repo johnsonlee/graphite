@@ -90,6 +90,56 @@ pub struct Matcher<'a> {
 }
 
 impl<'a> Matcher<'a> {
+    /// Visit the exact CallSite postings for an admitted native aggregate plan.
+    /// Decide for every source before emitting anything so any decline leaves the
+    /// caller free to use the general matcher in its original order.
+    pub(super) fn try_visit_proven_call_sites(
+        &self,
+        mut visit: impl FnMut(NodeRef) -> CypherResult<()>,
+    ) -> CypherResult<bool> {
+        if !self.ex.cross
+            || !(0..self.ex.sources.len())
+                .all(|source| self.ex.proven_outgoing_source(source as SourceIdx))
+        {
+            return Ok(false);
+        }
+        let tag = graphite_storage::node::TAG_CALL_SITE_NODE;
+        for (source, src) in self.ex.sources.iter().enumerate() {
+            src.membership(self.ex, Some(&[tag]))?;
+            for &id in src.graph.ids_by_tag(tag) {
+                self.ex.tick()?;
+                if self.ex.cancel.is_cancelled() {
+                    self.ex.cancel.integrity_checkpoint()?;
+                }
+                visit(NodeRef {
+                    source: source as SourceIdx,
+                    id,
+                })?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Visit physical outgoing DATAFLOW edges of an origin covered by the
+    /// registered proof, preserving edge order and cancellation on skipped labels.
+    pub(super) fn visit_proven_dataflow(
+        &self,
+        origin: NodeRef,
+        mut visit: impl FnMut(Edge) -> CypherResult<()>,
+    ) -> CypherResult<()> {
+        let source = &self.ex.sources[origin.source as usize];
+        for edge in source.adjacent_edges(self.ex, origin.id, false)? {
+            self.ex.tick()?;
+            if edge.matches_type("DATAFLOW") {
+                if self.ex.cancel.is_cancelled() {
+                    self.ex.cancel.integrity_checkpoint()?;
+                }
+                visit(edge)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Enumerate matches of all `patterns` (comma-separated) extending `row`.
     pub fn match_patterns(
         &self,
