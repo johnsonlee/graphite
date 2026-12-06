@@ -7770,3 +7770,68 @@ The trusted native AB mixed pilot against `b0229d259` used the sealed real64 cor
 | Dependency co-use | 2,081.044 → 1,423.676 | 2,162.232 → 1,456.150 |
 
 Keep the change. The pilot meets every gate, and the prior candidate showed why short repeats cannot establish sustained acceptance. Run both 100-request-per-case orders with the same binary SHA-256 `ec7816d31325cccdfdf7126c6dc8d821fe04621d210385ac55da2d5054299227` and unchanged gates. The exact patch and pilot are in `direct-class-with.patch` and `direct-class-with-ab/` beside the previous runs.
+### Sustained mixed acceptance for Attempt 231
+
+The native Apple Silicon A/B and B/A runs compared main
+`b0229d25929250ece2868c75487c6f1a41b629ea` with the production changes at
+`b7498d4116c483a7c56d598f5b993b80163940b6`. Both used the same sealed persisted
+corpus of 16 graphs each from Tika, Hive, the Kotlin compiler and Android
+(manifest SHA-256 `fa4fb2c1f0f1e70b5139ef73d2f7f0b3cdb6c58763bd7d06b83c6f5a0608982e`)
+and the same trusted main controller
+(SHA-256 `7bbe80b3194d2dd22a13c3d52aa115d81d22afee603acc8a040e2a540cd6edb2`).
+
+`graphite-benchmark local-query --workload complex --mode measure` ran each
+order serially, using a fresh server process per arm and four closed-loop clients.
+Every request targeted all 64 graph IDs and consumed the complete HTTP response
+before the next request. Each arm ran six cases, one first-use and two warm-up
+requests per case, followed by 100 pressure requests per case. All 2,400 pressure
+responses and all 72 first-use and warm-up responses matched the baseline's
+complete typed results. An independent audit replayed the saved responses and
+recomputed both nearest-rank percentiles from the raw timings. No request failed.
+
+CPU is user plus system. Load CPU spans process start through verified registry
+readiness. First-use CPU spans readiness through the completed first use of all
+six queries. Pressure CPU spans the fixed mixed stage. Load peak RSS is measured
+in a separate load-only process. Query peak RSS covers the complete query process
+including loading, first use, warm-up and pressure. Filesystem caches and host
+background activity were uncontrolled. The two observed orders are reported
+separately. Pressure elapsed time includes client validation and records the
+completion of the fixed request set.
+
+| Metric | AB, main → candidate | BA, main → candidate |
+| --- | ---: | ---: |
+| Load-ready CPU (s) | 3.601 → 3.561 (-0.040, -1.11%) | 3.620 → 3.483 (-0.138, -3.80%) |
+| Load-only peak RSS (MiB) | 1,144.80 → 1,180.41 (+35.61, +3.11%) | 1,144.25 → 1,183.72 (+39.47, +3.45%) |
+| First-use CPU (s) | 17.424 → 10.127 (-7.297, -41.88%) | 17.120 → 9.753 (-7.367, -43.03%) |
+| Pressure CPU (s) | 1,805.879 → 997.656 (-808.222, -44.76%) | 1,809.448 → 991.416 (-818.032, -45.21%) |
+| Query-process peak RSS (MiB) | 21,138.50 → 21,120.56 (-17.94, -0.08%) | 20,228.72 → 22,249.89 (+2,021.17, +9.99%) |
+| Pressure elapsed (s) | 489.580 → 281.226 (-208.354, -42.56%) | 483.739 → 271.521 (-212.218, -43.87%) |
+| Load-ready elapsed (s) | 2.725 → 3.146 (+0.421, +15.44%) | 2.730 → 2.306 (-0.425, -15.56%) |
+
+| Pressure case | AB p50 (ms) | AB p95 (ms) | BA p50 (ms) | BA p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Caller dependency roll-up | 1,438.721 → 681.640 (-757.081) | 1,747.445 → 715.351 (-1,032.094) | 1,452.715 → 679.307 (-773.409) | 1,659.124 → 705.534 (-953.591) |
+| Global target support | 1,700.632 → 975.536 (-725.097) | 1,818.009 → 1,066.410 (-751.599) | 1,700.311 → 983.126 (-717.185) | 1,828.246 → 1,060.275 (-767.970) |
+| Two-hop dataflow | 2,986.953 → 369.521 (-2,617.432) | 3,069.674 → 391.008 (-2,678.665) | 2,986.320 → 363.190 (-2,623.131) | 3,038.443 → 387.541 (-2,650.902) |
+| Dataflow degree histogram | 4,091.282 → 2,546.357 (-1,544.925) | 4,887.951 → 2,882.962 (-2,004.989) | 4,030.521 → 2,396.214 (-1,634.306) | 4,579.968 → 2,644.687 (-1,935.281) |
+| Dataflow optional sinks | 6,954.685 → 5,171.887 (-1,782.798) | 8,477.531 → 5,948.876 (-2,528.654) | 6,833.673 → 4,941.364 (-1,892.309) | 8,048.009 → 5,357.290 (-2,690.719) |
+| Dependency co-use | 2,154.407 → 1,608.215 (-546.192) | 2,474.468 → 2,001.259 (-473.210) | 2,143.941 → 1,582.710 (-561.232) | 2,437.051 → 1,814.732 (-622.318) |
+
+Retain the latency and CPU gains as intermediate evidence. Both orders pass
+correctness and stability for this workload, both per-case latency gates, and
+the CPU limits. Load-only peak RSS stays below its +5% limit. Query-process peak
+RSS in BA exceeds the +5% limit by 4.99 percentage points. AB stays within the
+limit. Candidate RSS at the end of first use is within 100 MB of main in either
+order. At pressure start, after 12 warm-up requests, the difference is +1.53 GB
+in AB and +3.18 GB in BA. By pressure end it is +0.24 GB and +2.35 GB. These
+instantaneous snapshots localize the onset, while RSS category and allocation
+ownership need separate attribution. Overall acceptance remains open.
+
+Both pressure stages complete sooner. Load-ready elapsed time moves in opposite
+directions in the two orders. This run reused sealed graphs and validated
+loading and querying. Construction/save is outside this measurement boundary.
+The prior experiments and failed sustained runs remain in the record.
+Raw evidence is in `direct-class-with-measure-ab/` and
+`direct-class-with-measure-ba/` beside the attribution results. The independent
+threshold and response audit outputs are in `independent-final-gates.txt` and
+`complex-response-audit.txt`.
