@@ -7696,3 +7696,28 @@ The trusted native mixed BA pilot against `b0229d259` used the sealed real64 dat
 | Dependency co-use | 2,103.487 → 2,146.256 | 2,188.231 → 2,213.910 |
 
 Keep the change. The three remaining p95 deficits are 57.683, 66.680 and 25.680 ms. Both p50 and p95 of those cases still exceed their matched baseline. Exact patch and report are in `bound-frame-property.patch` and `bound-frame-property-ba/`.
+
+## Attempt 230 — retain the checked CallSite class-pair counts for a graph generation (2026-12-06)
+
+The request-phase probe measured roughly 170 ms in the same CallSite caller-class and callee-class scan for all three remaining queries. On `28959acaa`, the existing registration owner can retain one ordered class-pair table after the exact native column scan completes all framing, string and cancellation checks. The slot belongs to the exact loaded graph and is capped at 32,768 pairs. A cold request still scans and validates the records. A warm request reuses the ordered weights and representative nodes while all downstream query processing continues. An oversized table, absence of proof and inherited or metered controls keep the original scan. Simultaneous cold requests can build independently, with only a complete success offered to the slot. The persisted test compares cold, warm and ordinary output for distinct reversed pairs and checks that a late invalid selected string cannot publish a table. All 508 Cypher tests and all-target Clippy passed.
+
+The trusted native mixed `complex` pilots compared the same frozen product with `b0229d259` in both orders, using the sealed 64-graph data set. All 480 complete pressure responses matched. Each arm ran four workers and 20 requests per case.
+
+| Metric | AB, main → candidate | BA, main → candidate |
+| --- | ---: | ---: |
+| Load-ready CPU, s | 3.626 → 3.495 (−3.60%) | 3.651 → 3.472 (−4.90%) |
+| Load-only peak process RSS | +3.04% | +3.69% |
+| First-use CPU, s | 17.189 → 12.035 (−29.98%) | 17.249 → 12.118 (−29.75%) |
+| Pressure CPU, s | 346.596 → 228.120 (−34.18%) | 344.243 → 228.404 (−33.65%) |
+| Query-process lifetime peak RSS | +0.38% | −0.11% |
+
+| Pressure case | AB p50 / p95 (ms) | BA p50 / p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 1,401.831 → 1,343.849 / 1,442.628 → 1,381.970 | 1,387.726 → 1,333.004 / 1,450.906 → 1,391.528 |
+| Global target support | 1,682.665 → 1,601.901 / 1,758.640 → 1,682.087 | 1,676.225 → 1,591.881 / 1,760.989 → 1,638.295 |
+| Two-hop dataflow | 2,976.300 → 341.563 / 2,991.151 → 352.261 | 2,961.601 → 343.887 / 2,987.501 → 354.939 |
+| Dataflow degree histogram | 3,628.762 → 2,068.189 / 3,721.527 → 2,221.964 | 3,544.107 → 2,065.745 / 3,697.614 → 2,138.251 |
+| Dataflow optional sinks | 5,631.349 → 4,196.349 / 5,883.553 → 4,433.798 | 5,588.441 → 4,200.667 / 5,975.991 → 4,351.883 |
+| Dependency co-use | 2,142.350 → 2,062.530 / 2,285.807 → 2,154.793 | 2,144.632 → 2,043.255 / 2,241.485 → 2,173.904 |
+
+Keep the change. Both pilots meet the percentile and resource gates. The trusted controller proceeds to the two 100-request-per-case mixed runs using the same binary SHA-256 `43e89299df50b36df30bc46bde120c20dd76fe866d1d3894e0b62f1b116b141d`. The pilot reports and production patch are in `retained-class-pairs-ab/`, `retained-class-pairs-ba/` and `retained-class-pairs.patch` under the unchanged artifact directory.

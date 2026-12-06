@@ -1378,20 +1378,15 @@ impl PartitionPlan {
                         }
                     }
                     if let ([tag], None) = (tags, &self.where_clause) {
-                        if let Some(counts) = pair_column_groups(
+                        if add_pair_column_groups(
                             ex,
-                            s,
+                            si,
                             *tag,
                             self.strategies[si][*tag as usize],
                             &columns[*tag as usize],
                             &mut polled,
+                            &mut parts[si],
                         )? {
-                            // Allocate the general key once per pair, not per node.
-                            parts[si].extend(
-                                counts
-                                    .into_iter()
-                                    .map(|(ids, part)| ((*tag, ids.to_vec(), KeySet::Fixed), part)),
-                            );
                             continue;
                         }
                     }
@@ -1544,6 +1539,80 @@ fn scalar_column_groups(
 }
 
 type PairColumnGroups = IndexMap<[StrId; 2], (u32, i64)>;
+pub(super) type CallSiteClassPair = ([StrId; 2], (u32, i64));
+
+// Keep one compact snapshot per loaded graph even when queries select many
+// other column combinations. Larger domains still use the streaming scan.
+const MAX_CACHED_CALL_SITE_CLASS_PAIRS: usize = 32_768;
+
+fn add_pair_column_groups(
+    ex: &Executor,
+    source: usize,
+    tag: u8,
+    strategy: Strategy,
+    columns: &[(&str, StringField)],
+    polled: &mut u32,
+    parts: &mut Parts,
+) -> CypherResult<bool> {
+    let src = &ex.sources[source];
+    let owner = match strategy {
+        Strategy::Columns(mask)
+            if tag == graphite_storage::node::TAG_CALL_SITE_NODE
+                && mask.count_ones() == 2
+                && ex.can_poll_fixed_reads()
+                && src.graph.registered_postings_are_framed() =>
+        {
+            let class_mask = columns
+                .iter()
+                .enumerate()
+                .fold(0, |mask, (index, (name, _))| {
+                    if matches!(*name, "caller_class" | "callee_class") {
+                        mask | (1 << index)
+                    } else {
+                        mask
+                    }
+                });
+            if mask == class_mask {
+                ex.adjacency_owner(source as SourceIdx)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    if let Some(cached) = owner.and_then(|owner| owner.call_site_class_pairs()) {
+        *polled = polled.wrapping_add(src.graph.ids_by_tag(tag).len() as u32);
+        for (index, (ids, part)) in cached.iter().enumerate() {
+            if index & 1023 == 0 {
+                ex.cancel.integrity_checkpoint()?;
+            }
+            parts.insert((tag, ids.to_vec(), KeySet::Fixed), *part);
+        }
+        ex.cancel.integrity_checkpoint()?;
+        return Ok(true);
+    }
+
+    let Some(counts) = pair_column_groups(ex, src, tag, strategy, columns, polled)? else {
+        return Ok(false);
+    };
+    if let Some(owner) = owner.filter(|_| counts.len() <= MAX_CACHED_CALL_SITE_CLASS_PAIRS) {
+        let pairs = counts.into_iter().collect::<Vec<_>>().into_boxed_slice();
+        ex.cancel.integrity_checkpoint()?;
+        let cached = owner.remember_call_site_class_pairs(pairs);
+        parts.extend(
+            cached
+                .iter()
+                .map(|(ids, part)| ((tag, ids.to_vec(), KeySet::Fixed), *part)),
+        );
+    } else {
+        parts.extend(
+            counts
+                .into_iter()
+                .map(|(ids, part)| ((tag, ids.to_vec(), KeySet::Fixed), part)),
+        );
+    }
+    Ok(true)
+}
 
 /// Two-column grouping uses inline keys while preserving the scalar sweep's
 /// first representative, weights, polling and corrupt-record error behavior.

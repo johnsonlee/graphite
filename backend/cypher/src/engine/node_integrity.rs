@@ -14,6 +14,7 @@ pub struct CheckedAdjacency {
     dense_outgoing: bool,
     complete: std::sync::atomic::AtomicU64,
     full_outgoing_slots: std::sync::OnceLock<Box<[super::partition::EdgeSlot]>>,
+    call_site_class_pairs: std::sync::OnceLock<Box<[super::partition::CallSiteClassPair]>>,
 }
 
 const _: () = assert!(graphite_storage::node::TAG_COUNT * 2 <= u64::BITS as usize);
@@ -89,6 +90,7 @@ impl CheckedAdjacency {
             dense_outgoing: false,
             complete: std::sync::atomic::AtomicU64::new(0),
             full_outgoing_slots: std::sync::OnceLock::new(),
+            call_site_class_pairs: std::sync::OnceLock::new(),
         }
     }
 
@@ -102,6 +104,19 @@ impl CheckedAdjacency {
     ) -> &[super::partition::EdgeSlot] {
         self.full_outgoing_slots
             .get_or_init(|| slots.into_boxed_slice())
+    }
+
+    pub(super) fn call_site_class_pairs(&self) -> Option<&[super::partition::CallSiteClassPair]> {
+        self.call_site_class_pairs.get().map(Box::as_ref)
+    }
+
+    pub(super) fn remember_call_site_class_pairs(
+        &self,
+        pairs: Box<[super::partition::CallSiteClassPair]>,
+    ) -> &[super::partition::CallSiteClassPair] {
+        // Concurrent cold requests can build independently. Only a complete
+        // checked result is offered to this generation's single cache slot.
+        self.call_site_class_pairs.get_or_init(|| pairs)
     }
 
     pub(super) fn observed(&self) -> u64 {

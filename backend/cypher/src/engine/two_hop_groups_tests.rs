@@ -10,10 +10,11 @@ const QUERY: &str = "MATCH(a:CallSite)-[:DATAFLOW]->(b)-[:DATAFLOW]->(c) RETURN 
 fn proven_forward_aggregation_matches_the_trail_and_physical_edge_multiplicity() {
     let path = std::env::temp_dir().join(format!("graphite-proven-trails-{}", std::process::id()));
     let method = serde_json::json!({"declaringClass":"Owner","name":"run","parameterTypes":[],"returnType":"void"});
-    let input = serde_json::json!({"version":1,"methods":[method],"nodes":[
-        {"id":0,"kind":"CallSite","caller":method,"callee":method,"line":1,"receiver":null,"arguments":[]},
+    let target = serde_json::json!({"declaringClass":"Target","name":"run","parameterTypes":[],"returnType":"void"});
+    let input = serde_json::json!({"version":1,"methods":[method,target],"nodes":[
+        {"id":0,"kind":"CallSite","caller":method,"callee":target,"line":1,"receiver":null,"arguments":[]},
         {"id":1,"kind":"IntConstant","value":1},{"id":2,"kind":"IntConstant","value":2},
-        {"id":3,"kind":"CallSite","caller":method,"callee":method,"line":2,"receiver":null,"arguments":[]}],
+        {"id":3,"kind":"CallSite","caller":target,"callee":method,"line":2,"receiver":null,"arguments":[]}],
         "edges":[{"from":0,"to":0,"kind":"ASSIGN"},{"from":0,"to":1,"kind":"ASSIGN"},{"from":1,"to":2,"kind":"ASSIGN"}]});
     graphite_storage::interchange::import_json(input.to_string().as_bytes(), &path).unwrap();
     let mut graph = graphite_storage::Graph::load(&path).unwrap();
@@ -41,7 +42,7 @@ fn proven_forward_aggregation_matches_the_trail_and_physical_edge_multiplicity()
         .with_probe()
     };
     let matched = executor();
-    let proven = executor().with_checked_adjacency(vec![owner.clone(), owner]);
+    let proven = executor().with_checked_adjacency(vec![owner.clone(), owner.clone()]);
     assert!(proven.proven_outgoing_source(0) && proven.proven_outgoing_source(1));
     let degree = "MATCH (a:CallSite)-[:DATAFLOW]->(b) WITH a.graphId AS graph, a AS source, count(*) AS degree RETURN graph, degree, count(*) AS sources ORDER BY graph, degree LIMIT 100";
     for query in [
@@ -65,7 +66,57 @@ fn proven_forward_aggregation_matches_the_trail_and_physical_edge_multiplicity()
             assert!(matches!(actual.rows[0]["sources"], Value::Int(2)));
         }
     }
-    drop((proven, matched, graph));
+    let classes = "MATCH (n:CallSite) WITH n.graphId AS graph, n.caller_class AS caller, n.callee_class AS target, count(*) AS calls RETURN graph, caller, sum(calls) AS calls, count(*) AS targets ORDER BY calls DESC, graph, caller LIMIT 100";
+    assert!(owner.call_site_class_pairs().is_none());
+    let expected = matched.execute(classes, None).unwrap();
+    for _ in 0..2 {
+        let actual = proven.execute(classes, None).unwrap();
+        assert_eq!(format!("{:?}", actual.rows), format!("{:?}", expected.rows));
+        let counts = owner
+            .call_site_class_pairs()
+            .expect("framed class-pair scan");
+        assert_eq!(
+            counts
+                .iter()
+                .map(|(ids, part)| (graph.str(ids[0]), graph.str(ids[1]), *part))
+                .collect::<Vec<_>>(),
+            [("Owner", "Target", (0, 1)), ("Target", "Owner", (3, 1))]
+        );
+    }
+    drop((proven, matched, graph, owner));
+    std::fs::remove_dir_all(&path).unwrap();
+
+    graphite_storage::interchange::import_json(input.to_string().as_bytes(), &path).unwrap();
+    let graph = graphite_storage::Graph::load(&path).unwrap();
+    let offset = graph.node_offset(3).unwrap() + 5;
+    drop(graph);
+    let data_path = path.join("graph.nodedata");
+    let mut bytes = std::fs::read(&data_path).unwrap();
+    bytes[offset..offset + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+    std::fs::write(data_path, bytes).unwrap();
+    graphite_storage::manifest::GraphManifest::write_dir(&path).unwrap();
+    let (graph, owner) = crate::engine::CheckedAdjacency::prepare_registration(
+        "bad",
+        graphite_storage::Graph::load(&path).unwrap(),
+        None,
+    )
+    .unwrap();
+    let owner = Arc::new(owner);
+    let checked = Executor::new(
+        vec![Source {
+            id: Arc::from("bad"),
+            graph,
+        }],
+        true,
+    )
+    .with_cancel(CancelToken::with_timeout(60_000))
+    .with_checked_adjacency(vec![owner.clone()]);
+    assert!(matches!(
+        checked.execute(classes, None),
+        Err(crate::CypherError::Integrity { .. })
+    ));
+    assert!(owner.call_site_class_pairs().is_none());
+    drop((checked, owner));
     std::fs::remove_dir_all(path).unwrap();
 }
 
