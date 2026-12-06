@@ -7955,3 +7955,45 @@ recovery still uses main and two complete sustained orders. Exact artifacts
 are in `degree-proven-rows-pilot-ba/`, `degree-proven-rows.patch` and the
 candidate binary SHA-256
 `5d11ed8549dfdcb52572f4a05128922427f237c9604d643ad6e116293ff06e0d`.
+
+## Attempt 234 — feed checked CallSite postings straight into OPTIONAL WITH rows (2026-12-06)
+
+The isolated degree change removed one group map and left a much larger
+allocation path in optional-sinks. An unseeded bare CallSite match produces
+5,051,914 physical origins on the real64 corpus. The compact OPTIONAL path
+receives that complete seed row vector, creates a per-origin table and then
+produces a second row vector. The verified posting path already visits
+each physical origin exactly once. Reuse the proved degree projector for
+this exact OPTIONAL and WITH shape and include zero-degree origins. The
+immutable registration proof covers postings and outgoing edges. Existing
+declined cases, weighted or inherited execution, row semantics and
+downstream aggregation keep their established paths. The persisted parity
+test verifies admission, duplicate physical edges, duplicate external graph
+IDs, row order, four sinks and provenance. All 508 Cypher tests and
+all-target Clippy passed.
+
+The uninstrumented native `complex` BA pilot isolated the change against
+`c27a07352d39c4b2b66f36189ac5102dd24054cf`. Both arms ran four clients
+on the same sealed 64 graphs and all 240 pressure responses matched.
+Load-ready CPU and load-only peak RSS changed by +0.79% and +0.63%.
+First-use CPU was 8.792 → 6.683 s (−2.109 s, −23.99%). Pressure CPU was
+162.018 → 115.990 s (−46.027 s, −28.41%). Query-process peak RSS was
+21,832,073,216 → 13,837,680,640 bytes (−7,994,392,576, −36.62%).
+
+| Pressure case | BA p50 (ms) | BA p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 663.879 → 658.080 | 673.899 → 665.282 |
+| Global target support | 893.294 → 896.324 | 957.915 → 925.237 |
+| Two-hop dataflow | 362.155 → 354.409 | 370.539 → 362.668 |
+| Dataflow degree histogram | 975.679 → 947.171 | 1,073.339 → 1,050.295 |
+| Dataflow optional sinks | 3,909.632 → 1,653.599 | 4,070.185 → 1,803.958 |
+| Dependency co-use | 1,354.178 → 1,292.885 | 1,457.597 → 1,344.739 |
+
+Keep the change. The optional-sinks p95 and process RSS reductions establish
+an incremental benefit. The three-millisecond increase in target support
+p50 belongs to this short comparison against the retained optimization.
+Run both sustained orders against main with the exact candidate binary
+SHA-256 `680b7ad81903fb50a46bc47990fcaf9e15251d3cf56e4a068dbed6cc4a897c41`.
+The exact patch, binary and pilot evidence are in
+`optional-proven-seed-scan.patch`, `optional-proven-seed-scan-graphite`
+and `optional-proven-seed-scan-pilot-ba/`.

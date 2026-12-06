@@ -22,46 +22,56 @@ struct DegreeGroup {
     provenance: Row,
 }
 
+/// Project ordinary or OPTIONAL counts for a bare registered CallSite scan.
+pub(super) fn project_proven_degrees(
+    matcher: &Matcher,
+    columns: &[String],
+    include_sinks: bool,
+) -> CypherResult<Option<Vec<Row>>> {
+    let mut rows = Vec::new();
+    let mut template = Row::from([
+        (columns[0].clone(), Value::Null),
+        (columns[1].clone(), Value::Null),
+        (columns[2].clone(), Value::Null),
+        (INTERNAL_PROVENANCE_KEY.into(), Value::Null),
+    ]);
+    let mut current_source = None;
+    let proved = matcher.try_visit_proven_call_sites(|node| {
+        let mut degree = 0;
+        matcher.visit_proven_dataflow(node, |_| {
+            degree += 1;
+            Ok(())
+        })?;
+        if include_sinks || degree != 0 {
+            if current_source != Some(node.source) {
+                current_source = Some(node.source);
+                let id = &matcher.ex.sources[node.source as usize].id;
+                template[0] = Value::Str(id.clone());
+                template[3] = Value::list(vec![Value::Str(id.clone())]);
+            }
+            // Registered postings enumerate each physical source once,
+            // in the encounter order used by the ordinary groups.
+            let mut row = template.clone();
+            row[1] = Value::Node(node);
+            row[2] = Value::Int(degree);
+            rows.push(row);
+        }
+        Ok(())
+    })?;
+    if !proved {
+        return Ok(None);
+    }
+    matcher.ex.cancel.check()?;
+    Ok(Some(rows))
+}
+
 impl<'a> DegreeGroups<'a> {
     pub(super) fn try_proven_outgoing(
         &self,
         matcher: &Matcher,
     ) -> CypherResult<Option<(Vec<String>, Vec<Row>)>> {
-        let mut rows = Vec::new();
-        let mut template = Row::from([
-            (self.columns[0].clone(), Value::Null),
-            (self.columns[1].clone(), Value::Null),
-            (self.columns[2].clone(), Value::Null),
-            (INTERNAL_PROVENANCE_KEY.into(), Value::Null),
-        ]);
-        let mut current_source = None;
-        let proved = matcher.try_visit_proven_call_sites(|node| {
-            let mut degree = 0;
-            matcher.visit_proven_dataflow(node, |_| {
-                degree += 1;
-                Ok(())
-            })?;
-            if degree != 0 {
-                if current_source != Some(node.source) {
-                    current_source = Some(node.source);
-                    let id = &matcher.ex.sources[node.source as usize].id;
-                    template[0] = Value::Str(id.clone());
-                    template[3] = Value::list(vec![Value::Str(id.clone())]);
-                }
-                // Registered postings enumerate each physical source once,
-                // in the encounter order used by the ordinary groups.
-                let mut row = template.clone();
-                row[1] = Value::Node(node);
-                row[2] = Value::Int(degree);
-                rows.push(row);
-            }
-            Ok(())
-        })?;
-        if !proved {
-            return Ok(None);
-        }
-        matcher.ex.cancel.check()?;
-        Ok(Some((self.columns.clone(), rows)))
+        Ok(project_proven_degrees(matcher, &self.columns, false)?
+            .map(|rows| (self.columns.clone(), rows)))
     }
 
     pub(super) fn build(

@@ -297,6 +297,54 @@ impl<'a> CompactGroups<'a> {
     }
 }
 
+pub(super) fn try_proven_seed_scan(
+    matcher: &Matcher,
+    clauses: &[Clause],
+) -> CypherResult<Option<(Vec<String>, Vec<Row>)>> {
+    #[cfg(test)]
+    if DISABLED.with(|flag| flag.get()) {
+        return Ok(None);
+    }
+    let ex = matcher.ex;
+    if super::super::optimizations_disabled() || ex.has_work_budget() {
+        return Ok(None);
+    }
+    let [Clause::Match {
+        patterns,
+        optional: false,
+        where_clause: None,
+    }, tail @ ..] = clauses
+    else {
+        return Ok(None);
+    };
+    let [pattern] = patterns.as_slice() else {
+        return Ok(None);
+    };
+    let [node] = pattern.nodes.as_slice() else {
+        return Ok(None);
+    };
+    if pattern.path_variable.is_some()
+        || !pattern.rels.is_empty()
+        || node.labels.as_slice() != ["CallSite"]
+        || !node.properties.is_empty()
+    {
+        return Ok(None);
+    }
+    let Some(plan) = Plan::build(tail) else {
+        return Ok(None);
+    };
+    if node.variable.as_deref() != Some(plan.source) {
+        return Ok(None);
+    }
+    let Some(CompactGroups { columns, .. }) = CompactGroups::build(ex, &plan) else {
+        return Ok(None);
+    };
+    Ok(
+        super::degree_groups::project_proven_degrees(matcher, &columns, true)?
+            .map(|rows| (columns, rows)),
+    )
+}
+
 pub(super) fn try_execute(
     ex: &Executor,
     matcher: &Matcher,

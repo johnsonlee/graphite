@@ -618,6 +618,14 @@ impl Executor {
                         && rows.len() == 1
                         && rows[0].is_empty()
                     {
+                        if let Some((cols, projected)) =
+                            optional_groups::try_proven_seed_scan(&matcher, &clauses[i..])?
+                        {
+                            columns = cols;
+                            rows = projected;
+                            i += 3;
+                            continue;
+                        }
                         // An aggregation whose expressions read no more of a node than
                         // its type or a few string columns runs once per partition of
                         // such nodes, weighted, and the clauses after the match run

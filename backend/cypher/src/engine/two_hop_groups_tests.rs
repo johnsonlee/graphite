@@ -46,10 +46,22 @@ fn proven_forward_aggregation_matches_the_trail_and_physical_edge_multiplicity()
     let proven = executor().with_checked_adjacency(vec![owner.clone(), owner.clone()]);
     assert!(proven.proven_outgoing_source(0) && proven.proven_outgoing_source(1));
     let degree = "MATCH (a:CallSite)-[:DATAFLOW]->(b) WITH a.graphId AS graph, a AS source, count(*) AS degree RETURN graph, degree, count(*) AS sources ORDER BY graph, degree LIMIT 100";
+    let optional = "MATCH (a:CallSite) OPTIONAL MATCH (a)-[:DATAFLOW]->(b) WITH a.graphId AS graph, a AS source, count(b) AS degree RETURN graph, source, degree";
+    let evaluator = Evaluator::new(&proven, &proven.params);
+    let matcher = Matcher {
+        ex: &proven,
+        ev: &evaluator,
+    };
+    assert!(
+        optional_groups::try_proven_seed_scan(&matcher, &parse(optional).unwrap())
+            .unwrap()
+            .is_some()
+    );
     for query in [
         QUERY.to_owned(),
         QUERY.replace("LIMIT 100", "LIMIT 0"),
         degree.to_owned(),
+        optional.to_owned(),
     ] {
         let actual = proven.execute(&query, None).unwrap();
         let expected = matched.execute(&query, None).unwrap();
@@ -65,6 +77,12 @@ fn proven_forward_aggregation_matches_the_trail_and_physical_edge_multiplicity()
             assert_eq!(actual.rows.len(), 1);
             assert!(matches!(actual.rows[0]["degree"], Value::Int(5)));
             assert!(matches!(actual.rows[0]["sources"], Value::Int(2)));
+        } else if query == optional {
+            assert_eq!(actual.rows.len(), 6);
+            for (row, degree) in actual.rows.iter().zip([5, 0, 0, 5, 0, 0]) {
+                assert!(matches!(row["degree"], Value::Int(value) if value == degree));
+                assert_eq!(QueryResult::graph_ids(row), ["same"]);
+            }
         }
     }
     let classes = "MATCH (n:CallSite) WITH n.graphId AS graph, n.caller_class AS caller, n.callee_class AS target, count(*) AS calls RETURN graph, caller, sum(calls) AS calls, count(*) AS targets ORDER BY calls DESC, graph, caller LIMIT 100";
