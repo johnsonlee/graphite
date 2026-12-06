@@ -7512,3 +7512,20 @@ Against `b0229d259`, the native BA pilot used the same sealed real64 data and fo
 | Dependency co-use | 2,051.203 → 2,165.014 | 2,134.683 → 2,347.028 |
 
 Revert the experiment code. This pair leaves a larger baseline-relative CPU gap than the previous candidate, and every p50 and p95 remains slower. The run order differs from Attempt 219, so the comparison has no isolated parent-relative verdict. Preserve the patch and data in `matcher-endpoint.patch` and `matcher-endpoint-ba/` beside the previous artifacts.
+
+## Attempt 221 — reuse validated dense owner slots for checked traversal reads (2026-12-06)
+
+The post-clock profile still showed checked endpoint lookups and offset resolution. This attempt on `a6d351d32` used the retained physical kind only for the exact dense owner slot in the captured generation and only when the required framing or semantic proof had completed. Alias slots, missing records and unproved owners still used the ordinary checked path. All 507 Cypher library tests and 391 storage library tests passed. The storage suite also lists one ignored isolated subprocess test, which printed a separate passing result when invoked by its parent. Clippy passed for both packages.
+
+Against `b0229d259`, the native AB pilot used the same sealed real64 data and four workers. All 240 complete pressure responses matched. First-use CPU was 17.852 → 18.287 s (+0.435 s, +2.44%). Pressure CPU was 347.746 → 388.696 s (+40.950 s, +11.78%), pressure elapsed was 90.652 → 102.595 s (+11.943 s), and query-process lifetime peak RSS was 20,315,979,776 → 20,712,390,656 bytes (+1.95%).
+
+| Pressure case | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 1,413.738 → 1,567.508 | 1,466.301 → 1,748.066 |
+| Global target support | 1,692.925 → 1,830.409 | 1,771.174 → 2,061.882 |
+| Two-hop dataflow | 2,968.195 → 3,415.020 | 3,017.448 → 3,680.806 |
+| Dataflow degree histogram | 3,605.834 → 4,141.276 | 3,795.836 → 4,497.538 |
+| Dataflow optional sinks | 5,706.521 → 6,419.489 | 6,348.185 → 7,155.600 |
+| Dependency co-use | 2,113.665 → 2,258.156 | 2,280.964 → 2,332.402 |
+
+Preserve the experiment patch and data in `dense-proof.patch` and `dense-proof-ab/`. The first-use comparison improved, with an absolute candidate reduction of 0.454 s across separate AB pairs. The paired baseline varied by 0.937 s between those pairs, so this does not isolate a repeatable first-use benefit. Under pressure, the absolute and baseline-relative CPU gaps increased and every p50 and p95 still regressed. Revert the production change from the cumulative candidate pending direct evidence of a benefit. The lowest observed pressure CPU gap remains +9.76% from Attempt 219, outside the +5% gate, with five p95 regressions. Full 100-sample acceptance runs remain unstarted.
