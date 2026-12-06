@@ -7561,3 +7561,20 @@ The exact trusted controller (SHA-256 `7bbe80b3…`) ran the native mixed `compl
 | Dependency co-use | 2,129.218 → 2,187.388 | 2,321.154 → 2,266.265 |
 
 Keep the scoped change for composition. Against the previous candidate from a separate AB pilot, raw candidate CPU fell 13.468 s and two-hop and optional sinks p95 fell 307.583 and 306.043 ms respectively. Baselines and run order differ, so report these as cross-run observations alongside the matched BA gaps. Acceptance remains open. Raw evidence and the exact source patch are in `registered-edge-proof-ba/` and `registered-edge-proof.patch` beside the earlier runs.
+
+## Attempt 223 — resolve a bound graph identity with one reference check (2026-12-06)
+
+Optional sinks and degree histogram profiles showed the evaluator checking a native bound node before the graph identity getter checked it again. The isolated code on `57f56eef0` let the ordinary native cross-graph evaluator use a single fallible check for a direct variable or parameter's `graphId`. Single-source, mutable property-graph and metered contexts retained their path. All 508 Cypher library tests and Clippy passed. The added case verifies values, missing records and invalid sources.
+
+The native AB mixed pilot against `b0229d259` used the same sealed real64 data, four clients and 20 requests per case and arm, with all 240 pressure responses matching. First-use CPU was 17.099 → 18.541 s (+1.441 s, +8.43%). Pressure CPU was 342.454 → 380.223 s (+37.769 s, +11.03%), elapsed was 89.137 → 99.306 s (+10.169 s), and query-process lifetime peak RSS was 21,558,312,960 → 21,577,580,544 bytes (+0.09%).
+
+| Pressure case | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 1,381.252 → 1,573.369 | 1,474.062 → 1,638.035 |
+| Global target support | 1,658.171 → 1,830.888 | 1,736.698 → 1,990.217 |
+| Two-hop dataflow | 2,971.188 → 3,364.144 | 3,037.346 → 3,462.067 |
+| Dataflow degree histogram | 3,541.674 → 3,890.299 | 3,851.221 → 4,182.694 |
+| Dataflow optional sinks | 5,568.441 → 6,306.339 | 5,994.766 → 6,701.490 |
+| Dependency co-use | 2,094.755 → 2,201.296 | 2,259.956 → 2,378.735 |
+
+Revert the production change. The separate run did not verify a gain: the matched pressure CPU gap grew and the optional-sinks p95 gap grew even though its raw candidate p95 moved down 26.137 ms. Both p50 and p95 still regress across all six. Raw evidence and the exact patch are in `bound-graph-id-ab/` and `bound-graph-id.patch` beside the previous artifacts.
