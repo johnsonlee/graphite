@@ -165,8 +165,12 @@ impl super::Source {
         id: u32,
         incoming: bool,
     ) -> CypherResult<(&[u32], &[u8])> {
-        ex.cancel.integrity_checkpoint()?;
-        self.neighbor_slices(id, incoming)
+        ex.poll_fixed_read()?;
+        let slices = self.neighbor_slices(id, incoming);
+        if slices.is_err() {
+            ex.cancel.integrity_checkpoint()?;
+        }
+        slices
     }
 
     #[inline(always)]
@@ -219,7 +223,7 @@ impl super::Source {
             .graph
             .checked_endpoint_kind(
                 id,
-                || ex.cancel.integrity_checkpoint(),
+                || ex.poll_fixed_read(),
                 || ex.cancel.integrity_checkpoint(),
             )
             .map_err(|error| read_error(&self.id, error))?
@@ -353,6 +357,9 @@ impl Executor {
     }
 
     pub(super) fn candidate_kind(&self, node: NodeRef) -> CypherResult<u8> {
+        if self.can_poll_fixed_reads() {
+            return self.traversal_candidate_kind(node, || self.poll_fixed_read());
+        }
         let src = self.source_for_node(node)?;
         src.graph
             .checked_candidate_kind(node.id, || self.cancel.integrity_checkpoint())
@@ -385,24 +392,30 @@ impl Executor {
     }
 
     pub(super) fn reference_kind(&self, node: NodeRef) -> CypherResult<u8> {
+        self.endpoint_kind(node, || self.poll_fixed_read())
+    }
+
+    fn can_poll_fixed_reads(&self) -> bool {
         let token = &self.cancel;
-        if token.deadline.is_none() || token.parent.is_some() || token.work.is_some() {
-            return self.endpoint_kind(node, || token.integrity_checkpoint());
+        token.deadline.is_some() && token.parent.is_none() && token.work.is_none()
+    }
+
+    fn poll_fixed_read(&self) -> CypherResult<()> {
+        let token = &self.cancel;
+        if !self.can_poll_fixed_reads() {
+            return token.integrity_checkpoint();
         }
-        // Match the existing traversal cadence on fixed-size frame lookups.
-        // Recovery and unproved frames still call the exact checkpoint.
+        // Reuse the existing traversal cadence for bounded reads. Recovery,
+        // variable work and terminal data errors use the full deadline check.
         thread_local! {
             static POLL: std::cell::RefCell<(u64, Option<std::time::Instant>, TraversalPoll)> =
                 const { std::cell::RefCell::new((0, None, TraversalPoll { steps: 0 })) };
         }
-        self.endpoint_kind(node, || {
-            POLL.with_borrow_mut(|(epoch, deadline, poll)| {
-                if *epoch != self.epoch || *deadline != token.deadline {
-                    (*epoch, *deadline, *poll) =
-                        (self.epoch, token.deadline, TraversalPoll::default());
-                }
-                poll.fixed_without_parent(token)
-            })
+        POLL.with_borrow_mut(|(epoch, deadline, poll)| {
+            if *epoch != self.epoch || *deadline != token.deadline {
+                (*epoch, *deadline, *poll) = (self.epoch, token.deadline, TraversalPoll::default());
+            }
+            poll.fixed_without_parent(token)
         })
     }
 
@@ -1137,9 +1150,19 @@ mod occurrence_tests {
         ex.cancel = super::super::CancelToken::with_timeout(60_000);
         assert_eq!(ex.reference_kind(node).unwrap(), TAG_CALL_SITE_NODE);
         assert_eq!(ex.reference_kind(node).unwrap(), TAG_CALL_SITE_NODE);
+        assert_eq!(ex.candidate_kind(node).unwrap(), TAG_CALL_SITE_NODE);
+        assert!(ex.sources[0].checked_neighbors(&ex, node.id, false).is_ok());
         ex.cancel.cancel();
         assert!(matches!(
             ex.reference_kind(node),
+            Err(CypherError::Cancelled)
+        ));
+        assert!(matches!(
+            ex.candidate_kind(node),
+            Err(CypherError::Cancelled)
+        ));
+        assert!(matches!(
+            ex.sources[0].checked_neighbors(&ex, node.id, false),
             Err(CypherError::Cancelled)
         ));
         ex.cancel = super::super::CancelToken::with_timeout(0);

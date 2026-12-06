@@ -7461,3 +7461,20 @@ Separately sampled mixed-workload runs found 38 leaf samples in the monotonic cl
 The isolated patched tree (parent `4cfa3cab7`, patch and executable hashes retained with the evidence) completed another AB pilot. All 240 pressure responses agreed. CPU was 343.208 → 418.875 s (+75.667 s, +22.05%) and elapsed was 89.375 → 110.262 s (+20.887 s). Peak process RSS was 21,888,385,024 → 20,857,946,112 bytes (−4.71%). Two-hop p50/p95 were 2,963.559/3,019.384 → 3,728.746/3,854.182 ms. Optional-sink p50/p95 were 5,466.405/6,336.844 → 7,011.019/7,921.271 ms. All six remain slower. Keep this isolated for composition. The main-relative comparison is not an isolated causal estimate of the change and formal measured acceptance remains open.
 
 Raw samples, independent pilot comparison, patch, profiles and executable seals are under `/private/tmp/graphite-macos-real64-11e/pr238-complex.doTaY2/`.
+
+## Attempt 218 — reuse bounded polling at the other checked traversal reads (2026-12-06)
+
+The original mixed-pressure stack sample also attributes monotonic-clock calls to checked candidate headers, required record offsets and adjacency slice access. This isolated change extends Attempt 217's fixed-work cadence to those accessors. It still checks their physical bounds and preserves exact checks on failure or recovery. Query completion still checks the full deadline. 507 Cypher library tests and all-target Clippy passed, including cancellation within the warm cadence.
+
+A native BA pilot against exact `b0229d259` used the same 64 sealed persisted graphs and four workers. All 240 pressure responses matched, 20 per case per arm. CPU was 350.036 → 396.376 s (+46.340 s, +13.24%) and elapsed was 91.705 → 103.426 s (+11.721 s). Kernel query-lifetime RSS was 20,303,364,096 → 20,349,190,144 bytes (+0.23%). The CPU limit remains unmet.
+
+| Pressure case | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 1,413.604 → 1,635.026 | 1,485.609 → 1,672.059 |
+| Global target support | 1,717.586 → 1,894.690 | 1,791.932 → 1,948.321 |
+| Two-hop dataflow | 2,983.055 → 3,528.862 | 3,084.147 → 3,571.693 |
+| Dataflow degree histogram | 3,643.825 → 4,064.341 | 3,888.993 → 4,319.306 |
+| Dataflow optional sinks | 5,789.382 → 6,702.483 | 6,221.643 → 7,278.304 |
+| Dependency co-use | 2,179.616 → 2,253.310 | 2,393.691 → 2,323.875 |
+
+Keep the change isolated for further attribution. The separately measured AB and BA candidates do not establish a parent-relative speedup, and none of these pilots is formal acceptance. The exact patch, binary hash, samples and profile files are under `/private/tmp/graphite-macos-real64-11e/pr238-complex.doTaY2/`.
