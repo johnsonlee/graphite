@@ -11,6 +11,7 @@ use graphite_storage::node::NodeReadError;
 /// supply their own validation behavior, set completion or bind it to another graph.
 pub struct CheckedAdjacency {
     graph: std::sync::Arc<graphite_storage::Graph>,
+    dense_outgoing: bool,
     complete: std::sync::atomic::AtomicU64,
     full_outgoing_slots: std::sync::OnceLock<Box<[super::partition::EdgeSlot]>>,
 }
@@ -74,7 +75,10 @@ impl CheckedAdjacency {
                 })?;
         }
         checkpoint()?;
-        let owner = Self::new(graph.clone());
+        let owner = Self {
+            dense_outgoing: dense,
+            ..Self::new(graph.clone())
+        };
         owner.publish(mask);
         Ok((graph, owner))
     }
@@ -82,6 +86,7 @@ impl CheckedAdjacency {
     pub fn new(graph: std::sync::Arc<graphite_storage::Graph>) -> Self {
         Self {
             graph,
+            dense_outgoing: false,
             complete: std::sync::atomic::AtomicU64::new(0),
             full_outgoing_slots: std::sync::OnceLock::new(),
         }
@@ -283,6 +288,15 @@ impl Executor {
                 std::sync::Arc::ptr_eq(&owner.graph, &self.sources[source as usize].graph)
             })
             .map(AsRef::as_ref)
+    }
+
+    pub(super) fn proven_outgoing_origin(&self, node: NodeRef) -> bool {
+        self.can_poll_fixed_reads()
+            && self.adjacency_owner(node.source).is_some_and(|owner| {
+                // Dense registration proves every forward target and the frame
+                // of every present owner. An absent slot cannot serve as origin.
+                owner.dense_outgoing && owner.graph.has_node(node.id)
+            })
     }
 
     fn source_for_node(&self, node: NodeRef) -> CypherResult<&super::Source> {
@@ -946,7 +960,13 @@ mod tests {
         graphite_storage::interchange::import_json(&input[..], &saved.0).unwrap();
         let mut graph = graphite_storage::Graph::load(&saved.0).unwrap();
         graph.backward.targets[0] = 9;
-        let ex = Executor::single("inverse", Arc::new(graph));
+        let (graph, owner) =
+            CheckedAdjacency::prepare_registration("inverse", graph, None).unwrap();
+        let ex = Executor::single("inverse", graph)
+            .with_checked_adjacency(vec![Arc::new(owner)])
+            .with_cancel(crate::engine::CancelToken::with_timeout(10_000));
+        assert!(ex.proven_outgoing_origin(NodeRef { source: 0, id: 0 }));
+        assert!(!ex.proven_outgoing_origin(NodeRef { source: 0, id: 9 }));
         let count = ex
             .execute("MATCH(a)-->(b) RETURN count(*) AS n", None)
             .unwrap();
@@ -994,11 +1014,16 @@ mod tests {
         assert_eq!(old_owner.observed(), outgoing);
         assert_eq!(new_owner.observed(), outgoing);
         let old_owner = Arc::new(old_owner);
-        let held =
-            Executor::single("same", old.clone()).with_checked_adjacency(vec![old_owner.clone()]);
+        let held = Executor::single("same", old.clone())
+            .with_checked_adjacency(vec![old_owner.clone()])
+            .with_cancel(crate::engine::CancelToken::with_timeout(10_000));
         assert!(held.adjacency_owner(0).is_some());
-        let rebound = Executor::single("same", new).with_checked_adjacency(vec![old_owner]);
+        assert!(held.proven_outgoing_origin(NodeRef { source: 0, id: 0 }));
+        let rebound = Executor::single("same", new)
+            .with_checked_adjacency(vec![old_owner])
+            .with_cancel(crate::engine::CancelToken::with_timeout(10_000));
         assert!(rebound.adjacency_owner(0).is_none());
+        assert!(!rebound.proven_outgoing_origin(NodeRef { source: 0, id: 0 }));
         assert!(matches!(
             held.sources[0]
                 .graph

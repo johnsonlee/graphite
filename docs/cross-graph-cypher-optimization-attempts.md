@@ -7529,3 +7529,35 @@ Against `b0229d259`, the native AB pilot used the same sealed real64 data and fo
 | Dependency co-use | 2,113.665 → 2,258.156 | 2,280.964 → 2,332.402 |
 
 Preserve the experiment patch and data in `dense-proof.patch` and `dense-proof-ab/`. The first-use comparison improved, with an absolute candidate reduction of 0.454 s across separate AB pairs. The paired baseline varied by 0.937 s between those pairs, so this does not isolate a repeatable first-use benefit. Under pressure, the absolute and baseline-relative CPU gaps increased and every p50 and p95 still regressed. Revert the production change from the cumulative candidate pending direct evidence of a benefit. The lowest observed pressure CPU gap remains +9.76% from Attempt 219, outside the +5% gate, with five p95 regressions. Full 100-sample acceptance runs remain unstarted.
+
+### Case-specific attribution before Attempt 222
+
+The native AB diagnostic compared exact main `b0229d259` with the frozen Attempt 219 executable (`ce6b4417c`). A temporary controller built from main kept the same six `complex` queries, complete response oracle, sealed 64-graph scope and four clients. It changed scheduling only by running 20 requests for one case before starting the next case. Process CPU brackets included all server threads. `/usr/bin/sample` captured separate seven-second stacks for two-hop, degree histogram and optional sinks. All 240 complete pressure responses matched. Diagnostic stack sampling and homogeneous scheduling make these numbers unsuitable for acceptance.
+
+| Case | Main CPU (s) | Candidate CPU (s) | Increase (s) |
+| --- | ---: | ---: | ---: |
+| Optional sinks | 111.708 | 123.628 | 11.920 |
+| Degree histogram | 68.411 | 78.699 | 10.288 |
+| Two-hop dataflow | 58.475 | 67.670 | 9.195 |
+| Caller dependency roll-up | 27.551 | 30.994 | 3.443 |
+| Global target support | 34.075 | 37.159 | 3.084 |
+| Dependency co-use | 46.348 | 48.868 | 2.520 |
+
+The first three cases account for about 78% of the diagnostic pressure CPU gap. For two-hop, all 426 sampled stacks containing `checked_endpoint_kind` also contained `Matcher::edge_ok`; its aggregation consumer had fewer sampled stacks than main (1,814 → 1,624). For optional sinks, 391 sampled stacks included `check_value_nodes`; `CompactGroups::count` computes `a.graphId` through the generic evaluator. The bound variable check and the identity property getter both verify the same reference. The three traces have only 6, 8 and 3 clock leaf occurrences in candidate, respectively. The stack counts overlap and indicate execution location, not independent durations. Exact harness, stack parser and reports are in `case-attribution-v2.patch`, `analyze-complex-stacks.py` and `case-attribution-ab-v2/` under the Attempt 221 artifact directory.
+
+## Attempt 222 — reuse registered dense outgoing endpoint proof in fixed-hop matches (2026-12-06)
+
+This experiment on `9d3bcaa6d` carries the existing complete dense registration result on the owner that pins that graph. Only fixed outgoing loops from present origins use it. The retained proof covers forward adjacency ranges, destinations and the frame of every present owner. Other adjacency reads use their original checks. Every edge still ticks and every eligible edge still checks signalled cancellation. Child and work-budget tokens preserve the checked path. All 507 Cypher tests passed, including raised coverage for a misbound generation and an invalid inverse row. All-target Cypher Clippy passed.
+
+The exact trusted controller (SHA-256 `7bbe80b3…`) ran the native mixed `complex` BA pilot against `b0229d259`, with the same sealed real64 data, four clients and 20 complete samples per case and arm. All 240 pressure responses matched. First-use CPU was 17.026 → 18.481 s (+1.455 s, +8.55%). Pressure CPU was 344.523 → 371.931 s (+27.408 s, +7.96%), elapsed was 89.463 → 96.690 s (+7.227 s), and query-process lifetime peak RSS was 21,747,941,376 → 21,670,871,040 bytes (−0.35%).
+
+| Pressure case | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 1,392.592 → 1,584.099 | 1,457.193 → 1,631.935 |
+| Global target support | 1,672.142 → 1,814.568 | 1,748.648 → 1,865.622 |
+| Two-hop dataflow | 2,963.637 → 3,152.127 | 3,001.150 → 3,173.146 |
+| Dataflow degree histogram | 3,569.161 → 3,846.839 | 3,825.244 → 4,158.139 |
+| Dataflow optional sinks | 5,574.575 → 6,100.158 | 6,231.860 → 6,727.627 |
+| Dependency co-use | 2,129.218 → 2,187.388 | 2,321.154 → 2,266.265 |
+
+Keep the scoped change for composition. Against the previous candidate from a separate AB pilot, raw candidate CPU fell 13.468 s and two-hop and optional sinks p95 fell 307.583 and 306.043 ms respectively. Baselines and run order differ, so report these as cross-run observations alongside the matched BA gaps. Acceptance remains open. Raw evidence and the exact source patch are in `registered-edge-proof-ba/` and `registered-edge-proof.patch` beside the earlier runs.

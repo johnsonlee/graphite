@@ -371,9 +371,11 @@ impl<'a> Matcher<'a> {
             );
         }
         let edges = self.edge_iter(cur, rel.direction)?;
+        let endpoints_proven =
+            rel.direction == Direction::Outgoing && self.ex.proven_outgoing_origin(cur);
         for e in edges {
             self.ex.tick()?;
-            if !self.edge_ok(cur, &e, rel, row, state)? {
+            if !self.edge_ok(cur, &e, rel, row, state, endpoints_proven)? {
                 continue;
             }
             let tgt_id = if e.from == cur.id && rel.direction != Direction::Incoming {
@@ -500,7 +502,7 @@ impl<'a> Matcher<'a> {
             if path.iter().any(|p| p.edge == e) {
                 continue;
             }
-            if !self.edge_ok(cur, &e, rel, row, state)? {
+            if !self.edge_ok(cur, &e, rel, row, state, false)? {
                 continue;
             }
             let tgt_id = if e.from == cur.id && rel.direction != Direction::Incoming {
@@ -594,16 +596,25 @@ impl<'a> Matcher<'a> {
         rel: &RelPattern,
         row: &Row,
         state: &MatchState,
+        endpoints_proven: bool,
     ) -> CypherResult<bool> {
         if !rel_type_matches(&rel.types, e) {
             return Ok(false);
         }
         let source = cur.source;
-        self.ex.reference_kind(cur)?;
-        self.ex.reference_kind(NodeRef {
-            source,
-            id: if e.from == cur.id { e.to } else { e.from },
-        })?;
+        if endpoints_proven {
+            // The loop ticks on every edge. Keep immediate cancellation on a
+            // matching edge even when reading its records is unnecessary.
+            if self.ex.cancel.is_cancelled() {
+                self.ex.cancel.integrity_checkpoint()?;
+            }
+        } else {
+            self.ex.reference_kind(cur)?;
+            self.ex.reference_kind(NodeRef {
+                source,
+                id: if e.from == cur.id { e.to } else { e.from },
+            })?;
+        }
         if state.is_used(source, e) {
             return Ok(false);
         }
