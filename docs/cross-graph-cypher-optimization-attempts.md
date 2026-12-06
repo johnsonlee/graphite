@@ -7917,3 +7917,41 @@ into the next candidate. Preserve the complete BA and interrupted AB
 artifacts under `optional-provenance-value-measure-{ba,ab}/`. The BA typed
 audit and verdict are in `optional-provenance-value-response-audit.txt`
 and `optional-provenance-value-measure-ba-gates.txt`.
+
+## Attempt 233 — project registered positive degrees without a group map (2026-12-06)
+
+The degree histogram overlaps the two large optional-sinks requests. Its
+registered postings already enumerate each physical CallSite once but the
+proved arm kept a group map and a provenance row per positive-degree origin
+before making its projected rows. The real64 corpus produces 2,974,820
+positive degrees. Emit the same first WITH rows in posting order, reuse
+one provenance list per physical source, and continue through the same
+histogram, ordering and result publication. Unproved traversal keeps the
+existing aggregation. The persisted test covers duplicate edges, physical
+source identity, exact degree and full response parity. All 508 Cypher
+tests and all-target Clippy passed.
+
+The same native real64 `complex` BA pilot isolated the change against
+Attempt 232, `3613a193d52774e64e217972d2c4be861e865533`. All 240 pressure
+responses matched with four clients and 20 samples per case and arm.
+Load CPU and peak RSS changed by −0.74% and −0.22%. First-use CPU moved
+from 9.928 to 8.946 s (−0.981 s, −9.89%), pressure CPU from 178.445 to
+163.126 s (−15.319 s, −8.58%) and query-process peak RSS from
+22,252,666,880 to 22,110,208,000 bytes (−142,458,880, −0.64%).
+
+| Pressure case | BA p50 (ms) | BA p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 664.245 → 667.725 | 669.279 → 683.977 |
+| Global target support | 905.381 → 897.702 | 931.501 → 932.539 |
+| Two-hop dataflow | 360.410 → 368.566 | 368.409 → 380.717 |
+| Dataflow degree histogram | 1,877.411 → 979.218 | 2,051.720 → 1,116.163 |
+| Dataflow optional sinks | 3,863.201 → 3,946.251 | 4,093.576 → 4,146.541 |
+| Dependency co-use | 1,321.589 → 1,353.592 | 1,355.580 → 1,479.399 |
+
+Keep the verified degree latency and CPU improvement. The 142 MB short-run
+RSS reduction is smaller than the observed variance between sustained arms.
+The other latency changes in this incremental comparison are mixed. Final
+recovery still uses main and two complete sustained orders. Exact artifacts
+are in `degree-proven-rows-pilot-ba/`, `degree-proven-rows.patch` and the
+candidate binary SHA-256
+`5d11ed8549dfdcb52572f4a05128922427f237c9604d643ad6e116293ff06e0d`.

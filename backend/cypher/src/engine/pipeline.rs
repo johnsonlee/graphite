@@ -1190,8 +1190,10 @@ impl Executor {
             if let Some(mut groups) =
                 degree_groups::DegreeGroups::build(self, items, shape, patterns, &rows)
             {
-                if scan.is_none() && hop.is_none() && groups.try_proven_outgoing(matcher)? {
-                    return groups.finish(self);
+                if scan.is_none() && hop.is_none() {
+                    if let Some(projected) = groups.try_proven_outgoing(matcher)? {
+                        return Ok(projected);
+                    }
                 }
                 for row in &rows {
                     self.stream_match(
