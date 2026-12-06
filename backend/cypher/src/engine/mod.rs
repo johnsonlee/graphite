@@ -547,6 +547,82 @@ impl Executor {
             None
         }
     }
+
+    /// Read a property after the explicit reference has proved its complete frame.
+    fn framed_node_property(&self, node: NodeRef, key: &str, tag: u8) -> Value {
+        let identity = key == "id"
+            || (self.cross
+                && matches!(
+                    key,
+                    props::GRAPH_ID_PROPERTY
+                        | props::ELEMENT_ID_PROPERTY
+                        | props::QUALIFIED_ID_PROPERTY
+                ));
+        if identity {
+            return match key {
+                "id" => Value::Int(i64::from(node.id)),
+                props::GRAPH_ID_PROPERTY => Value::str(self.graph_id(node.source)),
+                _ => Value::str(self.element_id(node)),
+            };
+        }
+        if !props::property_may_exist(tag, key, self.cross) {
+            return Value::Null;
+        }
+        if tag == graphite_storage::node::TAG_ANNOTATION_NODE
+            && !matches!(key, "name" | "class" | "member" | "values")
+        {
+            let strings = self.graph(node.source).strings();
+            match strings.try_canonical_dictionary(|| self.cancel.integrity_checkpoint()) {
+                Ok(true) if strings.index_of(key).is_none() => {
+                    return if key == "type" {
+                        Value::str(graphite_storage::node::tag_type_name(tag))
+                    } else {
+                        Value::Null
+                    };
+                }
+                Err(error) => {
+                    self.note_access_failure(error);
+                    return Value::Null;
+                }
+                _ => {}
+            }
+        }
+        if key == "value" {
+            if let Some(value) = self.graph(node.source).int_constant_value(node.id) {
+                return Value::Int(i64::from(value));
+            }
+        }
+        if matches!(
+            key,
+            "caller_class" | "caller_name" | "callee_class" | "callee_name"
+        ) {
+            let graph = self.graph(node.source);
+            if let Some(fields) = graph.call_site_scalar_strings(node.id) {
+                let id = match key {
+                    "caller_class" => fields.caller_class,
+                    "caller_name" => fields.caller_name,
+                    "callee_class" => fields.callee_class,
+                    _ => fields.callee_name,
+                };
+                if let Err(error) = self.check_selected_string(node, id) {
+                    self.note_access_failure(error);
+                    return Value::Null;
+                }
+                return Value::str(graph.str(id));
+            }
+        }
+        match self.selected_node(node, key) {
+            Some(n) => {
+                let g = self.graph(node.source);
+                let value = props::node_property(g, &n, key);
+                if matches!(key, "generic_type" | "type_info") && props::declaration_bearing(&n) {
+                    self.note_declared_failure(g);
+                }
+                value
+            }
+            None => Value::Null,
+        }
+    }
 }
 
 impl GraphContext for Executor {
@@ -621,86 +697,20 @@ impl GraphContext for Executor {
                 .and_then(|n| n.properties.get(key).cloned())
                 .unwrap_or(Value::Null);
         }
-        let identity = key == "id"
-            || (self.cross
-                && matches!(
-                    key,
-                    props::GRAPH_ID_PROPERTY
-                        | props::ELEMENT_ID_PROPERTY
-                        | props::QUALIFIED_ID_PROPERTY
-                ));
-        if identity {
-            if self.kind_for_access(node).is_none() {
-                return Value::Null;
-            }
-            return match key {
-                "id" => Value::Int(i64::from(node.id)),
-                props::GRAPH_ID_PROPERTY => Value::str(self.graph_id(node.source)),
-                _ => Value::str(self.element_id(node)),
-            };
-        }
-        // A fixed-kind projection can prove absence without reading unrelated
-        // values. The complete frame must still be valid before returning null.
         let Some(tag) = self.kind_for_access(node) else {
             return Value::Null;
         };
-        if !props::property_may_exist(tag, key, self.cross) {
-            return Value::Null;
+        self.framed_node_property(node, key, tag)
+    }
+
+    fn try_bound_node_property(&self, node: NodeRef, key: &str) -> Option<CypherResult<Value>> {
+        if self.property_graph.is_some() || !self.can_poll_fixed_reads() {
+            return None;
         }
-        if tag == graphite_storage::node::TAG_ANNOTATION_NODE
-            && !matches!(key, "name" | "class" | "member" | "values")
-        {
-            let strings = self.graph(node.source).strings();
-            match strings.try_canonical_dictionary(|| self.cancel.integrity_checkpoint()) {
-                Ok(true) if strings.index_of(key).is_none() => {
-                    return if key == "type" {
-                        Value::str(graphite_storage::node::tag_type_name(tag))
-                    } else {
-                        Value::Null
-                    };
-                }
-                Err(error) => {
-                    self.note_access_failure(error);
-                    return Value::Null;
-                }
-                _ => {}
-            }
-        }
-        if key == "value" {
-            if let Some(value) = self.graph(node.source).int_constant_value(node.id) {
-                return Value::Int(i64::from(value));
-            }
-        }
-        if matches!(
-            key,
-            "caller_class" | "caller_name" | "callee_class" | "callee_name"
-        ) {
-            let graph = self.graph(node.source);
-            if let Some(fields) = graph.call_site_scalar_strings(node.id) {
-                let id = match key {
-                    "caller_class" => fields.caller_class,
-                    "caller_name" => fields.caller_name,
-                    "callee_class" => fields.callee_class,
-                    _ => fields.callee_name,
-                };
-                if let Err(error) = self.check_selected_string(node, id) {
-                    self.note_access_failure(error);
-                    return Value::Null;
-                }
-                return Value::str(graph.str(id));
-            }
-        }
-        match self.selected_node(node, key) {
-            Some(n) => {
-                let g = self.graph(node.source);
-                let value = props::node_property(g, &n, key);
-                if matches!(key, "generic_type" | "type_info") && props::declaration_bearing(&n) {
-                    self.note_declared_failure(g);
-                }
-                value
-            }
-            None => Value::Null,
-        }
+        Some(
+            self.reference_kind(node)
+                .map(|tag| self.framed_node_property(node, key, tag)),
+        )
     }
     fn node_properties(&self, node: NodeRef) -> IndexMap<String, Value> {
         if let Some(graph) = &self.property_graph {

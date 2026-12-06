@@ -62,6 +62,15 @@ pub trait GraphContext {
     /// `NodePropertyAccessor.getProperty(node, key)` semantics, including the `id` and `type` fallbacks.
     /// Returns `Value::Null` when absent.
     fn node_property(&self, node: NodeRef, key: &str) -> Value;
+    /// Resolve the explicit reference and read a bound property in one operation
+    /// when the context can reuse the result of the reference check.
+    fn try_bound_node_property(
+        &self,
+        _node: NodeRef,
+        _key: &str,
+    ) -> Option<crate::CypherResult<Value>> {
+        None
+    }
     /// Nullness with the same semantics as `node_property`. Contexts may avoid
     /// materialising values whose presence is known from declaration bindings.
     fn node_property_is_null(&self, node: NodeRef, key: &str) -> bool {

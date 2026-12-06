@@ -462,7 +462,7 @@ impl Executor {
         Ok(kind)
     }
 
-    fn can_poll_fixed_reads(&self) -> bool {
+    pub(super) fn can_poll_fixed_reads(&self) -> bool {
         let token = &self.cancel;
         token.deadline.is_some() && token.parent.is_none() && token.work.is_none()
     }
@@ -701,6 +701,7 @@ mod tests {
         let (_saved, ex) = property_dependency_fixture(|data, _, _| {
             data[13..17].copy_from_slice(&i32::MAX.to_be_bytes());
         });
+        let ex = ex.with_cancel(crate::engine::CancelToken::with_timeout(10_000));
         for query in [
             "RETURN $node.caller_class AS absent",
             "RETURN $node.generic_type AS absent",
@@ -1260,7 +1261,11 @@ mod occurrence_tests {
             data[at + 5..at + 9].copy_from_slice(&i32::MAX.to_be_bytes());
             std::fs::write(file, data).unwrap();
         });
+        let mut ex = ex.with_cancel(crate::engine::CancelToken::with_timeout(10_000));
+        ex.params
+            .insert("node".into(), Value::Node(NodeRef { source: 0, id: 0 }));
         for query in [
+            "RETURN $node.caller_class",
             "MATCH(n:CallSiteNode) RETURN n.caller_class",
             "MATCH(n) RETURN n.caller_class",
         ] {

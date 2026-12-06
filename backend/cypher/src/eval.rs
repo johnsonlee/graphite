@@ -347,11 +347,28 @@ impl<'a> Evaluator<'a> {
                 Ok(value.cloned().unwrap_or(Value::Null))
             }
             Expr::Property { expr, key } => {
-                let base = self.eval(expr, row)?;
+                let binding = match expr.as_ref() {
+                    Expr::Variable(name) => crate::semantics::short_get(row, name),
+                    Expr::Parameter(name) => self.params.get(name),
+                    _ => None,
+                };
+                let evaluated;
+                let base = if let Some(value) = binding {
+                    if let Value::Node(node) = value {
+                        if let Some(property) = self.ctx.try_bound_node_property(*node, key) {
+                            return property;
+                        }
+                    }
+                    self.ctx.validate_value_access(value)?;
+                    value
+                } else {
+                    evaluated = self.eval(expr, row)?;
+                    &evaluated
+                };
                 if let Some(graph) = self.ctx.property_graph() {
-                    graph.ensure_live_entity(&base)?;
+                    graph.ensure_live_entity(base)?;
                 }
-                Ok(self.property(&base, key))
+                Ok(self.property(base, key))
             }
             Expr::CountStar => Err(CypherError::Aggregation("count".into())),
             Expr::Distinct(inner) => self.eval(inner, row),

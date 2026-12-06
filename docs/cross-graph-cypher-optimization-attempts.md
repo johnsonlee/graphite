@@ -7667,3 +7667,32 @@ The trusted native AB mixed pilot against `b0229d259` used the same sealed 64 gr
 | Dependency co-use | 2,086.725 → 2,175.682 | 2,163.460 → 2,296.243 |
 
 Revert the production change. The candidate's target support p95 fell by 81.359 ms across separate BA and AB samples, but its matched deficit still exceeds 198 ms, with the overall paired pressure CPU improvement weakening and both other pending p95 deficits widening. This pair does not establish an isolated gain. Exact patch and results are in `scalar-frame-reuse.patch` and `scalar-frame-reuse-ab/`.
+
+### Mixed request-phase attribution for the remaining column aggregates
+
+The diagnostic-only AB run instrumented both exact execution paths, main `b0229d259` and retained `a8552feec`. It used the trusted mixed `complex` controller with the same 64 graphs and four workers. Every one of the 240 pressure responses matched. The 120 matched request execution intervals total 347.471/239.757 s of owner-thread CPU, within 0.079/0.076 s of the whole server pressure CPU. The added timing probes are confined to private binaries.
+
+| Case | Execute CPU median (ms) | Partition row CPU median (ms) | Pair scan CPU median (ms) |
+| --- | ---: | ---: | ---: |
+| Caller dependency roll-up | 1,396.041 → 1,510.145 | 308.927 → 325.106 | 158.545 → 169.786 |
+| Global target support | 1,618.622 → 1,774.057 | 312.674 → 326.879 | 161.930 → 171.390 |
+| Dependency co-use | 2,082.591 → 2,159.846 | 313.186 → 322.056 | 160.861 → 167.199 |
+
+For the requests at the 95th percentile of execute wall time, dispatch and setup remained below 0.02 ms and response building remained below 0.33 ms in all three cases. The pair phase is included in partition row time. The residual is predominantly in execution after producing the weighted rows, where direct projections still check the same bound node during expression resolution and again in each native property getter. Raw logs are in `request-phase-ab/` and the computed per-request phase summary is `request-phase-summary.txt`.
+
+## Attempt 229 — hand the checked node kind to its bound property read (2026-12-06)
+
+The candidate on `e5a4d9df8` evaluates a direct bound property using the same reference proof as reading the bound node itself. Its native property getter receives that proved kind and still performs selected-field and downstream value checks. Other contexts, including the mutable property graph and metered or inherited cancellation, use ordinary access and validation. The focused checks cover a missing property beside a damaged unselected value and a bound CallSite whose selected string is invalid. All 508 Cypher tests and all-target Clippy passed.
+
+The trusted native mixed BA pilot against `b0229d259` used the sealed real64 data, four clients and 20 requests per case and arm. All 240 pressure responses matched. First-use CPU was 17.359 → 12.105 s (−5.253 s, −30.26%). Pressure CPU was 341.523 → 232.818 s (−108.705 s, −31.83%), elapsed was 88.660 → 61.209 s (−27.450 s) and query-process lifetime peak RSS was 21,919,039,488 → 20,833,730,560 bytes (−4.95%).
+
+| Pressure case | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 1,391.439 → 1,468.208 | 1,455.990 → 1,513.673 |
+| Global target support | 1,655.914 → 1,737.765 | 1,730.978 → 1,797.658 |
+| Two-hop dataflow | 2,971.702 → 356.636 | 2,985.120 → 372.462 |
+| Dataflow degree histogram | 3,518.387 → 1,998.235 | 3,759.684 → 2,063.664 |
+| Dataflow optional sinks | 5,532.537 → 4,102.180 | 5,723.822 → 4,264.800 |
+| Dependency co-use | 2,103.487 → 2,146.256 | 2,188.231 → 2,213.910 |
+
+Keep the change. The three remaining p95 deficits are 57.683, 66.680 and 25.680 ms. Both p50 and p95 of those cases still exceed their matched baseline. Exact patch and report are in `bound-frame-property.patch` and `bound-frame-property-ba/`.
