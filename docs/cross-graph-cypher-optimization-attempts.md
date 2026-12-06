@@ -7721,3 +7721,31 @@ The trusted native mixed `complex` pilots compared the same frozen product with 
 | Dependency co-use | 2,142.350 → 2,062.530 / 2,285.807 → 2,154.793 | 2,144.632 → 2,043.255 / 2,241.485 → 2,173.904 |
 
 Keep the change. Both pilots meet the percentile and resource gates. The trusted controller proceeds to the two 100-request-per-case mixed runs using the same binary SHA-256 `43e89299df50b36df30bc46bde120c20dd76fe866d1d3894e0b62f1b116b141d`. The pilot reports and production patch are in `retained-class-pairs-ab/`, `retained-class-pairs-ba/` and `retained-class-pairs.patch` under the unchanged artifact directory.
+
+### Sustained mixed acceptance for Attempt 230
+
+The AB measure run used the same saved corpus, binaries, four workers and 100 pressure requests per case and arm. All 1,200 complete pressure responses matched. Loading CPU and peak RSS were −2.07% and +3.39%. First-use CPU was 17.676 → 11.778 s (−33.37%). Pressure CPU was 1,824.449 → 1,277.007 s (−30.01%), and query-process lifetime peak RSS was 21,743,861,760 → 22,122,889,216 bytes (+1.74%). The AB latency gate did not pass, despite both shorter pilots passing.
+
+| Pressure case | AB p50 (ms) | AB p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 1,434.889 → 1,567.426 | 1,756.170 → 1,978.631 |
+| Global target support | 1,711.444 → 2,561.151 | 1,833.208 → 3,058.309 |
+| Two-hop dataflow | 2,988.540 → 340.953 | 3,031.982 → 359.507 |
+| Dataflow degree histogram | 4,171.537 → 2,859.471 | 5,640.749 → 3,304.115 |
+| Dataflow optional sinks | 7,278.958 → 6,280.511 | 9,601.206 → 6,944.189 |
+| Dependency co-use | 2,154.396 → 2,306.373 | 2,769.941 → 2,545.908 |
+
+The candidate's global-support median over successive ten-request cohorts rose from about 1,565 ms to over 2,600 ms, while AB baseline global support stayed between about 1,679 and 1,747 ms. Two-hop remained stable in both arms. Optional and degree also became slower late in both arms. The candidate's actual target-support p95 request overlapped more optional work than the baseline p95 request, while some equally overlapping early candidate calls retained early latency. Overlap by itself does not establish the cause of the late change. Preserve the raw run in `acceptance-complex-ab/` and the system observation log `formal-complex-host-memory.log`.
+
+The BA measure repeated the candidate's late drift before starting its fresh main process. All 1,200 complete pressure responses matched. Loading CPU and peak RSS were −4.74% and +4.04%. First-use CPU was 17.617 → 11.976 s (−32.02%). Pressure CPU was 1,822.695 → 1,260.287 s (−30.86%), and query-process lifetime peak RSS was 22,483,222,528 → 22,808,936,448 bytes (+1.45%).
+
+| Pressure case | BA p50 (ms) | BA p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 1,439.684 → 1,507.931 | 1,694.041 → 1,868.624 |
+| Global target support | 1,708.263 → 2,248.434 | 1,804.926 → 2,934.440 |
+| Two-hop dataflow | 3,002.432 → 343.163 | 3,066.065 → 366.637 |
+| Dataflow degree histogram | 4,262.002 → 2,611.938 | 4,820.632 → 3,298.571 |
+| Dataflow optional sinks | 7,474.344 → 5,646.573 | 8,270.745 → 6,809.587 |
+| Dependency co-use | 2,167.693 → 2,236.522 | 2,464.923 → 2,607.023 |
+
+The native 100-sample acceptance remains open in both orders. Do not use the 20-sample panels as evidence of sustained latency recovery. Retain the validated resource gains. BA raw evidence is in `acceptance-complex-ba/`, and machine-readable gate decisions for both are in `acceptance-complex-gates.txt`.
