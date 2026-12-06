@@ -7835,3 +7835,53 @@ Raw evidence is in `direct-class-with-measure-ab/` and
 `direct-class-with-measure-ba/` beside the attribution results. The independent
 threshold and response audit outputs are in `independent-final-gates.txt` and
 `complex-response-audit.txt`.
+
+## Attempt 232 — retain only the provenance value in each optional degree group (2026-12-06)
+
+Attempt 231 exceeded its BA query RSS limit by 1,058,784,871 bytes. The
+instantaneous RSS gap was visible after warm-up. The saved request intervals
+show two optional-sinks requests, degree histogram and dependency co-use
+running together for 150.52 s in the BA candidate and 39.36 s in main. Overlap
+establishes the concurrent mix, while the exact kernel high-water measurement
+does not timestamp the peak. A separate, invasive native VM diagnostic on
+the exact candidate showed the mapped-file resident category near 3.4 GiB
+throughout the sampled rise. The jemalloc anonymous region identified by
+Darwin VM tag 101 (displayed as CoreMedia Capture Data) grew from 4.9 GiB at
+initial observation to 16.5 GiB after 38 completed pressure requests. The
+observer disrupted progress. Its stopped run remains diagnostic evidence for
+memory category only, in `query-rss-attribution-samples/` and
+`query-rss-attribution-ba/`.
+
+Each optional-sinks request groups 5,051,914 origins. The seed row map stays
+allocated after deleting every binding except provenance, and the compact
+groups hold it until the projected rows are built. On `49731eff9`, move only
+the optional provenance value into the group. Release the seed map at
+insertion and reuse the existing sorted-provenance insertion rules when
+seeds repeat. Preserve absence, the original retained binding, encounter order,
+deferred counts and the checked traversal. The 508 Cypher tests and all-target
+Clippy passed, including native duplicate edges, repeated seeds, sinks and
+ordered and noncanonical provenance.
+
+The trusted uninstrumented BA pilot with the same 64 graphs and four clients
+matched all 240 pressure bodies. Load CPU and load-only peak RSS were −1.04%
+and +4.14%. First-use CPU was 17.241 → 9.950 s (−7.291 s, −42.29%). Pressure
+CPU was 344.446 → 183.273 s (−161.173 s, −46.79%). Query-process peak RSS was
+21,798,748,160 → 21,041,381,376 bytes (−757,366,784, −3.47%).
+
+| Pressure case | BA p50 (ms) | BA p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 1,409.852 → 667.104 | 1,444.042 → 686.617 |
+| Global target support | 1,681.043 → 910.535 | 1,726.032 → 961.515 |
+| Two-hop dataflow | 2,961.555 → 365.450 | 3,068.384 → 379.559 |
+| Dataflow degree histogram | 3,603.467 → 1,934.172 | 3,839.562 → 2,228.017 |
+| Dataflow optional sinks | 5,541.678 → 4,008.478 | 5,976.394 → 4,385.436 |
+| Dependency co-use | 2,091.327 → 1,352.463 | 2,329.395 → 1,418.761 |
+
+Retain for the formal repeated pressure comparison. The short pair meets each
+gate. Sustained RSS requires both uninstrumented 100-request-per-case orders.
+Use BA first, the order with the measured regression, then run AB against the
+same main and frozen candidate binary SHA-256
+`816bf6026d7db9d07d66a87646f48ae88cc9856758517006fe6795bb77e8fb4d`.
+The pilot, artifact, and exact patch are in
+`optional-provenance-value-pilot-ba/`, `optional-provenance-value-graphite` and
+`optional-provenance-value.patch`.

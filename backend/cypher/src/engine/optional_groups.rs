@@ -152,7 +152,7 @@ struct CompactGroups<'a> {
 struct CompactGroup {
     graph: Value,
     count: DeferredCount,
-    provenance: Row,
+    provenance: Option<Value>,
 }
 
 impl<'a> CompactGroups<'a> {
@@ -235,17 +235,19 @@ impl<'a> CompactGroups<'a> {
             indexmap::map::Entry::Occupied(mut entry) => {
                 let group = entry.get_mut();
                 group.count.add(increment);
-                merge_provenance(&mut group.provenance, &row);
+                merge_provenance_value(&mut group.provenance, &row);
             }
             indexmap::map::Entry::Vacant(entry) => {
                 let graph = ev.eval(self.graph_expr, &row)?;
-                row.retain(|key, _| key == INTERNAL_PROVENANCE_KEY);
+                // An OPTIONAL group only retains this binding. Moving its value
+                // releases the seed's hash table and other bindings at insertion.
+                let provenance = row.swap_remove(INTERNAL_PROVENANCE_KEY);
                 let mut count = DeferredCount::default();
                 count.add(increment);
                 entry.insert(CompactGroup {
                     graph,
                     count,
-                    provenance: row,
+                    provenance,
                 });
             }
         }
@@ -270,14 +272,14 @@ impl<'a> CompactGroups<'a> {
             "proved distinct columns"
         );
         let mut rows = Vec::with_capacity(self.groups.len());
-        for (index, (node, mut group)) in self.groups.into_iter().enumerate() {
+        for (index, (node, group)) in self.groups.into_iter().enumerate() {
             if index & 1023 == 0 {
                 ex.cancel.check()?;
             }
             // All groups, including zero-degree sinks, finish in encounter order
             // before any subsequent LIMIT can discard a row or hide overflow.
             let count = group.count.finish();
-            let mut row = match group.provenance.swap_remove(INTERNAL_PROVENANCE_KEY) {
+            let mut row = match group.provenance {
                 Some(provenance) => {
                     let mut row = traced.clone();
                     row[3] = provenance;

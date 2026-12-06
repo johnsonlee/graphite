@@ -105,20 +105,27 @@ pub fn add_provenance(row: &mut Row, ex: &Executor, v: &Value) {
 }
 
 pub fn add_provenance_id(row: &mut Row, gid: Arc<str>) {
-    // The list is kept sorted by id, so a new id goes in at its sorted position,
-    // in place when the row owns the list.
-    if let Some(Value::List(ids)) = crate::semantics::short_get_mut(row, INTERNAL_PROVENANCE_KEY) {
-        let at = ids.partition_point(|x| x.as_str() < Some(&gid));
-        if ids.get(at).and_then(|x| x.as_str()) == Some(&gid) {
-            return;
-        }
-        Arc::make_mut(ids).insert(at, Value::Str(gid));
-        return;
+    if let Some(value) = crate::semantics::short_get_mut(row, INTERNAL_PROVENANCE_KEY) {
+        add_provenance_value(value, gid);
+    } else {
+        row.insert(
+            INTERNAL_PROVENANCE_KEY.to_string(),
+            Value::list(vec![Value::Str(gid)]),
+        );
     }
-    row.insert(
-        INTERNAL_PROVENANCE_KEY.to_string(),
-        Value::list(vec![Value::Str(gid)]),
-    );
+}
+
+fn add_provenance_value(value: &mut Value, gid: Arc<str>) {
+    // The list is kept sorted by id. A new id is inserted in place when
+    // the provenance owns the list.
+    if let Value::List(ids) = value {
+        let at = ids.partition_point(|x| x.as_str() < Some(&gid));
+        if ids.get(at).and_then(|x| x.as_str()) != Some(&gid) {
+            Arc::make_mut(ids).insert(at, Value::Str(gid));
+        }
+    } else {
+        *value = Value::list(vec![Value::Str(gid)]);
+    }
 }
 
 /// Whether a row's provenance is a list of ids in strictly ascending order, or absent:
@@ -135,13 +142,27 @@ fn provenance_in_order(row: &Row) -> bool {
     }
 }
 
+fn provenance_strings(row: &Row) -> impl Iterator<Item = &Arc<str>> {
+    match crate::semantics::short_get(row, INTERNAL_PROVENANCE_KEY) {
+        Some(Value::List(ids)) => ids.as_slice(),
+        _ => &[],
+    }
+    .iter()
+    .filter_map(|value| match value {
+        Value::Str(id) => Some(id),
+        _ => None,
+    })
+}
+
 pub(crate) fn merge_provenance(into: &mut Row, from: &Row) {
-    if let Some(Value::List(l)) = crate::semantics::short_get(from, INTERNAL_PROVENANCE_KEY) {
-        for v in l.iter() {
-            if let Value::Str(s) = v {
-                add_provenance_id(into, s.clone());
-            }
-        }
+    for id in provenance_strings(from) {
+        add_provenance_id(into, id.clone());
+    }
+}
+
+pub(super) fn merge_provenance_value(into: &mut Option<Value>, from: &Row) {
+    for id in provenance_strings(from) {
+        add_provenance_value(into.get_or_insert(Value::Null), id.clone());
     }
 }
 

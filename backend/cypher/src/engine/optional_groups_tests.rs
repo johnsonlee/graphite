@@ -692,7 +692,7 @@ fn compact_optional_finalizes_zero_and_overflow_groups_and_checks_cancellation()
         CompactGroup {
             graph: Value::str("g"),
             count: DeferredCount::default(),
-            provenance: Row::new(),
+            provenance: None,
         },
     );
     groups.groups.insert(
@@ -700,7 +700,7 @@ fn compact_optional_finalizes_zero_and_overflow_groups_and_checks_cancellation()
         CompactGroup {
             graph: Value::str("g"),
             count,
-            provenance: Row::new(),
+            provenance: None,
         },
     );
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| groups.finish(&ex)));
