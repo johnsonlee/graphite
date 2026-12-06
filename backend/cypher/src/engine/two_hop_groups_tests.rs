@@ -14,7 +14,8 @@ fn proven_forward_aggregation_matches_the_trail_and_physical_edge_multiplicity()
     let input = serde_json::json!({"version":1,"methods":[method,target],"nodes":[
         {"id":0,"kind":"CallSite","caller":method,"callee":target,"line":1,"receiver":null,"arguments":[]},
         {"id":1,"kind":"IntConstant","value":1},{"id":2,"kind":"IntConstant","value":2},
-        {"id":3,"kind":"CallSite","caller":target,"callee":method,"line":2,"receiver":null,"arguments":[]}],
+        {"id":3,"kind":"CallSite","caller":target,"callee":method,"line":2,"receiver":null,"arguments":[]},
+        {"id":4,"kind":"CallSite","caller":method,"callee":method,"line":3,"receiver":null,"arguments":[]}],
         "edges":[{"from":0,"to":0,"kind":"ASSIGN"},{"from":0,"to":1,"kind":"ASSIGN"},{"from":1,"to":2,"kind":"ASSIGN"}]});
     graphite_storage::interchange::import_json(input.to_string().as_bytes(), &path).unwrap();
     let mut graph = graphite_storage::Graph::load(&path).unwrap();
@@ -22,7 +23,7 @@ fn proven_forward_aggregation_matches_the_trail_and_physical_edge_multiplicity()
     let cast =
         graphite_storage::Edge::v3_kind_label(graphite_storage::EdgeFamily::DataFlow, "CAST")
             .unwrap();
-    graph.forward.offsets = vec![0, 5, 7, 7, 7];
+    graph.forward.offsets = vec![0, 5, 7, 7, 7, 7];
     graph.forward.targets = vec![0, 0, 0, 1, 1, 2, 2];
     graph.forward.labels = vec![assign, assign, cast, assign, assign, assign, assign];
     let (graph, owner) =
@@ -80,9 +81,57 @@ fn proven_forward_aggregation_matches_the_trail_and_physical_edge_multiplicity()
                 .iter()
                 .map(|(ids, part)| (graph.str(ids[0]), graph.str(ids[1]), *part))
                 .collect::<Vec<_>>(),
-            [("Owner", "Target", (0, 1)), ("Target", "Owner", (3, 1))]
+            [
+                ("Owner", "Target", (0, 1)),
+                ("Target", "Owner", (3, 1)),
+                ("Owner", "Owner", (4, 1))
+            ]
         );
     }
+
+    let distinct_sources = || {
+        Executor::new(
+            ["z", "a"]
+                .into_iter()
+                .map(|id| Source {
+                    id: Arc::from(id),
+                    graph: graph.clone(),
+                })
+                .collect(),
+            true,
+        )
+        .with_cancel(CancelToken::with_timeout(60_000))
+    };
+    let original_groups = distinct_sources();
+    let direct_groups =
+        distinct_sources().with_checked_adjacency(vec![owner.clone(), owner.clone()]);
+    let collect = "MATCH (n:CallSite) WITH n.graphId AS graph, n.caller_class AS caller, collect(DISTINCT n.callee_class) AS targets UNWIND targets AS l UNWIND targets AS r WITH graph, caller, l, r WHERE l < r RETURN l, r, count(*) AS pairs, count(DISTINCT graph) AS graphs ORDER BY pairs DESC, l, r LIMIT 100";
+    for query in [classes, collect] {
+        let clauses = parse(query).unwrap();
+        let (plan, consumed) =
+            crate::engine::partition::PartitionPlan::build(&direct_groups, &clauses).unwrap();
+        assert!(plan
+            .try_call_site_class_with(&direct_groups, &clauses[consumed..])
+            .unwrap()
+            .is_some());
+        let actual = direct_groups.execute(query, None).unwrap();
+        let expected = original_groups.execute(query, None).unwrap();
+        assert!(!actual.rows.is_empty());
+        assert_eq!(actual.columns, expected.columns);
+        assert_eq!(format!("{:?}", actual.rows), format!("{:?}", expected.rows));
+    }
+    let ordered = classes.replace("AS calls RETURN", "AS calls ORDER BY target DESC RETURN");
+    let clauses = parse(&ordered).unwrap();
+    let (plan, consumed) =
+        crate::engine::partition::PartitionPlan::build(&direct_groups, &clauses).unwrap();
+    assert!(plan
+        .try_call_site_class_with(&direct_groups, &clauses[consumed..])
+        .unwrap()
+        .is_none());
+    let actual = direct_groups.execute(&ordered, None).unwrap();
+    let expected = original_groups.execute(&ordered, None).unwrap();
+    assert_eq!(format!("{:?}", actual.rows), format!("{:?}", expected.rows));
+    drop((original_groups, direct_groups));
     drop((proven, matched, graph, owner));
     std::fs::remove_dir_all(&path).unwrap();
 

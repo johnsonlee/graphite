@@ -604,6 +604,14 @@ impl Executor {
                         let partition = PartitionPlan::build(self, &clauses[i..]);
                         self.check_access_failure()?;
                         if let Some((plan, consumed)) = partition {
+                            if let Some((cols, grouped)) =
+                                plan.try_call_site_class_with(self, &clauses[i + consumed..])?
+                            {
+                                columns = cols;
+                                rows = grouped;
+                                i += consumed + 1;
+                                continue;
+                            }
                             rows = plan.rows(self, &ev)?;
                             i += consumed;
                             continue;

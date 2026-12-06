@@ -1034,6 +1034,148 @@ impl PartitionPlan {
         }
     }
 
+    /// The first grouping can consume checked class pairs directly. Use native
+    /// dictionary text as the group key, so duplicate text under different
+    /// physical string IDs still groups exactly as expression evaluation does.
+    pub(super) fn try_call_site_class_with(
+        &self,
+        ex: &Executor,
+        clauses: &[Clause],
+    ) -> CypherResult<Option<(Vec<String>, Vec<Row>)>> {
+        let Shape::Node { variable, tags } = &self.shape else {
+            return Ok(None);
+        };
+        let tag = graphite_storage::node::TAG_CALL_SITE_NODE;
+        if tags.as_slice() != [tag]
+            || self.where_clause.is_some()
+            || self.scan.is_some()
+            || !ex.cross
+            || !ex.can_poll_fixed_reads()
+        {
+            return Ok(None);
+        }
+        let Some(Clause::With {
+            distinct: false,
+            items: Some(items),
+            where_clause: None,
+        }) = clauses.first()
+        else {
+            return Ok(None);
+        };
+        if matches!(
+            clauses.get(1),
+            Some(Clause::OrderBy(_) | Clause::Skip(_) | Clause::Limit(_))
+        ) {
+            return Ok(None);
+        }
+        let property = |expr: &Expr, name: &str| {
+            matches!(expr, Expr::Property {expr, key} if key == name
+                && matches!(expr.as_ref(), Expr::Variable(v) if v == variable))
+        };
+        let collect = match items.as_slice() {
+            [graph, caller, target, count]
+                if property(&graph.expr, "graphId")
+                    && property(&caller.expr, "caller_class")
+                    && property(&target.expr, "callee_class")
+                    && matches!(count.expr, Expr::CountStar) =>
+            {
+                false
+            }
+            [graph, caller, targets]
+                if property(&graph.expr, "graphId")
+                    && property(&caller.expr, "caller_class")
+                    && matches!(&targets.expr, Expr::FunctionCall { name, args, distinct: true }
+                    if name.eq_ignore_ascii_case("collect")
+                    && matches!(args.as_slice(), [arg] if property(arg, "callee_class"))) =>
+            {
+                true
+            }
+            _ => return Ok(None),
+        };
+        let names = super::pipeline::item_names(items);
+        if names
+            .iter()
+            .any(|name| super::pipeline::is_internal_key(name))
+            || names.iter().collect::<std::collections::HashSet<_>>().len() != names.len()
+        {
+            return Ok(None);
+        }
+        let columns = tag_columns(tag);
+        let mask = call_site_class_mask(&columns);
+        let mut graph_ids = std::collections::HashSet::new();
+        if ex.sources.iter().enumerate().any(|(index, source)| {
+            !source.graph.registered_postings_are_framed()
+                || ex.adjacency_owner(index as SourceIdx).is_none()
+                || !graph_ids.insert(source.id.as_ref())
+                || !matches!(self.strategies[index][tag as usize], Strategy::Columns(bits) if bits == mask)
+        }) {
+            return Ok(None);
+        }
+
+        let mut rows = Vec::new();
+        let mut polled = 0;
+        for (index, source) in ex.sources.iter().enumerate() {
+            let owner = ex
+                .adjacency_owner(index as SourceIdx)
+                .expect("checked generation");
+            let Some(pairs) =
+                call_site_class_counts(ex, source, owner, &columns, mask, &mut polled)?
+            else {
+                return Ok(None);
+            };
+            let mut template: Row = names
+                .iter()
+                .map(|name| (name.clone(), Value::Null))
+                .collect();
+            template[0] = Value::Str(source.id.clone());
+            add_provenance_id(&mut template, source.id.clone());
+            let mut texts = HashMap::new();
+            let mut value = |text| {
+                Value::Str(
+                    texts
+                        .entry(text)
+                        .or_insert_with(|| std::sync::Arc::<str>::from(text))
+                        .clone(),
+                )
+            };
+            if collect {
+                let mut callers: IndexMap<&str, indexmap::IndexSet<&str>> = IndexMap::new();
+                for (ids, _) in pairs.iter() {
+                    ex.tick()?;
+                    callers
+                        .entry(source.graph.str(ids[0]))
+                        .or_default()
+                        .insert(source.graph.str(ids[1]));
+                }
+                for (caller, targets) in callers {
+                    ex.tick()?;
+                    let mut row = template.clone();
+                    row[1] = value(caller);
+                    row[2] = Value::list(targets.into_iter().map(&mut value).collect());
+                    rows.push(row);
+                }
+            } else {
+                let mut groups = IndexMap::new();
+                for (ids, (_, weight)) in pairs.iter() {
+                    ex.tick()?;
+                    *groups
+                        .entry((source.graph.str(ids[0]), source.graph.str(ids[1])))
+                        .or_insert(0) += *weight;
+                }
+                for ((caller, target), count) in groups {
+                    ex.tick()?;
+                    let mut row = template.clone();
+                    row[1] = value(caller);
+                    row[2] = value(target);
+                    row[3] = Value::Int(count);
+                    rows.push(row);
+                }
+            }
+        }
+        ex.cancel.integrity_checkpoint()?;
+        Ok(Some((names, rows)))
+    }
+
     /// The weighted rows of the match, WHERE applied, in the order the pipeline would
     /// first meet each partition.
     pub fn rows(&self, ex: &Executor, ev: &Evaluator) -> CypherResult<Vec<Row>> {
@@ -1545,6 +1687,49 @@ pub(super) type CallSiteClassPair = ([StrId; 2], (u32, i64));
 // other column combinations. Larger domains still use the streaming scan.
 const MAX_CACHED_CALL_SITE_CLASS_PAIRS: usize = 32_768;
 
+fn call_site_class_mask(columns: &[(&str, StringField)]) -> u8 {
+    columns
+        .iter()
+        .enumerate()
+        .fold(0, |mask, (index, (name, _))| {
+            if matches!(*name, "caller_class" | "callee_class") {
+                mask | (1 << index)
+            } else {
+                mask
+            }
+        })
+}
+
+fn call_site_class_counts<'a>(
+    ex: &Executor,
+    source: &super::Source,
+    owner: &'a super::CheckedAdjacency,
+    columns: &[(&str, StringField)],
+    mask: u8,
+    polled: &mut u32,
+) -> CypherResult<Option<std::borrow::Cow<'a, [CallSiteClassPair]>>> {
+    use std::borrow::Cow;
+    let tag = graphite_storage::node::TAG_CALL_SITE_NODE;
+    if let Some(cached) = owner.call_site_class_pairs() {
+        *polled = polled.wrapping_add(source.graph.ids_by_tag(tag).len() as u32);
+        ex.cancel.integrity_checkpoint()?;
+        return Ok(Some(Cow::Borrowed(cached)));
+    }
+    let Some(counts) =
+        pair_column_groups(ex, source, tag, Strategy::Columns(mask), columns, polled)?
+    else {
+        return Ok(None);
+    };
+    let pairs = counts.into_iter().collect::<Vec<_>>();
+    ex.cancel.integrity_checkpoint()?;
+    if pairs.len() <= MAX_CACHED_CALL_SITE_CLASS_PAIRS {
+        return Ok(Some(Cow::Borrowed(
+            owner.remember_call_site_class_pairs(pairs.into_boxed_slice()),
+        )));
+    }
+    Ok(Some(Cow::Owned(pairs)))
+}
+
 fn add_pair_column_groups(
     ex: &Executor,
     source: usize,
@@ -1562,16 +1747,7 @@ fn add_pair_column_groups(
                 && ex.can_poll_fixed_reads()
                 && src.graph.registered_postings_are_framed() =>
         {
-            let class_mask = columns
-                .iter()
-                .enumerate()
-                .fold(0, |mask, (index, (name, _))| {
-                    if matches!(*name, "caller_class" | "callee_class") {
-                        mask | (1 << index)
-                    } else {
-                        mask
-                    }
-                });
+            let class_mask = call_site_class_mask(columns);
             if mask == class_mask {
                 ex.adjacency_owner(source as SourceIdx)
             } else {
@@ -1580,9 +1756,19 @@ fn add_pair_column_groups(
         }
         _ => None,
     };
-    if let Some(cached) = owner.and_then(|owner| owner.call_site_class_pairs()) {
-        *polled = polled.wrapping_add(src.graph.ids_by_tag(tag).len() as u32);
-        for (index, (ids, part)) in cached.iter().enumerate() {
+    if let Some(owner) = owner {
+        let Some(pairs) = call_site_class_counts(
+            ex,
+            src,
+            owner,
+            columns,
+            call_site_class_mask(columns),
+            polled,
+        )?
+        else {
+            return Ok(false);
+        };
+        for (index, (ids, part)) in pairs.iter().enumerate() {
             if index & 1023 == 0 {
                 ex.cancel.integrity_checkpoint()?;
             }
@@ -1595,22 +1781,11 @@ fn add_pair_column_groups(
     let Some(counts) = pair_column_groups(ex, src, tag, strategy, columns, polled)? else {
         return Ok(false);
     };
-    if let Some(owner) = owner.filter(|_| counts.len() <= MAX_CACHED_CALL_SITE_CLASS_PAIRS) {
-        let pairs = counts.into_iter().collect::<Vec<_>>().into_boxed_slice();
-        ex.cancel.integrity_checkpoint()?;
-        let cached = owner.remember_call_site_class_pairs(pairs);
-        parts.extend(
-            cached
-                .iter()
-                .map(|(ids, part)| ((tag, ids.to_vec(), KeySet::Fixed), *part)),
-        );
-    } else {
-        parts.extend(
-            counts
-                .into_iter()
-                .map(|(ids, part)| ((tag, ids.to_vec(), KeySet::Fixed), part)),
-        );
-    }
+    parts.extend(
+        counts
+            .into_iter()
+            .map(|(ids, part)| ((tag, ids.to_vec(), KeySet::Fixed), part)),
+    );
     Ok(true)
 }
 

@@ -7749,3 +7749,24 @@ The BA measure repeated the candidate's late drift before starting its fresh mai
 | Dependency co-use | 2,167.693 → 2,236.522 | 2,464.923 → 2,607.023 |
 
 The native 100-sample acceptance remains open in both orders. Do not use the 20-sample panels as evidence of sustained latency recovery. Retain the validated resource gains. BA raw evidence is in `acceptance-complex-ba/`, and machine-readable gate decisions for both are in `acceptance-complex-gates.txt`.
+
+### Attributing the sustained latency increase
+
+An isolated instrumented build of the exact Attempt 230 production source used the same `complex` catalog, four workers and 64 real graphs. The diagnostic driver sampled 40 mixed pressure requests per case, all of which passed the typed result checks. Request-thread execution accounted for 492.990 s of the server's 493.171 s pressure CPU. The trace kept the first and last ten completed requests of each case, before ranking any results. For target support, the execution median grew from 1,590.4 to 2,473.6 ms, and first `WITH` wall time grew from 676.7 to 1,494.2 ms. `WITH` CPU grew from 671.5 to 846.2 ms, while final `RETURN` wall time changed from 610.3 to 622.3 ms. The difference between wall and owner CPU grew within the `WITH` stage. The data localizes the observed delay while leaving OS scheduling and other stall mechanisms unresolved. Co-use's first `WITH` remained similar (504.8 → 536.7 ms wall), while its compact `UNWIND` grew from 1,337.7 to 1,544.2 ms wall. Raw timings and the exact diagnostic binaries and patches are under `sustained-late-phase/` and `late-phase-*.patch` beside the acceptance artifacts.
+
+## Attempt 231 — build the first class-pair WITH results from the checked counts (2026-12-06)
+
+The candidate on `12086aa82` uses the existing partition planner and verified class-pair counts to produce the initial `WITH` output for count and distinct-collect shapes. It groups by actual dictionary text and preserves encounter order, column names and provenance. Duplicate external graph IDs, immediate ordering and paging, other projection shapes and unproved or metered access stay on the existing evaluator. Reusing each source's output layout and per-request shared text values avoids intermediate weighted node rows and duplicate string allocations. Existing later aggregation, ordering, limits and typed publication run as before. The persisted cross-graph test compares both shapes with the old path, including nonempty co-use lists and a following ORDER BY fallback. All 508 Cypher tests and all-target Clippy passed.
+
+The trusted native AB mixed pilot against `b0229d259` used the sealed real64 corpus and four clients. All 240 pressure responses matched. Load-ready CPU and peak process RSS changed by −2.75% and +2.88%. First-use CPU was 17.576 → 10.145 s (−42.28%). Pressure CPU was 342.255 → 184.825 s (−46.00%) and query-process lifetime RSS was 22,082,420,736 → 21,313,798,144 bytes (−3.48%).
+
+| Pressure case | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 1,396.106 → 666.457 | 1,457.228 → 686.138 |
+| Global target support | 1,675.394 → 912.939 | 1,718.153 → 936.066 |
+| Two-hop dataflow | 2,959.520 → 383.357 | 2,988.671 → 394.220 |
+| Dataflow degree histogram | 3,569.629 → 1,984.285 | 3,824.818 → 2,098.277 |
+| Dataflow optional sinks | 5,528.612 → 4,031.452 | 5,861.395 → 4,268.881 |
+| Dependency co-use | 2,081.044 → 1,423.676 | 2,162.232 → 1,456.150 |
+
+Keep the change. The pilot meets every gate, and the prior candidate showed why short repeats cannot establish sustained acceptance. Run both 100-request-per-case orders with the same binary SHA-256 `ec7816d31325cccdfdf7126c6dc8d821fe04621d210385ac55da2d5054299227` and unchanged gates. The exact patch and pilot are in `direct-class-with.patch` and `direct-class-with-ab/` beside the previous runs.
