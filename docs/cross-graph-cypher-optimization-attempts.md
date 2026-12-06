@@ -7885,3 +7885,35 @@ same main and frozen candidate binary SHA-256
 The pilot, artifact, and exact patch are in
 `optional-provenance-value-pilot-ba/`, `optional-provenance-value-graphite` and
 `optional-provenance-value.patch`.
+
+### Sustained BA for Attempt 232
+
+Exact `3613a193d52774e64e217972d2c4be861e865533` versus main
+`b0229d25929250ece2868c75487c6f1a41b629ea` used the same sealed corpus,
+trusted controller, four clients, and 100 pressure samples per case and
+arm. All 1,200 pressure responses and 36 first-use and warm-up responses
+matched in the independent replay. Load-ready CPU and load-only peak RSS
+were −0.93% and +3.43%. Load-ready elapsed moved from 2.730 to 2.310 s.
+First-use CPU was 17.473 → 10.085 s (−7.388 s, −42.28%). Pressure CPU was
+1,836.817 → 955.343 s (−881.475 s, −47.99%). Pressure elapsed was
+501.840 → 254.602 s (−247.238 s). Query-process peak RSS was
+21,667,692,544 → 22,872,915,968 bytes (+1,205,223,424, +5.56%).
+
+| Pressure case | BA p50 (ms) | BA p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 1,468.165 → 676.940 | 1,877.856 → 693.444 |
+| Global target support | 1,715.712 → 956.083 | 1,832.980 → 1,014.433 |
+| Two-hop dataflow | 3,003.146 → 362.174 | 3,188.379 → 380.697 |
+| Dataflow degree histogram | 4,209.665 → 2,189.266 | 5,013.465 → 2,554.751 |
+| Dataflow optional sinks | 7,377.330 → 4,446.096 | 8,340.315 → 5,056.031 |
+| Dependency co-use | 2,137.648 → 1,420.675 | 2,494.454 → 1,615.215 |
+
+Retain the change. The exact BA candidate peak fell by 457,785,344 bytes
+from Attempt 231's BA candidate, an observation across separate runs. This
+matched BA still exceeds the 5% bound by 121,838,797 bytes (116.19 MiB).
+The next arm had just reached load and warm-up when the failure was confirmed.
+Stop this now-ineligible candidate's AB run and carry the retained change
+into the next candidate. Preserve the complete BA and interrupted AB
+artifacts under `optional-provenance-value-measure-{ba,ab}/`. The BA typed
+audit and verdict are in `optional-provenance-value-response-audit.txt`
+and `optional-provenance-value-measure-ba-gates.txt`.
