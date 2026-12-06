@@ -5,9 +5,7 @@ package io.johnsonlee.graphite.webgraph
 import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.graph.Graph
-import io.johnsonlee.graphite.input.LoaderConfig
 import io.johnsonlee.graphite.input.ResourceAccessor
-import io.johnsonlee.graphite.sootup.JavaProjectLoader
 import java.io.Closeable
 import java.nio.file.Files
 import java.nio.file.Path
@@ -31,7 +29,7 @@ internal object Fixture64GraphPreparation {
     fun main(args: Array<String>) {
         when {
             args.size == 1 && args[0] == ORDER_FINGERPRINT_SELF_TEST -> verifyOrderSensitiveFingerprint()
-            args.size == 1 -> prepare(Path.of(args.single()))
+            args.size == 1 -> prepare(Path.of(args.single())).forEach { it.verify() }
             args.size == 3 && args[0] == VERIFY_COMMAND -> verifyPreparedCorpus(
                 Path.of(args[1]),
                 Path.of(args[2])
@@ -44,7 +42,8 @@ internal object Fixture64GraphPreparation {
         }
     }
 
-    private fun prepare(outputArgument: Path) {
+    fun prepare(outputArgument: Path): List<LargeCorpusValidation.SavedFacts> {
+        val factChecks = mutableListOf<LargeCorpusValidation.SavedFacts>()
         val output = outputArgument.toAbsolutePath().normalize()
         require(Files.notExists(output)) { "Fixture64 output already exists: $output" }
         output.createDirectories()
@@ -57,7 +56,7 @@ internal object Fixture64GraphPreparation {
         )
         val graphFingerprints = mutableSetOf<String>()
         BenchmarkCorpusKind.entries.forEach { kind ->
-            prepareCorpus(kind, output, manifest, provenance, graphFingerprints)
+            prepareCorpus(kind, output, manifest, provenance, graphFingerprints, factChecks)
         }
         check(manifest.size == FIXTURE_GRAPH_COUNT + 1)
         check(provenance.size == FIXTURE_GRAPH_COUNT + 1)
@@ -69,6 +68,8 @@ internal object Fixture64GraphPreparation {
         Files.write(output.resolve(MANIFEST_FILE), manifest)
         Files.write(output.resolve(PROVENANCE_FILE), provenance)
         verifyPreparedCorpus(output.resolve(MANIFEST_FILE), output.resolve(PROVENANCE_FILE))
+        check(factChecks.size == FIXTURE_GRAPH_COUNT)
+        return factChecks
     }
 
     private fun prepareCorpus(
@@ -76,7 +77,8 @@ internal object Fixture64GraphPreparation {
         output: Path,
         manifest: MutableList<String>,
         provenance: MutableList<String>,
-        graphFingerprints: MutableSet<String>
+        graphFingerprints: MutableSet<String>,
+        factChecks: MutableList<LargeCorpusValidation.SavedFacts>
     ) {
         val sourceJar = BenchmarkCorpus.resolveJar(kind).toRealPath()
         val sourceHash = sha256(sourceJar)
@@ -86,7 +88,7 @@ internal object Fixture64GraphPreparation {
             shards.forEachIndexed { shardIndex, shard ->
                 val graphId = "fixture-${kind.id}-${shardIndex.toString().padStart(2, '0')}"
                 val graphPath = output.resolve(graphId)
-                buildGraph(shard.path, graphPath).useGraph { graph ->
+                buildGraph(shard.path, graphPath) { graph, build ->
                     val callSites = graph.nodes(CallSiteNode::class.java).toList()
                     require(callSites.size >= DENSE_RESULT_LIMIT) {
                         "$graphId has only ${callSites.size} call sites; fixture shard is not pressure-sized"
@@ -106,7 +108,8 @@ internal object Fixture64GraphPreparation {
                         querySemanticSha256,
                         sourceResources
                     )
-                    GraphStore.save(graph, graphPath, prepareCallSiteStringIndex = true)
+                    check(build.save(graph, graphPath)) { "Missing production call-site-index writer" }
+                    factChecks += build.expectedFacts(graphPath)
                     val callSiteIndex = graphPath.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)
                     require(Files.isRegularFile(callSiteIndex)) {
                         "$graphId did not persist its CallSite query index during fixture construction"
@@ -227,16 +230,12 @@ internal object Fixture64GraphPreparation {
         return prefix % SHARDS_PER_CORPUS
     }
 
-    private fun buildGraph(jar: Path, output: Path): Graph {
+    private inline fun buildGraph(jar: Path, output: Path, block: (Graph, LargeCorpusValidation.ProductionBuild) -> Unit) {
         require(jar.isRegularFile()) { "Fixture shard JAR not found: $jar" }
         require(Files.notExists(output)) { "Fixture graph output already exists: $output" }
-        return JavaProjectLoader(
-            LoaderConfig(
-                buildCallGraph = false,
-                extractAnnotations = false,
-                trackCrossMethodFunctionalDispatch = false
-            )
-        ).load(jar)
+        LargeCorpusValidation.ProductionBuild(jar, sha256(jar)).use { build ->
+            build.load().useGraph { graph -> block(graph, build) }
+        }
     }
 
     private fun selectTerms(graphId: String, callSites: List<CallSiteNode>): FixtureSearchTerms {

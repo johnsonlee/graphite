@@ -314,6 +314,10 @@ pub fn run(args: &JmhArgs) -> Result<Value> {
                 "-Xmx4g".to_string(),
                 "-XX:+UseG1GC".into(),
                 "-Dgraphite.correctness.only=true".into(),
+                format!(
+                    "-Dgraphite.fixture64.resourceOutput={}",
+                    dir.join("build-resources.json").display()
+                ),
                 "-XX:+ExitOnOutOfMemoryError".into(),
                 format!(
                     "-Dgraphite.fixture64.output={}",
@@ -370,6 +374,7 @@ pub fn run(args: &JmhArgs) -> Result<Value> {
                     .into(),
             ];
             let mut spec = command("jmh", "java", argv, &dir);
+            let _accounting = crate::fork_resources::Forks::configure(&dir, &mut spec);
             spec.env.insert(
                 "JAVA_TOOL_OPTIONS".into(),
                 format!(
@@ -425,7 +430,19 @@ pub fn run(args: &JmhArgs) -> Result<Value> {
     };
     checks.push(json!({"name":"host OOM events","kind":"heap","passed":host_ok,"detail":format!("before={before:?}; after={after:?}")}));
     let timing = build_save_timing(results[0].as_ref(), results[1].as_ref(), host_ok);
-    let report = json!({"schema":plan::SCHEMA,"suite":"frontend-build-save","baseSha":args.base_sha,"headSha":args.head_sha,"baseLabel":args.base_label,"baseStatus":if results[0].is_some(){"AVAILABLE"}else{"UNAVAILABLE"},"headStatus":if results[1].is_some(){"AVAILABLE"}else{"UNAVAILABLE"},"baseUnavailableReason":if results[0].is_some(){Value::Null}else{statuses[0]["detail"].clone()},"checks":checks,"timings":[timing],"artifacts":artifacts,"statuses":statuses,"sourceInputs":inputs});
+    let resources: Vec<_> = ["base", "head"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, arm)| {
+            crate::phase_resources::report(
+                arm,
+                "build-save-real64",
+                output.join(arm).join("build-resources.json"),
+                results[i].is_some() && host_ok,
+            )
+        })
+        .collect();
+    let report = json!({"phaseResources":resources,"schema":plan::SCHEMA,"suite":"frontend-build-save","baseSha":args.base_sha,"headSha":args.head_sha,"baseLabel":args.base_label,"baseStatus":if results[0].is_some(){"AVAILABLE"}else{"UNAVAILABLE"},"headStatus":if results[1].is_some(){"AVAILABLE"}else{"UNAVAILABLE"},"baseUnavailableReason":if results[0].is_some(){Value::Null}else{statuses[0]["detail"].clone()},"checks":checks,"timings":[timing],"artifacts":artifacts,"statuses":statuses,"sourceInputs":inputs});
     fs::write(
         output.join("report.json"),
         serde_json::to_vec_pretty(&report)?,

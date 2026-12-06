@@ -20,16 +20,22 @@ internal data class CallSiteTrigramPostingRange(
         get() = end - start
 }
 
-internal class SplitCallSiteTask<T>(private val task: Callable<T>) {
+internal class SplitCallSiteTask<T>(
+    task: Callable<T>,
+    counted: (Callable<T>) -> Callable<T> = ::trackedSplitCallSiteTask
+) {
     private val state = AtomicInteger(NEW)
     private val exited = CountDownLatch(1)
+    private val trackedTask = counted(task)
     lateinit var future: Future<T>
 
     val callable = Callable {
         if (!state.compareAndSet(NEW, RUNNING)) throw CancellationException()
         try {
-            task.call()
+            trackedTask.call()
         } finally {
+            // Publish exit only after worker accounting has finished. A cancelled task that
+            // never passed the state gate must not enter worker accounting at all.
             state.set(FINISHED)
             exited.countDown()
         }
@@ -141,9 +147,7 @@ internal fun <T> executeSplitCallSiteTasks(
     require(tasks.size <= backgroundParallelism + 1)
     if (tasks.size == 1) return listOf(tasks.single().call())
     val executor = splitCallSiteExecutor(backgroundParallelism)
-    // Counted inside the task the join waits for. Counted around it, a failed execution returned while its worker had yet
-    // to leave the count: the join saw the body over, and the decrement came after.
-    val backgroundTasks = tasks.drop(1).map { task -> SplitCallSiteTask(counted(task)) }
+    val backgroundTasks = tasks.drop(1).map { task -> SplitCallSiteTask(task, counted) }
     backgroundTasks.forEach { task -> task.future = executor.submit(task.callable) }
     val results = arrayOfNulls<Any?>(tasks.size)
     try {
