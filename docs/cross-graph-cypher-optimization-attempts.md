@@ -7495,3 +7495,20 @@ On native macOS arm64, an AB pilot matched `b0229d259` against the isolated chan
 | Dependency co-use | 2,142.519 → 2,187.876 | 2,386.490 → 2,383.520 |
 
 Keep this candidate local. Its baseline-relative pressure CPU gap is smaller than Attempt 218's BA gap. A distinct run order and baseline pair limit attribution to this increment. The candidate still exceeds the CPU limit and worsens every p50 and five p95 values. Raw evidence and the frozen binary are in `request-poll-ab/` and `request-poll-graphite` beside the Attempt 218 artifacts.
+
+## Attempt 220 — reuse endpoint validation within a matcher adjacency loop (2026-12-06)
+
+The pressure profile showed `reference_kind` in general relationship matching. This attempt on `ce6b4417c` reused the first successful origin check for the rest of that immutable adjacency loop and passed the validated target kind into fixed-hop label matching. The first qualifying edge still checked the origin before its destination, and every destination still underwent validation. Metered and inherited tokens retained the original origin checks. All 507 Cypher library tests passed, including the malformed-intermediate test with a deadline. Clippy passed.
+
+Against `b0229d259`, the native BA pilot used the same sealed real64 data and four workers. All 240 complete pressure responses matched. First-use CPU was 16.842 → 19.669 s (+2.827 s, +16.79%). Pressure CPU was 341.913 → 388.687 s (+46.774 s, +13.68%), pressure elapsed was 88.865 → 100.744 s (+11.879 s) and query-process lifetime peak RSS was 21,733,605,376 → 19,767,443,456 bytes (−9.05%).
+
+| Pressure case | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 1,399.949 → 1,618.721 | 1,445.002 → 1,704.598 |
+| Global target support | 1,654.602 → 1,831.427 | 1,748.962 → 1,936.274 |
+| Two-hop dataflow | 2,960.946 → 3,404.535 | 2,995.877 → 3,613.069 |
+| Dataflow degree histogram | 3,528.305 → 4,080.561 | 3,809.228 → 4,276.391 |
+| Dataflow optional sinks | 5,621.244 → 6,489.089 | 6,115.355 → 6,933.617 |
+| Dependency co-use | 2,051.203 → 2,165.014 | 2,134.683 → 2,347.028 |
+
+Revert the experiment code. This pair leaves a larger baseline-relative CPU gap than the previous candidate, and every p50 and p95 remains slower. The run order differs from Attempt 219, so the comparison has no isolated parent-relative verdict. Preserve the patch and data in `matcher-endpoint.patch` and `matcher-endpoint-ba/` beside the previous artifacts.
