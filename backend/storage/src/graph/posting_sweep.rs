@@ -164,6 +164,7 @@ mod tests {
         let mut graph = Graph::load(&path).unwrap();
         let pass = || Ok::<(), &str>(());
         assert_eq!(graph.proven_dense_posting_tags(), None);
+        assert_eq!(graph.registered_framed_kind(0), None);
         assert_eq!(
             graph.check_dense_outgoing_registration(pass, || Err("stop")),
             Err("stop")
@@ -177,6 +178,8 @@ mod tests {
             graph.proven_dense_posting_tags(),
             Some((0, [TAG_INT_CONSTANT, TAG_INT_CONSTANT].as_slice())),
         );
+        assert_eq!(graph.registered_framed_kind(0), Some(TAG_INT_CONSTANT));
+        assert_eq!(graph.registered_framed_kind(2), None);
         assert_eq!(
             graph.check_dense_outgoing_registration(|| Err("stop"), pass),
             Err("stop")

@@ -224,6 +224,10 @@ impl super::Source {
 
     /// Check the actual bound record before a specialized reader interprets its fields.
     pub(super) fn checked_offset(&self, ex: &Executor, id: u32) -> CypherResult<usize> {
+        if ex.can_poll_fixed_reads() && self.graph.registered_framed_kind(id).is_some() {
+            ex.poll_fixed_read()?;
+            return Ok(self.graph.node_offset(id).expect("proven immutable slot"));
+        }
         if self
             .graph
             .checked_endpoint_kind(
@@ -372,6 +376,9 @@ impl Executor {
 
     pub(super) fn candidate_kind(&self, node: NodeRef) -> CypherResult<u8> {
         if self.can_poll_fixed_reads() {
+            if let Some(kind) = self.registered_framed_kind(node)? {
+                return Ok(kind);
+            }
             return self.traversal_candidate_kind(node, || self.poll_fixed_read());
         }
         let src = self.source_for_node(node)?;
@@ -406,7 +413,23 @@ impl Executor {
     }
 
     pub(super) fn reference_kind(&self, node: NodeRef) -> CypherResult<u8> {
+        if self.can_poll_fixed_reads() {
+            if let Some(kind) = self.registered_framed_kind(node)? {
+                return Ok(kind);
+            }
+        }
         self.endpoint_kind(node, || self.poll_fixed_read())
+    }
+
+    fn registered_framed_kind(&self, node: NodeRef) -> CypherResult<Option<u8>> {
+        let kind = self
+            .source_for_node(node)?
+            .graph
+            .registered_framed_kind(node.id);
+        if kind.is_some() {
+            self.poll_fixed_read()?;
+        }
+        Ok(kind)
     }
 
     fn can_poll_fixed_reads(&self) -> bool {
@@ -1004,6 +1027,10 @@ mod tests {
         )
         .unwrap();
         for (graph, value) in [(&old, 10), (&new, 20)] {
+            assert_eq!(
+                graph.registered_framed_kind(0),
+                Some(graphite_storage::node::TAG_INT_CONSTANT)
+            );
             assert!(
                 matches!(graph.checked_node(0, || Ok::<(), ()>(())).unwrap().unwrap().kind,
                 NodeKind::IntConstant(actual) if actual == value)

@@ -7578,3 +7578,24 @@ The native AB mixed pilot against `b0229d259` used the same sealed real64 data, 
 | Dependency co-use | 2,094.755 → 2,201.296 | 2,259.956 → 2,378.735 |
 
 Revert the production change. The separate run did not verify a gain: the matched pressure CPU gap grew and the optional-sinks p95 gap grew even though its raw candidate p95 moved down 26.137 ms. Both p50 and p95 still regress across all six. Raw evidence and the exact patch are in `bound-graph-id-ab/` and `bound-graph-id.patch` beside the previous artifacts.
+
+### Case-specific attribution after outgoing proof reuse
+
+The BA diagnostic replayed all six homogeneous real64 case blocks with separate stacks for each case on main `b0229d259` and retained `57f56eef0`. All 240 responses matched. Sampling or host variation inflated the observed phase timings compared with the trusted mixed pilots. Use this run for stack placement only. In candidate two-hop, there were zero endpoint-kind stacks in edge matching after the registered proof change, down from 426 stacks in the earlier case sample. Remaining two-hop accesses included 172 candidate-kind and 115 checked-neighbor stacks. In candidate caller roll-up, target support and co-use, checked endpoint appeared in 738, 725 and 559 stacks, respectively, with partition rows and the evaluator as ancestors. Optional and degree still included 266 and 203 endpoint-kind stacks. Co-use clock activity remained comparable with baseline (230 → 224 sampled stacks), mostly under the existing compact UNWIND loop. Full stacks are in `case-attribution-all-ba/` and the extraction is in `case-attribution-all-stack-summary.txt`.
+
+## Attempt 224 — reuse complete dense framing for ordinary point reads (2026-12-06)
+
+On `0f6c8a3ca`, mark the existing complete dense framing scan only after its final checkpoint. A present owner in that captured layout then supplies its proved kind directly. Ordinary deadline accessors use this for candidate and bound node kinds and for the positive framing part of selected column offsets. Aliases, absent slots, unproved graphs, metered and inherited controls and value validation stay on their checked paths. This reuses the framing scan even when a later independent CSR check declines. Tests exercise incomplete publication, positive and missing owners and generation remapping. The first parallel suite hit an existing timestamp-based adjacency fixture collision. The full serial retry passed 507 Cypher and 391 Storage tests plus the isolated storage subprocess. Both all-target Clippy checks passed.
+
+The trusted native AB mixed pilot against `b0229d259` used the same sealed real64 data, four clients and 20 requests per case and arm. All 240 pressure responses matched. First-use CPU was 17.132 → 17.846 s (+0.714 s, +4.17%). Pressure CPU was 343.931 → 364.848 s (+20.917 s, +6.08%), elapsed was 89.462 → 94.638 s (+5.175 s), and query-process lifetime peak RSS was 20,760,821,760 → 21,707,390,976 bytes (+4.56%).
+
+| Pressure case | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| Caller dependency roll-up | 1,397.669 → 1,518.129 | 1,460.391 → 1,585.692 |
+| Global target support | 1,678.280 → 1,765.882 | 1,718.342 → 1,825.997 |
+| Two-hop dataflow | 2,975.349 → 3,159.565 | 2,997.040 → 3,202.381 |
+| Dataflow degree histogram | 3,582.445 → 3,849.286 | 3,719.420 → 4,056.026 |
+| Dataflow optional sinks | 5,570.439 → 6,003.320 | 5,880.362 → 6,357.619 |
+| Dependency co-use | 2,081.119 → 2,102.941 | 2,199.494 → 2,411.897 |
+
+Keep the candidate. Its baseline-relative pressure CPU gap is 6.491 s smaller than Attempt 222's separate BA pair. The first-use CPU cap is met in this pilot. Pressure still needs another 3.721 s reduction and all six p95 values are above their matched main observations. Exact patch and report are in `registered-point-proof.patch` and `registered-point-proof-ab/`.

@@ -177,6 +177,7 @@ pub(crate) struct PhysicalFrames {
     indexed: bool,
     lookup_boundaries: AtomicBool,
     exact_dense_lookup: AtomicBool,
+    dense_framing_complete: AtomicBool,
     // An inventory comparison only. Registration still has to prove the lookup.
     ordered_postings_match: bool,
     starts: FrameStarts,
@@ -245,6 +246,7 @@ impl PhysicalFrames {
             indexed: true,
             lookup_boundaries: AtomicBool::new(false),
             exact_dense_lookup: AtomicBool::new(false),
+            dense_framing_complete: AtomicBool::new(false),
             ordered_postings_match: false,
             starts: FrameStarts::Owned(starts),
             ids: OwnerIds::Explicit(ids),
@@ -339,6 +341,7 @@ impl PhysicalFrames {
             membership: AtomicU32::new(0),
             lookup_boundaries: AtomicBool::new(false),
             exact_dense_lookup: AtomicBool::new(false),
+            dense_framing_complete: AtomicBool::new(false),
             ordered_postings_match: false,
         };
         let mut ids = Vec::new();
@@ -406,6 +409,7 @@ impl PhysicalFrames {
             membership: AtomicU32::new(0),
             lookup_boundaries: AtomicBool::new(false),
             exact_dense_lookup: AtomicBool::new(false),
+            dense_framing_complete: AtomicBool::new(false),
             ordered_postings_match: false,
         };
         let directory = bytes[8..].as_chunks::<13>().0;
@@ -1091,9 +1095,26 @@ impl Graph {
             result?;
         }
         (*control.check.borrow_mut())().map_err(NodeReadError::Control)?;
+        if included & KNOWN_NODE_DOMAINS == KNOWN_NODE_DOMAINS {
+            frames.dense_framing_complete.store(true, Ordering::Release);
+        }
         let first = first as usize;
         Ok(Some(first..first + count))
     }
+
+    /// Return the kind of a present owner whose whole frame was checked during
+    /// dense registration. Field values still need their normal checks.
+    pub fn registered_framed_kind(&self, id: NodeId) -> Option<u8> {
+        let frames = self.published_frames()?;
+        if !frames.dense_framing_complete.load(Ordering::Acquire) {
+            return None;
+        }
+        let OwnerIds::Contiguous { first, .. } = frames.ids else {
+            return None;
+        };
+        frames.tags.get(id.checked_sub(first)? as usize).copied()
+    }
+
     /// Available only after all offset slots, physical frames and semantic domains validate.
     pub fn proven_node_endpoints(&self) -> Option<impl NodeEndpointLookup + '_> {
         (self.proven_node_domains() & ALL_NODE_DOMAINS != 0).then_some(ProvenEndpoints(self))
@@ -2291,7 +2312,7 @@ mod owner_id_tests {
             })
             .unwrap();
         let mut calls = 0;
-        let result = graph.prepare_dense_registration_frames(tag_mask, || {
+        let result = graph.prepare_dense_registration_frames(KNOWN_NODE_DOMAINS, || {
             calls += 1;
             // The empty pass has the same checks, plus its final checkpoint.
             // Stop on the third frame and on neither end of its proof word.
@@ -2309,6 +2330,7 @@ mod owner_id_tests {
         assert!(frames.framing_proven(0));
         assert!(frames.framing_proven(1));
         assert!((2..33).all(|ordinal| !frames.framing_proven(ordinal)));
+        assert_eq!(graph.registered_framed_kind(0), None);
 
         assert_eq!(
             graph
@@ -2320,6 +2342,11 @@ mod owner_id_tests {
         assert!((0..34).all(|ordinal| frames.framing_proven(ordinal)));
         assert!(frames.semantic_proven(33));
         assert!((0..33).all(|ordinal| !frames.semantic_proven(ordinal)));
+        assert_eq!(graph.registered_framed_kind(0), None);
+        graph
+            .prepare_dense_registration_frames(KNOWN_NODE_DOMAINS, pass)
+            .unwrap();
+        assert_eq!(graph.registered_framed_kind(0), Some(TAG_INT_CONSTANT));
     }
 
     #[test]
