@@ -7997,3 +7997,62 @@ SHA-256 `680b7ad81903fb50a46bc47990fcaf9e15251d3cf56e4a068dbed6cc4a897c41`.
 The exact patch, binary and pilot evidence are in
 `optional-proven-seed-scan.patch`, `optional-proven-seed-scan-graphite`
 and `optional-proven-seed-scan-pilot-ba/`.
+
+### Sustained mixed acceptance for Attempt 234
+
+The native Apple Silicon runs executed order B/A first, then A/B. Both compared main
+`b0229d25929250ece2868c75487c6f1a41b629ea` with the production changes at
+`f422872257ee794a3bde27e084b8b9d121ee5812`. Both used the same sealed persisted
+corpus of 16 graphs each from Tika, Hive, the Kotlin compiler and Android
+(manifest SHA-256 `fa4fb2c1f0f1e70b5139ef73d2f7f0b3cdb6c58763bd7d06b83c6f5a0608982e`)
+and the same trusted main controller
+(SHA-256 `7bbe80b3194d2dd22a13c3d52aa115d81d22afee603acc8a040e2a540cd6edb2`).
+
+`graphite-benchmark local-query --workload complex --mode measure` ran each
+order serially, using a fresh server process per arm and four closed-loop clients.
+Every request targeted all 64 graph IDs and consumed the complete HTTP response
+before the next request. Each arm ran six cases, one first-use and two warm-up
+requests per case, followed by 100 pressure requests per case. All 2,400 pressure
+responses and all 72 first-use and warm-up responses matched the baseline's
+complete typed results. An independent audit replayed the saved responses and
+recomputed both nearest-rank percentiles from the raw timings. No request failed.
+
+CPU is user plus system. Load CPU spans process start through verified registry
+readiness. First-use CPU spans readiness through the completed first use of all
+six queries. Pressure CPU spans the fixed mixed stage. Load peak RSS is measured
+in a separate load-only process. Query peak RSS covers the complete query process
+including loading, first use, warm-up and pressure. Filesystem caches and host
+background activity were uncontrolled. The two observed orders are reported
+separately. Pressure elapsed time includes client validation and records the
+completion of the fixed request set.
+
+| Metric | AB, main → candidate | BA, main → candidate |
+| --- | ---: | ---: |
+| Load-ready CPU (s) | 3.622 → 3.587 (-0.035, -0.97%) | 3.625 → 3.458 (-0.167, -4.60%) |
+| Load-only peak RSS (MiB) | 1,142.75 → 1,174.44 (+31.69, +2.77%) | 1,140.52 → 1,184.91 (+44.39, +3.89%) |
+| First-use CPU (s) | 17.866 → 6.738 (-11.128, -62.29%) | 17.283 → 6.748 (-10.534, -60.95%) |
+| Pressure CPU (s) | 1,810.353 → 585.576 (-1,224.777, -67.65%) | 1,809.264 → 583.519 (-1,225.745, -67.75%) |
+| Query-process peak RSS (MiB) | 21,587.38 → 15,542.69 (-6,044.69, -28.00%) | 20,857.67 → 15,745.72 (-5,111.95, -24.51%) |
+| Pressure elapsed (s) | 491.579 → 148.765 (-342.814, -69.74%) | 490.645 → 147.932 (-342.713, -69.85%) |
+| Load-ready elapsed (s) | 2.739 → 3.155 (+0.416, +15.17%) | 2.727 → 2.203 (-0.524, -19.20%) |
+
+| Pressure case | AB p50 (ms) | AB p95 (ms) | BA p50 (ms) | BA p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Caller dependency roll-up | 1,425.736 → 662.644 (-763.092) | 1,678.354 → 676.242 (-1,002.113) | 1,433.218 → 661.640 (-771.578) | 1,724.644 → 680.546 (-1,044.098) |
+| Global target support | 1,675.369 → 907.778 (-767.591) | 1,774.169 → 937.761 (-836.408) | 1,703.012 → 906.396 (-796.616) | 1,774.922 → 925.909 (-849.013) |
+| Two-hop dataflow | 3,044.028 → 356.556 (-2,687.472) | 3,094.875 → 362.046 (-2,732.829) | 2,988.438 → 355.444 (-2,632.993) | 3,030.285 → 361.353 (-2,668.932) |
+| Dataflow degree histogram | 4,208.865 → 945.677 (-3,263.188) | 4,876.735 → 968.917 (-3,907.817) | 4,161.718 → 939.055 (-3,222.663) | 4,741.262 → 994.664 (-3,746.598) |
+| Dataflow optional sinks | 7,070.072 → 1,695.377 (-5,374.695) | 8,594.905 → 1,766.129 (-6,828.776) | 7,136.803 → 1,674.696 (-5,462.107) | 8,128.999 → 1,811.844 (-6,317.155) |
+| Dependency co-use | 2,107.554 → 1,334.707 (-772.847) | 2,362.118 → 1,410.860 (-951.257) | 2,117.612 → 1,317.450 (-800.163) | 2,341.645 → 1,382.118 (-959.526) |
+
+Keep the change. Both orders pass correctness and stability for the declared
+workload, all six per-case p50 and p95 gates, and the independent CPU and
+peak RSS limits. The archived Attempt 231 and 232 runs retain the RSS
+regressions. This sealed-graph measurement
+covers loading and querying. Construction and save are outside its timing
+boundary.
+
+Raw evidence is in `optional-proven-seed-scan-measure-ba/` and
+`optional-proven-seed-scan-measure-ab/`. The independent threshold report and
+raw response audit are in `optional-proven-seed-scan-measure-gates.txt` and
+`optional-proven-seed-scan-response-audit.txt`.
