@@ -22,6 +22,16 @@ internal class GraphMetadataInputs(
 ) {
     /** The graph's fact inventory ([FactInventorySource]), set by a builder that was given one. */
     var factInventory: ByteArray? = null
+
+    /** The producer's statement about the evidence ([MethodGapAttestationSource]), set by a builder that was given it. */
+    var methodGapsEnumerated: Boolean = false
+}
+
+/** What a built graph answers as [MethodGapAttestationSource]: a statement about evidence the graph does not carry is none. */
+internal class ProducerStatement(metadata: GraphMetadataInputs) : MethodGapAttestationSource {
+    private val made = metadata.methodGapsEnumerated && metadata.completeness != null
+
+    override fun methodGapsEnumerated(): Boolean = made
 }
 
 internal class EagerNodeInputs(val byId: Int2ObjectOpenHashMap<Node>, val byType: Map<Class<out Node>, List<Node>>)

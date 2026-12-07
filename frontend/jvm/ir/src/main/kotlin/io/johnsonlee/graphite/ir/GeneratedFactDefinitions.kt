@@ -184,6 +184,25 @@ internal val SYNTHETIC_IDENTITY_ROLES: List<FactRole> =
             .setIsRequired(true)
             .build())
 
+/** The identity of `graphite:method-gap-enumeration@1`. */
+internal val METHOD_GAP_ENUMERATION_IDENTITY: FactIdentity =
+    FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE).setName("method-gap-enumeration").setVersion(1).build()
+
+/** The roles of `graphite:method-gap-enumeration@1`, in order. */
+internal val METHOD_GAP_ENUMERATION_ROLES: List<FactRole> =
+    listOf(
+        FactRole.newBuilder()
+            .setName("domain")
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRequired(true)
+            .setIsKey(true)
+            .build(),
+        FactRole.newBuilder()
+            .setName("evidence")
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRequired(true)
+            .build())
+
 /** Every definition a reader derives from a graph's metadata: none of them is stored as a family. */
 internal val DERIVED_IDENTITIES: Set<FactIdentity> =
     setOf(

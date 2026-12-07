@@ -2,12 +2,19 @@ package io.johnsonlee.graphite.webgraph
 
 import io.johnsonlee.graphite.core.BranchComparison
 import io.johnsonlee.graphite.core.CallSiteNode
+import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.Node
+import io.johnsonlee.graphite.core.NodeId
+import io.johnsonlee.graphite.graph.AnalysisCompleteness
+import io.johnsonlee.graphite.graph.AnalysisStatus
 import io.johnsonlee.graphite.graph.ClassOverview
 import io.johnsonlee.graphite.graph.DeclaredTypeTable
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.MemberTypeKey
+import io.johnsonlee.graphite.graph.MethodGapAttestationSource
 import io.johnsonlee.graphite.graph.MmapGraph
+import io.johnsonlee.graphite.ir.FactInventories
+import io.johnsonlee.graphite.ir.MethodGapEnumeration
 import it.unimi.dsi.fastutil.io.BinIO
 import it.unimi.dsi.webgraph.BVGraph
 import java.io.BufferedOutputStream
@@ -19,6 +26,32 @@ import java.util.HexFormat
 /** Attach the checked inventory to newly collected storage metadata. */
 private fun withFactInventory(metadata: GraphMetadata, factInventory: ByteArray?): GraphMetadata =
     metadata.also { it.factInventory = factInventory }
+
+/**
+ * [metadata] with the statement `graphite:method-gap-enumeration@1` about the evidence this save wrote, whose binding is
+ * [evidence], in place of any the inventory carried: the statement names its evidence by that binding, and a save writes a
+ * new one. It is written when the graph's producer made it ([MethodGapAttestationSource]), the save wrote evidence, and the
+ * graph holds a method of a class that evidence records as analysed, which is the domain the statement is about; otherwise
+ * the saved graph makes none. The inventory is checked again when the statement changed it.
+ */
+private fun withMethodGapStatement(
+    metadata: GraphMetadata,
+    graph: Graph,
+    completeness: AnalysisCompleteness?,
+    evidence: String?
+): GraphMetadata {
+    val attested = (graph as? MethodGapAttestationSource)?.methodGapsEnumerated() == true
+    val inDomain = { method: MethodDescriptor -> completeness?.classStatus(method.declaringClass.className) == AnalysisStatus.ANALYZED }
+    val inventory =
+        if (attested && evidence != null && metadata.methods.values.any(inDomain)) {
+            MethodGapEnumeration.attested(metadata.factInventory, evidence)
+        } else {
+            MethodGapEnumeration.without(metadata.factInventory)
+        }
+    if (inventory === metadata.factInventory) return metadata
+    inventory?.let { bytes -> FactInventories.parse(bytes) { id -> graph.node(NodeId(id)) != null } }
+    return withFactInventory(metadata, inventory)
+}
 
 internal fun saveGraphFiles(
     graph: Graph,
@@ -128,14 +161,14 @@ internal fun saveGraphFiles(
     // The node layout identity: which node sits at which id. Sidecars indexed by node id carry it.
     ForwardProperties.write(dir, mapOf(ForwardProperties.NODE_LAYOUT_KEY to HexFormat.of().formatHex(layoutDigest)))
     // The build's evidence, when the graph carries one, bound to this save of the graph.
-    AnalysisCompletenessStore.save(dir, completeness, layoutDigest)
+    val evidence = AnalysisCompletenessStore.save(dir, completeness, layoutDigest)
 
     // 7. Save metadata with the trailer that binds it to the branch-definition sidecar and, last,
     //    the binding of the call-site ordinal sidecar, then the two sidecars.
     val branchDefinitions = encodeBranchDefinitions(metadata.branchScopes, metadata.localDefinitions)
     val callSiteOrdinals = ordinalInput.encode()
     DataOutputStream(BufferedOutputStream(dir.resolve(GraphStore.METADATA_FILE).toFile().outputStream())).use { dos ->
-        writeGraphMetadata(metadata, dos, stringTable)
+        writeGraphMetadata(withMethodGapStatement(metadata, graph, completeness, evidence), dos, stringTable)
         writeBranchDefinitionMetadataTrailer(dos, branchDefinitions.payloadDigest)
         writeGraphSyntheticIdentities(metadata, dos, stringTable)
         if (callSiteOrdinals != null) writeCallSiteOrdinalBinding(dos, callSiteOrdinals.digest)

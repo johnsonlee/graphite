@@ -191,6 +191,36 @@ frontend's message where it left one. Their coverage is always `UNKNOWN`: a prod
 JavaScript importer, the Apple import) records the empty scope, so the file's presence attests nothing by
 itself, and a listed exception is the producer's record, not a claim about every body.
 
+### What the producer states
+
+The rule under `methods` above ("a method of an analysed class that the graph holds and this map does not is
+analysed") is this frontend's: it lists every method it does not analyse completely. Evidence alone does not
+say whether its producer applies that rule, so a graph this frontend builds also states it, as one record of
+`facts('graphite', 'method-gap-enumeration', 1)` with coverage `COMPLETE`:
+
+| role | value |
+|---|---|
+| `domain` | `held-methods-of-analyzed-classes` |
+| `evidence` | the SHA-256 trailer of the `graph.completeness` the statement is about |
+
+It says exactly this: among the methods the graph holds whose class the evidence records as `ANALYZED`, every
+one whose status is not `ANALYZED` is in `method-analysis-gap`. It is read together with the scope record of
+the same graph, and it says nothing more:
+
+- not about a method of a class with any other status. A class that is `EXCLUDED_BY_SCOPE`, `NOT_EXPANDED` or
+  never loaded has no body in the graph, and a class that ends `RESOLUTION_FAILED` may still hold methods read
+  before the failure: none of them is in the domain;
+- not about a method the graph does not hold. The gap list can name one (a method whose bytecode could not be
+  converted is listed and has no node), so the list is not limited to the domain;
+- not about calls on function values (`callSiteGaps`), and not about anything outside the scope.
+
+`method-analysis-gap` and `analysis-scope` keep coverage `UNKNOWN`, and `analysisStatus` answers what it did:
+the statement adds a fact and changes none. A graph without the record makes no such statement, whatever
+evidence it holds: a graph built before this existed, a JavaScript or Apple import (their producers write
+evidence without applying the rule), and a build that holds no method of an analysed class. For those the call
+answers `ABSENT`. How the record is stored, bound to its evidence and refused by older readers is in
+`webgraph-storage.md`.
+
 ## Persistence
 
 `GraphStore.save` writes the evidence as `graph.completeness` beside the graph and removes the

@@ -1308,6 +1308,8 @@ FACT_FLAGS = ("repeated", "ordered", "unique", "required", "key")
 class FactDefinition:
     def __init__(self, namespace, name, version):
         self.namespace, self.name, self.version, self.roles = namespace, name, version, []
+        # A stored definition is one a writer puts in a graph's inventory: it is not derived by a reader.
+        self.stored = False
 
     @property
     def constant(self):
@@ -1328,6 +1330,8 @@ def parse_fact_definitions(text):
         head, *rest = line.split()
         if head == "definition" and len(rest) == 3 and rest[2].isdigit() and 0 < int(rest[2]) < 1 << 31:
             definitions.append(FactDefinition(rest[0], rest[1], int(rest[2])))
+        elif head == "stored" and not rest and definitions and not definitions[-1].stored and not definitions[-1].roles:
+            definitions[-1].stored = True
         elif head == "role" and definitions and len(rest) >= 2 and rest[1] in FACT_TYPES and set(rest[2:]) <= set(FACT_FLAGS):
             flags = set(rest[2:])
             if len(flags) != len(rest[2:]) or rest[0] in [name for name, _, _ in definitions[-1].roles]:
@@ -1363,8 +1367,9 @@ def generate_rust_fact_definitions(definitions):
                        + "        },")
         out.append("    ]\n}")
     out.append("/// Every definition a reader derives from a graph's metadata: none of them is stored as a family.")
-    out.append(f"pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; {len(definitions)}] = ["
-               + ", ".join(d.constant for d in definitions) + "];")
+    derived = [d for d in definitions if not d.stored]
+    out.append(f"pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; {len(derived)}] = ["
+               + ", ".join(d.constant for d in derived) + "];")
     return "\n".join(out) + "\n"
 
 
@@ -1393,7 +1398,7 @@ def generate_kotlin_fact_definitions(definitions):
                    f"internal val {d.constant}_ROLES: List<FactRole> =\n    listOf(\n" + ",\n".join(roles) + ")\n")
     out.append("/** Every definition a reader derives from a graph's metadata: none of them is stored as a family. */\n"
                "internal val DERIVED_IDENTITIES: Set<FactIdentity> =\n    setOf(\n"
-               + ",\n".join(f"        {d.constant}_IDENTITY" for d in definitions) + ")\n")
+               + ",\n".join(f"        {d.constant}_IDENTITY" for d in definitions if not d.stored) + ")\n")
     return "\n".join(out)
 
 

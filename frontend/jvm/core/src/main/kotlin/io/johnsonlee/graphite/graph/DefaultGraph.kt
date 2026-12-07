@@ -126,7 +126,7 @@ private constructor(
     /**
      * Builder for constructing DefaultGraph instances. Uses concurrent collections during building, then compacts to fastutil collections.
      */
-    class Builder : FullGraphBuilder, FactInventorySink {
+    class Builder : FullGraphBuilder, FactInventorySink, MethodGapAttestationSink {
         private val nodes = Int2ObjectOpenHashMap<Node>()
         private val outgoing = Int2ObjectOpenHashMap<MutableList<Edge>>()
         private val incoming = Int2ObjectOpenHashMap<MutableList<Edge>>()
@@ -148,6 +148,11 @@ private constructor(
         private var declaredTypeTable: DeclaredTypeTable = DeclaredTypeTable.EMPTY
         private var analysisCompleteness: AnalysisCompleteness? = null
         private var factInventory: ByteArray? = null
+        private var methodGapsEnumerated = false
+
+        override fun attestMethodGaps() {
+            methodGapsEnumerated = true
+        }
 
         override fun setDeclaredTypes(table: DeclaredTypeTable): FullGraphBuilder {
             declaredTypeTable = table
@@ -282,7 +287,10 @@ private constructor(
                         memberAnnotations = memberAnnotations.mapValues { it.value.toMap() },
                         declaredTypes = declaredTypeTable,
                         completeness = analysisCompleteness)
-                        .also { it.factInventory = factInventory },
+                        .also {
+                            it.factInventory = factInventory
+                            it.methodGapsEnumerated = methodGapsEnumerated
+                        },
                 rawBranchScopes = branchScopes.toTypedArray(),
                 rawLocalDefinitions = localDefinitions,
                 resources = resourceAccessor)

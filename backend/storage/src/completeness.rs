@@ -118,6 +118,12 @@ impl Bound {
     pub fn parse(&self) -> Result<Option<Completeness>, String> {
         parse(&self.bytes, &self.layout, &self.binding)
     }
+
+    /// The binding `forward.properties` records for this evidence: its SHA-256 trailer, in
+    /// lower-case hexadecimal. A statement about the evidence names it by this.
+    pub fn binding(&self) -> &str {
+        &self.binding
+    }
 }
 
 /// Maps the evidence `forward.properties` binds, without parsing it; `Ok(None)` when the

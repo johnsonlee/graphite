@@ -31,6 +31,7 @@ internal class MappedWebGraphBackedGraph private constructor(internal val contex
     EnumValueIndexSource by context.graphCapabilities,
     FactInventorySource by context.graphCapabilities,
     io.johnsonlee.graphite.ir.CheckedFactInventorySource by context.graphCapabilities,
+    io.johnsonlee.graphite.graph.MethodGapAttestationSource by MappedProducerStatement(context),
     NodePropertyTextCandidates by context.nodeCapabilities,
     NodeIdCandidateLookup by context.nodeCapabilities,
     StringPropertyLookupOrder by context.nodeCapabilities,

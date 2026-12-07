@@ -402,6 +402,26 @@ fingerprint as 32 lower-case hexadecimal digits, as `Graph.syntheticIdentity` an
 and the writer are unchanged. The Rust reader keeps the section's entries as the file holds them (20 bytes
 each) and decodes them only when the definition is read.
 
+One definition of that file is marked `stored`: `graphite:method-gap-enumeration@1`, the statement a producer
+makes about its completeness evidence (`analysis-completeness.md`, "What the producer states"). It is a family
+of the inventory, written by the save, so **a graph the JVM frontend builds from bytecode now holds an
+inventory and its `graph.metadata` is format 4**: releases up to 2.19.0 refuse such a graph by name
+(`unsupported format version 4 in graph.metadata`, `Unsupported GraphStore format version 4`) instead of
+opening it without the statement. A graph that makes no statement (an import, a build without a method of an
+analysed class, any graph saved before) keeps the format it had. The record names the evidence it is about by
+the SHA-256 trailer of `graph.completeness`, which the save writes first and then binds in
+`forward.properties`:
+
+- A save writes the record for the evidence it writes. A graph loaded and saved again gets a record naming the
+  new file's trailer, never the one it was loaded with.
+- A read never rewrites the inventory. A statement whose evidence the graph no longer binds (the sidecar is
+  gone, or is another save's) stays in the bytes, is left out of what `facts()` answers (`ABSENT`), and makes
+  the graph one that cannot be saved again: carrying the statement would assert what no longer holds, and
+  dropping it would lose it silently.
+- The statement is answered only after the evidence it names has been read and its digest verified, the same
+  read the first status question does. Evidence whose payload no longer hashes authorizes nothing, though its
+  trailer still spells the binding. Loading a graph reads none of this.
+
 `facts(namespace, name, version)` reads a definition in both Cypher engines. It returns one map per selected
 graph, in selection order: `{graphId, coverage, records}`, where `coverage` is `COMPLETE` (the producer claimed
 the records are every fact of the definition in its input), `UNKNOWN` (no claim) or `ABSENT` (the graph does not

@@ -6,8 +6,10 @@ import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.graph.FactInventorySource
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.MethodGapAttestationSource
 import io.johnsonlee.graphite.ir.FactInventories
 import io.johnsonlee.graphite.ir.ImportSource
+import io.johnsonlee.graphite.ir.MethodGapEnumeration
 import io.johnsonlee.graphite.ir.v1.Header
 import it.unimi.dsi.fastutil.io.BinIO
 import it.unimi.dsi.webgraph.BVGraph
@@ -613,6 +615,13 @@ object GraphStore {
     private fun checkedFactInventory(graph: Graph): ByteArray? {
         val inventory = (graph as? FactInventorySource)?.factInventory() ?: return null
         FactInventories.parse(inventory) { id -> graph.node(NodeId(id)) != null }
+        // The statement about the completeness evidence is the save's to write, for a graph whose producer made it about
+        // the evidence the graph carries. One the graph cannot bind (its evidence is gone or another's, or no producer is
+        // behind it) is neither carried into a new graph as if it held nor dropped: the save is refused.
+        check(!MethodGapEnumeration.claims(inventory) || (graph as? MethodGapAttestationSource)?.methodGapsEnumerated() == true) {
+            "The fact inventory states graphite:method-gap-enumeration@1 about evidence this graph does not bind; " +
+                "it cannot be saved as stated"
+        }
         return inventory
     }
 

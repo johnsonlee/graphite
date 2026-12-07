@@ -5,7 +5,7 @@ import io.johnsonlee.graphite.core.TypeDescriptor
 
 /** Shared read-only metadata lookups, independent of mapped node and edge decoding. */
 abstract class IndexedGraphMetadata internal constructor(metadata: GraphMetadataInputs) :
-    Graph, EnumValueIndexSource, FactInventorySource {
+    Graph, EnumValueIndexSource, FactInventorySource, MethodGapAttestationSource by ProducerStatement(metadata) {
     private val factInventoryBytes = metadata.factInventory
     private val methodIndex = metadata.methodIndex
     private val typeHierarchy = metadata.typeHierarchy

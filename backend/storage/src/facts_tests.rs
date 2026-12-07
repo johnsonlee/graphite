@@ -373,3 +373,118 @@ fn the_synthetic_identities_are_the_recorded_members_and_fingerprints() {
         );
     }
 }
+
+/// The stored statement about the completeness evidence is answered only for the evidence it
+/// names: the definition's roles, one record, and the bound evidence's trailer.
+#[test]
+fn a_statement_about_the_evidence_is_answered_only_for_the_evidence_it_names() {
+    let text = |role: u32, value: &str| FactField {
+        role,
+        value: Some(FactValue {
+            value: Some(V::StringValue(value.into())),
+        }),
+    };
+    let first = "ab".repeat(32);
+    let statement = |records: Vec<FactRecord>| FactFamily {
+        identity: Some(FactIdentity {
+            namespace: METHOD_GAP_ENUMERATION.0.into(),
+            name: METHOD_GAP_ENUMERATION.1.into(),
+            version: METHOD_GAP_ENUMERATION.2,
+        }),
+        roles: method_gap_enumeration_roles(),
+        coverage: FactCoverage::Complete as i32,
+        dependencies: [METHOD_ANALYSIS_GAP, ANALYSIS_SCOPE]
+            .map(|(namespace, name, version)| FactIdentity {
+                namespace: namespace.into(),
+                name: name.into(),
+                version,
+            })
+            .to_vec(),
+        records,
+    };
+    let record = FactRecord {
+        fields: vec![text(0, "held-methods-of-analyzed-classes"), text(1, &first)],
+    };
+    let stated = statement(vec![record.clone()]);
+    // It is a stored definition: under its own identity it passes the inventory check.
+    assert!(!DERIVED_DEFINITIONS.contains(&METHOD_GAP_ENUMERATION));
+    read(&inventory(stated.clone()).encode_to_vec()).unwrap();
+    // The evidence it names, however the digest is spelled.
+    assert!(bound_statement(&stated, Some(&first)).is_some());
+    assert!(bound_statement(&stated, Some(&first.to_uppercase())).is_some());
+    // Other evidence, or a graph that binds none.
+    assert!(bound_statement(&stated, Some(&"cd".repeat(32))).is_none());
+    assert!(bound_statement(&stated, None).is_none());
+    // Not exactly the statement, though it names the evidence the graph binds: the cases the
+    // JVM reader refuses too (`MethodGapEnumerationTest.kt`).
+    let untyped = FactRecord {
+        fields: vec![
+            text(0, "held-methods-of-analyzed-classes"),
+            FactField {
+                role: 1,
+                value: Some(FactValue {
+                    value: Some(V::BoolValue(true)),
+                }),
+            },
+        ],
+    };
+    let mut renamed = stated.clone();
+    renamed.roles[1].name = "digest".into();
+    let mut unclaimed = stated.clone();
+    unclaimed.coverage = FactCoverage::Unknown as i32;
+    let mut one_prerequisite = stated.clone();
+    one_prerequisite.dependencies.truncate(1);
+    let mut prerequisite_twice = stated.clone();
+    let scope = prerequisite_twice.dependencies[1].clone();
+    prerequisite_twice.dependencies.push(scope);
+    let mut other_prerequisites = stated.clone();
+    for (dependency, (namespace, name, version)) in other_prerequisites
+        .dependencies
+        .iter_mut()
+        .zip([ENUM_DECLARATION, CLASS_ORIGIN])
+    {
+        *dependency = FactIdentity {
+            namespace: namespace.into(),
+            name: name.into(),
+            version,
+        };
+    }
+    let cases = [
+        (
+            "another domain",
+            statement(vec![FactRecord {
+                fields: vec![text(0, "every-method"), text(1, &first)],
+            }]),
+        ),
+        ("no claim", unclaimed),
+        ("one prerequisite", one_prerequisite),
+        ("a prerequisite twice", prerequisite_twice),
+        ("other prerequisites", other_prerequisites),
+        ("another role name", renamed),
+        ("no record", statement(vec![])),
+        (
+            "two records",
+            statement(vec![record.clone(), record.clone()]),
+        ),
+        (
+            "a record without its evidence",
+            statement(vec![FactRecord {
+                fields: vec![text(0, METHOD_GAP_DOMAIN)],
+            }]),
+        ),
+        ("evidence of another type", statement(vec![untyped])),
+        (
+            "the domain given twice",
+            statement(vec![FactRecord {
+                fields: vec![
+                    text(0, METHOD_GAP_DOMAIN),
+                    text(1, &first),
+                    text(0, METHOD_GAP_DOMAIN),
+                ],
+            }]),
+        ),
+    ];
+    for (name, other) in cases {
+        assert!(bound_statement(&other, Some(&first)).is_none(), "{name}");
+    }
+}

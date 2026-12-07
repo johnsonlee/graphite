@@ -241,5 +241,30 @@ pub(crate) fn synthetic_identity_roles() -> Vec<wire::FactRole> {
         },
     ]
 }
+/// The identity of `graphite:method-gap-enumeration@1`.
+pub const METHOD_GAP_ENUMERATION: Identity<'static> = ("graphite", "method-gap-enumeration", 1);
+/// The roles of `graphite:method-gap-enumeration@1`, in order.
+pub(crate) fn method_gap_enumeration_roles() -> Vec<wire::FactRole> {
+    vec![
+        wire::FactRole {
+            name: "domain".into(),
+            r#type: wire::FactType::String as i32,
+            is_repeated: false,
+            is_ordered: false,
+            is_unique: false,
+            is_required: true,
+            is_key: true,
+        },
+        wire::FactRole {
+            name: "evidence".into(),
+            r#type: wire::FactType::String as i32,
+            is_repeated: false,
+            is_ordered: false,
+            is_unique: false,
+            is_required: true,
+            is_key: false,
+        },
+    ]
+}
 /// Every definition a reader derives from a graph's metadata: none of them is stored as a family.
 pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; 6] = [ENUM_DECLARATION, CLASS_ORIGIN, ARTIFACT_DEPENDENCY, ANALYSIS_SCOPE, METHOD_ANALYSIS_GAP, SYNTHETIC_IDENTITY];

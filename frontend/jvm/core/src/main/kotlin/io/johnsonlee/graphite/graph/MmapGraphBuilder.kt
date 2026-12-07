@@ -69,7 +69,7 @@ import java.util.IdentityHashMap
 // The disk-backed builder implements the complete FullGraphBuilder contract.
 @Suppress("TooManyFunctions")
 class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("graphite-mmap")) :
-    FullGraphBuilder, FactInventorySink {
+    FullGraphBuilder, FactInventorySink, MethodGapAttestationSink {
 
     private val nodeStream = workDir.resolve(NODES_FILE).toFile().outputStream().buffered()
     private val edgeStream = workDir.resolve(EDGES_FILE).toFile().outputStream().buffered()
@@ -96,6 +96,11 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
     private var declaredTypeTable: DeclaredTypeTable = DeclaredTypeTable.EMPTY
     private var analysisCompleteness: AnalysisCompleteness? = null
     private var factInventory: ByteArray? = null
+    private var methodGapsEnumerated = false
+
+    override fun attestMethodGaps() {
+        methodGapsEnumerated = true
+    }
 
     /**
      * Abandon a failed build, closing both output streams and removing its data files.
@@ -290,7 +295,10 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
                     memberAnnotations = memberAnnotations.mapValues { it.value.toMap() },
                     declaredTypes = declaredTypeTable,
                     completeness = analysisCompleteness)
-                    .also { it.factInventory = factInventory },
+                    .also {
+                        it.factInventory = factInventory
+                        it.methodGapsEnumerated = methodGapsEnumerated
+                    },
             branches = RawBranchInputs(branchScopes.toList(), localDefinitions.toMap()),
             resources = resourceAccessor)
     }

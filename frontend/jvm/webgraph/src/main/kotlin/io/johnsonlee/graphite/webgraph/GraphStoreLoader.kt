@@ -70,6 +70,8 @@ internal fun loadEagerGraph(dir: Path): Graph {
 
     val metadata = loadGraphMetadataWithTrailer(dir, stringTable)
     val classOverview = PersistedClassOverviewProvider(dir, stringTable)::load
+    // One mapping of the evidence for the status questions and for a statement about it; nothing of it is read here.
+    val evidence = AnalysisCompletenessStore.bound(dir)
 
     return WebGraphBackedGraph(
         EagerNodeStorage(nodesById, nodeDataVersion),
@@ -83,7 +85,8 @@ internal fun loadEagerGraph(dir: Path): Graph {
                     dir, metadata, nodeCount, eagerBranchDefinitionNodeTags(nodesById))
             },
             lazy { DeclaredTypeStore.load(dir, stringTable) },
-            AnalysisCompletenessStore.bind(dir).let { bound -> lazy { bound() } }))
+            evidence.evidence)
+            .also { it.evidenceBinding = evidence::binding })
 }
 
 @Suppress("TooGenericExceptionCaught")
@@ -126,6 +129,8 @@ internal fun loadMappedGraph(
             dir, metadata.value, nodeCount, mappedBranchDefinitionNodeTags(nodeIndex.nodeOffsets, mappedBuffer))
     }
     val classOverview = PersistedClassOverviewProvider(dir, stringTable)::load
+    // One mapping of the evidence for the status questions and for a statement about it; nothing of it is read here.
+    val evidence = AnalysisCompletenessStore.bound(dir)
 
     val graph =
         MappedWebGraphBackedGraph(
@@ -144,7 +149,8 @@ internal fun loadMappedGraph(
                         // Query-only state: preserve the lazy reads, bindings and validation.
                         lazy { DeclaredTypeStore.load(dir, stringTable) },
                         lazy { DeclaredPresence.load(dir, nodeIndex.nodeOffsets.size, methodCount.toInt()) },
-                        AnalysisCompletenessStore.bind(dir).let { bound -> lazy { bound() } })),
+                        evidence.evidence)
+                        .also { it.evidenceBinding = evidence::binding }),
             indexes =
                 MappedIndexFiles(
                     dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE),

@@ -27,4 +27,10 @@ internal class EagerGraphSidecars(
     val branchDefinitions: Lazy<PersistedBranchDefinitions>,
     val declaredTypeTable: Lazy<DeclaredTypeTable>,
     val analysisCompleteness: Lazy<AnalysisCompleteness?>
-)
+) {
+    /**
+     * The binding of the completeness evidence this graph was loaded with ([AnalysisCompletenessStore.Bound.binding]), asked
+     * only when the graph's inventory holds a statement about that evidence: it reads and verifies the evidence.
+     */
+    var evidenceBinding: () -> String? = { null }
+}

@@ -57,6 +57,43 @@ fn identity(id: &FactIdentity) -> Identity<'_> {
 // enum declarations every graph derives from its enum metadata, which are never stored.
 include!("facts_definitions_generated.rs");
 
+/// The one domain a producer enumerates (`MethodGapEnumeration.DOMAIN` on the JVM).
+pub(crate) const METHOD_GAP_DOMAIN: &str = "held-methods-of-analyzed-classes";
+
+/// `family`, a stored `graphite:method-gap-enumeration@1`, when it is exactly the statement the
+/// JVM save writes about the evidence a graph binds: the stated roles, the claim, the two
+/// definitions it is about, and one record whose `domain` is the one domain and whose
+/// `evidence` is `binding` (the bound evidence's SHA-256 trailer; `None` when the graph binds
+/// none). A family that differs in any of these says something else and is withheld; the JVM
+/// reader holds it to the same (`MethodGapEnumeration.kt`).
+pub(crate) fn bound_statement<'f>(
+    family: &'f FactFamily,
+    binding: Option<&str>,
+) -> Option<&'f FactFamily> {
+    let [record] = family.records.as_slice() else {
+        return None;
+    };
+    let text = |role: u32| {
+        let mut fields = record.fields.iter().filter(|field| field.role == role);
+        match (
+            fields.next()?.value.as_ref()?.value.as_ref()?,
+            fields.next(),
+        ) {
+            (V::StringValue(text), None) => Some(text.as_str()),
+            _ => None,
+        }
+    };
+    let about: HashSet<Identity<'_>> = family.dependencies.iter().map(identity).collect();
+    let exact = family.roles == method_gap_enumeration_roles()
+        && family.coverage == FactCoverage::Complete as i32
+        && about == HashSet::from([METHOD_ANALYSIS_GAP, ANALYSIS_SCOPE])
+        && family.dependencies.len() == about.len()
+        && record.fields.len() == family.roles.len()
+        && text(0) == Some(METHOD_GAP_DOMAIN);
+    let named = text(1)?;
+    (exact && binding.is_some_and(|binding| binding.eq_ignore_ascii_case(named))).then_some(family)
+}
+
 /// The descriptor of the contract's messages, built on the first inventory a process reads.
 fn inventory_descriptor() -> &'static prost_reflect::MessageDescriptor {
     static DESCRIPTOR: OnceLock<prost_reflect::MessageDescriptor> = OnceLock::new();

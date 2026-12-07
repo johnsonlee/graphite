@@ -1459,11 +1459,32 @@ impl Graph {
             .get_or_init(|| crate::facts::parse(bytes, &|id| self.node(id).is_some()))
             .as_ref()
             .map_err(|error| crate::facts::FactError(error.0.clone()))?;
-        Ok(inventory
+        let stored = inventory
             .families
             .iter()
-            .find(|family| family.identity.as_ref() == Some(identity))
-            .map(std::borrow::Cow::Borrowed))
+            .find(|family| family.identity.as_ref() == Some(identity));
+        if id == crate::facts::METHOD_GAP_ENUMERATION {
+            // A statement about the completeness evidence, answered only while this graph still
+            // binds the evidence it names and that evidence reads. Otherwise it is withheld: the
+            // graph then makes no statement, as one that never held it.
+            let Some(family) = stored else {
+                return Ok(None);
+            };
+            let evidence = self
+                .completeness()
+                .map_err(crate::facts::FactError)?
+                .and(
+                    self.completeness_source
+                        .as_ref()
+                        .ok()
+                        .and_then(Option::as_ref),
+                )
+                .map(crate::completeness::Bound::binding);
+            return Ok(
+                crate::facts::bound_statement(family, evidence).map(std::borrow::Cow::Borrowed)
+            );
+        }
+        Ok(stored.map(std::borrow::Cow::Borrowed))
     }
 
     pub fn enum_values(

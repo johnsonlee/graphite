@@ -15,6 +15,16 @@ import io.johnsonlee.graphite.ir.FactInventories
 import io.johnsonlee.graphite.ir.v1.FactInventory
 import io.johnsonlee.graphite.input.ResourceAccessor
 
+/**
+ * What a mapped graph answers as [io.johnsonlee.graphite.graph.MethodGapAttestationSource]: whether its inventory holds the
+ * statement about the evidence the graph binds. Only a save asks, and it reads the metadata anyway.
+ */
+internal class MappedProducerStatement(private val context: MappedGraphContext) :
+    io.johnsonlee.graphite.graph.MethodGapAttestationSource {
+    override fun methodGapsEnumerated(): Boolean =
+        io.johnsonlee.graphite.ir.MethodGapEnumeration.names(context.metadata.value.factInventory, context.evidenceBinding)
+}
+
 internal abstract class MappedGraphMetadataProcessor(protected val context: MappedGraphContext) :
     Graph, EnumValueIndexSource, FactInventorySource, CheckedFactInventorySource {
     // Read with the metadata, on first use: a graph without an inventory, and a query that asks for none, pay nothing.
@@ -23,11 +33,14 @@ internal abstract class MappedGraphMetadataProcessor(protected val context: Mapp
     // Parsed and checked against this graph's nodes once. The load asks for it when the metadata's header says the graph
     // holds an inventory (format 4), so such a graph fails to open rather than to answer; any other graph's metadata stays
     // unread until something needs it.
-    private val checkedFacts = lazy {
+    internal val checkedFacts = lazy {
         context.metadata.value.factInventory?.let { bytes -> FactInventories.parse(bytes) { id -> node(NodeId(id)) != null } }
     }
 
-    override fun checkedFactInventory(): FactInventory? = checkedFacts.value
+    // What the graph answers: the checked inventory, less a statement about evidence the graph does not bind. The bytes
+    // above stay what the file holds.
+    override fun checkedFactInventory(): FactInventory? =
+        checkedFacts.value?.let { io.johnsonlee.graphite.ir.MethodGapEnumeration.projected(it, context.evidenceBinding) }
 
     override val resources: ResourceAccessor
         get() = context.resources

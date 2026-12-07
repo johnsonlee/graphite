@@ -444,7 +444,8 @@ class FactDefinitions(unittest.TestCase):
         for constant, name in (("ENUM_DECLARATION", "enum-declaration"), ("CLASS_ORIGIN", "class-origin"),
                                ("ARTIFACT_DEPENDENCY", "artifact-dependency"), ("ANALYSIS_SCOPE", "analysis-scope"),
                                ("METHOD_ANALYSIS_GAP", "method-analysis-gap"),
-                               ("SYNTHETIC_IDENTITY", "synthetic-identity")):
+                               ("SYNTHETIC_IDENTITY", "synthetic-identity"),
+                               ("METHOD_GAP_ENUMERATION", "method-gap-enumeration")):
             self.assertIn(f'pub const {constant}: Identity<\'static> = ("graphite", "{name}", 1);', rust)
             self.assertIn(f"{constant}_IDENTITY: FactIdentity =\n    FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE)"
                           f'.setName("{name}").setVersion(1).build()', kotlin)
@@ -469,7 +470,8 @@ class FactDefinitions(unittest.TestCase):
                     ("dependency_roots", "String", "STRING", strings),
                     ("method", "String", "STRING", key), ("status", "String", "STRING", required),
                     ("message", "String", "STRING", set()),
-                    ("member", "String", "STRING", key), ("identity", "String", "STRING", required)]
+                    ("member", "String", "STRING", key), ("identity", "String", "STRING", required),
+                    ("domain", "String", "STRING", key), ("evidence", "String", "STRING", required)]
         rust_roles, kotlin_roles = rust.split("wire::FactRole {")[1:], kotlin.split("FactRole.newBuilder()")[1:]
         self.assertEqual(len(rust_roles), len(expected))
         self.assertEqual(len(kotlin_roles), len(expected))
@@ -496,13 +498,31 @@ class FactDefinitions(unittest.TestCase):
 
         refused("a key is required and not repeated", FACTS + "role other string key\n")
         refused("only a repeated role is ordered or unique", FACTS + "role other string ordered\n")
-        refused("a role and each of its flags is stated once", FACTS + "role member string\n")
+        refused("a role and each of its flags is stated once", FACTS + "role domain string\n")
         refused("a role and each of its flags is stated once", FACTS + "role other string required required\n")
         refused("not a line of a fact definition", FACTS + "role other text\n")
         refused("not a line of a fact definition", "role class string\n")
         refused("not a line of a fact definition", FACTS + "definition graphite other 0\n")
         refused("a definition is stated once", FACTS + "definition graphite enum-declaration 1\nrole class string\n")
         refused("a definition is stated once", FACTS + "definition graphite other 1\n")
+        # `stored` marks a definition once, before its roles, and nothing else.
+        refused("not a line of a fact definition", FACTS + "stored\n")
+        refused("not a line of a fact definition", FACTS + "definition graphite other 1\nstored\nstored\nrole key string\n")
+        refused("not a line of a fact definition", FACTS + "definition graphite other 1\nstored now\nrole key string\n")
+        refused("not a line of a fact definition", "stored\n")
+
+    def test_a_stored_definition_is_named_for_both_readers_and_derived_by_neither(self):
+        rust, kotlin = outputs()[generate.RUST_FACTS], outputs()[generate.KOTLIN_FACTS]
+        # The one stored definition has its identity and roles like the others (asserted above) and is in neither list
+        # of what a reader derives: a family under a derived identity cannot be stored, and this one is.
+        derived = rust.split("DERIVED_DEFINITIONS")[1]
+        self.assertNotIn("METHOD_GAP_ENUMERATION", derived)
+        self.assertNotIn("METHOD_GAP_ENUMERATION_IDENTITY", kotlin.split("DERIVED_IDENTITIES")[1])
+        # Marking another definition stored takes it out of both lists and changes nothing else about it.
+        marked = outputs(facts=FACTS.replace("definition graphite class-origin 1\n", "definition graphite class-origin 1\nstored\n"))
+        self.assertNotIn("CLASS_ORIGIN", marked[generate.RUST_FACTS].split("DERIVED_DEFINITIONS")[1])
+        self.assertNotIn("CLASS_ORIGIN_IDENTITY", marked[generate.KOTLIN_FACTS].split("DERIVED_IDENTITIES")[1])
+        self.assertIn('pub const CLASS_ORIGIN: Identity<\'static> = ("graphite", "class-origin", 1);', marked[generate.RUST_FACTS])
 
 
 if __name__ == "__main__":

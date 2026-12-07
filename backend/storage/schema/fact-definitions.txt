@@ -82,3 +82,22 @@ role message string
 definition graphite synthetic-identity 1
 role member string required key
 role identity string required
+
+# A definition marked `stored` is not derived by a reader: a writer puts it in a graph's fact
+# inventory, where it is carried through every save, and a reader that predates the inventory
+# refuses the graph. Its identity and roles are stated here so both readers name them alike.
+
+# The one statement a producer makes about the method exceptions above: within `domain`, every
+# method whose status is not ANALYZED is listed in `method-analysis-gap`. The JVM frontend is
+# the only producer that applies that rule, and the only domain it enumerates is
+# `held-methods-of-analyzed-classes`: the methods the graph holds whose class the evidence
+# records as ANALYZED. It says nothing of a method of a class with any other status, of a method
+# the graph does not hold, or of calls on function values; a listed exception may also name a
+# method outside the domain. `evidence` is the SHA-256 trailer of the graph.completeness the
+# statement was made about: the save writes the record for the evidence it writes, and a reader
+# answers it only while the graph still binds that evidence. A graph without the record makes
+# no such statement, whatever evidence it holds.
+definition graphite method-gap-enumeration 1
+stored
+role domain string required key
+role evidence string required

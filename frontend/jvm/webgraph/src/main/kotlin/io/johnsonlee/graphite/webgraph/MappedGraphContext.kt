@@ -47,6 +47,7 @@ internal class MappedGraphContext(
     internal val declaredTypeTable = sidecars.declarations.declaredTypeTable
     internal val declaredPresence = sidecars.declarations.declaredPresence
     internal val analysisCompleteness = sidecars.declarations.analysisCompleteness
+    internal val evidenceBinding: () -> String? = sidecars.declarations.evidenceBinding
     internal val callSiteStringIndexFile = indexes.callSiteStringIndexFile
     internal val persistentCallSiteStringIndexEnabled = indexes.persistentCallSiteStringIndexEnabled
     internal val mappedBytes = indexes.mappedBytes
