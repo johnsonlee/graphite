@@ -345,7 +345,8 @@ impl Graph {
         }
         let node_version = check_header(read_i32_at(&nodedata, 0), MAGIC_NODEDATA)
             .ok_or(GraphError::BadHeader("graph.nodedata"))?;
-        if !(1..=3).contains(&node_version) {
+        // A newer format holds a kind this reader does not know (`schema/node-records.txt`).
+        if !(1..=crate::node::NEWEST_NODE_FORMAT).contains(&node_version) {
             return Err(GraphError::BadVersion(node_version, "graph.nodedata"));
         }
         let node_count = read_i32_at(&nodedata, 4).max(0) as usize;
@@ -1512,7 +1513,16 @@ fn load_type_index(data: &[u8]) -> Result<(Vec<Vec<NodeId>>, Vec<bool>), GraphEr
         let count = read_i32_at(data, p + 1).max(0) as usize;
         let off = read_i64_at(data, p + 5).max(0) as usize;
         if tag >= TAG_COUNT {
-            continue;
+            // A writer that knows more kinds lists them all; an empty list is no node. Nodes of
+            // a kind this reader cannot decode are not skipped: every count, scan and label
+            // match would answer as if they were not in the graph.
+            if count == 0 {
+                continue;
+            }
+            return Err(GraphError::Integrity(format!(
+                "graph.typeindex lists {count} nodes of tag {tag}, a kind this reader does not know; \
+                 the graph was written by a newer producer"
+            )));
         }
         let end = off + count * 4;
         if end > data.len() {

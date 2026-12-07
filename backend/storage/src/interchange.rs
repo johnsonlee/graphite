@@ -509,6 +509,10 @@ fn encode(g: &InputGraph) -> Result<EncodedFiles, ImportError> {
         data.push(tag);
         encode_input_fields(&mut data, &record.node, &dictionary);
     }
+    // The header names the newest node format among the kinds written (`schema/node-records.txt`):
+    // a reader that predates one of them refuses the graph instead of skipping its records.
+    let present = (0..tags.len()).filter(|&tag| !tags[tag].is_empty());
+    data[3] = crate::node::node_format_of(present.map(|tag| tag as u8));
     let mut type_index = header(MAGIC_TYPEINDEX, tags.len());
     let mut at = 8 + tags.len() * 13;
     for (tag, ids) in tags.iter().enumerate() {

@@ -1,4 +1,4 @@
-// Graphite Graph IR, schema version 1.
+// Graphite Graph IR, schema versions 1 and 2.
 //
 // What a language frontend hands to the backend: the program graph as the JVM frontend's
 // core model expresses it today (nodes, edges, methods, type relations, annotations,
@@ -18,7 +18,13 @@
 // are described inline by `TypeRef` / `MethodRef` / `FieldRef` and carry string ids.
 //
 // Compatibility. Fields are only ever added; a reader ignores unknown fields; a header
-// whose `schema_version` a reader does not know is refused.
+// whose `schema_version` a reader does not know is refused. A field a reader may ignore
+// without changing what the saved graph answers (the completeness evidence: absent reads
+// as "not recorded") is added within a version. A node kind or a field whose loss would
+// change an answer is added with a new version, and a stream that holds one declares that
+// version: a reader that predates it refuses the header instead of saving a graph without
+// what it could not read. Version 2 adds the `ClassConstant` node and a call site's
+// `ordinal` and `origin`; a stream without them stays version 1 and every reader takes it.
 syntax = "proto3";
 
 package graphite.ir.v1;
@@ -45,7 +51,7 @@ message Chunk {
 }
 
 message Header {
-  // Always 1 for this file.
+  // 1, or 2 when the stream holds what version 2 added (see Compatibility above).
   uint32 schema_version = 1;
   // The source language: "jvm", "swift", "objc", "typescript", ...
   string language = 2;
@@ -217,6 +223,8 @@ message Node {
     ResourceValue resource_value = 15;
     CallSite call_site = 16;
     Annotation annotation = 17;
+    // Schema version 2.
+    ClassConstant class_constant = 18;
   }
 }
 
@@ -228,6 +236,9 @@ message BooleanConstant { bool value = 1; }
 // `value` is a string id.
 message StringConstant { uint32 value = 1; }
 message NullConstant {}
+// A class literal (`Foo.class`). `value` is a string id of the type's JVM descriptor
+// (`Lsample/Owner;`, `[I`), as the saved graph and the JSON interchange hold it.
+message ClassConstant { uint32 value = 1; }
 
 message EnumConstant {
   TypeRef enum_type = 1;
@@ -287,6 +298,11 @@ message CallSite {
   optional int32 line = 3;
   optional uint32 receiver = 4;
   repeated uint32 arguments = 5;
+  // Schema version 2. The call's rank among `caller`'s calls of `callee`, in statement order;
+  // below zero for a call site the frontend derived (a resolved dispatch, a lambda body).
+  optional sint32 ordinal = 6;
+  // Schema version 2. The node id of the call site a derived one was resolved from.
+  optional uint32 origin = 7;
 }
 
 // Metadata attached to a class or one of its members: `name` is the annotation's

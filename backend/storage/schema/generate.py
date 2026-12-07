@@ -6,19 +6,26 @@
 
 Inputs, all in this directory:
 
-    node-records.txt       the record: kinds, fields, encodings (the definition)
+    node-records.txt       the record: kinds, fields, encodings, node formats (the definition)
+    projection.txt         what a query sees of a record: labels, pattern names, properties
     graph-files.txt        the files every graph writer produces
     bindings.kotlin.txt    where the Kotlin model does not follow the schema's names
     bindings.rust.txt      where the Rust model does not follow the schema's names
+    bindings.ir.txt        where the Graph IR's messages do not follow the schema's names
 
 Outputs:
 
     frontend/jvm/webgraph/.../GeneratedNodeRecords.kt   graph.nodedata: tag, strings, writer, reader;
-                                                        the required-file list
+                                                        the node formats, the classes by tag, the
+                                                        required-file list
     frontend/jvm/core/.../GeneratedNodeSpill.kt         the build spill: writer, reader
-    backend/storage/src/schema_generated.rs             tags, the reader, the fixed-offset string
-                                                        fields, the required-file list
+    backend/storage/src/schema_generated.rs             tags, node formats, the reader, the
+                                                        fixed-offset string fields, the required-file list
     backend/storage/src/interchange_generated.rs        the JSON importer's writer
+    backend/cypher/src/engine/props_generated.rs        the Rust engine's projection: property reads,
+                                                        property maps, labels, label lookup
+    frontend/jvm/cypher/.../GeneratedNodeProjection.kt  the Kotlin engine's projection
+    frontend/jvm/ir/.../GeneratedIrNodes.kt             the Graph IR importer's node mapping
 
 A field added to a `kind` line reaches all of them at the next run. What stays written by
 hand is each language's model (the Kotlin node classes, Rust's `NodeKind` and `InputNode`),
@@ -40,6 +47,9 @@ WEBGRAPH = "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgrap
 SPILL = "frontend/jvm/core/src/main/kotlin/io/johnsonlee/graphite/graph/GeneratedNodeSpill.kt"
 RUST = "backend/storage/src/schema_generated.rs"
 RUST_INTERCHANGE = "backend/storage/src/interchange_generated.rs"
+RUST_PROJECTION = "backend/cypher/src/engine/props_generated.rs"
+KOTLIN_PROJECTION = "frontend/jvm/cypher/src/main/kotlin/io/johnsonlee/graphite/cypher/GeneratedNodeProjection.kt"
+KOTLIN_IR = "frontend/jvm/ir/src/main/kotlin/io/johnsonlee/graphite/ir/GeneratedIrNodes.kt"
 
 # Width in bytes of an encoding that always takes the same room; the others are absent.
 FIXED_WIDTH = {"i32": 4, "i64": 8, "f32": 4, "f64": 8, "bool": 1, "sid": 4, "type": 4, "i32?": 4, "id?": 4, "i32?min": 4}
@@ -71,6 +81,7 @@ class Kind:
     def __init__(self, tag, name):
         self.tag, self.name, self.model = tag, name, name
         self.fields = []  # the record's fields, then the carried ones
+        self.format = None  # the node format that introduced the kind
 
     @property
     def record(self):
@@ -104,11 +115,18 @@ def fields_of(words, where, carried=False):
 
 def parse_schema(text):
     kinds = {}
+    formats = []
     for number, line in enumerate(text.splitlines(), 1):
         words = line.split("#")[0].split()
-        if not words or words[0] not in ("kind", "model", "carried"):
+        if not words or words[0] not in ("kind", "model", "carried", "format"):
             continue
         where = f"node-records.txt:{number}"
+        if words[0] == "format":
+            span = re.fullmatch(r"(\d+)-(\d+)", words[2]) if len(words) == 3 and words[1].isdigit() else None
+            if span is None:
+                raise SchemaError(f"{where}: expected `format <version> <first tag>-<last tag>`")
+            formats.append((int(words[1]), int(span.group(1)), int(span.group(2)), where))
+            continue
         if len(words) < 3 or not words[1].isdigit():
             raise SchemaError(f"{where}: expected `{words[0]} <tag> ...`")
         tag = int(words[1])
@@ -136,6 +154,24 @@ def parse_schema(text):
     for name in names:
         if names.count(name) > 1:
             raise SchemaError(f"node-records.txt: two kinds are named {name}")
+    # The formats partition the tags in ascending order: a newer format only adds kinds behind the older ones.
+    expected, newest = 0, 0
+    for version, first, last, where in formats:
+        if version <= newest or version > 255:
+            raise SchemaError(f"{where}: format {version} does not follow format {newest}")
+        if first != expected or last < first:
+            raise SchemaError(f"{where}: format {version} must start at tag {expected}")
+        for tag in range(first, min(last, len(kinds) - 1) + 1):
+            kinds[tag].format = version
+        expected, newest = last + 1, version
+    for kind in kinds.values():
+        if kind.format is None:
+            raise SchemaError(
+                f"node-records.txt: tag {kind.tag} ({kind.name}) is on no `format` line; a kind added to the "
+                "schema names the node format that introduces it")
+    if expected != len(kinds):
+        raise SchemaError(
+            f"node-records.txt: the `format` lines name tags up to {expected - 1}, the kinds end at {len(kinds) - 1}")
     return [kinds[tag] for tag in sorted(kinds)]
 
 
@@ -149,7 +185,8 @@ def parse_required(text):
 class Bindings:
     """`<verb> <Kind>.<field> <text>` and `<verb> <Kind> <text>` rows of a bindings file."""
 
-    def __init__(self, text, name, kinds, verbs):
+    def __init__(self, text, name, kinds, verbs, free=()):
+        """`free` verbs name something other than a kind or a field: their target is not checked here."""
         self.rows = {}
         known = {kind.name: {f.name for f in kind.fields} for kind in kinds}
         for number, line in enumerate(text.splitlines(), 1):
@@ -162,6 +199,9 @@ class Bindings:
             if words[0] in ("interchange", "bounded"):
                 self.rows[(words[0], None)] = line.split("#")[0].split()[1:]
                 targets = [(k, None) for k in self.rows[(words[0], None)]]
+            elif words[0] in free:
+                self.rows[(words[0], words[1])] = words[2] if len(words) > 2 else ""
+                targets = []
             else:
                 kind, _, field = words[1].partition(".")
                 self.rows[(words[0], words[1])] = words[2] if len(words) > 2 else ""
@@ -292,7 +332,9 @@ SPILL_READ = {
 KOTLIN_HEADER = """\
 // Generated by backend/storage/schema/generate.py from node-records.txt{also}. Do not edit: change the
 // schema and run the generator. CI fails when this file is not what the generator writes.
-@file:Suppress("MaxLineLength", "CyclomaticComplexMethod", "LongMethod", "TooManyFunctions", "LongParameterList")
+@file:Suppress(
+    "MaxLineLength", "CyclomaticComplexMethod", "LongMethod", "TooManyFunctions", "LongParameterList", "MatchingDeclarationName",
+    "StringLiteralDuplication", "MagicNumber")
 
 package {package}
 """
@@ -370,6 +412,23 @@ def generate_webgraph(kinds, required, bindings):
                "internal val REQUIRED_GRAPH_FILES: List<String> = listOf(\n"
                + "".join(f'    "{name}",\n' for name in required) + ")\n")
     tag = lambda kind: f"NodeSerializer.TAG_{kind.constant}"  # noqa: E731
+    base, newest = kinds[0].format, kinds[-1].format
+    out.append(
+        "/** The node format a graph of the first kinds is written with, and the oldest a writer names. */\n"
+        f"internal const val BASE_NODE_FORMAT: Int = {base}\n\n"
+        "/** The newest node format this build reads: the one that introduced the last kind. */\n"
+        f"internal const val NEWEST_NODE_FORMAT: Int = {newest}\n\n"
+        "/** The node format that introduced each tag's kind (the `format` lines). */\n"
+        "private val NODE_FORMAT_BY_TAG: IntArray = intArrayOf(" + ", ".join(str(kind.format) for kind in kinds) + ")\n\n"
+        "/**\n * The node format of a graph that holds [counts] nodes of each tag: the newest among the kinds it holds. A reader refuses\n"
+        " * a newer format than it knows, so a graph is refused exactly by the readers that predate one of its kinds.\n */\n"
+        "internal fun nodeFormatOf(counts: IntArray): Int {\n    var format = BASE_NODE_FORMAT\n"
+        "    for (tag in NODE_FORMAT_BY_TAG.indices) {\n"
+        "        if (counts[tag] > 0 && NODE_FORMAT_BY_TAG[tag] > format) format = NODE_FORMAT_BY_TAG[tag]\n    }\n"
+        "    return format\n}\n")
+    out.append("/** The model class of each tag's nodes, by tag. */\n"
+               "internal val GRAPH_NODE_CLASSES: List<Class<out Node>> = listOf(\n"
+               + "".join(f"    {kind.model}::class.java,\n" for kind in kinds) + ")\n")
     out.append("internal fun graphNodeTagOf(node: Node): Int =\n    when (node) {\n"
                + "".join(f"        is {kind.model} -> {tag(kind)}\n" for kind in kinds) + "    }\n")
 
@@ -513,6 +572,19 @@ def generate_rust(kinds, required, bindings):
     out.append("/// The record tags, re-exported by `node`.\npub mod tags {\n"
                + "".join(f"    pub const TAG_{kind.constant}: u8 = {kind.tag};\n" for kind in kinds)
                + f"\n    /// The number of node tags: one more than the highest.\n    pub const TAG_COUNT: usize = {len(kinds)};\n\n"
+               "    /// The node format a graph of the first kinds is written with, and the oldest a writer names.\n"
+               f"    pub const BASE_NODE_FORMAT: u8 = {kinds[0].format};\n\n"
+               "    /// The newest node format this build reads: the one that introduced the last kind.\n"
+               f"    pub const NEWEST_NODE_FORMAT: u8 = {kinds[-1].format};\n\n"
+               "    /// The node format that introduced each tag's kind (the `format` lines).\n"
+               "    pub const NODE_FORMAT_BY_TAG: [u8; TAG_COUNT] = ["
+               + ", ".join(str(kind.format) for kind in kinds) + "];\n\n"
+               "    /// The node format of a graph that holds nodes of `tags`: the newest among the kinds it\n"
+               "    /// holds. A reader refuses a newer format than it knows, so a graph is refused exactly by\n"
+               "    /// the readers that predate one of its kinds.\n"
+               "    pub fn node_format_of(tags: impl IntoIterator<Item = u8>) -> u8 {\n"
+               "        tags.into_iter()\n            .map(|tag| NODE_FORMAT_BY_TAG[tag as usize])\n"
+               "            .fold(BASE_NODE_FORMAT, u8::max)\n    }\n\n"
                "    /// The Kotlin class simple name of a tag's nodes (`nodeTypeName`).\n"
                "    pub fn tag_type_name(tag: u8) -> &'static str {\n        match tag {\n"
                + "".join(f'            TAG_{kind.constant} => "{kind.model}",\n' for kind in kinds)
@@ -653,23 +725,442 @@ def generate_rust_interchange(kinds, bindings):
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# The public projection (projection.txt)
+# ---------------------------------------------------------------------------------------------------------------
+
+SCALAR_ENCODINGS = {"i32", "i64", "f32", "f64", "bool", "sid", "type", "sid?", "type?", "i32?", "i32?min", "value"}
+PARTS = {"method": {"class", "name", "signature", "descriptor"}, "values": {"first"}, "pairs": {"text", "entries"}}
+FLAGS = {"detail", "unlisted"}
+
+
+class Property:
+    def __init__(self, name, source, field, part, flags):
+        self.name, self.source, self.field, self.part, self.flags = name, source, field, part, flags
+
+    @property
+    def listed(self):
+        """Whether keys(n) and properties(n) name it from the record alone."""
+        return self.source not in ("@declared",) and "unlisted" not in self.flags and self.name != "*"
+
+
+class Projection:
+    def __init__(self):
+        self.order, self.labels, self.aliases, self.groups, self.properties = [], {}, {}, {}, {}
+
+    def names(self, kinds):
+        """Every name a pattern may use, lowercased, with the kinds it selects in tag order."""
+        out = {}
+        for kind in kinds:
+            for name in self.labels[kind.name] + self.aliases.get(kind.name, []):
+                out.setdefault(name.lower(), []).append(kind)
+        for label, names in self.groups.items():
+            for name in names:
+                out[name.lower()] = list(out[label.lower()])
+        return out
+
+    def shared(self, label):
+        return sum(label in labels for labels in self.labels.values()) > 1
+
+
+def parse_projection(text, kinds):
+    by_name = {kind.name: kind for kind in kinds}
+    projection = Projection()
+    for number, line in enumerate(text.splitlines(), 1):
+        words = line.split("#")[0].split()
+        if not words:
+            continue
+        where = f"projection.txt:{number}"
+        if words[0] not in ("labels", "alias", "group", "project") or len(words) < 3:
+            raise SchemaError(f"{where}: expected `labels`, `alias`, `group` or `project`, a name and what it lists")
+        if words[0] == "group":
+            projection.groups.setdefault(words[1], []).extend(words[2:])
+            continue
+        kind = by_name.get(words[1])
+        if kind is None:
+            raise SchemaError(f"{where}: the schema has no kind `{words[1]}`")
+        if words[0] == "labels":
+            if kind.name in projection.labels:
+                raise SchemaError(f"{where}: {kind.name} has its labels already")
+            projection.order.append(kind)
+            projection.labels[kind.name] = words[2:]
+        elif words[0] == "alias":
+            projection.aliases.setdefault(kind.name, []).extend(words[2:])
+        else:
+            if kind.name in projection.properties:
+                raise SchemaError(f"{where}: {kind.name} is projected already")
+            projection.properties[kind.name] = [projected(word, kind, where) for word in words[2:]]
+    for kind in kinds:
+        if kind.name not in projection.labels or kind.name not in projection.properties:
+            raise SchemaError(
+                f"projection.txt: {kind.name} has no `labels` or no `project` line; a kind of the schema states what a "
+                "query sees of it")
+        names = [p.name for p in projection.properties[kind.name]]
+        for name in names:
+            if names.count(name) > 1 or name == "id":
+                raise SchemaError(f"projection.txt: {kind.name} projects `{name}` twice")
+    for label in projection.groups:
+        if not projection.shared(label):
+            raise SchemaError(f"projection.txt: `group {label}`: no two kinds carry that label")
+    names = {}
+    for kind in kinds:
+        for name in projection.labels[kind.name] + projection.aliases.get(kind.name, []):
+            if not projection.shared(name):
+                names.setdefault(name.lower(), set()).add(kind.name)
+    for label, extra in projection.groups.items():
+        for name in extra:
+            names.setdefault(name.lower(), set()).add("group " + label)
+    for name, owners in names.items():
+        if len(owners) > 1 or name == "node" or name == "method":
+            raise SchemaError(f"projection.txt: the pattern name `{name}` is taken: {', '.join(sorted(owners))}")
+    return projection
+
+
+def projected(word, kind, where):
+    match = re.fullmatch(r"(\*|[a-z][a-z0-9_]*)=([@a-z][a-z0-9_.]*)((?::[a-z]+)*)", word)
+    if match is None:
+        raise SchemaError(f"{where}: `{word}` is not <property>=<source>[:<flag>]")
+    name, source, flags = match.group(1), match.group(2), set(match.group(3).split(":")[1:])
+    if flags - FLAGS:
+        raise SchemaError(f"{where}: `{word}` has no known flag ({', '.join(sorted(FLAGS))})")
+    if source in ("null", "@declared"):
+        return Property(name, source, None, None, flags)
+    field_name, _, part = source.partition(".")
+    field = next((f for f in kind.fields if f.name == field_name), None)
+    if field is None:
+        raise SchemaError(f"{where}: {kind.name} has no field `{field_name}`")
+    allowed = PARTS.get(field.encoding)
+    if (allowed is None and (part or field.encoding not in SCALAR_ENCODINGS)) or (allowed is not None and part not in allowed):
+        raise SchemaError(f"{where}: `{source}` cannot be read from a `{field.encoding}` field")
+    if (part == "entries") != (name == "*"):
+        raise SchemaError(f"{where}: `*` is the property of a `.entries` source, and of nothing else")
+    return Property(name, source, field, part or None, flags)
+
+
+def detail_groups(properties):
+    """`properties` as runs: `(field, [signature, descriptor])` for the two details of one method that follow each
+    other, `(None, [property])` for anything else."""
+    runs = []
+    for p in properties:
+        paired = "detail" in p.flags and p.part in ("signature", "descriptor")
+        if paired and runs and runs[-1][0] == p.field.name:
+            runs[-1][1].append(p)
+        else:
+            runs.append((p.field.name if paired else None, [p]))
+    return [(name if len(run) > 1 else None, run) for name, run in runs]
+
+
+def rust_pattern(kind, used, names, fields):
+    """The `NodeKind` pattern of `kind` that binds the fields in `used` as `f_<name>`."""
+    if not fields:
+        return f"NodeKind::{kind.name}"
+    if [f.name for f in fields] == ["value"]:
+        return f"NodeKind::{kind.name}({'f_value' if 'value' in used else '_'})"
+    # Always open-ended: a field the record gains and the projection does not name changes nothing here.
+    bound = [f"{names[f.name]}: f_{names[f.name]}" for f in fields if f.name in used] + [".."]
+    return f"NodeKind::{kind.name} {{ {', '.join(bound)} }}"
+
+
+def rust_value(p, names):
+    """The Cypher value of property `p`, read from the pattern's bindings."""
+    if p.source == "null":
+        return "Value::Null"
+    if p.source == "@declared":
+        return "declared_node_property(g, node, key)"
+    x = "f_" + names[p.field.name]
+    e = p.field.encoding
+    if e == "method":
+        return {"class": f"s(g, {x}.declaring_class)", "name": f"s(g, {x}.name)", "signature": f"sig(g, {x})",
+                "descriptor": f"Value::str({x}.descriptor(g.strings()))"}[p.part]
+    if p.part == "first":
+        return f"{x}.first().map(|a| any_to_value(g, a)).unwrap_or(Value::Null)"
+    if p.part == "text":
+        return f"Value::str(annotation_values_to_string(g, {x}))"
+    simple = {"i32": f"Value::Int(*{x} as i64)", "i64": f"Value::Int(*{x})", "f32": f"Value::Float32(*{x})",
+              "f64": f"Value::Float(*{x})", "bool": f"Value::Bool(*{x})", "sid": f"s(g, *{x})", "type": f"s(g, *{x})",
+              "sid?": f"{x}.map(|v| s(g, v)).unwrap_or(Value::Null)", "type?": f"{x}.map(|v| s(g, v)).unwrap_or(Value::Null)",
+              "i32?": f"{x}.map(|v| Value::Int(v as i64)).unwrap_or(Value::Null)",
+              "i32?min": f"{x}.map(|v| Value::Int(v as i64)).unwrap_or(Value::Null)", "value": f"any_to_value(g, {x})"}
+    return simple[e]
+
+
+def generate_rust_projection(kinds, projection, bindings):
+    out = ["// Generated by backend/storage/schema/generate.py from projection.txt and node-records.txt. Do not\n"
+           "// edit: change the schema and run the generator. Included by props.rs, whose helpers it calls.\n"]
+    reads, puts, keys = [], [], []
+    for kind in kinds:
+        fields = rust_fields(kind, bindings)
+        names = {f.name: rust_name(kind, f, bindings) for f in fields}
+        properties = projection.properties[kind.name]
+        for p in properties:
+            if p.field is not None and p.field.name not in names:
+                raise SchemaError(f"projection.txt: `NodeKind::{kind.name}` does not keep `{p.field.name}` (bindings.rust.txt)")
+        used = {p.field.name for p in properties if p.field is not None}
+        pattern = rust_pattern(kind, used, names, fields)
+
+        arms = [f'"{p.name}" => {rust_value(p, names)},' for p in properties if p.name != "*" and p.source != "null"]
+        dynamic = next((p for p in properties if p.name == "*"), None)
+        if dynamic is not None:
+            x = "f_" + names[dynamic.field.name]
+            last = (f"_ => {x}\n    .iter()\n    .find(|(k, _)| g.str(*k) == key)\n"
+                    "    .map(|(_, v)| any_to_value(g, v))\n    .unwrap_or(Value::Null),")
+        else:
+            last = "_ => Value::Null,"
+        if arms or dynamic is not None:
+            reads.append(f"{pattern} => match key {{\n{indent(chr(10).join(arms + [last]), '    ')}\n}},")
+        else:
+            reads.append(f"{pattern} => Value::Null,")
+
+        lines = []
+        for field_name, run in detail_groups([p for p in properties if p.listed or p.name == "*"]):
+            if field_name is not None:
+                inserts = [f'm.insert("{p.name}".to_string(), {rust_value(p, names)});' for p in run]
+                lines.append("if details {\n" + indent("\n".join(inserts), "    ") + "\n} else {\n"
+                             f"    check_method_detail_strings(g, f_{names[field_name]});\n}}")
+            elif run[0].name == "*":
+                x = "f_" + names[run[0].field.name]
+                lines.append(f"for (k, v) in {x} {{\n    m.insert(g.str(*k).to_string(), any_to_value(g, v));\n}}")
+            else:
+                lines.append(f'm.insert("{run[0].name}".to_string(), {rust_value(run[0], names)});')
+        listed_used = {p.field.name for p in properties if (p.listed or p.name == "*") and p.field is not None}
+        puts.append(f"{rust_pattern(kind, listed_used, names, fields)} => {{\n{indent(chr(10).join(lines), '    ')}\n}}")
+        listed = ", ".join(f'"{name}"' for name in ["id"] + [p.name for p in properties if p.listed])
+        keys.append(f"TAG_{kind.constant} => &[{listed}],")
+
+    out.append(
+        "/// The property `key` of `node` as its kind's record holds it; null for a name the kind does not have.\n"
+        "#[inline(always)]\n"
+        "fn kind_property(g: &Graph, node: &Node, key: &str) -> Value {\n    match &node.kind {\n"
+        + indent("\n".join(reads), "        ") + "\n    }\n}\n")
+    out.append(
+        "/// Adds the listed properties of `node`'s kind to `m`, in the projection's order. Without `details`,\n"
+        "/// a method's signature and descriptor are left out and the strings they name are still checked.\n"
+        "#[inline(always)]\n"
+        "fn put_kind_properties(g: &Graph, node: &Node, details: bool, m: &mut IndexMap<String, Value>) {\n"
+        "    match &node.kind {\n" + indent("\n".join(puts), "        ") + "\n    }\n}\n")
+
+    paired = [p.name for kind in kinds for name, run in detail_groups(projection.properties[kind.name])
+              if name is not None for p in run]
+    single = [(kind, p.name) for kind in kinds for name, run in detail_groups(projection.properties[kind.name])
+              if name is None and "detail" in run[0].flags for p in run]
+    removals = [f'm.shift_remove("{name}");' for name in paired]
+    for kind, name in single:
+        removals.append(f"if matches!(node.kind, {rust_pattern(kind, set(), {}, rust_fields(kind, bindings)).replace('(_)', '(..)')}) {{\n"
+                        f'    m.shift_remove("{name}");\n}}')
+    out.append(
+        "/// Removes what the map `RETURN n` shows leaves out. The names of a method's signature and descriptor\n"
+        "/// are removed from every kind's map: an annotation's own values may use them.\n"
+        "fn remove_details(node: &Node, m: &mut IndexMap<String, Value>) {\n" + indent("\n".join(removals), "    ") + "\n}\n")
+    out.append(
+        "/// The keys every node of `tag` lists from its record alone, `id` first.\n"
+        "#[inline(always)]\n"
+        "fn listed_keys(tag: u8) -> &'static [&'static str] {\n    match tag {\n"
+        + indent("\n".join(keys), "        ") + "\n        _ => &[],\n    }\n}\n")
+    out.append(
+        "pub fn node_labels(tag: u8) -> Vec<&'static str> {\n    match tag {\n"
+        + "".join(f"        TAG_{kind.constant} => vec![{', '.join(chr(34) + label + chr(34) for label in projection.labels[kind.name])}],\n"
+                  for kind in projection.order)
+        + "        _ => vec![],\n    }\n}\n")
+    by_tags = {}
+    for name, selected in projection.names(kinds).items():
+        by_tags.setdefault(tuple(kind.constant for kind in selected), []).append(name)
+    arms = [f"{' | '.join(chr(34) + name + chr(34) for name in names)} => vec![{', '.join('TAG_' + c for c in constants)}],"
+            for constants, names in by_tags.items()]
+    out.append(
+        "/// Label → set of tags (`nodeTypesByLabel`, case-insensitive). None = unknown label.\n"
+        "/// The `Method` label is reported separately via `is_method_label`.\n"
+        "pub fn label_tags(label: &str) -> Option<Vec<u8>> {\n    let l = label.to_ascii_lowercase();\n"
+        "    Some(match l.as_str() {\n" + indent("\n".join(arms), "        ")
+        + '\n        "node" => (0..TAG_COUNT as u8).collect(),\n        _ => return None,\n    })\n}\n')
+    return "\n".join(out)
+
+
+def kotlin_value(kind, p, bindings):
+    """The value of property `p` of a Kotlin `node` of `kind`'s model."""
+    if p.source == "null":
+        return "null"
+    x = kotlin_access(kind, p.field, bindings)
+    e = p.field.encoding
+    if e == "method":
+        return {"class": f"{x}.declaringClass.className", "name": f"{x}.name", "signature": f"{x}.signature",
+                "descriptor": f"{x}.descriptor"}[p.part]
+    if p.part == "first":
+        return f"{x}.firstOrNull()"
+    if p.part == "text":
+        return f"{x}.toString()"
+    return {"type": f"{x}.className", "type?": f"{x}?.className"}.get(e, x)
+
+
+def generate_kotlin_projection(kinds, projection, bindings):
+    models = sorted({kind.model for kind in kinds})
+    group_classes = {}
+    for label in {label for labels in projection.labels.values() for label in labels if projection.shared(label)}:
+        model = bindings.rows.get(("groupclass", label))
+        if not model:
+            raise SchemaError(f"bindings.kotlin.txt: no `groupclass {label} <class>` for the shared label `{label}`")
+        group_classes[label] = model
+    imports = sorted(f"io.johnsonlee.graphite.core.{name}" for name in set(models) | set(group_classes.values()) | {"Node"})
+    out = [KOTLIN_HEADER.format(also=" and projection.txt", package="io.johnsonlee.graphite.cypher")]
+    out.append("\n".join(f"import {name}" for name in imports) + "\n")
+
+    reads, maps, shown = [], [], []
+    for kind in projection.order:
+        properties = [p for p in projection.properties[kind.name] if p.source != "@declared"]
+        arms = [f'"{p.name}" -> {kotlin_value(kind, p, bindings)}' for p in properties if p.name != "*" and p.source != "null"]
+        dynamic = next((p for p in properties if p.name == "*"), None)
+        arms.append(f"else -> {kotlin_access(kind, dynamic.field, bindings)}[property]" if dynamic is not None else "else -> null")
+        if len(arms) == 1 and dynamic is None:
+            reads.append(f"is {kind.model} -> null")
+        else:
+            reads.append(f"is {kind.model} ->\n    when (property) {{\n{indent(chr(10).join(arms), '        ')}\n    }}")
+
+        pairs = ['"id" to node.id.value'] + [f'"{p.name}" to {kotlin_value(kind, p, bindings)}' for p in properties if p.listed]
+        joined = ",\n".join(pairs)
+        if dynamic is not None:
+            entries = kotlin_access(kind, dynamic.field, bindings)
+            maps.append(f"is {kind.model} ->\n    mutableMapOf<String, Any?>(\n{indent(joined, '            ')})\n"
+                        f"        .also {{ map -> {entries}.forEach {{ (k, v) -> map[k] = v }} }}")
+        else:
+            maps.append(f"is {kind.model} ->\n    mapOf(\n{indent(joined, '        ')})")
+
+        display = [p for p in properties if p.listed and "detail" not in p.flags]
+        order = (bindings.rows.get(("display", kind.name)) or "").split()
+        if order:
+            if sorted(order) != sorted(p.name for p in display):
+                raise SchemaError(f"bindings.kotlin.txt: `display {kind.name}` must order exactly: {' '.join(p.name for p in display)}")
+            display = [next(p for p in display if p.name == name) for name in order]
+        lines = [f'map["{p.name}"] = {kotlin_value(kind, p, bindings)}' for p in display]
+        if dynamic is not None:
+            lines.append(f"for ((k, v) in {kotlin_access(kind, dynamic.field, bindings)}) {{\n    map[k] = v\n}}")
+        shown.append(f"is {kind.model} -> {{\n{indent(chr(10).join(lines), '    ')}\n}}")
+
+    out.append("/** The property [property] of [node] as its kind's record holds it; null for a name the kind does not have. */\n"
+               "internal fun kindProperty(node: Node, property: String): Any? =\n    when (node) {\n"
+               + indent("\n".join(reads), "        ") + "\n    }\n")
+    out.append("/** The listed properties of [node], `id` first, in the projection's order. */\n"
+               "internal fun kindProperties(node: Node): Map<String, Any?> =\n    when (node) {\n"
+               + indent("\n".join(maps), "        ") + "\n    }\n")
+    out.append("/** Adds to [map] what the map `RETURN n` shows of [node], beyond its id and type. */\n"
+               "internal fun putDisplayProperties(node: Node, map: MutableMap<String, Any?>) {\n    when (node) {\n"
+               + indent("\n".join(shown), "        ") + "\n    }\n}\n")
+    out.append("/** The class name a node answers as its `type` (the `model` lines of node-records.txt). */\n"
+               "internal fun kindTypeName(node: Node): String =\n    when (node) {\n"
+               + "".join(f'        is {kind.model} -> "{kind.model}"\n' for kind in projection.order) + "    }\n")
+    out.append("/** The labels of each kind, in the order `labels(n)` answers them. */\n"
+               "internal val KIND_LABELS: List<Pair<Class<out Node>, List<String>>> =\n    listOf(\n"
+               + ",\n".join(f"        {kind.model}::class.java to listOf({', '.join(chr(34) + label + chr(34) for label in projection.labels[kind.name])})"
+                            for kind in projection.order) + ")\n")
+    rows = []
+    for name, selected in projection.names(kinds).items():
+        if len(selected) == 1:
+            rows.append(f'        "{name}" to {selected[0].model}::class.java')
+        else:
+            label = next(label for label in group_classes
+                         if name == label.lower() or name in (n.lower() for n in projection.groups.get(label, [])))
+            rows.append(f'        "{name}" to {group_classes[label]}::class.java')
+    rows.append('        "node" to Node::class.java')
+    out.append("/** Every name a pattern may use for a node, lowercased, with the class it selects. */\n"
+               "internal val NODE_TYPES_BY_PATTERN_NAME: Map<String, Class<out Node>> =\n    mapOf(\n" + ",\n".join(rows) + ")\n")
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The Graph IR importer (bindings.ir.txt)
+# ---------------------------------------------------------------------------------------------------------------
+
+IR_READ = {
+    "i32": "{m}.{x}", "i64": "{m}.{x}", "f32": "{m}.{x}", "f64": "{m}.{x}", "bool": "{m}.{x}",
+    "sid": "r.string({m}.{x})", "type": "r.type({m}.{x})",
+    "sid?": "if ({m}.has{X}()) r.string({m}.{x}) else null", "type?": "if ({m}.has{X}()) r.type({m}.{x}) else null",
+    "i32?": "if ({m}.has{X}()) {m}.{x} else null", "i32?min": "if ({m}.has{X}()) {m}.{x} else null",
+    "id?": "if ({m}.has{X}()) r.reference({m}.{x}) else null", "ids": "{m}.{x}List.map(r::reference)",
+    "method": "r.method({m}.{x})", "value": "r.value({m}.{x})", "values": "{m}.{x}List.map(r::value)",
+    "pairs": "{m}.{x}List.associate {{ it.name to r.value(it.value) }}",
+}
+IR_INLINE = {"sid": "{m}.{x}", "sid?": "if ({m}.has{X}()) {m}.{x} else null"}
+
+
+def generate_kotlin_ir(kinds, kotlin_bindings, ir):
+    models = sorted({kind.model for kind in kinds})
+    imports = sorted([f"io.johnsonlee.graphite.core.{name}" for name in models + ["FieldDescriptor", "Node", "NodeId"]]
+                     + ["io.johnsonlee.graphite.ir.v1.Node as IrNode"])
+    out = [KOTLIN_HEADER.format(also=" and bindings.ir.txt", package="io.johnsonlee.graphite.ir")]
+    out.append("\n".join(f"import {name}" for name in imports) + "\n")
+    branches, newer = [], []
+    for kind in kinds:
+        message = ir.get("message", kind)
+        if message is None:
+            raise SchemaError(
+                f"bindings.ir.txt: no `message {kind.name} <oneof field>`; a kind of the schema is carried by the Graph IR")
+        case = upper_snake(camel(message))
+        accessor = f"`{camel(message)}`" if camel(message) in KOTLIN_KEYWORDS else camel(message)
+        version = int(ir.get("version", kind) or 1)
+        if version > 1:
+            newer.append((f"n.kindCase == IrNode.KindCase.{case}", version))
+        values = {}
+        for field in kind.fields:
+            path = ir.get("field", kind, field) or field.name
+            inline = path.endswith(" inline")
+            path = path.split()[0]
+            owner, _, leaf = path.rpartition(".")
+            m = "m" + "".join("." + camel(part) for part in owner.split(".") if part)
+            table = IR_INLINE if inline else IR_READ
+            if field.encoding not in table:
+                raise SchemaError(f"the IR importer has no `{field.encoding}`{' inline' if inline else ''} ({field.name}); add it to generate.py")
+            x = camel(leaf)
+            values[field.name] = table[field.encoding].format(m=m, x=x, X=x[0].upper() + x[1:])
+            field_version = int(ir.get("version", kind, field) or 1)
+            if field_version > 1:
+                newer.append((f"n.kindCase == IrNode.KindCase.{case} && n.{accessor}.has{x[0].upper() + x[1:]}()", field_version))
+        build = kotlin_construct(kind, kotlin_bindings, values)
+        if values:
+            branches.append(f"IrNode.KindCase.{case} ->\n    n.{accessor}.let {{ m ->\n        {build}\n    }}")
+        else:
+            branches.append(f"IrNode.KindCase.{case} -> {build}")
+    out.append(
+        "/** What the generated mapping needs of the stream it reads: its string table, its node ids, its nested messages. */\n"
+        "internal interface IrNodeReader {\n    fun string(id: Int): String\n\n"
+        "    fun type(type: io.johnsonlee.graphite.ir.v1.TypeRef): io.johnsonlee.graphite.core.TypeDescriptor\n\n"
+        "    fun method(method: io.johnsonlee.graphite.ir.v1.MethodRef): io.johnsonlee.graphite.core.MethodDescriptor\n\n"
+        "    fun value(value: io.johnsonlee.graphite.ir.v1.Value): Any?\n\n    fun reference(id: Int): NodeId\n}\n")
+    out.append(
+        "/** The node of the model that IR node [n] describes, with the graph id [id]. Every kind of the schema has a branch. */\n"
+        "internal fun readIrNode(n: IrNode, id: NodeId, r: IrNodeReader): Node =\n    when (n.kindCase) {\n"
+        + indent("\n".join(branches), "        ")
+        + '\n        IrNode.KindCase.KIND_NOT_SET -> throw IrFormatException("IR node ${n.id.toUInt()} has no kind this reader knows")\n    }\n')
+    lines = [f"        {condition} -> {version}" for condition, version in newer]
+    out.append(
+        "/**\n * The schema version a stream must declare to carry [n]: a kind or a field a reader of an earlier version would drop is\n"
+        " * only valid in a stream whose header that reader refuses.\n */\n"
+        "internal fun irNodeSchemaVersion(n: IrNode): Int =\n    when {\n" + "\n".join(lines) + "\n        else -> 1\n    }\n")
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------------------------------------------
 
 def read(name):
     with open(os.path.join(HERE, name), encoding="utf-8") as f:
         return f.read()
 
 
-def generate(schema, files, kotlin, rust):
-    """The generated files, by repository path, for the four input texts."""
+def generate(schema, files, kotlin, rust, projection=None, ir=None):
+    """The generated files, by repository path, for the input texts (the projection and IR bindings as in the tree
+    when not given)."""
     kinds = parse_schema(schema)
     required = parse_required(files)
-    kotlin_bindings = Bindings(kotlin, "bindings.kotlin.txt", kinds, {"access", "construct", "sidecar"})
+    kotlin_bindings = Bindings(
+        kotlin, "bindings.kotlin.txt", kinds, {"access", "construct", "sidecar", "display", "groupclass"}, free={"groupclass"})
     rust_bindings = Bindings(rust, "bindings.rust.txt", kinds, {"rename", "carried", "interchange", "bounded"})
+    ir_bindings = Bindings(
+        read("bindings.ir.txt") if ir is None else ir, "bindings.ir.txt", kinds, {"message", "field", "version"})
+    projected = parse_projection(read("projection.txt") if projection is None else projection, kinds)
     return {
         WEBGRAPH: generate_webgraph(kinds, required, kotlin_bindings),
         SPILL: generate_spill(kinds, kotlin_bindings),
         RUST: generate_rust(kinds, required, rust_bindings),
         RUST_INTERCHANGE: generate_rust_interchange(kinds, rust_bindings),
+        RUST_PROJECTION: generate_rust_projection(kinds, projected, rust_bindings),
+        KOTLIN_PROJECTION: generate_kotlin_projection(kinds, projected, kotlin_bindings),
+        KOTLIN_IR: generate_kotlin_ir(kinds, kotlin_bindings, ir_bindings),
     }
 
 

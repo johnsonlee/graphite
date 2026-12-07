@@ -40,8 +40,15 @@ import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.Path
 
-/** The schema this reader understands; a header with another version is refused. */
-const val IR_SCHEMA_VERSION = 1
+/**
+ * The newest schema this reader understands; a header with a later version is refused. Version 2 added the `ClassConstant` node and a
+ * call site's `ordinal` and `origin`: a stream that holds one declares it, so a reader of version 1 refuses the stream instead of saving
+ * a graph without them.
+ */
+const val IR_SCHEMA_VERSION = 2
+
+/** The oldest schema this reader understands. */
+const val IR_FIRST_SCHEMA_VERSION = 1
 
 private const val MAX_DANGLING_NODE_EXAMPLES = 5
 
@@ -66,6 +73,7 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
     /** The IR ids of the call sites read so far, for the evidence the trailer may hold about them. */
     private val callSites = java.util.BitSet()
     private var header: Header? = null
+    private var schemaVersion = IR_FIRST_SCHEMA_VERSION
     private var nodeCount = 0L
     private var edgeCount = 0L
 
@@ -140,10 +148,12 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
 
     private fun readHeader(h: Header) {
         if (header != null) throw IrFormatException("IR stream has two headers")
-        if (h.schemaVersion != IR_SCHEMA_VERSION) {
-            throw IrFormatException("IR schema version ${h.schemaVersion} is not $IR_SCHEMA_VERSION")
+        if (h.schemaVersion !in IR_FIRST_SCHEMA_VERSION..IR_SCHEMA_VERSION) {
+            throw IrFormatException(
+                "IR schema version ${h.schemaVersion} is not one this reader knows ($IR_FIRST_SCHEMA_VERSION to $IR_SCHEMA_VERSION)")
         }
         header = h
+        schemaVersion = h.schemaVersion
     }
 
     private fun check(tail: io.johnsonlee.graphite.ir.v1.Trailer, head: Header) {
@@ -164,82 +174,31 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
             throw IrFormatException("IR node ids must be dense from 0: expected node $nodeCount, found ${n.id.toUInt()}")
         }
         nodeCount++
-        val id = nodeId(n.id)
-        val node: Node =
-            when (n.kindCase) {
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.INT_CONSTANT -> IntConstant(id, n.intConstant.value)
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.LONG_CONSTANT -> LongConstant(id, n.longConstant.value)
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.FLOAT_CONSTANT -> FloatConstant(id, n.floatConstant.value)
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.DOUBLE_CONSTANT -> DoubleConstant(id, n.doubleConstant.value)
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.BOOLEAN_CONSTANT -> BooleanConstant(id, n.booleanConstant.value)
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.STRING_CONSTANT -> StringConstant(id, string(n.stringConstant.value))
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.NULL_CONSTANT -> NullConstant(id)
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.ENUM_CONSTANT,
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.LOCAL_VARIABLE,
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.FIELD,
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.PARAMETER,
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.RETURN,
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.RESOURCE_FILE,
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.RESOURCE_VALUE,
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.CALL_SITE,
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.ANNOTATION,
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.KIND_NOT_SET -> readStructuredNode(n, id)
-            }
+        // What a reader of an earlier version would drop is only valid in a stream that reader refuses.
+        val needed = irNodeSchemaVersion(n)
+        if (needed > schemaVersion) {
+            throw IrFormatException(
+                "IR node ${n.id.toUInt()} holds what schema version $needed added; the header declares version $schemaVersion")
+        }
+        // Every kind of the schema, field by field: generated from `backend/storage/schema` (GeneratedIrNodes.kt).
+        val node = readIrNode(n, nodeId(n.id), nodes)
+        if (node is CallSiteNode) callSites.set(n.id)
+        if (node is AnnotationNode) builder.addMemberAnnotation(node.className, node.memberName, node.name, node.values)
         builder.addNode(node)
     }
 
-    private fun readStructuredNode(n: io.johnsonlee.graphite.ir.v1.Node, id: NodeId): Node =
-        when (n.kindCase) {
-            io.johnsonlee.graphite.ir.v1.Node.KindCase.ENUM_CONSTANT ->
-                EnumConstant(
-                    id, type(n.enumConstant.enumType), string(n.enumConstant.enumName), n.enumConstant.constructorArgsList.map(::value))
-            io.johnsonlee.graphite.ir.v1.Node.KindCase.LOCAL_VARIABLE ->
-                LocalVariable(id, string(n.localVariable.name), type(n.localVariable.type), method(n.localVariable.method))
-            io.johnsonlee.graphite.ir.v1.Node.KindCase.FIELD ->
-                FieldNode(
-                    id,
-                    FieldDescriptor(type(n.field.field.declaringClass), string(n.field.field.name), type(n.field.field.type)),
-                    n.field.isStatic)
-            io.johnsonlee.graphite.ir.v1.Node.KindCase.PARAMETER ->
-                ParameterNode(id, n.parameter.index, type(n.parameter.type), method(n.parameter.method))
-            io.johnsonlee.graphite.ir.v1.Node.KindCase.RETURN ->
-                ReturnNode(id, method(n.`return`.method), if (n.`return`.hasActualType()) type(n.`return`.actualType) else null)
-            io.johnsonlee.graphite.ir.v1.Node.KindCase.RESOURCE_FILE ->
-                ResourceFileNode(
-                    id,
-                    n.resourceFile.path,
-                    n.resourceFile.source,
-                    n.resourceFile.format,
-                    if (n.resourceFile.hasProfile()) n.resourceFile.profile else null)
-            io.johnsonlee.graphite.ir.v1.Node.KindCase.RESOURCE_VALUE ->
-                ResourceValueNode(
-                    id,
-                    n.resourceValue.path,
-                    n.resourceValue.key,
-                    value(n.resourceValue.value),
-                    n.resourceValue.format,
-                    if (n.resourceValue.hasProfile()) n.resourceValue.profile else null)
-            io.johnsonlee.graphite.ir.v1.Node.KindCase.CALL_SITE -> {
-                val c = n.callSite
-                callSites.set(n.id)
-                CallSiteNode(
-                    id,
-                    method(c.caller),
-                    method(c.callee),
-                    if (c.hasLine()) c.line else null,
-                    if (c.hasReceiver()) reference(c.receiver) else null,
-                    c.argumentsList.map(::reference))
-            }
-            io.johnsonlee.graphite.ir.v1.Node.KindCase.ANNOTATION -> {
-                val a = n.annotation
-                val values = a.valuesList.associate { it.name to value(it.value) }
-                builder.addMemberAnnotation(a.className, a.memberName, a.name, values)
-                AnnotationNode(id, a.name, a.className, a.memberName, values)
-            }
-            // The exhaustive readNode dispatcher leaves only KIND_NOT_SET here.
-            else -> throw IrFormatException("IR node ${n.id} has no kind")
-        }
+    private val nodes =
+        object : IrNodeReader {
+            override fun string(id: Int): String = this@IrReader.string(id)
 
+            override fun type(type: TypeRef): TypeDescriptor = this@IrReader.type(type)
+
+            override fun method(method: MethodRef): MethodDescriptor = this@IrReader.method(method)
+
+            override fun value(value: Value): Any? = this@IrReader.value(value)
+
+            override fun reference(id: Int): NodeId = this@IrReader.reference(id)
+        }
     private fun readEdge(e: io.johnsonlee.graphite.ir.v1.Edge) {
         edgeCount++
         val from = reference(e.from)

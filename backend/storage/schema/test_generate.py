@@ -12,6 +12,7 @@ import generate  # noqa: E402
 
 SCHEMA, FILES = generate.read("node-records.txt"), generate.read("graph-files.txt")
 KOTLIN, RUST = generate.read("bindings.kotlin.txt"), generate.read("bindings.rust.txt")
+PROJECTION, IR = generate.read("projection.txt"), generate.read("bindings.ir.txt")
 
 
 def edited(text, old, new):
@@ -19,8 +20,8 @@ def edited(text, old, new):
     return text.replace(old, new)
 
 
-def outputs(schema=SCHEMA, files=FILES, kotlin=KOTLIN, rust=RUST):
-    return generate.generate(schema, files, kotlin, rust)
+def outputs(schema=SCHEMA, files=FILES, kotlin=KOTLIN, rust=RUST, projection=PROJECTION, ir=IR):
+    return generate.generate(schema, files, kotlin, rust, projection, ir)
 
 
 def function(text, opening):
@@ -29,6 +30,12 @@ def function(text, opening):
     line_start = text.rfind("\n", 0, start) + 1
     indent = text[line_start:start]
     return text[start:text.index("\n" + indent + "}", start)]
+
+
+def between(text, opening, closing):
+    """The text from `opening` up to the next `closing` after it."""
+    start = text.index(opening)
+    return text[start:text.index(closing, start + len(opening))]
 
 
 def in_order(text, *parts):
@@ -62,9 +69,20 @@ class OneFieldOneLine(unittest.TestCase):
         self.assertNotEqual(self.before[path], self.after[path], path)
         return self.after[path]
 
-    def test_every_generated_file_changes(self):
+    def test_every_codec_of_the_record_changes_and_no_public_projection_does(self):
+        changed = sorted(path for path in self.after if self.before[path] != self.after[path])
         self.assertEqual(
-            sorted(self.after), sorted(path for path in self.after if self.before[path] != self.after[path]))
+            sorted([generate.WEBGRAPH, generate.SPILL, generate.RUST, generate.RUST_INTERCHANGE, generate.KOTLIN_IR]), changed)
+        # A field the projection does not name is stored and carried, and no query sees it: `keys(n)`,
+        # `properties(n)` and every read stay what they were until projection.txt says otherwise.
+        for path in (generate.RUST_PROJECTION, generate.KOTLIN_PROJECTION):
+            self.assertEqual(self.before[path], self.after[path], path)
+
+    def test_the_graph_ir_importer_takes_it(self):
+        branch = between(self.changed(generate.KOTLIN_IR), "IrNode.KindCase.PARAMETER ->", "IrNode.KindCase.RETURN ->")
+        self.assertIn(
+            "ParameterNode(id, m.index, r.type(m.type), r.method(m.method), if (m.hasName()) r.string(m.name) else null)",
+            branch)
 
     def test_the_jvm_writer_reader_and_string_collection_of_graph_nodedata_take_it(self):
         text = self.changed(generate.WEBGRAPH)
@@ -143,6 +161,124 @@ class OneFieldOneLine(unittest.TestCase):
                 self.assertTrue("name" in line or "Parameter" in line, f"{path}: {line}")
 
 
+class OnePropertyOneWord(unittest.TestCase):
+    """The public counterpart: the stored field of the example above, shown to queries by one word of projection.txt."""
+
+    @classmethod
+    def setUpClass(cls):
+        schema = edited(
+            SCHEMA, "kind 10 Parameter index:i32 type:type method:method",
+            "kind 10 Parameter index:i32 type:type method:method name:sid?")
+        cls.before = outputs(schema)
+        cls.after = outputs(schema, projection=edited(
+            PROJECTION, "project Parameter index=index type=type method=method.signature",
+            "project Parameter index=index type=type method=method.signature name=name"))
+
+    def test_both_engines_change_and_no_codec_does(self):
+        changed = sorted(path for path in self.after if self.before[path] != self.after[path])
+        self.assertEqual(sorted([generate.RUST_PROJECTION, generate.KOTLIN_PROJECTION]), changed)
+
+    def test_the_rust_engine_reads_lists_and_maps_it(self):
+        text = self.after[generate.RUST_PROJECTION]
+        read = between(function(text, "fn kind_property("), "NodeKind::Parameter {", "NodeKind::Return {")
+        self.assertIn('"name" => f_name.map(|v| s(g, v)).unwrap_or(Value::Null),', read)
+        put = between(function(text, "fn put_kind_properties("), "NodeKind::Parameter {", "NodeKind::Return {")
+        self.assertTrue(in_order(
+            put, 'm.insert("method".to_string(), sig(g, f_method));',
+            'm.insert("name".to_string(), f_name.map(|v| s(g, v)).unwrap_or(Value::Null));'), put)
+        self.assertIn('TAG_PARAMETER_NODE => &["id", "index", "type", "method", "name"],', text)
+
+    def test_the_kotlin_engine_reads_lists_and_shows_it(self):
+        text = self.after[generate.KOTLIN_PROJECTION]
+        for opening in ("internal fun kindProperty(", "internal fun kindProperties(", "internal fun putDisplayProperties("):
+            branch = between(function(text, opening), "is ParameterNode ->", "is ReturnNode ->")
+            self.assertTrue(in_order(branch, "node.method.signature", '"name"', "node.name"), branch)
+
+    def test_no_other_kind_changes(self):
+        for path in (generate.RUST_PROJECTION, generate.KOTLIN_PROJECTION):
+            before = self.before[path].split("\n")
+            for line in self.after[path].split("\n"):
+                self.assertTrue(line in before or "name" in line or "Parameter" in line.replace("PARAMETER", "Parameter"),
+                                f"{path}: {line}")
+
+
+class Projection(unittest.TestCase):
+    def test_a_detail_is_left_out_of_the_shown_map_and_its_strings_are_still_checked(self):
+        text = outputs()[generate.RUST_PROJECTION]
+        put = between(function(text, "fn put_kind_properties("), "NodeKind::CallSite {", "NodeKind::Annotation {")
+        self.assertTrue(in_order(
+            put, "if details {", 'm.insert("callee_signature"', 'm.insert("callee_descriptor"', "} else {",
+            "check_method_detail_strings(g, f_callee);", "if details {", 'm.insert("caller_signature"',
+            "check_method_detail_strings(g, f_caller);"), put)
+        # A lone detail is built as before and removed from its own kind's map only.
+        local = between(function(text, "fn put_kind_properties("), "NodeKind::LocalVariable {", "NodeKind::Field {")
+        self.assertIn('m.insert("method".to_string(), sig(g, f_method));', local)
+        self.assertNotIn("details", local)
+        removal = function(text, "fn remove_details(")
+        self.assertTrue(in_order(
+            removal, 'm.shift_remove("callee_signature");', 'm.shift_remove("caller_descriptor");',
+            "if matches!(node.kind, NodeKind::LocalVariable { .. }) {", 'm.shift_remove("method");'), removal)
+        shown = between(function(outputs()[generate.KOTLIN_PROJECTION], "internal fun putDisplayProperties("),
+                        "is CallSiteNode ->", "is IntConstant ->")
+        self.assertNotIn("signature", shown)
+        self.assertNotIn("descriptor", shown)
+
+    def test_a_kinds_own_name_wins_a_read_and_an_entry_of_that_name_overwrites_the_map(self):
+        # Annotation values are properties of their own names. Read by name, `name`, `class`, `member` and
+        # `values` are the annotation's; in the map the entries follow and replace a value of the same name.
+        rust = outputs()[generate.RUST_PROJECTION]
+        read = between(function(rust, "fn kind_property("), "NodeKind::Annotation {", "NodeKind::ResourceValue {")
+        self.assertTrue(in_order(
+            read, '"name" => s(g, *f_name),', '"values" => Value::str(annotation_values_to_string(g, f_values)),',
+            "_ => f_values", ".find(|(k, _)| g.str(*k) == key)"), read)
+        put = between(function(rust, "fn put_kind_properties("), "NodeKind::Annotation {", "NodeKind::ResourceValue {")
+        self.assertTrue(in_order(
+            put, 'm.insert("member".to_string(), s(g, *f_member_name));', "for (k, v) in f_values {",
+            "m.insert(g.str(*k).to_string(), any_to_value(g, v));"), put)
+        self.assertNotIn('"values"', put)
+        kotlin = outputs()[generate.KOTLIN_PROJECTION]
+        read = function(kotlin, "internal fun kindProperty(")
+        read = read[read.index("is AnnotationNode ->"):]
+        self.assertTrue(in_order(read, '"values" -> node.values.toString()', "else -> node.values[property]"), read)
+
+    def test_a_label_several_kinds_share_selects_them_all_in_tag_order(self):
+        rust = outputs()[generate.RUST_PROJECTION]
+        self.assertIn(
+            '"constant" | "constantnode" => vec![TAG_INT_CONSTANT, TAG_STRING_CONSTANT, TAG_LONG_CONSTANT, '
+            "TAG_FLOAT_CONSTANT, TAG_DOUBLE_CONSTANT, TAG_BOOLEAN_CONSTANT, TAG_NULL_CONSTANT, TAG_ENUM_CONSTANT, "
+            "TAG_CLASS_CONSTANT],", rust)
+        kotlin = outputs()[generate.KOTLIN_PROJECTION]
+        self.assertIn('"constant" to ConstantNode::class.java', kotlin)
+        self.assertIn('"constantnode" to ConstantNode::class.java', kotlin)
+
+    def test_a_new_kind_states_its_format_its_projection_and_its_ir_message(self):
+        schema = SCHEMA + "kind 17 Symbol name:sid\n"
+        with self.assertRaises(generate.SchemaError) as raised:
+            outputs(schema)
+        self.assertIn("tag 17 (Symbol) is on no `format` line", str(raised.exception))
+        schema = edited(schema, "format 3 0-16\n", "format 3 0-16\nformat 4 17-17\n")
+        with self.assertRaises(generate.SchemaError) as raised:
+            outputs(schema)
+        self.assertIn("Symbol has no `labels` or no `project` line", str(raised.exception))
+        projection = PROJECTION + "labels Symbol Symbol\nproject Symbol name=name\n"
+        with self.assertRaises(generate.SchemaError) as raised:
+            outputs(schema, projection=projection)
+        self.assertIn("no `message Symbol <oneof field>`", str(raised.exception))
+        after = outputs(schema, projection=projection, ir=IR + "message Symbol symbol\nversion Symbol 3\n")
+        # The kind reaches every boundary: both codecs, both engines, the importer; and only a graph that holds
+        # one is written as the newer format.
+        self.assertIn("pub const NEWEST_NODE_FORMAT: u8 = 4;", after[generate.RUST])
+        self.assertIn("pub const BASE_NODE_FORMAT: u8 = 3;", after[generate.RUST])
+        self.assertIn("pub const NODE_FORMAT_BY_TAG: [u8; TAG_COUNT] = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4];",
+                      after[generate.RUST])
+        self.assertIn("internal const val NEWEST_NODE_FORMAT: Int = 4", after[generate.WEBGRAPH])
+        self.assertIn("    Symbol::class.java,\n)", after[generate.WEBGRAPH])
+        self.assertIn('"symbol" => vec![TAG_SYMBOL],', after[generate.RUST_PROJECTION])
+        self.assertIn('TAG_SYMBOL => &["id", "name"],', after[generate.RUST_PROJECTION])
+        self.assertIn('"symbol" to Symbol::class.java', after[generate.KOTLIN_PROJECTION])
+        self.assertIn("n.kindCase == IrNode.KindCase.SYMBOL -> 3", after[generate.KOTLIN_IR])
+
+
 class FixedOffsets(unittest.TestCase):
     def raw(self, text):
         table = function(text, "pub const RAW_STRING_FIELDS")
@@ -207,6 +343,30 @@ class Refusals(unittest.TestCase):
     def test_an_encoding_the_interchange_writer_has_no_code_for(self):
         self.refused("the interchange writer has no `values`",
                      schema=edited(SCHEMA, "kind 0 IntConstant value:i32", "kind 0 IntConstant value:i32 notes:values"))
+
+    def test_a_projection_of_something_the_record_does_not_hold(self):
+        self.refused("Field has no field `owner`", projection=PROJECTION.replace("static=is_static", "static=is_static owner=owner"))
+        self.refused("`method` cannot be read from a `method` field",
+                     projection=PROJECTION.replace("index=index type=type method=method.signature", "index=index type=type method=method"))
+        self.refused("`name.first` cannot be read from a `sid` field",
+                     projection=PROJECTION.replace("project LocalVariable name=name", "project LocalVariable name=name.first"))
+        self.refused("has no known flag", projection=PROJECTION.replace("line=line", "line=line:hidden"))
+        self.refused("ResourceFile projects `path` twice",
+                     projection=PROJECTION.replace("project ResourceFile path=path", "project ResourceFile path=path path=source"))
+
+    def test_a_pattern_name_two_kinds_would_answer_to(self):
+        self.refused("the pattern name `field` is taken", projection=PROJECTION + "alias Parameter Field\n")
+        self.refused("the pattern name `node` is taken", projection=PROJECTION + "alias Parameter Node\n")
+        self.refused("no two kinds carry that label", projection=PROJECTION + "group Resource Res\n")
+
+    def test_a_shared_label_without_its_kotlin_class(self):
+        self.refused("no `groupclass Constant <class>`",
+                     kotlin="\n".join(line for line in KOTLIN.split("\n") if not line.startswith("groupclass")))
+
+    def test_formats_that_do_not_partition_the_tags(self):
+        self.refused("format 3 must start at tag 0", schema=edited(SCHEMA, "format 3 0-16", "format 3 1-16"))
+        self.refused("the `format` lines name tags up to 17", schema=edited(SCHEMA, "format 3 0-16", "format 3 0-17"))
+        self.refused("format 3 does not follow format 3", schema=edited(SCHEMA, "format 3 0-16", "format 3 0-15\nformat 3 16-16"))
 
     def test_a_carried_field_without_its_sidecar_expression(self):
         self.refused("no `sidecar CallSite.origin <expression>`",

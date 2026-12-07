@@ -51,6 +51,17 @@ kind 14 ResourceValue path:sid key:sid value:value format:sid profile:sid?
 kind 15 ResourceFile path:sid source:sid format:sid profile:sid?
 kind 16 ClassConstant value:sid
 
+# The node format that introduced each kind: `format <version> <first tag>-<last tag>`.
+#
+# graph.nodedata's header names the newest format among the kinds the graph holds, and never
+# less than the first line's. A reader refuses a header newer than it knows, so a graph that
+# holds a kind added later is refused by every reader that predates the kind, and a graph
+# without one stays readable by them, byte for byte what it was. A kind added to this file
+# therefore goes on a new `format` line: on the line of a format readers already accept, a
+# reader that predates it would skip the kind's records and answer as if there were none.
+# (That happened once: tag 16 joined format 3 after readers of format 3 had shipped.)
+format 3 0-16
+
 # The class of the JVM model where it is not the kind's name; `nodeTypeName` answers it.
 model 9 FieldNode
 model 10 ParameterNode

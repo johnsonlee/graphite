@@ -149,9 +149,11 @@ internal object NodeSerializer {
     }
 
     private fun validateVersion(version: Int, expectedMagic: Int) {
-        require(version in LEGACY_FORMAT_VERSION..FORMAT_VERSION) {
+        // The newest format is the one that introduced the last kind of `schema/node-records.txt`; a later one holds a
+        // kind this build cannot decode.
+        require(version in LEGACY_FORMAT_VERSION..NEWEST_NODE_FORMAT) {
             "Unsupported GraphStore format version $version for 0x${expectedMagic.toString(HEX_RADIX)}. " +
-                "This build supports versions $LEGACY_FORMAT_VERSION to $FORMAT_VERSION."
+                "This build supports versions $LEGACY_FORMAT_VERSION to $NEWEST_NODE_FORMAT."
         }
     }
 
