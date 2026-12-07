@@ -14,6 +14,8 @@ struct DecodedIR {
     var origins: [GraphiteIRClassOrigin] = []
     var enumValues: [GraphiteIREnumValueEntry] = []
     var trailer = GraphiteIRTrailer()
+    /// The stream's fact inventories, in stream order: none for a version-1 stream.
+    var facts: [GraphiteIRFactInventory] = []
 
     init(url: URL) throws {
         for chunk in try IRStream.chunks(of: try Data(contentsOf: url)) {
@@ -27,9 +29,17 @@ struct DecodedIR {
             case .classOrigins(let c): origins += c.origins
             case .enumValues(let e): enumValues += e.entries
             case .artifactDependencies: break
-            case .facts: XCTFail("The Apple frontend writes Graph IR version 1 without a fact inventory")
+            case .facts(let inventory): facts.append(inventory)
             case .trailer(let t): trailer = t
             }
+        }
+    }
+
+    /// The records of `apple:call-occurrence@1` as maps from role name to value, in stream order.
+    var callOccurrences: [[String: GraphiteIRFactValue.OneOf_Value]] {
+        guard let family = facts.first?.families.first(where: { $0.identity.name == "call-occurrence" }) else { return [] }
+        return family.records.map { record in
+            Dictionary(uniqueKeysWithValues: record.fields.map { (family.roles[Int($0.role)].name, $0.value.value!) })
         }
     }
 
@@ -95,6 +105,113 @@ final class SwiftPMFrontendRegressionTests: XCTestCase {
             XCTAssertEqual(graph.signature(call.caller), "ReleaseProbe.Probe.run()() -> Swift.Bool")
             XCTAssertEqual(graph.signature(call.callee), "ReleaseProbe.Probe.read(_:)(Swift.String) -> Swift.Bool")
             XCTAssertEqual(call.arguments.map(graph.literal), ["\"release.flag\""])
+        }
+    }
+
+    /// The index identifies a call by its symbols' USRs and a UTF-8 position; the graph's call
+    /// site keeps descriptors and the line. Both are in the stream: the call sites as they
+    /// always were, and what the index said of each one beside them.
+    func testCallOccurrencesKeepTheIndexIdentityBesideTheUnchangedCallSites() throws {
+        // Two calls to one callee on one line, after an identifier that is not ASCII, so that a
+        // column counted in characters and one counted in UTF-8 bytes differ.
+        let line = "    public static func run() -> Bool { let é = read(\"a\"); return é && read(\"b\") }"
+        try package([
+            "Package.swift": """
+            // swift-tools-version:5.10
+            import PackageDescription
+            let package = Package(name: "OccurrenceProbe", targets: [.target(name: "OccurrenceProbe")])
+            """,
+            "Sources/OccurrenceProbe/Probe.swift": """
+            public struct Probe {
+                public static func read(_ key: String) -> Bool { true }
+            \(line)
+            }
+            """,
+        ]) { root in
+            var options = BuildOptions()
+            options.package = root.path
+            let output = root.appendingPathComponent("occurrence.graphite-ir")
+            _ = try Frontend(options: options).build(to: output)
+            let graph = try DecodedIR(url: output)
+            // A stream that carries the inventory says so in its header, which an older importer refuses.
+            XCTAssertEqual(graph.header.schemaVersion, irExtendedSchemaVersion)
+            XCTAssertEqual(graph.facts.count, 1)
+            let family = try XCTUnwrap(graph.facts.first?.families.first)
+            XCTAssertEqual([family.identity.namespace, family.identity.name], ["apple", "call-occurrence"])
+            XCTAssertEqual(family.identity.version, 1)
+            XCTAssertEqual(family.coverage, .unknown)
+            XCTAssertEqual(
+                family.roles.map(\.name), ["call_site", "module", "callee_usr", "caller_usr", "file", "line", "utf8_column"])
+            XCTAssertEqual(family.roles.map(\.isKey), [true, false, false, false, false, false, false])
+            XCTAssertEqual(family.roles.map(\.isRequired), [true, false, true, false, false, true, true])
+
+            // The existing projection: two call sites with the same caller, callee and line.
+            let reads = graph.nodes.values
+                .filter { $0.callSite != GraphiteIRCallSite() && graph.str($0.callSite.callee.name) == "read(_:)" }
+                .sorted { $0.id < $1.id }
+            XCTAssertEqual(reads.count, 2)
+            XCTAssertEqual(Set(reads.map { graph.signature($0.callSite.caller) }), ["OccurrenceProbe.Probe.run()() -> Swift.Bool"])
+            XCTAssertEqual(Set(reads.map { graph.signature($0.callSite.callee) }), ["OccurrenceProbe.Probe.read(_:)(Swift.String) -> Swift.Bool"])
+            XCTAssertEqual(reads.map(\.callSite.line), [3, 3])
+
+            // One record per call site, each referring to its node.
+            let occurrences = graph.callOccurrences
+            XCTAssertEqual(occurrences.count, graph.callSites.count)
+            let ofReads = reads.map { node in occurrences.first { $0["call_site"] == .nodeValue(node.id) } }
+            let records = try ofReads.map { try XCTUnwrap($0) }
+            for record in records {
+                XCTAssertEqual(record["module"], .stringValue("OccurrenceProbe"))
+                // A location relative to the package, never a path of this machine.
+                XCTAssertEqual(record["file"], .stringValue("Sources/OccurrenceProbe/Probe.swift"))
+                // The index's line, as wide as the index holds it; the call site's own line is the legacy field above.
+                XCTAssertEqual(record["line"], .int64Value(3))
+            }
+            // The compiler's own identities: one callee, one caller, both Swift USRs.
+            func text(_ record: [String: GraphiteIRFactValue.OneOf_Value], _ role: String) -> String? {
+                if case .stringValue(let value)? = record[role] { return value } else { return nil }
+            }
+            let callees = Set(records.compactMap { text($0, "callee_usr") })
+            let callers = Set(records.compactMap { text($0, "caller_usr") })
+            XCTAssertEqual(callees.count, 1)
+            XCTAssertEqual(callers.count, 1)
+            for usr in callees.union(callers) { XCTAssertTrue(usr.hasPrefix("s:"), usr) }
+            XCTAssertNotEqual(callees, callers)
+            // The two positions the line projection cannot tell apart, in UTF-8 bytes from 1: the
+            // second call follows two two-byte characters, so it is two further than a count in
+            // characters would put it.
+            let bytes = Array(line.utf8)
+            let name = Array("read(".utf8)
+            let starts = bytes.indices.filter { Array(bytes[$0...].prefix(name.count)) == name }
+            XCTAssertEqual(starts.count, 2)
+            let columns = records.compactMap { record -> Int64? in
+                if case .int64Value(let column)? = record["utf8_column"] { return column } else { return nil }
+            }
+            XCTAssertEqual(columns.sorted(), starts.map { Int64($0 + 1) })
+            XCTAssertEqual(family.roles.suffix(2).map(\.type), [.int64, .int64])
+            let characters = Array(line)
+            let second = characters.indices.filter { String(characters[$0...].prefix(5)) == "read(" }[1] + 1
+            XCTAssertEqual(Int(columns.max()!), second + 2)
+        }
+    }
+
+    /// A build that reads no call has nothing to record, and writes the stream every importer reads.
+    func testABuildWithoutACallWritesAVersionOneStreamWithoutAnInventory() throws {
+        try package([
+            "Package.swift": """
+            // swift-tools-version:5.10
+            import PackageDescription
+            let package = Package(name: "QuietProbe", targets: [.target(name: "QuietProbe")])
+            """,
+            "Sources/QuietProbe/Marker.swift": "public protocol Marker {}",
+        ]) { root in
+            var options = BuildOptions()
+            options.package = root.path
+            let output = root.appendingPathComponent("quiet.graphite-ir")
+            _ = try Frontend(options: options).build(to: output)
+            let graph = try DecodedIR(url: output)
+            XCTAssertEqual(graph.callSites.count, 0)
+            XCTAssertEqual(graph.header.schemaVersion, irSchemaVersion)
+            XCTAssertEqual(graph.facts.count, 0)
         }
     }
 
@@ -222,7 +339,16 @@ final class FrontendTests: XCTestCase {
     var ir: DecodedIR { Self.ir }
 
     func testHeaderTrailerAndSummary() throws {
-        XCTAssertEqual(ir.header.schemaVersion, 1)
+        // The fixture makes calls, so its stream carries what the index says of them and declares version 2.
+        XCTAssertEqual(ir.header.schemaVersion, irExtendedSchemaVersion)
+        XCTAssertEqual(ir.callOccurrences.count, ir.callSites.count)
+        // No recorded location is a path of this machine: each is relative to the package or absent.
+        for record in ir.callOccurrences {
+            if case .stringValue(let file)? = record["file"] {
+                XCTAssertFalse(file.hasPrefix("/"), file)
+                XCTAssertFalse(file.contains(Self.fixture), file)
+            }
+        }
         XCTAssertEqual(ir.header.language, "swift")
         XCTAssertEqual(ir.header.frontend.name, frontendName)
         XCTAssertEqual(ir.header.frontend.version, frontendVersion)

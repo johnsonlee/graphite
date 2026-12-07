@@ -371,6 +371,23 @@ supplies an inventory in its Graph IR stream (`Chunk.facts`), which then declare
 stream that carries a class constant or a call site's ordinal or origin. An importer that predates version `2`
 refuses the stream.
 
+The Apple frontend supplies one family, `apple:call-occurrence@1`: what the compiler's index says of each call
+the graph holds, one record per `CallSite` node. The index identifies a call by its module, the USRs of the
+calling and the called symbol, and a file, line and UTF-8 column; the `CallSite` node keeps the two symbols as
+descriptors and the line, as before, and its projection is unchanged. The record keeps the rest: `call_site`
+(the node), `module`, `callee_usr`, `caller_usr` (absent for a call at top level), `file`, `line` and
+`utf8_column` (the index's own numbers, 1-based, the column counted in UTF-8 bytes, as 64-bit integers so that
+no coordinate is narrowed; the node's own `line` is the legacy field and is unchanged). `file` is relative to
+the package or the Xcode project's directory; a file outside it, and every file of a build that has no project
+root (an index store read with explicit sources), has no `file` rather than a path of the machine the frontend
+ran on. A record without a `file` holds raw index coordinates only: they are not a portable location, since they
+do not say which file they are in. The family's coverage is
+unknown: the index lists the calls it resolved. A build that reads a call writes the inventory and so declares
+IR schema version 2, which `graphite.jar import` before this change refuses (`IR schema version 2 is not 1`):
+the Apple frontend and the jar are installed as a pair, and a newer frontend with an older jar fails at the
+import instead of saving a graph without the records. A build that reads no call writes the version-1 stream
+every importer reads.
+
 Five definitions are not stored: a reader derives them from what the graph already holds, and their identities
 and roles are stated once in `backend/storage/schema/fact-definitions.txt` and generated for both readers:
 `graphite:enum-declaration@1`, `graphite:class-origin@1`, `graphite:artifact-dependency@1`,

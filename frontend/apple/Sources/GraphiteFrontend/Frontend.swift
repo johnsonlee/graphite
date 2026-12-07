@@ -107,7 +107,7 @@ public struct Frontend {
     }
 
     public func build(to output: URL) throws -> BuildResult {
-        let (storePath, roots, sourceKind, sourcePath) = try resolveInputs()
+        let (storePath, roots, sourceKind, sourcePath, projectRoot) = try resolveInputs()
         let files = try Frontend.sourceFiles(under: roots)
         guard !files.isEmpty else { throw FrontendError.noSources(roots.isEmpty ? sourcePath : roots.joined(separator: ", ")) }
         // The index store covers every language the compiler indexed. The Swift syntax
@@ -149,7 +149,12 @@ public struct Frontend {
         progress(Progress(phase: "demangle", done: model.symbols.count, total: model.symbols.count))
 
         var header = GraphiteIRHeader()
-        header.schemaVersion = irSchemaVersion
+        // A build that read a call records what the index says of it as a fact inventory, and a
+        // stream with an inventory is schema version 2, which an importer older than that
+        // refuses rather than save without the facts. A build without a call has nothing to
+        // record and writes the version-1 stream every importer reads.
+        let recordsCalls = !model.calls.isEmpty
+        header.schemaVersion = recordsCalls ? irExtendedSchemaVersion : irSchemaVersion
         header.language = "swift"
         header.frontend.name = frontendName
         header.frontend.version = frontendVersion
@@ -167,6 +172,7 @@ public struct Frontend {
         }
         let writer = try IRWriter(url: output, header: header)
         let emitter = Emitter(writer: writer, model: model, facts: facts, demangled: demangled)
+        if recordsCalls { emitter.recordCallOccurrences(projectRoot: projectRoot) }
         progress(Progress(phase: "emit", done: 0, total: 1))
         let summary = try emitter.emit(resourceBundles: options.resourceBundles.map { URL(fileURLWithPath: $0) })
         progress(Progress(phase: "emit", done: 1, total: 1))
@@ -176,7 +182,9 @@ public struct Frontend {
         )
     }
 
-    private func resolveInputs() throws -> (store: String, roots: [String], kind: String, path: String) {
+    /// `projectRoot` is the directory a recorded location is relative to: the package, or the
+    /// directory of the Xcode project. An index store read with explicit sources has none.
+    private func resolveInputs() throws -> (store: String, roots: [String], kind: String, path: String, projectRoot: String?) {
         if let package = options.package {
             let root = URL(fileURLWithPath: package).standardizedFileURL.path
             if !options.skipBuild {
@@ -184,7 +192,7 @@ public struct Frontend {
             }
             let store = options.indexStore ?? "\(root)/.build/\(options.configuration)/index/store"
             let roots = options.sources.isEmpty ? try packageSourceFiles(package: root) : options.sources
-            return (store, roots, "swiftpm", root)
+            return (store, roots, "swiftpm", root, root)
         }
         if let path = options.project {
             let project = XcodeProject(path: path)
@@ -194,10 +202,10 @@ public struct Frontend {
             }
             let store = options.indexStore ?? XcodeProject.indexStore(inDerivedData: derivedData)
             let roots = options.sources.isEmpty ? [project.root] : options.sources
-            return (store, roots, project.kind, project.path)
+            return (store, roots, project.kind, project.path, project.root)
         }
         if let store = options.indexStore, !options.sources.isEmpty {
-            return (store, options.sources, "index-store", store)
+            return (store, options.sources, "index-store", store, nil)
         }
         throw FrontendError.noInput
     }

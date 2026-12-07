@@ -356,6 +356,53 @@ class FactInventoriesTest {
         assertEquals(0, FactInventories.derivedFamily(clean, METHOD_ANALYSIS_GAP_IDENTITY)!!.recordsCount)
     }
 
+    /**
+     * The family the Apple frontend writes (`CallOccurrenceFacts.swift`), spelled out here role for role: one record per
+     * call site, the index's USRs and UTF-8 position beside the node. The importer has no code for it and needs none.
+     */
+    @Test
+    fun `the Apple frontend's call occurrences are imported as the definition it writes, absent roles absent`() {
+        val family =
+            FactFamily.newBuilder()
+                .setIdentity(FactIdentity.newBuilder().setNamespace("apple").setName("call-occurrence").setVersion(1))
+                .addRoles(role("call_site", FactType.FACT_TYPE_NODE) { isRequired = true; isKey = true })
+                .addRoles(role("module", FactType.FACT_TYPE_STRING))
+                .addRoles(role("callee_usr", FactType.FACT_TYPE_STRING) { isRequired = true })
+                .addRoles(role("caller_usr", FactType.FACT_TYPE_STRING))
+                .addRoles(role("file", FactType.FACT_TYPE_STRING))
+                // The index's coordinates, 64 bits wide: a value past the 32-bit range is kept, not clamped.
+                .addRoles(role("line", FactType.FACT_TYPE_INT64) { isRequired = true })
+                .addRoles(role("utf8_column", FactType.FACT_TYPE_INT64) { isRequired = true })
+                // A call in a function of a package: everything the index said, the file relative to the package.
+                .addRecords(
+                    record(
+                        0 to node(0),
+                        1 to string("OccurrenceProbe"),
+                        2 to string("s:15OccurrenceProbe0B0V4readySbSSFZ"),
+                        3 to string("s:15OccurrenceProbe0B0V3runSbyFZ"),
+                        4 to string("Sources/OccurrenceProbe/Probe.swift"),
+                        5 to int64(3),
+                        6 to int64(17)))
+                // A top-level Objective-C call in a file outside the project: no module, no caller, no portable file, and
+                // a column no 32-bit integer holds.
+                .addRecords(
+                    record(0 to node(1), 2 to string("c:objc(cs)Probe(cm)read:"), 5 to int64(3), 6 to int64(5_000_000_000L)))
+                .build()
+        val graph = read(stream(IR_EXTENDED_SCHEMA_VERSION, inventory(family)))
+        val rows = FactInventories.rows(FactInventories.storedFamilies(graph).single(), "g")
+        assertEquals(
+            listOf("call_site", "module", "callee_usr", "caller_usr", "file", "line", "utf8_column"), rows[0].keys.toList())
+        assertEquals(mapOf("graphId" to "g", "id" to 1), rows[0]["call_site"])
+        assertEquals(17L, rows[0]["utf8_column"])
+        // What the frontend did not record is not a key, and no value is a path of a machine. Without a file the two
+        // numbers are raw index coordinates, kept exactly.
+        assertEquals(listOf("call_site", "callee_usr", "line", "utf8_column"), rows[1].keys.toList())
+        assertEquals(5_000_000_000L, rows[1]["utf8_column"])
+        assertTrue(rows.none { row -> row.values.any { it is String && it.startsWith("/") } })
+        // The same stream declared as version 1 is refused: an older importer must not save the graph without the records.
+        assertTrue("require schema version 2" in assertFailsWith<IrFormatException> { read(stream(1, inventory(family))) }.message!!)
+    }
+
     @Test
     fun `a version is any unsigned 32-bit number but zero, and a graph that checked its inventory answers from it`() {
         // The upper half of the range, which the binding holds as negative numbers, names versions like any other.
