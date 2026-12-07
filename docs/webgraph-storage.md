@@ -383,17 +383,25 @@ root (an index store read with explicit sources), has no `file` rather than a pa
 ran on. A record without a `file` holds raw index coordinates only: they are not a portable location, since they
 do not say which file they are in. `explicit_arguments` carries ordered references to the argument nodes
 when the frontend matched the call to source syntax. An empty list records a matched zero-argument call.
-An absent field indicates an unmatched call. The family's coverage is unknown: the index lists the calls it resolved. A build that reads a call writes the inventory and so declares
+An absent field indicates an unmatched call. The family's coverage is unknown because the index lists the calls it
+resolved. A build that reads a call writes the inventory and declares
 IR schema version 2, which `graphite.jar import` before this change refuses (`IR schema version 2 is not 1`):
 the Apple frontend and the jar are installed as a pair, and a newer frontend with an older jar fails at the
 import instead of saving a graph without the records. A build that reads no call writes the version-1 stream
 every importer reads.
 
-Five definitions are not stored: a reader derives them from what the graph already holds, and their identities
+Six definitions are not stored: a reader derives them from what the graph already holds, and their identities
 and roles are stated once in `backend/storage/schema/fact-definitions.txt` and generated for both readers:
 `graphite:enum-declaration@1`, `graphite:class-origin@1`, `graphite:artifact-dependency@1`,
-`graphite:analysis-scope@1` and `graphite:method-analysis-gap@1`. A stored family cannot take one of those
-identities. Their coverage is always unknown: no graph records whether its metadata is all its input held.
+`graphite:analysis-scope@1`, `graphite:method-analysis-gap@1` and `graphite:synthetic-identity@1`. A stored
+family cannot take one of those identities. Their coverage is always unknown: no graph records whether its
+metadata is all its input held.
+
+`graphite:synthetic-identity@1` is the metadata's synthetic identity section, which until it existed only the
+JVM reader could read: one record per fingerprinted member, the member key as stored and the 128-bit
+fingerprint as 32 lower-case hexadecimal digits, as `Graph.syntheticIdentity` answers. The section's layout
+and the writer are unchanged. The Rust reader keeps the section's entries as the file holds them (20 bytes
+each) and decodes them only when the definition is read.
 
 `facts(namespace, name, version)` reads a definition in both Cypher engines. It returns one map per selected
 graph, in selection order: `{graphId, coverage, records}`, where `coverage` is `COMPLETE` (the producer claimed

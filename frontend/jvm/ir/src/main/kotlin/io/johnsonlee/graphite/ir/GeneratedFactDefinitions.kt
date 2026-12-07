@@ -165,6 +165,25 @@ internal val METHOD_ANALYSIS_GAP_ROLES: List<FactRole> =
             .setType(FactType.FACT_TYPE_STRING)
             .build())
 
+/** The identity of `graphite:synthetic-identity@1`. */
+internal val SYNTHETIC_IDENTITY_IDENTITY: FactIdentity =
+    FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE).setName("synthetic-identity").setVersion(1).build()
+
+/** The roles of `graphite:synthetic-identity@1`, in order. */
+internal val SYNTHETIC_IDENTITY_ROLES: List<FactRole> =
+    listOf(
+        FactRole.newBuilder()
+            .setName("member")
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRequired(true)
+            .setIsKey(true)
+            .build(),
+        FactRole.newBuilder()
+            .setName("identity")
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRequired(true)
+            .build())
+
 /** Every definition a reader derives from a graph's metadata: none of them is stored as a family. */
 internal val DERIVED_IDENTITIES: Set<FactIdentity> =
     setOf(
@@ -172,4 +191,5 @@ internal val DERIVED_IDENTITIES: Set<FactIdentity> =
         CLASS_ORIGIN_IDENTITY,
         ARTIFACT_DEPENDENCY_IDENTITY,
         ANALYSIS_SCOPE_IDENTITY,
-        METHOD_ANALYSIS_GAP_IDENTITY)
+        METHOD_ANALYSIS_GAP_IDENTITY,
+        SYNTHETIC_IDENTITY_IDENTITY)

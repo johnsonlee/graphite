@@ -29,7 +29,7 @@ use wire::fact_value::Value as V;
 mod derived;
 pub(crate) use derived::{
     analysis_scope_family, artifact_dependency_family, class_origin_family, enum_family,
-    method_analysis_gap_family,
+    method_analysis_gap_family, synthetic_identity_family,
 };
 use wire::{
     FactCoverage, FactFamily, FactIdentity, FactInventory, FactRecord, FactType, FactValue,

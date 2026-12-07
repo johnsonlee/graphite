@@ -1350,6 +1350,9 @@ impl Graph {
         } else if id == crate::facts::ARTIFACT_DEPENDENCY {
             let dependencies = self.metadata.artifact_dependencies.iter();
             Some(dependencies.map(|(_, targets)| targets.len()).sum())
+        } else if id == crate::facts::SYNTHETIC_IDENTITY {
+            let entries = self.metadata.synthetic_identities.len();
+            Some(entries / crate::metadata::SYNTHETIC_IDENTITY_ENTRY)
         } else if id == crate::facts::ANALYSIS_SCOPE || id == crate::facts::METHOD_ANALYSIS_GAP {
             // Evidence that does not read builds nothing here; `fact_family` reports it.
             let evidence = self
@@ -1407,6 +1410,28 @@ impl Graph {
                         .map(|&(to, weight)| (self.str(*from), self.str(to), weight))
                 },
             ));
+            return Ok(Some(std::borrow::Cow::Owned(family)));
+        }
+        if id == crate::facts::SYNTHETIC_IDENTITY {
+            // Decoded here and nowhere else: the load copied the entries without reading them.
+            let (entries, _) = self
+                .metadata
+                .synthetic_identities
+                .as_chunks::<{ crate::metadata::SYNTHETIC_IDENTITY_ENTRY }>();
+            let entries = entries
+                .iter()
+                .map(|entry| {
+                    let member = u32::from_be_bytes([entry[0], entry[1], entry[2], entry[3]]);
+                    ((member as usize) < self.strings.len())
+                        .then(|| (self.str(member), &entry[4..]))
+                        .ok_or_else(|| {
+                            crate::facts::FactError(format!(
+                                "synthetic identity names string {member}, which graph.strings does not hold"
+                            ))
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let family = crate::facts::synthetic_identity_family(entries.into_iter());
             return Ok(Some(std::borrow::Cow::Owned(family)));
         }
         if id == crate::facts::ANALYSIS_SCOPE || id == crate::facts::METHOD_ANALYSIS_GAP {

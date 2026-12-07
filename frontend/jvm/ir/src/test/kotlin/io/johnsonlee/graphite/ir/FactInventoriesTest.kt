@@ -404,6 +404,36 @@ class FactInventoriesTest {
     }
 
     @Test
+    fun `the synthetic identities are a family from the metadata that holds them, as the accessor answers them`() {
+        // U+10000 is two UTF-16 units starting 0xD800, so it sorts before U+FF5E here and must in the Rust reader too.
+        val identities =
+            mapOf(
+                "shop.Cart.lambda\$run\$0(int)" to "000102030405060708090a0b0c0d0e0f",
+                "shop.～" to "abababababababababababababababab",
+                "shop.𐀀" to "000102030405060708090a0b0c0d0e0f")
+        val builder = DefaultGraph.Builder()
+        for ((member, identity) in identities) builder.addSyntheticIdentity(member, identity)
+        val graph = builder.build()
+        val family = FactInventories.derivedFamily(graph, SYNTHETIC_IDENTITY_IDENTITY)!!
+        assertEquals(
+            listOf(
+                mapOf("member" to "shop.Cart.lambda\$run\$0(int)", "identity" to "000102030405060708090a0b0c0d0e0f"),
+                mapOf("member" to "shop.𐀀", "identity" to "000102030405060708090a0b0c0d0e0f"),
+                mapOf("member" to "shop.～", "identity" to "abababababababababababababababab")),
+            FactInventories.rows(family, "g"))
+        // Each record is what the accessor answers for that member, and the count is the accessor's.
+        for (row in FactInventories.rows(family, "g")) assertEquals(graph.syntheticIdentity(row["member"] as String), row["identity"])
+        assertEquals(3, FactInventories.derivedRecordCount(graph, SYNTHETIC_IDENTITY_IDENTITY))
+        assertEquals(FactCoverage.FACT_COVERAGE_UNKNOWN, family.coverage)
+        // A graph whose producer fingerprinted nothing holds the definition and no record.
+        val bare = DefaultGraph.Builder().build()
+        assertEquals(0, FactInventories.derivedFamily(bare, SYNTHETIC_IDENTITY_IDENTITY)!!.recordsCount)
+        assertEquals(0, FactInventories.derivedRecordCount(bare, SYNTHETIC_IDENTITY_IDENTITY))
+        assertTrue(
+            "cannot be stored as a family" in refused(inventory(requests().toBuilder().setIdentity(SYNTHETIC_IDENTITY_IDENTITY).build())))
+    }
+
+    @Test
     fun `a version is any unsigned 32-bit number but zero, and a graph that checked its inventory answers from it`() {
         // The upper half of the range, which the binding holds as negative numbers, names versions like any other.
         for (bits in listOf(Int.MAX_VALUE, Int.MIN_VALUE, -1)) {

@@ -71,3 +71,14 @@ definition graphite method-analysis-gap 1
 role method string required key
 role status string required
 role message string
+
+# The stable identities a graph recorded for compiler-numbered synthetic members: its
+# metadata's synthetic identities, as `Graph.syntheticIdentity` answers them. `member` is the
+# producer's key, exactly as stored: a class name or a method signature without its return type,
+# so it is a name to look up, not a complete method identity. `identity` is the 128-bit
+# fingerprint as 32 lower-case hexadecimal digits. Only a member the producer fingerprinted is
+# listed; a graph whose producer records none has no record, which says nothing about whether
+# its input held synthetic members.
+definition graphite synthetic-identity 1
+role member string required key
+role identity string required

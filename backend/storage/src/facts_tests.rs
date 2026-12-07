@@ -332,3 +332,44 @@ fn the_completeness_evidence_gives_its_scope_and_its_recorded_exceptions_as_reco
     }
     assert!(absent.iter().all(|family| family.records.is_empty()));
 }
+
+/// The synthetic identities as the metadata section holds them: the member as stored, the
+/// fingerprint as the JVM accessor spells it, in the JVM reader's member order.
+#[test]
+fn the_synthetic_identities_are_the_recorded_members_and_fingerprints() {
+    let low: Vec<u8> = (0..16).collect();
+    let high = [0xABu8; 16];
+    let replaced = [0x01u8; 16];
+    // U+10000 is two UTF-16 units starting 0xD800, so the JVM orders it before U+FF5E.
+    let family = synthetic_identity_family(
+        [
+            ("shop.Cart.lambda$run$0(int)", replaced.as_slice()),
+            ("shop.\u{FF5E}", high.as_slice()),
+            ("shop.\u{10000}", low.as_slice()),
+            // A member listed twice answers with its last entry, as the JVM reader's map does.
+            ("shop.Cart.lambda$run$0(int)", low.as_slice()),
+        ]
+        .into_iter(),
+    );
+    assert_eq!(
+        shown(&family),
+        [
+            "member=shop.Cart.lambda$run$0(int) identity=000102030405060708090a0b0c0d0e0f",
+            "member=shop.\u{10000} identity=000102030405060708090a0b0c0d0e0f",
+            "member=shop.\u{FF5E} identity=abababababababababababababababab",
+        ]
+    );
+    let none = synthetic_identity_family(std::iter::empty());
+    assert!(none.records.is_empty());
+    for family in [&family, &none] {
+        // A producer that fingerprints nothing lists nothing: no claim either way.
+        assert_eq!(family.coverage, FactCoverage::Unknown as i32);
+        let refused = read(&inventory(family.clone()).encode_to_vec()).unwrap_err();
+        assert!(
+            refused
+                .0
+                .contains("is derived from the graph's metadata and cannot be stored"),
+            "{refused}"
+        );
+    }
+}

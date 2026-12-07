@@ -380,6 +380,34 @@ fn the_completeness_evidence_is_read_as_recorded_and_its_absence_is_not_an_answe
     );
 }
 
+/// The synthetic identities a graph's metadata records are read as recorded: `facts-graph`
+/// holds two, written by the JVM writer; `importer-graph`, whose producer fingerprints
+/// nothing, holds the definition and no record, which is not "no synthetic member".
+#[test]
+fn the_synthetic_identities_a_graph_recorded_are_read_as_recorded() {
+    let with = executor(&[("g", &fixture("facts-graph"))]);
+    let without = executor(&[("g", &fixture("importer-graph"))]);
+    assert_eq!(
+        rows(
+            &with,
+            "UNWIND facts('graphite', 'synthetic-identity', 1) AS g UNWIND g.records AS r \
+             RETURN g.coverage AS coverage, r.member AS member, r.identity AS identity"
+        ),
+        [
+            "coverage='UNKNOWN' member='shop.Cart$1' identity='abababababababababababababababab'",
+            "coverage='UNKNOWN' member='shop.Cart.lambda$run$0(int)' \
+             identity='000102030405060708090a0b0c0d0e0f'",
+        ]
+    );
+    assert_eq!(
+        rows(
+            &without,
+            &format!("UNWIND facts('graphite', 'synthetic-identity', 1) {STATES}")
+        ),
+        ["graph='g' coverage='UNKNOWN' n=0"]
+    );
+}
+
 /// The smallest work budget under which `query` answers.
 fn smallest_budget(graph: &Arc<Graph>, query: &str) -> u64 {
     (1..10_000)
@@ -415,6 +443,8 @@ fn a_derived_family_is_charged_for_its_source_before_it_is_built() {
         (&legacy, "enum-declaration", 0),
         (&facts, "enum-declaration", 2),
         (&facts, "class-origin", 0),
+        (&facts, "synthetic-identity", 2),
+        (&legacy, "synthetic-identity", 0),
     ] {
         let id = identity("graphite", name);
         assert_eq!(graph.derived_fact_records(&id), Some(records), "{name}");

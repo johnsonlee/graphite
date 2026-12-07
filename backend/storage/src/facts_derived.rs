@@ -5,8 +5,8 @@ use super::wire::{
 };
 use super::{
     analysis_scope_roles, artifact_dependency_roles, class_origin_roles, enum_declaration_roles,
-    method_analysis_gap_roles, FactError, Identity, ANALYSIS_SCOPE, ARTIFACT_DEPENDENCY,
-    CLASS_ORIGIN, ENUM_DECLARATION, METHOD_ANALYSIS_GAP,
+    method_analysis_gap_roles, synthetic_identity_roles, FactError, Identity, ANALYSIS_SCOPE,
+    ARTIFACT_DEPENDENCY, CLASS_ORIGIN, ENUM_DECLARATION, METHOD_ANALYSIS_GAP, SYNTHETIC_IDENTITY,
 };
 use crate::completeness::Scope;
 use crate::node::AnyValue;
@@ -174,6 +174,31 @@ pub(crate) fn method_analysis_gap_family<'a>(
         })
         .collect();
     derived(METHOD_ANALYSIS_GAP, method_analysis_gap_roles(), records)
+}
+
+/// The synthetic identities the metadata records: `(member, fingerprint bytes)`, one per member
+/// (the last entry of a member is the one the JVM reader answers with), in member order. The
+/// member is the producer's key as stored and the identity its fingerprint as lower-case
+/// hexadecimal digits, which is how `Graph.syntheticIdentity` spells it.
+pub(crate) fn synthetic_identity_family<'a>(
+    entries: impl Iterator<Item = (&'a str, &'a [u8])>,
+) -> FactFamily {
+    let identities: BTreeMap<Vec<u16>, (&str, &[u8])> = entries
+        .map(|(member, fingerprint)| (utf16(member), (member, fingerprint)))
+        .collect();
+    let records = identities
+        .into_values()
+        .map(|(member, fingerprint)| {
+            let hex: String = fingerprint.iter().map(|b| format!("{b:02x}")).collect();
+            FactRecord {
+                fields: vec![
+                    field(0, Value::StringValue(member.into())),
+                    field(1, Value::StringValue(hex)),
+                ],
+            }
+        })
+        .collect();
+    derived(SYNTHETIC_IDENTITY, synthetic_identity_roles(), records)
 }
 
 fn field(role: u32, value: Value) -> FactField {

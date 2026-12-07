@@ -106,12 +106,19 @@ class FactGraphFixtureTest {
 
     private val fixtures = mapOf("facts-graph" to inventory("key"), "facts-graph-other" to inventory("other"))
 
+    /** A lambda and an anonymous class, the two kinds of member a producer fingerprints. */
+    private val syntheticIdentities =
+        mapOf(
+            "shop.Cart.lambda\$run\$0(int)" to "000102030405060708090a0b0c0d0e0f",
+            "shop.Cart\$1" to "abababababababababababababababab")
+
     private fun graph(inventory: FactInventory): Graph {
         val builder = DefaultGraph.Builder()
         builder.addNode(IntConstant(NodeId(1), 7))
         builder.addNode(IntConstant(NodeId(2), 8))
         builder.addEnumValues("shop.Method", "card", emptyList())
         builder.addEnumValues("shop.Method", "applePay", listOf(1))
+        for ((member, identity) in syntheticIdentities) builder.addSyntheticIdentity(member, identity)
         builder.setFactInventory(inventory.toByteArray())
         return builder.build()
     }
@@ -144,6 +151,7 @@ class FactGraphFixtureTest {
             assertEquals(inventory, (loaded as CheckedFactInventorySource).checkedFactInventory(), "$dir $mode")
             assertEquals(listOf(7, 8), listOf(1, 2).map { (loaded.node(NodeId(it)) as IntConstant).value }, "$dir $mode")
             assertEquals(listOf(1), loaded.enumValues("shop.Method", "applePay"), "$dir $mode")
+            assertEquals(syntheticIdentities, loaded.syntheticIdentities().toMap(), "$dir $mode")
         } finally {
             (loaded as? AutoCloseable)?.close()
         }

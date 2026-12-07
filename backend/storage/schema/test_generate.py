@@ -443,15 +443,17 @@ class FactDefinitions(unittest.TestCase):
         rust, kotlin = outputs()[generate.RUST_FACTS], outputs()[generate.KOTLIN_FACTS]
         for constant, name in (("ENUM_DECLARATION", "enum-declaration"), ("CLASS_ORIGIN", "class-origin"),
                                ("ARTIFACT_DEPENDENCY", "artifact-dependency"), ("ANALYSIS_SCOPE", "analysis-scope"),
-                               ("METHOD_ANALYSIS_GAP", "method-analysis-gap")):
+                               ("METHOD_ANALYSIS_GAP", "method-analysis-gap"),
+                               ("SYNTHETIC_IDENTITY", "synthetic-identity")):
             self.assertIn(f'pub const {constant}: Identity<\'static> = ("graphite", "{name}", 1);', rust)
             self.assertIn(f"{constant}_IDENTITY: FactIdentity =\n    FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE)"
                           f'.setName("{name}").setVersion(1).build()', kotlin)
         self.assertIn('private const val NAMESPACE_GRAPHITE = "graphite"\n', kotlin)
-        self.assertIn("[ENUM_DECLARATION, CLASS_ORIGIN, ARTIFACT_DEPENDENCY, ANALYSIS_SCOPE, METHOD_ANALYSIS_GAP];", rust)
+        self.assertIn("[ENUM_DECLARATION, CLASS_ORIGIN, ARTIFACT_DEPENDENCY, ANALYSIS_SCOPE, METHOD_ANALYSIS_GAP, "
+                      "SYNTHETIC_IDENTITY];", rust)
         self.assertIn("setOf(\n        ENUM_DECLARATION_IDENTITY,\n        CLASS_ORIGIN_IDENTITY,\n        ARTIFACT_DEPENDENCY_IDENTITY,\n"
-                      "        ANALYSIS_SCOPE_IDENTITY,\n        METHOD_ANALYSIS_GAP_IDENTITY)", kotlin)
-        # Every role of the five definitions in order, written out by hand. The enum declaration's are what both readers
+                      "        ANALYSIS_SCOPE_IDENTITY,\n        METHOD_ANALYSIS_GAP_IDENTITY,\n        SYNTHETIC_IDENTITY_IDENTITY)", kotlin)
+        # Every role of the six definitions in order, written out by hand. The enum declaration's are what both readers
         # answered before the definition was generated: class and name as required string keys, values as a required,
         # repeated, ordered free value. The scope's lists are required and ordered; its digest and budget are optional.
         key, required, strings = {"required", "key"}, {"required"}, {"repeated", "ordered", "required"}
@@ -466,7 +468,8 @@ class FactDefinitions(unittest.TestCase):
                     ("dependency_packages", "String", "STRING", strings), ("dependency_reachable", "Int32", "INT32", set()),
                     ("dependency_roots", "String", "STRING", strings),
                     ("method", "String", "STRING", key), ("status", "String", "STRING", required),
-                    ("message", "String", "STRING", set())]
+                    ("message", "String", "STRING", set()),
+                    ("member", "String", "STRING", key), ("identity", "String", "STRING", required)]
         rust_roles, kotlin_roles = rust.split("wire::FactRole {")[1:], kotlin.split("FactRole.newBuilder()")[1:]
         self.assertEqual(len(rust_roles), len(expected))
         self.assertEqual(len(kotlin_roles), len(expected))
@@ -493,7 +496,7 @@ class FactDefinitions(unittest.TestCase):
 
         refused("a key is required and not repeated", FACTS + "role other string key\n")
         refused("only a repeated role is ordered or unique", FACTS + "role other string ordered\n")
-        refused("a role and each of its flags is stated once", FACTS + "role method string\n")
+        refused("a role and each of its flags is stated once", FACTS + "role member string\n")
         refused("a role and each of its flags is stated once", FACTS + "role other string required required\n")
         refused("not a line of a fact definition", FACTS + "role other text\n")
         refused("not a line of a fact definition", "role class string\n")

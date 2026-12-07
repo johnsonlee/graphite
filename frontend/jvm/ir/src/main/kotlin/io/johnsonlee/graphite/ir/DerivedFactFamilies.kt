@@ -29,6 +29,7 @@ internal object DerivedFactFamilies {
             ARTIFACT_DEPENDENCY_IDENTITY -> artifactDependencies(graph)
             ANALYSIS_SCOPE_IDENTITY -> analysisScope(graph)
             METHOD_ANALYSIS_GAP_IDENTITY -> methodAnalysisGaps(graph)
+            SYNTHETIC_IDENTITY_IDENTITY -> syntheticIdentities(graph)
             else -> null
         }
 
@@ -40,6 +41,7 @@ internal object DerivedFactFamilies {
             ARTIFACT_DEPENDENCY_IDENTITY -> graph.artifactDependencies().values.sumOf { it.size }
             ANALYSIS_SCOPE_IDENTITY -> if (graph.analysisCompleteness() == null) 0 else 1
             METHOD_ANALYSIS_GAP_IDENTITY -> graph.analysisCompleteness()?.methods.orEmpty().size
+            SYNTHETIC_IDENTITY_IDENTITY -> graph.syntheticIdentities().size
             else -> null
         }
 
@@ -122,6 +124,15 @@ internal object DerivedFactFamilies {
                 targets.toSortedMap().map { (to, weight) -> record(from, to, weight) }
             }
         return family(ARTIFACT_DEPENDENCY_IDENTITY, ARTIFACT_DEPENDENCY_ROLES, records)
+    }
+
+    /**
+     * The stable identities [graph] recorded for synthetic members ([Graph.syntheticIdentities]), in member order: the
+     * member key and the fingerprint, each as that accessor answers it.
+     */
+    private fun syntheticIdentities(graph: Graph): FactFamily {
+        val records = graph.syntheticIdentities().toSortedMap().map { (member, identity) -> record(member, identity) }
+        return family(SYNTHETIC_IDENTITY_IDENTITY, SYNTHETIC_IDENTITY_ROLES, records)
     }
 
     private fun family(identity: FactIdentity, roles: List<FactRole>, records: List<FactRecord>): FactFamily =
