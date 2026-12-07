@@ -343,13 +343,11 @@ data class GraphMetadata(
     /** Stable identities of synthetic members, see [io.johnsonlee.graphite.graph.Graph.syntheticIdentities]. */
     val syntheticIdentities: Map<String, String> = emptyMap(),
     /** SHA-256 of the `graph.callsite-ordinals` entries this metadata was written with, from its last section; load side only. */
-    val callSiteOrdinalDigest: ByteArray? = null,
-    /**
-     * The graph's serialized fact inventory ([io.johnsonlee.graphite.graph.FactInventorySource]), or null. A
-     * metadata that holds one is written as format [NodeSerializer.FACT_INVENTORY_METADATA_VERSION], which earlier readers refuse.
-     */
-    val factInventory: ByteArray? = null
-)
+    val callSiteOrdinalDigest: ByteArray? = null
+) {
+    /** The serialized inventory travels with the storage metadata without changing its public constructor or copy API. */
+    internal var factInventory: ByteArray? = null
+}
 
 /**
  * The synthetic identity section as read: [records] holds `count` records of a string table index and a raw fingerprint, decoded into a map

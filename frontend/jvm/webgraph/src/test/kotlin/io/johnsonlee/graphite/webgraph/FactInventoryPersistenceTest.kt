@@ -143,7 +143,7 @@ class FactInventoryPersistenceTest {
         given.fill(0)
         assertContentEquals(inventory(1), stored(built))
         // The writer holds the block to the same rule the reader does: a metadata of format 4 has an inventory.
-        val metadata = GraphStore.collectMetadata(built).copy(factInventory = ByteArray(0))
+        val metadata = GraphStore.collectMetadata(built).also { it.factInventory = ByteArray(0) }
         val strings = StringTable.build(listOf("x"), root.resolve("strings").also(Files::createDirectories))
         assertFailsWith<IllegalArgumentException> { writeGraphMetadata(metadata, DataOutputStream(ByteArrayOutputStream()), strings) }
     }

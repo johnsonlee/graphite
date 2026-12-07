@@ -204,6 +204,7 @@ internal fun readGraphMetadataOptionalSections(dis: DataInput, strings: StringTa
             }
     }
     return metadata.copy(branchDefinitionDigest = digest, syntheticIdentities = identities, callSiteOrdinalDigest = ordinalBinding)
+        .also { it.factInventory = metadata.factInventory }
 }
 
 private fun readTrailerDigest(dis: DataInput): ByteArray? =
@@ -365,8 +366,7 @@ internal fun readGraphMetadata(dis: DataInput, strings: StringTable): GraphMetad
         classOrigins,
         artifactDependencies,
         memberAnnotations,
-        branchScopes,
-        factInventory = factInventory)
+        branchScopes).also { it.factInventory = factInventory }
 }
 
 /**

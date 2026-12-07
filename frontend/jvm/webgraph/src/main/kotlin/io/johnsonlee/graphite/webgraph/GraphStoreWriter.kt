@@ -16,9 +16,9 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.HexFormat
 
-/** The collected metadata with the save's checked inventory; a graph without one keeps the metadata it collected. */
+/** Attach the checked inventory to newly collected storage metadata. */
 private fun withFactInventory(metadata: GraphMetadata, factInventory: ByteArray?): GraphMetadata =
-    if (factInventory == null) metadata else metadata.copy(factInventory = factInventory)
+    metadata.also { it.factInventory = factInventory }
 
 internal fun saveGraphFiles(
     graph: Graph,
