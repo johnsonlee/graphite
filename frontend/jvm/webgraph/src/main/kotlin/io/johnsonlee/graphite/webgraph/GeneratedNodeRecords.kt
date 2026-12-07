@@ -47,10 +47,10 @@ internal val REQUIRED_GRAPH_FILES: List<String> = listOf(
 internal const val BASE_NODE_FORMAT: Int = 3
 
 /** The newest node format this build reads: the one that introduced the last kind. */
-internal const val NEWEST_NODE_FORMAT: Int = 3
+internal const val NEWEST_NODE_FORMAT: Int = 4
 
 /** The node format that introduced each tag's kind (the `format` lines). */
-private val NODE_FORMAT_BY_TAG: IntArray = intArrayOf(3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3)
+private val NODE_FORMAT_BY_TAG: IntArray = intArrayOf(3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4)
 
 /**
  * The node format of a graph that holds [counts] nodes of each tag: the newest among the kinds it holds. A reader refuses

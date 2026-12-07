@@ -1,0 +1,211 @@
+use super::wire::fact_value::Value;
+use super::wire::{
+    FactCoverage, FactEnumRef, FactFamily, FactField, FactIdentity, FactList, FactRecord, FactRole,
+    FactValue,
+};
+use super::{
+    analysis_scope_roles, artifact_dependency_roles, class_origin_roles, enum_declaration_roles,
+    method_analysis_gap_roles, FactError, Identity, ANALYSIS_SCOPE, ARTIFACT_DEPENDENCY,
+    CLASS_ORIGIN, ENUM_DECLARATION, METHOD_ANALYSIS_GAP,
+};
+use crate::completeness::Scope;
+use crate::node::AnyValue;
+use crate::Graph;
+use std::collections::BTreeMap;
+
+pub(crate) fn enum_family<'a>(
+    graph: &Graph,
+    entries: impl Iterator<Item = (&'a str, &'a [AnyValue])>,
+) -> Result<FactFamily, FactError> {
+    let mut entries: Vec<_> = entries.collect();
+    // Match the JVM metadata adapter's key ordering, including non-BMP identifiers.
+    entries.sort_unstable_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+    let records = entries
+        .into_iter()
+        .map(|(key, values)| {
+            let (class, name) = key
+                .rsplit_once('#')
+                .ok_or_else(|| FactError(format!("invalid enum declaration key {key:?}")))?;
+            Ok(FactRecord {
+                fields: vec![
+                    field(0, Value::StringValue(class.into())),
+                    field(1, Value::StringValue(name.into())),
+                    field(
+                        2,
+                        Value::ListValue(FactList {
+                            values: arguments(graph, values),
+                        }),
+                    ),
+                ],
+            })
+        })
+        .collect::<Result<_, FactError>>()?;
+    Ok(derived(ENUM_DECLARATION, enum_declaration_roles(), records))
+}
+
+/// A family this reader derives from the graph's metadata. Its definition is
+/// `schema/fact-definitions.txt`'s, and each adapter builds its records in that role order.
+/// No graph records whether its metadata is all its input held, so the coverage is unknown.
+fn derived(id: Identity<'_>, roles: Vec<FactRole>, records: Vec<FactRecord>) -> FactFamily {
+    FactFamily {
+        identity: Some(FactIdentity {
+            namespace: id.0.into(),
+            name: id.1.into(),
+            version: id.2,
+        }),
+        roles,
+        coverage: FactCoverage::Unknown as i32,
+        records,
+        ..Default::default()
+    }
+}
+
+/// A recorded artifact dependency: source key, target key, weight.
+type Dependency<'a> = (&'a str, &'a str, i32);
+/// Its two keys, as [`utf16`] orders them.
+type DependencyKey = (Vec<u16>, Vec<u16>);
+
+/// A key as the JVM reader's sorted maps order it: by UTF-16 code unit.
+fn utf16(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
+
+/// The origin of each class, as the metadata stores the strings: `(class, origin)`, one per
+/// class (the last entry of a class is the one every reader answers with), in class order.
+pub(crate) fn class_origin_family<'a>(
+    entries: impl Iterator<Item = (&'a str, &'a str)>,
+) -> FactFamily {
+    let origins: BTreeMap<Vec<u16>, (&str, &str)> = entries
+        .map(|(class, origin)| (utf16(class), (class, origin)))
+        .collect();
+    let records = origins
+        .into_values()
+        .map(|(class, origin)| FactRecord {
+            fields: vec![
+                field(0, Value::StringValue(class.into())),
+                field(1, Value::StringValue(origin.into())),
+            ],
+        })
+        .collect();
+    derived(CLASS_ORIGIN, class_origin_roles(), records)
+}
+
+/// The artifact dependencies the metadata records, field for field: `(source key, target key,
+/// weight)`, one per pair, by source key and then target key. The keys are the producer's own,
+/// not class origins, and the weight is the producer's count (`schema/fact-definitions.txt`).
+pub(crate) fn artifact_dependency_family<'a>(
+    entries: impl Iterator<Item = Dependency<'a>>,
+) -> FactFamily {
+    // One record per pair of keys: a pair the metadata lists twice keeps its last weight.
+    let dependencies: BTreeMap<DependencyKey, Dependency<'_>> = entries
+        .map(|(from, to, weight)| ((utf16(from), utf16(to)), (from, to, weight)))
+        .collect();
+    let records = dependencies
+        .into_values()
+        .map(|(from, to, weight)| FactRecord {
+            fields: vec![
+                field(0, Value::StringValue(from.into())),
+                field(1, Value::StringValue(to.into())),
+                field(2, Value::Int32Value(weight)),
+            ],
+        })
+        .collect();
+    derived(ARTIFACT_DEPENDENCY, artifact_dependency_roles(), records)
+}
+
+/// The scope the completeness evidence is relative to, field for field: one record when the
+/// graph holds the evidence, none when it does not. A field the build had no value for is
+/// left out of the record.
+pub(crate) fn analysis_scope_family(scope: Option<&Scope>) -> FactFamily {
+    let strings = |values: &[String]| {
+        Value::ListValue(FactList {
+            values: values
+                .iter()
+                .map(|text| FactValue {
+                    value: Some(Value::StringValue(text.clone())),
+                })
+                .collect(),
+        })
+    };
+    let records = scope
+        .map(|scope| {
+            let sha256 = scope.android_platform_sha256.clone();
+            let fields = [
+                Some(field(0, strings(&scope.include_packages))),
+                Some(field(1, strings(&scope.exclude_packages))),
+                Some(field(2, Value::BoolValue(scope.include_libraries))),
+                Some(field(3, strings(&scope.library_filters))),
+                sha256.map(|digest| field(4, Value::StringValue(digest))),
+                Some(field(5, strings(&scope.dependency_artifacts))),
+                Some(field(6, strings(&scope.dependency_packages))),
+                scope
+                    .dependency_reachable
+                    .map(|budget| field(7, Value::Int32Value(budget))),
+                Some(field(8, strings(&scope.dependency_roots))),
+            ];
+            FactRecord {
+                fields: fields.into_iter().flatten().collect(),
+            }
+        })
+        .into_iter()
+        .collect();
+    derived(ANALYSIS_SCOPE, analysis_scope_roles(), records)
+}
+
+/// The methods the completeness evidence records with a status other than `ANALYZED`, as it
+/// records them: `(identity, status, message)`, in identity order. The status is the
+/// evidence's name for it and is passed on unread.
+pub(crate) fn method_analysis_gap_family<'a>(
+    methods: impl Iterator<Item = (&'a str, &'a str, Option<&'a str>)>,
+) -> FactFamily {
+    let mut methods: Vec<_> = methods.collect();
+    methods.sort_unstable_by_key(|(identity, _, _)| utf16(identity));
+    let records = methods
+        .into_iter()
+        .map(|(identity, status, message)| {
+            let fields = [
+                Some(field(0, Value::StringValue(identity.into()))),
+                Some(field(1, Value::StringValue(status.into()))),
+                message.map(|text| field(2, Value::StringValue(text.into()))),
+            ];
+            FactRecord {
+                fields: fields.into_iter().flatten().collect(),
+            }
+        })
+        .collect();
+    derived(METHOD_ANALYSIS_GAP, method_analysis_gap_roles(), records)
+}
+
+fn field(role: u32, value: Value) -> FactField {
+    FactField {
+        role,
+        value: Some(FactValue { value: Some(value) }),
+    }
+}
+
+fn arguments(graph: &Graph, values: &[AnyValue]) -> Vec<FactValue> {
+    values
+        .iter()
+        .map(|v| FactValue {
+            value: Some(match v {
+                AnyValue::Int(v) => Value::Int32Value(*v),
+                AnyValue::Long(v) => Value::Int64Value(*v),
+                AnyValue::Str(id) => Value::StringValue(graph.str(*id).into()),
+                AnyValue::Float(v) => Value::Float32Value(*v),
+                AnyValue::Double(v) => Value::Float64Value(*v),
+                AnyValue::Bool(v) => Value::BoolValue(*v),
+                AnyValue::Null => Value::NullValue(0),
+                AnyValue::EnumRef {
+                    enum_class,
+                    enum_name,
+                } => Value::EnumRefValue(FactEnumRef {
+                    enum_class: graph.str(*enum_class).into(),
+                    enum_name: graph.str(*enum_name).into(),
+                }),
+                AnyValue::List(elements) => Value::ListValue(FactList {
+                    values: arguments(graph, elements),
+                }),
+            }),
+        })
+        .collect()
+}

@@ -8,10 +8,27 @@ import io.johnsonlee.graphite.graph.ClassOverview
 import io.johnsonlee.graphite.graph.DeclaredTypeBinding
 import io.johnsonlee.graphite.graph.DeclaredTypeTable
 import io.johnsonlee.graphite.graph.EnumValueIndexSource
+import io.johnsonlee.graphite.graph.FactInventorySource
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.ir.CheckedFactInventorySource
+import io.johnsonlee.graphite.ir.FactInventories
+import io.johnsonlee.graphite.ir.v1.FactInventory
 import io.johnsonlee.graphite.input.ResourceAccessor
 
-internal abstract class MappedGraphMetadataProcessor(protected val context: MappedGraphContext) : Graph, EnumValueIndexSource {
+internal abstract class MappedGraphMetadataProcessor(protected val context: MappedGraphContext) :
+    Graph, EnumValueIndexSource, FactInventorySource, CheckedFactInventorySource {
+    // Read with the metadata, on first use: a graph without an inventory, and a query that asks for none, pay nothing.
+    override fun factInventory(): ByteArray? = context.metadata.value.factInventory?.copyOf()
+
+    // Parsed and checked against this graph's nodes once. The load asks for it when the metadata's header says the graph
+    // holds an inventory (format 4), so such a graph fails to open rather than to answer; any other graph's metadata stays
+    // unread until something needs it.
+    private val checkedFacts = lazy {
+        context.metadata.value.factInventory?.let { bytes -> FactInventories.parse(bytes) { id -> node(NodeId(id)) != null } }
+    }
+
+    override fun checkedFactInventory(): FactInventory? = checkedFacts.value
+
     override val resources: ResourceAccessor
         get() = context.resources
 

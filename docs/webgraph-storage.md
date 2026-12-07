@@ -41,7 +41,17 @@ produces (`REQUIRED_FILES` in both readers: `forward.graph`, `forward.offsets`,
 boundary, down to its header, fails instead of certifying the files it still names. Both
 readers check the seal and every listed file's presence and size before decoding, refuse a
 later storage format by name, and treat a directory without a manifest as a graph written
-before it. Files derived after
+before it. A graph saved by `graphite.jar import` carries one more attribute,
+`@import-header`: the portable part of the header of the Graph IR stream it was imported
+from, as a `Header` message of `ir/graphite_ir.proto`, serialized and Base64 on one line.
+It holds the schema version, the language, the frontend's name and version, the input's
+kind and digest and the `source_dataflow` option, each as the frontend wrote it and present
+only where the frontend set it; the input's path and every other option are left out,
+because the frontend records paths of the machine it ran on there. The digest is the
+frontend's own string: nothing here says which algorithm produced it or what else it
+equals. `@producer` stays the writer of the files. A graph loaded from such a directory
+keeps the attribute when it is saved again, a packed archive carries it with the manifest,
+and a graph that was not imported has none. Files derived after
 the save are not listed: a persisted `backward.*` transpose records the manifest digest it
 was derived from (`graphite.graph.identity` in `backward.properties`) and is rebuilt when
 that is not the directory's current manifest, and a sealed CallSite index is never
@@ -273,8 +283,8 @@ in the file, so a value added by a later writer still reads as itself. It is rea
 | File | Magic | Header |
 |------|-------|--------|
 | graph.types | `GTY` | `0x47545905` (structural version 5; legacy fallback writes v4/v3; readers also accept v1–v4) |
-| graph.metadata | `GRM` | `0x47524D03` (trailer `GRX` `0x47525801`, synthetic identities `GRS` `0x47525301`, ordinal binding `GRB` `0x47524202`, last) |
-| graph.nodedata | `GRN` | `0x47524E03` |
+| graph.metadata | `GRM` | `0x47524D03`, or `0x47524D04` when it holds a fact inventory (trailer `GRX` `0x47525801`, synthetic identities `GRS` `0x47525301`, ordinal binding `GRB` `0x47524202`, last) |
+| graph.nodedata | `GRN` | `0x47524E03`, or `0x47524E04` when the graph holds a class literal |
 | graph.nodeindex | `GRI` | `0x47524903` |
 | graph.nodeoffsets | `GRL` | `0x47524C03` |
 | graph.typeindex | `GRT` | `0x47525403` |
@@ -285,9 +295,13 @@ in the file, so a value added by a later writer still reads as itself. It is rea
 | graph.branchdefs | `GRD` | `0x47524401` |
 | graph.callsite-ordinals | `GRQ` | `0x47525104` |
 
-Current node and metadata writers emit version `3`. Their readers accept legacy version `1` and transitional
-version `2` data from stable releases and decode legacy annotation payloads, but any graph re-saved by a current
-build is upgraded to version `3`. The independent `graph.resources` format remains at version `1`.
+Node data and metadata name their format by content. A graph of the kinds every version-3 reader decodes keeps
+the version-3 format: the same header, layout and answers. A graph that holds a class literal (tag `16`) is
+written as node data version `4`, and a metadata that holds a fact inventory as metadata version `4`. Readers accept legacy
+version `1` and transitional version `2` data from stable releases and decode legacy annotation payloads; a graph
+re-saved by a current build is written as the lowest version its content allows. A reader that predates a
+version refuses the file by name and version instead of decoding it. The independent `graph.resources` format
+remains at version `1`.
 
 `graph.callsite-ordinals` is an independent version `4` sidecar: `int32 header`, a copy of the 32-byte binding
 digest, then the index the binding is the SHA-256 of (`int32 count`, `int32 originCount`, the node id heading
@@ -329,14 +343,47 @@ whose only field is the string table index of the referenced type's JVM descript
 `[Lsample/Payload;`, `[[I`): the same layout as a `StringConstant`, a different tag. It carries the `ClassConstant`
 and `Constant` labels, `value` is the descriptor, and both engines read `value` from the record at a fixed offset
 (the Rust raw string column and the Kotlin mapped string index), so equality, `STARTS WITH`, `IN`, `CONTAINS` and
-`ENDS WITH` over it take the same paths as over a string's value. The tag is an addition, not a format version:
-the node data header stays at version `3`, and `graph.typeindex` simply holds one more (possibly empty) entry, which
-older readers skip.
+`ENDS WITH` over it take the same paths as over a string's value. A graph that holds a class literal is written as
+node data version `4` (`backend/storage/schema/node-records.txt`, `format 4 16-16`); a graph without one stays
+version `3`.
 
 Compatibility: graphs built before tag `16` existed hold each class literal as `IntConstant(0)` (the frontend's
 fallback for constants it did not model), so the type is not in the file and no reader can recover it; rebuild
-the graph to get `ClassConstant` nodes. A reader that predates the tag rejects a graph that contains one
-(`Unknown node tag: 16`), so read new graphs with a current CLI or library.
+the graph to get `ClassConstant` nodes. A reader that predates node data version `4` refuses a graph that holds a
+class literal by its header (`unsupported format version 4 in graph.nodedata`; the JVM reader: `Unsupported
+GraphStore format version 4`). Releases 2.18.0 and 2.19.0 are such readers. 2.19.0 decodes a class literal in a
+version-3 graph it wrote itself and refuses the version-4 graph a newer writer saves, so read new graphs with a
+current CLI or library. The tag has a version of its own because a reader that lists a kind's nodes from
+`graph.typeindex` skips an entry it does not know: the native 2.18.0 reader, given a version-3 graph that held
+the tag, listed no class literal at all, a wrong answer where a refusal is the correct one.
+
+### The fact inventory (metadata version 4)
+
+A graph can carry facts no node kind, edge family or metadata section models: a serialized `FactInventory`
+(`ir/graphite_facts.proto`), written as the last fixed section of `graph.metadata` (`int32 length`, then the
+bytes) before the optional sections, so the ordinal binding stays the file's tail. A metadata that holds one is
+version `4`; a version-4 metadata without a whole, non-empty inventory is an integrity failure, not a graph
+without facts. Both readers parse and check the inventory when the graph is opened (the mapped JVM load only
+when the header says version `4`, so every other graph's metadata stays unread until something needs it): the
+contract version, every message for fields the contract does not define, every family's definition and records,
+and every node reference against the graph. The save checks the same before it publishes anything. A frontend
+supplies an inventory in its Graph IR stream (`Chunk.facts`), which then declares schema version `2`; so does a
+stream that carries a class constant or a call site's ordinal or origin. An importer that predates version `2`
+refuses the stream.
+
+Five definitions are not stored: a reader derives them from what the graph already holds, and their identities
+and roles are stated once in `backend/storage/schema/fact-definitions.txt` and generated for both readers:
+`graphite:enum-declaration@1`, `graphite:class-origin@1`, `graphite:artifact-dependency@1`,
+`graphite:analysis-scope@1` and `graphite:method-analysis-gap@1`. A stored family cannot take one of those
+identities. Their coverage is always unknown: no graph records whether its metadata is all its input held.
+
+`facts(namespace, name, version)` reads a definition in both Cypher engines. It returns one map per selected
+graph, in selection order: `{graphId, coverage, records}`, where `coverage` is `COMPLETE` (the producer claimed
+the records are every fact of the definition in its input), `UNKNOWN` (no claim) or `ABSENT` (the graph does not
+hold the definition), and `records` is a list of maps from role name to value. A node reference is a node of the
+map's own graph. Two selected graphs that hold one identity, or an identity it depends on, with different
+definitions are refused when read together. The function is provisional: it is not part of a declared projection
+revision, and it adds no row, label, key or edge to any other query.
 
 Current builds always write `graph.resources`, including a valid zero-entry store when no supported text resources
 exist. Its absence therefore identifies a graph produced without resource persistence (for example by a legacy CLI),

@@ -32,12 +32,14 @@ Rust steps cannot show (review of #229: "evolved Kotlin is not compiled by this 
 7. reads the graph the evolved JVM writer saved with the evolved Rust reader.
 
 Then the version boundary a later kind would rely on. No kind is added: an existing one is
-promoted to a newer format, which proves the boundary and nothing about a new kind's meaning.
+moved to a format later than any this tree knows, which proves the boundary and nothing
+about a new kind's meaning. (The class literal's real format, 4, is the tree's own: that
+released readers refuse it is checked against real released binaries, not here.)
 
-8. promotes the class literal's kind to a node format of its own, one `format` line, and
+8. moves the class literal's kind from format 4 to format 5, one `format` line, and
    regenerates; the evolved importer writes a graph without a class literal as format 3,
-   byte for byte the header it had, and a graph with one as format 4, and reads both;
-9. for each `--old-reader`, a `graphite` binary that predates format 4 (the tree's own
+   byte for byte the header it had, and a graph with one as format 5, and reads both;
+9. for each `--old-reader`, a `graphite` binary that predates format 5 (the tree's own
    build, a released one, a baseline revision's): it answers the first graph and refuses
    the second by the file and the version, where skipping the records it cannot decode
    would have answered "no rows".
@@ -86,10 +88,12 @@ JVM_EDITS = [
      "  optional uint32 name = 4;\n}"),
 ]
 
-# The second rehearsal: the version boundary. An existing kind, the class literal, is promoted to a node format
-# of its own by its `format` line, and nothing else is edited. That exercises what a later kind would rely on (the
-# writer's choice of format and the readers' refusal); it does not add a kind, and proves nothing about one.
-FORMAT_EDIT = ("backend/storage/schema/node-records.txt", "format 3 0-16\n", "format 3 0-15\nformat 4 16-16\n")
+# The second rehearsal: the version boundary a kind added after today would rely on. The class literal already has
+# a node format of its own (4); here it is moved to a later one (5) by its `format` line, and nothing else is
+# edited. That exercises the writer's choice of format and the readers' refusal for a format later than any this
+# tree knows, so the tree's own build is an older reader of it; it does not add a kind, and proves nothing about one.
+FORMAT_EDIT = ("backend/storage/schema/node-records.txt", "format 4 16-16\n", "format 5 16-16\n")
+REHEARSED_FORMAT = 5
 KNOWN_KINDS_QUERY = "MATCH (n) RETURN labels(n)[0] AS kind, n.value AS value ORDER BY kind"
 KNOWN_KINDS_ANSWER = {
     "columns": ["kind", "value"],
@@ -175,7 +179,7 @@ fn a_graph_is_written_as_the_newest_format_among_the_kinds_it_holds() {
     ]));
     // The writer that knows the later kind writes a graph without one exactly as before.
     assert_eq!(std::fs::read(known.join("graph.nodedata")).unwrap()[3], 3);
-    assert_eq!(std::fs::read(newer.join("graph.nodedata")).unwrap()[3], 4);
+    assert_eq!(std::fs::read(newer.join("graph.nodedata")).unwrap()[3], 5);
     // And reads both itself.
     assert_eq!(Graph::load(&known).unwrap().node_count(), 2);
     assert_eq!(Graph::load(&newer).unwrap().ids_by_tag(TAG_CLASS_CONSTANT), &[1]);
@@ -271,7 +275,7 @@ def rehearse_format(source, env, graphs, readers):
         refused = subprocess.run(
             [reader, "query", "--format", "json", newer, NEWER_KIND_QUERY], capture_output=True, text=True)
         said = refused.stdout + refused.stderr
-        if refused.returncode == 0 or "graph.nodedata" not in said or "version 4" not in said:
+        if refused.returncode == 0 or "graph.nodedata" not in said or f"version {REHEARSED_FORMAT}" not in said:
             sys.exit(f"rehearse-evolution: {reader} did not refuse a graph that holds a kind of a format it does not know "
                      f"({refused.returncode})\n{said}")
         print(f"rehearse-evolution: {reader} answered the graph of known kinds exactly and refused the newer one: "

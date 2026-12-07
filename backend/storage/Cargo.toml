@@ -17,3 +17,9 @@ rayon.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
+prost = "0.14.6"
+prost-reflect = "0.16.5"
+
+[dev-dependencies]
+prost-build = "0.14.6"
+protoc-bin-vendored = "3.3.0"

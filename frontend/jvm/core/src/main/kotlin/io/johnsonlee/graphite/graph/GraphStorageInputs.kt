@@ -19,7 +19,10 @@ internal class GraphMetadataInputs(
     val memberAnnotations: Map<String, Map<String, Map<String, Any?>>>,
     val declaredTypes: DeclaredTypeTable,
     val completeness: AnalysisCompleteness?
-)
+) {
+    /** The graph's fact inventory ([FactInventorySource]), set by a builder that was given one. */
+    var factInventory: ByteArray? = null
+}
 
 internal class EagerNodeInputs(val byId: Int2ObjectOpenHashMap<Node>, val byType: Map<Class<out Node>, List<Node>>)
 

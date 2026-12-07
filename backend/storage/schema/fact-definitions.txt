@@ -1,0 +1,73 @@
+# The fact definitions a graph provides from what it already stores: the one definition of each.
+#
+# A fact family (ir/graphite_facts.proto) is selected by its definition: an identity
+# (namespace, name, version) and its roles in order. A family a producer puts in a graph's
+# inventory carries its own definition. A family a reader derives from the graph's metadata has
+# its definition here, and both readers (FactInventories.kt, facts.rs) get their identity and
+# roles from this file through generate.py, so the JVM and Rust answers cannot name a role or
+# type it differently. How each reader turns its own metadata into records stays its own code.
+#
+#   definition <namespace> <name> <version>
+#   role <name> <type> [required] [key] [repeated] [ordered] [unique]
+#
+# A type is one of the contract's: bool int32 int64 float32 float64 string enum_ref node value.
+# The contract's rules hold here as they do for a stored family: a key is required and not
+# repeated, and only a repeated role is ordered or unique.
+
+# The enum cases a graph declares, with or without a use: its metadata's enum values, keyed by
+# declaring class and case name, with the constructor arguments in argument order (an empty
+# list is a case without arguments).
+definition graphite enum-declaration 1
+role class string required key
+role name string required key
+role values value repeated ordered required
+
+# The artifact or source container each class was read from, where the graph recorded one: its
+# metadata's class origins. `origin` is the producer's string, exactly as stored (a jar name, a
+# nested library's path, an application classes directory); nothing here says what version,
+# service or environment it belongs to. A graph of one artifact records none.
+definition graphite class-origin 1
+role class string required key
+role origin string required
+
+# The graph's recorded artifact dependencies, field for field: a source key, a target key and a
+# weight. The keys are the producer's own and are not `class-origin` strings: the JVM producer
+# derives each from an origin by trimming it, keeping its last path segment and dropping a
+# `.jar` suffix, so two origins can share a key and a key identifies no artifact. The weight is
+# that producer's count (distinct referenced classes per scanned source class, summed under the
+# keys), not a number of calls. Another producer's keys and weights mean what it recorded.
+definition graphite artifact-dependency 1
+role from_artifact string required key
+role to_artifact string required key
+role weight int32 required
+
+# The scope a graph's completeness evidence (graph.completeness, docs/analysis-completeness.md)
+# is relative to, field for field as the evidence records it: one record when the graph holds
+# the evidence, none when it does not. It states the options the producer recorded and nothing
+# else: it is no claim about code outside them, and the family's coverage stays unknown. The
+# scope is the JVM frontend's; a producer that has no such options (the JavaScript importer,
+# the Apple import) records the empty one, which then says only that nothing was recorded.
+# `android_platform_sha256` and `dependency_reachable` are absent when the build had none.
+definition graphite analysis-scope 1
+role include_packages string repeated ordered required
+role exclude_packages string repeated ordered required
+role include_libraries bool required
+role library_filters string repeated ordered required
+role android_platform_sha256 string
+role dependency_artifacts string repeated ordered required
+role dependency_packages string repeated ordered required
+role dependency_reachable int32
+role dependency_roots string repeated ordered required
+
+# The methods the completeness evidence records with a status other than ANALYZED, as it records
+# them: the method's identity (class, name and JVM descriptor), the status by its name and the
+# producer's message where it left one. A status is kept as recorded and is not a verdict that
+# the body is unread: ANALYZED_WITHOUT_CONTROL_FLOW is a body that was read, with its branch
+# scopes left out. These are the exceptions the producer listed, within the scope
+# `analysis-scope` states; a graph without the evidence has none to list, and neither case makes
+# the family's coverage more than unknown. What a method that is not listed means is the
+# evidence's own rule, which `analysisStatus(x)` applies.
+definition graphite method-analysis-gap 1
+role method string required key
+role status string required
+role message string

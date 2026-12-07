@@ -25,15 +25,18 @@ class ExpressionEvaluator
 private constructor(
     private val checkCancelled: (() -> Unit)?,
     private val parameterResolver: ((String) -> Any?)?,
-    private val graph: Graph?
+    private val graph: Graph?,
+    /** The fact records of the graphs the query selected, for `facts(...)`; null where no graph was selected. */
+    private val facts: FactRows? = null
 ) {
     constructor(checkCancelled: (() -> Unit)? = null) : this(checkCancelled, null, null)
 
     internal constructor(
         parameterResolver: (String) -> Any?,
         checkCancelled: (() -> Unit)?,
-        graph: Graph? = null
-    ) : this(checkCancelled, parameterResolver, graph)
+        graph: Graph? = null,
+        facts: FactRows? = null
+    ) : this(checkCancelled, parameterResolver, graph, facts)
 
     private val regexCache =
         object : LinkedHashMap<String, CompiledCypherRegex>(MAX_REGEX_CACHE_SIZE + 1, LOAD_FACTOR, true) {
@@ -137,7 +140,12 @@ private constructor(
     private fun evaluateCall(expr: CypherExpr.FunctionCall, bindings: Map<String, Any?>): Any? {
         checkCancelled?.invoke()
         val args = expr.args.map { evaluate(it, bindings) }
-        val result = CypherFunctions.call(expr.name, args, checkCancelled, graph)
+        val result =
+            if (facts != null && expr.name.equals(FUNCTION_FACTS, ignoreCase = true)) {
+                facts.select(args, checkCancelled)
+            } else {
+                CypherFunctions.call(expr.name, args, checkCancelled, graph)
+            }
         return result.also { checkCancelled?.invoke() }
     }
 

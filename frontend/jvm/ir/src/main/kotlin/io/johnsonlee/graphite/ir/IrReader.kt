@@ -13,9 +13,11 @@ import io.johnsonlee.graphite.core.ResourceEdge
 import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.core.TypeEdge
 import io.johnsonlee.graphite.graph.DefaultGraph
+import io.johnsonlee.graphite.graph.FactInventorySink
 import io.johnsonlee.graphite.graph.FullGraphBuilder
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.ir.v1.Chunk
+import io.johnsonlee.graphite.ir.v1.FactInventory
 import io.johnsonlee.graphite.ir.v1.Header
 import io.johnsonlee.graphite.ir.v1.MethodRef
 import io.johnsonlee.graphite.ir.v1.TypeRef
@@ -24,8 +26,15 @@ import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.Path
 
-/** The schema this reader understands; a header with another version is refused. */
+/** The schema written by existing IR producers. */
 const val IR_SCHEMA_VERSION = 1
+
+/**
+ * The schema a stream declares when it holds anything a reader of version 1 could not preserve: a class literal, a call
+ * site's recorded ordinal or origin, or a fact inventory (`Chunk.facts`). A reader that predates them refuses its header. A
+ * writer declares it only for such a stream, so every other stream stays the version-1 stream older readers take.
+ */
+const val IR_EXTENDED_SCHEMA_VERSION = 2
 
 private const val MAX_DANGLING_NODE_EXAMPLES = 5
 
@@ -50,6 +59,7 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
     /** The IR ids of the call sites read so far, for the evidence the trailer may hold about them. */
     private val callSites = java.util.BitSet()
     private var header: Header? = null
+    private var facts: FactInventory? = null
     private var nodeCount = 0L
     private var edgeCount = 0L
 
@@ -67,6 +77,7 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
         checkStreamEnd(input)
         check(tail, head)
         checkReferences()
+        keepFacts()
         // The frontend's own account of what it analysed; a stream without one leaves the graph answering "not recorded".
         if (tail.hasCompleteness()) {
             builder.setAnalysisCompleteness(
@@ -85,6 +96,7 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
             Chunk.ChunkCase.NODES -> chunk.nodes.nodesList.forEach { readNode(it) }
             Chunk.ChunkCase.EDGES -> chunk.edges.edgesList.forEach { readEdge(it) }
             Chunk.ChunkCase.TRAILER -> Unit
+            Chunk.ChunkCase.FACTS -> readFacts(chunk.facts)
             Chunk.ChunkCase.CHUNK_NOT_SET -> throw IrFormatException("IR chunk carries nothing")
             Chunk.ChunkCase.METHODS, Chunk.ChunkCase.TYPE_RELATIONS, Chunk.ChunkCase.CLASS_ORIGINS,
             Chunk.ChunkCase.ENUM_VALUES, Chunk.ChunkCase.ARTIFACT_DEPENDENCIES -> readMetadataChunk(chunk)
@@ -124,10 +136,51 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
 
     private fun readHeader(h: Header) {
         if (header != null) throw IrFormatException("IR stream has two headers")
-        if (h.schemaVersion != IR_SCHEMA_VERSION) {
-            throw IrFormatException("IR schema version ${h.schemaVersion} is not $IR_SCHEMA_VERSION")
+        if (h.schemaVersion !in IR_SCHEMA_VERSION..IR_EXTENDED_SCHEMA_VERSION) {
+            throw IrFormatException("IR schema version ${h.schemaVersion} is not $IR_SCHEMA_VERSION or $IR_EXTENDED_SCHEMA_VERSION")
         }
         header = h
+    }
+
+    /**
+     * [what] is something a reader of version 1 could not preserve: the stream that holds it declared version 2, so that such
+     * a reader refused it. This is the one gate for everything version 2 added. The reverse is not required: a version-2
+     * stream that holds none of it is read as what it holds; it is a writer that chooses version 1 for such a stream, to
+     * stay readable by older readers.
+     */
+    private fun requireExtended(what: String) {
+        if (header?.schemaVersion != IR_EXTENDED_SCHEMA_VERSION) {
+            throw IrFormatException("IR stream holds $what: these require schema version $IR_EXTENDED_SCHEMA_VERSION")
+        }
+    }
+
+    /** A stream holds one inventory, in a version-2 stream, for a builder that will not build the graph without it. */
+    private fun readFacts(inventory: FactInventory) {
+        val problem =
+            when {
+                facts != null -> "IR stream has two fact inventories"
+                builder !is FactInventorySink -> "IR stream holds a fact inventory, which ${builder::class.java.name} cannot keep"
+                else -> null
+            }
+        if (problem != null) throw IrFormatException(problem)
+        requireExtended("a fact inventory")
+        facts = inventory
+    }
+
+    /**
+     * The stream's fact inventory, if it holds one: checked against the nodes the stream declared, with its node references
+     * moved to the graph's ids as every other reference is, and given to the builder as the checked message's bytes.
+     */
+    private fun keepFacts() {
+        val inventory = facts ?: return
+        val shifted = FactInventories.shiftNodes(inventory, 1)
+        try {
+            FactInventories.check(shifted) { id -> id >= 1 && id <= nodeCount }
+        } catch (e: FactInventoryException) {
+            throw IrFormatException("IR fact inventory: ${e.message}", e)
+        }
+        // The chunk was refused unless the builder is a sink.
+        (builder as FactInventorySink).setFactInventory(shifted.toByteArray())
     }
 
     private fun check(tail: io.johnsonlee.graphite.ir.v1.Trailer, head: Header) {
@@ -146,6 +199,10 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
     private fun readNode(n: io.johnsonlee.graphite.ir.v1.Node) {
         if (nodeCount >= Int.MAX_VALUE || n.id.toUInt().toLong() != nodeCount) {
             throw IrFormatException("IR node ids must be dense from 0: expected node $nodeCount, found ${n.id.toUInt()}")
+        }
+        val recordedCallSite = n.hasCallSite() && (n.callSite.hasOrdinal() || n.callSite.hasOrigin())
+        if (n.hasClassConstant() || recordedCallSite) {
+            requireExtended("node ${n.id} with a class literal or a call site's ordinal or origin")
         }
         nodeCount++
         // Every kind the IR carries, field by field: generated from `backend/storage/schema` (GeneratedIrNodes.kt).

@@ -246,6 +246,7 @@ pub struct Graph {
     pub backward: Csr,
     comparisons: Comparisons,
     pub metadata: Metadata,
+    facts: Option<Box<crate::facts::wire::FactInventory>>,
     pub class_overview: Option<ClassOverview>,
     pub resources: Option<Resources>,
     /// The declaration types and the key-set summaries over them, read on first use: the
@@ -431,6 +432,7 @@ impl Graph {
             backward,
             comparisons,
             metadata,
+            facts: None,
             class_overview,
             resources,
             declared: std::sync::OnceLock::new(),
@@ -477,6 +479,11 @@ impl Graph {
             )
             .map_err(|e| GraphError::CallSiteIndex(e.to_string()))?;
             graph.call_site_index = Some(built);
+        }
+        if let Some(bytes) = graph.metadata.fact_inventory.take() {
+            let facts = crate::facts::parse(&bytes, &|id| graph.node(id).is_some())
+                .map_err(|e| GraphError::Integrity(format!("graph.metadata: {e}")))?;
+            graph.facts = Some(Box::new(facts));
         }
         Ok(graph)
     }
@@ -1323,6 +1330,117 @@ impl Graph {
             .map(|&s| self.str(s))
     }
 
+    /// How many records [`Graph::fact_family`] builds for `identity` when the identity is a
+    /// definition this reader derives from the metadata, `None` for any other identity. A
+    /// derived family is built whole on each call; a caller that works under a budget charges
+    /// this many records before asking for it.
+    pub fn derived_fact_records(
+        &self,
+        identity: &crate::facts::wire::FactIdentity,
+    ) -> Option<usize> {
+        let id = (
+            identity.namespace.as_str(),
+            identity.name.as_str(),
+            identity.version,
+        );
+        if id == crate::facts::ENUM_DECLARATION {
+            Some(self.metadata.enum_index.len())
+        } else if id == crate::facts::CLASS_ORIGIN {
+            Some(self.metadata.class_origin_index.len())
+        } else if id == crate::facts::ARTIFACT_DEPENDENCY {
+            let dependencies = self.metadata.artifact_dependencies.iter();
+            Some(dependencies.map(|(_, targets)| targets.len()).sum())
+        } else if id == crate::facts::ANALYSIS_SCOPE || id == crate::facts::METHOD_ANALYSIS_GAP {
+            // Evidence that does not read builds nothing here; `fact_family` reports it.
+            let evidence = self
+                .completeness()
+                .ok()
+                .flatten()
+                .map(|index| &index.evidence);
+            Some(match evidence {
+                Some(evidence) if id == crate::facts::METHOD_ANALYSIS_GAP => evidence.methods.len(),
+                Some(_) => 1,
+                None => 0,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Select a fact family by definition identity within this snapshot. A missing family
+    /// remains absent; a declared family with no records is still present.
+    pub fn fact_family(
+        &self,
+        identity: &crate::facts::wire::FactIdentity,
+    ) -> Result<Option<std::borrow::Cow<'_, crate::facts::wire::FactFamily>>, crate::facts::FactError>
+    {
+        // The definitions this reader derives from the metadata (`schema/fact-definitions.txt`),
+        // each from the section every other reader of that metadata answers from.
+        let id = (
+            identity.namespace.as_str(),
+            identity.name.as_str(),
+            identity.version,
+        );
+        if id == crate::facts::ENUM_DECLARATION {
+            return crate::facts::enum_family(
+                self,
+                self.metadata.enum_index.values().map(|&index| {
+                    let (key, values) = &self.metadata.enum_values[index];
+                    (self.str(*key), values.as_slice())
+                }),
+            )
+            .map(|family| Some(std::borrow::Cow::Owned(family)));
+        }
+        if id == crate::facts::CLASS_ORIGIN {
+            let origins = self.metadata.class_origin_index.iter();
+            let family = crate::facts::class_origin_family(
+                origins.map(|(&class, &origin)| (self.str(class), self.str(origin))),
+            );
+            return Ok(Some(std::borrow::Cow::Owned(family)));
+        }
+        if id == crate::facts::ARTIFACT_DEPENDENCY {
+            let dependencies = self.metadata.artifact_dependencies.iter();
+            let family = crate::facts::artifact_dependency_family(dependencies.flat_map(
+                |(from, targets)| {
+                    targets
+                        .iter()
+                        .map(|&(to, weight)| (self.str(*from), self.str(to), weight))
+                },
+            ));
+            return Ok(Some(std::borrow::Cow::Owned(family)));
+        }
+        if id == crate::facts::ANALYSIS_SCOPE || id == crate::facts::METHOD_ANALYSIS_GAP {
+            // From the completeness evidence, read on first use as `analysisStatus` reads it. A
+            // graph without the evidence holds the definition and no record; evidence that is
+            // bound and does not read is an error, as it is for every reader of it.
+            let evidence = self
+                .completeness()
+                .map_err(crate::facts::FactError)?
+                .map(|index| &index.evidence);
+            let family = if id == crate::facts::ANALYSIS_SCOPE {
+                crate::facts::analysis_scope_family(evidence.map(|evidence| &evidence.scope))
+            } else {
+                let methods = evidence.into_iter().flat_map(|evidence| &evidence.methods);
+                crate::facts::method_analysis_gap_family(methods.map(
+                    |(identity, (status, message))| {
+                        (identity.as_str(), *status, message.as_deref())
+                    },
+                ))
+            };
+            return Ok(Some(std::borrow::Cow::Owned(family)));
+        }
+        Ok(self
+            .facts
+            .as_ref()
+            .and_then(|inventory| {
+                inventory
+                    .families
+                    .iter()
+                    .find(|family| family.identity.as_ref() == Some(identity))
+            })
+            .map(std::borrow::Cow::Borrowed))
+    }
+
     pub fn enum_values(
         &self,
         enum_class: &str,
@@ -1693,9 +1811,13 @@ mod declared_key_tests {
                 .or_else(|| std::env::var_os("GRAPHITE_TYPES_FIXTURE")),
         ];
         let [Some(v1), Some(v2)] = fixtures else {
-            assert!(std::env::var_os("GRAPHITE_REQUIRE_DUAL_TYPES_FIXTURES").is_none(),
-                "strict interoperability requires GRAPHITE_TYPES_V1_FIXTURE and GRAPHITE_TYPES_FIXTURE");
-            eprintln!("dual_java_wire_versions_directory_and_packed_summaries_match_all_bindings: both Java fixture variables are required; skipped");
+            assert!(
+                std::env::var_os("GRAPHITE_REQUIRE_DUAL_TYPES_FIXTURES").is_none(),
+                "strict interoperability requires GRAPHITE_TYPES_V1_FIXTURE and GRAPHITE_TYPES_FIXTURE"
+            );
+            eprintln!(
+                "dual_java_wire_versions_directory_and_packed_summaries_match_all_bindings: both Java fixture variables are required; skipped"
+            );
             return;
         };
         let root =
@@ -1767,7 +1889,9 @@ mod declared_key_tests {
         }
         drop(graphs);
         std::fs::remove_dir_all(root).unwrap();
-        eprintln!("dual Java GTY01/GTY02 directory+packed complete partitions, partial bindings and legacy mutation PASS");
+        eprintln!(
+            "dual Java GTY01/GTY02 directory+packed complete partitions, partial bindings and legacy mutation PASS"
+        );
     }
 
     fn encode_summary(
@@ -1914,7 +2038,9 @@ mod declared_key_tests {
                 std::env::var_os("GRAPHITE_REQUIRE_ALL_TYPES_FIXTURES").is_none(),
                 "the fixture writer persists graph.declared-keys"
             );
-            eprintln!("persisted_key_summary_answers_before_the_table_is_read_and_agrees_with_it: fixture without a summary; skipped");
+            eprintln!(
+                "persisted_key_summary_answers_before_the_table_is_read_and_agrees_with_it: fixture without a summary; skipped"
+            );
             return;
         }
         let before = partitions(&graph);

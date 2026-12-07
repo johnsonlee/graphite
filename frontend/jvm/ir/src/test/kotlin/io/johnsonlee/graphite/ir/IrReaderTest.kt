@@ -4,6 +4,7 @@ import io.johnsonlee.graphite.core.AnnotationNode
 import io.johnsonlee.graphite.core.BooleanConstant
 import io.johnsonlee.graphite.core.CallEdge
 import io.johnsonlee.graphite.core.CallSiteNode
+import io.johnsonlee.graphite.core.ClassConstant
 import io.johnsonlee.graphite.core.ComparisonOp
 import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.ControlFlowKind
@@ -249,9 +250,36 @@ class IrReaderTest {
     fun `a stream must start with a header of the known version and name a language`() {
         assertEquals("IR stream is empty", failure(ByteArray(0)))
         assertTrue(failure(IrStream().header().bytes(withHeaderFirst = false)).contains("does not start with a header"))
-        assertTrue(failure(IrStream().header(version = 2).bytes()).contains("schema version 2 is not 1"))
+        assertTrue(failure(IrStream().header(version = 3).bytes()).contains("schema version 3 is not 1 or 2"))
         assertTrue(failure(IrStream().header().header().bytes()).contains("two headers"))
         assertTrue(failure(IrStream().header(language = "").bytes()).contains("names no language"))
+    }
+
+    @Test
+    fun `version two preserves a class literal and the exact call-site ordinal and origin`() {
+        fun stream(version: Int): ByteArray {
+            val ir = IrStream().header(version = version)
+            val literal = ir.str("Lsample/Payload;")
+            val caller = ir.method("sample.Caller", "run")
+            val callee = ir.method("sample.Payload", "use")
+            ir.node(0) { setClassConstant(io.johnsonlee.graphite.ir.v1.ClassConstant.newBuilder().setValue(literal)) }
+            ir.node(1) { setCallSite(CallSite.newBuilder().setCaller(caller).setCallee(callee).setOrdinal(0)) }
+            ir.node(2) {
+                setCallSite(CallSite.newBuilder().setCaller(caller).setCallee(callee).setOrdinal(-1).setOrigin(1).addArguments(0))
+            }
+            return ir.bytes()
+        }
+
+        val (graph, _) = read(stream(IR_EXTENDED_SCHEMA_VERSION))
+        assertEquals(ClassConstant(NodeId(1), "Lsample/Payload;"), graph.node(NodeId(1)))
+        val original = graph.node(NodeId(2)) as CallSiteNode
+        val derived = graph.node(NodeId(3)) as CallSiteNode
+        assertEquals(0, original.ordinal)
+        assertNull(original.origin)
+        assertEquals(-1, derived.ordinal)
+        assertEquals(NodeId(2), derived.origin)
+        assertEquals(listOf(NodeId(1)), derived.arguments)
+        assertTrue(failure(stream(IR_SCHEMA_VERSION)).contains("require schema version 2"))
     }
 
     @Test

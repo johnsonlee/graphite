@@ -153,7 +153,7 @@ fn infer(expr: &Expr, scope: &Scope) -> Kind {
                 Kind::Float
             }
             "collect" | "range" | "nodes" | "relationships" | "labels" | "keys" | "tail"
-            | "split" => Kind::List,
+            | "split" | "facts" => Kind::List,
             "properties" => Kind::Map,
             "toboolean" | "exists" => Kind::Bool,
             n if n.starts_with("date")
@@ -232,7 +232,7 @@ fn signature(name: &str) -> Option<(usize, usize)> {
         "timestamp" | "rand" | "pi" | "e" => Some((0, 0)),
         "coalesce" => Some((1, usize::MAX)),
         "range" | "substring" => Some((2, 3)),
-        "replace" => Some((3, 3)),
+        "replace" | "facts" => Some((3, 3)),
         "split" | "left" | "right" | "atan2" | "percentilecont" | "percentiledisc"
         | "datetime.fromepoch" | "duration.between" | "duration.inmonths" | "duration.indays"
         | "duration.inseconds" => Some((2, 2)),
@@ -709,7 +709,7 @@ fn grouping(expr: &Expr, keys: &[Expr], inside_aggregate: bool) -> CypherResult<
             return Err(fail(
                 "AmbiguousAggregationExpression",
                 "Expression contains an implicit grouping key",
-            ))
+            ));
         }
         _ => {}
     }

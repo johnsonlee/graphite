@@ -1,0 +1,162 @@
+// Graphite fact inventory: families of facts a graph holds that no node kind, edge family
+// or metadata section of this build models. This file is the one wire schema of such facts.
+// A frontend puts a `FactInventory` in its Graph IR stream (`Chunk.facts`, schema version 2),
+// the importer checks it, and the saved graph keeps the serialized message as it is, in
+// `graph.metadata` (format version 4). The JVM and Rust bindings are generated from this file;
+// nothing restates its fields.
+//
+// A family is a definition and its records. The definition is identified by (namespace,
+// name, version), where the version names a meaning, not a format: two families of one
+// identity that differ in a role are a conflict, never merged. A consumer that does not
+// know a definition can still select the family, read its records by role, follow its node
+// references and count; it cannot give the roles a meaning the definition does not state.
+//
+// Compatibility. Everything here is must-preserve: a reader that cannot read all of it
+// refuses the stream or the graph that carries it rather than answering without it, which
+// is what the stream's schema version and the metadata's format version are for. Inside the
+// message, `FactInventory.contract_version` is the contract: anything added to this file
+// that a reader may not ignore raises it, and a reader refuses a version it does not know.
+// Under a version a reader knows, no field exists that this file does not define, and every
+// reader refuses an inventory that carries one, in any message of it. A reader therefore
+// decodes with a binding that keeps the fields it does not know, and looks for them; a
+// binding that drops them cannot read an inventory. No byte form is required beyond being
+// an encoding of the message: protobuf has none that is canonical, so the order of the
+// fields on the wire says nothing and is not checked. A value whose `oneof` is not set, an
+// enum number this file does not name, a role named twice in a record and a node the graph
+// does not hold are errors for every reader, not defaults.
+syntax = "proto3";
+
+package graphite.ir.v1;
+
+option java_package = "io.johnsonlee.graphite.ir.v1";
+option java_multiple_files = true;
+option java_outer_classname = "GraphiteFactsProto";
+option swift_prefix = "GraphiteIR";
+
+message FactInventory {
+  // 1 for this file. A reader refuses any other value (see Compatibility above).
+  uint32 contract_version = 1;
+  // At most one family per identity.
+  repeated FactFamily families = 2;
+}
+
+message FactFamily {
+  FactIdentity identity = 1;
+  // The roles a record fills. A record refers to a role by its position in this list.
+  repeated FactRole roles = 2;
+  // The definitions this family's records depend on; each must be in the same inventory or
+  // be one the reader derives from the graph itself.
+  repeated FactIdentity dependencies = 3;
+  // Whether the family is every fact of its definition in what the producer analysed.
+  // Unknown unless the producer says so: an empty family then says nothing.
+  FactCoverage coverage = 4;
+  // In the producer's order.
+  repeated FactRecord records = 5;
+}
+
+message FactIdentity {
+  string namespace = 1;
+  string name = 2;
+  // From 1.
+  uint32 version = 3;
+}
+
+enum FactCoverage {
+  FACT_COVERAGE_UNKNOWN = 0;
+  // The producer claims the family holds every fact of the definition in its input, so an
+  // empty family says "none".
+  FACT_COVERAGE_COMPLETE = 1;
+}
+
+// The type of a role's value. There is no free-form type: a value is kept as what it is.
+enum FactType {
+  FACT_TYPE_UNSPECIFIED = 0;
+  FACT_TYPE_BOOL = 1;
+  FACT_TYPE_INT32 = 2;
+  FACT_TYPE_INT64 = 3;
+  FACT_TYPE_FLOAT32 = 4;
+  FACT_TYPE_FLOAT64 = 5;
+  FACT_TYPE_STRING = 6;
+  FACT_TYPE_ENUM_REF = 7;
+  // A node of the graph that holds the inventory, by its id. A record that names a node
+  // the graph does not hold is refused.
+  FACT_TYPE_NODE = 8;
+  // Any value of `FactValue`: an argument whose type the definition does not fix, a list
+  // or a named structure.
+  FACT_TYPE_VALUE = 9;
+}
+
+message FactRole {
+  string name = 1;
+  FactType type = 2;
+  // The role holds a list (`FactValue.list_value`) of values of its type. `is_ordered` and
+  // `is_unique` are said of such a role only: whether the order of the list means
+  // something, and whether a value may occur in it twice.
+  bool is_repeated = 3;
+  bool is_ordered = 4;
+  bool is_unique = 5;
+  // Every record has the role. A role that is not required may be missing from a record,
+  // which is neither null nor an empty list.
+  bool is_required = 6;
+  // The role is part of what identifies a record: no two records of a family hold equal
+  // values in all its key roles. A family without a key role makes no such claim and its
+  // records are distinguished by their position alone. A key role is required and not
+  // repeated.
+  bool is_key = 7;
+}
+
+message FactRecord {
+  // At most one field per role, in role order. A role without a field is missing.
+  repeated FactField fields = 1;
+}
+
+message FactField {
+  // The position of the role in `FactFamily.roles`.
+  uint32 role = 1;
+  FactValue value = 2;
+}
+
+// Two values are the same value (for a key and for a unique role) when they are the same
+// member with the same payload: a 32-bit 1 is not a 64-bit 1. Floats are the same when
+// their bits are, so a NaN is itself and 0.0 is not -0.0. Lists are the same element by
+// element in order, maps entry by entry in order. Every reader decides it this way.
+message FactValue {
+  oneof value {
+    // The role holds null: a statement, unlike a missing field.
+    FactNull null_value = 1;
+    bool bool_value = 2;
+    sint32 int32_value = 3;
+    sint64 int64_value = 4;
+    float float32_value = 5;
+    double float64_value = 6;
+    string string_value = 7;
+    FactEnumRef enum_ref_value = 8;
+    uint32 node_value = 9;
+    FactList list_value = 10;
+    FactMap map_value = 11;
+  }
+}
+
+enum FactNull {
+  FACT_NULL = 0;
+}
+
+message FactEnumRef {
+  string enum_class = 1;
+  string enum_name = 2;
+}
+
+// In order, duplicates kept.
+message FactList {
+  repeated FactValue values = 1;
+}
+
+// Named values, in order; a name occurs once.
+message FactMap {
+  repeated FactEntry entries = 1;
+}
+
+message FactEntry {
+  string name = 1;
+  FactValue value = 2;
+}

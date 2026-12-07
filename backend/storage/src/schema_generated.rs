@@ -33,10 +33,10 @@ pub mod tags {
     pub(crate) const BASE_NODE_FORMAT: u8 = 3;
 
     /// The newest node format this build reads: the one that introduced the last kind.
-    pub(crate) const NEWEST_NODE_FORMAT: u8 = 3;
+    pub(crate) const NEWEST_NODE_FORMAT: u8 = 4;
 
     /// The node format that introduced each tag's kind (the `format` lines).
-    pub(crate) const NODE_FORMAT_BY_TAG: [u8; TAG_COUNT] = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3];
+    pub(crate) const NODE_FORMAT_BY_TAG: [u8; TAG_COUNT] = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4];
 
     /// The node format of a graph that holds nodes of `tags`: the newest among the kinds it
     /// holds. A reader refuses a newer format than it knows, so a graph is refused exactly by

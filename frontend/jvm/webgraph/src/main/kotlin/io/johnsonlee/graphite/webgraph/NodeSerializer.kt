@@ -115,6 +115,12 @@ internal object NodeSerializer {
     /** Version 3 introduced the labelled edge families and the artifact metadata. */
     const val LABELLED_EDGE_FORMAT_VERSION: Int = 3
     internal const val ARTIFACT_METADATA_FORMAT_VERSION: Int = 3
+    /**
+     * The format of a `graph.metadata` that holds a fact inventory: the sections of format 3, then the inventory's length and
+     * bytes, then the optional sections. A metadata without one stays format 3, in the format-3 layout. Readers that predate it check
+     * the metadata's header on every open and refuse it, which is what keeps them from answering or resaving without the facts.
+     */
+    internal const val FACT_INVENTORY_METADATA_VERSION: Int = 4
     /** Format version of the optional `graph.callsite-ordinals` sidecar, independent of [FORMAT_VERSION]. */
     internal const val CALL_SITE_ORDINALS_VERSION: Int = 4
     internal const val CALL_SITE_ORDINALS_BINDING_VERSION: Int = 2
@@ -150,8 +156,14 @@ internal object NodeSerializer {
 
     private fun validateVersion(version: Int, expectedMagic: Int) {
         // The node data names the newest format among the kinds the graph holds (`schema/node-records.txt`); one later than
-        // the last kind's holds a kind this build cannot decode. Every other file keeps this build's format version.
-        val newest = if (expectedMagic == MAGIC_NODEDATA) NEWEST_NODE_FORMAT else FORMAT_VERSION
+        // the last kind's holds a kind this build cannot decode. The metadata is one format later when it holds a fact
+        // inventory. Every other file keeps this build's format version.
+        val newest =
+            when (expectedMagic) {
+                MAGIC_NODEDATA -> NEWEST_NODE_FORMAT
+                MAGIC_METADATA -> FACT_INVENTORY_METADATA_VERSION
+                else -> FORMAT_VERSION
+            }
         require(version in LEGACY_FORMAT_VERSION..newest) {
             "Unsupported GraphStore format version $version for 0x${expectedMagic.toString(HEX_RADIX)}. " +
                 "This build supports versions $LEGACY_FORMAT_VERSION to $newest."
@@ -331,7 +343,12 @@ data class GraphMetadata(
     /** Stable identities of synthetic members, see [io.johnsonlee.graphite.graph.Graph.syntheticIdentities]. */
     val syntheticIdentities: Map<String, String> = emptyMap(),
     /** SHA-256 of the `graph.callsite-ordinals` entries this metadata was written with, from its last section; load side only. */
-    val callSiteOrdinalDigest: ByteArray? = null
+    val callSiteOrdinalDigest: ByteArray? = null,
+    /**
+     * The graph's serialized fact inventory ([io.johnsonlee.graphite.graph.FactInventorySource]), or null. A
+     * metadata that holds one is written as format [NodeSerializer.FACT_INVENTORY_METADATA_VERSION], which earlier readers refuse.
+     */
+    val factInventory: ByteArray? = null
 )
 
 /**

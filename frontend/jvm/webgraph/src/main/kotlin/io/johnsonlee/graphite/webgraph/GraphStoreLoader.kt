@@ -20,6 +20,12 @@ internal fun readPersistedMetadataMethodCount(metadataFile: Path): Long =
         readGraphMetadataMethodCount(dis).toLong()
     }
 
+/** Whether the metadata's header names the format that holds a fact inventory: four bytes, read without the metadata. */
+internal fun metadataHoldsFactInventory(metadataFile: Path): Boolean =
+    DataInputStream(metadataFile.toFile().inputStream()).use { dis ->
+        NodeSerializer.readHeader(dis, NodeSerializer.MAGIC_METADATA) == NodeSerializer.FACT_INVENTORY_METADATA_VERSION
+    }
+
 internal fun <T> joinGraphLoad(future: CompletableFuture<T>): T =
     try {
         future.join()
@@ -96,6 +102,7 @@ internal fun loadMappedGraph(
     val nodeIndexFuture = CompletableFuture.supplyAsync { readMappedNodeIndex(dir) }
     val labelsFuture = CompletableFuture.supplyAsync { BinIO.loadBytes(dir.resolve(GraphStore.LABELS_FILE).toString()) }
     val methodCountFuture = CompletableFuture.supplyAsync { readPersistedMetadataMethodCount(metadataFile) }
+    val holdsFactInventory = metadataHoldsFactInventory(metadataFile)
     val comparisonFuture = CompletableFuture.supplyAsync { MappedBranchComparisonLookup.load(dir.resolve(GraphStore.COMPARISONS_FILE)) }
 
     val nodeDataPath = dir.resolve(GraphStore.NODE_DATA_FILE)
@@ -144,13 +151,14 @@ internal fun loadMappedGraph(
                     persistentCallSiteStringIndex,
                     ClosedGraphMappings.mappableBytes(dir),
                     closedMappings))
-    if (prepareCallSiteStringIndex) {
-        try {
-            if (graph.prepareCallSiteStringIndex()) graph.persistPreparedCallSiteStringIndex()
-        } catch (error: Exception) {
-            graph.close()
-            throw error
-        }
+    try {
+        // A graph that holds a fact inventory is opened with the inventory checked, as an eager load opens it: one that
+        // does not hold fails here, not at the first query that asks. Every other graph's metadata stays unread.
+        if (holdsFactInventory) graph.checkedFactInventory()
+        if (prepareCallSiteStringIndex && graph.prepareCallSiteStringIndex()) graph.persistPreparedCallSiteStringIndex()
+    } catch (error: Exception) {
+        graph.close()
+        throw error
     }
     return graph
 }

@@ -13,6 +13,10 @@ import io.johnsonlee.graphite.graph.AnalysisCompleteness
 import io.johnsonlee.graphite.graph.ClassOverview
 import io.johnsonlee.graphite.graph.DeclaredTypeTable
 import io.johnsonlee.graphite.graph.EnumValueIndexSource
+import io.johnsonlee.graphite.graph.FactInventorySource
+import io.johnsonlee.graphite.ir.CheckedFactInventorySource
+import io.johnsonlee.graphite.ir.FactInventories
+import io.johnsonlee.graphite.ir.v1.FactInventory
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.MethodPattern
 
@@ -25,7 +29,8 @@ import io.johnsonlee.graphite.graph.MethodPattern
 // The implementation exposes Graph's stable capability contract; private responsibilities remain small.
 @Suppress("TooManyFunctions")
 internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStorage, sidecars: EagerGraphSidecars) :
-    Graph, EnumValueIndexSource {
+    Graph, EnumValueIndexSource, FactInventorySource, CheckedFactInventorySource, ImportSourceCarrier {
+    override var importHeader: String? = null
     private val forward = edges.forward
     private val backward = edges.backward
     private val nodesById = nodes.nodesById
@@ -136,6 +141,14 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
     override fun enumValues(enumClass: String, enumName: String): List<Any?>? = metadata.enumValues["$enumClass#$enumName"]
 
     override fun enumValueIndex(): Map<String, List<Any?>> = metadata.enumValues
+
+    override fun factInventory(): ByteArray? = metadata.factInventory?.copyOf()
+
+    // Parsed and checked against this graph's nodes as the graph is opened: an inventory that does not hold fails the load,
+    // whatever is asked of the graph afterwards, and a query decodes nothing. A graph without one does nothing here.
+    private val checkedFacts = metadata.factInventory?.let { FactInventories.parse(it, nodesById::containsKey) }
+
+    override fun checkedFactInventory(): FactInventory? = checkedFacts
 
     override fun memberAnnotations(className: String, memberName: String): Map<String, Map<String, Any?>> =
         metadata.memberAnnotations["$className#$memberName"] ?: emptyMap()

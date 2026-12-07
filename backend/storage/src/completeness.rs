@@ -48,8 +48,29 @@ pub const UNKNOWN_MEMBER: &str = "UNKNOWN_MEMBER";
 pub const ANALYZED: &str = "ANALYZED";
 pub const EXTERNAL: &str = "EXTERNAL";
 
+/// How the file writes "no reachable class budget".
+const NO_BUDGET: i32 = -1;
+
+/// The options the evidence is relative to, field for field as the file records them
+/// (`AnalysisIdentity` of the JVM frontend). A producer without such options records the
+/// empty scope.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Scope {
+    pub include_packages: Vec<String>,
+    pub exclude_packages: Vec<String>,
+    pub include_libraries: bool,
+    pub library_filters: Vec<String>,
+    pub android_platform_sha256: Option<String>,
+    pub dependency_artifacts: Vec<String>,
+    pub dependency_packages: Vec<String>,
+    pub dependency_reachable: Option<i32>,
+    pub dependency_roots: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Completeness {
+    /// The scope the evidence is relative to.
+    pub scope: Scope,
     /// Class name → (origin artifact, status).
     pub classes: HashMap<String, (Option<String>, &'static str)>,
     /// Method identity (`class.name` + JVM descriptor) → (status, message), for every
@@ -199,7 +220,7 @@ pub fn encode(evidence: &Evidence, layout: [u8; DIGEST]) -> Result<Vec<u8>, Stri
     optional(&mut p, None)?;
     strings(&mut p, &[])?;
     strings(&mut p, &[])?;
-    p.extend((-1i32).to_be_bytes());
+    p.extend(NO_BUDGET.to_be_bytes());
     strings(&mut p, &[])?;
     let mut statuses = STATUSES.to_vec();
     statuses.push(UNKNOWN_MEMBER);
@@ -327,15 +348,17 @@ impl Payload<'_> {
 
     fn read(mut self) -> Result<Completeness, String> {
         // The build's scope: options a consumer compares, not needed to answer a status.
-        self.strings()?;
-        self.strings()?;
-        self.bool()?;
-        self.strings()?;
-        self.optional()?;
-        self.strings()?;
-        self.strings()?;
-        self.int()?;
-        self.strings()?;
+        let scope = Scope {
+            include_packages: self.strings()?,
+            exclude_packages: self.strings()?,
+            include_libraries: self.bool()?,
+            library_filters: self.strings()?,
+            android_platform_sha256: self.optional()?,
+            dependency_artifacts: self.strings()?,
+            dependency_packages: self.strings()?,
+            dependency_reachable: Some(self.int()?).filter(|budget| *budget != NO_BUDGET),
+            dependency_roots: self.strings()?,
+        };
         let statuses = self
             .strings()?
             .into_iter()
@@ -352,7 +375,10 @@ impl Payload<'_> {
             .collect::<Result<Vec<&'static str>, String>>()?;
         let roles = self.strings()?;
         let gaps = self.strings()?;
-        let mut completeness = Completeness::default();
+        let mut completeness = Completeness {
+            scope,
+            ..Completeness::default()
+        };
         for _ in 0..self.count()? {
             let name = self.utf()?;
             let role = self.code(&roles)?.clone();

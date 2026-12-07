@@ -479,7 +479,18 @@ impl Executor {
     }
 }
 
+mod fact_rows;
+#[cfg(test)]
+mod fact_rows_tests;
+
 impl GraphContext for Executor {
+    fn fact_rows(
+        &self,
+        identity: &graphite_storage::facts::wire::FactIdentity,
+    ) -> CypherResult<Value> {
+        fact_rows::select(self, identity)
+    }
+
     fn pattern_rows(
         &self,
         pattern: &crate::ast::Pattern,

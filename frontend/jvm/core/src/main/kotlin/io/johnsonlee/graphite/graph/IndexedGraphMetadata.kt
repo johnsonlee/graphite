@@ -4,7 +4,9 @@ import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.TypeDescriptor
 
 /** Shared read-only metadata lookups, independent of mapped node and edge decoding. */
-abstract class IndexedGraphMetadata internal constructor(metadata: GraphMetadataInputs) : Graph, EnumValueIndexSource {
+abstract class IndexedGraphMetadata internal constructor(metadata: GraphMetadataInputs) :
+    Graph, EnumValueIndexSource, FactInventorySource {
+    private val factInventoryBytes = metadata.factInventory
     private val methodIndex = metadata.methodIndex
     private val typeHierarchy = metadata.typeHierarchy
     private val enumValuesMap = metadata.enumValues
@@ -36,6 +38,8 @@ abstract class IndexedGraphMetadata internal constructor(metadata: GraphMetadata
     override fun enumValues(enumClass: String, enumName: String): List<Any?>? = enumValuesMap["$enumClass#$enumName"]
 
     override fun enumValueIndex(): Map<String, List<Any?>> = enumValuesMap
+
+    override fun factInventory(): ByteArray? = factInventoryBytes?.copyOf()
 
     override fun memberAnnotations(className: String, memberName: String): Map<String, Map<String, Any?>> =
         memberAnnotationsMap["$className#$memberName"] ?: emptyMap()

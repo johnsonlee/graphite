@@ -9,6 +9,7 @@ package io.johnsonlee.graphite.ir
 import io.johnsonlee.graphite.core.AnnotationNode
 import io.johnsonlee.graphite.core.BooleanConstant
 import io.johnsonlee.graphite.core.CallSiteNode
+import io.johnsonlee.graphite.core.ClassConstant
 import io.johnsonlee.graphite.core.DoubleConstant
 import io.johnsonlee.graphite.core.EnumConstant
 import io.johnsonlee.graphite.core.FieldDescriptor
@@ -90,7 +91,7 @@ internal fun readIrNode(n: IrNode, id: NodeId, r: IrNodeReader): Node =
             }
         IrNode.KindCase.CALL_SITE ->
             n.callSite.let { m ->
-                CallSiteNode(id, r.method(m.caller), r.method(m.callee), if (m.hasLine()) m.line else null, if (m.hasReceiver()) r.reference(m.receiver) else null, m.argumentsList.map(r::reference), null, null)
+                CallSiteNode(id, r.method(m.caller), r.method(m.callee), if (m.hasLine()) m.line else null, if (m.hasReceiver()) r.reference(m.receiver) else null, m.argumentsList.map(r::reference), if (m.hasOrdinal()) m.ordinal else null, if (m.hasOrigin()) r.reference(m.origin) else null)
             }
         IrNode.KindCase.ANNOTATION ->
             n.annotation.let { m ->
@@ -103,6 +104,10 @@ internal fun readIrNode(n: IrNode, id: NodeId, r: IrNodeReader): Node =
         IrNode.KindCase.RESOURCE_FILE ->
             n.resourceFile.let { m ->
                 ResourceFileNode(id, m.path, m.source, m.format, if (m.hasProfile()) m.profile else null)
+            }
+        IrNode.KindCase.CLASS_CONSTANT ->
+            n.classConstant.let { m ->
+                ClassConstant(id, r.string(m.value))
             }
         IrNode.KindCase.KIND_NOT_SET -> throw IrFormatException("IR node ${n.id} has no kind")
     }

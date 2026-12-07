@@ -27,6 +27,7 @@ struct DecodedIR {
             case .classOrigins(let c): origins += c.origins
             case .enumValues(let e): enumValues += e.entries
             case .artifactDependencies: break
+            case .facts: XCTFail("The Apple frontend writes Graph IR version 1 without a fact inventory")
             case .trailer(let t): trailer = t
             }
         }

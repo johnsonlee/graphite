@@ -1,0 +1,178 @@
+package io.johnsonlee.graphite.cypher
+
+import io.johnsonlee.graphite.core.NodeId
+import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.ir.FactInventories
+import io.johnsonlee.graphite.ir.v1.FactCoverage
+import io.johnsonlee.graphite.ir.v1.FactFamily
+import io.johnsonlee.graphite.ir.v1.FactIdentity
+import io.johnsonlee.graphite.ir.v1.FactRecord
+import io.johnsonlee.graphite.ir.v1.FactRole
+import io.johnsonlee.graphite.ir.v1.FactValue
+import java.util.IdentityHashMap
+
+internal const val FUNCTION_FACTS = "facts"
+
+/**
+ * `facts(namespace, name, version)`: what each graph the query selected holds of one fact definition, as a list a query
+ * unwinds with the operators it already has. There is one map per selected graph, in the order the graphs were selected:
+ * `{graphId, coverage, records}`.
+ *
+ * `coverage` is what the graph's producer claimed for the definition: `COMPLETE` (the records are every fact of the
+ * definition in its input, so an empty list says "none"), `UNKNOWN` (no claim: an empty list says nothing), or `ABSENT` (the
+ * graph does not hold the definition at all). An empty answer is therefore always one of the three, per graph.
+ *
+ * `records` is a list of maps from role name to value, empty for an absent definition. A role a record lacks is not a key;
+ * a role that holds null is one. A node reference is the node itself, of the graph the map belongs to, so it joins by the
+ * identity every other node value has and never meets another graph's node by its number. An enum reference is
+ * `{enumClass, enumName}`.
+ *
+ * The definition is selected by its identity and by nothing else: the enum declarations a graph's metadata holds
+ * (`graphite`, `enum-declaration`, 1, of unknown coverage) and any definition a graph's inventory carries are read the
+ * same way.
+ *
+ * A definition is its roles, in order, and the set of definitions it depends on. Two selected graphs that hold the requested
+ * identity, or an identity it depends on at any distance, with another definition hold two meanings under one name, and
+ * reading them together is refused; each is still read alone.
+ */
+internal class FactRows(private val sources: List<CypherGraph>, private val qualified: Boolean) {
+    fun select(args: List<Any?>, checkCancelled: (() -> Unit)?): List<Map<String, Any?>> {
+        val identity = identity(args)
+        val definitions = HashMap<FactIdentity, Definition>()
+        return sources.map { source ->
+            checkCancelled?.invoke()
+            val family = family(source, identity, checkCancelled)
+            // The list grows with the records the caller's check has let through: nothing is sized by the family before a
+            // record is charged.
+            val records = ArrayList<Map<String, Any?>>()
+            if (family != null) {
+                checkDefinitions(source, family, definitions, checkCancelled)
+                for (record in family.recordsList) records.add(record(source, family, record, checkCancelled))
+            }
+            linkedMapOf(GRAPH_ID_PROPERTY to source.id, "coverage" to coverage(family), "records" to records)
+        }
+    }
+
+    /** What the graph's producer claimed for the definition, or that the graph does not hold it. */
+    private fun coverage(family: FactFamily?): String =
+        when (family?.coverage) {
+            null -> "ABSENT"
+            FactCoverage.FACT_COVERAGE_COMPLETE -> "COMPLETE"
+            // The inventory's check refuses a coverage the contract does not name.
+            else -> "UNKNOWN"
+        }
+
+    private fun record(source: CypherGraph, family: FactFamily, record: FactRecord, checkCancelled: (() -> Unit)?): Map<String, Any?> {
+        checkCancelled?.invoke()
+        val roles = LinkedHashMap<String, Any?>()
+        for (field in record.fieldsList) roles[family.getRoles(field.role).name] = value(source, field.value, checkCancelled)
+        return roles
+    }
+
+    /**
+     * Holds [selected] and every definition it depends on, at any distance, to what the graphs read before [source] said
+     * of the same identities. A dependency is looked up in the graph that names it, which holds it: the inventory's check
+     * refuses a family whose dependency the graph does not hold.
+     */
+    private fun checkDefinitions(
+        source: CypherGraph,
+        selected: FactFamily,
+        definitions: MutableMap<FactIdentity, Definition>,
+        checkCancelled: (() -> Unit)?
+    ) {
+        checkDefinition(selected, definitions)
+        val visited = hashSetOf(selected.identity)
+        val pending = ArrayDeque(selected.dependenciesList)
+        while (pending.isNotEmpty()) {
+            val id = pending.removeLast()
+            if (!visited.add(id)) continue
+            checkCancelled?.invoke()
+            val family =
+                family(source, id, checkCancelled) ?: throw CypherException("${source.id}: missing fact dependency ${named(id)}")
+            checkDefinition(family, definitions)
+            pending.addAll(family.dependenciesList)
+        }
+    }
+
+    private fun checkDefinition(family: FactFamily, definitions: MutableMap<FactIdentity, Definition>) {
+        val found = Definition(family.rolesList, family.dependenciesList.toSet())
+        val previous = definitions.putIfAbsent(family.identity, found)
+        if (previous != null && previous != found) throw CypherException("Conflicting fact definitions for ${named(family.identity)}")
+    }
+
+    /** The version is the contract's unsigned 32-bit number: an integer from 1 to 4294967295, and no other number. */
+    private fun identity(args: List<Any?>): FactIdentity {
+        // Exactly three arguments: anything past the third fails the shape below as a missing one does.
+        val (namespace, name, version) = List(FACTS_ARITY) { at -> args.getOrNull(at).takeIf { args.size == FACTS_ARITY } }
+        if (namespace !is String || name !is String || !isInteger(version)) {
+            throw CypherException("facts() expects namespace, name and a positive integer version")
+        }
+        val number = (version as Number).toLong()
+        if (number !in 1..MAX_VERSION) throw CypherException("facts() expects a positive 32-bit version")
+        // The binding holds an unsigned 32-bit field in an Int: the upper half of the range is its negative half.
+        return FactIdentity.newBuilder().setNamespace(namespace).setName(name).setVersion(number.toInt()).build()
+    }
+
+    /** An integer of any width the engine holds; a float is none, whole or not. */
+    private fun isInteger(value: Any?): Boolean = value is Long || value is Int || value is Short || value is Byte
+
+    private fun named(id: FactIdentity): String = "${id.namespace}:${id.name}@${id.version.toUInt()}"
+
+    /**
+     * The families each selected graph stores, kept for the life of the pipeline. A graph opened from a saved directory
+     * hands out the inventory its load checked; a graph built in memory has its bytes parsed and checked once here.
+     */
+    private val stored = IdentityHashMap<Graph, Map<FactIdentity, FactFamily>>()
+
+    /**
+     * The family of [identity] in [source], or null when the graph holds none. A family the graph's metadata provides is
+     * built whole on each call and kept nowhere, so the records it will build are charged to the caller's check before
+     * anything is built: a query that cannot afford the metadata section ends here, and a serving process retains no copy
+     * of a large graph's metadata on a query's account.
+     */
+    private fun family(source: CypherGraph, identity: FactIdentity, checkCancelled: (() -> Unit)?): FactFamily? {
+        val records = FactInventories.derivedRecordCount(source.graph, identity)
+        if (records != null) {
+            if (checkCancelled != null) repeat(records) { checkCancelled() }
+            return FactInventories.derivedFamily(source.graph, identity)
+        }
+        return synchronized(stored) {
+            stored.getOrPut(source.graph) { FactInventories.storedFamilies(source.graph).associateBy { it.identity } }[identity]
+        }
+    }
+
+    private fun value(source: CypherGraph, value: FactValue, checkCancelled: (() -> Unit)?): Any? {
+        checkCancelled?.invoke()
+        return when (value.valueCase) {
+            FactValue.ValueCase.BOOL_VALUE -> value.boolValue
+            FactValue.ValueCase.INT32_VALUE -> value.int32Value.toLong()
+            FactValue.ValueCase.INT64_VALUE -> value.int64Value
+            FactValue.ValueCase.FLOAT32_VALUE -> value.float32Value
+            FactValue.ValueCase.FLOAT64_VALUE -> value.float64Value
+            FactValue.ValueCase.STRING_VALUE -> value.stringValue
+            FactValue.ValueCase.ENUM_REF_VALUE ->
+                linkedMapOf("enumClass" to value.enumRefValue.enumClass, "enumName" to value.enumRefValue.enumName)
+            FactValue.ValueCase.NODE_VALUE -> node(source, value.nodeValue)
+            FactValue.ValueCase.LIST_VALUE -> value.listValue.valuesList.map { value(source, it, checkCancelled) }
+            FactValue.ValueCase.MAP_VALUE ->
+                value.mapValue.entriesList.associateTo(LinkedHashMap()) { it.name to value(source, it.value, checkCancelled) }
+            // Null: the inventory's check lets no unset value through.
+            else -> null
+        }
+    }
+
+    /** The node a record refers to, as every other node value of the query is: qualified by its graph across graphs. */
+    private fun node(source: CypherGraph, id: Int): Any? {
+        // The inventory's check found the node in this graph.
+        val node = source.graph.node(NodeId(id))
+        return if (qualified && node != null) QualifiedNode(source.id, source.graph, node) else node
+    }
+
+    /** Roles compare in order, dependencies as a set. */
+    private data class Definition(val roles: List<FactRole>, val dependencies: Set<FactIdentity>)
+
+    private companion object {
+        const val FACTS_ARITY = 3
+        const val MAX_VERSION = 0xFFFF_FFFFL
+    }
+}

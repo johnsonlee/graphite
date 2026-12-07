@@ -6,6 +6,15 @@ import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.Properties
 
+/**
+ * A loaded graph that carries what its directory's manifest says of the stream it was imported from
+ * ([GraphManifest.IMPORT_HEADER]), taken once from the manifest the load had already read, so that saving the graph again
+ * records it again. Null for a graph that was not imported.
+ */
+internal interface ImportSourceCarrier {
+    var importHeader: String?
+}
+
 /** A persisted graph that is not the graph its manifest describes: a file is missing, cut short, replaced or of a newer format. */
 class GraphIntegrityException(message: String) : IllegalStateException(message)
 
@@ -29,6 +38,15 @@ object GraphManifest {
     const val PRODUCER = "producer"
     const val STORAGE_FORMAT = "storage-format"
     const val SEAL = "seal"
+
+    /**
+     * The attribute of an imported graph that holds the portable part of the header of the stream it was imported from
+     * ([io.johnsonlee.graphite.ir.ImportSource.portable]): a `Header` message of `ir/graphite_ir.proto`, serialized and
+     * Base64-encoded on one line, so every value reads back as the frontend wrote it, line breaks included, with the presence
+     * it had. [PRODUCER] stays the writer of the saved files; this is the producer of what was imported. A graph that was not
+     * imported has none, and a loaded graph that has one keeps it when it is saved again.
+     */
+    const val IMPORT_HEADER = "import-header"
 
     /**
      * The files every graph writer produces; a manifest that does not list them all is not the inventory of a complete graph.

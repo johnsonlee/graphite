@@ -126,7 +126,7 @@ private constructor(
     /**
      * Builder for constructing DefaultGraph instances. Uses concurrent collections during building, then compacts to fastutil collections.
      */
-    class Builder : FullGraphBuilder {
+    class Builder : FullGraphBuilder, FactInventorySink {
         private val nodes = Int2ObjectOpenHashMap<Node>()
         private val outgoing = Int2ObjectOpenHashMap<MutableList<Edge>>()
         private val incoming = Int2ObjectOpenHashMap<MutableList<Edge>>()
@@ -147,10 +147,16 @@ private constructor(
         private var resourceAccessor: ResourceAccessor = EmptyResourceAccessor
         private var declaredTypeTable: DeclaredTypeTable = DeclaredTypeTable.EMPTY
         private var analysisCompleteness: AnalysisCompleteness? = null
+        private var factInventory: ByteArray? = null
 
         override fun setDeclaredTypes(table: DeclaredTypeTable): FullGraphBuilder {
             declaredTypeTable = table
             return this
+        }
+
+        override fun setFactInventory(inventory: ByteArray) {
+            // The builder's own copy: the caller's array can change afterwards without changing the graph.
+            factInventory = inventory.copyOf()
         }
 
         override fun setAnalysisCompleteness(completeness: AnalysisCompleteness): FullGraphBuilder {
@@ -275,7 +281,8 @@ private constructor(
                         artifactDependencies = artifactDependencies.mapValues { (_, deps) -> deps.toMap() },
                         memberAnnotations = memberAnnotations.mapValues { it.value.toMap() },
                         declaredTypes = declaredTypeTable,
-                        completeness = analysisCompleteness),
+                        completeness = analysisCompleteness)
+                        .also { it.factInventory = factInventory },
                 rawBranchScopes = branchScopes.toTypedArray(),
                 rawLocalDefinitions = localDefinitions,
                 resources = resourceAccessor)

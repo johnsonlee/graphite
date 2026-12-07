@@ -15,7 +15,12 @@ pub enum MetadataError {
     BadHeader(&'static str),
     #[error("unsupported format version {0} in {1}")]
     BadVersion(u8, &'static str),
+    #[error("graph.metadata of format 4 holds no fact inventory")]
+    BadFactInventory,
 }
+
+/// The format of a `graph.metadata` that holds a fact inventory; one without stays format 3.
+pub const FACT_INVENTORY_VERSION: u8 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComparisonOp {
@@ -85,6 +90,9 @@ pub struct Metadata {
     /// the binding section it ends with; `None` for a graph saved without ordinals or by a
     /// writer that predates them.
     pub call_site_ordinal_digest: Option<[u8; 32]>,
+    /// The graph's fact inventory, a serialized `FactInventory` of `ir/graphite_facts.proto`,
+    /// as a format-4 metadata holds it; `None` for every earlier format.
+    pub fact_inventory: Option<Vec<u8>>,
     // Lookup maps
     pub supertypes_index: HashMap<StrId, usize>,
     pub subtypes_index: HashMap<StrId, usize>,
@@ -98,7 +106,8 @@ impl Metadata {
         let mut c = Cursor::new(data);
         let version = check_header(c.i32()?, MAGIC_METADATA)
             .ok_or(MetadataError::BadHeader("graph.metadata"))?;
-        if !(1..=3).contains(&version) {
+        // Format 4 is format 3 with a fact inventory after the fixed sections.
+        if !(1..=FACT_INVENTORY_VERSION).contains(&version) {
             return Err(MetadataError::BadVersion(version, "graph.metadata"));
         }
         let mut m = Metadata {
@@ -193,6 +202,18 @@ impl Metadata {
                 true_branch,
                 false_branch,
             });
+        }
+        // A format-4 metadata holds its fact inventory here, before the optional sections. It is
+        // required and not empty: a length the file does not hold, or none, fails the load (the
+        // cursor never reads past the file, so nothing is allocated for a length it cannot
+        // bear out) instead of reading as a graph without one. The bytes are kept as they are
+        // and decoded by whoever asks for the families.
+        if version >= FACT_INVENTORY_VERSION {
+            let length = usize::try_from(c.i32()?).unwrap_or(0);
+            if length == 0 {
+                return Err(MetadataError::BadFactInventory);
+            }
+            m.fact_inventory = Some(c.bytes(length)?.to_vec());
         }
         m.call_site_ordinal_digest = read_optional_sections(&mut c);
         for (i, (k, _)) in m.supertypes.iter().enumerate() {

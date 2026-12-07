@@ -183,6 +183,14 @@ build of its own there, of a valid method that holds 20,000 values on the operan
 15,000 jumps and runs a 512 MB frontend out of memory inside that one body. A graph built by a frontend before
 this evidence existed has none, and every answer is `null`: unknown, not analysed.
 
+The scope and the recorded method exceptions are also readable as recorded, in both engines, through
+`facts('graphite', 'analysis-scope', 1)` and `facts('graphite', 'method-analysis-gap', 1)`
+(`webgraph-storage.md`, the fact inventory): one scope record when the graph holds the evidence and none when
+it does not, and one record per method whose status is not `ANALYZED`, under the status's own name with the
+frontend's message where it left one. Their coverage is always `UNKNOWN`: a producer without such options (the
+JavaScript importer, the Apple import) records the empty scope, so the file's presence attests nothing by
+itself, and a listed exception is the producer's record, not a claim about every body.
+
 ## Persistence
 
 `GraphStore.save` writes the evidence as `graph.completeness` beside the graph and removes the

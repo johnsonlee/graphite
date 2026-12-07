@@ -23,8 +23,11 @@ def edited(text, old, new):
 EDGES = generate.read("edge-labels.txt")
 
 
-def outputs(schema=SCHEMA, files=FILES, kotlin=KOTLIN, rust=RUST, projection=PROJECTION, ir=IR, edges=EDGES):
-    return generate.generate(schema, files, kotlin, rust, projection, ir, edges)
+FACTS = generate.read("fact-definitions.txt")
+
+
+def outputs(schema=SCHEMA, files=FILES, kotlin=KOTLIN, rust=RUST, projection=PROJECTION, ir=IR, edges=EDGES, facts=FACTS):
+    return generate.generate(schema, files, kotlin, rust, projection, ir, edges, facts)
 
 
 def function(text, opening):
@@ -259,7 +262,7 @@ class Projection(unittest.TestCase):
         with self.assertRaises(generate.SchemaError) as raised:
             outputs(schema)
         self.assertIn("tag 17 (Symbol) is on no `format` line", str(raised.exception))
-        schema = edited(schema, "format 3 0-16\n", "format 3 0-16\nformat 4 17-17\n")
+        schema = edited(schema, "format 4 16-16\n", "format 4 16-16\nformat 5 17-17\n")
         with self.assertRaises(generate.SchemaError) as raised:
             outputs(schema)
         self.assertIn("Symbol has no `labels` or no `project` line", str(raised.exception))
@@ -274,11 +277,12 @@ class Projection(unittest.TestCase):
         after = outputs(schema, projection=projection, ir=IR + "message Symbol symbol\n")
         # The kind reaches every boundary: both codecs, both engines, the importer; and only a graph that holds
         # one is written as the newer format.
-        self.assertIn("pub(crate) const NEWEST_NODE_FORMAT: u8 = 4;", after[generate.RUST])
+        self.assertIn("pub(crate) const NEWEST_NODE_FORMAT: u8 = 5;", after[generate.RUST])
         self.assertIn("pub(crate) const BASE_NODE_FORMAT: u8 = 3;", after[generate.RUST])
-        self.assertIn("pub(crate) const NODE_FORMAT_BY_TAG: [u8; TAG_COUNT] = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4];",
+        # The class literal keeps the format it has; the new kind is the only one on the later one.
+        self.assertIn("pub(crate) const NODE_FORMAT_BY_TAG: [u8; TAG_COUNT] = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 5];",
                       after[generate.RUST])
-        self.assertIn("internal const val NEWEST_NODE_FORMAT: Int = 4", after[generate.WEBGRAPH])
+        self.assertIn("internal const val NEWEST_NODE_FORMAT: Int = 5", after[generate.WEBGRAPH])
         self.assertIn("    Symbol::class.java,\n)", after[generate.WEBGRAPH])
         self.assertIn('"symbol" => vec![TAG_SYMBOL],', after[generate.RUST_PROJECTION])
         self.assertIn('TAG_SYMBOL => &["id", "name"],', after[generate.RUST_PROJECTION])
@@ -287,15 +291,21 @@ class Projection(unittest.TestCase):
                       after[generate.KOTLIN_IR])
 
     def test_what_the_ir_does_not_carry_is_stated_and_only_an_optional_field_can_be_left_out(self):
-        text = outputs()[generate.KOTLIN_IR]
+        current = outputs()[generate.KOTLIN_IR]
+        self.assertIn("ClassConstant(id, r.string(m.value))", current)
+        self.assertIn("if (m.hasOrdinal()) m.ordinal else null", current)
+        self.assertIn("if (m.hasOrigin()) r.reference(m.origin) else null", current)
+        legacy = IR.replace("message ClassConstant class_constant\n", "")
+        legacy += "absent ClassConstant\nabsent CallSite.ordinal\nabsent CallSite.origin\n"
+        text = outputs(ir=legacy)[generate.KOTLIN_IR]
         self.assertNotIn("ClassConstant", text)
         call = between(text, "IrNode.KindCase.CALL_SITE ->", "IrNode.KindCase.ANNOTATION ->")
         self.assertIn("m.argumentsList.map(r::reference), null, null)", call)
         with self.assertRaises(generate.SchemaError) as raised:
-            outputs(ir=IR + "absent CallSite.caller\n")
+            outputs(ir=legacy + "absent CallSite.caller\n")
         self.assertIn("`absent CallSite.caller`: a `method` field cannot be left out", str(raised.exception))
         with self.assertRaises(generate.SchemaError) as raised:
-            outputs(ir=IR + "message ClassConstant class_constant\n")
+            outputs(ir=legacy + "message ClassConstant class_constant\n")
         self.assertIn("ClassConstant needs exactly one of", str(raised.exception))
 
 
@@ -384,9 +394,9 @@ class Refusals(unittest.TestCase):
                      kotlin="\n".join(line for line in KOTLIN.split("\n") if not line.startswith("groupclass")))
 
     def test_formats_that_do_not_partition_the_tags(self):
-        self.refused("format 3 must start at tag 0", schema=edited(SCHEMA, "format 3 0-16", "format 3 1-16"))
-        self.refused("the `format` lines name tags up to 17", schema=edited(SCHEMA, "format 3 0-16", "format 3 0-17"))
-        self.refused("format 3 does not follow format 3", schema=edited(SCHEMA, "format 3 0-16", "format 3 0-15\nformat 3 16-16"))
+        self.refused("format 3 must start at tag 0", schema=edited(SCHEMA, "format 3 0-15", "format 3 1-15"))
+        self.refused("the `format` lines name tags up to 17", schema=edited(SCHEMA, "format 4 16-16", "format 4 16-17"))
+        self.refused("format 3 does not follow format 3", schema=edited(SCHEMA, "format 4 16-16", "format 3 16-16"))
 
     def test_a_carried_field_without_its_sidecar_expression(self):
         self.refused("no `sidecar CallSite.origin <expression>`",
@@ -424,6 +434,72 @@ class EdgeLabels(unittest.TestCase):
         self.assertEqual(paths, {generate.RUST_EDGES, generate.KOTLIN_EDGES})
         self.assertIn("pub(crate) const V2_CALL_VIRTUAL_BIT: u8 = 7;\n", after[generate.RUST_EDGES])
         self.assertIn("internal const val CALL_EDGE_VIRTUAL_SHIFT_V2 = 7\n", after[generate.KOTLIN_EDGES])
+
+
+class FactDefinitions(unittest.TestCase):
+    """A definition a reader derives from a graph's metadata is stated once and reaches both readers alike."""
+
+    def test_the_definitions_are_what_both_readers_answer(self):
+        rust, kotlin = outputs()[generate.RUST_FACTS], outputs()[generate.KOTLIN_FACTS]
+        for constant, name in (("ENUM_DECLARATION", "enum-declaration"), ("CLASS_ORIGIN", "class-origin"),
+                               ("ARTIFACT_DEPENDENCY", "artifact-dependency"), ("ANALYSIS_SCOPE", "analysis-scope"),
+                               ("METHOD_ANALYSIS_GAP", "method-analysis-gap")):
+            self.assertIn(f'pub const {constant}: Identity<\'static> = ("graphite", "{name}", 1);', rust)
+            self.assertIn(f"{constant}_IDENTITY: FactIdentity =\n    FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE)"
+                          f'.setName("{name}").setVersion(1).build()', kotlin)
+        self.assertIn('private const val NAMESPACE_GRAPHITE = "graphite"\n', kotlin)
+        self.assertIn("[ENUM_DECLARATION, CLASS_ORIGIN, ARTIFACT_DEPENDENCY, ANALYSIS_SCOPE, METHOD_ANALYSIS_GAP];", rust)
+        self.assertIn("setOf(\n        ENUM_DECLARATION_IDENTITY,\n        CLASS_ORIGIN_IDENTITY,\n        ARTIFACT_DEPENDENCY_IDENTITY,\n"
+                      "        ANALYSIS_SCOPE_IDENTITY,\n        METHOD_ANALYSIS_GAP_IDENTITY)", kotlin)
+        # Every role of the five definitions in order, written out by hand. The enum declaration's are what both readers
+        # answered before the definition was generated: class and name as required string keys, values as a required,
+        # repeated, ordered free value. The scope's lists are required and ordered; its digest and budget are optional.
+        key, required, strings = {"required", "key"}, {"required"}, {"repeated", "ordered", "required"}
+        expected = [("class", "String", "STRING", key), ("name", "String", "STRING", key),
+                    ("values", "Value", "VALUE", {"repeated", "ordered", "required"}),
+                    ("class", "String", "STRING", key), ("origin", "String", "STRING", required),
+                    ("from_artifact", "String", "STRING", key), ("to_artifact", "String", "STRING", key),
+                    ("weight", "Int32", "INT32", required),
+                    ("include_packages", "String", "STRING", strings), ("exclude_packages", "String", "STRING", strings),
+                    ("include_libraries", "Bool", "BOOL", required), ("library_filters", "String", "STRING", strings),
+                    ("android_platform_sha256", "String", "STRING", set()), ("dependency_artifacts", "String", "STRING", strings),
+                    ("dependency_packages", "String", "STRING", strings), ("dependency_reachable", "Int32", "INT32", set()),
+                    ("dependency_roots", "String", "STRING", strings),
+                    ("method", "String", "STRING", key), ("status", "String", "STRING", required),
+                    ("message", "String", "STRING", set())]
+        rust_roles, kotlin_roles = rust.split("wire::FactRole {")[1:], kotlin.split("FactRole.newBuilder()")[1:]
+        self.assertEqual(len(rust_roles), len(expected))
+        self.assertEqual(len(kotlin_roles), len(expected))
+        for (name, rust_type, kotlin_type, flags), in_rust, in_kotlin in zip(expected, rust_roles, kotlin_roles):
+            self.assertIn(f'name: "{name}".into(),\n            r#type: wire::FactType::{rust_type} as i32,', in_rust)
+            self.assertIn(f'.setName("{name}")\n            .setType(FactType.FACT_TYPE_{kotlin_type})', in_kotlin)
+            for flag in generate.FACT_FLAGS:
+                self.assertIn(f"is_{flag}: {str(flag in flags).lower()},", in_rust)
+                self.assertEqual(f".setIs{flag.capitalize()}(true)" in in_kotlin, flag in flags, f"{name} {flag}")
+
+    def test_a_role_reaches_both_readers_and_nothing_else(self):
+        before, after = outputs(), outputs(facts=FACTS + "role origin enum_ref unique repeated\n")
+        self.assertEqual({path for path in before if before[path] != after[path]}, {generate.RUST_FACTS, generate.KOTLIN_FACTS})
+        self.assertIn('name: "origin".into(),\n            r#type: wire::FactType::EnumRef as i32,\n            is_repeated: true,\n'
+                      "            is_ordered: false,\n            is_unique: true,", after[generate.RUST_FACTS])
+        self.assertIn('.setName("origin")\n            .setType(FactType.FACT_TYPE_ENUM_REF)\n            .setIsRepeated(true)\n'
+                      "            .setIsUnique(true)\n            .build()", after[generate.KOTLIN_FACTS])
+
+    def test_a_definition_the_contract_would_refuse_is_refused(self):
+        def refused(message, text):
+            with self.assertRaises(generate.SchemaError) as raised:
+                outputs(facts=text)
+            self.assertIn(message, str(raised.exception))
+
+        refused("a key is required and not repeated", FACTS + "role other string key\n")
+        refused("only a repeated role is ordered or unique", FACTS + "role other string ordered\n")
+        refused("a role and each of its flags is stated once", FACTS + "role method string\n")
+        refused("a role and each of its flags is stated once", FACTS + "role other string required required\n")
+        refused("not a line of a fact definition", FACTS + "role other text\n")
+        refused("not a line of a fact definition", "role class string\n")
+        refused("not a line of a fact definition", FACTS + "definition graphite other 0\n")
+        refused("a definition is stated once", FACTS + "definition graphite enum-declaration 1\nrole class string\n")
+        refused("a definition is stated once", FACTS + "definition graphite other 1\n")
 
 
 if __name__ == "__main__":

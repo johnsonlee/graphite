@@ -6,6 +6,7 @@ pub mod callsite_index;
 pub mod columns;
 pub mod completeness;
 pub mod container;
+pub mod facts;
 pub mod graph;
 pub mod interchange;
 pub mod io;

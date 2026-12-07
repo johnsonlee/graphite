@@ -34,6 +34,7 @@ message CallSite call_site
 message Annotation annotation
 message ResourceValue resource_value
 message ResourceFile resource_file
+message ClassConstant class_constant
 
 field EnumConstant.name enum_name
 field EnumConstant.args constructor_args
@@ -51,10 +52,3 @@ field ResourceFile.path path inline
 field ResourceFile.source source inline
 field ResourceFile.format format inline
 field ResourceFile.profile profile inline
-
-# What the IR (schema version 1) does not carry. No frontend that writes the IR produces a
-# class literal or a call site's ordinal or origin today; a frontend that does needs them
-# added to the proto, with a schema version that readers before the addition refuse.
-absent ClassConstant
-absent CallSite.ordinal
-absent CallSite.origin

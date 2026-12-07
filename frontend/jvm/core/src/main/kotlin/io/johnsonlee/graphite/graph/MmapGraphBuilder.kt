@@ -68,7 +68,8 @@ import java.util.IdentityHashMap
  */
 // The disk-backed builder implements the complete FullGraphBuilder contract.
 @Suppress("TooManyFunctions")
-class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("graphite-mmap")) : FullGraphBuilder {
+class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("graphite-mmap")) :
+    FullGraphBuilder, FactInventorySink {
 
     private val nodeStream = workDir.resolve(NODES_FILE).toFile().outputStream().buffered()
     private val edgeStream = workDir.resolve(EDGES_FILE).toFile().outputStream().buffered()
@@ -94,6 +95,7 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
     private var resourceAccessor: ResourceAccessor = EmptyResourceAccessor
     private var declaredTypeTable: DeclaredTypeTable = DeclaredTypeTable.EMPTY
     private var analysisCompleteness: AnalysisCompleteness? = null
+    private var factInventory: ByteArray? = null
 
     /**
      * Abandon a failed build, closing both output streams and removing its data files.
@@ -121,6 +123,11 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
     override fun setAnalysisCompleteness(completeness: AnalysisCompleteness): FullGraphBuilder {
         analysisCompleteness = completeness
         return this
+    }
+
+    override fun setFactInventory(inventory: ByteArray) {
+        // The builder's own copy: the caller's array can change afterwards without changing the graph.
+        factInventory = inventory.copyOf()
     }
 
     private val nodeDos = DataOutputStream(nodeStream)
@@ -282,7 +289,8 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
                     artifactDependencies = artifactDependencies.mapValues { (_, deps) -> deps.toMap() },
                     memberAnnotations = memberAnnotations.mapValues { it.value.toMap() },
                     declaredTypes = declaredTypeTable,
-                    completeness = analysisCompleteness),
+                    completeness = analysisCompleteness)
+                    .also { it.factInventory = factInventory },
             branches = RawBranchInputs(branchScopes.toList(), localDefinitions.toMap()),
             resources = resourceAccessor)
     }

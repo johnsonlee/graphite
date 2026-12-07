@@ -1,0 +1,155 @@
+package io.johnsonlee.graphite.ir
+
+import io.johnsonlee.graphite.core.EnumValueReference
+import io.johnsonlee.graphite.graph.EnumValueIndexSource
+import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.ir.v1.FactEnumRef
+import io.johnsonlee.graphite.ir.v1.FactFamily
+import io.johnsonlee.graphite.ir.v1.FactField
+import io.johnsonlee.graphite.ir.v1.FactIdentity
+import io.johnsonlee.graphite.ir.v1.FactList
+import io.johnsonlee.graphite.ir.v1.FactNull
+import io.johnsonlee.graphite.ir.v1.FactRecord
+import io.johnsonlee.graphite.ir.v1.FactRole
+import io.johnsonlee.graphite.ir.v1.FactValue
+
+/**
+ * The fact families this reader derives from what a graph's metadata already stores. Their definitions (identity and
+ * roles) are `backend/storage/schema/fact-definitions.txt`'s, generated for this reader and the Rust one alike; what is
+ * written here is only how this reader's metadata becomes records, in the definition's role order. A family is read on
+ * each call and stored nowhere else. No graph records whether its metadata is all its input held, so the coverage of each
+ * is unknown.
+ */
+internal object DerivedFactFamilies {
+    /** The family of [identity], or null when the identity is not a definition the metadata provides. */
+    fun of(graph: Graph, identity: FactIdentity): FactFamily? =
+        when (identity) {
+            ENUM_DECLARATION_IDENTITY -> enumDeclarations(graph)
+            CLASS_ORIGIN_IDENTITY -> classOrigins(graph)
+            ARTIFACT_DEPENDENCY_IDENTITY -> artifactDependencies(graph)
+            ANALYSIS_SCOPE_IDENTITY -> analysisScope(graph)
+            METHOD_ANALYSIS_GAP_IDENTITY -> methodAnalysisGaps(graph)
+            else -> null
+        }
+
+    /** How many records [of] builds for [identity], read off the metadata without building one; null as [of] is. */
+    fun size(graph: Graph, identity: FactIdentity): Int? =
+        when (identity) {
+            ENUM_DECLARATION_IDENTITY -> (graph as? EnumValueIndexSource)?.enumValueIndex().orEmpty().size
+            CLASS_ORIGIN_IDENTITY -> graph.classOrigins().size
+            ARTIFACT_DEPENDENCY_IDENTITY -> graph.artifactDependencies().values.sumOf { it.size }
+            ANALYSIS_SCOPE_IDENTITY -> if (graph.analysisCompleteness() == null) 0 else 1
+            METHOD_ANALYSIS_GAP_IDENTITY -> graph.analysisCompleteness()?.methods.orEmpty().size
+            else -> null
+        }
+
+    /** Every derived family of [graph], in the order the definitions are stated. */
+    fun all(graph: Graph): List<FactFamily> = DERIVED_IDENTITIES.mapNotNull { of(graph, it) }
+
+    /**
+     * The scope [graph]'s completeness evidence ([Graph.analysisCompleteness]) is relative to, field for field: one record
+     * when the graph holds the evidence, none when it does not. A field the build had no value for is left out. It states
+     * what the producer recorded and nothing about code outside it.
+     */
+    private fun analysisScope(graph: Graph): FactFamily {
+        val records =
+            listOfNotNull(graph.analysisCompleteness()?.scope).map { scope ->
+                sparse(
+                    scope.includePackages,
+                    scope.excludePackages,
+                    scope.includeLibraries,
+                    scope.libraryFilters,
+                    scope.androidPlatformSha256,
+                    scope.dependencyArtifacts,
+                    scope.dependencyPackages,
+                    scope.dependencyReachable,
+                    scope.dependencyRoots)
+            }
+        return family(ANALYSIS_SCOPE_IDENTITY, ANALYSIS_SCOPE_ROLES, records)
+    }
+
+    /**
+     * The methods the evidence records with a status other than `ANALYZED`, as it records them, in identity order. The
+     * status is the evidence's name for it, passed on unread: what it says of the body is `AnalysisStatus`'s to say.
+     */
+    private fun methodAnalysisGaps(graph: Graph): FactFamily {
+        val records =
+            graph.analysisCompleteness()?.methods.orEmpty().toSortedMap().map { (identity, evidence) ->
+                sparse(identity, evidence.status.name, evidence.message)
+            }
+        return family(METHOD_ANALYSIS_GAP_IDENTITY, METHOD_ANALYSIS_GAP_ROLES, records)
+    }
+
+    /** One value per role of the definition, in role order; a null is a role the record does not have. */
+    private fun sparse(vararg values: Any?): FactRecord =
+        FactRecord.newBuilder()
+            .addAllFields(
+                values.mapIndexedNotNull { role, value ->
+                    value?.let { FactField.newBuilder().setRole(role).setValue(valueOf(it)).build() }
+                })
+            .build()
+
+    /**
+     * The enum cases [graph] declares, with or without a use. A constructor argument that is no value of the contract (which
+     * only a graph never saved can hold) is an error.
+     */
+    fun enumDeclarations(graph: Graph): FactFamily {
+        val records =
+            (graph as? EnumValueIndexSource)?.enumValueIndex().orEmpty().toSortedMap().map { (key, values) ->
+                // The metadata keys a case as "class#name"; a class name holds no '#'.
+                record(key.substringBeforeLast('#'), key.substringAfterLast('#'), values)
+            }
+        return family(ENUM_DECLARATION_IDENTITY, ENUM_DECLARATION_ROLES, records)
+    }
+
+    /**
+     * The origin of each class [graph] recorded one for ([Graph.classOrigins]), in class order. The origin is the
+     * producer's string as the graph stores it; nothing here says what version, service or environment it belongs to.
+     */
+    private fun classOrigins(graph: Graph): FactFamily {
+        val records = graph.classOrigins().toSortedMap().map { (className, origin) -> record(className, origin) }
+        return family(CLASS_ORIGIN_IDENTITY, CLASS_ORIGIN_ROLES, records)
+    }
+
+    /**
+     * The artifact dependencies [graph] recorded ([Graph.artifactDependencies]), field for field, by source key and then
+     * target key. The keys are the producer's own, not class origins, and the weight is the producer's count: see the
+     * definition.
+     */
+    private fun artifactDependencies(graph: Graph): FactFamily {
+        val records =
+            graph.artifactDependencies().toSortedMap().flatMap { (from, targets) ->
+                targets.toSortedMap().map { (to, weight) -> record(from, to, weight) }
+            }
+        return family(ARTIFACT_DEPENDENCY_IDENTITY, ARTIFACT_DEPENDENCY_ROLES, records)
+    }
+
+    private fun family(identity: FactIdentity, roles: List<FactRole>, records: List<FactRecord>): FactFamily =
+        FactFamily.newBuilder().setIdentity(identity).addAllRoles(roles).addAllRecords(records).build()
+
+    /** One value per role of the definition, in role order. */
+    private fun record(vararg values: Any?): FactRecord =
+        FactRecord.newBuilder()
+            .addAllFields(values.mapIndexed { role, value -> FactField.newBuilder().setRole(role).setValue(valueOf(value)).build() })
+            .build()
+
+    /** A value of the graph's own model as the contract's value; one the contract has no form for is an error, not text. */
+    private fun valueOf(value: Any?): FactValue =
+        FactValue.newBuilder()
+            .apply {
+                when (value) {
+                    null -> nullValue = FactNull.FACT_NULL
+                    is Boolean -> boolValue = value
+                    is Int -> int32Value = value
+                    is Long -> int64Value = value
+                    is Float -> float32Value = value
+                    is Double -> float64Value = value
+                    is String -> stringValue = value
+                    is EnumValueReference ->
+                        enumRefValue = FactEnumRef.newBuilder().setEnumClass(value.enumClass).setEnumName(value.enumName).build()
+                    is List<*> -> listValue = FactList.newBuilder().addAllValues(value.map(::valueOf)).build()
+                    else -> throw FactInventoryException("An enum argument of ${value::class.java.name} is no value of the fact contract")
+                }
+            }
+            .build()
+}

@@ -16,12 +16,18 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.HexFormat
 
+/** The collected metadata with the save's checked inventory; a graph without one keeps the metadata it collected. */
+private fun withFactInventory(metadata: GraphMetadata, factInventory: ByteArray?): GraphMetadata =
+    if (factInventory == null) metadata else metadata.copy(factInventory = factInventory)
+
 internal fun saveGraphFiles(
     graph: Graph,
     dir: Path,
     compressionThreads: Int,
     prepareCallSiteStringIndex: Boolean,
-    declaredTypeVersion: Int
+    declaredTypeVersion: Int,
+    // The inventory the caller took from the graph once and checked; it is written as given and the graph is not asked again.
+    factInventory: ByteArray?
 ) {
     // A loaded graph reads its evidence on first use, from the directory this save will replace:
     // materialise it before the new graph takes that directory's place. [dir] is a fresh staging
@@ -61,7 +67,7 @@ internal fun saveGraphFiles(
     val declaredTypes = graph.declaredTypes()
 
     // 2. Collect metadata
-    val metadata = GraphStore.collectMetadata(graph)
+    val metadata = withFactInventory(GraphStore.collectMetadata(graph), factInventory)
     collectGraphMetadataStrings(metadata, allStrings)
     ClassOverviewStore.collectStrings(
         ClassOverview(classCounts = classOverviewCounts, classEdges = emptyMap(), callSiteCount = classOverviewBuilder.callSiteCount()),
