@@ -149,7 +149,23 @@ class FactInventoryPersistenceTest {
     }
 
     @Test
-    fun `a format-4 metadata whose inventory is empty, overlong, cut short or unreadable fails the load`() = inDirectory { root ->
+    fun `mapped facts read the pinned metadata after the graph directory is replaced`() = inDirectory { root ->
+        val saved = root.resolve("saved")
+        val old = inventory(1)
+        GraphStore.save(graph(old), saved)
+        val mapped = GraphStore.loadMapped(saved)
+        try {
+            GraphStore.save(graph(null), saved)
+            assertContentEquals(old, stored(mapped))
+            val replacement = GraphStore.load(saved, GraphStore.LoadMode.EAGER)
+            assertNull(stored(replacement))
+        } finally {
+            (mapped as java.io.Closeable).close()
+        }
+    }
+
+    @Test
+    fun `a format-4 metadata with a malformed inventory refuses metadata access`() = inDirectory { root ->
         val inventory = inventory(1)
         val saved = root.resolve("saved")
         GraphStore.save(graph(inventory), saved)
@@ -169,9 +185,13 @@ class FactInventoryPersistenceTest {
                 "a file that ends inside the length" to original.copyOf(lengthAt + 2))
         for ((what, bytes) in broken) {
             Files.write(file, bytes)
-            // Every load mode opens a format-4 graph with its inventory read: the failure is the load's, not a later query's.
-            for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
-                assertFailsWith<GraphIntegrityException>("$what $mode") { GraphStore.load(saved, mode) }
+            assertFailsWith<GraphIntegrityException>("$what EAGER") { GraphStore.load(saved, GraphStore.LoadMode.EAGER) }
+            val mapped = GraphStore.loadMapped(saved)
+            try {
+                assertTrue(mapped.node(NodeId(1)) != null)
+                repeat(2) { assertFailsWith<GraphIntegrityException>("$what MAPPED") { stored(mapped) } }
+            } finally {
+                (mapped as java.io.Closeable).close()
             }
         }
         // Valid framing lets ordinary graph reads proceed. Selecting an unsupported contract still fails explicitly.

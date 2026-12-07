@@ -3,6 +3,7 @@ package io.johnsonlee.graphite.webgraph
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.graph.Graph
 import it.unimi.dsi.fastutil.io.BinIO
+import it.unimi.dsi.io.ByteBufferInputStream
 import it.unimi.dsi.webgraph.BVGraph
 import java.io.BufferedInputStream
 import java.io.DataInputStream
@@ -123,7 +124,19 @@ internal fun loadMappedGraph(
     val identity = GraphManifest.identity(dir)
     val backward = lazy { loadBackwardGraph(dir, forward, identity) }
     val cumulativeOutdeg = loadCumulativeOutdeg(dir, forward)
-    val metadata = lazy { loadGraphMetadataWithTrailer(dir, stringTable) }
+    // Pin format-4 metadata to this generation without decoding methods, annotations or facts at startup.
+    val mappedMetadata = if (holdsFactInventory) {
+        FileChannel.open(metadataFile, StandardOpenOption.READ).use { ByteBufferInputStream.map(it) }
+    } else {
+        null
+    }
+    val metadata = lazy {
+        if (mappedMetadata == null) {
+            loadGraphMetadataWithTrailer(dir, stringTable)
+        } else {
+            DataInputStream(BufferedInputStream(mappedMetadata.copy())).use { readMetadataWithTrailer(it, stringTable) }
+        }
+    }
     val branchDefinitions = lazy {
         loadPersistedBranchDefinitions(
             dir, metadata.value, nodeCount, mappedBranchDefinitionNodeTags(nodeIndex.nodeOffsets, mappedBuffer))
@@ -158,9 +171,6 @@ internal fun loadMappedGraph(
                     ClosedGraphMappings.mappableBytes(dir),
                     closedMappings))
     try {
-        // Read and pin the inventory bytes from this generation. The wire contract and node references are checked
-        // on the first fact read. Every graph without an inventory retains its existing lazy metadata path.
-        if (holdsFactInventory) metadata.value
         if (prepareCallSiteStringIndex && graph.prepareCallSiteStringIndex()) graph.persistPreparedCallSiteStringIndex()
     } catch (error: Exception) {
         graph.close()
@@ -183,7 +193,11 @@ internal fun loadPersistedCallSiteOrdinals(dir: Path): CallSiteOrdinals =
  * identities, when present.
  */
 internal fun loadGraphMetadataWithTrailer(dir: Path, stringTable: StringTable): GraphMetadata =
-    DataInputStream(BufferedInputStream(dir.resolve(GraphStore.METADATA_FILE).toFile().inputStream())).use { dis ->
-        val metadata = readGraphMetadata(dis, stringTable)
-        readGraphMetadataOptionalSections(dis, stringTable, metadata)
+    DataInputStream(BufferedInputStream(dir.resolve(GraphStore.METADATA_FILE).toFile().inputStream())).use {
+        readMetadataWithTrailer(it, stringTable)
     }
+
+private fun readMetadataWithTrailer(dis: DataInputStream, stringTable: StringTable): GraphMetadata {
+    val metadata = readGraphMetadata(dis, stringTable)
+    return readGraphMetadataOptionalSections(dis, stringTable, metadata)
+}

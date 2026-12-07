@@ -22,7 +22,7 @@ import io.johnsonlee.graphite.input.ResourceAccessor
 internal class MappedProducerStatement(private val context: MappedGraphContext) :
     io.johnsonlee.graphite.graph.MethodGapAttestationSource {
     override fun methodGapsEnumerated(): Boolean =
-        io.johnsonlee.graphite.ir.MethodGapEnumeration.names(context.metadata.value.factInventory, context.evidenceBinding)
+        io.johnsonlee.graphite.ir.MethodGapEnumeration.names(context.metadata.value.factInventory) { context.evidenceBinding?.invoke() }
 }
 
 internal abstract class MappedGraphMetadataProcessor(protected val context: MappedGraphContext) :
@@ -40,7 +40,7 @@ internal abstract class MappedGraphMetadataProcessor(protected val context: Mapp
     // What the graph answers: the checked inventory, less a statement about evidence the graph does not bind. The bytes
     // above stay what the file holds.
     override fun checkedFactInventory(): FactInventory? =
-        checkedFacts.value?.let { io.johnsonlee.graphite.ir.MethodGapEnumeration.projected(it, context.evidenceBinding) }
+        checkedFacts.value?.let { io.johnsonlee.graphite.ir.MethodGapEnumeration.projected(it) { context.evidenceBinding?.invoke() } }
 
     override val resources: ResourceAccessor
         get() = context.resources

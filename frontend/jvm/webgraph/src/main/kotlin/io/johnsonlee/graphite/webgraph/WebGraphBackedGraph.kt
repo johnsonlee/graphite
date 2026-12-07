@@ -151,12 +151,12 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
 
     // Whether the inventory holds the statement about the evidence this graph binds. Only a save asks.
     override fun methodGapsEnumerated(): Boolean =
-        io.johnsonlee.graphite.ir.MethodGapEnumeration.names(metadata.factInventory, evidenceBinding)
+        io.johnsonlee.graphite.ir.MethodGapEnumeration.names(metadata.factInventory) { evidenceBinding?.invoke() }
 
     // What the graph answers: the checked inventory, less a statement about evidence the graph does not bind. The bytes
     // above stay what the file holds.
     override fun checkedFactInventory(): FactInventory? =
-        checkedFacts?.let { io.johnsonlee.graphite.ir.MethodGapEnumeration.projected(it, evidenceBinding) }
+        checkedFacts?.let { io.johnsonlee.graphite.ir.MethodGapEnumeration.projected(it) { evidenceBinding?.invoke() } }
 
     override fun memberAnnotations(className: String, memberName: String): Map<String, Map<String, Any?>> =
         metadata.memberAnnotations["$className#$memberName"] ?: emptyMap()
