@@ -246,7 +246,9 @@ pub struct Graph {
     pub backward: Csr,
     comparisons: Comparisons,
     pub metadata: Metadata,
-    facts: Option<Box<crate::facts::wire::FactInventory>>,
+    // Ordinary queries use the specialized graph records. Decode the extra facts only when
+    // an operation selects a stored definition, then retain its checked result.
+    facts: std::sync::OnceLock<Result<crate::facts::wire::FactInventory, crate::facts::FactError>>,
     pub class_overview: Option<ClassOverview>,
     pub resources: Option<Resources>,
     /// The declaration types and the key-set summaries over them, read on first use: the
@@ -432,7 +434,7 @@ impl Graph {
             backward,
             comparisons,
             metadata,
-            facts: None,
+            facts: std::sync::OnceLock::new(),
             class_overview,
             resources,
             declared: std::sync::OnceLock::new(),
@@ -479,11 +481,6 @@ impl Graph {
             )
             .map_err(|e| GraphError::CallSiteIndex(e.to_string()))?;
             graph.call_site_index = Some(built);
-        }
-        if let Some(bytes) = graph.metadata.fact_inventory.take() {
-            let facts = crate::facts::parse(&bytes, &|id| graph.node(id).is_some())
-                .map_err(|e| GraphError::Integrity(format!("graph.metadata: {e}")))?;
-            graph.facts = Some(Box::new(facts));
         }
         Ok(graph)
     }
@@ -1454,15 +1451,18 @@ impl Graph {
             };
             return Ok(Some(std::borrow::Cow::Owned(family)));
         }
-        Ok(self
+        let Some(bytes) = self.metadata.fact_inventory.as_deref() else {
+            return Ok(None);
+        };
+        let inventory = self
             .facts
+            .get_or_init(|| crate::facts::parse(bytes, &|id| self.node(id).is_some()))
             .as_ref()
-            .and_then(|inventory| {
-                inventory
-                    .families
-                    .iter()
-                    .find(|family| family.identity.as_ref() == Some(identity))
-            })
+            .map_err(|error| crate::facts::FactError(error.0.clone()))?;
+        Ok(inventory
+            .families
+            .iter()
+            .find(|family| family.identity.as_ref() == Some(identity))
             .map(std::borrow::Cow::Borrowed))
     }
 
@@ -1796,6 +1796,37 @@ fn read_int_constant_value(data: &[u8], offset: usize) -> Option<i32> {
 #[cfg(test)]
 #[path = "int_constant_tests.rs"]
 mod int_constant_tests;
+
+#[cfg(test)]
+mod stored_facts_load_tests {
+    use super::Graph;
+    use crate::facts::wire::FactIdentity;
+    use std::path::Path;
+
+    #[test]
+    fn stored_inventory_is_checked_on_first_use() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/facts-graph");
+        let graph = Graph::load(&path).unwrap();
+        assert!(graph.metadata.fact_inventory.is_some());
+        assert!(graph.facts.get().is_none());
+        assert!(graph.node(1).is_some());
+        assert!(graph.facts.get().is_none());
+
+        let identity = FactIdentity {
+            namespace: "acme.http".to_owned(),
+            name: "request".to_owned(),
+            version: 1,
+        };
+        assert!(graph.fact_family(&identity).unwrap().is_some());
+        assert!(graph.facts.get().unwrap().is_ok());
+
+        let mut damaged = Graph::load(&path).unwrap();
+        damaged.metadata.fact_inventory = Some(vec![0xff]);
+        assert!(damaged.node(1).is_some());
+        assert!(damaged.facts.get().is_none());
+        assert!(damaged.fact_family(&identity).is_err());
+    }
+}
 
 #[cfg(test)]
 mod declared_key_tests {
