@@ -174,13 +174,20 @@ class FactInventoryPersistenceTest {
                 assertFailsWith<GraphIntegrityException>("$what $mode") { GraphStore.load(saved, mode) }
             }
         }
-        // A whole inventory of the same size that the contract refuses (its contract version, 1, made 2) fails the load too,
-        // though nothing has asked for a fact.
+        // Valid framing lets ordinary graph reads proceed. Selecting an unsupported contract still fails explicitly.
         val refusedContract = original.copyOf().also { it[lengthAt + Int.SIZE_BYTES + 1] = 2 }
         Files.write(file, refusedContract)
         for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
-            val error = assertFailsWith<FactInventoryException>("$mode") { GraphStore.load(saved, mode) }
-            assertTrue("Fact contract version 2" in error.message!!, error.message)
+            val loaded = GraphStore.load(saved, mode)
+            try {
+                assertTrue(loaded.node(NodeId(1)) != null, "$mode")
+                val error = assertFailsWith<FactInventoryException>("$mode") {
+                    (loaded as CheckedFactInventorySource).checkedFactInventory()
+                }
+                assertTrue("Fact contract version 2" in error.message!!, error.message)
+            } finally {
+                (loaded as? java.io.Closeable)?.close()
+            }
         }
         // The inventory is read from a stream whose extent is known; another input is refused, not trusted with a length.
         Files.write(file, original)

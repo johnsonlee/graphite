@@ -363,9 +363,9 @@ A graph can carry facts no node kind, edge family or metadata section models: a 
 (`ir/graphite_facts.proto`), written as the last fixed section of `graph.metadata` (`int32 length`, then the
 bytes) before the optional sections, so the ordinal binding stays the file's tail. A metadata that holds one is
 version `4`; a version-4 metadata without a whole, non-empty inventory is an integrity failure, not a graph
-without facts. Rust and the mapped JVM reader check the contract and node references when an operation
-selects stored facts. Ordinary queries use the graph's specialized records. The eager JVM reader checks
-the inventory on open, and saves validate the inventory before publishing. A frontend
+without facts. Both readers check the contract and node references when an operation selects stored
+facts. Ordinary queries use the graph's specialized records. Saves validate the inventory before
+publishing. A frontend
 supplies an inventory in its Graph IR stream (`Chunk.facts`), which then declares schema version `2`; so does a
 stream that carries a class constant or a call site's ordinal or origin. An importer that predates version `2`
 refuses the stream.

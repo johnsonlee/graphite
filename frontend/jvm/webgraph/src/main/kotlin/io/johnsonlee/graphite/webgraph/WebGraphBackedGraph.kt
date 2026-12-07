@@ -144,9 +144,8 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
 
     override fun factInventory(): ByteArray? = metadata.factInventory?.copyOf()
 
-    // Parsed and checked against this graph's nodes as the graph is opened: an inventory that does not hold fails the load,
-    // whatever is asked of the graph afterwards, and a query decodes nothing. A graph without one does nothing here.
-    private val checkedFacts = metadata.factInventory?.let { FactInventories.parse(it, nodesById::containsKey) }
+    // Check stored facts on first use. Eager graph loading still reads the original metadata and specialized records.
+    private val checkedFacts by lazy { metadata.factInventory?.let { FactInventories.parse(it, nodesById::containsKey) } }
 
     override fun checkedFactInventory(): FactInventory? = checkedFacts
 

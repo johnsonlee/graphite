@@ -152,9 +152,9 @@ internal fun loadMappedGraph(
                     ClosedGraphMappings.mappableBytes(dir),
                     closedMappings))
     try {
-        // A graph that holds a fact inventory is opened with the inventory checked, as an eager load opens it: one that
-        // does not hold fails here, not at the first query that asks. Every other graph's metadata stays unread.
-        if (holdsFactInventory) graph.checkedFactInventory()
+        // Read and pin the inventory bytes from this generation. The wire contract and node references are checked
+        // on the first fact read. Every graph without an inventory retains its existing lazy metadata path.
+        if (holdsFactInventory) metadata.value
         if (prepareCallSiteStringIndex && graph.prepareCallSiteStringIndex()) graph.persistPreparedCallSiteStringIndex()
     } catch (error: Exception) {
         graph.close()
