@@ -46,6 +46,7 @@ The generated text is plain code, shaped like the codecs it replaced: one functi
 the same reads and writes in the same order.
 """
 import argparse
+import collections
 import os
 import re
 import sys
@@ -1303,6 +1304,8 @@ def generate_kotlin_edges(layouts, families):
 
 FACT_TYPES = ("bool", "int32", "int64", "float32", "float64", "string", "enum_ref", "node", "value")
 FACT_FLAGS = ("repeated", "ordered", "unique", "required", "key")
+# detekt's StringLiteralDuplication threshold: a literal this many times in one Kotlin file is a finding.
+KOTLIN_LITERAL_REPEATS = 3
 
 
 class FactDefinition:
@@ -1384,6 +1387,10 @@ def generate_kotlin_fact_definitions(definitions):
     for d in definitions:
         namespaces.setdefault(d.namespace, "NAMESPACE_" + re.sub(r"\W", "_", d.namespace).upper())
     out += [f'private const val {constant} = "{namespace}"\n' for namespace, constant in namespaces.items()]
+    # A role name several definitions share is spelled once, as the namespace is: the lint counts a literal's repeats.
+    uses = collections.Counter(name for d in definitions for name, _, _ in d.roles)
+    shared = {name: "ROLE_" + name.upper() for name, count in uses.items() if count >= KOTLIN_LITERAL_REPEATS}
+    out += [f'private const val {constant} = "{name}"\n' for name, constant in shared.items()]
     for d in definitions:
         out.append(f"/** The identity of `{d.text}`. */\n"
                    f"internal val {d.constant}_IDENTITY: FactIdentity =\n"
@@ -1391,7 +1398,8 @@ def generate_kotlin_fact_definitions(definitions):
                    f".setVersion({d.version}).build()\n")
         roles = []
         for name, kind, flags in d.roles:
-            setters = [f'.setName("{name}")', f".setType(FactType.FACT_TYPE_{kind.upper()})"]
+            spelled = shared.get(name, f'"{name}"')
+            setters = [f".setName({spelled})", f".setType(FactType.FACT_TYPE_{kind.upper()})"]
             setters += [f".setIs{flag.capitalize()}(true)" for flag in FACT_FLAGS if flag in flags]
             roles.append("        FactRole.newBuilder()\n" + "".join(f"            {s}\n" for s in setters) + "            .build()")
         out.append(f"/** The roles of `{d.text}`, in order. */\n"

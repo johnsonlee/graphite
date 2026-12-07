@@ -445,16 +445,18 @@ class FactDefinitions(unittest.TestCase):
                                ("ARTIFACT_DEPENDENCY", "artifact-dependency"), ("ANALYSIS_SCOPE", "analysis-scope"),
                                ("METHOD_ANALYSIS_GAP", "method-analysis-gap"),
                                ("SYNTHETIC_IDENTITY", "synthetic-identity"),
+                               ("DUPLICATE_CLASS", "duplicate-class"),
                                ("METHOD_GAP_ENUMERATION", "method-gap-enumeration")):
             self.assertIn(f'pub const {constant}: Identity<\'static> = ("graphite", "{name}", 1);', rust)
             self.assertIn(f"{constant}_IDENTITY: FactIdentity =\n    FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE)"
                           f'.setName("{name}").setVersion(1).build()', kotlin)
         self.assertIn('private const val NAMESPACE_GRAPHITE = "graphite"\n', kotlin)
         self.assertIn("[ENUM_DECLARATION, CLASS_ORIGIN, ARTIFACT_DEPENDENCY, ANALYSIS_SCOPE, METHOD_ANALYSIS_GAP, "
-                      "SYNTHETIC_IDENTITY];", rust)
+                      "SYNTHETIC_IDENTITY, DUPLICATE_CLASS];", rust)
         self.assertIn("setOf(\n        ENUM_DECLARATION_IDENTITY,\n        CLASS_ORIGIN_IDENTITY,\n        ARTIFACT_DEPENDENCY_IDENTITY,\n"
-                      "        ANALYSIS_SCOPE_IDENTITY,\n        METHOD_ANALYSIS_GAP_IDENTITY,\n        SYNTHETIC_IDENTITY_IDENTITY)", kotlin)
-        # Every role of the six definitions in order, written out by hand. The enum declaration's are what both readers
+                      "        ANALYSIS_SCOPE_IDENTITY,\n        METHOD_ANALYSIS_GAP_IDENTITY,\n        SYNTHETIC_IDENTITY_IDENTITY,\n"
+                      "        DUPLICATE_CLASS_IDENTITY)", kotlin)
+        # Every role of the definitions in order, written out by hand. The enum declaration's are what both readers
         # answered before the definition was generated: class and name as required string keys, values as a required,
         # repeated, ordered free value. The scope's lists are required and ordered; its digest and budget are optional.
         key, required, strings = {"required", "key"}, {"required"}, {"repeated", "ordered", "required"}
@@ -471,13 +473,16 @@ class FactDefinitions(unittest.TestCase):
                     ("method", "String", "STRING", key), ("status", "String", "STRING", required),
                     ("message", "String", "STRING", set()),
                     ("member", "String", "STRING", key), ("identity", "String", "STRING", required),
+                    ("class", "String", "STRING", key), ("sources", "String", "STRING", strings),
                     ("domain", "String", "STRING", key), ("evidence", "String", "STRING", required)]
         rust_roles, kotlin_roles = rust.split("wire::FactRole {")[1:], kotlin.split("FactRole.newBuilder()")[1:]
         self.assertEqual(len(rust_roles), len(expected))
         self.assertEqual(len(kotlin_roles), len(expected))
         for (name, rust_type, kotlin_type, flags), in_rust, in_kotlin in zip(expected, rust_roles, kotlin_roles):
             self.assertIn(f'name: "{name}".into(),\n            r#type: wire::FactType::{rust_type} as i32,', in_rust)
-            self.assertIn(f'.setName("{name}")\n            .setType(FactType.FACT_TYPE_{kotlin_type})', in_kotlin)
+            # A role name three definitions share (`class`) is spelled once in the Kotlin file and referred to.
+            spelled = "ROLE_CLASS" if name == "class" else f'"{name}"'
+            self.assertIn(f".setName({spelled})\n            .setType(FactType.FACT_TYPE_{kotlin_type})", in_kotlin)
             for flag in generate.FACT_FLAGS:
                 self.assertIn(f"is_{flag}: {str(flag in flags).lower()},", in_rust)
                 self.assertEqual(f".setIs{flag.capitalize()}(true)" in in_kotlin, flag in flags, f"{name} {flag}")

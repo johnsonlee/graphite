@@ -83,6 +83,18 @@ definition graphite synthetic-identity 1
 role member string required key
 role identity string required
 
+# The class names the completeness evidence records as defined by more than one archive of the
+# input, each with every archive that defines it, in the order the evidence records them: the
+# runtime's load order where the input declares one (a Spring Boot jar's classpath index),
+# the input's listing order otherwise. The order is the producer's and is kept as recorded. It
+# does not say which definition the graph holds: that is the class's recorded origin
+# (`class-origin`), which the producer chooses on its own terms and which need not be the first
+# source here. A graph without the evidence, or whose producer looks for no duplicates, has no
+# record, which is not "no class is defined twice".
+definition graphite duplicate-class 1
+role class string required key
+role sources string repeated ordered required
+
 # A definition marked `stored` is not derived by a reader: a writer puts it in a graph's fact
 # inventory, where it is carried through every save, and a reader that predates the inventory
 # refuses the graph. Its identity and roles are stated here so both readers name them alike.

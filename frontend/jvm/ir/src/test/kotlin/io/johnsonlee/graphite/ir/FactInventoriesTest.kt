@@ -434,6 +434,34 @@ class FactInventoriesTest {
     }
 
     @Test
+    fun `the duplicate classes are the evidence's own, each with its sources in the order it recorded them`() {
+        // Neither the classes nor a class's sources are in name order as recorded: the first is put in order, the
+        // second is the producer's order and is kept.
+        val duplicates =
+            linkedMapOf(
+                "org.slf4j.Logger" to listOf("lib/slf4j-api-2.jar", "lib/a-shaded.jar"),
+                "com.acme.App" to listOf("BOOT-INF/classes/", "lib/acme-old.jar"))
+        val evidence = AnalysisCompleteness(AnalysisIdentity(), emptyMap(), emptyMap(), emptyMap(), duplicates)
+        val graph = DefaultGraph.Builder().setAnalysisCompleteness(evidence).build()
+        val family = FactInventories.derivedFamily(graph, DUPLICATE_CLASS_IDENTITY)!!
+        assertEquals(
+            listOf(
+                mapOf("class" to "com.acme.App", "sources" to listOf("BOOT-INF/classes/", "lib/acme-old.jar")),
+                mapOf("class" to "org.slf4j.Logger", "sources" to listOf("lib/slf4j-api-2.jar", "lib/a-shaded.jar"))),
+            FactInventories.rows(family, "g"))
+        assertEquals(2, FactInventories.derivedRecordCount(graph, DUPLICATE_CLASS_IDENTITY))
+        assertEquals(FactCoverage.FACT_COVERAGE_UNKNOWN, family.coverage)
+        // Evidence that lists none, and no evidence at all, both hold the definition and no record.
+        val clean = DefaultGraph.Builder().setAnalysisCompleteness(evidence.copy(duplicateClasses = emptyMap())).build()
+        for (other in listOf(clean, DefaultGraph.Builder().build())) {
+            assertEquals(0, FactInventories.derivedFamily(other, DUPLICATE_CLASS_IDENTITY)!!.recordsCount)
+            assertEquals(0, FactInventories.derivedRecordCount(other, DUPLICATE_CLASS_IDENTITY))
+        }
+        assertTrue(
+            "cannot be stored as a family" in refused(inventory(requests().toBuilder().setIdentity(DUPLICATE_CLASS_IDENTITY).build())))
+    }
+
+    @Test
     fun `a version is any unsigned 32-bit number but zero, and a graph that checked its inventory answers from it`() {
         // The upper half of the range, which the binding holds as negative numbers, names versions like any other.
         for (bits in listOf(Int.MAX_VALUE, Int.MIN_VALUE, -1)) {

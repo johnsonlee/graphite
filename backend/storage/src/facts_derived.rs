@@ -4,9 +4,10 @@ use super::wire::{
     FactValue,
 };
 use super::{
-    analysis_scope_roles, artifact_dependency_roles, class_origin_roles, enum_declaration_roles,
-    method_analysis_gap_roles, synthetic_identity_roles, FactError, Identity, ANALYSIS_SCOPE,
-    ARTIFACT_DEPENDENCY, CLASS_ORIGIN, ENUM_DECLARATION, METHOD_ANALYSIS_GAP, SYNTHETIC_IDENTITY,
+    analysis_scope_roles, artifact_dependency_roles, class_origin_roles, duplicate_class_roles,
+    enum_declaration_roles, method_analysis_gap_roles, synthetic_identity_roles, FactError,
+    Identity, ANALYSIS_SCOPE, ARTIFACT_DEPENDENCY, CLASS_ORIGIN, DUPLICATE_CLASS, ENUM_DECLARATION,
+    METHOD_ANALYSIS_GAP, SYNTHETIC_IDENTITY,
 };
 use crate::completeness::Scope;
 use crate::node::AnyValue;
@@ -199,6 +200,35 @@ pub(crate) fn synthetic_identity_family<'a>(
         })
         .collect();
     derived(SYNTHETIC_IDENTITY, synthetic_identity_roles(), records)
+}
+
+/// The class names the completeness evidence records as defined by more than one archive:
+/// `(class, sources)`, one per class, in class order, the sources in the order the evidence
+/// records them. That order is the producer's and is passed on unread.
+pub(crate) fn duplicate_class_family<'a>(
+    entries: impl Iterator<Item = (&'a str, &'a [String])>,
+) -> FactFamily {
+    let classes: BTreeMap<Vec<u16>, (&str, &[String])> = entries
+        .map(|(class, sources)| (utf16(class), (class, sources)))
+        .collect();
+    let records = classes
+        .into_values()
+        .map(|(class, sources)| {
+            let sources = sources
+                .iter()
+                .map(|source| FactValue {
+                    value: Some(Value::StringValue(source.clone())),
+                })
+                .collect();
+            FactRecord {
+                fields: vec![
+                    field(0, Value::StringValue(class.into())),
+                    field(1, Value::ListValue(FactList { values: sources })),
+                ],
+            }
+        })
+        .collect();
+    derived(DUPLICATE_CLASS, duplicate_class_roles(), records)
 }
 
 fn field(role: u32, value: Value) -> FactField {

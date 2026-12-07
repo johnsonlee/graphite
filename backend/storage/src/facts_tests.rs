@@ -488,3 +488,44 @@ fn a_statement_about_the_evidence_is_answered_only_for_the_evidence_it_names() {
         assert!(bound_statement(&other, Some(&first)).is_none(), "{name}");
     }
 }
+
+/// The duplicate class definitions as the evidence records them: the classes in the JVM
+/// reader's order, each with its sources in the recorded order, which is not sorted.
+#[test]
+fn the_duplicate_classes_are_the_recorded_classes_with_their_sources_in_recorded_order() {
+    let logger = [
+        "lib/slf4j-api-2.jar".to_string(),
+        "lib/a-shaded.jar".to_string(),
+    ];
+    let app = [
+        "BOOT-INF/classes/".to_string(),
+        "lib/acme-old.jar".to_string(),
+    ];
+    let family = duplicate_class_family(
+        [
+            ("org.slf4j.Logger", logger.as_slice()),
+            ("com.acme.App", app.as_slice()),
+        ]
+        .into_iter(),
+    );
+    assert_eq!(
+        shown(&family),
+        [
+            "class=com.acme.App sources=[BOOT-INF/classes/, lib/acme-old.jar]",
+            "class=org.slf4j.Logger sources=[lib/slf4j-api-2.jar, lib/a-shaded.jar]",
+        ]
+    );
+    let none = duplicate_class_family(std::iter::empty());
+    assert!(none.records.is_empty());
+    for family in [&family, &none] {
+        // No claim either way: a producer that looks for no duplicates lists none.
+        assert_eq!(family.coverage, FactCoverage::Unknown as i32);
+        let refused = read(&inventory(family.clone()).encode_to_vec()).unwrap_err();
+        assert!(
+            refused
+                .0
+                .contains("is derived from the graph's metadata and cannot be stored"),
+            "{refused}"
+        );
+    }
+}

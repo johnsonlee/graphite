@@ -390,12 +390,21 @@ the Apple frontend and the jar are installed as a pair, and a newer frontend wit
 import instead of saving a graph without the records. A build that reads no call writes the version-1 stream
 every importer reads.
 
-Six definitions are not stored: a reader derives them from what the graph already holds, and their identities
+Seven definitions are not stored: a reader derives them from what the graph already holds, and their identities
 and roles are stated once in `backend/storage/schema/fact-definitions.txt` and generated for both readers:
 `graphite:enum-declaration@1`, `graphite:class-origin@1`, `graphite:artifact-dependency@1`,
-`graphite:analysis-scope@1`, `graphite:method-analysis-gap@1` and `graphite:synthetic-identity@1`. A stored
-family cannot take one of those identities. Their coverage is always unknown: no graph records whether its
-metadata is all its input held.
+`graphite:analysis-scope@1`, `graphite:method-analysis-gap@1`, `graphite:synthetic-identity@1` and
+`graphite:duplicate-class@1`. A stored family cannot take one of those identities. Their coverage is always
+unknown: no graph records whether its metadata is all its input held.
+
+`graphite:duplicate-class@1` is the duplicate class section of `graph.completeness`, which the Rust reader
+used to walk past and no query could reach: one record per class name that more than one archive of the input
+defines, with those archives as `sources` in the order the evidence records them. That order is the
+producer's (the runtime's load order where the input declares one, the listing order otherwise) and is kept
+as recorded, not sorted. It does not say which definition the graph holds: that is the class's recorded
+origin (`graphite:class-origin@1`). The file and its writer are unchanged. The Rust reader notes where the
+section sits when it first reads the evidence, keeps none of it, and decodes that range alone when the
+definition is read.
 
 `graphite:synthetic-identity@1` is the metadata's synthetic identity section, which until it existed only the
 JVM reader could read: one record per fingerprinted member, the member key as stored and the 128-bit

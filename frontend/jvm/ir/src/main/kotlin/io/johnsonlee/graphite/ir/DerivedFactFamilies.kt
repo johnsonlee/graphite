@@ -30,6 +30,7 @@ internal object DerivedFactFamilies {
             ANALYSIS_SCOPE_IDENTITY -> analysisScope(graph)
             METHOD_ANALYSIS_GAP_IDENTITY -> methodAnalysisGaps(graph)
             SYNTHETIC_IDENTITY_IDENTITY -> syntheticIdentities(graph)
+            DUPLICATE_CLASS_IDENTITY -> duplicateClasses(graph)
             else -> null
         }
 
@@ -42,6 +43,7 @@ internal object DerivedFactFamilies {
             ANALYSIS_SCOPE_IDENTITY -> if (graph.analysisCompleteness() == null) 0 else 1
             METHOD_ANALYSIS_GAP_IDENTITY -> graph.analysisCompleteness()?.methods.orEmpty().size
             SYNTHETIC_IDENTITY_IDENTITY -> graph.syntheticIdentities().size
+            DUPLICATE_CLASS_IDENTITY -> graph.analysisCompleteness()?.duplicateClasses.orEmpty().size
             else -> null
         }
 
@@ -133,6 +135,20 @@ internal object DerivedFactFamilies {
     private fun syntheticIdentities(graph: Graph): FactFamily {
         val records = graph.syntheticIdentities().toSortedMap().map { (member, identity) -> record(member, identity) }
         return family(SYNTHETIC_IDENTITY_IDENTITY, SYNTHETIC_IDENTITY_ROLES, records)
+    }
+
+    /**
+     * The class names [graph]'s completeness evidence records as defined by more than one archive
+     * ([io.johnsonlee.graphite.graph.AnalysisCompleteness.duplicateClasses]), in class order, each with its sources in the
+     * order the evidence records them. That order is the producer's and is passed on as it is; which definition the graph
+     * holds is the class's origin, not a position in this list.
+     */
+    private fun duplicateClasses(graph: Graph): FactFamily {
+        val records =
+            graph.analysisCompleteness()?.duplicateClasses.orEmpty().toSortedMap().map { (className, sources) ->
+                record(className, sources)
+            }
+        return family(DUPLICATE_CLASS_IDENTITY, DUPLICATE_CLASS_ROLES, records)
     }
 
     private fun family(identity: FactIdentity, roles: List<FactRole>, records: List<FactRecord>): FactFamily =

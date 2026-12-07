@@ -80,7 +80,25 @@ pub struct Completeness {
     pub call_site_gaps: HashMap<u32, String>,
     /// Artifact name → role.
     pub artifacts: Vec<(String, String)>,
+    /// Where the evidence records the class names defined by more than one archive, and how
+    /// many. The definitions themselves are decoded only when asked for
+    /// ([`Bound::duplicate_classes`]).
+    pub duplicate_classes: DuplicateSection,
 }
+
+/// The duplicate class section of a read evidence: its place in the decompressed payload (the
+/// count included) and the number of classes it lists. Found by the read that verified the
+/// file, so a later decode of that range needs no second walk of the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DuplicateSection {
+    at: usize,
+    len: usize,
+    pub count: usize,
+}
+
+/// A class name the evidence records as defined by more than one archive, with every such
+/// archive in the order the evidence records them.
+pub type DuplicateClass = (String, Vec<String>);
 
 impl Completeness {
     /// The status of the class: `EXTERNAL` when the build never loaded it.
@@ -123,6 +141,40 @@ impl Bound {
     /// lower-case hexadecimal. A statement about the evidence names it by this.
     pub fn binding(&self) -> &str {
         &self.binding
+    }
+
+    /// The duplicate class definitions of `section`, as recorded. `section` is what the read
+    /// of this same evidence found ([`Completeness::duplicate_classes`]): that read verified
+    /// the file and walked the section, so this inflates the mapped payload up to the section,
+    /// keeps only its bytes and decodes them. Nothing else of the evidence is rebuilt, and a
+    /// graph that is never asked keeps none of it.
+    pub fn duplicate_classes(
+        &self,
+        section: DuplicateSection,
+    ) -> Result<Vec<DuplicateClass>, String> {
+        let truncated = || format!("{FILE_NAME} is truncated");
+        let payload = &self.bytes[HEADER..self.bytes.len() - DIGEST];
+        let mut inflated = flate2::read::GzDecoder::new(payload);
+        let skipped = std::io::copy(
+            &mut (&mut inflated).take(section.at as u64),
+            &mut std::io::sink(),
+        )
+        .map_err(|e| format!("{FILE_NAME} is not a gzip payload: {e}"))?;
+        let mut data = vec![0; section.len];
+        if skipped != section.at as u64 || inflated.read_exact(&mut data).is_err() {
+            return Err(truncated());
+        }
+        let mut records = Payload {
+            data: &data,
+            pos: 0,
+        };
+        let duplicates = (0..records.count()?)
+            .map(|_| Ok((records.utf()?, records.strings()?)))
+            .collect::<Result<Vec<DuplicateClass>, String>>()?;
+        if records.pos != data.len() || duplicates.len() != section.count {
+            return Err(truncated());
+        }
+        Ok(duplicates)
     }
 }
 
@@ -403,10 +455,20 @@ impl Payload<'_> {
             let message = self.optional()?;
             completeness.methods.insert(identity, (status, message));
         }
-        for _ in 0..self.count()? {
+        // Duplicate class definitions: walked and checked as before and kept nowhere. Where the
+        // section sits is remembered, so the one caller that wants them
+        // (`Bound::duplicate_classes`) decodes that range alone.
+        let at = self.pos;
+        let count = self.count()?;
+        for _ in 0..count {
             self.utf()?;
             self.strings()?;
         }
+        completeness.duplicate_classes = DuplicateSection {
+            at,
+            len: self.pos - at,
+            count,
+        };
         for _ in 0..self.count()? {
             let id = self.int()?;
             let gap = self.code(&gaps)?.clone();
@@ -433,8 +495,13 @@ mod tests {
         values.iter().for_each(|v| utf(out, v));
     }
 
-    /// A payload as `AnalysisCompletenessStore.write` lays it out.
+    /// A payload as `AnalysisCompletenessStore.write` lays it out, without a duplicate class.
     fn payload() -> Vec<u8> {
+        payload_with(&[])
+    }
+
+    /// That payload with `duplicates`: each a class name and the archives that define it.
+    fn payload_with(duplicates: &[(&str, &[&str])]) -> Vec<u8> {
         let mut p = Vec::new();
         strings(&mut p, &["com.acme."]);
         strings(&mut p, &[]);
@@ -473,7 +540,11 @@ mod tests {
         utf(&mut p, "com.acme.App.big()V");
         p.push(1); // ANALYZED_WITHOUT_CONTROL_FLOW
         p.push(0);
-        p.extend_from_slice(&0i32.to_be_bytes());
+        p.extend_from_slice(&(duplicates.len() as i32).to_be_bytes());
+        for (class, sources) in duplicates {
+            utf(&mut p, class);
+            strings(&mut p, sources);
+        }
         p.extend_from_slice(&1i32.to_be_bytes());
         p.extend_from_slice(&42i32.to_be_bytes());
         p.push(2);
@@ -658,6 +729,87 @@ mod tests {
             vec![("app.jar".to_string(), "APPLICATION".to_string())]
         );
         assert_eq!(c.classes["com.acme.App"].0.as_deref(), Some("app.jar"));
+    }
+
+    /// The duplicate class definitions are counted by the ordinary read, which keeps none of
+    /// them, and are read as recorded, source order included, only when asked for.
+    #[test]
+    fn duplicate_classes_are_counted_by_a_read_and_decoded_only_on_request() {
+        let recorded: [(&str, &[&str]); 2] = [
+            // Not in name order, and its sources not in name order either: both are kept.
+            (
+                "org.slf4j.Logger",
+                &["lib/slf4j-api-2.jar", "lib/a-shaded.jar"],
+            ),
+            ("com.acme.App", &["BOOT-INF/classes/", "lib/acme-old.jar"]),
+        ];
+        let bytes = sidecar(&payload_with(&recorded), [7; 32]);
+        let (layout, binding) = (hex(&[7; 32]), hex(&bytes[bytes.len() - 32..]));
+        let read = parse(&bytes, &layout, &binding).unwrap().unwrap();
+        assert_eq!(read.duplicate_classes.count, 2);
+        // Everything else answers as it does without them.
+        let plain = sidecar(&payload(), [7; 32]);
+        let without = parse(&plain, &layout, &hex(&plain[plain.len() - 32..]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(without.duplicate_classes.count, 0);
+        assert_eq!(
+            Completeness {
+                duplicate_classes: without.duplicate_classes,
+                ..read.clone()
+            },
+            without
+        );
+        let bound = |bytes: &[u8], binding: &str| Bound {
+            bytes: crate::container::Bytes::Owned(std::sync::Arc::new(bytes.to_vec())),
+            layout: layout.clone(),
+            binding: binding.to_string(),
+        };
+        let expected: Vec<DuplicateClass> = recorded
+            .iter()
+            .map(|(class, sources)| {
+                (
+                    class.to_string(),
+                    sources.iter().map(|s| s.to_string()).collect(),
+                )
+            })
+            .collect();
+        // The section the read found is decoded from the same bytes, twice alike.
+        let evidence = bound(&bytes, &binding);
+        for _ in 0..2 {
+            assert_eq!(
+                evidence.duplicate_classes(read.duplicate_classes).unwrap(),
+                expected
+            );
+        }
+        let none = bound(&plain, &hex(&plain[plain.len() - 32..]));
+        assert!(none
+            .duplicate_classes(without.duplicate_classes)
+            .unwrap()
+            .is_empty());
+        // A section is the one its own read found: one that does not describe these bytes (here,
+        // another evidence's) is an error, never a list of something else.
+        assert!(none
+            .duplicate_classes(read.duplicate_classes)
+            .unwrap_err()
+            .contains("is truncated"));
+        let past = DuplicateSection {
+            at: read.duplicate_classes.at + (1 << 20),
+            ..read.duplicate_classes
+        };
+        assert!(evidence
+            .duplicate_classes(past)
+            .unwrap_err()
+            .contains("is truncated"));
+        // A file that is another save's, or that no longer hashes, never yields a section: the
+        // read that would find it answers absent or fails.
+        assert_eq!(parse(&bytes, &layout, &"0".repeat(64)), Ok(None));
+        let mut damaged = bytes.clone();
+        let at = HEADER + (damaged.len() - HEADER - DIGEST) / 2;
+        damaged[at] ^= 1;
+        assert!(parse(&damaged, &layout, &binding)
+            .unwrap_err()
+            .contains("does not match its digest"));
     }
 
     #[test]

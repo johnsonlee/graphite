@@ -8,6 +8,8 @@ import io.johnsonlee.graphite.ir.v1.FactType
 
 private const val NAMESPACE_GRAPHITE = "graphite"
 
+private const val ROLE_CLASS = "class"
+
 /** The identity of `graphite:enum-declaration@1`. */
 internal val ENUM_DECLARATION_IDENTITY: FactIdentity =
     FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE).setName("enum-declaration").setVersion(1).build()
@@ -16,7 +18,7 @@ internal val ENUM_DECLARATION_IDENTITY: FactIdentity =
 internal val ENUM_DECLARATION_ROLES: List<FactRole> =
     listOf(
         FactRole.newBuilder()
-            .setName("class")
+            .setName(ROLE_CLASS)
             .setType(FactType.FACT_TYPE_STRING)
             .setIsRequired(true)
             .setIsKey(true)
@@ -43,7 +45,7 @@ internal val CLASS_ORIGIN_IDENTITY: FactIdentity =
 internal val CLASS_ORIGIN_ROLES: List<FactRole> =
     listOf(
         FactRole.newBuilder()
-            .setName("class")
+            .setName(ROLE_CLASS)
             .setType(FactType.FACT_TYPE_STRING)
             .setIsRequired(true)
             .setIsKey(true)
@@ -184,6 +186,27 @@ internal val SYNTHETIC_IDENTITY_ROLES: List<FactRole> =
             .setIsRequired(true)
             .build())
 
+/** The identity of `graphite:duplicate-class@1`. */
+internal val DUPLICATE_CLASS_IDENTITY: FactIdentity =
+    FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE).setName("duplicate-class").setVersion(1).build()
+
+/** The roles of `graphite:duplicate-class@1`, in order. */
+internal val DUPLICATE_CLASS_ROLES: List<FactRole> =
+    listOf(
+        FactRole.newBuilder()
+            .setName(ROLE_CLASS)
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRequired(true)
+            .setIsKey(true)
+            .build(),
+        FactRole.newBuilder()
+            .setName("sources")
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRepeated(true)
+            .setIsOrdered(true)
+            .setIsRequired(true)
+            .build())
+
 /** The identity of `graphite:method-gap-enumeration@1`. */
 internal val METHOD_GAP_ENUMERATION_IDENTITY: FactIdentity =
     FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE).setName("method-gap-enumeration").setVersion(1).build()
@@ -211,4 +234,5 @@ internal val DERIVED_IDENTITIES: Set<FactIdentity> =
         ARTIFACT_DEPENDENCY_IDENTITY,
         ANALYSIS_SCOPE_IDENTITY,
         METHOD_ANALYSIS_GAP_IDENTITY,
-        SYNTHETIC_IDENTITY_IDENTITY)
+        SYNTHETIC_IDENTITY_IDENTITY,
+        DUPLICATE_CLASS_IDENTITY)

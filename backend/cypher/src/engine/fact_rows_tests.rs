@@ -445,6 +445,9 @@ fn a_derived_family_is_charged_for_its_source_before_it_is_built() {
         (&facts, "class-origin", 0),
         (&facts, "synthetic-identity", 2),
         (&legacy, "synthetic-identity", 0),
+        // `importer-graph` holds evidence that lists no duplicate class; `facts-graph` none.
+        (&legacy, "duplicate-class", 0),
+        (&facts, "duplicate-class", 0),
     ] {
         let id = identity("graphite", name);
         assert_eq!(graph.derived_fact_records(&id), Some(records), "{name}");

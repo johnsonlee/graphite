@@ -1350,7 +1350,10 @@ impl Graph {
         } else if id == crate::facts::SYNTHETIC_IDENTITY {
             let entries = self.metadata.synthetic_identities.len();
             Some(entries / crate::metadata::SYNTHETIC_IDENTITY_ENTRY)
-        } else if id == crate::facts::ANALYSIS_SCOPE || id == crate::facts::METHOD_ANALYSIS_GAP {
+        } else if id == crate::facts::ANALYSIS_SCOPE
+            || id == crate::facts::METHOD_ANALYSIS_GAP
+            || id == crate::facts::DUPLICATE_CLASS
+        {
             // Evidence that does not read builds nothing here; `fact_family` reports it.
             let evidence = self
                 .completeness()
@@ -1359,6 +1362,9 @@ impl Graph {
                 .map(|index| &index.evidence);
             Some(match evidence {
                 Some(evidence) if id == crate::facts::METHOD_ANALYSIS_GAP => evidence.methods.len(),
+                Some(evidence) if id == crate::facts::DUPLICATE_CLASS => {
+                    evidence.duplicate_classes.count
+                }
                 Some(_) => 1,
                 None => 0,
             })
@@ -1449,6 +1455,33 @@ impl Graph {
                     },
                 ))
             };
+            return Ok(Some(std::borrow::Cow::Owned(family)));
+        }
+        if id == crate::facts::DUPLICATE_CLASS {
+            // The evidence is read for the status questions without keeping these; that read
+            // found where they are, and only that range of the same mapped bytes is decoded
+            // here. Evidence that is bound and does not read is an error; a graph without it
+            // holds the definition and no record.
+            let section = self
+                .completeness()
+                .map_err(crate::facts::FactError)?
+                .map(|index| index.evidence.duplicate_classes);
+            let bound = self
+                .completeness_source
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref);
+            let duplicates = match (section, bound) {
+                (Some(section), Some(bound)) => bound
+                    .duplicate_classes(section)
+                    .map_err(crate::facts::FactError)?,
+                _ => Vec::new(),
+            };
+            let family = crate::facts::duplicate_class_family(
+                duplicates
+                    .iter()
+                    .map(|(class, sources)| (class.as_str(), sources.as_slice())),
+            );
             return Ok(Some(std::borrow::Cow::Owned(family)));
         }
         let Some(bytes) = self.metadata.fact_inventory.as_deref() else {

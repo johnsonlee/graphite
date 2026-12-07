@@ -191,6 +191,13 @@ frontend's message where it left one. Their coverage is always `UNKNOWN`: a prod
 JavaScript importer, the Apple import) records the empty scope, so the file's presence attests nothing by
 itself, and a listed exception is the producer's record, not a claim about every body.
 
+`duplicateClasses` is readable the same way, through `facts('graphite', 'duplicate-class', 1)`: one record per
+class name that more than one archive defines, with its `sources` in the order above. Before, only the Kotlin
+library accessor could read it. The list is the producer's record and its coverage is `UNKNOWN`: a graph
+without evidence, and a graph whose producer looks for no duplicates (the JavaScript importer, the Apple
+import), lists none, which is not "no class is defined twice". The first source is the one the producer
+ranks first; the definition the graph holds is the class's `origin`.
+
 ### What the producer states
 
 The rule under `methods` above ("a method of an analysed class that the graph holds and this map does not is
