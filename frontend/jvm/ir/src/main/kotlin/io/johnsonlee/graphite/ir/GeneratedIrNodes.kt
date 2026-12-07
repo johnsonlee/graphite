@@ -9,7 +9,6 @@ package io.johnsonlee.graphite.ir
 import io.johnsonlee.graphite.core.AnnotationNode
 import io.johnsonlee.graphite.core.BooleanConstant
 import io.johnsonlee.graphite.core.CallSiteNode
-import io.johnsonlee.graphite.core.ClassConstant
 import io.johnsonlee.graphite.core.DoubleConstant
 import io.johnsonlee.graphite.core.EnumConstant
 import io.johnsonlee.graphite.core.FieldDescriptor
@@ -41,7 +40,7 @@ internal interface IrNodeReader {
     fun reference(id: Int): NodeId
 }
 
-/** The node of the model that IR node [n] describes, with the graph id [id]. Every kind of the schema has a branch. */
+/** The node of the model that IR node [n] describes, with the graph id [id]: every kind the IR carries has a branch. */
 internal fun readIrNode(n: IrNode, id: NodeId, r: IrNodeReader): Node =
     when (n.kindCase) {
         IrNode.KindCase.INT_CONSTANT ->
@@ -91,7 +90,7 @@ internal fun readIrNode(n: IrNode, id: NodeId, r: IrNodeReader): Node =
             }
         IrNode.KindCase.CALL_SITE ->
             n.callSite.let { m ->
-                CallSiteNode(id, r.method(m.caller), r.method(m.callee), if (m.hasLine()) m.line else null, if (m.hasReceiver()) r.reference(m.receiver) else null, m.argumentsList.map(r::reference), if (m.hasOrdinal()) m.ordinal else null, if (m.hasOrigin()) r.reference(m.origin) else null)
+                CallSiteNode(id, r.method(m.caller), r.method(m.callee), if (m.hasLine()) m.line else null, if (m.hasReceiver()) r.reference(m.receiver) else null, m.argumentsList.map(r::reference), null, null)
             }
         IrNode.KindCase.ANNOTATION ->
             n.annotation.let { m ->
@@ -105,21 +104,5 @@ internal fun readIrNode(n: IrNode, id: NodeId, r: IrNodeReader): Node =
             n.resourceFile.let { m ->
                 ResourceFileNode(id, m.path, m.source, m.format, if (m.hasProfile()) m.profile else null)
             }
-        IrNode.KindCase.CLASS_CONSTANT ->
-            n.classConstant.let { m ->
-                ClassConstant(id, r.string(m.value))
-            }
-        IrNode.KindCase.KIND_NOT_SET -> throw IrFormatException("IR node ${n.id.toUInt()} has no kind this reader knows")
-    }
-
-/**
- * The schema version a stream must declare to carry [n]: a kind or a field a reader of an earlier version would drop is
- * only valid in a stream whose header that reader refuses.
- */
-internal fun irNodeSchemaVersion(n: IrNode): Int =
-    when {
-        n.kindCase == IrNode.KindCase.CALL_SITE && n.callSite.hasOrdinal() -> 2
-        n.kindCase == IrNode.KindCase.CALL_SITE && n.callSite.hasOrigin() -> 2
-        n.kindCase == IrNode.KindCase.CLASS_CONSTANT -> 2
-        else -> 1
+        IrNode.KindCase.KIND_NOT_SET -> throw IrFormatException("IR node ${n.id} has no kind")
     }

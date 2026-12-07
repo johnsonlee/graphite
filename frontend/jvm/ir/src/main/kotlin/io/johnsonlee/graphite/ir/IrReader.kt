@@ -1,31 +1,15 @@
 package io.johnsonlee.graphite.ir
 
 import io.johnsonlee.graphite.core.AnnotationNode
-import io.johnsonlee.graphite.core.BooleanConstant
 import io.johnsonlee.graphite.core.BranchComparison
 import io.johnsonlee.graphite.core.CallEdge
 import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.DataFlowEdge
-import io.johnsonlee.graphite.core.DoubleConstant
-import io.johnsonlee.graphite.core.EnumConstant
 import io.johnsonlee.graphite.core.EnumValueReference
-import io.johnsonlee.graphite.core.FieldDescriptor
-import io.johnsonlee.graphite.core.FieldNode
-import io.johnsonlee.graphite.core.FloatConstant
-import io.johnsonlee.graphite.core.IntConstant
-import io.johnsonlee.graphite.core.LocalVariable
-import io.johnsonlee.graphite.core.LongConstant
 import io.johnsonlee.graphite.core.MethodDescriptor
-import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
-import io.johnsonlee.graphite.core.NullConstant
-import io.johnsonlee.graphite.core.ParameterNode
 import io.johnsonlee.graphite.core.ResourceEdge
-import io.johnsonlee.graphite.core.ResourceFileNode
-import io.johnsonlee.graphite.core.ResourceValueNode
-import io.johnsonlee.graphite.core.ReturnNode
-import io.johnsonlee.graphite.core.StringConstant
 import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.core.TypeEdge
 import io.johnsonlee.graphite.graph.DefaultGraph
@@ -40,15 +24,8 @@ import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.Path
 
-/**
- * The newest schema this reader understands; a header with a later version is refused. Version 2 added the `ClassConstant` node and a
- * call site's `ordinal` and `origin`: a stream that holds one declares it, so a reader of version 1 refuses the stream instead of saving
- * a graph without them.
- */
-const val IR_SCHEMA_VERSION = 2
-
-/** The oldest schema this reader understands. */
-const val IR_FIRST_SCHEMA_VERSION = 1
+/** The schema this reader understands; a header with another version is refused. */
+const val IR_SCHEMA_VERSION = 1
 
 private const val MAX_DANGLING_NODE_EXAMPLES = 5
 
@@ -73,7 +50,6 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
     /** The IR ids of the call sites read so far, for the evidence the trailer may hold about them. */
     private val callSites = java.util.BitSet()
     private var header: Header? = null
-    private var schemaVersion = IR_FIRST_SCHEMA_VERSION
     private var nodeCount = 0L
     private var edgeCount = 0L
 
@@ -148,12 +124,10 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
 
     private fun readHeader(h: Header) {
         if (header != null) throw IrFormatException("IR stream has two headers")
-        if (h.schemaVersion !in IR_FIRST_SCHEMA_VERSION..IR_SCHEMA_VERSION) {
-            throw IrFormatException(
-                "IR schema version ${h.schemaVersion} is not one this reader knows ($IR_FIRST_SCHEMA_VERSION to $IR_SCHEMA_VERSION)")
+        if (h.schemaVersion != IR_SCHEMA_VERSION) {
+            throw IrFormatException("IR schema version ${h.schemaVersion} is not $IR_SCHEMA_VERSION")
         }
         header = h
-        schemaVersion = h.schemaVersion
     }
 
     private fun check(tail: io.johnsonlee.graphite.ir.v1.Trailer, head: Header) {
@@ -174,13 +148,7 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
             throw IrFormatException("IR node ids must be dense from 0: expected node $nodeCount, found ${n.id.toUInt()}")
         }
         nodeCount++
-        // What a reader of an earlier version would drop is only valid in a stream that reader refuses.
-        val needed = irNodeSchemaVersion(n)
-        if (needed > schemaVersion) {
-            throw IrFormatException(
-                "IR node ${n.id.toUInt()} holds what schema version $needed added; the header declares version $schemaVersion")
-        }
-        // Every kind of the schema, field by field: generated from `backend/storage/schema` (GeneratedIrNodes.kt).
+        // Every kind the IR carries, field by field: generated from `backend/storage/schema` (GeneratedIrNodes.kt).
         val node = readIrNode(n, nodeId(n.id), nodes)
         if (node is CallSiteNode) callSites.set(n.id)
         if (node is AnnotationNode) builder.addMemberAnnotation(node.className, node.memberName, node.name, node.values)
@@ -199,6 +167,7 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
 
             override fun reference(id: Int): NodeId = this@IrReader.reference(id)
         }
+
     private fun readEdge(e: io.johnsonlee.graphite.ir.v1.Edge) {
         edgeCount++
         val from = reference(e.from)

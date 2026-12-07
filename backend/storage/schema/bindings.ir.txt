@@ -1,9 +1,11 @@
 # Where the Graph IR (ir/graphite_ir.proto) does not follow the schema's names.
 #
 # The importer's node mapping (GeneratedIrNodes.kt) is generated from node-records.txt and
-# this file: every kind of the schema names the `Node` oneof field that carries it, and every
-# field of a kind, carried ones included, is read from the message. A kind or a field added to
-# the schema therefore does not generate until the IR carries it.
+# this file. Every kind of the schema either names the `Node` oneof field that carries it or
+# is stated `absent`, and every field of a carried kind, carried fields included, is read from
+# the message or stated `absent`. A kind or a field added to the schema therefore does not
+# generate until this file says whether the IR carries it: what the IR cannot hold is a line
+# here, not an omission.
 #
 # By default a field is the message's field of the same name, read as its encoding says: a
 # string field is a string id of the stream's table, a type a TypeRef, a method a MethodRef,
@@ -12,11 +14,9 @@
 #   message <Kind> <oneof field>           the `Node.kind` field that carries the kind
 #   field <Kind>.<field> <path> [inline]   the message field where its name or place differs;
 #                                          `inline` when a string is in the message, not an id
-#   version <Kind> <n>                     the schema version that added the kind to the IR
-#   version <Kind>.<field> <n>             the schema version that added the field
-#
-# A stream that holds a kind or a field of a later version declares that version in its
-# header: a reader that predates it refuses the header instead of dropping what it cannot read.
+#   absent <Kind>                          the IR has no node of this kind
+#   absent <Kind>.<field>                  the IR's message has no such field; the importer
+#                                          leaves it unset (an optional field only)
 
 message IntConstant int_constant
 message StringConstant string_constant
@@ -34,7 +34,6 @@ message CallSite call_site
 message Annotation annotation
 message ResourceValue resource_value
 message ResourceFile resource_file
-message ClassConstant class_constant
 
 field EnumConstant.name enum_name
 field EnumConstant.args constructor_args
@@ -53,6 +52,9 @@ field ResourceFile.source source inline
 field ResourceFile.format format inline
 field ResourceFile.profile profile inline
 
-version ClassConstant 2
-version CallSite.ordinal 2
-version CallSite.origin 2
+# What the IR (schema version 1) does not carry. No frontend that writes the IR produces a
+# class literal or a call site's ordinal or origin today; a frontend that does needs them
+# added to the proto, with a schema version that readers before the addition refuse.
+absent ClassConstant
+absent CallSite.ordinal
+absent CallSite.origin

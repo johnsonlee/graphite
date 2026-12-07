@@ -152,7 +152,7 @@ fn the_graph_the_evolved_jvm_writer_saved_is_read_by_the_evolved_rust_reader() {
 '''
 
 FORMAT_TEST = r'''//! Written by backend/storage/schema/rehearse-evolution.py: a kind on a node format of its own.
-use graphite_storage::node::{BASE_NODE_FORMAT, NEWEST_NODE_FORMAT, TAG_CLASS_CONSTANT};
+use graphite_storage::node::TAG_CLASS_CONSTANT;
 use graphite_storage::Graph;
 use serde_json::json;
 
@@ -165,7 +165,6 @@ fn import(name: &str, nodes: serde_json::Value) -> std::path::PathBuf {
 
 #[test]
 fn a_graph_is_written_as_the_newest_format_among_the_kinds_it_holds() {
-    assert_eq!((BASE_NODE_FORMAT, NEWEST_NODE_FORMAT), (3, 4));
     let known = import("known-kinds", json!([
         {"id": 0, "kind": "IntConstant", "value": 7},
         {"id": 1, "kind": "StringConstant", "value": "seven"},

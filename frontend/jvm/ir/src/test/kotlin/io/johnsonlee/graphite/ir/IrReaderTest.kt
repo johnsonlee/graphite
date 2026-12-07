@@ -249,72 +249,9 @@ class IrReaderTest {
     fun `a stream must start with a header of the known version and name a language`() {
         assertEquals("IR stream is empty", failure(ByteArray(0)))
         assertTrue(failure(IrStream().header().bytes(withHeaderFirst = false)).contains("does not start with a header"))
-        assertEquals("IR schema version 3 is not one this reader knows (1 to 2)", failure(IrStream().header(version = 3).bytes()))
-        assertEquals("IR schema version 0 is not one this reader knows (1 to 2)", failure(IrStream().header(version = 0).bytes()))
+        assertTrue(failure(IrStream().header(version = 2).bytes()).contains("schema version 2 is not 1"))
         assertTrue(failure(IrStream().header().header().bytes()).contains("two headers"))
         assertTrue(failure(IrStream().header(language = "").bytes()).contains("names no language"))
-    }
-
-    @Test
-    fun `a version 1 stream is read as before`() {
-        val ir = IrStream().header(version = 1)
-        ir.node(0) { setStringConstant(io.johnsonlee.graphite.ir.v1.StringConstant.newBuilder().setValue(ir.str("/orders"))) }
-        ir.node(1) { setCallSite(CallSite.newBuilder().setCaller(ir.method("A", "f")).setCallee(ir.method("B", "g")).addArguments(0)) }
-        val (graph, summary) = read(ir.bytes())
-        assertEquals(1, summary.header.schemaVersion)
-        assertEquals("/orders", (graph.node(NodeId(1)) as StringConstant).value)
-        val call = graph.node(NodeId(2)) as CallSiteNode
-        assertEquals(listOf(NodeId(1)), call.arguments)
-        // What version 1 cannot say stays unsaid: no ordinal, no origin.
-        assertNull(call.ordinal)
-        assertNull(call.origin)
-    }
-
-    private fun versionTwoStream(version: Int): IrStream {
-        val ir = IrStream().header(version = version)
-        ir.node(0) { setClassConstant(io.johnsonlee.graphite.ir.v1.ClassConstant.newBuilder().setValue(ir.str("Lsample/Owner;"))) }
-        ir.node(1) { setCallSite(call(ir, "B").setLine(7).setOrdinal(3)) }
-        ir.node(2) { setCallSite(call(ir, "C").addArguments(0).setOrdinal(-1).setOrigin(1)) }
-        return ir
-    }
-
-    private fun call(ir: IrStream, callee: String): CallSite.Builder =
-        CallSite.newBuilder().setCaller(ir.method("A", "f")).setCallee(ir.method(callee, "g"))
-
-    @Test
-    fun `a version 2 stream carries class literals and a call site's ordinal and origin`() {
-        val (graph, summary) = read(versionTwoStream(version = 2).bytes())
-        assertEquals(2, summary.header.schemaVersion)
-        val literal = graph.node(NodeId(1)) as io.johnsonlee.graphite.core.ClassConstant
-        assertEquals("Lsample/Owner;", literal.value)
-        assertEquals("sample.Owner", literal.typeName)
-        val call = graph.node(NodeId(2)) as CallSiteNode
-        assertEquals(7, call.lineNumber)
-        assertEquals(3, call.ordinal)
-        assertNull(call.origin)
-        val derived = graph.node(NodeId(3)) as CallSiteNode
-        assertEquals(-1, derived.ordinal)
-        assertEquals(NodeId(2), derived.origin)
-        assertEquals(listOf(NodeId(1)), derived.arguments)
-    }
-
-    @Test
-    fun `what version 2 added is refused in a stream that declares version 1`() {
-        // A reader of version 1 would import such a stream and drop these; the header is what makes it refuse.
-        assertEquals(
-            "IR node 0 holds what schema version 2 added; the header declares version 1",
-            failure(versionTwoStream(version = 1).bytes()))
-        val ordinal = IrStream().header(version = 1)
-        ordinal.node(0) { setCallSite(call(ordinal, "B").setOrdinal(0)) }
-        assertEquals("IR node 0 holds what schema version 2 added; the header declares version 1", failure(ordinal.bytes()))
-        val origin = IrStream().header(version = 1)
-        origin.node(0) { setCallSite(call(origin, "B")) }
-        origin.node(1) { setCallSite(call(origin, "C").setOrigin(0)) }
-        assertEquals("IR node 1 holds what schema version 2 added; the header declares version 1", failure(origin.bytes()))
-        // An origin is a node reference like any other: it must resolve.
-        val dangling = IrStream().header()
-        dangling.node(0) { setCallSite(call(dangling, "B").setOrigin(9)) }
-        assertTrue(failure(dangling.bytes()).contains("never declared: [9]"))
     }
 
     @Test

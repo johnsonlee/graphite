@@ -263,20 +263,37 @@ class Projection(unittest.TestCase):
         projection = PROJECTION + "labels Symbol Symbol\nproject Symbol name=name\n"
         with self.assertRaises(generate.SchemaError) as raised:
             outputs(schema, projection=projection)
-        self.assertIn("no `message Symbol <oneof field>`", str(raised.exception))
-        after = outputs(schema, projection=projection, ir=IR + "message Symbol symbol\nversion Symbol 3\n")
+        self.assertIn("Symbol needs exactly one of `message Symbol <oneof field>` and `absent Symbol`", str(raised.exception))
+        # Stated absent, the IR importer has no branch for it and everything else still takes the kind.
+        absent = outputs(schema, projection=projection, ir=IR + "absent Symbol\n")
+        self.assertNotIn("Symbol", absent[generate.KOTLIN_IR])
+        self.assertIn('"symbol" => vec![TAG_SYMBOL],', absent[generate.RUST_PROJECTION])
+        after = outputs(schema, projection=projection, ir=IR + "message Symbol symbol\n")
         # The kind reaches every boundary: both codecs, both engines, the importer; and only a graph that holds
         # one is written as the newer format.
-        self.assertIn("pub const NEWEST_NODE_FORMAT: u8 = 4;", after[generate.RUST])
-        self.assertIn("pub const BASE_NODE_FORMAT: u8 = 3;", after[generate.RUST])
-        self.assertIn("pub const NODE_FORMAT_BY_TAG: [u8; TAG_COUNT] = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4];",
+        self.assertIn("pub(crate) const NEWEST_NODE_FORMAT: u8 = 4;", after[generate.RUST])
+        self.assertIn("pub(crate) const BASE_NODE_FORMAT: u8 = 3;", after[generate.RUST])
+        self.assertIn("pub(crate) const NODE_FORMAT_BY_TAG: [u8; TAG_COUNT] = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4];",
                       after[generate.RUST])
         self.assertIn("internal const val NEWEST_NODE_FORMAT: Int = 4", after[generate.WEBGRAPH])
         self.assertIn("    Symbol::class.java,\n)", after[generate.WEBGRAPH])
         self.assertIn('"symbol" => vec![TAG_SYMBOL],', after[generate.RUST_PROJECTION])
         self.assertIn('TAG_SYMBOL => &["id", "name"],', after[generate.RUST_PROJECTION])
         self.assertIn('"symbol" to Symbol::class.java', after[generate.KOTLIN_PROJECTION])
-        self.assertIn("n.kindCase == IrNode.KindCase.SYMBOL -> 3", after[generate.KOTLIN_IR])
+        self.assertIn("IrNode.KindCase.SYMBOL ->\n            n.symbol.let { m ->\n                Symbol(id, r.string(m.name))",
+                      after[generate.KOTLIN_IR])
+
+    def test_what_the_ir_does_not_carry_is_stated_and_only_an_optional_field_can_be_left_out(self):
+        text = outputs()[generate.KOTLIN_IR]
+        self.assertNotIn("ClassConstant", text)
+        call = between(text, "IrNode.KindCase.CALL_SITE ->", "IrNode.KindCase.ANNOTATION ->")
+        self.assertIn("m.argumentsList.map(r::reference), null, null)", call)
+        with self.assertRaises(generate.SchemaError) as raised:
+            outputs(ir=IR + "absent CallSite.caller\n")
+        self.assertIn("`absent CallSite.caller`: a `method` field cannot be left out", str(raised.exception))
+        with self.assertRaises(generate.SchemaError) as raised:
+            outputs(ir=IR + "message ClassConstant class_constant\n")
+        self.assertIn("ClassConstant needs exactly one of", str(raised.exception))
 
 
 class FixedOffsets(unittest.TestCase):

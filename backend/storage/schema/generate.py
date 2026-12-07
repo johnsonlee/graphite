@@ -573,16 +573,16 @@ def generate_rust(kinds, required, bindings):
                + "".join(f"    pub const TAG_{kind.constant}: u8 = {kind.tag};\n" for kind in kinds)
                + f"\n    /// The number of node tags: one more than the highest.\n    pub const TAG_COUNT: usize = {len(kinds)};\n\n"
                "    /// The node format a graph of the first kinds is written with, and the oldest a writer names.\n"
-               f"    pub const BASE_NODE_FORMAT: u8 = {kinds[0].format};\n\n"
+               f"    pub(crate) const BASE_NODE_FORMAT: u8 = {kinds[0].format};\n\n"
                "    /// The newest node format this build reads: the one that introduced the last kind.\n"
-               f"    pub const NEWEST_NODE_FORMAT: u8 = {kinds[-1].format};\n\n"
+               f"    pub(crate) const NEWEST_NODE_FORMAT: u8 = {kinds[-1].format};\n\n"
                "    /// The node format that introduced each tag's kind (the `format` lines).\n"
-               "    pub const NODE_FORMAT_BY_TAG: [u8; TAG_COUNT] = ["
+               "    pub(crate) const NODE_FORMAT_BY_TAG: [u8; TAG_COUNT] = ["
                + ", ".join(str(kind.format) for kind in kinds) + "];\n\n"
                "    /// The node format of a graph that holds nodes of `tags`: the newest among the kinds it\n"
                "    /// holds. A reader refuses a newer format than it knows, so a graph is refused exactly by\n"
                "    /// the readers that predate one of its kinds.\n"
-               "    pub fn node_format_of(tags: impl IntoIterator<Item = u8>) -> u8 {\n"
+               "    pub(crate) fn node_format_of(tags: impl IntoIterator<Item = u8>) -> u8 {\n"
                "        tags.into_iter()\n            .map(|tag| NODE_FORMAT_BY_TAG[tag as usize])\n"
                "            .fold(BASE_NODE_FORMAT, u8::max)\n    }\n\n"
                "    /// The Kotlin class simple name of a tag's nodes (`nodeTypeName`).\n"
@@ -1077,27 +1077,36 @@ IR_READ = {
     "pairs": "{m}.{x}List.associate {{ it.name to r.value(it.value) }}",
 }
 IR_INLINE = {"sid": "{m}.{x}", "sid?": "if ({m}.has{X}()) {m}.{x} else null"}
+# A field the IR does not carry can only be one the model may leave out.
+IR_ABSENT = {"sid?", "type?", "i32?", "i32?min", "id?"}
 
 
 def generate_kotlin_ir(kinds, kotlin_bindings, ir):
-    models = sorted({kind.model for kind in kinds})
+    carried = [kind for kind in kinds if not ir.has("absent", kind)]
+    models = sorted({kind.model for kind in carried})
     imports = sorted([f"io.johnsonlee.graphite.core.{name}" for name in models + ["FieldDescriptor", "Node", "NodeId"]]
                      + ["io.johnsonlee.graphite.ir.v1.Node as IrNode"])
     out = [KOTLIN_HEADER.format(also=" and bindings.ir.txt", package="io.johnsonlee.graphite.ir")]
     out.append("\n".join(f"import {name}" for name in imports) + "\n")
-    branches, newer = [], []
+    branches = []
     for kind in kinds:
         message = ir.get("message", kind)
-        if message is None:
+        if (message is None) == (kind in carried):
             raise SchemaError(
-                f"bindings.ir.txt: no `message {kind.name} <oneof field>`; a kind of the schema is carried by the Graph IR")
+                f"bindings.ir.txt: {kind.name} needs exactly one of `message {kind.name} <oneof field>` and "
+                f"`absent {kind.name}`; whether the Graph IR carries a kind of the schema is stated, not left out")
+        if message is None:
+            continue
         case = upper_snake(camel(message))
         accessor = f"`{camel(message)}`" if camel(message) in KOTLIN_KEYWORDS else camel(message)
-        version = int(ir.get("version", kind) or 1)
-        if version > 1:
-            newer.append((f"n.kindCase == IrNode.KindCase.{case}", version))
         values = {}
         for field in kind.fields:
+            if ir.has("absent", kind, field):
+                if field.encoding not in IR_ABSENT:
+                    raise SchemaError(
+                        f"bindings.ir.txt: `absent {kind.name}.{field.name}`: a `{field.encoding}` field cannot be left out")
+                values[field.name] = "null"
+                continue
             path = ir.get("field", kind, field) or field.name
             inline = path.endswith(" inline")
             path = path.split()[0]
@@ -1108,9 +1117,6 @@ def generate_kotlin_ir(kinds, kotlin_bindings, ir):
                 raise SchemaError(f"the IR importer has no `{field.encoding}`{' inline' if inline else ''} ({field.name}); add it to generate.py")
             x = camel(leaf)
             values[field.name] = table[field.encoding].format(m=m, x=x, X=x[0].upper() + x[1:])
-            field_version = int(ir.get("version", kind, field) or 1)
-            if field_version > 1:
-                newer.append((f"n.kindCase == IrNode.KindCase.{case} && n.{accessor}.has{x[0].upper() + x[1:]}()", field_version))
         build = kotlin_construct(kind, kotlin_bindings, values)
         if values:
             branches.append(f"IrNode.KindCase.{case} ->\n    n.{accessor}.let {{ m ->\n        {build}\n    }}")
@@ -1123,16 +1129,13 @@ def generate_kotlin_ir(kinds, kotlin_bindings, ir):
         "    fun method(method: io.johnsonlee.graphite.ir.v1.MethodRef): io.johnsonlee.graphite.core.MethodDescriptor\n\n"
         "    fun value(value: io.johnsonlee.graphite.ir.v1.Value): Any?\n\n    fun reference(id: Int): NodeId\n}\n")
     out.append(
-        "/** The node of the model that IR node [n] describes, with the graph id [id]. Every kind of the schema has a branch. */\n"
+        "/** The node of the model that IR node [n] describes, with the graph id [id]: every kind the IR carries has a branch. */\n"
         "internal fun readIrNode(n: IrNode, id: NodeId, r: IrNodeReader): Node =\n    when (n.kindCase) {\n"
         + indent("\n".join(branches), "        ")
-        + '\n        IrNode.KindCase.KIND_NOT_SET -> throw IrFormatException("IR node ${n.id.toUInt()} has no kind this reader knows")\n    }\n')
-    lines = [f"        {condition} -> {version}" for condition, version in newer]
-    out.append(
-        "/**\n * The schema version a stream must declare to carry [n]: a kind or a field a reader of an earlier version would drop is\n"
-        " * only valid in a stream whose header that reader refuses.\n */\n"
-        "internal fun irNodeSchemaVersion(n: IrNode): Int =\n    when {\n" + "\n".join(lines) + "\n        else -> 1\n    }\n")
+        + '\n        IrNode.KindCase.KIND_NOT_SET -> throw IrFormatException("IR node ${n.id} has no kind")\n    }\n')
     return "\n".join(out)
+
+
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -1151,7 +1154,7 @@ def generate(schema, files, kotlin, rust, projection=None, ir=None):
         kotlin, "bindings.kotlin.txt", kinds, {"access", "construct", "sidecar", "display", "groupclass"}, free={"groupclass"})
     rust_bindings = Bindings(rust, "bindings.rust.txt", kinds, {"rename", "carried", "interchange", "bounded"})
     ir_bindings = Bindings(
-        read("bindings.ir.txt") if ir is None else ir, "bindings.ir.txt", kinds, {"message", "field", "version"})
+        read("bindings.ir.txt") if ir is None else ir, "bindings.ir.txt", kinds, {"message", "field", "absent"})
     projected = parse_projection(read("projection.txt") if projection is None else projection, kinds)
     return {
         WEBGRAPH: generate_webgraph(kinds, required, kotlin_bindings),
