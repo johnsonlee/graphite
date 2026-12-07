@@ -131,6 +131,8 @@ struct InputGraph {
     /// Absent: the frontend records none, and the graph answers `null` to a status question.
     #[serde(default)]
     completeness: Option<InputCompleteness>,
+    #[serde(default)]
+    facts: Option<Box<serde_json::value::RawValue>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -306,8 +308,11 @@ fn invalid(message: impl Into<String>) -> ImportError {
     ImportError::Invalid(message.into())
 }
 fn validate(g: &InputGraph) -> Result<(), ImportError> {
-    if g.version != 1 {
-        return Err(invalid(format!("unsupported version {}", g.version)));
+    match (g.version, &g.facts) {
+        (1, None) | (2, Some(_)) => {}
+        (1, Some(_)) => return Err(invalid("fact inventories require version 2")),
+        (2, None) => return Err(invalid("version 2 requires a fact inventory")),
+        _ => return Err(invalid(format!("unsupported version {}", g.version))),
     }
     if g.nodes.len() > (i32::MAX as usize - 8) / 8
         || g.edges.len() > i32::MAX as usize
@@ -560,6 +565,15 @@ fn encode(g: &InputGraph) -> Result<EncodedFiles, ImportError> {
     for _ in 0..3 {
         int(&mut metadata, 0);
     } // artifact dependencies, annotations, branches
+    if let Some(facts) = &g.facts {
+        let bytes = crate::facts::encode_json(facts, &|id| (id as usize) < g.nodes.len())
+            .map_err(|error| invalid(error.to_string()))?;
+        let length =
+            i32::try_from(bytes.len()).map_err(|_| invalid("fact inventory is too large"))?;
+        metadata[3] = crate::metadata::FACT_INVENTORY_VERSION;
+        signed(&mut metadata, length);
+        metadata.extend(bytes);
+    }
     let mut adjacency = vec![Vec::new(); g.nodes.len()];
     for e in &g.edges {
         adjacency[e.from as usize].push((e.to, edge_label(e)?));
@@ -1215,6 +1229,57 @@ mod tests {
         for (id, text) in expected.into_iter().enumerate() {
             assert_eq!(table.get(id), text);
             assert_eq!(table.index_of(text), Some(id));
+        }
+    }
+
+    #[test]
+    fn fact_inventory_uses_the_same_metadata_and_checks_as_binary_ir() {
+        let tmp = Temp::new();
+        let dir = tmp.0.join("with-facts");
+        let mut input = fixture();
+        input["version"] = json!(2);
+        input["facts"] = json!({"contractVersion":1,"families":[{
+            "identity":{"namespace":"javascript","name":"call-arguments","version":1},
+            "roles":[
+                {"name":"call_site","type":"FACT_TYPE_NODE","isRequired":true,"isKey":true},
+                {"name":"explicit_arguments","type":"FACT_TYPE_NODE","isRepeated":true,"isOrdered":true}
+            ],
+            "records":[{"fields":[
+                {"role":0,"value":{"nodeValue":3}},
+                {"role":1,"value":{"listValue":{"values":[{"nodeValue":1},{"nodeValue":1}]}}}
+            ]}]
+        }]});
+        import_json(input.to_string().as_bytes(), &dir).unwrap();
+        let loaded = Graph::load(&dir).unwrap();
+        let identity = crate::facts::wire::FactIdentity {
+            namespace: "javascript".to_owned(),
+            name: "call-arguments".to_owned(),
+            version: 1,
+        };
+        let family = loaded.fact_family(&identity).unwrap().unwrap();
+        assert_eq!(family.records.len(), 1);
+        let values = family.records[0].fields[1].value.as_ref().unwrap();
+        use crate::facts::wire::fact_value::Value::{ListValue, NodeValue};
+        let Some(ListValue(list)) = &values.value else {
+            panic!("expected the ordered argument node list");
+        };
+        assert_eq!(
+            list.values
+                .iter()
+                .map(|value| value.value.clone())
+                .collect::<Vec<_>>(),
+            [Some(NodeValue(1)), Some(NodeValue(1))]
+        );
+        let mut unknown_field = input.clone();
+        unknown_field["facts"]["families"][0]["records"][0]["unknownField"] = json!(5);
+        let mut missing_node = input.clone();
+        missing_node["facts"]["families"][0]["records"][0]["fields"][0]["value"]["nodeValue"] =
+            json!(10000);
+        input["version"] = json!(1);
+        for (index, invalid) in [input, unknown_field, missing_node].into_iter().enumerate() {
+            let bad = tmp.0.join(format!("invalid-{index}"));
+            assert!(import_json(invalid.to_string().as_bytes(), &bad).is_err());
+            assert!(!bad.exists());
         }
     }
 

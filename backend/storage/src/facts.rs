@@ -107,6 +107,35 @@ pub fn parse(bytes: &[u8], has_node: &dyn Fn(u32) -> bool) -> Result<FactInvento
     }
     let inventory = FactInventory::decode(bytes)
         .map_err(|e| FactError(format!("not a FactInventory message: {e}")))?;
+    validate_inventory(&inventory, has_node)?;
+    Ok(inventory)
+}
+
+/// Convert the standard protobuf JSON form carried by the JavaScript interchange to the
+/// same checked, serialized inventory as IR imports. Its message descriptor is the wire schema.
+pub(crate) fn encode_json(
+    json: &serde_json::value::RawValue,
+    has_node: &dyn Fn(u32) -> bool,
+) -> Result<Vec<u8>, FactError> {
+    use prost::Message;
+    let inventory: FactInventory = {
+        let message = DynamicMessage::deserialize(
+            inventory_descriptor().clone(),
+            &mut serde_json::Deserializer::from_str(json.get()),
+        )
+        .map_err(|error| FactError(format!("not a FactInventory JSON message: {error}")))?;
+        message
+            .transcode_to()
+            .map_err(|error| FactError(format!("not a FactInventory message: {error}")))?
+    };
+    validate_inventory(&inventory, has_node)?;
+    Ok(inventory.encode_to_vec())
+}
+
+fn validate_inventory(
+    inventory: &FactInventory,
+    has_node: &dyn Fn(u32) -> bool,
+) -> Result<(), FactError> {
     if inventory.contract_version != FACT_CONTRACT_VERSION {
         return fail(
             format_args!("contract version {}", inventory.contract_version),
@@ -131,7 +160,7 @@ pub fn parse(bytes: &[u8], has_node: &dyn Fn(u32) -> bool) -> Result<FactInvento
     for family in &inventory.families {
         check_family(family, &identities, has_node)?;
     }
-    Ok(inventory)
+    Ok(())
 }
 
 fn check_family(

@@ -1,6 +1,6 @@
 // Write the single interchange JSON document one record at a time.
 import fs from 'node:fs';
-import type { GraphNode, SourceGraph } from './analyzer.js';
+import type { CallArguments, GraphNode, SourceGraph } from './analyzer.js';
 
 function encodeNode(node: GraphNode): string {
   // JSON.stringify(-0) would change the value the Rust importer receives.
@@ -9,6 +9,25 @@ function encodeNode(node: GraphNode): string {
     if (Object.is(node.value, -0)) return `${JSON.stringify({ ...node, value: undefined }).slice(0, -1)},"value":-0}`;
   }
   return JSON.stringify(node);
+}
+
+// These are the roles the JavaScript producer supplies in the shared FactInventory JSON.
+const argumentRoles = [
+  { name: 'call_site', type: 'FACT_TYPE_NODE', isKey: true, isRequired: true },
+  { name: 'explicit_arguments', type: 'FACT_TYPE_NODE', isRepeated: true, isOrdered: true },
+  { name: 'effective_arguments', type: 'FACT_TYPE_NODE', isRepeated: true, isOrdered: true },
+];
+function encodeArguments(observation: CallArguments): string {
+  const field = (role: number, nodes: number[]) => ({
+    role, value: { listValue: { values: nodes.map(nodeValue => ({ nodeValue })) } },
+  });
+  return JSON.stringify({
+    fields: [
+      { role: 0, value: { nodeValue: observation.callSite } },
+      ...(observation.explicit === undefined ? [] : [field(1, observation.explicit)]),
+      ...(observation.effective === undefined ? [] : [field(2, observation.effective)]),
+    ],
+  });
 }
 
 function writeRecords(fd: number, graph: SourceGraph): void {
@@ -58,7 +77,14 @@ function writeRecords(fd: number, graph: SourceGraph): void {
   emit(',"completeness":{');
   array('classes', graph.completeness.classes, JSON.stringify, '');
   array('callSiteGaps', graph.completeness.callSiteGaps, JSON.stringify);
-  emit('}}');
+  emit('}');
+  if (graph.callArguments?.length) {
+    const identity = { namespace: 'javascript', name: 'call-arguments', version: 1 };
+    emit(`,"facts":{"contractVersion":1,"families":[{"identity":${JSON.stringify(identity)},"roles":${JSON.stringify(argumentRoles)}`);
+    array('records', graph.callArguments, encodeArguments);
+    emit('}]}');
+  }
+  emit('}');
   flush();
 }
 

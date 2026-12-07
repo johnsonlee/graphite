@@ -16,9 +16,9 @@ flate2 = "1"
 rayon.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
-serde_json = { workspace = true, features = ["float_roundtrip"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 prost = "0.14.6"
-prost-reflect = "0.16.5"
+prost-reflect = { version = "0.16.5", features = ["serde"] }
 
 [dev-dependencies]
 prost-build = "0.14.6"

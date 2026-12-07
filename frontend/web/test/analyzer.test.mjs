@@ -128,6 +128,15 @@ identity(); identity(undefined); identity(void 0); identity("shared"); identity(
   assert.deepEqual(invocations.slice(0, 4).map(c => argumentsOf(g, c)[0].value), ['shared', 'shared', 'shared', 'shared']);
   assert.equal(argumentsOf(g, invocations[4])[0].kind, 'NullConstant');
   assert.deepEqual(invocations.slice(5).map(c => argumentsOf(g, c)[0].value), [0, false, '']);
+  assert.equal(g.version, 2);
+  const observations = invocations.map(call => g.callArguments.find(record => record.callSite === call.id));
+  assert.deepEqual(observations.map(record => record.effective), invocations.map(call => call.arguments));
+  assert.deepEqual(observations[0].explicit, []);
+  for (const i of [1, 2]) {
+    assert.equal(observations[i].explicit.length, 1);
+    assert.notEqual(observations[i].explicit[0], observations[i].effective[0]);
+  }
+  assert.deepEqual(observations.slice(3).map(record => record.explicit), invocations.slice(3).map(call => call.arguments));
   const shared = g.nodes.find(n => n.kind === 'StringConstant' && n.value === 'shared');
   assert.deepEqual(g.edges.filter(e => e.from === shared.id && e.to === formal(g, 'identity').id).map(e => e.kind), ['PARAMETER_PASS']);
   assert.deepEqual(g, analyze(root));
