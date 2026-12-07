@@ -581,7 +581,8 @@ public final class Emitter {
             let callerUSR = call.caller?.usr
             let flow = callerUSR.flatMap { functionFlows[$0]?.calls[call.position] }
             var arguments: [UInt32] = []
-            if let syntax = facts[call.position.path]?.calls[call.position] {
+            let syntax = facts[call.position.path]?.calls[call.position]
+            if let syntax {
                 let literals = Dictionary(uniqueKeysWithValues: syntax.literals.map { ($0.index, $0.value) })
                 for (index, text) in syntax.arguments.enumerated() {
                     if let literal = literals[index] {
@@ -607,7 +608,7 @@ public final class Emitter {
             site.line = Int32(call.position.line)
             site.arguments = arguments
             let id = try writer.addNode(.callSite(site))
-            occurrences?.record(callSite: id, call: call)
+            occurrences?.record(callSite: id, call: call, explicitArguments: syntax.map { _ in arguments })
             if call.isDynamic, let gap = dispatchGap(of: call.callee) {
                 writer.addCallSiteGap(callSite: id, gap: gap)
             }

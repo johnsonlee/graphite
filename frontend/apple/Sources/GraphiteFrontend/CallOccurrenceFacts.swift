@@ -8,7 +8,8 @@ import GraphiteIR
 /// existing projection of it: the two symbols as descriptors, and the line. That projection
 /// is unchanged. The USRs and the column were read and then dropped; they are recorded here
 /// as one fact family, `apple:call-occurrence@1` (`ir/graphite_facts.proto`), one record per
-/// call site, referring to the node by its id.
+/// call site, referring to the node by its id. When the call is matched to source syntax, the
+/// fact carries the explicit arguments in order. An unmatched call leaves that role absent.
 ///
 /// A location is recorded only where it is portable: the file's path relative to the project
 /// the build was given. A file outside the project, or a build without a project root (an
@@ -26,7 +27,7 @@ struct CallOccurrenceFacts {
 
     /// The roles, in the order a record lists its fields.
     private enum Role: UInt32, CaseIterable {
-        case callSite, module, calleeUSR, callerUSR, file, line, utf8Column
+        case callSite, module, calleeUSR, callerUSR, file, line, utf8Column, explicitArguments
     }
 
     /// The project root every `file` is relative to, in the spelling `SourcePosition.canonical`
@@ -39,7 +40,7 @@ struct CallOccurrenceFacts {
     }
 
     /// Records the call the node `callSite` was emitted for.
-    mutating func record(callSite: UInt32, call: CallOccurrence) {
+    mutating func record(callSite: UInt32, call: CallOccurrence, explicitArguments: [UInt32]?) {
         var fields: [GraphiteIRFactField] = []
         func add(_ role: Role, _ value: GraphiteIRFactValue.OneOf_Value) {
             var field = GraphiteIRFactField()
@@ -59,6 +60,15 @@ struct CallOccurrenceFacts {
         // The index's own numbers, as wide as it holds them: nothing is narrowed or clamped.
         add(.line, .int64Value(Int64(call.position.line)))
         add(.utf8Column, .int64Value(Int64(call.position.column)))
+        if let explicitArguments {
+            var arguments = GraphiteIRFactList()
+            arguments.values = explicitArguments.map { id in
+                var value = GraphiteIRFactValue()
+                value.value = .nodeValue(id)
+                return value
+            }
+            add(.explicitArguments, .listValue(arguments))
+        }
         var record = GraphiteIRFactRecord()
         record.fields = fields
         records.append(record)
@@ -111,6 +121,11 @@ struct CallOccurrenceFacts {
             definition.name = "utf8_column"
             definition.type = .int64
             definition.isRequired = true
+        case .explicitArguments:
+            definition.name = "explicit_arguments"
+            definition.type = .node
+            definition.isRepeated = true
+            definition.isOrdered = true
         }
         return definition
     }

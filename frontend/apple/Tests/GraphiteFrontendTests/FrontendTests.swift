@@ -114,7 +114,7 @@ final class SwiftPMFrontendRegressionTests: XCTestCase {
     func testCallOccurrencesKeepTheIndexIdentityBesideTheUnchangedCallSites() throws {
         // Two calls to one callee on one line, after an identifier that is not ASCII, so that a
         // column counted in characters and one counted in UTF-8 bytes differ.
-        let line = "    public static func run() -> Bool { let é = read(\"a\"); return é && read(\"b\") }"
+        let line = "    public static func run() -> Bool { let é = read(\"a\"); return é && read(\"b\") && ready() }"
         try package([
             "Package.swift": """
             // swift-tools-version:5.10
@@ -125,6 +125,7 @@ final class SwiftPMFrontendRegressionTests: XCTestCase {
             public struct Probe {
                 public static func read(_ key: String) -> Bool { true }
             \(line)
+                public static func ready() -> Bool { true }
             }
             """,
         ]) { root in
@@ -141,9 +142,15 @@ final class SwiftPMFrontendRegressionTests: XCTestCase {
             XCTAssertEqual(family.identity.version, 1)
             XCTAssertEqual(family.coverage, .unknown)
             XCTAssertEqual(
-                family.roles.map(\.name), ["call_site", "module", "callee_usr", "caller_usr", "file", "line", "utf8_column"])
-            XCTAssertEqual(family.roles.map(\.isKey), [true, false, false, false, false, false, false])
-            XCTAssertEqual(family.roles.map(\.isRequired), [true, false, true, false, false, true, true])
+                family.roles.map(\.name), ["call_site", "module", "callee_usr", "caller_usr", "file", "line", "utf8_column",
+                                           "explicit_arguments"])
+            XCTAssertEqual(family.roles.map(\.isKey), [true, false, false, false, false, false, false, false])
+            XCTAssertEqual(family.roles.map(\.isRequired), [true, false, true, false, false, true, true, false])
+            let argumentsRole = try XCTUnwrap(family.roles.last)
+            XCTAssertEqual(argumentsRole.type, .node)
+            XCTAssertTrue(argumentsRole.isRepeated)
+            XCTAssertTrue(argumentsRole.isOrdered)
+            XCTAssertFalse(argumentsRole.isUnique)
 
             // The existing projection: two call sites with the same caller, callee and line.
             let reads = graph.nodes.values
@@ -166,6 +173,18 @@ final class SwiftPMFrontendRegressionTests: XCTestCase {
                 // The index's line, as wide as the index holds it; the call site's own line is the legacy field above.
                 XCTAssertEqual(record["line"], .int64Value(3))
             }
+            for (record, node) in zip(records, reads) {
+                guard case .listValue(let list)? = record["explicit_arguments"] else {
+                    XCTFail("The matched call must retain its explicit argument nodes")
+                    continue
+                }
+                XCTAssertEqual(list.values.map(\.value), node.callSite.arguments.map(GraphiteIRFactValue.OneOf_Value.nodeValue))
+            }
+            let ready = try XCTUnwrap(graph.nodes.values.first {
+                $0.callSite != GraphiteIRCallSite() && graph.str($0.callSite.callee.name) == "ready()"
+            })
+            let zero = try XCTUnwrap(occurrences.first { $0["call_site"] == .nodeValue(ready.id) })
+            XCTAssertEqual(zero["explicit_arguments"], .listValue(GraphiteIRFactList()))
             // The compiler's own identities: one callee, one caller, both Swift USRs.
             func text(_ record: [String: GraphiteIRFactValue.OneOf_Value], _ role: String) -> String? {
                 if case .stringValue(let value)? = record[role] { return value } else { return nil }
@@ -187,7 +206,7 @@ final class SwiftPMFrontendRegressionTests: XCTestCase {
                 if case .int64Value(let column)? = record["utf8_column"] { return column } else { return nil }
             }
             XCTAssertEqual(columns.sorted(), starts.map { Int64($0 + 1) })
-            XCTAssertEqual(family.roles.suffix(2).map(\.type), [.int64, .int64])
+            XCTAssertEqual(family.roles.filter { ["line", "utf8_column"].contains($0.name) }.map(\.type), [.int64, .int64])
             let characters = Array(line)
             let second = characters.indices.filter { String(characters[$0...].prefix(5)) == "read(" }[1] + 1
             XCTAssertEqual(Int(columns.max()!), second + 2)

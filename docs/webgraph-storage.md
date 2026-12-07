@@ -381,8 +381,9 @@ no coordinate is narrowed; the node's own `line` is the legacy field and is unch
 the package or the Xcode project's directory; a file outside it, and every file of a build that has no project
 root (an index store read with explicit sources), has no `file` rather than a path of the machine the frontend
 ran on. A record without a `file` holds raw index coordinates only: they are not a portable location, since they
-do not say which file they are in. The family's coverage is
-unknown: the index lists the calls it resolved. A build that reads a call writes the inventory and so declares
+do not say which file they are in. `explicit_arguments` carries ordered references to the argument nodes
+when the frontend matched the call to source syntax. An empty list records a matched zero-argument call.
+An absent field indicates an unmatched call. The family's coverage is unknown: the index lists the calls it resolved. A build that reads a call writes the inventory and so declares
 IR schema version 2, which `graphite.jar import` before this change refuses (`IR schema version 2 is not 1`):
 the Apple frontend and the jar are installed as a pair, and a newer frontend with an older jar fails at the
 import instead of saving a graph without the records. A build that reads no call writes the version-1 stream
