@@ -239,22 +239,26 @@ impl super::Source {
 
     /// Check the actual bound record before a specialized reader interprets its fields.
     pub(super) fn checked_offset(&self, ex: &Executor, id: u32) -> CypherResult<usize> {
-        if ex.can_poll_fixed_reads() && self.graph.registered_framed_kind(id).is_some() {
-            ex.poll_fixed_read()?;
-            return Ok(self.graph.node_offset(id).expect("proven immutable slot"));
+        let present =
+            if ex.can_poll_fixed_reads() && self.graph.registered_framed_kind(id).is_some() {
+                ex.poll_fixed_read()?;
+                true
+            } else {
+                self.graph
+                    .checked_endpoint_kind(
+                        id,
+                        || ex.poll_fixed_read(),
+                        || ex.cancel.integrity_checkpoint(),
+                    )
+                    .map_err(|error| read_error(&self.id, error))?
+                    .is_some()
+            };
+        if present {
+            if let Some(offset) = self.graph.node_offset(id) {
+                return Ok(offset);
+            }
         }
-        if self
-            .graph
-            .checked_endpoint_kind(
-                id,
-                || ex.poll_fixed_read(),
-                || ex.cancel.integrity_checkpoint(),
-            )
-            .map_err(|error| read_error(&self.id, error))?
-            .is_some()
-        {
-            return Ok(self.graph.node_offset(id).expect("present immutable slot"));
-        }
+        ex.cancel.integrity_checkpoint()?;
         Err(CypherError::Integrity {
             graph: self.id.to_string(),
             node: Some(id),
@@ -1052,6 +1056,37 @@ mod tests {
             {"id":1,"kind":"IntConstant","value":value + 1}],
             "edges":[{"from":0,"to":1,"kind":"ASSIGN"}]});
         graphite_storage::interchange::import_json(input.to_string().as_bytes(), path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn registered_offset_damage_is_a_typed_integrity_error() {
+        use std::os::unix::fs::FileExt;
+
+        let saved = Saved(temporary_graph_path());
+        write_registration_fixture(&saved.0, 10);
+        let (graph, owner) =
+            CheckedAdjacency::prepare_registration("damaged", Graph::load(&saved.0).unwrap(), None)
+                .unwrap();
+        let ex = Executor::single("damaged", graph.clone())
+            .with_checked_adjacency(vec![Arc::new(owner)])
+            .with_cancel(crate::engine::CancelToken::with_timeout(10_000));
+        assert!(ex.can_poll_fixed_reads());
+        assert!(graph.registered_framed_kind(0).is_some());
+        let source = &ex.sources[0];
+        assert!(source.checked_offset(&ex, 0).is_ok());
+
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(saved.0.join("graph.nodeoffsets"))
+            .unwrap();
+        for stored in [0u64, u64::MAX] {
+            file.write_all_at(&stored.to_be_bytes(), 8).unwrap();
+            assert!(matches!(
+                source.checked_offset(&ex, 0),
+                Err(CypherError::Integrity { graph, node: Some(0), .. }) if graph == "damaged"
+            ));
+        }
     }
 
     #[test]
