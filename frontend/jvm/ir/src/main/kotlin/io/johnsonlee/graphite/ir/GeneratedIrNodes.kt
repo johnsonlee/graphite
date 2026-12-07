@@ -106,3 +106,56 @@ internal fun readIrNode(n: IrNode, id: NodeId, r: IrNodeReader): Node =
             }
         IrNode.KindCase.KIND_NOT_SET -> throw IrFormatException("IR node ${n.id} has no kind")
     }
+
+// From edge-labels.txt: each family's kinds, named alike in the Graph IR and in the model.
+
+/** The model's kind for a wire kind; an unspecified or unknown wire value is an error. */
+internal fun dataFlowKind(k: io.johnsonlee.graphite.ir.v1.DataFlowKind): io.johnsonlee.graphite.core.DataFlowKind =
+    when (k) {
+        io.johnsonlee.graphite.ir.v1.DataFlowKind.ASSIGN -> io.johnsonlee.graphite.core.DataFlowKind.ASSIGN
+        io.johnsonlee.graphite.ir.v1.DataFlowKind.PARAMETER_PASS -> io.johnsonlee.graphite.core.DataFlowKind.PARAMETER_PASS
+        io.johnsonlee.graphite.ir.v1.DataFlowKind.RETURN_VALUE -> io.johnsonlee.graphite.core.DataFlowKind.RETURN_VALUE
+        io.johnsonlee.graphite.ir.v1.DataFlowKind.FIELD_STORE -> io.johnsonlee.graphite.core.DataFlowKind.FIELD_STORE
+        io.johnsonlee.graphite.ir.v1.DataFlowKind.FIELD_LOAD -> io.johnsonlee.graphite.core.DataFlowKind.FIELD_LOAD
+        io.johnsonlee.graphite.ir.v1.DataFlowKind.ARRAY_STORE -> io.johnsonlee.graphite.core.DataFlowKind.ARRAY_STORE
+        io.johnsonlee.graphite.ir.v1.DataFlowKind.ARRAY_LOAD -> io.johnsonlee.graphite.core.DataFlowKind.ARRAY_LOAD
+        io.johnsonlee.graphite.ir.v1.DataFlowKind.CAST -> io.johnsonlee.graphite.core.DataFlowKind.CAST
+        io.johnsonlee.graphite.ir.v1.DataFlowKind.PHI -> io.johnsonlee.graphite.core.DataFlowKind.PHI
+        io.johnsonlee.graphite.ir.v1.DataFlowKind.DATA_FLOW_KIND_UNSPECIFIED,
+        io.johnsonlee.graphite.ir.v1.DataFlowKind.UNRECOGNIZED -> throw IrFormatException("IR data-flow edge has no kind")
+    }
+
+/** The model's kind for a wire kind; an unspecified or unknown wire value is an error. */
+internal fun typeRelation(k: io.johnsonlee.graphite.ir.v1.TypeRelation): io.johnsonlee.graphite.core.TypeRelation =
+    when (k) {
+        io.johnsonlee.graphite.ir.v1.TypeRelation.EXTENDS -> io.johnsonlee.graphite.core.TypeRelation.EXTENDS
+        io.johnsonlee.graphite.ir.v1.TypeRelation.IMPLEMENTS -> io.johnsonlee.graphite.core.TypeRelation.IMPLEMENTS
+        io.johnsonlee.graphite.ir.v1.TypeRelation.TYPE_RELATION_UNSPECIFIED,
+        io.johnsonlee.graphite.ir.v1.TypeRelation.UNRECOGNIZED -> throw IrFormatException("IR type relation has no kind")
+    }
+
+/** The model's kind for a wire kind; an unspecified or unknown wire value is an error. */
+internal fun controlFlowKind(k: io.johnsonlee.graphite.ir.v1.ControlFlowKind): io.johnsonlee.graphite.core.ControlFlowKind =
+    when (k) {
+        io.johnsonlee.graphite.ir.v1.ControlFlowKind.SEQUENTIAL -> io.johnsonlee.graphite.core.ControlFlowKind.SEQUENTIAL
+        io.johnsonlee.graphite.ir.v1.ControlFlowKind.BRANCH_TRUE -> io.johnsonlee.graphite.core.ControlFlowKind.BRANCH_TRUE
+        io.johnsonlee.graphite.ir.v1.ControlFlowKind.BRANCH_FALSE -> io.johnsonlee.graphite.core.ControlFlowKind.BRANCH_FALSE
+        io.johnsonlee.graphite.ir.v1.ControlFlowKind.SWITCH_CASE -> io.johnsonlee.graphite.core.ControlFlowKind.SWITCH_CASE
+        io.johnsonlee.graphite.ir.v1.ControlFlowKind.SWITCH_DEFAULT -> io.johnsonlee.graphite.core.ControlFlowKind.SWITCH_DEFAULT
+        io.johnsonlee.graphite.ir.v1.ControlFlowKind.EXCEPTION -> io.johnsonlee.graphite.core.ControlFlowKind.EXCEPTION
+        io.johnsonlee.graphite.ir.v1.ControlFlowKind.RETURN -> io.johnsonlee.graphite.core.ControlFlowKind.RETURN
+        io.johnsonlee.graphite.ir.v1.ControlFlowKind.CONTROL_FLOW_KIND_UNSPECIFIED,
+        io.johnsonlee.graphite.ir.v1.ControlFlowKind.UNRECOGNIZED -> throw IrFormatException("IR control-flow edge has no kind")
+    }
+
+/** The model's kind for a wire kind; an unspecified or unknown wire value is an error. */
+internal fun resourceRelation(k: io.johnsonlee.graphite.ir.v1.ResourceRelation): io.johnsonlee.graphite.core.ResourceRelation =
+    when (k) {
+        io.johnsonlee.graphite.ir.v1.ResourceRelation.OPENS -> io.johnsonlee.graphite.core.ResourceRelation.OPENS
+        io.johnsonlee.graphite.ir.v1.ResourceRelation.LOADS -> io.johnsonlee.graphite.core.ResourceRelation.LOADS
+        io.johnsonlee.graphite.ir.v1.ResourceRelation.BUNDLE_CANDIDATE -> io.johnsonlee.graphite.core.ResourceRelation.BUNDLE_CANDIDATE
+        io.johnsonlee.graphite.ir.v1.ResourceRelation.LOOKUP -> io.johnsonlee.graphite.core.ResourceRelation.LOOKUP
+        io.johnsonlee.graphite.ir.v1.ResourceRelation.ENUMERATES -> io.johnsonlee.graphite.core.ResourceRelation.ENUMERATES
+        io.johnsonlee.graphite.ir.v1.ResourceRelation.RESOURCE_RELATION_UNSPECIFIED,
+        io.johnsonlee.graphite.ir.v1.ResourceRelation.UNRECOGNIZED -> throw IrFormatException("IR resource edge has no kind")
+    }

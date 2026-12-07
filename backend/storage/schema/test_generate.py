@@ -20,8 +20,11 @@ def edited(text, old, new):
     return text.replace(old, new)
 
 
-def outputs(schema=SCHEMA, files=FILES, kotlin=KOTLIN, rust=RUST, projection=PROJECTION, ir=IR):
-    return generate.generate(schema, files, kotlin, rust, projection, ir)
+EDGES = generate.read("edge-labels.txt")
+
+
+def outputs(schema=SCHEMA, files=FILES, kotlin=KOTLIN, rust=RUST, projection=PROJECTION, ir=IR, edges=EDGES):
+    return generate.generate(schema, files, kotlin, rust, projection, ir, edges)
 
 
 def function(text, opening):
@@ -388,6 +391,39 @@ class Refusals(unittest.TestCase):
     def test_a_carried_field_without_its_sidecar_expression(self):
         self.refused("no `sidecar CallSite.origin <expression>`",
                      kotlin="\n".join(line for line in KOTLIN.split("\n") if not line.startswith("sidecar CallSite.origin")))
+
+    def test_an_edge_definition_the_hand_written_readers_do_not_implement(self):
+        self.refused("families are stated once, numbered from 0 in order", edges=edited(EDGES, "family 2 Type", "family 5 Type"))
+        self.refused("one kind mask for both layouts", edges=edited(EDGES, "virtual_bit=3 dynamic_bit=4", "virtual_bit=5 dynamic_bit=4"))
+        self.refused("a relationship type name is used twice", edges=edited(EDGES, "family 2 Type TYPE", "family 2 Type TYPE call"))
+        self.refused("not a line of the edge definition", edges=EDGES + "legacy rust unknown_family=ControlFlow\n")
+
+
+class EdgeLabels(unittest.TestCase):
+    """One line of edge-labels.txt reaches the generated tables it names, and no node codec or projection moves."""
+
+    def changed(self, **edit):
+        before, after = outputs(), outputs(edges=edited(EDGES, *edit["edit"]))
+        return {path for path in before if before[path] != after[path]}, after
+
+    def test_a_kind_reaches_the_rust_table_and_the_ir_mapping(self):
+        paths, after = self.changed(edit=("CAST PHI", "CAST PHI MERGE"))
+        self.assertEqual(paths, {generate.RUST_EDGES, generate.KOTLIN_IR})
+        self.assertIn('pub const DATAFLOW_KINDS: [&str; 10] = ["ASSIGN",', after[generate.RUST_EDGES])
+        # The model's enum has to take it too: the generated mapping names it there and does not compile until it does.
+        self.assertIn("io.johnsonlee.graphite.ir.v1.DataFlowKind.MERGE -> io.johnsonlee.graphite.core.DataFlowKind.MERGE",
+                      after[generate.KOTLIN_IR])
+
+    def test_a_pattern_name_reaches_the_names_the_rust_engine_resolves(self):
+        paths, after = self.changed(edit=("family 1 Call CALL", "family 1 Call CALL INVOKES"))
+        self.assertEqual(paths, {generate.RUST_PROJECTION})
+        self.assertIn('"CALL", "INVOKES", "TYPE"', after[generate.RUST_PROJECTION])
+
+    def test_the_layout_reaches_the_constants_of_both_languages(self):
+        paths, after = self.changed(edit=("virtual_bit=6 dynamic_bit=7", "virtual_bit=7 dynamic_bit=6"))
+        self.assertEqual(paths, {generate.RUST_EDGES, generate.KOTLIN_EDGES})
+        self.assertIn("pub(crate) const V2_CALL_VIRTUAL_BIT: u8 = 7;\n", after[generate.RUST_EDGES])
+        self.assertIn("internal const val CALL_EDGE_VIRTUAL_SHIFT_V2 = 7\n", after[generate.KOTLIN_EDGES])
 
 
 if __name__ == "__main__":

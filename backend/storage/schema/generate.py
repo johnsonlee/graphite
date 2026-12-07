@@ -12,9 +12,15 @@ Inputs, all in this directory:
     bindings.kotlin.txt    where the Kotlin model does not follow the schema's names
     bindings.rust.txt      where the Rust model does not follow the schema's names
     bindings.ir.txt        where the Graph IR's messages do not follow the schema's names
+    edge-labels.txt        the edge label: the five families, their kinds, relationship type
+                           names and the two bit layouts
 
 Outputs:
 
+    backend/storage/src/edges_generated.rs              the edge kind tables of the Rust reader and
+                                                        importer (the relationship type names go to
+                                                        props_generated.rs)
+    frontend/jvm/webgraph/.../GeneratedEdgeLabels.kt    the label constants of the JVM codec
     frontend/jvm/webgraph/.../GeneratedNodeRecords.kt   graph.nodedata: tag, strings, writer, reader;
                                                         the node formats, the classes by tag, the
                                                         required-file list
@@ -50,6 +56,8 @@ RUST_INTERCHANGE = "backend/storage/src/interchange_generated.rs"
 RUST_PROJECTION = "backend/cypher/src/engine/props_generated.rs"
 KOTLIN_PROJECTION = "frontend/jvm/cypher/src/main/kotlin/io/johnsonlee/graphite/cypher/GeneratedNodeProjection.kt"
 KOTLIN_IR = "frontend/jvm/ir/src/main/kotlin/io/johnsonlee/graphite/ir/GeneratedIrNodes.kt"
+RUST_EDGES = "backend/storage/src/edges_generated.rs"
+KOTLIN_EDGES = "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/GeneratedEdgeLabels.kt"
 
 # Width in bytes of an encoding that always takes the same room; the others are absent.
 FIXED_WIDTH = {"i32": 4, "i64": 8, "f32": 4, "f64": 8, "bool": 1, "sid": 4, "type": 4, "i32?": 4, "id?": 4, "i32?min": 4}
@@ -1139,15 +1147,159 @@ def generate_kotlin_ir(kinds, kotlin_bindings, ir):
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# The edge label (edge-labels.txt): families, kinds, relationship type names, the two bit layouts.
 
+LAYOUT_KEYS = ("family_bits", "kind_shift", "kind_bits", "virtual_bit", "dynamic_bit")
+
+
+class EdgeFamily:
+    def __init__(self, number, name, names):
+        self.number, self.name, self.type_name, self.names = number, name, names[0], names
+        self.enum, self.kinds, self.kind_types, self.ir_what, self.in_interchange = None, [], [], None, True
+
+
+def parse_edges(text):
+    """The layouts by node format and the families in number order."""
+    where = "edge-labels.txt"
+    layouts, families = {}, {}
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        head, *rest = line.split()
+        if head == "layout":
+            values = dict(word.split("=", 1) for word in rest[1:] if "=" in word)
+            if tuple(values) != LAYOUT_KEYS:
+                raise SchemaError(f"{where}: `{line}`: a layout is `layout <format> " + " ".join(k + "=<n>" for k in LAYOUT_KEYS) + "`")
+            layouts[int(rest[0])] = {key: int(value) for key, value in values.items()}
+        elif head == "family":
+            if len(rest) < 3 or rest[1] in families or rest[0] != str(len(families)):
+                raise SchemaError(f"{where}: `{line}`: families are stated once, numbered from 0 in order")
+            families[rest[1]] = EdgeFamily(int(rest[0]), rest[1], rest[2:])
+        elif head in ("kinds", "ir", "absent") and rest and rest[-1 if head == "absent" else 0] in families:
+            family = families[rest[-1 if head == "absent" else 0]]
+            if head == "kinds":
+                family.enum = rest[1]
+                pairs = [word.partition("=") for word in rest[2:]]
+                family.kinds = [kind for kind, _, _ in pairs]
+                family.kind_types = [own for _, _, own in pairs if own]
+                if family.kind_types and len(family.kind_types) != len(family.kinds):
+                    raise SchemaError(f"{where}: `{line}`: either every kind has a relationship type of its own or none has")
+            elif head == "ir":
+                family.ir_what = " ".join(rest[1:])
+            elif rest[:-1] == ["interchange"]:
+                family.in_interchange = False
+            else:
+                raise SchemaError(f"{where}: `{line}`: the one boundary that can leave a family out is `interchange`")
+        else:
+            raise SchemaError(f"{where}: not a line of the edge definition: `{line}`")
+
+    ordered = list(families.values())
+    if not ordered or set(layouts) != {2, 3}:
+        raise SchemaError(f"{where}: needs its families and the layouts of node formats 2 and 3")
+    names = [name.upper() for family in ordered for name in family.names + family.kind_types]
+    if len(set(names)) != len(names):
+        raise SchemaError(f"{where}: a relationship type name is used twice")
+    for family in ordered:
+        if bool(family.kinds) != bool(family.ir_what):
+            raise SchemaError(f"{where}: {family.name}: a family with kinds has an `ir {family.name} <what>` line, and only such a family")
+        if len(family.kinds) > 1 << min(layout["kind_bits"] for layout in layouts.values()):
+            raise SchemaError(f"{where}: the label has no room for the {len(family.kinds)} kinds of {family.name}")
+    v2, v3 = layouts[2], layouts[3]
+    if v2["kind_bits"] != v3["kind_bits"] or v3["virtual_bit"] != v3["kind_shift"] or len(ordered) > 1 << v3["family_bits"]:
+        raise SchemaError(
+            f"{where}: the JVM codec has one kind mask for both layouts and reads a format-3 call's virtual flag at the "
+            "kind shift, and a family needs a number the format-3 family bits hold; a definition that differs needs "
+            "constants of its own in generate.py")
+    return layouts, ordered
+
+
+def rust_array(name, values, visibility="pub"):
+    return f"{visibility} const {name}: [&str; {len(values)}] = [" + ", ".join(f'"{v}"' for v in values) + "];"
+
+
+def generate_rust_edges(layouts, families):
+    out = ["// Generated by backend/storage/schema/generate.py from edge-labels.txt. Do not edit: change the\n"
+           "// schema and run the generator. Included by graph.rs, whose `Edge` reads a label with them.\n"]
+    for family in families:
+        if family.kinds:
+            out.append(f"/// The kinds of a {family.name} edge, by their number in the label.")
+            out.append(rust_array(f"{family.type_name}_KINDS", family.kinds))
+        if family.kind_types:
+            out.append(f"/// The relationship type of each {family.name} kind.")
+            out.append(rust_array(f"{family.type_name}_REL_TYPES", family.kind_types))
+    # The last family has no constant: `Edge::family` reads every other number as it (see the schema's note on legacy labels).
+    out.append(f"// The label's layout. Any other family number reads as {families[-1].name}.")
+    constants = [(f"EDGE_FAMILY_{family.type_name}", str(family.number)) for family in families[:-1]]
+    for version, layout in sorted(layouts.items()):
+        constants += [
+            (f"V{version}_EDGE_FAMILY_MASK", hex((1 << layout["family_bits"]) - 1)),
+            (f"V{version}_EDGE_KIND_SHIFT", str(layout["kind_shift"])),
+            (f"V{version}_CALL_VIRTUAL_BIT", str(layout["virtual_bit"])),
+            (f"V{version}_CALL_DYNAMIC_BIT", str(layout["dynamic_bit"])),
+        ]
+    constants.append(("EDGE_KIND_MASK", "0x" + format((1 << layouts[3]["kind_bits"]) - 1, "X")))
+    out += [f"pub(crate) const {name}: u8 = {value};" for name, value in constants]
+    carried = [family for family in families if family.kinds and family.in_interchange]
+    out.append("/// The families the JSON interchange names an edge's kind in, with their numbers in the label.")
+    out.append(
+        f"pub(crate) const INTERCHANGE_EDGE_KINDS: [(u8, &[&str]); {len(carried)}] = ["
+        + ", ".join(f"({family.number}, &{family.type_name}_KINDS)" for family in carried) + "];")
+    return "\n".join(out) + "\n"
+
+
+def generate_rust_rel_types(families):
+    names = [name for family in families for name in family.names + family.kind_types]
+    return ("\n// From edge-labels.txt.\n\n"
+            "/// Every name a relationship pattern may use for an edge: each family's type, its aliases and its kinds' own types.\n"
+            + rust_array("REL_TYPE_NAMES", names, "pub(super)") + "\n")
+
+
+def generate_kotlin_ir_edge_kinds(families):
+    """The importer's reading of each IR kind enum as the model's enum of the same name, kind by kind."""
+    out = ["\n// From edge-labels.txt: each family's kinds, named alike in the Graph IR and in the model.\n"]
+    for family in families:
+        if not family.kinds:
+            continue
+        wire, model = f"io.johnsonlee.graphite.ir.v1.{family.enum}", f"io.johnsonlee.graphite.core.{family.enum}"
+        arms = [f"{wire}.{kind} -> {model}.{kind}" for kind in family.kinds]
+        arms.append(f"{wire}.{upper_snake(family.enum)}_UNSPECIFIED,\n{wire}.UNRECOGNIZED -> "
+                    f'throw IrFormatException("IR {family.ir_what} has no kind")')
+        function = family.enum[0].lower() + family.enum[1:]
+        out.append(f"/** The model's kind for a wire kind; an unspecified or unknown wire value is an error. */\n"
+                   f"internal fun {function}(k: {wire}): {model} =\n    when (k) {{\n"
+                   + indent("\n".join(arms), "        ") + "\n    }\n")
+    return "\n".join(out)
+
+
+def generate_kotlin_edges(layouts, families):
+    v2, v3 = layouts[2], layouts[3]
+    constants = [(f"EDGE_FAMILY_{family.type_name}", str(family.number)) for family in families]
+    constants += [
+        ("V2_EDGE_FAMILY_MASK", hex((1 << v2["family_bits"]) - 1)),
+        ("V3_EDGE_FAMILY_MASK", hex((1 << v3["family_bits"]) - 1)),
+        ("EDGE_KIND_MASK", "0x" + format((1 << v3["kind_bits"]) - 1, "X")),
+        ("V2_EDGE_KIND_SHIFT", str(v2["kind_shift"])),
+        ("V3_EDGE_KIND_SHIFT", str(v3["kind_shift"])),
+        ("CALL_EDGE_DYNAMIC_SHIFT", str(v3["dynamic_bit"])),
+        ("CALL_EDGE_VIRTUAL_SHIFT_V2", str(v2["virtual_bit"])),
+        ("CALL_EDGE_DYNAMIC_SHIFT_V2", str(v2["dynamic_bit"])),
+    ]
+    return ("// Generated by backend/storage/schema/generate.py from edge-labels.txt. Do not edit: change the schema and run the\n"
+            "// generator. CI fails when this file is not what the generator writes.\n"
+            "package io.johnsonlee.graphite.webgraph\n\n"
+            "// The edge label of graph.labels: the family in the low bits, then the kind or a call's flags. A format-3 call keeps\n"
+            "// its virtual flag at the kind shift.\n"
+            + "\n".join(f"internal const val {name} = {value}" for name, value in constants) + "\n")
 def read(name):
     with open(os.path.join(HERE, name), encoding="utf-8") as f:
         return f.read()
 
 
-def generate(schema, files, kotlin, rust, projection=None, ir=None):
-    """The generated files, by repository path, for the input texts (the projection and IR bindings as in the tree
-    when not given)."""
+def generate(schema, files, kotlin, rust, projection=None, ir=None, edge_labels=None):
+    """The generated files, by repository path, for the input texts (the projection, the IR bindings and the edge
+    labels as in the tree when not given)."""
+    layouts, families = parse_edges(read("edge-labels.txt") if edge_labels is None else edge_labels)
     kinds = parse_schema(schema)
     required = parse_required(files)
     kotlin_bindings = Bindings(
@@ -1161,9 +1313,11 @@ def generate(schema, files, kotlin, rust, projection=None, ir=None):
         SPILL: generate_spill(kinds, kotlin_bindings),
         RUST: generate_rust(kinds, required, rust_bindings),
         RUST_INTERCHANGE: generate_rust_interchange(kinds, rust_bindings),
-        RUST_PROJECTION: generate_rust_projection(kinds, projected, rust_bindings),
+        RUST_PROJECTION: generate_rust_projection(kinds, projected, rust_bindings) + generate_rust_rel_types(families),
         KOTLIN_PROJECTION: generate_kotlin_projection(kinds, projected, kotlin_bindings),
-        KOTLIN_IR: generate_kotlin_ir(kinds, kotlin_bindings, ir_bindings),
+        KOTLIN_IR: generate_kotlin_ir(kinds, kotlin_bindings, ir_bindings) + generate_kotlin_ir_edge_kinds(families),
+        RUST_EDGES: generate_rust_edges(layouts, families),
+        KOTLIN_EDGES: generate_kotlin_edges(layouts, families),
     }
 
 

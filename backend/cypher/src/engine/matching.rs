@@ -1,7 +1,7 @@
 //! Pattern matching (MATCH / OPTIONAL MATCH) with relationship-uniqueness semantics.
 
 use super::pipeline::{add_provenance, Row};
-use super::props::{is_method_label, label_tags};
+use super::props::{is_method_label, label_tags, REL_TYPE_NAMES};
 use super::Executor;
 use crate::ast::{Direction, Expr, NodePattern, Pattern, RelPattern};
 use crate::eval::Evaluator;
@@ -93,23 +93,9 @@ pub fn rel_types_resolvable(types: &[String]) -> bool {
     if types.is_empty() {
         return true;
     }
-    const KNOWN: [&str; 12] = [
-        "DATAFLOW",
-        "DATA_FLOW",
-        "CALL",
-        "TYPE",
-        "CONTROL_FLOW",
-        "CONTROLFLOW",
-        "RESOURCE",
-        "RESOURCE_OPEN",
-        "RESOURCE_LOAD",
-        "RESOURCE_BUNDLE_CANDIDATE",
-        "RESOURCE_LOOKUP",
-        "RESOURCE_KEYS",
-    ];
     types
         .iter()
-        .any(|t| KNOWN.iter().any(|k| k.eq_ignore_ascii_case(t)))
+        .any(|t| REL_TYPE_NAMES.iter().any(|k| k.eq_ignore_ascii_case(t)))
 }
 
 pub struct Matcher<'a> {

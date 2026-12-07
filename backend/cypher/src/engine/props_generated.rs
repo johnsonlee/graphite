@@ -297,3 +297,8 @@ pub fn label_tags(label: &str) -> Option<Vec<u8>> {
         _ => return None,
     })
 }
+
+// From edge-labels.txt.
+
+/// Every name a relationship pattern may use for an edge: each family's type, its aliases and its kinds' own types.
+pub(super) const REL_TYPE_NAMES: [&str; 12] = ["DATAFLOW", "DATA_FLOW", "CALL", "TYPE", "CONTROL_FLOW", "CONTROLFLOW", "RESOURCE", "RESOURCE_OPEN", "RESOURCE_LOAD", "RESOURCE_BUNDLE_CANDIDATE", "RESOURCE_LOOKUP", "RESOURCE_KEYS"];

@@ -6,7 +6,10 @@
 //! and conflicting labels/flags on one endpoint pair are rejected before writing;
 //! this importer never chooses one relation and discards another. Declaration
 //! generic types are not emitted for dynamically typed JavaScript artifacts.
-use crate::graph::{CONTROL_FLOW_KINDS, DATAFLOW_KINDS, TYPE_KINDS};
+use crate::graph::{
+    EDGE_FAMILY_CALL, INTERCHANGE_EDGE_KINDS, V3_CALL_DYNAMIC_BIT, V3_CALL_VIRTUAL_BIT,
+    V3_EDGE_KIND_SHIFT,
+};
 use crate::io::*;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -385,18 +388,17 @@ fn edge_description(e: &InputEdge) -> String {
 
 fn edge_label(e: &InputEdge) -> Result<u8, ImportError> {
     if e.kind == "CALL" {
-        return Ok(1 | (u8::from(e.is_virtual) << 3) | (u8::from(e.is_dynamic) << 4));
+        return Ok(EDGE_FAMILY_CALL
+            | (u8::from(e.is_virtual) << V3_CALL_VIRTUAL_BIT)
+            | (u8::from(e.is_dynamic) << V3_CALL_DYNAMIC_BIT));
     }
     if e.is_virtual || e.is_dynamic {
         return Err(invalid("call flags on non-CALL edge"));
     }
-    for (family, kinds) in [
-        (0, DATAFLOW_KINDS.as_slice()),
-        (2, TYPE_KINDS.as_slice()),
-        (3, CONTROL_FLOW_KINDS.as_slice()),
-    ] {
+    // The families the interchange carries, as `edge-labels.txt` states them.
+    for (family, kinds) in INTERCHANGE_EDGE_KINDS {
         if let Some(kind) = kinds.iter().position(|&k| k == e.kind) {
-            return Ok(family | ((kind as u8) << 3));
+            return Ok(family | ((kind as u8) << V3_EDGE_KIND_SHIFT));
         }
     }
     Err(invalid(format!("unknown edge kind {}", e.kind)))
@@ -1348,6 +1350,7 @@ mod tests {
 
     #[test]
     fn every_edge_kind_round_trips_through_the_existing_decoder() {
+        use crate::graph::{CONTROL_FLOW_KINDS, DATAFLOW_KINDS, TYPE_KINDS};
         use crate::{Edge, EdgeFamily};
         for (family, kinds) in [
             (EdgeFamily::DataFlow, DATAFLOW_KINDS.as_slice()),

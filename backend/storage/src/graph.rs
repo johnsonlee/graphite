@@ -67,36 +67,12 @@ pub enum EdgeFamily {
     Resource,
 }
 
-pub const DATAFLOW_KINDS: [&str; 9] = [
-    "ASSIGN",
-    "PARAMETER_PASS",
-    "RETURN_VALUE",
-    "FIELD_STORE",
-    "FIELD_LOAD",
-    "ARRAY_STORE",
-    "ARRAY_LOAD",
-    "CAST",
-    "PHI",
-];
-pub const TYPE_KINDS: [&str; 2] = ["EXTENDS", "IMPLEMENTS"];
-pub const CONTROL_FLOW_KINDS: [&str; 7] = [
-    "SEQUENTIAL",
-    "BRANCH_TRUE",
-    "BRANCH_FALSE",
-    "SWITCH_CASE",
-    "SWITCH_DEFAULT",
-    "EXCEPTION",
-    "RETURN",
-];
-pub const RESOURCE_KINDS: [&str; 5] =
-    ["OPENS", "LOADS", "BUNDLE_CANDIDATE", "LOOKUP", "ENUMERATES"];
-pub const RESOURCE_REL_TYPES: [&str; 5] = [
-    "RESOURCE_OPEN",
-    "RESOURCE_LOAD",
-    "RESOURCE_BUNDLE_CANDIDATE",
-    "RESOURCE_LOOKUP",
-    "RESOURCE_KEYS",
-];
+// The kinds of each family and the relationship types of the resource kinds, in label order
+// (`DATAFLOW_KINDS`, `TYPE_KINDS`, `CONTROL_FLOW_KINDS`, `RESOURCE_KINDS`, `RESOURCE_REL_TYPES`),
+// and the label's layout, generated from `backend/storage/schema/edge-labels.txt`. What this
+// reader does with a label no writer produces is described there; the accessors below are
+// written by hand and read the label with the generated constants.
+include!("edges_generated.rs");
 
 /// A decoded edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -113,15 +89,15 @@ impl Edge {
     #[inline]
     pub fn family(&self) -> EdgeFamily {
         let f = if self.v2 {
-            self.label & 0x3
+            self.label & V2_EDGE_FAMILY_MASK
         } else {
-            self.label & 0x7
+            self.label & V3_EDGE_FAMILY_MASK
         };
         match f {
-            0 => EdgeFamily::DataFlow,
-            1 => EdgeFamily::Call,
-            2 => EdgeFamily::Type,
-            3 => EdgeFamily::ControlFlow,
+            EDGE_FAMILY_DATAFLOW => EdgeFamily::DataFlow,
+            EDGE_FAMILY_CALL => EdgeFamily::Call,
+            EDGE_FAMILY_TYPE => EdgeFamily::Type,
+            EDGE_FAMILY_CONTROL_FLOW => EdgeFamily::ControlFlow,
             _ => EdgeFamily::Resource,
         }
     }
@@ -129,25 +105,29 @@ impl Edge {
     /// Sub-kind ordinal (for non-Call families).
     #[inline]
     pub fn kind_ordinal(&self) -> usize {
-        let shift = if self.v2 { 2 } else { 3 };
-        ((self.label >> shift) & 0xF) as usize
+        let shift = if self.v2 {
+            V2_EDGE_KIND_SHIFT
+        } else {
+            V3_EDGE_KIND_SHIFT
+        };
+        ((self.label >> shift) & EDGE_KIND_MASK) as usize
     }
 
     #[inline]
     pub fn is_virtual(&self) -> bool {
         if self.v2 {
-            (self.label >> 6) & 1 == 1
+            (self.label >> V2_CALL_VIRTUAL_BIT) & 1 == 1
         } else {
-            (self.label >> 3) & 1 == 1
+            (self.label >> V3_CALL_VIRTUAL_BIT) & 1 == 1
         }
     }
 
     #[inline]
     pub fn is_dynamic(&self) -> bool {
         if self.v2 {
-            (self.label >> 7) & 1 == 1
+            (self.label >> V2_CALL_DYNAMIC_BIT) & 1 == 1
         } else {
-            (self.label >> 4) & 1 == 1
+            (self.label >> V3_CALL_DYNAMIC_BIT) & 1 == 1
         }
     }
 
