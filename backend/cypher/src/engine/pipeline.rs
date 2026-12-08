@@ -2831,21 +2831,10 @@ fn accumulate_group(
         keyv.push(value_key(&v));
         vals.push(v);
     }
-    let weight = row_weight(&row);
-    let push = |states: &mut [AggregateState]| -> CypherResult<()> {
-        for (ai, agg) in plan.aggs.iter().enumerate() {
-            let v = match &agg.arg {
-                Some(e) => ev.eval(e, &row)?,
-                None => star_input(agg, &row),
-            };
-            states[ai].push(v, weight);
-        }
-        Ok(())
-    };
     match groups.entry(keyv) {
         indexmap::map::Entry::Occupied(entry) => {
             let acc = entry.into_mut();
-            push(&mut acc.agg_states)?;
+            push_group_aggregates(ev, plan, &row, &mut acc.agg_states)?;
             merge_provenance(&mut acc.first_row, &row);
         }
         // A group's first row is the row that opens it. Merging its provenance
@@ -2853,7 +2842,7 @@ fn accumulate_group(
         // the row is kept as it is, not copied.
         indexmap::map::Entry::Vacant(entry) if provenance_in_order(&row) => {
             let mut agg_states = plan.states();
-            push(&mut agg_states)?;
+            push_group_aggregates(ev, plan, &row, &mut agg_states)?;
             entry.insert(GroupAcc {
                 first_row: row,
                 group_values: vals,
@@ -2866,9 +2855,27 @@ fn accumulate_group(
                 group_values: vals,
                 agg_states: plan.states(),
             });
-            push(&mut acc.agg_states)?;
+            push_group_aggregates(ev, plan, &row, &mut acc.agg_states)?;
             merge_provenance(&mut acc.first_row, &row);
         }
+    }
+    Ok(())
+}
+
+#[inline(never)]
+fn push_group_aggregates(
+    ev: &Evaluator,
+    plan: &AggPlan,
+    row: &Row,
+    states: &mut [AggregateState],
+) -> CypherResult<()> {
+    let weight = row_weight(row);
+    for (state, aggregate) in states.iter_mut().zip(&plan.aggs) {
+        let input = match &aggregate.arg {
+            Some(expr) => ev.eval(expr, row)?,
+            None => star_input(aggregate, row),
+        };
+        state.push(input, weight);
     }
     Ok(())
 }
