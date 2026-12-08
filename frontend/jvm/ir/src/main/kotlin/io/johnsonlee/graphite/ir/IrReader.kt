@@ -17,7 +17,9 @@ import io.johnsonlee.graphite.graph.FactInventorySink
 import io.johnsonlee.graphite.graph.FullGraphBuilder
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.ir.v1.Chunk
+import io.johnsonlee.graphite.ir.v1.FactFamily
 import io.johnsonlee.graphite.ir.v1.FactInventory
+import io.johnsonlee.graphite.ir.v1.FactRecord
 import io.johnsonlee.graphite.ir.v1.Header
 import io.johnsonlee.graphite.ir.v1.MethodRef
 import io.johnsonlee.graphite.ir.v1.TypeRef
@@ -60,6 +62,7 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
     private val callSites = java.util.BitSet()
     private var header: Header? = null
     private var facts: FactInventory? = null
+    private val typeRelations = ArrayList<FactRecord>()
     private var nodeCount = 0L
     private var edgeCount = 0L
 
@@ -109,7 +112,13 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
             Chunk.ChunkCase.METHODS -> chunk.methods.methodsList.forEach { builder.addMethod(method(it)) }
             Chunk.ChunkCase.TYPE_RELATIONS ->
                 chunk.typeRelations.relationsList.forEach {
-                    builder.addTypeRelation(type(it.subtype), type(it.supertype), typeRelation(it.relation))
+                    val subtype = type(it.subtype)
+                    val supertype = type(it.supertype)
+                    val kind = typeRelation(it.relation)
+                    builder.addTypeRelation(subtype, supertype, kind)
+                    if (builder is FactInventorySink) {
+                        typeRelations.add(DerivedFactFamilies.record(descriptor(subtype), descriptor(supertype), kind.name))
+                    }
                 }
             Chunk.ChunkCase.CLASS_ORIGINS -> chunk.classOrigins.originsList.forEach { builder.addClassOrigin(it.className, it.source) }
             Chunk.ChunkCase.ENUM_VALUES ->
@@ -168,12 +177,26 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
     }
 
     /**
-     * The stream's fact inventory, if it holds one: checked against the nodes the stream declared, with its node references
-     * moved to the graph's ids as every other reference is, and given to the builder as the checked message's bytes.
+     * Preserve submitted facts and typed hierarchy declarations. Node references from the stream are shifted before
+     * validation. The legacy builder interface still receives its existing hierarchy projection.
      */
     private fun keepFacts() {
-        val inventory = facts ?: return
-        val shifted = FactInventories.shiftNodes(inventory, 1)
+        if (facts == null && typeRelations.isEmpty()) return
+        val inventory = facts?.let { FactInventories.shiftNodes(it, 1).toBuilder() }
+            ?: FactInventory.newBuilder().setContractVersion(FACT_CONTRACT_VERSION)
+        if (typeRelations.isNotEmpty()) {
+            val relationFamily = FactFamily.newBuilder()
+                .setIdentity(IR_TYPE_RELATION_IDENTITY)
+                .addAllRoles(IR_TYPE_RELATION_ROLES)
+                .addAllRecords(typeRelations)
+                .build()
+            val submitted = inventory.familiesList.firstOrNull { it.identity == IR_TYPE_RELATION_IDENTITY }
+            when {
+                submitted == null -> inventory.addFamilies(relationFamily)
+                submitted != relationFamily -> throw IrFormatException("IR type relations contradict the submitted type relation facts")
+            }
+        }
+        val shifted = inventory.build()
         try {
             FactInventories.check(shifted) { id -> id >= 1 && id <= nodeCount }
         } catch (e: FactInventoryException) {
@@ -266,6 +289,9 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
         strings.getOrNull(id) ?: throw IrFormatException("IR string $id is not in the table of ${strings.size}")
 
     private fun type(t: TypeRef): TypeDescriptor = TypeDescriptor(string(t.name), t.typeArgumentsList.map(::type))
+
+    private fun descriptor(type: TypeDescriptor): List<Any> =
+        listOf(type.className, type.typeArguments.map(::descriptor))
 
     private fun method(m: MethodRef): MethodDescriptor =
         MethodDescriptor(type(m.declaringClass), string(m.name), m.parameterTypesList.map(::type), type(m.returnType))

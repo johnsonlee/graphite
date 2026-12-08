@@ -30,12 +30,17 @@ import io.johnsonlee.graphite.core.StringConstant
 import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.core.TypeEdge
 import io.johnsonlee.graphite.core.TypeRelation
+import io.johnsonlee.graphite.graph.DefaultGraph
+import io.johnsonlee.graphite.graph.FullGraphBuilder
 import io.johnsonlee.graphite.graph.MethodPattern
 import io.johnsonlee.graphite.ir.v1.BranchComparison
 import io.johnsonlee.graphite.ir.v1.CallSite
 import io.johnsonlee.graphite.ir.v1.Chunk
 import io.johnsonlee.graphite.ir.v1.Edge
 import io.johnsonlee.graphite.ir.v1.EdgeBatch
+import io.johnsonlee.graphite.ir.v1.FactCoverage
+import io.johnsonlee.graphite.ir.v1.FactFamily
+import io.johnsonlee.graphite.ir.v1.FactInventory
 import io.johnsonlee.graphite.ir.v1.Frontend
 import io.johnsonlee.graphite.ir.v1.Header
 import io.johnsonlee.graphite.ir.v1.LocalVariable as IrLocalVariable
@@ -413,6 +418,48 @@ class IrReaderTest {
                         .addRelations(TypeRelationEntry.newBuilder().setSubtype(relation.type("A")).setSupertype(relation.type("B"))))
                 .build())
         assertTrue(failure(relation.bytes()).contains("type relation has no kind"))
+    }
+
+    @Test
+    fun `relation-only IR preserves kinds nested type arguments and multiplicity`() {
+        val legacy = read(relationStream().bytes()).first
+        val family = FactInventories.storedFamilies(legacy).single()
+        assertEquals(IR_TYPE_RELATION_IDENTITY, family.identity)
+        assertEquals(FactCoverage.FACT_COVERAGE_UNKNOWN, family.coverage)
+        val expectedParent = listOf("app.Base", listOf(listOf("app.Nested", listOf(listOf("app.T", emptyList<Any>())))))
+        val rows = FactInventories.rows(family, "g")
+        assertEquals(listOf("EXTENDS", "IMPLEMENTS", "EXTENDS"), rows.map { it["kind"] })
+        assertTrue(rows.all { it["supertype"] == expectedParent })
+        assertEquals(listOf(TypeDescriptor("app.Base", listOf(TypeDescriptor("app.Nested", listOf(TypeDescriptor("app.T")))))),
+            legacy.supertypes(TypeDescriptor("app.Child")).toList())
+
+        val delegated = object : FullGraphBuilder by DefaultGraph.Builder() {}
+        val delegatedGraph = IrReader(delegated).read(relationStream().bytes().inputStream()).first
+        assertEquals(legacy.supertypes(TypeDescriptor("app.Child")).toList(),
+            delegatedGraph.supertypes(TypeDescriptor("app.Child")).toList())
+        assertTrue(FactInventories.storedFamilies(delegatedGraph).isEmpty())
+
+        val other = FactFamily.newBuilder()
+            .setIdentity(IR_TYPE_RELATION_IDENTITY.toBuilder().setName("another-family"))
+            .addRoles(IR_TYPE_RELATION_ROLES.first())
+            .build()
+        fun withFamilies(relationFacts: FactFamily) = relationStream(IR_EXTENDED_SCHEMA_VERSION).chunk(
+            Chunk.newBuilder().setFacts(FactInventory.newBuilder().setContractVersion(FACT_CONTRACT_VERSION)
+                .addFamilies(other).addFamilies(relationFacts)).build()).bytes()
+        assertEquals(listOf(other, family), FactInventories.storedFamilies(read(withFamilies(family)).first))
+        assertTrue(failure(withFamilies(family.toBuilder().clearRecords().build())).contains("contradict"))
+    }
+
+    private fun relationStream(version: Int = IR_SCHEMA_VERSION): IrStream = IrStream().header(version = version).also { ir ->
+        val relation = TypeRelationEntry.newBuilder()
+            .setSubtype(ir.type("app.Child"))
+            .setSupertype(ir.type("app.Base", ir.type("app.Nested", ir.type("app.T"))))
+            .setRelation(io.johnsonlee.graphite.ir.v1.TypeRelation.EXTENDS)
+            .build()
+        ir.chunk(Chunk.newBuilder().setTypeRelations(TypeRelationBatch.newBuilder()
+            .addRelations(relation)
+            .addRelations(relation.toBuilder().setRelation(io.johnsonlee.graphite.ir.v1.TypeRelation.IMPLEMENTS))
+            .addRelations(relation)).build())
     }
 
     @Test

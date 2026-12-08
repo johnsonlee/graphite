@@ -192,7 +192,7 @@ internal object DerivedFactFamilies {
             .build()
 
     /** One value per role of the definition, in role order. */
-    private fun record(vararg values: Any?): FactRecord =
+    internal fun record(vararg values: Any?): FactRecord =
         FactRecord.newBuilder()
             .addAllFields(values.mapIndexed { role, value -> FactField.newBuilder().setRole(role).setValue(valueOf(value)).build() })
             .build()

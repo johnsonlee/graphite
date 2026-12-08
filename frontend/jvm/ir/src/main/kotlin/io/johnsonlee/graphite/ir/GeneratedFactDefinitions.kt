@@ -295,6 +295,29 @@ internal val METHOD_BODY_GAP_REASON: Map<String, String> =
         .flatMap { (result, sources) -> sources.map { it to result } }
         .toMap()
 
+/** The identity of `graphite:ir-type-relation@1`. */
+internal val IR_TYPE_RELATION_IDENTITY: FactIdentity =
+    FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE).setName("ir-type-relation").setVersion(1).build()
+
+/** The roles of `graphite:ir-type-relation@1`, in order. */
+internal val IR_TYPE_RELATION_ROLES: List<FactRole> =
+    listOf(
+        FactRole.newBuilder()
+            .setName("subtype")
+            .setType(FactType.FACT_TYPE_VALUE)
+            .setIsRequired(true)
+            .build(),
+        FactRole.newBuilder()
+            .setName("supertype")
+            .setType(FactType.FACT_TYPE_VALUE)
+            .setIsRequired(true)
+            .build(),
+        FactRole.newBuilder()
+            .setName("kind")
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRequired(true)
+            .build())
+
 /** The identity of `graphite:method-declaration@1`. */
 internal val METHOD_DECLARATION_IDENTITY: FactIdentity =
     FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE).setName("method-declaration").setVersion(1).build()
@@ -370,4 +393,5 @@ internal val DEFINITION_ROLES: Map<FactIdentity, List<FactRole>> =
         ANALYSIS_ARTIFACT_IDENTITY to ANALYSIS_ARTIFACT_ROLES,
         METHOD_GAP_ENUMERATION_IDENTITY to METHOD_GAP_ENUMERATION_ROLES,
         METHOD_BODY_GAP_IDENTITY to METHOD_BODY_GAP_ROLES,
+        IR_TYPE_RELATION_IDENTITY to IR_TYPE_RELATION_ROLES,
         METHOD_DECLARATION_IDENTITY to METHOD_DECLARATION_ROLES)

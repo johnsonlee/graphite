@@ -431,6 +431,43 @@ pub(crate) fn method_body_gap_reason(status: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+/// The identity of `graphite:ir-type-relation@1`.
+pub const IR_TYPE_RELATION: Identity<'static> = ("graphite", "ir-type-relation", 1);
+/// The roles of `graphite:ir-type-relation@1`, in order.
+pub(crate) fn ir_type_relation_roles() -> Vec<wire::FactRole> {
+    vec![
+        wire::FactRole {
+            name: "subtype".into(),
+            r#type: wire::FactType::Value as i32,
+            is_repeated: false,
+            is_ordered: false,
+            is_unique: false,
+            is_required: true,
+            is_key: false,
+            target: None,
+        },
+        wire::FactRole {
+            name: "supertype".into(),
+            r#type: wire::FactType::Value as i32,
+            is_repeated: false,
+            is_ordered: false,
+            is_unique: false,
+            is_required: true,
+            is_key: false,
+            target: None,
+        },
+        wire::FactRole {
+            name: "kind".into(),
+            r#type: wire::FactType::String as i32,
+            is_repeated: false,
+            is_ordered: false,
+            is_unique: false,
+            is_required: true,
+            is_key: false,
+            target: None,
+        },
+    ]
+}
 /// The identity of `graphite:method-declaration@1`.
 pub const METHOD_DECLARATION: Identity<'static> = ("graphite", "method-declaration", 1);
 /// The roles of `graphite:method-declaration@1`, in order.
@@ -520,6 +557,9 @@ pub(crate) fn definition_roles(id: Identity<'_>) -> Option<Vec<wire::FactRole>> 
     }
     if id == METHOD_BODY_GAP {
         return Some(method_body_gap_roles());
+    }
+    if id == IR_TYPE_RELATION {
+        return Some(ir_type_relation_roles());
     }
     if id == METHOD_DECLARATION {
         return Some(method_declaration_roles());

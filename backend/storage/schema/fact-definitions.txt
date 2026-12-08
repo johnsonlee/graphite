@@ -183,6 +183,16 @@ role reason string required
 role enumeration record_ref graphite method-gap-enumeration 1 required
 derive reason status ABSTRACT=no-analyzable-bytecode NATIVE=no-analyzable-bytecode NO_BODY=no-analyzable-bytecode RESOLUTION_FAILED=body-not-read INCOMPLETE=body-partly-read ANALYZED_WITHOUT_CONTROL_FLOW=control-flow-omitted
 
+# A declared type relation as submitted by the binary Graph IR producer. Each type is
+# [name, ordered type arguments], where every argument has the same shape. Records
+# keep the submitted occurrences, including duplicates; no relation is inferred
+# from the saved hierarchy tables or from the names of the two types.
+definition graphite ir-type-relation 1
+stored
+role subtype value required
+role supertype value required
+role kind string required
+
 # A definition marked `specialized` is read through an access of its own, one record at a time,
 # and is neither stored as a family nor built as one: both engines already enumerate it by a
 # pattern. Its identity and roles are stated here so both readers name and type them alike, and
