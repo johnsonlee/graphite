@@ -449,7 +449,8 @@ class FactDefinitions(unittest.TestCase):
                                ("ANALYSIS_ARTIFACT", "analysis-artifact"),
                                ("TYPE_SUPERTYPES", "type-supertypes"), ("TYPE_SUBTYPES", "type-subtypes"),
                                ("METHOD_GAP_ENUMERATION", "method-gap-enumeration"),
-                               ("METHOD_BODY_GAP", "method-body-gap")):
+                               ("METHOD_BODY_GAP", "method-body-gap"),
+                               ("IR_TYPE_RELATION", "ir-type-relation")):
             self.assertIn(f'pub const {constant}: Identity<\'static> = ("graphite", "{name}", 1);', rust)
             self.assertIn(f"{constant}_IDENTITY: FactIdentity =\n    FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE)"
                           f'.setName("{name}").setVersion(1).build()', kotlin)
@@ -469,7 +470,7 @@ class FactDefinitions(unittest.TestCase):
         self.assertIn("pub(crate) const SPECIALIZED_DEFINITIONS: [Identity<'static>; 1] = [METHOD_DECLARATION];", rust)
         self.assertIn("SPECIALIZED_IDENTITIES: Set<FactIdentity> =\n    setOf(\n        METHOD_DECLARATION_IDENTITY)", kotlin)
         self.assertIn('pub const METHOD_DECLARATION: Identity<\'static> = ("graphite", "method-declaration", 1);', rust)
-        # And the stored one, in neither list (asserted below).
+        # Stored definitions belong to neither list (asserted below).
         # Every role of the definitions in order, written out by hand. The enum declaration's are what both readers
         # answered before the definition was generated: class and name as required string keys, values as a required,
         # repeated, ordered free value. The scope's lists are required and ordered; its digest and budget are optional.
@@ -501,6 +502,8 @@ class FactDefinitions(unittest.TestCase):
                     # required reference to the producer's statement.
                     ("method", "String", "STRING", key), ("status", "String", "STRING", required),
                     ("reason", "String", "STRING", required), ("enumeration", "RecordRef", "RECORD_REF", required),
+                    ("subtype", "Value", "VALUE", required), ("supertype", "Value", "VALUE", required),
+                    ("kind", "String", "STRING", required),
                     # The specialized definition: its key is the declaration's whole identity.
                     ("class", "String", "STRING", key), ("name", "String", "STRING", key),
                     ("descriptor", "String", "STRING", key), ("parameter_types", "String", "STRING", strings),
