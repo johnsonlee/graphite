@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.webgraph
 
+import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.core.TypeRelation
 import io.johnsonlee.graphite.graph.DefaultGraph
@@ -81,6 +82,26 @@ class TypeHierarchyEntryPersistenceTest {
                 assertEquals(emptyList(), graph.supertypes(TypeDescriptor("app.Alone")).toList())
                 assertEquals(setOf("app.Child", "app.Base", "app.Alone"), graph.typeHierarchyTypes())
             }
+        }
+    }
+
+    @Test
+    fun `a graph without a hierarchy index receives the original type descriptor on save`() {
+        val parameterized = TypeDescriptor("app.Generic", listOf(TypeDescriptor("app.Argument")))
+        val concrete = TypeDescriptor("app.Concrete")
+        val method = MethodDescriptor(child, "get", emptyList(), parameterized)
+        val delegates = DefaultGraph.Builder().apply { addMethod(method) }.build()
+        val graph = object : Graph by delegates {
+            override fun supertypes(type: TypeDescriptor) = if (type == parameterized) sequenceOf(base) else emptySequence()
+
+            override fun subtypes(type: TypeDescriptor) = if (type == parameterized) sequenceOf(concrete) else emptySequence()
+        }
+
+        assertTrue(graph.typeHierarchyTypes().isEmpty())
+        val dir = directory().also { GraphStore.save(graph, it) }
+        loaded(dir) { reopened ->
+            assertEquals(setOf(base), reopened.recordedSupertypes(parameterized.className))
+            assertEquals(setOf(concrete), reopened.recordedSubtypes(parameterized.className))
         }
     }
 
