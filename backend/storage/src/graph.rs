@@ -1351,6 +1351,7 @@ impl Graph {
             let entries = self.metadata.synthetic_identities.len();
             Some(entries / crate::metadata::SYNTHETIC_IDENTITY_ENTRY)
         } else if id == crate::facts::ANALYSIS_SCOPE
+            || id == crate::facts::ANALYSIS_ARTIFACT
             || id == crate::facts::METHOD_ANALYSIS_GAP
             || id == crate::facts::DUPLICATE_CLASS
         {
@@ -1362,6 +1363,7 @@ impl Graph {
                 .map(|index| &index.evidence);
             Some(match evidence {
                 Some(evidence) if id == crate::facts::METHOD_ANALYSIS_GAP => evidence.methods.len(),
+                Some(evidence) if id == crate::facts::ANALYSIS_ARTIFACT => evidence.artifacts.len(),
                 Some(evidence) if id == crate::facts::DUPLICATE_CLASS => {
                     evidence.duplicate_classes.count
                 }
@@ -1465,6 +1467,20 @@ impl Graph {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let family = crate::facts::synthetic_identity_family(entries.into_iter());
+            return Ok(Some(std::borrow::Cow::Owned(family)));
+        }
+        if id == crate::facts::ANALYSIS_ARTIFACT {
+            // The evidence the status questions already read holds these; nothing more is read.
+            // A graph without the evidence does not hold the definition. Evidence whose producer
+            // listed no artifact holds it with no record, under unknown coverage: that says
+            // nothing of the input, and is another answer than having no evidence.
+            let Some(index) = self.completeness().map_err(crate::facts::FactError)? else {
+                return Ok(None);
+            };
+            let artifacts = index.evidence.artifacts.iter();
+            let family = crate::facts::analysis_artifact_family(
+                artifacts.map(|(name, role, flag)| (name.as_str(), role.as_str(), *flag)),
+            );
             return Ok(Some(std::borrow::Cow::Owned(family)));
         }
         if id == crate::facts::ANALYSIS_SCOPE || id == crate::facts::METHOD_ANALYSIS_GAP {

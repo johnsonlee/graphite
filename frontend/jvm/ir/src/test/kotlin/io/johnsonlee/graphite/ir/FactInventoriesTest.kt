@@ -6,6 +6,8 @@ import io.johnsonlee.graphite.core.IntConstant
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.graph.AnalysisCompleteness
 import io.johnsonlee.graphite.graph.AnalysisStatus
+import io.johnsonlee.graphite.graph.ArtifactEvidence
+import io.johnsonlee.graphite.graph.ArtifactRole
 import io.johnsonlee.graphite.graph.DefaultGraph
 import io.johnsonlee.graphite.graph.MethodEvidence
 import io.johnsonlee.graphite.input.AnalysisIdentity
@@ -121,7 +123,8 @@ class FactInventoriesTest {
         val graph = read(stream(IR_EXTENDED_SCHEMA_VERSION, inventory(requests())))
         val families = FactInventories.families(graph)
         // The definitions the graph's metadata provides, then what the graph stores.
-        assertEquals(DERIVED_IDENTITIES.toList() + identity, families.map { it.identity })
+        // Every derived definition but the one a graph holds only with completeness evidence, which this stream lacks.
+        assertEquals((DERIVED_IDENTITIES - ANALYSIS_ARTIFACT_IDENTITY).toList() + identity, families.map { it.identity })
         assertEquals(FactInventories.ENUM_DECLARATION, families.first().identity)
         val stored = families.last()
         assertEquals(FactCoverage.FACT_COVERAGE_UNKNOWN, stored.coverage)
@@ -436,6 +439,57 @@ class FactInventoriesTest {
         assertEquals(0, FactInventories.derivedRecordCount(bare, SYNTHETIC_IDENTITY_IDENTITY))
         assertTrue(
             "cannot be stored as a family" in refused(inventory(requests().toBuilder().setIdentity(SYNTHETIC_IDENTITY_IDENTITY).build())))
+    }
+
+    @Test
+    fun `the recorded artifacts are listed with their role and multi-release observation`() {
+        // The Rust reader's test of the same name (`facts_tests.rs`) holds its reader to the same. Recorded out of name
+        // order; two graphs can record `shard-00.jar` with another flag each, so the name is a graph's own.
+        val recorded =
+            linkedMapOf(
+                "shard-00.jar" to ArtifactEvidence(ArtifactRole.APPLICATION, multiRelease = true),
+                "BOOT-INF/classes/" to ArtifactEvidence(ArtifactRole.APPLICATION),
+                "android.jar" to ArtifactEvidence(ArtifactRole.PLATFORM),
+                "BOOT-INF/lib/slf4j-api-2.0.16.jar" to ArtifactEvidence(ArtifactRole.LIBRARY, multiRelease = true))
+        val evidence = AnalysisCompleteness(AnalysisIdentity(), recorded, emptyMap(), emptyMap())
+        val graph = DefaultGraph.Builder().setAnalysisCompleteness(evidence).build()
+        val family = FactInventories.derivedFamily(graph, ANALYSIS_ARTIFACT_IDENTITY)!!
+        assertEquals(
+            listOf(
+                mapOf("artifact" to "BOOT-INF/classes/", "role" to "APPLICATION", "multi_release" to false),
+                mapOf("artifact" to "BOOT-INF/lib/slf4j-api-2.0.16.jar", "role" to "LIBRARY", "multi_release" to true),
+                mapOf("artifact" to "android.jar", "role" to "PLATFORM", "multi_release" to false),
+                mapOf("artifact" to "shard-00.jar", "role" to "APPLICATION", "multi_release" to true)),
+            FactInventories.rows(family, "g"))
+        // Unknown coverage: the evidence lists what the build loaded, not what the input held.
+        assertEquals(FactCoverage.FACT_COVERAGE_UNKNOWN, family.coverage)
+        assertEquals(emptyList(), family.dependenciesList)
+        assertEquals(
+            listOf(
+                listOf("artifact", FactType.FACT_TYPE_STRING, true, true),
+                listOf("role", FactType.FACT_TYPE_STRING, false, true),
+                listOf("multi_release", FactType.FACT_TYPE_BOOL, false, true)),
+            family.rolesList.map { listOf(it.name, it.type, it.isKey, it.isRequired) })
+        assertEquals(recorded.size, FactInventories.derivedRecordCount(graph, ANALYSIS_ARTIFACT_IDENTITY))
+        // The same name with the other observation is another graph's record, read as recorded.
+        val unflagged = evidence.copy(artifacts = mapOf("shard-00.jar" to ArtifactEvidence(ArtifactRole.APPLICATION)))
+        val other = DefaultGraph.Builder().setAnalysisCompleteness(unflagged).build()
+        assertEquals(
+            listOf(mapOf("artifact" to "shard-00.jar", "role" to "APPLICATION", "multi_release" to false)),
+            FactInventories.rows(FactInventories.derivedFamily(other, ANALYSIS_ARTIFACT_IDENTITY)!!, "g"))
+        // Evidence that lists no artifact holds the definition with no record, under unknown coverage: it does not say
+        // the input had no artifact. A graph without evidence does not hold the definition at all. Two answers.
+        val listless = DefaultGraph.Builder().setAnalysisCompleteness(evidence.copy(artifacts = emptyMap())).build()
+        val none = FactInventories.derivedFamily(listless, ANALYSIS_ARTIFACT_IDENTITY)!!
+        assertEquals(0, none.recordsCount)
+        assertEquals(FactCoverage.FACT_COVERAGE_UNKNOWN, none.coverage)
+        assertEquals(0, FactInventories.derivedRecordCount(listless, ANALYSIS_ARTIFACT_IDENTITY))
+        val bare = DefaultGraph.Builder().build()
+        assertNull(FactInventories.derivedFamily(bare, ANALYSIS_ARTIFACT_IDENTITY))
+        assertEquals(0, FactInventories.derivedRecordCount(bare, ANALYSIS_ARTIFACT_IDENTITY))
+        assertTrue(FactInventories.families(bare).none { it.identity == ANALYSIS_ARTIFACT_IDENTITY })
+        assertTrue(
+            "cannot be stored as a family" in refused(inventory(requests().toBuilder().setIdentity(ANALYSIS_ARTIFACT_IDENTITY).build())))
     }
 
     @Test

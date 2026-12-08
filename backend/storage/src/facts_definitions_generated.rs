@@ -304,6 +304,43 @@ pub(crate) fn duplicate_class_roles() -> Vec<wire::FactRole> {
         },
     ]
 }
+/// The identity of `graphite:analysis-artifact@1`.
+pub const ANALYSIS_ARTIFACT: Identity<'static> = ("graphite", "analysis-artifact", 1);
+/// The roles of `graphite:analysis-artifact@1`, in order.
+pub(crate) fn analysis_artifact_roles() -> Vec<wire::FactRole> {
+    vec![
+        wire::FactRole {
+            name: "artifact".into(),
+            r#type: wire::FactType::String as i32,
+            is_repeated: false,
+            is_ordered: false,
+            is_unique: false,
+            is_required: true,
+            is_key: true,
+            target: None,
+        },
+        wire::FactRole {
+            name: "role".into(),
+            r#type: wire::FactType::String as i32,
+            is_repeated: false,
+            is_ordered: false,
+            is_unique: false,
+            is_required: true,
+            is_key: false,
+            target: None,
+        },
+        wire::FactRole {
+            name: "multi_release".into(),
+            r#type: wire::FactType::Bool as i32,
+            is_repeated: false,
+            is_ordered: false,
+            is_unique: false,
+            is_required: true,
+            is_key: false,
+            target: None,
+        },
+    ]
+}
 /// The identity of `graphite:method-gap-enumeration@1`.
 pub const METHOD_GAP_ENUMERATION: Identity<'static> = ("graphite", "method-gap-enumeration", 1);
 /// The roles of `graphite:method-gap-enumeration@1`, in order.
@@ -412,6 +449,9 @@ pub(crate) fn definition_roles(id: Identity<'_>) -> Option<Vec<wire::FactRole>> 
     if id == DUPLICATE_CLASS {
         return Some(duplicate_class_roles());
     }
+    if id == ANALYSIS_ARTIFACT {
+        return Some(analysis_artifact_roles());
+    }
     if id == METHOD_GAP_ENUMERATION {
         return Some(method_gap_enumeration_roles());
     }
@@ -421,7 +461,7 @@ pub(crate) fn definition_roles(id: Identity<'_>) -> Option<Vec<wire::FactRole>> 
     None
 }
 /// Every definition a reader derives from a graph's metadata: none of them is stored as a family.
-pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; 7] = [ENUM_DECLARATION, CLASS_ORIGIN, ARTIFACT_DEPENDENCY, ANALYSIS_SCOPE, METHOD_ANALYSIS_GAP, SYNTHETIC_IDENTITY, DUPLICATE_CLASS];
+pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; 8] = [ENUM_DECLARATION, CLASS_ORIGIN, ARTIFACT_DEPENDENCY, ANALYSIS_SCOPE, METHOD_ANALYSIS_GAP, SYNTHETIC_IDENTITY, DUPLICATE_CLASS, ANALYSIS_ARTIFACT];
 /// Every definition read through an access of its own, one record at a time: none of them is stored as a
 /// family, and none is built as one.
 pub(crate) const SPECIALIZED_DEFINITIONS: [Identity<'static>; 1] = [METHOD_DECLARATION];

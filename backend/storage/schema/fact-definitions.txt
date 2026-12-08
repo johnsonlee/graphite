@@ -108,6 +108,28 @@ role class string required key
 role sources string repeated ordered required
 role class_origin record_ref graphite class-origin 1
 
+# The artifacts the completeness evidence lists as read for classes, as it records them: the
+# artifact's name, the role the build gave it, and whether the producer saw class entries under
+# `META-INF/versions/` in it. Nothing else is recorded of an artifact, and nothing else is said.
+#
+# `artifact` is the producer's own string (an application classes directory, a jar's file name,
+# a platform jar) and names the artifact within this graph only: two graphs can record the same
+# string for different archives, and the same archive under different strings. It is no content
+# identity, and equal names establish nothing about equal bytes, versions or services. `role` is
+# the evidence's own name (APPLICATION, LIBRARY, PLATFORM). `multi_release` is the recorded
+# observation of versioned class entries, which this frontend does not select: it reads every
+# class at its base version. False is "none was seen in what the build listed", not a statement
+# about the archive's manifest.
+#
+# Only an artifact the build loaded is listed. A graph without the evidence does not hold this
+# definition at all. A graph whose producer writes evidence and records no artifact (the
+# JavaScript importer, the Apple import) holds it with no record, which says nothing about the
+# artifacts of its input: the family's coverage stays unknown.
+definition graphite analysis-artifact 1
+role artifact string required key
+role role string required
+role multi_release bool required
+
 # A definition marked `stored` is not derived by a reader: a writer puts it in a graph's fact
 # inventory, where it is carried through every save, and a reader that predates the inventory
 # refuses the graph. Its identity and roles are stated here so both readers name them alike.

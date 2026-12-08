@@ -212,6 +212,30 @@ internal val DUPLICATE_CLASS_ROLES: List<FactRole> =
             .setTarget(CLASS_ORIGIN_IDENTITY)
             .build())
 
+/** The identity of `graphite:analysis-artifact@1`. */
+internal val ANALYSIS_ARTIFACT_IDENTITY: FactIdentity =
+    FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE).setName("analysis-artifact").setVersion(1).build()
+
+/** The roles of `graphite:analysis-artifact@1`, in order. */
+internal val ANALYSIS_ARTIFACT_ROLES: List<FactRole> =
+    listOf(
+        FactRole.newBuilder()
+            .setName("artifact")
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRequired(true)
+            .setIsKey(true)
+            .build(),
+        FactRole.newBuilder()
+            .setName("role")
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRequired(true)
+            .build(),
+        FactRole.newBuilder()
+            .setName("multi_release")
+            .setType(FactType.FACT_TYPE_BOOL)
+            .setIsRequired(true)
+            .build())
+
 /** The identity of `graphite:method-gap-enumeration@1`. */
 internal val METHOD_GAP_ENUMERATION_IDENTITY: FactIdentity =
     FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE).setName("method-gap-enumeration").setVersion(1).build()
@@ -278,7 +302,8 @@ internal val DERIVED_IDENTITIES: Set<FactIdentity> =
         ANALYSIS_SCOPE_IDENTITY,
         METHOD_ANALYSIS_GAP_IDENTITY,
         SYNTHETIC_IDENTITY_IDENTITY,
-        DUPLICATE_CLASS_IDENTITY)
+        DUPLICATE_CLASS_IDENTITY,
+        ANALYSIS_ARTIFACT_IDENTITY)
 
 /**
  * Every definition read through an access of its own, one record at a time: none of them is stored as a family, and
@@ -301,5 +326,6 @@ internal val DEFINITION_ROLES: Map<FactIdentity, List<FactRole>> =
         METHOD_ANALYSIS_GAP_IDENTITY to METHOD_ANALYSIS_GAP_ROLES,
         SYNTHETIC_IDENTITY_IDENTITY to SYNTHETIC_IDENTITY_ROLES,
         DUPLICATE_CLASS_IDENTITY to DUPLICATE_CLASS_ROLES,
+        ANALYSIS_ARTIFACT_IDENTITY to ANALYSIS_ARTIFACT_ROLES,
         METHOD_GAP_ENUMERATION_IDENTITY to METHOD_GAP_ENUMERATION_ROLES,
         METHOD_DECLARATION_IDENTITY to METHOD_DECLARATION_ROLES)

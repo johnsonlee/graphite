@@ -29,6 +29,7 @@ internal object DerivedFactFamilies {
             CLASS_ORIGIN_IDENTITY -> classOrigins(graph)
             ARTIFACT_DEPENDENCY_IDENTITY -> artifactDependencies(graph)
             ANALYSIS_SCOPE_IDENTITY -> analysisScope(graph)
+            ANALYSIS_ARTIFACT_IDENTITY -> analysisArtifacts(graph)
             METHOD_ANALYSIS_GAP_IDENTITY -> methodAnalysisGaps(graph)
             SYNTHETIC_IDENTITY_IDENTITY -> syntheticIdentities(graph)
             DUPLICATE_CLASS_IDENTITY -> duplicateClasses(graph)
@@ -42,6 +43,7 @@ internal object DerivedFactFamilies {
             CLASS_ORIGIN_IDENTITY -> graph.classOrigins().size
             ARTIFACT_DEPENDENCY_IDENTITY -> graph.artifactDependencies().values.sumOf { it.size }
             ANALYSIS_SCOPE_IDENTITY -> if (graph.analysisCompleteness() == null) 0 else 1
+            ANALYSIS_ARTIFACT_IDENTITY -> graph.analysisCompleteness()?.artifacts.orEmpty().size
             METHOD_ANALYSIS_GAP_IDENTITY -> graph.analysisCompleteness()?.methods.orEmpty().size
             SYNTHETIC_IDENTITY_IDENTITY -> graph.syntheticIdentities().size
             DUPLICATE_CLASS_IDENTITY -> graph.analysisCompleteness()?.duplicateClasses.orEmpty().size
@@ -71,6 +73,19 @@ internal object DerivedFactFamilies {
                     scope.dependencyRoots)
             }
         return family(ANALYSIS_SCOPE_IDENTITY, ANALYSIS_SCOPE_ROLES, records)
+    }
+
+    /**
+     * The artifacts the evidence lists as read for classes, as it records them, in name order: the producer's name for
+     * the artifact, the role under its own name, and whether versioned class entries were seen in it. The name identifies
+     * an artifact within this graph only. A graph without the evidence does not hold the definition (null); evidence whose
+     * producer listed no artifact holds it with no record, which is another answer and says nothing of the input.
+     */
+    private fun analysisArtifacts(graph: Graph): FactFamily? {
+        val evidence = graph.analysisCompleteness() ?: return null
+        val records =
+            evidence.artifacts.toSortedMap().map { (name, artifact) -> sparse(name, artifact.role.name, artifact.multiRelease) }
+        return family(ANALYSIS_ARTIFACT_IDENTITY, ANALYSIS_ARTIFACT_ROLES, records)
     }
 
     /**

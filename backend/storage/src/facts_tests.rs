@@ -501,6 +501,73 @@ fn a_statement_about_the_evidence_is_answered_only_for_the_evidence_it_names() {
     }
 }
 
+/// The artifacts the completeness evidence lists, as it records them: the producer's name, the
+/// role under its own name and the multi-release observation, in the JVM reader's name order.
+/// The JVM reader's test of the same name (`FactInventoriesTest`) holds it to the same.
+#[test]
+fn the_recorded_artifacts_are_listed_with_their_role_and_multi_release_observation() {
+    // Recorded out of name order; two graphs can record `shard-00.jar` with another flag each,
+    // which is why the name identifies an artifact within its own graph only.
+    let recorded = [
+        ("shard-00.jar", "APPLICATION", true),
+        ("BOOT-INF/classes/", "APPLICATION", false),
+        ("android.jar", "PLATFORM", false),
+        ("BOOT-INF/lib/slf4j-api-2.0.16.jar", "LIBRARY", true),
+    ];
+    let family = analysis_artifact_family(recorded.into_iter());
+    assert_eq!(
+        shown(&family),
+        [
+            "artifact=BOOT-INF/classes/ role=APPLICATION multi_release=false",
+            "artifact=BOOT-INF/lib/slf4j-api-2.0.16.jar role=LIBRARY multi_release=true",
+            "artifact=android.jar role=PLATFORM multi_release=false",
+            "artifact=shard-00.jar role=APPLICATION multi_release=true",
+        ]
+    );
+    // Unknown coverage: the evidence lists what the build loaded, not what the input held.
+    assert_eq!(family.coverage, FactCoverage::Unknown as i32);
+    assert!(family.dependencies.is_empty());
+    let stated: Vec<_> = family
+        .roles
+        .iter()
+        .map(|r| (r.name.as_str(), r.r#type, r.is_key, r.is_required))
+        .collect();
+    assert_eq!(
+        stated,
+        [
+            ("artifact", FactType::String as i32, true, true),
+            ("role", FactType::String as i32, false, true),
+            ("multi_release", FactType::Bool as i32, false, true),
+        ]
+    );
+    // The same name with the other observation is another graph's record, read as recorded.
+    let other = analysis_artifact_family([("shard-00.jar", "APPLICATION", false)].into_iter());
+    assert_eq!(
+        shown(&other),
+        ["artifact=shard-00.jar role=APPLICATION multi_release=false"]
+    );
+    // No artifact listed: the definition with no record, which says nothing of the input.
+    let none = analysis_artifact_family(std::iter::empty());
+    assert!(none.records.is_empty());
+    assert_eq!(none.coverage, FactCoverage::Unknown as i32);
+    // It is a derived definition: no inventory stores it.
+    assert!(DERIVED_DEFINITIONS.contains(&ANALYSIS_ARTIFACT));
+    let mut stored = referring(None);
+    stored.families.truncate(1);
+    stored.families[0].identity = Some(FactIdentity {
+        namespace: ANALYSIS_ARTIFACT.0.into(),
+        name: ANALYSIS_ARTIFACT.1.into(),
+        version: ANALYSIS_ARTIFACT.2,
+    });
+    let refused = read(&stored.encode_to_vec()).unwrap_err();
+    assert!(
+        refused
+            .0
+            .contains("is derived from the graph's metadata and cannot be stored"),
+        "{refused}"
+    );
+}
+
 /// The duplicate class definitions as the evidence records them: the classes in the JVM
 /// reader's order, each with its sources in the recorded order, which is not sorted.
 #[test]

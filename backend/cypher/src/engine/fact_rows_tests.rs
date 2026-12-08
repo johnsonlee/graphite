@@ -478,6 +478,20 @@ fn the_completeness_evidence_is_read_as_recorded_and_its_absence_is_not_an_answe
     let gaps = format!("UNWIND facts('graphite', 'method-analysis-gap', 1) {STATES}");
     assert_eq!(rows(&with, &gaps), ["graph='g' coverage='UNKNOWN' n=0"]);
     assert_eq!(rows(&without, &gaps), ["graph='g' coverage='UNKNOWN' n=0"]);
+    // The artifacts the evidence lists. This producer (the JavaScript importer) writes evidence
+    // and lists none: the definition is held with no record, under unknown coverage, which is
+    // not "its input had no artifact". The other graph has no evidence at all and does not hold
+    // the definition. The two are different answers.
+    let artifacts = "UNWIND facts('graphite', 'analysis-artifact', 1) AS g \
+                     RETURN g.graphId AS graph, g.coverage AS coverage, g.records AS records";
+    assert_eq!(
+        rows(&with, artifacts),
+        ["graph='g' coverage='UNKNOWN' records=[]"]
+    );
+    assert_eq!(
+        rows(&without, artifacts),
+        ["graph='g' coverage='ABSENT' records=[]"]
+    );
     // The functions that already answer from the evidence answer as they did.
     assert_eq!(
         rows(
@@ -560,12 +574,19 @@ fn a_derived_family_is_charged_for_its_source_before_it_is_built() {
         // `importer-graph` holds evidence that lists no duplicate class; `facts-graph` none.
         (&legacy, "duplicate-class", 0),
         (&facts, "duplicate-class", 0),
+        // Evidence that lists no artifact.
+        (&legacy, "analysis-artifact", 0),
     ] {
         let id = identity("graphite", name);
         assert_eq!(graph.derived_fact_records(&id), Some(records), "{name}");
         let family = graph.fact_family(&id).unwrap().unwrap();
         assert_eq!(family.records.len(), records, "{name}");
     }
+    // A graph without evidence does not hold the artifact definition: nothing is charged for
+    // it and no family is built.
+    let artifacts = identity("graphite", "analysis-artifact");
+    assert_eq!(facts.derived_fact_records(&artifacts), Some(0));
+    assert!(facts.fact_family(&artifacts).unwrap().is_none());
     assert_eq!(
         facts.derived_fact_records(&identity("acme.http", "request")),
         None

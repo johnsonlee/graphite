@@ -191,6 +191,24 @@ frontend's message where it left one. Their coverage is always `UNKNOWN`: a prod
 JavaScript importer, the Apple import) records the empty scope, so the file's presence attests nothing by
 itself, and a listed exception is the producer's record, not a claim about every body.
 
+`artifacts` is readable the same way, through `facts('graphite', 'analysis-artifact', 1)`: one record per
+artifact the evidence lists, with `artifact` (the producer's name for it), `role` and `multi_release`, each
+exactly as recorded.
+
+- **The name is a graph's own.** It is an application classes directory, a jar's file name or a platform jar,
+  as the producer spelled it. Two graphs can record the same name for different archives (two real corpora
+  both record `shard-00.jar` as `APPLICATION`, one with versioned class entries and one without), so equal
+  names establish nothing about equal content, version or service, and nothing here compares them.
+- **`multi_release` is an observation.** True means the producer saw class entries under `META-INF/versions/`
+  in what it listed of that artifact; the frontend reads every class at its base version all the same. False
+  means it saw none, and is not a statement about the archive's manifest.
+- **Only loaded artifacts are listed.** A nested library the build did not load has no record, whatever it
+  contains, and its classes can still have an `origin`.
+- **No record is not "no artifact", and missing evidence is a third answer.** A graph whose producer writes
+  evidence and lists no artifact (the JavaScript importer, the Apple import) answers an empty list under
+  coverage `UNKNOWN`. A graph without evidence answers `ABSENT`: it does not hold the definition. This one
+  family distinguishes the two; the other families derived from the evidence answer as they did.
+
 `duplicateClasses` is readable the same way, through `facts('graphite', 'duplicate-class', 1)`: one record per
 class name that more than one archive defines, with its `sources` in the order above. Before, only the Kotlin
 library accessor could read it. The list is the producer's record and its coverage is `UNKNOWN`: a graph

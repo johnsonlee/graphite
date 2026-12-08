@@ -390,12 +390,20 @@ the Apple frontend and the jar are installed as a pair, and a newer frontend wit
 import instead of saving a graph without the records. A build that reads no call writes the version-1 stream
 every importer reads.
 
-Seven definitions are not stored: a reader derives them from what the graph already holds, and their identities
+Eight definitions are not stored: a reader derives them from what the graph already holds, and their identities
 and roles are stated once in `backend/storage/schema/fact-definitions.txt` and generated for both readers:
 `graphite:enum-declaration@1`, `graphite:class-origin@1`, `graphite:artifact-dependency@1`,
-`graphite:analysis-scope@1`, `graphite:method-analysis-gap@1`, `graphite:synthetic-identity@1` and
-`graphite:duplicate-class@1`. A stored family cannot take one of those identities. Their coverage is always
-unknown: no graph records whether its metadata is all its input held.
+`graphite:analysis-scope@1`, `graphite:method-analysis-gap@1`, `graphite:synthetic-identity@1`,
+`graphite:duplicate-class@1` and `graphite:analysis-artifact@1`. A stored family cannot take one of those
+identities. Their coverage is always unknown: no graph records whether its metadata is all its input held.
+
+`graphite:analysis-artifact@1` is the artifact section of `graph.completeness`: one record per artifact the
+build read classes from, with the producer's name for it, its role (`APPLICATION`, `LIBRARY`, `PLATFORM`) and
+whether the producer saw class entries under `META-INF/versions/` in it. Until now only the Kotlin library
+accessor returned these; the Rust reader kept the name and role without a way to ask for them and discarded
+the flag. The file and its writer are unchanged, and the Rust reader reads nothing it did not read before.
+Unlike the other seven, a graph without the evidence does not hold this definition (`ABSENT`), so that it is
+told apart from evidence that lists no artifact (an empty list under unknown coverage).
 
 `graphite:duplicate-class@1` is the duplicate class section of `graph.completeness`, which the Rust reader
 used to walk past and no query could reach: one record per class name that more than one archive of the input

@@ -4,10 +4,11 @@ use super::wire::{
     FactRecordRef, FactRole, FactValue,
 };
 use super::{
-    analysis_scope_roles, artifact_dependency_roles, class_origin_roles, duplicate_class_roles,
-    enum_declaration_roles, method_analysis_gap_roles, synthetic_identity_roles, FactError,
-    Identity, ANALYSIS_SCOPE, ARTIFACT_DEPENDENCY, CLASS_ORIGIN, DUPLICATE_CLASS, ENUM_DECLARATION,
-    METHOD_ANALYSIS_GAP, SYNTHETIC_IDENTITY,
+    analysis_artifact_roles, analysis_scope_roles, artifact_dependency_roles, class_origin_roles,
+    duplicate_class_roles, enum_declaration_roles, method_analysis_gap_roles,
+    synthetic_identity_roles, FactError, Identity, ANALYSIS_ARTIFACT, ANALYSIS_SCOPE,
+    ARTIFACT_DEPENDENCY, CLASS_ORIGIN, DUPLICATE_CLASS, ENUM_DECLARATION, METHOD_ANALYSIS_GAP,
+    SYNTHETIC_IDENTITY,
 };
 use crate::completeness::Scope;
 use crate::node::AnyValue;
@@ -188,6 +189,27 @@ pub(crate) fn method_analysis_gap_family<'a>(
         })
         .collect();
     derived(METHOD_ANALYSIS_GAP, method_analysis_gap_roles(), records)
+}
+
+/// The artifacts the completeness evidence lists, as it records them: `(name, role, whether
+/// versioned class entries were seen)`, in name order. Each value is passed on unread: the name
+/// is the producer's string, the role the evidence's name for it.
+pub(crate) fn analysis_artifact_family<'a>(
+    artifacts: impl Iterator<Item = (&'a str, &'a str, bool)>,
+) -> FactFamily {
+    let mut artifacts: Vec<_> = artifacts.collect();
+    artifacts.sort_unstable_by_key(|(name, _, _)| utf16(name));
+    let records = artifacts
+        .into_iter()
+        .map(|(name, role, multi_release)| FactRecord {
+            fields: vec![
+                field(0, Value::StringValue(name.into())),
+                field(1, Value::StringValue(role.into())),
+                field(2, Value::BoolValue(multi_release)),
+            ],
+        })
+        .collect();
+    derived(ANALYSIS_ARTIFACT, analysis_artifact_roles(), records)
 }
 
 /// The synthetic identities the metadata records: `(member, fingerprint bytes)`, one per member

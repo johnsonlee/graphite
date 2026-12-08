@@ -78,8 +78,10 @@ pub struct Completeness {
     pub methods: HashMap<String, (&'static str, Option<String>)>,
     /// Call-site node id → why its dispatch on a function value is incomplete.
     pub call_site_gaps: HashMap<u32, String>,
-    /// Artifact name → role.
-    pub artifacts: Vec<(String, String)>,
+    /// The artifacts the build read classes from, as recorded: name, role, and whether the
+    /// producer saw `META-INF/versions/` class entries in it. The name is the producer's own
+    /// string and identifies the artifact within this evidence only.
+    pub artifacts: Vec<(String, String, bool)>,
     /// Where the evidence records the class names defined by more than one archive, and how
     /// many. The definitions themselves are decoded only when asked for
     /// ([`Bound::duplicate_classes`]).
@@ -440,8 +442,8 @@ impl Payload<'_> {
         for _ in 0..self.count()? {
             let name = self.utf()?;
             let role = self.code(&roles)?.clone();
-            self.bool()?;
-            completeness.artifacts.push((name, role));
+            let multi_release = self.bool()?;
+            completeness.artifacts.push((name, role, multi_release));
         }
         for _ in 0..self.count()? {
             let name = self.utf()?;
@@ -524,10 +526,13 @@ mod tests {
                 "DISPATCH_PARTIAL",
             ],
         );
-        p.extend_from_slice(&1i32.to_be_bytes());
+        p.extend_from_slice(&2i32.to_be_bytes());
         utf(&mut p, "app.jar");
+        p.push(0); // APPLICATION
         p.push(0);
-        p.push(0);
+        utf(&mut p, "lib.jar");
+        p.push(1); // LIBRARY
+        p.push(1); // with versioned class entries
         p.extend_from_slice(&2i32.to_be_bytes());
         utf(&mut p, "com.acme.App");
         p.push(1);
@@ -724,9 +729,13 @@ mod tests {
             "EXTERNAL"
         );
         assert_eq!(c.call_site_gaps[&42], "DISPATCH_PARTIAL");
+        // Name, role and the multi-release flag, each as recorded and in recorded order.
         assert_eq!(
             c.artifacts,
-            vec![("app.jar".to_string(), "APPLICATION".to_string())]
+            vec![
+                ("app.jar".to_string(), "APPLICATION".to_string(), false),
+                ("lib.jar".to_string(), "LIBRARY".to_string(), true),
+            ]
         );
         assert_eq!(c.classes["com.acme.App"].0.as_deref(), Some("app.jar"));
     }
