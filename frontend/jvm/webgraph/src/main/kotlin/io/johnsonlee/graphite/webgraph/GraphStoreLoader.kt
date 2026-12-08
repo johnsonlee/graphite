@@ -163,7 +163,8 @@ internal fun loadMappedGraph(
                         lazy { DeclaredTypeStore.load(dir, stringTable) },
                         lazy { DeclaredPresence.load(dir, nodeIndex.nodeOffsets.size, methodCount.toInt()) },
                         evidence.evidence)
-                        .also { it.evidenceBinding = evidence::binding }),
+                        .also { it.evidenceBinding = evidence::binding },
+                    holdsFactInventory = holdsFactInventory),
             indexes =
                 MappedIndexFiles(
                     dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE),

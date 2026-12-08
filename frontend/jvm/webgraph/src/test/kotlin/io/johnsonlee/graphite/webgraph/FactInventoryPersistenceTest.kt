@@ -165,6 +165,27 @@ class FactInventoryPersistenceTest {
     }
 
     @Test
+    fun `a mapped legacy graph never reads facts from its replacement`() = inDirectory { root ->
+        val saved = root.resolve("saved")
+        GraphStore.save(graph(null), saved)
+        loadMappedGraph(saved, prepareCallSiteStringIndex = false, persistentCallSiteStringIndex = false).let { loaded ->
+            val mapped = loaded as MappedWebGraphBackedGraph
+            mapped.use {
+                assertFalse(mapped.context.metadata.isInitialized())
+                val replacementInventory = inventory(1)
+                GraphStore.save(graph(replacementInventory), saved)
+
+                assertNull(stored(mapped))
+                assertNull(mapped.checkedFactInventory())
+                val resaved = root.resolve("resaved")
+                GraphStore.save(mapped, resaved)
+                assertEquals(3, metadataVersion(resaved))
+                assertContentEquals(replacementInventory, stored(GraphStore.load(saved, GraphStore.LoadMode.EAGER)))
+            }
+        }
+    }
+
+    @Test
     fun `a format-4 metadata with a malformed inventory refuses metadata access`() = inDirectory { root ->
         val inventory = inventory(1)
         val saved = root.resolve("saved")

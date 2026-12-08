@@ -24,18 +24,18 @@ import io.johnsonlee.graphite.input.ResourceAccessor
 internal class MappedProducerStatement(private val context: MappedGraphContext) :
     io.johnsonlee.graphite.graph.MethodGapAttestationSource {
     override fun methodGapsEnumerated(): Boolean =
-        io.johnsonlee.graphite.ir.MethodGapEnumeration.names(context.metadata.value.factInventory) { context.evidenceBinding?.invoke() }
+        io.johnsonlee.graphite.ir.MethodGapEnumeration.names(context.factInventoryBytes()) { context.evidenceBinding?.invoke() }
 }
 
 @Suppress("TooManyFunctions")
 internal abstract class MappedGraphMetadataProcessor(protected val context: MappedGraphContext) :
     Graph, EnumValueIndexSource, FactInventorySource, CheckedFactInventorySource, TypeHierarchyEntrySource {
     // Read with the metadata, on first use: a graph without an inventory, and a query that asks for none, pay nothing.
-    override fun factInventory(): ByteArray? = context.metadata.value.factInventory?.copyOf()
+    override fun factInventory(): ByteArray? = context.factInventoryBytes()?.copyOf()
 
     // Check the inventory against this graph's nodes when a query first needs it.
     private val checkedFacts = CheckedFactInventoryCache {
-        context.metadata.value.factInventory?.let { bytes -> FactInventories.parse(bytes) { id -> node(NodeId(id)) != null } }
+        context.factInventoryBytes()?.let { bytes -> FactInventories.parse(bytes) { id -> node(NodeId(id)) != null } }
     }
 
     // What the graph answers: the checked inventory, less a statement about evidence the graph does not bind. The bytes

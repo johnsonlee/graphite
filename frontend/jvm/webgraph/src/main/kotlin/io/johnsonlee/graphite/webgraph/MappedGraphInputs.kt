@@ -46,7 +46,8 @@ internal class MappedGraphSidecars(
     val resourceAccessor: Lazy<ResourceAccessor>,
     val branchDefinitions: Lazy<PersistedBranchDefinitions> = lazy { PersistedBranchDefinitions.EMPTY },
     val callSiteOrdinals: Lazy<CallSiteOrdinals> = lazy { CallSiteOrdinals.EMPTY },
-    val declarations: MappedGraphDeclarations = MappedGraphDeclarations()
+    val declarations: MappedGraphDeclarations = MappedGraphDeclarations(),
+    val holdsFactInventory: Boolean = false
 )
 
 /**

@@ -39,6 +39,8 @@ internal class MappedGraphContext(
     internal val comparisonLookup = edges.comparisonLookup
     internal val metadataFile = sidecars.metadataFile
     internal val metadata = sidecars.metadata
+    private val holdsFactInventory = sidecars.holdsFactInventory
+
     internal val methodCount = sidecars.methodCount
     internal val classOverviewProvider = sidecars.classOverviewProvider
     internal val resourceAccessor = sidecars.resourceAccessor
@@ -53,6 +55,10 @@ internal class MappedGraphContext(
     internal val mappedBytes = indexes.mappedBytes
     internal val closedMappings = indexes.closedMappings.also(ClosedGraphMappings::opened)
     internal val closed = java.util.concurrent.atomic.AtomicBoolean()
+
+    // A legacy graph's lazy metadata can be opened after its directory is replaced. Only graphs whose own header
+    // declares an inventory may read facts, and those graphs have a pinned metadata mapping.
+    internal fun factInventoryBytes(): ByteArray? = if (holdsFactInventory) metadata.value.factInventory else null
 
     internal val resources: ResourceAccessor
         get() = resourceAccessor.value
