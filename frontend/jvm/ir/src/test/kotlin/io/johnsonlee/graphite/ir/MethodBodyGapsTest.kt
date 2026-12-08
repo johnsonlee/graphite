@@ -111,6 +111,17 @@ class MethodBodyGapsTest {
     }
 
     @Test
+    fun `an analyzed method listed as a gap contradicts the producer statement`() {
+        val contradictory = graph(mapOf(read to AnalysisStatus.ANALYZED))
+        val failure = assertFailsWith<FactInventoryException> {
+            FactInventories.derivedFamily(contradictory, METHOD_BODY_GAP_IDENTITY)
+        }
+        assertEquals(
+            "Method ${read.identity} has status ANALYZED, which graphite:method-body-gap@1 does not classify",
+            failure.message)
+    }
+
+    @Test
     fun `a graph that answers the statement and lists no gap in the domain holds the family with no record`() {
         for (listed in listOf(emptyMap(), outside)) {
             val family = FactInventories.derivedFamily(graph(listed), METHOD_BODY_GAP_IDENTITY)!!
