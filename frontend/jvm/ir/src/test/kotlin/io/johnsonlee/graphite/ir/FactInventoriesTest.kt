@@ -123,8 +123,9 @@ class FactInventoriesTest {
         val graph = read(stream(IR_EXTENDED_SCHEMA_VERSION, inventory(requests())))
         val families = FactInventories.families(graph)
         // The definitions the graph's metadata provides, then what the graph stores.
-        // Every derived definition but the one a graph holds only with completeness evidence, which this stream lacks.
-        assertEquals((DERIVED_IDENTITIES - ANALYSIS_ARTIFACT_IDENTITY).toList() + identity, families.map { it.identity })
+        // This stream lacks both completeness evidence and a producer statement.
+        val expectedDerived = DERIVED_IDENTITIES - ANALYSIS_ARTIFACT_IDENTITY - METHOD_BODY_GAP_IDENTITY
+        assertEquals(expectedDerived.toList() + identity, families.map { it.identity })
         assertEquals(FactInventories.ENUM_DECLARATION, families.first().identity)
         val stored = families.last()
         assertEquals(FactCoverage.FACT_COVERAGE_UNKNOWN, stored.coverage)

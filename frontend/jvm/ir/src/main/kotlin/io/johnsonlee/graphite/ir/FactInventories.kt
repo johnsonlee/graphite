@@ -7,6 +7,7 @@ import io.johnsonlee.graphite.core.EnumValueReference
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.graph.FactInventorySource
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.MethodMetadataScanConsumer
 import io.johnsonlee.graphite.ir.v1.FactCoverage
 import io.johnsonlee.graphite.ir.v1.FactFamily
 import io.johnsonlee.graphite.ir.v1.FactIdentity
@@ -54,9 +55,13 @@ object FactInventories {
     /**
      * The family of [identity] that is derived from [graph]'s metadata, or null when the identity is not one of the
      * definitions `backend/storage/schema/fact-definitions.txt` states. Such a family is read from what the graph already
-     * stores, on each call, and is stored nowhere else.
+     * stores, on each call, and is stored nowhere else. A family that reads the graph's method inventory to build its
+     * records polls [scan] as every method lookup does, so a caller's cancellation ends that read; like any method scan
+     * it charges no graph work. The two-argument form existing callers were compiled against is kept.
      */
-    fun derivedFamily(graph: Graph, identity: FactIdentity): FactFamily? = DerivedFactFamilies.of(graph, identity)
+    @JvmOverloads
+    fun derivedFamily(graph: Graph, identity: FactIdentity, scan: MethodMetadataScanConsumer? = null): FactFamily? =
+        DerivedFactFamilies.of(graph, identity, scan)
 
     /**
      * How many records [derivedFamily] builds for [identity], or null when the identity is not a derived definition. A

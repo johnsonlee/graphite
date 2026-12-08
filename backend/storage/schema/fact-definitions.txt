@@ -149,6 +149,40 @@ stored
 role domain string required key
 role evidence string required
 
+#   derive <role> <source> <value>=<value>...
+#
+# A role both readers compute from a value the reader supplies, by this one table: a value the
+# table does not map is an error in either reader, never a guess.
+
+# The known method-body gaps of the domain the producer's statement above names, in a graph that
+# answers that statement: the methods `method-analysis-gap` lists that the graph's method
+# inventory holds and whose class the evidence records as ANALYZED. A graph that does not answer
+# the statement (one built before it existed, an import, a graph whose evidence is gone or
+# another's) does not hold this definition, and a listed method outside the domain (a class the
+# scope excluded or never expanded, a class that failed to resolve, a method the graph does not
+# hold) is not in it: nothing is said of those here, and they stay unknown. Coverage is the
+# statement's: within the domain the list is every method whose status is not ANALYZED, so a
+# graph that answers the statement and lists none has no known gap there.
+#
+# `status` is the evidence's own name, as `method-analysis-gap` has it. `reason` says what kind
+# of gap it is, and no more than the producer's definition of the status does:
+#   no-analyzable-bytecode  the method has no body of its own to read (ABSTRACT, NATIVE, NO_BODY)
+#   body-not-read           a body exists and none of it is in the graph (RESOLUTION_FAILED)
+#   body-partly-read        processing stopped part way; what was produced before is in the graph
+#                           and each such fact is an observation, never the whole body (INCOMPLETE)
+#   control-flow-omitted    the body was read and its branch scopes were left out
+#                           (ANALYZED_WITHOUT_CONTROL_FLOW)
+# None of these says which calls or dataflow of any body the graph holds, and nothing here is a
+# claim about callers: a caller outside the domain, or behind a call on a function value, is
+# not covered by the statement. `enumeration` refers to the statement's record in the same
+# graph, whose `evidence` names the completeness evidence all of this is bound to.
+definition graphite method-body-gap 1
+role method string required key
+role status string required
+role reason string required
+role enumeration record_ref graphite method-gap-enumeration 1 required
+derive reason status ABSTRACT=no-analyzable-bytecode NATIVE=no-analyzable-bytecode NO_BODY=no-analyzable-bytecode RESOLUTION_FAILED=body-not-read INCOMPLETE=body-partly-read ANALYZED_WITHOUT_CONTROL_FLOW=control-flow-omitted
+
 # A definition marked `specialized` is read through an access of its own, one record at a time,
 # and is neither stored as a family nor built as one: both engines already enumerate it by a
 # pattern. Its identity and roles are stated here so both readers name and type them alike, and

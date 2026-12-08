@@ -447,19 +447,20 @@ class FactDefinitions(unittest.TestCase):
                                ("SYNTHETIC_IDENTITY", "synthetic-identity"),
                                ("DUPLICATE_CLASS", "duplicate-class"),
                                ("ANALYSIS_ARTIFACT", "analysis-artifact"),
-                               ("METHOD_GAP_ENUMERATION", "method-gap-enumeration")):
+                               ("METHOD_GAP_ENUMERATION", "method-gap-enumeration"),
+                               ("METHOD_BODY_GAP", "method-body-gap")):
             self.assertIn(f'pub const {constant}: Identity<\'static> = ("graphite", "{name}", 1);', rust)
             self.assertIn(f"{constant}_IDENTITY: FactIdentity =\n    FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE)"
                           f'.setName("{name}").setVersion(1).build()', kotlin)
         self.assertIn('private const val NAMESPACE_GRAPHITE = "graphite"\n', kotlin)
         # Three kinds of definition, each in exactly one place. What a reader derives and answers as a family:
-        self.assertIn("pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; 8] = "
+        self.assertIn("pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; 9] = "
                       "[ENUM_DECLARATION, CLASS_ORIGIN, ARTIFACT_DEPENDENCY, ANALYSIS_SCOPE, METHOD_ANALYSIS_GAP, "
-                      "SYNTHETIC_IDENTITY, DUPLICATE_CLASS, ANALYSIS_ARTIFACT];", rust)
+                      "SYNTHETIC_IDENTITY, DUPLICATE_CLASS, ANALYSIS_ARTIFACT, METHOD_BODY_GAP];", rust)
         self.assertIn("DERIVED_IDENTITIES: Set<FactIdentity> =\n    setOf(\n        ENUM_DECLARATION_IDENTITY,\n"
                       "        CLASS_ORIGIN_IDENTITY,\n        ARTIFACT_DEPENDENCY_IDENTITY,\n"
                       "        ANALYSIS_SCOPE_IDENTITY,\n        METHOD_ANALYSIS_GAP_IDENTITY,\n        SYNTHETIC_IDENTITY_IDENTITY,\n"
-                      "        DUPLICATE_CLASS_IDENTITY,\n        ANALYSIS_ARTIFACT_IDENTITY)", kotlin)
+                      "        DUPLICATE_CLASS_IDENTITY,\n        ANALYSIS_ARTIFACT_IDENTITY,\n        METHOD_BODY_GAP_IDENTITY)", kotlin)
         # What is known and read through an access of its own, which is no inventory a reader can hand out:
         self.assertIn("pub(crate) const SPECIALIZED_DEFINITIONS: [Identity<'static>; 1] = [METHOD_DECLARATION];", rust)
         self.assertIn("SPECIALIZED_IDENTITIES: Set<FactIdentity> =\n    setOf(\n        METHOD_DECLARATION_IDENTITY)", kotlin)
@@ -488,6 +489,10 @@ class FactDefinitions(unittest.TestCase):
                     ("artifact", "String", "STRING", key), ("role", "String", "STRING", required),
                     ("multi_release", "Bool", "BOOL", required),
                     ("domain", "String", "STRING", key), ("evidence", "String", "STRING", required),
+                    # The known gaps of the attested domain: the method, its recorded status, the stated reason, and a
+                    # required reference to the producer's statement.
+                    ("method", "String", "STRING", key), ("status", "String", "STRING", required),
+                    ("reason", "String", "STRING", required), ("enumeration", "RecordRef", "RECORD_REF", required),
                     # The specialized definition: its key is the declaration's whole identity.
                     ("class", "String", "STRING", key), ("name", "String", "STRING", key),
                     ("descriptor", "String", "STRING", key), ("parameter_types", "String", "STRING", strings),
@@ -645,20 +650,72 @@ class FactDefinitions(unittest.TestCase):
 
     def test_a_record_reference_role_names_its_target_for_both_readers(self):
         rust, kotlin = outputs()[generate.RUST_FACTS], outputs()[generate.KOTLIN_FACTS]
-        # The one reference role of the file: `duplicate-class.class_origin` refers to `class-origin`, spelled from that
-        # definition's own constant in both languages, and no other role names a target.
-        self.assertIn('name: "class_origin".into(),\n            r#type: wire::FactType::RecordRef as i32,', rust)
-        self.assertIn("target: Some(wire::FactIdentity {\n                namespace: CLASS_ORIGIN.0.into(),\n"
-                      "                name: CLASS_ORIGIN.1.into(),\n                version: CLASS_ORIGIN.2,\n            }),", rust)
-        self.assertEqual(rust.count("target: Some("), 1)
-        self.assertEqual(rust.count("target: None,"), len(rust.split("wire::FactRole {")) - 2)
+        # The two reference roles of the file, each spelled from its target's own constant in both languages, and no
+        # other role names a target: `duplicate-class.class_origin` refers to the derived `class-origin`, and
+        # `method-body-gap.enumeration` to the stored `method-gap-enumeration`.
+        references = (("class_origin", "CLASS_ORIGIN", ""), ("enumeration", "METHOD_GAP_ENUMERATION", "is_required: true,"))
+        for role, target, required in references:
+            stated = next(text for text in rust.split("wire::FactRole {")[1:] if f'name: "{role}".into(),' in text)
+            self.assertIn("r#type: wire::FactType::RecordRef as i32,", stated)
+            self.assertIn(f"target: Some(wire::FactIdentity {{\n                namespace: {target}.0.into(),\n"
+                          f"                name: {target}.1.into(),\n                version: {target}.2,\n            }}),", stated)
+            self.assertIn(required or "is_required: false,", stated)
+            self.assertIn("is_key: false,", stated)
+        self.assertEqual(rust.count("target: Some("), len(references))
+        self.assertEqual(rust.count("target: None,"), len(rust.split("wire::FactRole {")) - 1 - len(references))
         self.assertIn('.setName("class_origin")\n            .setType(FactType.FACT_TYPE_RECORD_REF)\n'
                       "            .setTarget(CLASS_ORIGIN_IDENTITY)\n            .build()", kotlin)
-        self.assertEqual(kotlin.count(".setTarget("), 1)
+        self.assertIn('.setName("enumeration")\n            .setType(FactType.FACT_TYPE_RECORD_REF)\n'
+                      "            .setIsRequired(true)\n"
+                      "            .setTarget(METHOD_GAP_ENUMERATION_IDENTITY)\n            .build()", kotlin)
+        self.assertEqual(kotlin.count(".setTarget("), len(references))
         # Every stated definition's roles can be looked up by identity without building a family, the stored one too.
-        for constant in ("ENUM_DECLARATION", "CLASS_ORIGIN", "DUPLICATE_CLASS", "METHOD_GAP_ENUMERATION"):
+        for constant in ("ENUM_DECLARATION", "CLASS_ORIGIN", "DUPLICATE_CLASS", "METHOD_GAP_ENUMERATION", "METHOD_BODY_GAP"):
             self.assertIn(f"    if id == {constant} {{\n        return Some({constant.lower()}_roles());\n    }}", rust)
             self.assertIn(f"        {constant}_IDENTITY to {constant}_ROLES", kotlin.split("DEFINITION_ROLES")[1])
+
+    def test_a_derived_role_is_one_table_both_readers_compute_by(self):
+        rust, kotlin = outputs()[generate.RUST_FACTS], outputs()[generate.KOTLIN_FACTS]
+        # `method-body-gap.reason` by the recorded status, written out by hand: every status a method record can carry
+        # but ANALYZED, which is no gap, each mapped once and to nothing that says more than the status does.
+        table = {"ABSTRACT": "no-analyzable-bytecode", "NATIVE": "no-analyzable-bytecode", "NO_BODY": "no-analyzable-bytecode",
+                 "RESOLUTION_FAILED": "body-not-read", "INCOMPLETE": "body-partly-read",
+                 "ANALYZED_WITHOUT_CONTROL_FLOW": "control-flow-omitted"}
+        read = function(rust, "pub(crate) fn method_body_gap_reason(status: &str) -> Option<&'static str> {")
+        self.assertEqual([line.strip() for line in read.splitlines() if " => " in line],
+                         [f'"{status}" => "{reason}",' for status, reason in table.items()] + ["_ => return None,"])
+        # The Kotlin table is the same pairs grouped by reason, each reason spelled once.
+        self.assertIn(
+            "internal val METHOD_BODY_GAP_REASON: Map<String, String> =\n    listOf(\n"
+            '        "no-analyzable-bytecode" to listOf("ABSTRACT", "NATIVE", "NO_BODY"),\n'
+            '        "body-not-read" to listOf("RESOLUTION_FAILED"),\n'
+            '        "body-partly-read" to listOf("INCOMPLETE"),\n'
+            '        "control-flow-omitted" to listOf("ANALYZED_WITHOUT_CONTROL_FLOW"))\n'
+            "        .flatMap { (result, sources) -> sources.map { it to result } }\n        .toMap()\n", kotlin)
+        for reason in set(table.values()):
+            self.assertEqual(kotlin.count(f'"{reason}"'), 1)
+        self.assertNotIn('"ANALYZED" =>', read)
+        # The table reaches both readers and nothing else, and is the only derivation of the file.
+        self.assertEqual(rust.count("-> Option<&'static str>"), 1)
+        derive = next(text for text in FACTS.splitlines() if text.startswith("derive "))
+        changed = outputs(facts=FACTS.replace(derive, derive + " UNREAD=body-not-read"))
+        self.assertEqual({path for path, text in outputs().items() if text != changed[path]},
+                         {generate.RUST_FACTS, generate.KOTLIN_FACTS})
+        self.assertIn('"UNREAD" => "body-not-read",', changed[generate.RUST_FACTS])
+
+        def refused(text):
+            with self.assertRaises(generate.SchemaError) as raised:
+                outputs(facts=FACTS.replace(derive, text))
+            self.assertIn("a derivation computes a single string role of the definition and maps each value once",
+                          str(raised.exception))
+
+        refused(derive + " ABSTRACT=body-not-read")                       # a status mapped twice
+        refused(derive.replace("derive reason ", "derive cause "))        # no such role
+        refused(derive.replace("derive reason ", "derive enumeration "))  # a reference is computed by no table
+        refused(derive.replace("derive reason ", "derive method ") + "\n" + derive.replace("derive reason ", "derive method "))
+        refused(derive + " NATIVE")                                       # a value without its result
+        refused(derive.replace("derive reason status", "derive reason Status"))
+        refused(derive + "\n" + derive)                                   # the role derived twice
 
     def test_a_record_reference_refers_to_an_earlier_keyed_definition_and_is_not_a_key(self):
         def refused(message, text):

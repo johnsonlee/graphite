@@ -2,6 +2,7 @@ package io.johnsonlee.graphite.cypher
 
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.MethodMetadataScanConsumer
 import io.johnsonlee.graphite.ir.FactDefinition
 import io.johnsonlee.graphite.ir.FactDefinitions
 import io.johnsonlee.graphite.ir.FactInventories
@@ -190,7 +191,9 @@ internal class FactRows(private val sources: List<CypherGraph>, private val qual
         val records = FactInventories.derivedRecordCount(source.graph, identity)
         if (records != null) {
             if (checkCancelled != null) repeat(records) { checkCancelled() }
-            return FactInventories.derivedFamily(source.graph, identity)
+            // A family that reads the method inventory polls cancellation as every method lookup does; a method scan
+            // charges no graph work, here as elsewhere.
+            return FactInventories.derivedFamily(source.graph, identity, checkCancelled?.let { MethodMetadataScanConsumer(it) })
         }
         return synchronized(stored) {
             stored.getOrPut(source.graph) { FactInventories.storedFamilies(source.graph).associateBy { it.identity } }[identity]

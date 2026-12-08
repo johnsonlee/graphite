@@ -6,9 +6,9 @@ use super::wire::{
 use super::{
     analysis_artifact_roles, analysis_scope_roles, artifact_dependency_roles, class_origin_roles,
     duplicate_class_roles, enum_declaration_roles, method_analysis_gap_roles,
-    synthetic_identity_roles, FactError, Identity, ANALYSIS_ARTIFACT, ANALYSIS_SCOPE,
-    ARTIFACT_DEPENDENCY, CLASS_ORIGIN, DUPLICATE_CLASS, ENUM_DECLARATION, METHOD_ANALYSIS_GAP,
-    SYNTHETIC_IDENTITY,
+    method_body_gap_roles, synthetic_identity_roles, FactError, Identity, ANALYSIS_ARTIFACT,
+    ANALYSIS_SCOPE, ARTIFACT_DEPENDENCY, CLASS_ORIGIN, DUPLICATE_CLASS, ENUM_DECLARATION,
+    METHOD_ANALYSIS_GAP, METHOD_BODY_GAP, SYNTHETIC_IDENTITY,
 };
 use crate::completeness::Scope;
 use crate::node::AnyValue;
@@ -189,6 +189,66 @@ pub(crate) fn method_analysis_gap_family<'a>(
         })
         .collect();
     derived(METHOD_ANALYSIS_GAP, method_analysis_gap_roles(), records)
+}
+
+/// The known method-body gaps of the domain a graph's producer statement names: `(identity,
+/// status)` of each listed method the caller has shown to be in that domain, in identity order.
+/// The caller builds this only for a graph that answers the statement, so the family's coverage
+/// is the statement's and each record refers to the statement's record. A status the definition
+/// does not map to a reason is an error, never a guess.
+pub(crate) fn method_body_gap_family<'a>(
+    gaps: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Result<FactFamily, FactError> {
+    let mut gaps: Vec<_> = gaps.collect();
+    gaps.sort_unstable_by_key(|(identity, _)| utf16(identity));
+    let records = gaps
+        .into_iter()
+        .map(|(identity, status)| {
+            let reason = super::method_body_gap_reason(status).ok_or_else(|| {
+                FactError(format!(
+                    "method {identity} has status {status}, which graphite:method-body-gap@1 does not classify"
+                ))
+            })?;
+            Ok(FactRecord {
+                fields: vec![
+                    field(0, Value::StringValue(identity.into())),
+                    field(1, Value::StringValue(status.into())),
+                    field(2, Value::StringValue(reason.into())),
+                    field(
+                        3,
+                        Value::RecordRefValue(FactRecordRef {
+                            key: vec![FactValue {
+                                value: Some(Value::StringValue(super::METHOD_GAP_DOMAIN.into())),
+                            }],
+                        }),
+                    ),
+                ],
+            })
+        })
+        .collect::<Result<_, FactError>>()?;
+    let mut family = derived(METHOD_BODY_GAP, method_body_gap_roles(), records);
+    family.coverage = FactCoverage::Complete as i32;
+    Ok(family)
+}
+
+/// Whether the listed method `identity` is in the domain a producer's statement names: the
+/// graph's method inventory holds it (`held`), and the evidence records its class as analysed
+/// (`class_status`). Both are shown or the method is outside: a listed method of an excluded,
+/// unexpanded or failed class, and one the graph does not hold, are not in a bounded claim.
+pub(crate) fn in_method_gap_domain<'a>(
+    identity: &str,
+    held: impl Fn(&str) -> bool,
+    class_status: impl Fn(&str) -> &'a str,
+) -> bool {
+    class_of_method(identity).is_some_and(|class| class_status(class) == "ANALYZED")
+        && held(identity)
+}
+
+/// The class of a method identity (`class.name(descriptor)return`): what stands before the
+/// last `.` ahead of the descriptor. A method name holds no `.`.
+fn class_of_method(identity: &str) -> Option<&str> {
+    let name_end = identity.find('(')?;
+    identity[..name_end].rfind('.').map(|at| &identity[..at])
 }
 
 /// The artifacts the completeness evidence lists, as it records them: `(name, role, whether

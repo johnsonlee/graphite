@@ -13,6 +13,7 @@ import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.MethodEvidence
 import io.johnsonlee.graphite.graph.MethodGapAttestationSink
 import io.johnsonlee.graphite.graph.MethodGapAttestationSource
+import io.johnsonlee.graphite.graph.MethodMetadataScanConsumer
 import io.johnsonlee.graphite.graph.MmapGraphBuilder
 import io.johnsonlee.graphite.graph.FactInventorySink
 import io.johnsonlee.graphite.graph.FactInventorySource
@@ -22,6 +23,8 @@ import io.johnsonlee.graphite.ir.CheckedFactInventorySource
 import io.johnsonlee.graphite.ir.FactInventories
 import io.johnsonlee.graphite.ir.FactInventoryException
 import io.johnsonlee.graphite.ir.MethodGapEnumeration
+import io.johnsonlee.graphite.ir.v1.FactCoverage
+import io.johnsonlee.graphite.ir.v1.FactIdentity
 import io.johnsonlee.graphite.ir.v1.FactInventory
 import java.io.Closeable
 import java.nio.file.Files
@@ -32,6 +35,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -195,6 +199,70 @@ class MethodGapStatementTest {
                 assertFalse(Files.exists(copy), "case $index $mode")
             }
         }
+    }
+
+    private val bodyGaps = FactIdentity.newBuilder().setNamespace("graphite").setName("method-body-gap").setVersion(1).build()
+
+    /** The known gaps a loaded graph answers under its statement, as method to status and reason; null when it holds none. */
+    private fun knownGaps(graph: Graph, scan: MethodMetadataScanConsumer? = null): Map<Any?, List<Any?>>? =
+        FactInventories.derivedFamily(graph, bodyGaps, scan)?.let { family ->
+            assertEquals(FactCoverage.FACT_COVERAGE_COMPLETE, family.coverage)
+            FactInventories.rows(family, "g").associate { row ->
+                assertEquals(MethodGapEnumeration.DOMAIN, ((row["enumeration"] as Map<*, *>)["key"] as Map<*, *>)["domain"])
+                row["method"] to listOf(row["status"], row["reason"])
+            }
+        }
+
+    @Test
+    fun `a saved graph answers the known gaps of its attested domain in both load modes, and none without its statement`() {
+        // Two classes whose methods the graph holds interleaved: one analysed, one that failed after a method was read.
+        val kept = method("app.Failed", "kept")
+        val held = listOf(analysed, kept, native, method("app.Failed", "later"), method("app.Service", "last"))
+        val listed =
+            AnalysisCompleteness(
+                scope = AnalysisIdentity(includePackages = listOf("app")),
+                artifacts = emptyMap(),
+                classes =
+                    mapOf(
+                        "app.Service" to ClassEvidence(null, AnalysisStatus.ANALYZED),
+                        "app.Failed" to ClassEvidence(null, AnalysisStatus.RESOLUTION_FAILED),
+                        "other.Util" to ClassEvidence(null, AnalysisStatus.EXCLUDED_BY_SCOPE)),
+                methods =
+                    mapOf(
+                        native.identity to MethodEvidence(AnalysisStatus.NATIVE),
+                        // Listed and outside the domain: a held method of a failed class, a method of an excluded one.
+                        kept.identity to MethodEvidence(AnalysisStatus.NO_BODY),
+                        excluded.identity to MethodEvidence(AnalysisStatus.NATIVE)))
+        val dir = directory()
+        GraphStore.save(build(DefaultGraph.Builder(), listed, methods = held), dir)
+        loaded(dir) { graph ->
+            assertEquals(mapOf<Any?, List<Any?>>(native.identity to listOf("NATIVE", "no-analyzable-bytecode")), knownGaps(graph))
+            // The lookup reads the stored method inventory in a pass the caller's cancellation ends.
+            var polled = 0
+            knownGaps(graph, MethodMetadataScanConsumer { polled++ })
+            assertTrue(polled in 1..held.size, "$polled")
+            val cancelled = MethodMetadataScanConsumer { throw InterruptedException("cancelled") }
+            assertFailsWith<InterruptedException> { knownGaps(graph, cancelled) }
+            // Everything the evidence lists is still read as recorded, and the statuses answer as they did.
+            assertEquals(listed.methods.size, FactInventories.derivedRecordCount(graph, bodyGaps))
+            assertEquals(AnalysisStatus.ANALYZED, graph.analysisStatus(analysed))
+            assertEquals(AnalysisStatus.NO_BODY, graph.analysisStatus(kept))
+            // A method's own record answers before its class does, as it always did: the listed method of the
+            // excluded class is NATIVE, and an unlisted one of the same class is the class's status.
+            assertEquals(AnalysisStatus.NATIVE, graph.analysisStatus(excluded))
+            assertEquals(AnalysisStatus.EXCLUDED_BY_SCOPE, graph.analysisStatus(method("other.Util", "unlisted")))
+        }
+        // The same graph saved without its producer's statement, and with the statement and the evidence gone.
+        val plain = directory()
+        GraphStore.save(build(DefaultGraph.Builder(), listed, attested = false, methods = held), plain)
+        loaded(plain) { graph -> assertNull(knownGaps(graph)) }
+        unsealGraph(dir)
+        Files.delete(dir.resolve(AnalysisCompletenessStore.FILE_NAME))
+        loaded(dir) { graph -> assertNull(knownGaps(graph)) }
+        // An attested graph whose evidence lists nothing holds the family with no record.
+        val clean = directory()
+        GraphStore.save(build(DefaultGraph.Builder(), listed.copy(methods = emptyMap()), methods = held), clean)
+        loaded(clean) { graph -> assertEquals(emptyMap(), knownGaps(graph)) }
     }
 
     @Test

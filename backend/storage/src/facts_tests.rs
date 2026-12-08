@@ -1008,3 +1008,146 @@ fn a_specialized_definition_is_named_and_is_neither_derived_stored_referred_to_n
         "depends on definitions the inventory does not hold",
     );
 }
+
+/// `graphite:method-body-gap@1`: the known method-body gaps of the domain a producer's statement
+/// names. Each is listed with its recorded status, the reason that status stands for and no
+/// more, and a reference to the statement; only a method shown to be in the domain is listed.
+/// The JVM reader's `MethodBodyGapsTest` holds its reader to the same.
+#[test]
+fn the_known_gaps_of_the_attested_domain_are_listed_with_their_status_and_a_stated_reason() {
+    let listed = [
+        ("app.Service.now()V", "NATIVE"),
+        ("app.Service.big()V", "ANALYZED_WITHOUT_CONTROL_FLOW"),
+        ("app.Service.broken()V", "RESOLUTION_FAILED"),
+        ("app.Service.heavy()V", "INCOMPLETE"),
+        ("app.Shape.area()V", "ABSTRACT"),
+        ("app.Hollow.stub()V", "NO_BODY"),
+    ];
+    let family = method_body_gap_family(listed.into_iter()).unwrap();
+    // The statement's coverage: within the domain the list is every method not ANALYZED.
+    assert_eq!(family.coverage, FactCoverage::Complete as i32);
+    assert_eq!(family.roles, method_body_gap_roles());
+    let statement = FactIdentity {
+        namespace: METHOD_GAP_ENUMERATION.0.into(),
+        name: METHOD_GAP_ENUMERATION.1.into(),
+        version: METHOD_GAP_ENUMERATION.2,
+    };
+    assert_eq!(family.dependencies, std::slice::from_ref(&statement));
+    let reference = family.roles.last().unwrap();
+    assert_eq!(reference.name, "enumeration");
+    assert_eq!(reference.r#type, FactType::RecordRef as i32);
+    assert!(reference.is_required && !reference.is_key);
+    assert_eq!(reference.target, Some(statement));
+    let text = |record: &FactRecord, role: u32| {
+        let field = record.fields.iter().find(|f| f.role == role).unwrap();
+        match field.value.as_ref().unwrap().value.as_ref().unwrap() {
+            V::StringValue(text) => text.clone(),
+            V::RecordRefValue(reference) => match reference.key.as_slice() {
+                [FactValue {
+                    value: Some(V::StringValue(domain)),
+                }] => format!("ref:{domain}"),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+    };
+    // In identity order. Three statuses have no bytecode of their own to read, one body was not
+    // read, one was read in part, and one lacks only its branch scopes: no reason says more.
+    let shown: Vec<_> = family
+        .records
+        .iter()
+        .map(|record| (0..4).map(|role| text(record, role)).collect::<Vec<_>>())
+        .collect();
+    let domain = "ref:held-methods-of-analyzed-classes";
+    assert_eq!(
+        shown,
+        [
+            [
+                "app.Hollow.stub()V",
+                "NO_BODY",
+                "no-analyzable-bytecode",
+                domain
+            ],
+            [
+                "app.Service.big()V",
+                "ANALYZED_WITHOUT_CONTROL_FLOW",
+                "control-flow-omitted",
+                domain
+            ],
+            [
+                "app.Service.broken()V",
+                "RESOLUTION_FAILED",
+                "body-not-read",
+                domain
+            ],
+            [
+                "app.Service.heavy()V",
+                "INCOMPLETE",
+                "body-partly-read",
+                domain
+            ],
+            [
+                "app.Service.now()V",
+                "NATIVE",
+                "no-analyzable-bytecode",
+                domain
+            ],
+            [
+                "app.Shape.area()V",
+                "ABSTRACT",
+                "no-analyzable-bytecode",
+                domain
+            ],
+        ]
+    );
+    // No listed method: the family with no record, under the same coverage.
+    let clean = method_body_gap_family(std::iter::empty()).unwrap();
+    assert!(clean.records.is_empty());
+    assert_eq!(clean.coverage, FactCoverage::Complete as i32);
+    // A status the definition does not map is an error, never a guess; ANALYZED is no gap, and
+    // no reason calls a body complete.
+    for status in ["ANALYZED", "EXCLUDED_BY_SCOPE", "LATER_STATUS"] {
+        let refused = method_body_gap_family([("app.Service.now()V", status)].into_iter());
+        let message = refused.unwrap_err().0;
+        assert!(
+            message.contains(&format!(
+                "has status {status}, which graphite:method-body-gap@1 does not classify"
+            )),
+            "{message}"
+        );
+    }
+    for (_, status) in listed {
+        assert!(!method_body_gap_reason(status).unwrap().contains("complete"));
+    }
+    // It is a derived definition: no inventory stores it.
+    assert!(DERIVED_DEFINITIONS.contains(&METHOD_BODY_GAP));
+
+    // Membership of the domain is shown or the method is outside it: the inventory holds the
+    // method, and the evidence records its class as analysed.
+    let held = |identity: &str| identity != "app.Service.unconvertible()V";
+    let status = |class: &str| match class {
+        "app.Service" | "app.Outer$Inner" => "ANALYZED",
+        "app.Failed" => "RESOLUTION_FAILED",
+        "other.Dropped" => "EXCLUDED_BY_SCOPE",
+        "lib.Far" => "NOT_EXPANDED",
+        _ => "EXTERNAL",
+    };
+    let inside = |identity: &str| in_method_gap_domain(identity, held, status);
+    assert!(inside("app.Service.now()V"));
+    assert!(inside("app.Service.<init>()V"));
+    assert!(inside("app.Outer$Inner.run(Ljava/lang/Object;)V"));
+    // A held method of a class that failed, of one the scope excluded, of one never expanded
+    // and of one never loaded; a method of an analysed class the graph does not hold; and an
+    // identity that names no class.
+    for outside in [
+        "app.Failed.kept()V",
+        "other.Dropped.gone()V",
+        "lib.Far.reach()V",
+        "jdk.Unknown.call()V",
+        "app.Service.unconvertible()V",
+        "now()V",
+        "app.Service.now",
+    ] {
+        assert!(!inside(outside), "{outside}");
+    }
+}

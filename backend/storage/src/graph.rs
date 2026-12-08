@@ -1353,6 +1353,7 @@ impl Graph {
         } else if id == crate::facts::ANALYSIS_SCOPE
             || id == crate::facts::ANALYSIS_ARTIFACT
             || id == crate::facts::METHOD_ANALYSIS_GAP
+            || id == crate::facts::METHOD_BODY_GAP
             || id == crate::facts::DUPLICATE_CLASS
         {
             // Evidence that does not read builds nothing here; `fact_family` reports it.
@@ -1362,7 +1363,14 @@ impl Graph {
                 .flatten()
                 .map(|index| &index.evidence);
             Some(match evidence {
-                Some(evidence) if id == crate::facts::METHOD_ANALYSIS_GAP => evidence.methods.len(),
+                // The gaps of the attested domain are among the listed methods: no more than
+                // these are built, and fewer when some are outside the domain.
+                Some(evidence)
+                    if id == crate::facts::METHOD_ANALYSIS_GAP
+                        || id == crate::facts::METHOD_BODY_GAP =>
+                {
+                    evidence.methods.len()
+                }
                 Some(evidence) if id == crate::facts::ANALYSIS_ARTIFACT => evidence.artifacts.len(),
                 Some(evidence) if id == crate::facts::DUPLICATE_CLASS => {
                     evidence.duplicate_classes.count
@@ -1501,6 +1509,40 @@ impl Graph {
                     },
                 ))
             };
+            return Ok(Some(std::borrow::Cow::Owned(family)));
+        }
+        if id == crate::facts::METHOD_BODY_GAP {
+            // Held only by a graph that answers its producer's statement: without it the list of
+            // method exceptions is the producer's record and bounds nothing, so the graph does not
+            // hold this definition at all, which is neither "no gap" nor "unknown coverage".
+            let statement = crate::facts::wire::FactIdentity {
+                namespace: crate::facts::METHOD_GAP_ENUMERATION.0.into(),
+                name: crate::facts::METHOD_GAP_ENUMERATION.1.into(),
+                version: crate::facts::METHOD_GAP_ENUMERATION.2,
+            };
+            if self.fact_family(&statement)?.is_none() {
+                return Ok(None);
+            }
+            // A graph that answers the statement binds evidence that reads.
+            let Some(index) = self.completeness().map_err(crate::facts::FactError)? else {
+                return Ok(None);
+            };
+            // In the domain, and so in the bounded list, only when both are shown: the method
+            // inventory holds the method, and the evidence records its class as analysed. A
+            // listed method of an excluded, unexpanded or failed class, or one the graph does not
+            // hold, is left to `method-analysis-gap` and stays outside the claim.
+            let in_domain = |identity: &str| {
+                crate::facts::in_method_gap_domain(
+                    identity,
+                    |identity| index.methods_in_graph.contains(identity),
+                    |class| index.evidence.class_status(class),
+                )
+            };
+            let gaps = index.evidence.methods.iter();
+            let family = crate::facts::method_body_gap_family(
+                gaps.filter(|(identity, _)| in_domain(identity))
+                    .map(|(identity, (status, _))| (identity.as_str(), *status)),
+            )?;
             return Ok(Some(std::borrow::Cow::Owned(family)));
         }
         if id == crate::facts::DUPLICATE_CLASS {

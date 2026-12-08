@@ -257,6 +257,50 @@ evidence without applying the rule), and a build that holds no method of an anal
 answers `ABSENT`. How the record is stored, bound to its evidence and refused by older readers is in
 `webgraph-storage.md`.
 
+### Known gaps under the attested scope
+
+`facts('graphite', 'method-body-gap', 1)` puts the statement and the recorded exceptions together, in both
+engines, without storing anything new: both readers derive it from the statement and the evidence the graph
+already holds.
+
+- **Only a graph that answers the statement holds it.** Any other graph answers `ABSENT`: one built before the
+  statement existed, an import, a graph whose evidence is gone or another's. Its recorded exceptions are still
+  readable through `method-analysis-gap`, where nothing bounds them.
+- **Only gaps shown to be in the domain are listed.** A listed method is included when the graph's method
+  inventory holds it and the evidence records its class as `ANALYZED`. A listed method of a class the scope
+  excluded, never expanded or failed to resolve, and one the graph does not hold, are left out: nothing is said
+  of them here, and they stay unknown.
+- **Coverage is the statement's.** It is `COMPLETE`: within the domain these are every method whose status is
+  not `ANALYZED`. A graph that answers the statement and lists none has no known gap there, which is a different
+  answer from `ABSENT`.
+
+Each record carries the method's identity, its `status` as recorded, a `reason`, and `enumeration`, a
+reference to the statement's record in the same graph (whose `evidence` names the bound evidence):
+
+| `reason` | `status` | what it says, and no more |
+|---|---|---|
+| `no-analyzable-bytecode` | `ABSTRACT`, `NATIVE`, `NO_BODY` | the method has no body of its own for the frontend to read |
+| `body-not-read` | `RESOLUTION_FAILED` | a body exists and none of it is in the graph |
+| `body-partly-read` | `INCOMPLETE` | processing stopped part way: what was produced before is in the graph, and each such fact is an observation, never the whole body |
+| `control-flow-omitted` | `ANALYZED_WITHOUT_CONTROL_FLOW` | the body was read and its branch scopes were left out |
+
+No reason says which calls or dataflow of a body the graph holds, and a status is never read as more than its
+definition: `control-flow-omitted` is a gap for branch scopes and is not a statement that anything else is
+complete. A report therefore has three parts, and only the first two are answered:
+
+```cypher
+// What the graph holds of each known gap: observations, beside the gap itself.
+UNWIND facts('graphite', 'method-body-gap', 1) AS g UNWIND g.records AS r
+OPTIONAL MATCH (c:CallSite) WHERE c.caller_class + '.' + c.caller_name + c.caller_descriptor = r.method
+RETURN g.coverage, r.method, r.status, r.reason, r.enumeration.key.domain, count(c) AS observed_calls
+```
+
+- the calls the graph holds are findings, whichever method they are in;
+- the methods above are known gaps of the attested domain: a body there may hold what the graph does not;
+- everything else is unknown and is not claimed: callers in classes outside the domain or outside the build,
+  calls on function values (`dispatchGap`), and any other graph or service. Finding no caller of a method is
+  never "it has no caller".
+
 ## Persistence
 
 `GraphStore.save` writes the evidence as `graph.completeness` beside the graph and removes the

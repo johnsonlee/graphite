@@ -255,6 +255,46 @@ internal val METHOD_GAP_ENUMERATION_ROLES: List<FactRole> =
             .setIsRequired(true)
             .build())
 
+/** The identity of `graphite:method-body-gap@1`. */
+internal val METHOD_BODY_GAP_IDENTITY: FactIdentity =
+    FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE).setName("method-body-gap").setVersion(1).build()
+
+/** The roles of `graphite:method-body-gap@1`, in order. */
+internal val METHOD_BODY_GAP_ROLES: List<FactRole> =
+    listOf(
+        FactRole.newBuilder()
+            .setName("method")
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRequired(true)
+            .setIsKey(true)
+            .build(),
+        FactRole.newBuilder()
+            .setName("status")
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRequired(true)
+            .build(),
+        FactRole.newBuilder()
+            .setName("reason")
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRequired(true)
+            .build(),
+        FactRole.newBuilder()
+            .setName("enumeration")
+            .setType(FactType.FACT_TYPE_RECORD_REF)
+            .setIsRequired(true)
+            .setTarget(METHOD_GAP_ENUMERATION_IDENTITY)
+            .build())
+
+/** `reason` of `graphite:method-body-gap@1` by its `status`; a `status` that is no key is one the definition does not map. */
+internal val METHOD_BODY_GAP_REASON: Map<String, String> =
+    listOf(
+        "no-analyzable-bytecode" to listOf("ABSTRACT", "NATIVE", "NO_BODY"),
+        "body-not-read" to listOf("RESOLUTION_FAILED"),
+        "body-partly-read" to listOf("INCOMPLETE"),
+        "control-flow-omitted" to listOf("ANALYZED_WITHOUT_CONTROL_FLOW"))
+        .flatMap { (result, sources) -> sources.map { it to result } }
+        .toMap()
+
 /** The identity of `graphite:method-declaration@1`. */
 internal val METHOD_DECLARATION_IDENTITY: FactIdentity =
     FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE).setName("method-declaration").setVersion(1).build()
@@ -303,7 +343,8 @@ internal val DERIVED_IDENTITIES: Set<FactIdentity> =
         METHOD_ANALYSIS_GAP_IDENTITY,
         SYNTHETIC_IDENTITY_IDENTITY,
         DUPLICATE_CLASS_IDENTITY,
-        ANALYSIS_ARTIFACT_IDENTITY)
+        ANALYSIS_ARTIFACT_IDENTITY,
+        METHOD_BODY_GAP_IDENTITY)
 
 /**
  * Every definition read through an access of its own, one record at a time: none of them is stored as a family, and
@@ -328,4 +369,5 @@ internal val DEFINITION_ROLES: Map<FactIdentity, List<FactRole>> =
         DUPLICATE_CLASS_IDENTITY to DUPLICATE_CLASS_ROLES,
         ANALYSIS_ARTIFACT_IDENTITY to ANALYSIS_ARTIFACT_ROLES,
         METHOD_GAP_ENUMERATION_IDENTITY to METHOD_GAP_ENUMERATION_ROLES,
+        METHOD_BODY_GAP_IDENTITY to METHOD_BODY_GAP_ROLES,
         METHOD_DECLARATION_IDENTITY to METHOD_DECLARATION_ROLES)

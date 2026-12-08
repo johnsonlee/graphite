@@ -44,7 +44,20 @@ EXHAUSTED_QUERIES = {
     # What a caller is told about each.
     "exhaustedCalls": "MATCH (c:CallSite) WHERE c.caller_class = 'states.heavy.Caller' "
                       "RETURN c.callee_name AS callee, analysisStatus(c) AS status ORDER BY callee",
+    # The body that ran out of memory as a known gap of the attested domain: read in part, so whatever the
+    # graph holds of it is an observation and never the whole body.
+    "exhaustedKnownGaps": "UNWIND facts('graphite', 'method-body-gap', 1) AS g UNWIND g.records AS r "
+                          "RETURN g.coverage AS coverage, r.method STARTS WITH 'states.heavy.Heavy.heavy(' AS heavy, "
+                          "r.status AS status, r.reason AS reason, r.enumeration.key.domain AS domain",
 }
+
+# Under the scope the producer attested (`graphite:method-gap-enumeration@1`), each known method-body gap with its
+# recorded status and stated reason, beside the calls the graph holds of that method.
+KNOWN_GAPS = (
+    "UNWIND facts('graphite', 'method-body-gap', 1) AS g UNWIND g.records AS r "
+    "OPTIONAL MATCH (c:CallSite) WHERE c.caller_class + '.' + c.caller_name + c.caller_descriptor = r.method "
+    "RETURN g.coverage AS coverage, r.method AS method, r.status AS status, r.reason AS reason, "
+    "r.enumeration.key.domain AS domain, count(c) AS observed_calls ORDER BY method")
 
 QUERIES = {
     # One row per call States makes: what the build knows about the callee, and about the dispatch.
@@ -60,6 +73,9 @@ QUERIES = {
     "methodStatus": "MATCH (m:Method) RETURN analysisStatus(m) AS status, count(*) AS n ORDER BY status",
     "callSiteStatus": "MATCH (c:CallSite) RETURN analysisStatus(c) AS status, count(*) AS n ORDER BY status",
     "dispatchGaps": "MATCH (c:CallSite) RETURN dispatchGap(c) AS gap, count(*) AS n ORDER BY gap",
+    # The six listed methods are all held methods of analysed classes. Nothing of the excluded package, of the
+    # library class past the budget or of a callee outside the build is listed: those are outside the domain.
+    "knownGaps": KNOWN_GAPS,
 }
 
 
@@ -182,6 +198,11 @@ def main():
     for missing in sorted((required - statuses) | (required_gaps - gaps)):
         failures += 1
         print(f"--- the expectation no longer holds {missing}: a status this fixture exists to produce")
+    # Every kind of known method-body gap is produced by real bytecode, the partly read body among them.
+    reasons = {row["reason"] for row in expected["knownGaps"] + expected["exhaustedKnownGaps"]}
+    for missing in sorted({"no-analyzable-bytecode", "body-not-read", "body-partly-read", "control-flow-omitted"} - reasons):
+        failures += 1
+        print(f"--- the expectation no longer holds a known gap of kind {missing}")
     total = len(names) * 2
     print(f"completeness-states-e2e: {total - min(failures, total)} of {total} engine answers match; "
           f"statuses {sorted(statuses)}; gaps {sorted(gaps)}")

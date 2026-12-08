@@ -394,16 +394,22 @@ Eight definitions are not stored: a reader derives them from what the graph alre
 and roles are stated once in `backend/storage/schema/fact-definitions.txt` and generated for both readers:
 `graphite:enum-declaration@1`, `graphite:class-origin@1`, `graphite:artifact-dependency@1`,
 `graphite:analysis-scope@1`, `graphite:method-analysis-gap@1`, `graphite:synthetic-identity@1`,
-`graphite:duplicate-class@1` and `graphite:analysis-artifact@1`. A stored family cannot take one of those
-identities. Their coverage is always unknown: no graph records whether its metadata is all its input held.
+`graphite:duplicate-class@1`, `graphite:analysis-artifact@1` and `graphite:method-body-gap@1`. A stored family cannot use these identities. Only an attested method-body-gap inventory declares complete coverage.
 
 `graphite:analysis-artifact@1` is the artifact section of `graph.completeness`: one record per artifact the
 build read classes from, with the producer's name for it, its role (`APPLICATION`, `LIBRARY`, `PLATFORM`) and
 whether the producer saw class entries under `META-INF/versions/` in it. Until now only the Kotlin library
 accessor returned these; the Rust reader kept the name and role without a way to ask for them and discarded
 the flag. The file and its writer are unchanged, and the Rust reader reads nothing it did not read before.
-Unlike the other seven, a graph without the evidence does not hold this definition (`ABSENT`), so that it is
-told apart from evidence that lists no artifact (an empty list under unknown coverage).
+A graph without the evidence returns `ABSENT`. Evidence that lists no artifact returns an empty list under unknown coverage.
+
+`graphite:method-body-gap@1` is the exception in both respects, because it is derived from a stored statement
+and not from metadata alone (`analysis-completeness.md`, "Known gaps under the attested scope"). A graph holds
+it only while it answers `graphite:method-gap-enumeration@1`, and answers `ABSENT` otherwise; its coverage is
+that statement's; and each record refers to the statement's record. Its `reason` role is computed from the
+recorded status by one table of the definitions file (a `derive` line), generated for both readers, and a
+status the table does not map is an error in either. Nothing is written for it: no file, format or contract
+version changes, so a graph saved before it existed answers it once read by a reader that derives it.
 
 `graphite:duplicate-class@1` is the duplicate class section of `graph.completeness`, which the Rust reader
 used to walk past and no query could reach: one record per class name that more than one archive of the input

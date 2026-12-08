@@ -1462,6 +1462,9 @@ class FactDefinition:
         # A specialized definition is read through an access of its own (projection.txt), one record at a time: it
         # is neither stored as a family nor built as one.
         self.specialized = False
+        # `derive` lines: (role, source role, {source value: role value}), a role both readers compute from another
+        # role's value by one stated table.
+        self.derivations = []
 
     @property
     def constant(self):
@@ -1480,6 +1483,22 @@ def fact_reference_target(definitions, stated, where, line):
         if (d.namespace, d.name, d.version) == identity and any("key" in role[2] for role in d.roles):
             return d
     raise SchemaError(f"{where}: `{line}`: a record reference names an earlier definition that has a key")
+
+
+def fact_derivation(definition, words, where, line):
+    """A `derive <role> <source> <value>=<value>...` line: both readers compute `role` from `source`'s value by this
+    one table. `role` is a single string role the definition has stated and `source` a name the reader supplies; each
+    source value is mapped once."""
+    single = {name for name, kind, flags, _ in definition.roles if kind == "string" and "repeated" not in flags}
+    pairs = [word.partition("=") for word in words[2:]]
+    values = [source for source, _, _ in pairs]
+    if (words[0] not in single or words[0] in [d[0] for d in definition.derivations]
+            or not re.fullmatch(r"[a-z][a-z0-9_]*", words[1])
+            or not all(separator and source and value for source, separator, value in pairs)
+            or len(set(values)) != len(values)):
+        raise SchemaError(
+            f"{where}: `{line}`: a derivation computes a single string role of the definition and maps each value once")
+    return words[0], words[1], {source: value for source, _, value in pairs}
 
 
 def parse_fact_definitions(text):
@@ -1512,6 +1531,8 @@ def parse_fact_definitions(text):
             if target is not None and "key" in flags:
                 raise SchemaError(f"{where}: `{line}`: a record reference is not a key")
             definitions[-1].roles.append((rest[0], rest[1], flags, target))
+        elif head == "derive" and definitions and len(rest) >= 3:
+            definitions[-1].derivations.append(fact_derivation(definitions[-1], rest, where, line))
         else:
             raise SchemaError(f"{where}: not a line of a fact definition: `{line}`")
     identities = [(d.namespace, d.name, d.version) for d in definitions]
@@ -1543,6 +1564,12 @@ def generate_rust_fact_definitions(definitions):
                        + f"            target: {names},\n"
                        + "        },")
         out.append("    ]\n}")
+        for role, source, table in d.derivations:
+            out.append(f"/// `{role}` of `{d.text}` for a `{source}`, or `None` for one the definition does not map.")
+            out.append(f"pub(crate) fn {d.constant.lower()}_{role}({source}: &str) -> Option<&'static str> {{\n"
+                       f"    Some(match {source} {{\n"
+                       + "".join(f'        "{key}" => "{value}",\n' for key, value in table.items())
+                       + "        _ => return None,\n    })\n}")
     out.append("/// The roles of a definition this file states, or `None` for an identity it does not: what a reader needs to\n"
                "/// name the key of a record another record refers to, without building the family.")
     out.append("pub(crate) fn definition_roles(id: Identity<'_>) -> Option<Vec<wire::FactRole>> {")
@@ -1591,6 +1618,16 @@ def generate_kotlin_fact_definitions(definitions):
             roles.append("        FactRole.newBuilder()\n" + "".join(f"            {s}\n" for s in setters) + "            .build()")
         out.append(f"/** The roles of `{d.text}`, in order. */\n"
                    f"internal val {d.constant}_ROLES: List<FactRole> =\n    listOf(\n" + ",\n".join(roles) + ")\n")
+        for role, source, table in d.derivations:
+            # Grouped by result, each spelled once: the lint counts a literal's repeats within the file.
+            grouped = {}
+            for key, value in table.items():
+                grouped.setdefault(value, []).append(key)
+            out.append(f"/** `{role}` of `{d.text}` by its `{source}`; a `{source}` that is no key is one the definition does not map. */\n"
+                       f"internal val {d.constant}_{role.upper()}: Map<String, String> =\n    listOf(\n"
+                       + ",\n".join(f'        "{value}" to listOf({", ".join(chr(34) + key + chr(34) for key in keys)})'
+                                    for value, keys in grouped.items())
+                       + ")\n        .flatMap { (result, sources) -> sources.map { it to result } }\n        .toMap()\n")
     out.append("/** Every definition a reader derives from a graph's metadata: none of them is stored as a family. */\n"
                "internal val DERIVED_IDENTITIES: Set<FactIdentity> =\n    setOf(\n"
                + ",\n".join(f"        {d.constant}_IDENTITY" for d in definitions if not d.stored and not d.specialized)

@@ -368,6 +368,69 @@ pub(crate) fn method_gap_enumeration_roles() -> Vec<wire::FactRole> {
         },
     ]
 }
+/// The identity of `graphite:method-body-gap@1`.
+pub const METHOD_BODY_GAP: Identity<'static> = ("graphite", "method-body-gap", 1);
+/// The roles of `graphite:method-body-gap@1`, in order.
+pub(crate) fn method_body_gap_roles() -> Vec<wire::FactRole> {
+    vec![
+        wire::FactRole {
+            name: "method".into(),
+            r#type: wire::FactType::String as i32,
+            is_repeated: false,
+            is_ordered: false,
+            is_unique: false,
+            is_required: true,
+            is_key: true,
+            target: None,
+        },
+        wire::FactRole {
+            name: "status".into(),
+            r#type: wire::FactType::String as i32,
+            is_repeated: false,
+            is_ordered: false,
+            is_unique: false,
+            is_required: true,
+            is_key: false,
+            target: None,
+        },
+        wire::FactRole {
+            name: "reason".into(),
+            r#type: wire::FactType::String as i32,
+            is_repeated: false,
+            is_ordered: false,
+            is_unique: false,
+            is_required: true,
+            is_key: false,
+            target: None,
+        },
+        wire::FactRole {
+            name: "enumeration".into(),
+            r#type: wire::FactType::RecordRef as i32,
+            is_repeated: false,
+            is_ordered: false,
+            is_unique: false,
+            is_required: true,
+            is_key: false,
+            target: Some(wire::FactIdentity {
+                namespace: METHOD_GAP_ENUMERATION.0.into(),
+                name: METHOD_GAP_ENUMERATION.1.into(),
+                version: METHOD_GAP_ENUMERATION.2,
+            }),
+        },
+    ]
+}
+/// `reason` of `graphite:method-body-gap@1` for a `status`, or `None` for one the definition does not map.
+pub(crate) fn method_body_gap_reason(status: &str) -> Option<&'static str> {
+    Some(match status {
+        "ABSTRACT" => "no-analyzable-bytecode",
+        "NATIVE" => "no-analyzable-bytecode",
+        "NO_BODY" => "no-analyzable-bytecode",
+        "RESOLUTION_FAILED" => "body-not-read",
+        "INCOMPLETE" => "body-partly-read",
+        "ANALYZED_WITHOUT_CONTROL_FLOW" => "control-flow-omitted",
+        _ => return None,
+    })
+}
 /// The identity of `graphite:method-declaration@1`.
 pub const METHOD_DECLARATION: Identity<'static> = ("graphite", "method-declaration", 1);
 /// The roles of `graphite:method-declaration@1`, in order.
@@ -455,13 +518,16 @@ pub(crate) fn definition_roles(id: Identity<'_>) -> Option<Vec<wire::FactRole>> 
     if id == METHOD_GAP_ENUMERATION {
         return Some(method_gap_enumeration_roles());
     }
+    if id == METHOD_BODY_GAP {
+        return Some(method_body_gap_roles());
+    }
     if id == METHOD_DECLARATION {
         return Some(method_declaration_roles());
     }
     None
 }
 /// Every definition a reader derives from a graph's metadata: none of them is stored as a family.
-pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; 8] = [ENUM_DECLARATION, CLASS_ORIGIN, ARTIFACT_DEPENDENCY, ANALYSIS_SCOPE, METHOD_ANALYSIS_GAP, SYNTHETIC_IDENTITY, DUPLICATE_CLASS, ANALYSIS_ARTIFACT];
+pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; 9] = [ENUM_DECLARATION, CLASS_ORIGIN, ARTIFACT_DEPENDENCY, ANALYSIS_SCOPE, METHOD_ANALYSIS_GAP, SYNTHETIC_IDENTITY, DUPLICATE_CLASS, ANALYSIS_ARTIFACT, METHOD_BODY_GAP];
 /// Every definition read through an access of its own, one record at a time: none of them is stored as a
 /// family, and none is built as one.
 pub(crate) const SPECIALIZED_DEFINITIONS: [Identity<'static>; 1] = [METHOD_DECLARATION];

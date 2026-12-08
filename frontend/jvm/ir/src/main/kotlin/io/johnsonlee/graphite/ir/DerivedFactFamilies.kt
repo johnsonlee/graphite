@@ -3,6 +3,7 @@ package io.johnsonlee.graphite.ir
 import io.johnsonlee.graphite.core.EnumValueReference
 import io.johnsonlee.graphite.graph.EnumValueIndexSource
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.MethodMetadataScanConsumer
 import io.johnsonlee.graphite.ir.v1.FactEnumRef
 import io.johnsonlee.graphite.ir.v1.FactFamily
 import io.johnsonlee.graphite.ir.v1.FactField
@@ -22,8 +23,11 @@ import io.johnsonlee.graphite.ir.v1.FactValue
  * is unknown.
  */
 internal object DerivedFactFamilies {
-    /** The family of [identity], or null when the identity is not a definition the metadata provides. */
-    fun of(graph: Graph, identity: FactIdentity): FactFamily? =
+    /**
+     * The family of [identity], or null when the identity is not a definition the metadata provides. [scan] is polled by
+     * the one family that reads the method inventory to build its records.
+     */
+    fun of(graph: Graph, identity: FactIdentity, scan: MethodMetadataScanConsumer? = null): FactFamily? =
         when (identity) {
             ENUM_DECLARATION_IDENTITY -> enumDeclarations(graph)
             CLASS_ORIGIN_IDENTITY -> classOrigins(graph)
@@ -33,10 +37,15 @@ internal object DerivedFactFamilies {
             METHOD_ANALYSIS_GAP_IDENTITY -> methodAnalysisGaps(graph)
             SYNTHETIC_IDENTITY_IDENTITY -> syntheticIdentities(graph)
             DUPLICATE_CLASS_IDENTITY -> duplicateClasses(graph)
+            // Held only by a graph that answers its producer's statement; null for any other.
+            METHOD_BODY_GAP_IDENTITY -> MethodBodyGaps.of(graph, scan)
             else -> null
         }
 
-    /** How many records [of] builds for [identity], read off the metadata without building one; null as [of] is. */
+    /**
+     * How many records [of] builds for [identity] at most, read off the metadata without building one; null for an
+     * identity that is no derived definition.
+     */
     fun size(graph: Graph, identity: FactIdentity): Int? =
         when (identity) {
             ENUM_DECLARATION_IDENTITY -> (graph as? EnumValueIndexSource)?.enumValueIndex().orEmpty().size
@@ -47,6 +56,7 @@ internal object DerivedFactFamilies {
             METHOD_ANALYSIS_GAP_IDENTITY -> graph.analysisCompleteness()?.methods.orEmpty().size
             SYNTHETIC_IDENTITY_IDENTITY -> graph.syntheticIdentities().size
             DUPLICATE_CLASS_IDENTITY -> graph.analysisCompleteness()?.duplicateClasses.orEmpty().size
+            METHOD_BODY_GAP_IDENTITY -> MethodBodyGaps.size(graph)
             else -> null
         }
 
