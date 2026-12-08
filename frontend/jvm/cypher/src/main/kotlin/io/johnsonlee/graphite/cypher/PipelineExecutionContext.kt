@@ -3,7 +3,7 @@ package io.johnsonlee.graphite.cypher
 import io.johnsonlee.graphite.graph.Graph
 
 /** Per-pipeline execution state; nested calls restore the caller's parameters and budget. */
-internal class PipelineExecutionContext(graph: Graph?, val workTrackingEnabled: Boolean) {
+internal class PipelineExecutionContext(graph: Graph?, val workTrackingEnabled: Boolean, facts: FactRows? = null) {
     private val activeWorkTracker = ThreadLocal<CypherWorkTracker?>()
     private val activeParameters = ThreadLocal<Map<String, Any?>>()
     val workTracker: CypherWorkTracker? get() = activeWorkTracker.get()
@@ -11,7 +11,9 @@ internal class PipelineExecutionContext(graph: Graph?, val workTrackingEnabled: 
     val evaluator = ExpressionEvaluator(
         checkCancelled = if (workTrackingEnabled) ::checkCancelled else null,
         parameterResolver = { name -> activeParameters.get()?.get(name) },
-        graph = graph
+        graph = graph,
+        facts = facts,
+        factWork = if (workTrackingEnabled) ::boundedFactWork else null
     )
 
     fun <T> execute(parameters: Map<String, Any?>, tracker: CypherWorkTracker?, block: () -> T): T {
@@ -41,6 +43,8 @@ internal class PipelineExecutionContext(graph: Graph?, val workTrackingEnabled: 
     fun checkCancelled() {
         if (workTrackingEnabled) activeWorkTracker.get()?.checkCancelled()
     }
+
+    private fun boundedFactWork(): CypherWorkTracker? = workTracker?.takeIf { it.hasWorkLimit }
 
     fun literalLimitCount(expr: CypherExpr): Int? {
         if (expr !is CypherExpr.Literal) return null

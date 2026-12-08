@@ -1,37 +1,25 @@
 package io.johnsonlee.graphite.ir
 
 import io.johnsonlee.graphite.core.AnnotationNode
-import io.johnsonlee.graphite.core.BooleanConstant
 import io.johnsonlee.graphite.core.BranchComparison
 import io.johnsonlee.graphite.core.CallEdge
 import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.DataFlowEdge
-import io.johnsonlee.graphite.core.DoubleConstant
-import io.johnsonlee.graphite.core.EnumConstant
 import io.johnsonlee.graphite.core.EnumValueReference
-import io.johnsonlee.graphite.core.FieldDescriptor
-import io.johnsonlee.graphite.core.FieldNode
-import io.johnsonlee.graphite.core.FloatConstant
-import io.johnsonlee.graphite.core.IntConstant
-import io.johnsonlee.graphite.core.LocalVariable
-import io.johnsonlee.graphite.core.LongConstant
 import io.johnsonlee.graphite.core.MethodDescriptor
-import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
-import io.johnsonlee.graphite.core.NullConstant
-import io.johnsonlee.graphite.core.ParameterNode
 import io.johnsonlee.graphite.core.ResourceEdge
-import io.johnsonlee.graphite.core.ResourceFileNode
-import io.johnsonlee.graphite.core.ResourceValueNode
-import io.johnsonlee.graphite.core.ReturnNode
-import io.johnsonlee.graphite.core.StringConstant
 import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.core.TypeEdge
 import io.johnsonlee.graphite.graph.DefaultGraph
+import io.johnsonlee.graphite.graph.FactInventorySink
 import io.johnsonlee.graphite.graph.FullGraphBuilder
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.ir.v1.Chunk
+import io.johnsonlee.graphite.ir.v1.FactFamily
+import io.johnsonlee.graphite.ir.v1.FactInventory
+import io.johnsonlee.graphite.ir.v1.FactRecord
 import io.johnsonlee.graphite.ir.v1.Header
 import io.johnsonlee.graphite.ir.v1.MethodRef
 import io.johnsonlee.graphite.ir.v1.TypeRef
@@ -40,8 +28,15 @@ import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.Path
 
-/** The schema this reader understands; a header with another version is refused. */
+/** The schema written by existing IR producers. */
 const val IR_SCHEMA_VERSION = 1
+
+/**
+ * The schema a stream declares when it holds anything a reader of version 1 could not preserve: a class literal, a call
+ * site's recorded ordinal or origin, or a fact inventory (`Chunk.facts`). A reader that predates them refuses its header. A
+ * writer declares it only for such a stream, so every other stream stays the version-1 stream older readers take.
+ */
+const val IR_EXTENDED_SCHEMA_VERSION = 2
 
 private const val MAX_DANGLING_NODE_EXAMPLES = 5
 
@@ -66,6 +61,8 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
     /** The IR ids of the call sites read so far, for the evidence the trailer may hold about them. */
     private val callSites = java.util.BitSet()
     private var header: Header? = null
+    private var facts: FactInventory? = null
+    private val typeRelations = ArrayList<FactRecord>()
     private var nodeCount = 0L
     private var edgeCount = 0L
 
@@ -76,13 +73,17 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
         var chunk = Chunk.parseDelimitedFrom(input)
         while (chunk != null && trailer == null) {
             trailer = readChunk(chunk)
-            if (trailer == null) chunk = Chunk.parseDelimitedFrom(input)
+            if (trailer == null) {
+                chunk = if (header?.schemaVersion == IR_EXTENDED_SCHEMA_VERSION) readFactAwareChunk(input)
+                else Chunk.parseDelimitedFrom(input)
+            }
         }
         val head = header ?: throw IrFormatException("IR stream is empty")
         val tail = trailer ?: throw IrFormatException("IR stream is truncated: no trailer")
         checkStreamEnd(input)
         check(tail, head)
         checkReferences()
+        keepFacts()
         // The frontend's own account of what it analysed; a stream without one leaves the graph answering "not recorded".
         if (tail.hasCompleteness()) {
             builder.setAnalysisCompleteness(
@@ -101,6 +102,7 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
             Chunk.ChunkCase.NODES -> chunk.nodes.nodesList.forEach { readNode(it) }
             Chunk.ChunkCase.EDGES -> chunk.edges.edgesList.forEach { readEdge(it) }
             Chunk.ChunkCase.TRAILER -> Unit
+            Chunk.ChunkCase.FACTS -> readFacts(chunk.facts)
             Chunk.ChunkCase.CHUNK_NOT_SET -> throw IrFormatException("IR chunk carries nothing")
             Chunk.ChunkCase.METHODS, Chunk.ChunkCase.TYPE_RELATIONS, Chunk.ChunkCase.CLASS_ORIGINS,
             Chunk.ChunkCase.ENUM_VALUES, Chunk.ChunkCase.ARTIFACT_DEPENDENCIES -> readMetadataChunk(chunk)
@@ -113,7 +115,13 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
             Chunk.ChunkCase.METHODS -> chunk.methods.methodsList.forEach { builder.addMethod(method(it)) }
             Chunk.ChunkCase.TYPE_RELATIONS ->
                 chunk.typeRelations.relationsList.forEach {
-                    builder.addTypeRelation(type(it.subtype), type(it.supertype), typeRelation(it.relation))
+                    val subtype = type(it.subtype)
+                    val supertype = type(it.supertype)
+                    val kind = typeRelation(it.relation)
+                    builder.addTypeRelation(subtype, supertype, kind)
+                    if (builder is FactInventorySink) {
+                        typeRelations.add(DerivedFactFamilies.record(descriptor(subtype), descriptor(supertype), kind.name))
+                    }
                 }
             Chunk.ChunkCase.CLASS_ORIGINS -> chunk.classOrigins.originsList.forEach { builder.addClassOrigin(it.className, it.source) }
             Chunk.ChunkCase.ENUM_VALUES ->
@@ -140,10 +148,65 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
 
     private fun readHeader(h: Header) {
         if (header != null) throw IrFormatException("IR stream has two headers")
-        if (h.schemaVersion != IR_SCHEMA_VERSION) {
-            throw IrFormatException("IR schema version ${h.schemaVersion} is not $IR_SCHEMA_VERSION")
+        if (h.schemaVersion !in IR_SCHEMA_VERSION..IR_EXTENDED_SCHEMA_VERSION) {
+            throw IrFormatException("IR schema version ${h.schemaVersion} is not $IR_SCHEMA_VERSION or $IR_EXTENDED_SCHEMA_VERSION")
         }
         header = h
+    }
+
+    /**
+     * [what] is something a reader of version 1 could not preserve: the stream that holds it declared version 2, so that such
+     * a reader refused it. This is the one gate for everything version 2 added. The reverse is not required: a version-2
+     * stream that holds none of it is read as what it holds; it is a writer that chooses version 1 for such a stream, to
+     * stay readable by older readers.
+     */
+    private fun requireExtended(what: String) {
+        if (header?.schemaVersion != IR_EXTENDED_SCHEMA_VERSION) {
+            throw IrFormatException("IR stream holds $what: these require schema version $IR_EXTENDED_SCHEMA_VERSION")
+        }
+    }
+
+    /** A stream holds one inventory, in a version-2 stream, for a builder that will not build the graph without it. */
+    private fun readFacts(inventory: FactInventory) {
+        val problem =
+            when {
+                facts != null -> "IR stream has two fact inventories"
+                builder !is FactInventorySink -> "IR stream holds a fact inventory, which ${builder::class.java.name} cannot keep"
+                else -> null
+            }
+        if (problem != null) throw IrFormatException(problem)
+        requireExtended("a fact inventory")
+        facts = inventory
+    }
+
+    /**
+     * Preserve submitted facts and typed hierarchy declarations. Node references from the stream are shifted before
+     * validation. The legacy builder interface still receives its existing hierarchy projection.
+     */
+    private fun keepFacts() {
+        if (facts == null && typeRelations.isEmpty()) return
+        val inventory = facts?.let { FactInventories.shiftNodes(it, 1).toBuilder() }
+            ?: FactInventory.newBuilder().setContractVersion(FACT_CONTRACT_VERSION)
+        if (typeRelations.isNotEmpty()) {
+            val relationFamily = FactFamily.newBuilder()
+                .setIdentity(IR_TYPE_RELATION_IDENTITY)
+                .addAllRoles(IR_TYPE_RELATION_ROLES)
+                .addAllRecords(typeRelations)
+                .build()
+            val submitted = inventory.familiesList.firstOrNull { it.identity == IR_TYPE_RELATION_IDENTITY }
+            when {
+                submitted == null -> inventory.addFamilies(relationFamily)
+                submitted != relationFamily -> throw IrFormatException("IR type relations contradict the submitted type relation facts")
+            }
+        }
+        val shifted = inventory.build()
+        try {
+            FactInventories.check(shifted) { id -> id >= 1 && id <= nodeCount }
+        } catch (e: FactInventoryException) {
+            throw IrFormatException("IR fact inventory: ${e.message}", e)
+        }
+        // The chunk was refused unless the builder is a sink.
+        (builder as FactInventorySink).setFactInventory(shifted.toByteArray())
     }
 
     private fun check(tail: io.johnsonlee.graphite.ir.v1.Trailer, head: Header) {
@@ -163,81 +226,29 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
         if (nodeCount >= Int.MAX_VALUE || n.id.toUInt().toLong() != nodeCount) {
             throw IrFormatException("IR node ids must be dense from 0: expected node $nodeCount, found ${n.id.toUInt()}")
         }
+        val recordedCallSite = n.hasCallSite() && (n.callSite.hasOrdinal() || n.callSite.hasOrigin())
+        if (n.hasClassConstant() || recordedCallSite) {
+            requireExtended("node ${n.id} with a class literal or a call site's ordinal or origin")
+        }
         nodeCount++
-        val id = nodeId(n.id)
-        val node: Node =
-            when (n.kindCase) {
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.INT_CONSTANT -> IntConstant(id, n.intConstant.value)
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.LONG_CONSTANT -> LongConstant(id, n.longConstant.value)
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.FLOAT_CONSTANT -> FloatConstant(id, n.floatConstant.value)
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.DOUBLE_CONSTANT -> DoubleConstant(id, n.doubleConstant.value)
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.BOOLEAN_CONSTANT -> BooleanConstant(id, n.booleanConstant.value)
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.STRING_CONSTANT -> StringConstant(id, string(n.stringConstant.value))
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.NULL_CONSTANT -> NullConstant(id)
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.ENUM_CONSTANT,
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.LOCAL_VARIABLE,
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.FIELD,
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.PARAMETER,
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.RETURN,
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.RESOURCE_FILE,
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.RESOURCE_VALUE,
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.CALL_SITE,
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.ANNOTATION,
-                io.johnsonlee.graphite.ir.v1.Node.KindCase.KIND_NOT_SET -> readStructuredNode(n, id)
-            }
+        // Every kind the IR carries, field by field: generated from `backend/storage/schema` (GeneratedIrNodes.kt).
+        val node = readIrNode(n, nodeId(n.id), nodes)
+        if (node is CallSiteNode) callSites.set(n.id)
+        if (node is AnnotationNode) builder.addMemberAnnotation(node.className, node.memberName, node.name, node.values)
         builder.addNode(node)
     }
 
-    private fun readStructuredNode(n: io.johnsonlee.graphite.ir.v1.Node, id: NodeId): Node =
-        when (n.kindCase) {
-            io.johnsonlee.graphite.ir.v1.Node.KindCase.ENUM_CONSTANT ->
-                EnumConstant(
-                    id, type(n.enumConstant.enumType), string(n.enumConstant.enumName), n.enumConstant.constructorArgsList.map(::value))
-            io.johnsonlee.graphite.ir.v1.Node.KindCase.LOCAL_VARIABLE ->
-                LocalVariable(id, string(n.localVariable.name), type(n.localVariable.type), method(n.localVariable.method))
-            io.johnsonlee.graphite.ir.v1.Node.KindCase.FIELD ->
-                FieldNode(
-                    id,
-                    FieldDescriptor(type(n.field.field.declaringClass), string(n.field.field.name), type(n.field.field.type)),
-                    n.field.isStatic)
-            io.johnsonlee.graphite.ir.v1.Node.KindCase.PARAMETER ->
-                ParameterNode(id, n.parameter.index, type(n.parameter.type), method(n.parameter.method))
-            io.johnsonlee.graphite.ir.v1.Node.KindCase.RETURN ->
-                ReturnNode(id, method(n.`return`.method), if (n.`return`.hasActualType()) type(n.`return`.actualType) else null)
-            io.johnsonlee.graphite.ir.v1.Node.KindCase.RESOURCE_FILE ->
-                ResourceFileNode(
-                    id,
-                    n.resourceFile.path,
-                    n.resourceFile.source,
-                    n.resourceFile.format,
-                    if (n.resourceFile.hasProfile()) n.resourceFile.profile else null)
-            io.johnsonlee.graphite.ir.v1.Node.KindCase.RESOURCE_VALUE ->
-                ResourceValueNode(
-                    id,
-                    n.resourceValue.path,
-                    n.resourceValue.key,
-                    value(n.resourceValue.value),
-                    n.resourceValue.format,
-                    if (n.resourceValue.hasProfile()) n.resourceValue.profile else null)
-            io.johnsonlee.graphite.ir.v1.Node.KindCase.CALL_SITE -> {
-                val c = n.callSite
-                callSites.set(n.id)
-                CallSiteNode(
-                    id,
-                    method(c.caller),
-                    method(c.callee),
-                    if (c.hasLine()) c.line else null,
-                    if (c.hasReceiver()) reference(c.receiver) else null,
-                    c.argumentsList.map(::reference))
-            }
-            io.johnsonlee.graphite.ir.v1.Node.KindCase.ANNOTATION -> {
-                val a = n.annotation
-                val values = a.valuesList.associate { it.name to value(it.value) }
-                builder.addMemberAnnotation(a.className, a.memberName, a.name, values)
-                AnnotationNode(id, a.name, a.className, a.memberName, values)
-            }
-            // The exhaustive readNode dispatcher leaves only KIND_NOT_SET here.
-            else -> throw IrFormatException("IR node ${n.id} has no kind")
+    private val nodes =
+        object : IrNodeReader {
+            override fun string(id: Int): String = this@IrReader.string(id)
+
+            override fun type(type: TypeRef): TypeDescriptor = this@IrReader.type(type)
+
+            override fun method(method: MethodRef): MethodDescriptor = this@IrReader.method(method)
+
+            override fun value(value: Value): Any? = this@IrReader.value(value)
+
+            override fun reference(id: Int): NodeId = this@IrReader.reference(id)
         }
 
     private fun readEdge(e: io.johnsonlee.graphite.ir.v1.Edge) {
@@ -298,3 +309,6 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
             Value.ValueCase.ENUM_VALUE -> EnumValueReference(v.enumValue.enumClass, v.enumValue.enumName)
         }
 }
+
+private fun descriptor(type: TypeDescriptor): List<Any> =
+    listOf(type.className, type.typeArguments.map(::descriptor))

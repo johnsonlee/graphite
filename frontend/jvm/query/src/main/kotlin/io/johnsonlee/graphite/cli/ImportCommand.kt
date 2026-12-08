@@ -35,7 +35,8 @@ class ImportCommand : Callable<Int> {
                 "IR from ${frontend.name} ${frontend.version} (${summary.header.language}): " +
                     "${summary.nodeCount} nodes, ${summary.edgeCount} edges, ${summary.stringCount} strings")
             System.err.println("Saving to: $output")
-            GraphStore.save(graph, output, prepareCallSiteStringIndex = true)
+            // What the header records portably goes with the graph: the saved graph says which frontend produced it and from what.
+            GraphStore.save(graph, output, prepareCallSiteStringIndex = true, importedFrom = summary.header)
             System.err.println("Done.")
             0
         } catch (e: IrFormatException) {

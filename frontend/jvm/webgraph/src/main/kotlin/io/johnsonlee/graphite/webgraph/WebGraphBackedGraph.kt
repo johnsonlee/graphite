@@ -13,7 +13,12 @@ import io.johnsonlee.graphite.graph.AnalysisCompleteness
 import io.johnsonlee.graphite.graph.ClassOverview
 import io.johnsonlee.graphite.graph.DeclaredTypeTable
 import io.johnsonlee.graphite.graph.EnumValueIndexSource
+import io.johnsonlee.graphite.graph.FactInventorySource
+import io.johnsonlee.graphite.ir.CheckedFactInventorySource
+import io.johnsonlee.graphite.ir.FactInventories
+import io.johnsonlee.graphite.ir.v1.FactInventory
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.GraphWorkBatchConsumer
 import io.johnsonlee.graphite.graph.MethodPattern
 
 /**
@@ -25,7 +30,10 @@ import io.johnsonlee.graphite.graph.MethodPattern
 // The implementation exposes Graph's stable capability contract; private responsibilities remain small.
 @Suppress("TooManyFunctions")
 internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStorage, sidecars: EagerGraphSidecars) :
-    Graph, EnumValueIndexSource {
+    Graph, EnumValueIndexSource, FactInventorySource, CheckedFactInventorySource, ImportSourceCarrier,
+    io.johnsonlee.graphite.graph.TypeHierarchyEntrySource,
+    io.johnsonlee.graphite.graph.MethodGapAttestationSource {
+    override var importHeader: String? = null
     private val forward = edges.forward
     private val backward = edges.backward
     private val nodesById = nodes.nodesById
@@ -137,6 +145,25 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
 
     override fun enumValueIndex(): Map<String, List<Any?>> = metadata.enumValues
 
+    override fun factInventory(): ByteArray? = metadata.factInventory?.copyOf()
+
+    // Check stored facts on first use. Eager graph loading still reads the original metadata and specialized records.
+    private val checkedFacts = CheckedFactInventoryCache { work ->
+        metadata.factInventory?.let { FactInventories.parse(it, work, nodesById::containsKey) }
+    }
+    private val evidenceBinding = sidecars.evidenceBinding
+
+    // Whether the inventory holds the statement about the evidence this graph binds. Only a save asks.
+    override fun methodGapsEnumerated(): Boolean =
+        io.johnsonlee.graphite.ir.MethodGapEnumeration.names(metadata.factInventory) { evidenceBinding?.invoke() }
+
+    // What the graph answers: the checked inventory, less a statement about evidence the graph does not bind. The bytes
+    // above stay what the file holds.
+    override fun checkedFactInventory(): FactInventory? = checkedFactInventory(null)
+
+    override fun checkedFactInventory(work: GraphWorkBatchConsumer?): FactInventory? =
+        checkedFacts.get(work)?.let { io.johnsonlee.graphite.ir.MethodGapEnumeration.projected(it) { evidenceBinding?.invoke() } }
+
     override fun memberAnnotations(className: String, memberName: String): Map<String, Map<String, Any?>> =
         metadata.memberAnnotations["$className#$memberName"] ?: emptyMap()
 
@@ -164,4 +191,8 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
         branchScopeIndex[conditionNodeId.value]?.asSequence() ?: emptySequence()
 
     override fun typeHierarchyTypes(): Set<String> = metadata.supertypes.keys + metadata.subtypes.keys
+
+    override fun supertypeEntry(typeName: String): Set<TypeDescriptor>? = metadata.supertypes[typeName]
+
+    override fun subtypeEntry(typeName: String): Set<TypeDescriptor>? = metadata.subtypes[typeName]
 }

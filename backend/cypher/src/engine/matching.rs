@@ -1,7 +1,7 @@
 //! Pattern matching (MATCH / OPTIONAL MATCH) with relationship-uniqueness semantics.
 
 use super::pipeline::{add_provenance, Row};
-use super::props::{is_method_label, label_tags};
+use super::props::{is_method_label, label_tags, REL_TYPE_NAMES};
 use super::Executor;
 use crate::ast::{Direction, Expr, NodePattern, Pattern, RelPattern};
 use crate::eval::Evaluator;
@@ -93,23 +93,9 @@ pub fn rel_types_resolvable(types: &[String]) -> bool {
     if types.is_empty() {
         return true;
     }
-    const KNOWN: [&str; 12] = [
-        "DATAFLOW",
-        "DATA_FLOW",
-        "CALL",
-        "TYPE",
-        "CONTROL_FLOW",
-        "CONTROLFLOW",
-        "RESOURCE",
-        "RESOURCE_OPEN",
-        "RESOURCE_LOAD",
-        "RESOURCE_BUNDLE_CANDIDATE",
-        "RESOURCE_LOOKUP",
-        "RESOURCE_KEYS",
-    ];
     types
         .iter()
-        .any(|t| KNOWN.iter().any(|k| k.eq_ignore_ascii_case(t)))
+        .any(|t| REL_TYPE_NAMES.iter().any(|k| k.eq_ignore_ascii_case(t)))
 }
 
 pub struct Matcher<'a> {
@@ -210,7 +196,7 @@ impl<'a> Matcher<'a> {
             trail_nodes.push(cand.clone());
         }
         self.extend(
-            &r,
+            r,
             pattern,
             0,
             &cand,
@@ -334,7 +320,7 @@ impl<'a> Matcher<'a> {
     #[allow(clippy::too_many_arguments)]
     fn extend(
         &self,
-        row: &Row,
+        mut row: Row,
         pattern: &Pattern,
         hop: usize,
         current: &Value,
@@ -344,11 +330,10 @@ impl<'a> Matcher<'a> {
         next: &mut dyn FnMut(Row, &mut MatchState) -> CypherResult<bool>,
     ) -> CypherResult<bool> {
         if hop == pattern.rels.len() {
-            let mut r = row.clone();
             if let Some(pv) = &pattern.path_variable {
-                r.insert(pv.clone(), self.build_path(trail_nodes, trail_edges));
+                row.insert(pv.clone(), self.build_path(trail_nodes, trail_edges));
             }
-            return next(r, state);
+            return next(row, state);
         }
         let rel = &pattern.rels[hop];
         let target = &pattern.nodes[hop + 1];
@@ -372,7 +357,7 @@ impl<'a> Matcher<'a> {
             let max = rel.max_hops.map(|m| m as usize);
             let mut path: Vec<EdgeRef> = Vec::new();
             return self.extend_var(
-                row,
+                &row,
                 pattern,
                 hop,
                 cur,
@@ -391,7 +376,7 @@ impl<'a> Matcher<'a> {
         let edges = self.edge_iter(cur, rel.direction);
         for e in edges {
             self.ex.tick()?;
-            if !self.edge_ok(cur.source, &e, rel, row, state)? {
+            if !self.edge_ok(cur.source, &e, rel, &row, state)? {
                 continue;
             }
             let tgt_id = if e.from == cur.id && rel.direction != Direction::Incoming {
@@ -403,7 +388,7 @@ impl<'a> Matcher<'a> {
                 source: cur.source,
                 id: tgt_id,
             };
-            if !self.target_ok(tgt, &target_tags, target, row)? {
+            if !self.target_ok(tgt, &target_tags, target, &row)? {
                 continue;
             }
             let er = EdgeRef {
@@ -430,7 +415,7 @@ impl<'a> Matcher<'a> {
                 trail_nodes.push(tv.clone());
             }
             let cont = self.extend(
-                &r,
+                r,
                 pattern,
                 hop + 1,
                 &tv,
@@ -493,7 +478,7 @@ impl<'a> Matcher<'a> {
                 }
             }
             let cont = self.extend(
-                &r,
+                r,
                 pattern,
                 hop + 1,
                 &tv,

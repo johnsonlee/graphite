@@ -79,7 +79,9 @@ internal class NodeDataWriter(private val graph: Graph, private val dir: Path, p
     ) {
         NodeOffsetIndexWriter(dir.resolve(NODE_OFFSETS_FILE), maxNodeId + 1).use { offsetWriter ->
             TypeIndexWriter(dir.resolve(TYPE_INDEX_FILE), nodeTypeCounts).use { typeIndexWriter ->
-                NodeSerializer.writeHeader(dataDos, NodeSerializer.MAGIC_NODEDATA)
+                // The newest node format among the kinds this graph holds (`schema/node-records.txt`): a reader that
+                // predates one of them refuses the graph instead of skipping its records.
+                dataDos.writeInt(NodeSerializer.MAGIC_NODEDATA or nodeFormatOf(nodeTypeCounts))
                 dataDos.writeInt(nodeCount)
                 NodeSerializer.writeHeader(idxDos, NodeSerializer.MAGIC_NODEINDEX)
                 idxDos.writeInt(nodeCount)

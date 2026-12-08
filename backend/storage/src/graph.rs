@@ -2,6 +2,7 @@
 
 use crate::bvgraph::{BvError, BvGraph};
 use crate::container::Bytes;
+use crate::facts::FactReadStep;
 use crate::io::{
     check_header, read_i32_at, read_i64_at, Cursor, MAGIC_NODEDATA, MAGIC_NODEOFFSETS,
     MAGIC_TYPEINDEX,
@@ -67,36 +68,12 @@ pub enum EdgeFamily {
     Resource,
 }
 
-pub const DATAFLOW_KINDS: [&str; 9] = [
-    "ASSIGN",
-    "PARAMETER_PASS",
-    "RETURN_VALUE",
-    "FIELD_STORE",
-    "FIELD_LOAD",
-    "ARRAY_STORE",
-    "ARRAY_LOAD",
-    "CAST",
-    "PHI",
-];
-pub const TYPE_KINDS: [&str; 2] = ["EXTENDS", "IMPLEMENTS"];
-pub const CONTROL_FLOW_KINDS: [&str; 7] = [
-    "SEQUENTIAL",
-    "BRANCH_TRUE",
-    "BRANCH_FALSE",
-    "SWITCH_CASE",
-    "SWITCH_DEFAULT",
-    "EXCEPTION",
-    "RETURN",
-];
-pub const RESOURCE_KINDS: [&str; 5] =
-    ["OPENS", "LOADS", "BUNDLE_CANDIDATE", "LOOKUP", "ENUMERATES"];
-pub const RESOURCE_REL_TYPES: [&str; 5] = [
-    "RESOURCE_OPEN",
-    "RESOURCE_LOAD",
-    "RESOURCE_BUNDLE_CANDIDATE",
-    "RESOURCE_LOOKUP",
-    "RESOURCE_KEYS",
-];
+// The kinds of each family and the relationship types of the resource kinds, in label order
+// (`DATAFLOW_KINDS`, `TYPE_KINDS`, `CONTROL_FLOW_KINDS`, `RESOURCE_KINDS`, `RESOURCE_REL_TYPES`),
+// and the label's layout, generated from `backend/storage/schema/edge-labels.txt`. What this
+// reader does with a label no writer produces is described there; the accessors below are
+// written by hand and read the label with the generated constants.
+include!("edges_generated.rs");
 
 /// A decoded edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -113,15 +90,15 @@ impl Edge {
     #[inline]
     pub fn family(&self) -> EdgeFamily {
         let f = if self.v2 {
-            self.label & 0x3
+            self.label & V2_EDGE_FAMILY_MASK
         } else {
-            self.label & 0x7
+            self.label & V3_EDGE_FAMILY_MASK
         };
         match f {
-            0 => EdgeFamily::DataFlow,
-            1 => EdgeFamily::Call,
-            2 => EdgeFamily::Type,
-            3 => EdgeFamily::ControlFlow,
+            EDGE_FAMILY_DATAFLOW => EdgeFamily::DataFlow,
+            EDGE_FAMILY_CALL => EdgeFamily::Call,
+            EDGE_FAMILY_TYPE => EdgeFamily::Type,
+            EDGE_FAMILY_CONTROL_FLOW => EdgeFamily::ControlFlow,
             _ => EdgeFamily::Resource,
         }
     }
@@ -129,25 +106,29 @@ impl Edge {
     /// Sub-kind ordinal (for non-Call families).
     #[inline]
     pub fn kind_ordinal(&self) -> usize {
-        let shift = if self.v2 { 2 } else { 3 };
-        ((self.label >> shift) & 0xF) as usize
+        let shift = if self.v2 {
+            V2_EDGE_KIND_SHIFT
+        } else {
+            V3_EDGE_KIND_SHIFT
+        };
+        ((self.label >> shift) & EDGE_KIND_MASK) as usize
     }
 
     #[inline]
     pub fn is_virtual(&self) -> bool {
         if self.v2 {
-            (self.label >> 6) & 1 == 1
+            (self.label >> V2_CALL_VIRTUAL_BIT) & 1 == 1
         } else {
-            (self.label >> 3) & 1 == 1
+            (self.label >> V3_CALL_VIRTUAL_BIT) & 1 == 1
         }
     }
 
     #[inline]
     pub fn is_dynamic(&self) -> bool {
         if self.v2 {
-            (self.label >> 7) & 1 == 1
+            (self.label >> V2_CALL_DYNAMIC_BIT) & 1 == 1
         } else {
-            (self.label >> 4) & 1 == 1
+            (self.label >> V3_CALL_DYNAMIC_BIT) & 1 == 1
         }
     }
 
@@ -266,6 +247,10 @@ pub struct Graph {
     pub backward: Csr,
     comparisons: Comparisons,
     pub metadata: Metadata,
+    // Ordinary queries use the specialized graph records. Decode the extra facts only when
+    // an operation selects a stored definition, then retain its checked result.
+    facts: std::sync::OnceLock<Result<crate::facts::wire::FactInventory, crate::facts::FactError>>,
+    facts_initializer: parking_lot::Mutex<()>,
     pub class_overview: Option<ClassOverview>,
     pub resources: Option<Resources>,
     /// The declaration types and the key-set summaries over them, read on first use: the
@@ -345,7 +330,8 @@ impl Graph {
         }
         let node_version = check_header(read_i32_at(&nodedata, 0), MAGIC_NODEDATA)
             .ok_or(GraphError::BadHeader("graph.nodedata"))?;
-        if !(1..=3).contains(&node_version) {
+        // A newer format holds a kind this reader does not know (`schema/node-records.txt`).
+        if !(1..=crate::node::NEWEST_NODE_FORMAT).contains(&node_version) {
             return Err(GraphError::BadVersion(node_version, "graph.nodedata"));
         }
         let node_count = read_i32_at(&nodedata, 4).max(0) as usize;
@@ -450,6 +436,8 @@ impl Graph {
             backward,
             comparisons,
             metadata,
+            facts: std::sync::OnceLock::new(),
+            facts_initializer: parking_lot::Mutex::new(()),
             class_overview,
             resources,
             declared: std::sync::OnceLock::new(),
@@ -1304,6 +1292,29 @@ impl Graph {
         self.metadata.methods.len()
     }
 
+    /// One hierarchy table with its index, which names for each type the row a lookup answers
+    /// with (the last, for a type the table lists more than once).
+    #[allow(clippy::type_complexity)]
+    fn type_table(
+        &self,
+        supertypes: bool,
+    ) -> (
+        &[(StrId, Vec<StrId>)],
+        &std::collections::HashMap<StrId, usize>,
+    ) {
+        if supertypes {
+            (
+                self.metadata.supertypes.as_slice(),
+                &self.metadata.supertypes_index,
+            )
+        } else {
+            (
+                self.metadata.subtypes.as_slice(),
+                &self.metadata.subtypes_index,
+            )
+        }
+    }
+
     pub fn supertypes(&self, class: &str) -> &[StrId] {
         self.strings
             .index_of(class)
@@ -1340,6 +1351,414 @@ impl Graph {
             .class_origin_index
             .get(&i)
             .map(|&s| self.str(s))
+    }
+
+    /// How many records [`Graph::fact_family`] builds for `identity` when the identity is a
+    /// definition this reader derives from the metadata, `None` for any other identity. A
+    /// derived family is built whole on each call; a caller that works under a budget charges
+    /// this many records before asking for it. For the two hierarchy tables the number also
+    /// counts the names each record lists, so a wide row is charged for its width.
+    pub fn derived_fact_records(
+        &self,
+        identity: &crate::facts::wire::FactIdentity,
+    ) -> Option<usize> {
+        let id = (
+            identity.namespace.as_str(),
+            identity.name.as_str(),
+            identity.version,
+        );
+        if id == crate::facts::ENUM_DECLARATION {
+            Some(self.metadata.enum_index.len())
+        } else if id == crate::facts::CLASS_ORIGIN {
+            Some(self.metadata.class_origin_index.len())
+        } else if id == crate::facts::ARTIFACT_DEPENDENCY {
+            let dependencies = self.metadata.artifact_dependencies.iter();
+            Some(dependencies.map(|(_, targets)| targets.len()).sum())
+        } else if id == crate::facts::SYNTHETIC_IDENTITY {
+            let entries = self.metadata.synthetic_identities.len();
+            Some(entries / crate::metadata::SYNTHETIC_IDENTITY_ENTRY)
+        } else if id == crate::facts::TYPE_SUPERTYPES || id == crate::facts::TYPE_SUBTYPES {
+            // One record per type the table names, an entry that lists none included, and one
+            // more unit per type its row lists: a few types with wide rows are charged for the
+            // names that are copied and sorted, not for the number of records alone. Only the
+            // row the lookup answers with is counted, as only that row is read.
+            let (table, index) = self.type_table(id == crate::facts::TYPE_SUPERTYPES);
+            Some(index.values().map(|&row| 1 + table[row].1.len()).sum())
+        } else if id == crate::facts::ANALYSIS_SCOPE
+            || id == crate::facts::ANALYSIS_ARTIFACT
+            || id == crate::facts::METHOD_ANALYSIS_GAP
+            || id == crate::facts::CLASS_ANALYSIS_GAP
+            || id == crate::facts::METHOD_BODY_GAP
+            || id == crate::facts::DUPLICATE_CLASS
+        {
+            // Evidence that does not read builds nothing here; `fact_family` reports it.
+            let evidence = self
+                .completeness()
+                .ok()
+                .flatten()
+                .map(|index| &index.evidence);
+            Some(match evidence {
+                // The gaps of the attested domain are among the listed methods: no more than
+                // these are built, and fewer when some are outside the domain.
+                Some(evidence)
+                    if id == crate::facts::METHOD_ANALYSIS_GAP
+                        || id == crate::facts::METHOD_BODY_GAP =>
+                {
+                    evidence.methods.len()
+                }
+                Some(evidence) if id == crate::facts::ANALYSIS_ARTIFACT => evidence.artifacts.len(),
+                // The listed classes are among the recorded ones: every recorded class is
+                // looked at, and a record is built for each that is not ANALYZED.
+                Some(evidence) if id == crate::facts::CLASS_ANALYSIS_GAP => evidence.classes.len(),
+                Some(evidence) if id == crate::facts::DUPLICATE_CLASS => {
+                    evidence.duplicate_classes.count
+                }
+                Some(_) => 1,
+                None => 0,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Prepare a stored inventory on a query's first use. Method-body coverage also reads its
+    /// stored statement. Cancellation leaves the cache available for a later retry.
+    pub fn prepare_fact_inventory(
+        &self,
+        identity: &crate::facts::wire::FactIdentity,
+        check: &mut dyn FnMut(FactReadStep) -> Result<(), crate::facts::FactError>,
+    ) -> Result<(), crate::facts::FactError> {
+        let id = (
+            identity.namespace.as_str(),
+            identity.name.as_str(),
+            identity.version,
+        );
+        if id == crate::facts::METHOD_BODY_GAP || !crate::facts::DERIVED_DEFINITIONS.contains(&id) {
+            self.read_fact_inventory(check)?;
+        }
+        Ok(())
+    }
+
+    fn read_fact_inventory(
+        &self,
+        check: &mut dyn FnMut(FactReadStep) -> Result<(), crate::facts::FactError>,
+    ) -> Result<Option<&crate::facts::wire::FactInventory>, crate::facts::FactError> {
+        let Some(bytes) = self.metadata.fact_inventory.as_deref() else {
+            return Ok(None);
+        };
+        if self.facts.get().is_none() {
+            let _initializer = loop {
+                check(FactReadStep::Waiting)?;
+                if let Some(guard) = self
+                    .facts_initializer
+                    .try_lock_for(std::time::Duration::from_millis(1))
+                {
+                    break guard;
+                }
+            };
+            if self.facts.get().is_none() {
+                let parsed =
+                    crate::facts::parse_checked(bytes, &|id| self.node(id).is_some(), &mut || {
+                        check(FactReadStep::Work)
+                    });
+                if matches!(parsed, Err(crate::facts::FactError::Interrupted)) {
+                    return Err(crate::facts::FactError::Interrupted);
+                }
+                let _ = self.facts.set(parsed);
+            }
+        }
+        self.facts
+            .get()
+            .expect("stored inventory was initialized")
+            .as_ref()
+            .map(Some)
+            .map_err(Clone::clone)
+    }
+
+    /// The definition of `identity` in this snapshot, its roles and what it depends on,
+    /// without building or decoding a record: what a reader needs to compare definitions
+    /// across graphs and to name the key a record reference holds. `None` when the graph
+    /// neither derives nor stores the definition. A stored inventory is checked on its first
+    /// use here as it is by [`Graph::fact_family`].
+    #[allow(clippy::type_complexity)]
+    pub fn fact_definition(
+        &self,
+        identity: &crate::facts::wire::FactIdentity,
+    ) -> Result<
+        Option<(
+            Vec<crate::facts::wire::FactRole>,
+            Vec<crate::facts::wire::FactIdentity>,
+        )>,
+        crate::facts::FactError,
+    > {
+        if let Some(derived) = crate::facts::definition(None, identity) {
+            return Ok(Some(derived));
+        }
+        if (
+            identity.namespace.as_str(),
+            identity.name.as_str(),
+            identity.version,
+        ) == crate::facts::METHOD_GAP_ENUMERATION
+        {
+            return Ok(self
+                .fact_family(identity)?
+                .map(|family| (family.roles.clone(), family.dependencies.clone())));
+        }
+        let Some(inventory) = self.read_fact_inventory(&mut |_| Ok(()))? else {
+            return Ok(None);
+        };
+        Ok(crate::facts::definition(Some(inventory), identity))
+    }
+
+    /// Select a fact family by definition identity within this snapshot. A missing family
+    /// remains absent; a declared family with no records is still present.
+    pub fn fact_family(
+        &self,
+        identity: &crate::facts::wire::FactIdentity,
+    ) -> Result<Option<std::borrow::Cow<'_, crate::facts::wire::FactFamily>>, crate::facts::FactError>
+    {
+        self.fact_family_checked(identity, &mut |_| Ok(()))
+    }
+
+    /// Select a family with cooperative checks during first-use validation and value conversion.
+    pub fn fact_family_checked(
+        &self,
+        identity: &crate::facts::wire::FactIdentity,
+        check: &mut dyn FnMut(FactReadStep) -> Result<(), crate::facts::FactError>,
+    ) -> Result<Option<std::borrow::Cow<'_, crate::facts::wire::FactFamily>>, crate::facts::FactError>
+    {
+        // The definitions this reader derives from the metadata (`schema/fact-definitions.txt`),
+        // each from the section every other reader of that metadata answers from.
+        let id = (
+            identity.namespace.as_str(),
+            identity.name.as_str(),
+            identity.version,
+        );
+        if id == crate::facts::ENUM_DECLARATION {
+            return crate::facts::enum_family(
+                self,
+                self.metadata.enum_index.values().map(|&index| {
+                    let (key, values) = &self.metadata.enum_values[index];
+                    (self.str(*key), values.as_slice())
+                }),
+                &mut || check(FactReadStep::Work),
+            )
+            .map(|family| Some(std::borrow::Cow::Owned(family)));
+        }
+        if id == crate::facts::CLASS_ORIGIN {
+            let origins = self.metadata.class_origin_index.iter();
+            let family = crate::facts::class_origin_family(
+                origins.map(|(&class, &origin)| (self.str(class), self.str(origin))),
+            );
+            return Ok(Some(std::borrow::Cow::Owned(family)));
+        }
+        if id == crate::facts::ARTIFACT_DEPENDENCY {
+            let dependencies = self.metadata.artifact_dependencies.iter();
+            let family = crate::facts::artifact_dependency_family(dependencies.flat_map(
+                |(from, targets)| {
+                    targets
+                        .iter()
+                        .map(|&(to, weight)| (self.str(*from), self.str(to), weight))
+                },
+            ));
+            return Ok(Some(std::borrow::Cow::Owned(family)));
+        }
+        if id == crate::facts::SYNTHETIC_IDENTITY {
+            // Decoded here and nowhere else: the load copied the entries without reading them.
+            let (entries, _) = self
+                .metadata
+                .synthetic_identities
+                .as_chunks::<{ crate::metadata::SYNTHETIC_IDENTITY_ENTRY }>();
+            let entries = entries
+                .iter()
+                .map(|entry| {
+                    let member = u32::from_be_bytes([entry[0], entry[1], entry[2], entry[3]]);
+                    ((member as usize) < self.strings.len())
+                        .then(|| (self.str(member), &entry[4..]))
+                        .ok_or_else(|| {
+                            crate::facts::FactError::Invalid(format!(
+                                "synthetic identity names string {member}, which graph.strings does not hold"
+                            ))
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let family = crate::facts::synthetic_identity_family(entries.into_iter());
+            return Ok(Some(std::borrow::Cow::Owned(family)));
+        }
+        if id == crate::facts::TYPE_SUPERTYPES || id == crate::facts::TYPE_SUBTYPES {
+            // Each hierarchy table as the load already holds it, read here and nowhere else for
+            // this: one record per entry, an entry that lists no type included, and no record for
+            // a type the table does not name. Neither table is derived from the other.
+            let supertypes = id == crate::facts::TYPE_SUPERTYPES;
+            let roles = if supertypes {
+                crate::facts::type_supertypes_roles()
+            } else {
+                crate::facts::type_subtypes_roles()
+            };
+            // Through the index: for a type the table lists twice, only the row the lookup
+            // answers with is read, and an earlier row costs nothing here.
+            let (table, index) = self.type_table(supertypes);
+            let entries = index.values().map(|&row| {
+                let (name, related) = &table[row];
+                let related = related.iter().map(|&other| self.str(other)).collect();
+                (self.str(*name), related)
+            });
+            let family = crate::facts::type_relation_family(id, roles, entries);
+            return Ok(Some(std::borrow::Cow::Owned(family)));
+        }
+        if id == crate::facts::ANALYSIS_ARTIFACT {
+            // The evidence the status questions already read holds these; nothing more is read.
+            // A graph without the evidence does not hold the definition. Evidence whose producer
+            // listed no artifact holds it with no record, under unknown coverage: that says
+            // nothing of the input, and is another answer than having no evidence.
+            let Some(index) = self
+                .completeness()
+                .map_err(crate::facts::FactError::Invalid)?
+            else {
+                return Ok(None);
+            };
+            let artifacts = index.evidence.artifacts.iter();
+            let family = crate::facts::analysis_artifact_family(
+                artifacts.map(|(name, role, flag)| (name.as_str(), role.as_str(), *flag)),
+            );
+            return Ok(Some(std::borrow::Cow::Owned(family)));
+        }
+        if id == crate::facts::ANALYSIS_SCOPE || id == crate::facts::METHOD_ANALYSIS_GAP {
+            // From the completeness evidence, read on first use as `analysisStatus` reads it. A
+            // graph without the evidence holds the definition and no record; evidence that is
+            // bound and does not read is an error, as it is for every reader of it.
+            let evidence = self
+                .completeness()
+                .map_err(crate::facts::FactError::Invalid)?
+                .map(|index| &index.evidence);
+            let family = if id == crate::facts::ANALYSIS_SCOPE {
+                crate::facts::analysis_scope_family(evidence.map(|evidence| &evidence.scope))
+            } else {
+                let methods = evidence.into_iter().flat_map(|evidence| &evidence.methods);
+                crate::facts::method_analysis_gap_family(methods.map(
+                    |(identity, (status, message))| {
+                        (identity.as_str(), *status, message.as_deref())
+                    },
+                ))
+            };
+            return Ok(Some(std::borrow::Cow::Owned(family)));
+        }
+        if id == crate::facts::CLASS_ANALYSIS_GAP {
+            // The classes the evidence records as anything but ANALYZED, from the evidence the
+            // status questions already read. A graph without the evidence does not hold the
+            // definition, which is another answer than evidence that records no exception (the
+            // definition with no record, under unknown coverage). Evidence that is bound and
+            // does not read is an error.
+            let Some(index) = self
+                .completeness()
+                .map_err(crate::facts::FactError::Invalid)?
+            else {
+                return Ok(None);
+            };
+            let classes = index.evidence.classes.iter();
+            let family = crate::facts::class_analysis_gap_family(
+                classes
+                    .filter(|(_, (_, status))| *status != crate::completeness::ANALYZED)
+                    .map(|(class, (_, status))| (class.as_str(), *status)),
+            );
+            return Ok(Some(std::borrow::Cow::Owned(family)));
+        }
+        if id == crate::facts::METHOD_BODY_GAP {
+            // Held only by a graph that answers its producer's statement: without it the list of
+            // method exceptions is the producer's record and bounds nothing, so the graph does not
+            // hold this definition at all, which is neither "no gap" nor "unknown coverage".
+            let statement = crate::facts::wire::FactIdentity {
+                namespace: crate::facts::METHOD_GAP_ENUMERATION.0.into(),
+                name: crate::facts::METHOD_GAP_ENUMERATION.1.into(),
+                version: crate::facts::METHOD_GAP_ENUMERATION.2,
+            };
+            if self.fact_family_checked(&statement, check)?.is_none() {
+                return Ok(None);
+            }
+            // A graph that answers the statement binds evidence that reads.
+            let Some(index) = self
+                .completeness()
+                .map_err(crate::facts::FactError::Invalid)?
+            else {
+                return Ok(None);
+            };
+            // In the domain, and so in the bounded list, only when both are shown: the method
+            // inventory holds the method, and the evidence records its class as analysed. A
+            // listed method of an excluded, unexpanded or failed class, or one the graph does not
+            // hold, is left to `method-analysis-gap` and stays outside the claim.
+            let in_domain = |identity: &str| {
+                crate::facts::in_method_gap_domain(
+                    identity,
+                    |identity| index.methods_in_graph.contains(identity),
+                    |class| index.evidence.class_status(class),
+                )
+            };
+            let gaps = index.evidence.methods.iter();
+            let family = crate::facts::method_body_gap_family(
+                gaps.filter(|(identity, _)| in_domain(identity))
+                    .map(|(identity, (status, _))| (identity.as_str(), *status)),
+            )?;
+            return Ok(Some(std::borrow::Cow::Owned(family)));
+        }
+        if id == crate::facts::DUPLICATE_CLASS {
+            // The evidence is read for the status questions without keeping these; that read
+            // found where they are, and only that range of the same mapped bytes is decoded
+            // here. Evidence that is bound and does not read is an error; a graph without it
+            // holds the definition and no record.
+            let section = self
+                .completeness()
+                .map_err(crate::facts::FactError::Invalid)?
+                .map(|index| index.evidence.duplicate_classes);
+            let bound = self
+                .completeness_source
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref);
+            let duplicates = match (section, bound) {
+                (Some(section), Some(bound)) => bound
+                    .duplicate_classes(section)
+                    .map_err(crate::facts::FactError::Invalid)?,
+                _ => Vec::new(),
+            };
+            // Each record refers to the origin this same graph recorded for its class, when it
+            // recorded one that is among the record's sources: one index lookup per class.
+            let family = crate::facts::duplicate_class_family(
+                duplicates
+                    .iter()
+                    .map(|(class, sources)| (class.as_str(), sources.as_slice())),
+                |class| self.class_origin(class),
+            );
+            return Ok(Some(std::borrow::Cow::Owned(family)));
+        }
+        let Some(inventory) = self.read_fact_inventory(check)? else {
+            return Ok(None);
+        };
+        let stored = inventory
+            .families
+            .iter()
+            .find(|family| family.identity.as_ref() == Some(identity));
+        if id == crate::facts::METHOD_GAP_ENUMERATION {
+            // A statement about the completeness evidence, answered only while this graph still
+            // binds the evidence it names and that evidence reads. Otherwise it is withheld: the
+            // graph then makes no statement, as one that never held it.
+            let Some(family) = stored else {
+                return Ok(None);
+            };
+            let evidence = self
+                .completeness()
+                .map_err(crate::facts::FactError::Invalid)?
+                .and(
+                    self.completeness_source
+                        .as_ref()
+                        .ok()
+                        .and_then(Option::as_ref),
+                )
+                .map(crate::completeness::Bound::binding);
+            return Ok(
+                crate::facts::bound_statement(family, evidence).map(std::borrow::Cow::Borrowed)
+            );
+        }
+        Ok(stored.map(std::borrow::Cow::Borrowed))
     }
 
     pub fn enum_values(
@@ -1512,7 +1931,16 @@ fn load_type_index(data: &[u8]) -> Result<(Vec<Vec<NodeId>>, Vec<bool>), GraphEr
         let count = read_i32_at(data, p + 1).max(0) as usize;
         let off = read_i64_at(data, p + 5).max(0) as usize;
         if tag >= TAG_COUNT {
-            continue;
+            // A writer that knows more kinds lists them all; an empty list is no node. Nodes of
+            // a kind this reader cannot decode are not skipped: every count, scan and label
+            // match would answer as if they were not in the graph.
+            if count == 0 {
+                continue;
+            }
+            return Err(GraphError::Integrity(format!(
+                "graph.typeindex lists {count} nodes of tag {tag}, a kind this reader does not know; \
+                 the graph was written by a newer producer"
+            )));
         }
         let end = off + count * 4;
         if end > data.len() {
@@ -1665,6 +2093,76 @@ fn read_int_constant_value(data: &[u8], offset: usize) -> Option<i32> {
 mod int_constant_tests;
 
 #[cfg(test)]
+mod stored_facts_load_tests {
+    use super::Graph;
+    use crate::facts::wire::FactIdentity;
+    use std::path::Path;
+
+    #[test]
+    fn an_unbound_method_gap_statement_has_no_query_definition() {
+        use crate::facts::wire::{FactCoverage, FactFamily, FactInventory};
+        use crate::facts::{method_gap_enumeration_roles, FACT_CONTRACT_VERSION};
+        use prost::Message;
+
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/facts-graph");
+        let mut graph = Graph::load(&path).unwrap();
+        let identity = FactIdentity {
+            namespace: "graphite".to_owned(),
+            name: "method-gap-enumeration".to_owned(),
+            version: 1,
+        };
+        let inventory = FactInventory {
+            contract_version: FACT_CONTRACT_VERSION,
+            families: vec![FactFamily {
+                identity: Some(identity.clone()),
+                roles: method_gap_enumeration_roles(),
+                coverage: FactCoverage::Unknown as i32,
+                ..Default::default()
+            }],
+        };
+        graph.metadata.fact_inventory = Some(inventory.encode_to_vec());
+
+        assert!(graph.fact_family(&identity).unwrap().is_none());
+        assert!(graph.fact_definition(&identity).unwrap().is_none());
+    }
+
+    #[test]
+    fn stored_inventory_is_checked_on_first_use() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/facts-graph");
+        let graph = Graph::load(&path).unwrap();
+        assert!(graph.metadata.fact_inventory.is_some());
+        assert!(graph.facts.get().is_none());
+        assert!(graph.node(1).is_some());
+        assert!(graph.facts.get().is_none());
+
+        let identity = FactIdentity {
+            namespace: "acme.http".to_owned(),
+            name: "request".to_owned(),
+            version: 1,
+        };
+        let mut checks = 0;
+        let aborted = graph.prepare_fact_inventory(&identity, &mut |_| {
+            checks += 1;
+            if checks == 5 {
+                Err(crate::facts::FactError::Interrupted)
+            } else {
+                Ok(())
+            }
+        });
+        assert!(matches!(aborted, Err(crate::facts::FactError::Interrupted)));
+        assert!(graph.facts.get().is_none());
+        assert!(graph.fact_family(&identity).unwrap().is_some());
+        assert!(graph.facts.get().unwrap().is_ok());
+
+        let mut damaged = Graph::load(&path).unwrap();
+        damaged.metadata.fact_inventory = Some(vec![0xff]);
+        assert!(damaged.node(1).is_some());
+        assert!(damaged.facts.get().is_none());
+        assert!(damaged.fact_family(&identity).is_err());
+    }
+}
+
+#[cfg(test)]
 mod declared_key_tests {
     use super::*;
     use crate::node::{NodeKind, TAG_FIELD_NODE, TAG_PARAMETER_NODE, TAG_RETURN_NODE};
@@ -1703,9 +2201,13 @@ mod declared_key_tests {
                 .or_else(|| std::env::var_os("GRAPHITE_TYPES_FIXTURE")),
         ];
         let [Some(v1), Some(v2)] = fixtures else {
-            assert!(std::env::var_os("GRAPHITE_REQUIRE_DUAL_TYPES_FIXTURES").is_none(),
-                "strict interoperability requires GRAPHITE_TYPES_V1_FIXTURE and GRAPHITE_TYPES_FIXTURE");
-            eprintln!("dual_java_wire_versions_directory_and_packed_summaries_match_all_bindings: both Java fixture variables are required; skipped");
+            assert!(
+                std::env::var_os("GRAPHITE_REQUIRE_DUAL_TYPES_FIXTURES").is_none(),
+                "strict interoperability requires GRAPHITE_TYPES_V1_FIXTURE and GRAPHITE_TYPES_FIXTURE"
+            );
+            eprintln!(
+                "dual_java_wire_versions_directory_and_packed_summaries_match_all_bindings: both Java fixture variables are required; skipped"
+            );
             return;
         };
         let root =
@@ -1777,7 +2279,9 @@ mod declared_key_tests {
         }
         drop(graphs);
         std::fs::remove_dir_all(root).unwrap();
-        eprintln!("dual Java GTY01/GTY02 directory+packed complete partitions, partial bindings and legacy mutation PASS");
+        eprintln!(
+            "dual Java GTY01/GTY02 directory+packed complete partitions, partial bindings and legacy mutation PASS"
+        );
     }
 
     fn encode_summary(
@@ -1924,7 +2428,9 @@ mod declared_key_tests {
                 std::env::var_os("GRAPHITE_REQUIRE_ALL_TYPES_FIXTURES").is_none(),
                 "the fixture writer persists graph.declared-keys"
             );
-            eprintln!("persisted_key_summary_answers_before_the_table_is_read_and_agrees_with_it: fixture without a summary; skipped");
+            eprintln!(
+                "persisted_key_summary_answers_before_the_table_is_read_and_agrees_with_it: fixture without a summary; skipped"
+            );
             return;
         }
         let before = partitions(&graph);

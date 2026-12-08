@@ -1,0 +1,54 @@
+# The edge label: one byte per arc of graph.labels, and what it means. The one definition of the
+# five edge families, their kinds, the names a query uses for them and the two bit layouts.
+# generate.py writes from it the kind tables and layout constants of the Rust reader and
+# importer, the relationship type names the Rust engine resolves, the label constants of the
+# JVM codec and the Graph IR importer's kind mappings. The codecs and matchers themselves stay
+# written by hand and use those constants.
+#
+#   layout <node format> family_bits=<n> kind_shift=<n> kind_bits=<n> virtual_bit=<n> dynamic_bit=<n>
+#       where a label of that node format keeps its family (the low bits), its kind and, for a
+#       call, its two flags.
+#   family <number> <Name> <type> [<alias>...]
+#       the family's number in the label, the relationship type `type(r)` answers and a pattern
+#       may name, and further names a pattern may use. A family without a `kinds` line is the
+#       call, whose label holds the two flags.
+#   kinds <Name> <ENUM> <KIND>[=<type>]...
+#       the family's kinds in label order (a kind's number is its position), and the enum that
+#       names them in the Kotlin model and in the Graph IR alike. `=<type>` gives a kind a
+#       relationship type of its own: `type(r)` answers it, and the family's type then only
+#       selects the whole family in a pattern.
+#   ir <Name> <what>...
+#       what the Graph IR importer calls an entry of the family without a kind, in its error
+#       ("IR <what> has no kind"). It reads each IR kind as the model's kind of the same name.
+#   absent interchange <Name>
+#       the JSON interchange does not carry the family, stated rather than left out.
+#
+# A label no writer produces (a family number past the last, a kind number past a family's last
+# kind) is read differently by the two readers, and always was. The Rust reader reads such a
+# family number as the last family, gives such a kind no name, and answers the family's type
+# for it. The JVM reader refuses both. Neither reading is generated, and neither is to be
+# changed without a decision.
+
+layout 2 family_bits=2 kind_shift=2 kind_bits=4 virtual_bit=6 dynamic_bit=7
+layout 3 family_bits=3 kind_shift=3 kind_bits=4 virtual_bit=3 dynamic_bit=4
+
+family 0 DataFlow DATAFLOW DATA_FLOW
+kinds DataFlow DataFlowKind ASSIGN PARAMETER_PASS RETURN_VALUE FIELD_STORE FIELD_LOAD ARRAY_STORE ARRAY_LOAD CAST PHI
+ir DataFlow data-flow edge
+
+family 1 Call CALL
+
+family 2 Type TYPE
+kinds Type TypeRelation EXTENDS IMPLEMENTS
+ir Type type relation
+
+family 3 ControlFlow CONTROL_FLOW CONTROLFLOW
+kinds ControlFlow ControlFlowKind SEQUENTIAL BRANCH_TRUE BRANCH_FALSE SWITCH_CASE SWITCH_DEFAULT EXCEPTION RETURN
+ir ControlFlow control-flow edge
+
+family 4 Resource RESOURCE
+kinds Resource ResourceRelation OPENS=RESOURCE_OPEN LOADS=RESOURCE_LOAD BUNDLE_CANDIDATE=RESOURCE_BUNDLE_CANDIDATE LOOKUP=RESOURCE_LOOKUP ENUMERATES=RESOURCE_KEYS
+ir Resource resource edge
+
+# No producer of the interchange emits a resource edge.
+absent interchange Resource

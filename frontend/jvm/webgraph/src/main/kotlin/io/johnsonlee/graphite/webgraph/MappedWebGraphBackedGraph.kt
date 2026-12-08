@@ -3,6 +3,7 @@ package io.johnsonlee.graphite.webgraph
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.graph.EnumValueIndexSource
+import io.johnsonlee.graphite.graph.FactInventorySource
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.GraphWorkConsumer
 import io.johnsonlee.graphite.graph.MethodMetadataScanConsumer
@@ -28,6 +29,11 @@ import java.io.Closeable
 internal class MappedWebGraphBackedGraph private constructor(internal val context: MappedGraphContext) :
     Graph by context.graphCapabilities,
     EnumValueIndexSource by context.graphCapabilities,
+    FactInventorySource by context.graphCapabilities,
+    // The facade delegates `Graph` member by member, so a capability its processor has is one it must name itself.
+    io.johnsonlee.graphite.graph.TypeHierarchyEntrySource by context.graphCapabilities,
+    io.johnsonlee.graphite.ir.CheckedFactInventorySource by context.graphCapabilities,
+    io.johnsonlee.graphite.graph.MethodGapAttestationSource by MappedProducerStatement(context),
     NodePropertyTextCandidates by context.nodeCapabilities,
     NodeIdCandidateLookup by context.nodeCapabilities,
     StringPropertyLookupOrder by context.nodeCapabilities,
@@ -43,7 +49,10 @@ internal class MappedWebGraphBackedGraph private constructor(internal val contex
     WorkAwareStreamingStringPropertyProjection by context.projectionCapabilities,
     StringPropertyDisjunctionDistinctProjection by context.projectionCapabilities,
     ReleasableStringPropertyDisjunctionCache by context.cacheCapabilities,
+    ImportSourceCarrier,
     Closeable {
+    override var importHeader: String? = null
+
     internal constructor(
         nodes: MappedNodeStorage,
         edges: MappedEdgeStorage,

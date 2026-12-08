@@ -3,15 +3,49 @@ package io.johnsonlee.graphite.webgraph
 import io.johnsonlee.graphite.core.BranchScope
 import io.johnsonlee.graphite.core.LocalDefinition
 import io.johnsonlee.graphite.core.NodeId
+import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.graph.AnalysisCompleteness
 import io.johnsonlee.graphite.graph.ClassOverview
 import io.johnsonlee.graphite.graph.DeclaredTypeBinding
 import io.johnsonlee.graphite.graph.DeclaredTypeTable
 import io.johnsonlee.graphite.graph.EnumValueIndexSource
+import io.johnsonlee.graphite.graph.FactInventorySource
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.GraphWorkBatchConsumer
+import io.johnsonlee.graphite.graph.TypeHierarchyEntrySource
+import io.johnsonlee.graphite.ir.CheckedFactInventorySource
+import io.johnsonlee.graphite.ir.FactInventories
+import io.johnsonlee.graphite.ir.v1.FactInventory
 import io.johnsonlee.graphite.input.ResourceAccessor
 
-internal abstract class MappedGraphMetadataProcessor(protected val context: MappedGraphContext) : Graph, EnumValueIndexSource {
+/**
+ * What a mapped graph answers as [io.johnsonlee.graphite.graph.MethodGapAttestationSource]: whether its inventory holds the
+ * statement about the evidence the graph binds. Only a save asks, and it reads the metadata anyway.
+ */
+internal class MappedProducerStatement(private val context: MappedGraphContext) :
+    io.johnsonlee.graphite.graph.MethodGapAttestationSource {
+    override fun methodGapsEnumerated(): Boolean =
+        io.johnsonlee.graphite.ir.MethodGapEnumeration.names(context.factInventoryBytes()) { context.evidenceBinding?.invoke() }
+}
+
+@Suppress("TooManyFunctions")
+internal abstract class MappedGraphMetadataProcessor(protected val context: MappedGraphContext) :
+    Graph, EnumValueIndexSource, FactInventorySource, CheckedFactInventorySource, TypeHierarchyEntrySource {
+    // Read with the metadata, on first use: a graph without an inventory, and a query that asks for none, pay nothing.
+    override fun factInventory(): ByteArray? = context.factInventoryBytes()?.copyOf()
+
+    // Check the inventory against this graph's nodes when a query first needs it.
+    private val checkedFacts = CheckedFactInventoryCache { work ->
+        context.factInventoryBytes()?.let { bytes -> FactInventories.parse(bytes, work) { id -> node(NodeId(id)) != null } }
+    }
+
+    // What the graph answers: the checked inventory, less a statement about evidence the graph does not bind. The bytes
+    // above stay what the file holds.
+    override fun checkedFactInventory(): FactInventory? = checkedFactInventory(null)
+
+    override fun checkedFactInventory(work: GraphWorkBatchConsumer?): FactInventory? =
+        checkedFacts.get(work)?.let { io.johnsonlee.graphite.ir.MethodGapEnumeration.projected(it) { context.evidenceBinding?.invoke() } }
+
     override val resources: ResourceAccessor
         get() = context.resources
 
@@ -49,4 +83,8 @@ internal abstract class MappedGraphMetadataProcessor(protected val context: Mapp
     override fun branchScopesFor(conditionNodeId: NodeId): Sequence<BranchScope> = context.branchScopesFor(conditionNodeId)
 
     override fun typeHierarchyTypes(): Set<String> = context.typeHierarchyTypes()
+
+    override fun supertypeEntry(typeName: String): Set<TypeDescriptor>? = context.metadata.value.supertypes[typeName]
+
+    override fun subtypeEntry(typeName: String): Set<TypeDescriptor>? = context.metadata.value.subtypes[typeName]
 }

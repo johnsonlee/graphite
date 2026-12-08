@@ -70,6 +70,18 @@ public final class Emitter {
         return result
     }()
 
+    /// The index's own identity and position of each call, recorded beside the call sites, or
+    /// nil for a stream that carries none (and so stays IR schema version 1).
+    private var occurrences: CallOccurrenceFacts?
+
+    /// Has the emitter record, beside each call site, what the index says of the call
+    /// (``CallOccurrenceFacts``), with locations relative to `projectRoot` where the build has
+    /// one. The writer's header must have declared ``irExtendedSchemaVersion``. An emitter that
+    /// is never told to records none, and its stream is the version-1 stream it always was.
+    func recordCallOccurrences(projectRoot: String?) {
+        occurrences = CallOccurrenceFacts(projectRoot: projectRoot)
+    }
+
     public init(writer: IRWriter, model: IndexModel, facts: [String: SyntaxFacts], demangled: [String: String]) {
         self.writer = writer
         self.model = model
@@ -121,6 +133,7 @@ public final class Emitter {
             }
             resourceOmissions += omissions
         }
+        if let inventory = occurrences?.inventory() { try writer.setFacts(inventory) }
         try writer.finish()
         summary.nodes = writer.nodeCount
         summary.edges = writer.edgeCount
@@ -568,7 +581,8 @@ public final class Emitter {
             let callerUSR = call.caller?.usr
             let flow = callerUSR.flatMap { functionFlows[$0]?.calls[call.position] }
             var arguments: [UInt32] = []
-            if let syntax = facts[call.position.path]?.calls[call.position] {
+            let syntax = facts[call.position.path]?.calls[call.position]
+            if let syntax {
                 let literals = Dictionary(uniqueKeysWithValues: syntax.literals.map { ($0.index, $0.value) })
                 for (index, text) in syntax.arguments.enumerated() {
                     if let literal = literals[index] {
@@ -594,6 +608,7 @@ public final class Emitter {
             site.line = Int32(call.position.line)
             site.arguments = arguments
             let id = try writer.addNode(.callSite(site))
+            occurrences?.record(callSite: id, call: call, explicitArguments: syntax.map { _ in arguments })
             if call.isDynamic, let gap = dispatchGap(of: call.callee) {
                 writer.addCallSiteGap(callSite: id, gap: gap)
             }

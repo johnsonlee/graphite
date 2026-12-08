@@ -12,11 +12,6 @@ internal const val GRAPH_ID_PROPERTY = "graphId"
 internal const val ELEMENT_ID_PROPERTY = "elementId"
 internal const val QUALIFIED_ID_PROPERTY = "qualifiedId"
 internal const val METHOD_LABEL = "Method"
-internal const val METHOD_SIGNATURE_PROPERTY = "signature"
-internal const val METHOD_CLASS_PROPERTY = "class"
-internal const val METHOD_NAME_PROPERTY = "name"
-internal const val METHOD_PARAMETER_TYPES_PROPERTY = "parameter_types"
-internal const val METHOD_RETURN_TYPE_PROPERTY = "return_type"
 
 /**
  * A graph participating in a cross-graph query.
@@ -34,28 +29,18 @@ internal data class MethodValue(
     val method: MethodDescriptor,
     val graph: Graph? = null
 ) {
-    fun property(name: String): Any? = when (name) {
-        METHOD_SIGNATURE_PROPERTY -> method.signature
-        METHOD_CLASS_PROPERTY -> method.declaringClass.className
-        METHOD_NAME_PROPERTY -> method.name
-        METHOD_PARAMETER_TYPES_PROPERTY -> method.parameterTypes.map { it.className }
-        METHOD_RETURN_TYPE_PROPERTY -> method.returnType.className
-        GRAPH_ID_PROPERTY -> graphId
-        else -> DeclaredTypeProperties.methodProperty(method, name, graph)
-    }
+    // What a query sees of a declaration is stated once (`schema/projection.txt`, the `method` line): its own properties,
+    // which are never null, then those the declared-type table answers for it.
+    fun property(name: String): Any? =
+        methodRecordProperty(method, name)
+            ?: if (name == GRAPH_ID_PROPERTY) graphId else DeclaredTypeProperties.methodProperty(method, name, graph)
 
     override fun equals(other: Any?): Boolean =
         other is MethodValue && graphId == other.graphId && method == other.method
 
     override fun hashCode(): Int = 31 * (graphId?.hashCode() ?: 0) + method.hashCode()
 
-    fun properties(): Map<String, Any?> = linkedMapOf<String, Any?>(
-        METHOD_SIGNATURE_PROPERTY to method.signature,
-        METHOD_CLASS_PROPERTY to method.declaringClass.className,
-        METHOD_NAME_PROPERTY to method.name,
-        METHOD_PARAMETER_TYPES_PROPERTY to method.parameterTypes.map { it.className },
-        METHOD_RETURN_TYPE_PROPERTY to method.returnType.className
-    ).apply {
+    fun properties(): Map<String, Any?> = methodRecordProperties(method).apply {
         putAll(DeclaredTypeProperties.methodProperties(method, graph))
         if (graphId != null) put(GRAPH_ID_PROPERTY, graphId)
     }

@@ -1,4 +1,4 @@
-// Graphite Graph IR, schema version 1.
+// Graphite Graph IR.
 //
 // What a language frontend hands to the backend: the program graph as the JVM frontend's
 // core model expresses it today (nodes, edges, methods, type relations, annotations,
@@ -18,10 +18,21 @@
 // are described inline by `TypeRef` / `MethodRef` / `FieldRef` and carry string ids.
 //
 // Compatibility. Fields are only ever added; a reader ignores unknown fields; a header
-// whose `schema_version` a reader does not know is refused.
+// whose `schema_version` a reader does not know is refused. A field a reader may ignore
+// without changing what the saved graph answers (the completeness evidence: absent reads
+// as "not recorded") is added within a version. What a reader may not ignore comes with a
+// new version, and a stream that holds any of it declares that version: a reader that
+// predates it refuses the header instead of saving a graph without what it could not read.
+// A writer declares the new version only for such a stream, so a stream that holds none of
+// it stays version 1, byte for byte, for every reader; a reader takes a version-2 stream
+// that holds none of it as what it holds.
+// Version 2 adds the `ClassConstant` node, a call site's `ordinal` and `origin`, and the
+// fact inventory (`Chunk.facts`).
 syntax = "proto3";
 
 package graphite.ir.v1;
+
+import "graphite_facts.proto";
 
 option java_package = "io.johnsonlee.graphite.ir.v1";
 option java_multiple_files = true;
@@ -40,12 +51,15 @@ message Chunk {
     ClassOriginBatch class_origins = 7;
     EnumValueBatch enum_values = 8;
     ArtifactDependencyBatch artifact_dependencies = 9;
+    // Schema version 2. Families of facts nothing above models (graphite_facts.proto); at
+    // most one such chunk.
+    FactInventory facts = 10;
     Trailer trailer = 15;
   }
 }
 
 message Header {
-  // Always 1 for this file.
+  // 1, or 2 when the stream holds what version 2 added (see Compatibility above).
   uint32 schema_version = 1;
   // The source language: "jvm", "swift", "objc", "typescript", ...
   string language = 2;
@@ -217,6 +231,7 @@ message Node {
     ResourceValue resource_value = 15;
     CallSite call_site = 16;
     Annotation annotation = 17;
+    ClassConstant class_constant = 18;
   }
 }
 
@@ -228,6 +243,8 @@ message BooleanConstant { bool value = 1; }
 // `value` is a string id.
 message StringConstant { uint32 value = 1; }
 message NullConstant {}
+// The string-table id of the exact type descriptor named by the literal. Requires IR 2.
+message ClassConstant { uint32 value = 1; }
 
 message EnumConstant {
   TypeRef enum_type = 1;
@@ -287,6 +304,10 @@ message CallSite {
   optional int32 line = 3;
   optional uint32 receiver = 4;
   repeated uint32 arguments = 5;
+  // A zero-based bytecode occurrence, or a negative ordinal for a derived site. Requires IR 2.
+  optional int32 ordinal = 6;
+  // The node id of the call site from which this one was derived. Requires IR 2.
+  optional uint32 origin = 7;
 }
 
 // Metadata attached to a class or one of its members: `name` is the annotation's

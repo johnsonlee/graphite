@@ -15,11 +15,12 @@ import io.johnsonlee.graphite.graph.MethodTypes
 
 private const val GENERIC_TYPE_PROPERTY = "generic_type"
 private const val TYPE_INFO_PROPERTY = "type_info"
-private const val GENERIC_PARAMETER_TYPES_PROPERTY = "generic_parameter_types"
-private const val PARAMETER_TYPE_INFO_PROPERTY = "parameter_type_info"
-private const val TYPE_PARAMETERS_PROPERTY = "type_parameters"
-private const val GENERIC_RETURN_TYPE_PROPERTY = "generic_return_type"
-private const val RETURN_TYPE_INFO_PROPERTY = "return_type_info"
+// The names of a method declaration's declared-type properties are stated once (`schema/projection.txt`, the `method` line).
+private const val GENERIC_PARAMETER_TYPES_PROPERTY = METHOD_GENERIC_PARAMETER_TYPES_PROPERTY
+private const val PARAMETER_TYPE_INFO_PROPERTY = METHOD_PARAMETER_TYPE_INFO_PROPERTY
+private const val TYPE_PARAMETERS_PROPERTY = METHOD_TYPE_PARAMETERS_PROPERTY
+private const val GENERIC_RETURN_TYPE_PROPERTY = METHOD_GENERIC_RETURN_TYPE_PROPERTY
+private const val RETURN_TYPE_INFO_PROPERTY = METHOD_RETURN_TYPE_INFO_PROPERTY
 private const val RETURN_RENDERED = 0
 private const val PARAMETERS_RENDERED = 1
 private const val RETURN_STRUCTURED = 2
@@ -32,10 +33,7 @@ object DeclaredTypeProperties {
     internal const val KIND_UNRESOLVED = -2
 
     val nodePropertyNames: List<String> = listOf(GENERIC_TYPE_PROPERTY, TYPE_INFO_PROPERTY)
-    val methodPropertyNames: List<String> = listOf(
-        GENERIC_RETURN_TYPE_PROPERTY, GENERIC_PARAMETER_TYPES_PROPERTY, RETURN_TYPE_INFO_PROPERTY,
-        PARAMETER_TYPE_INFO_PROPERTY, TYPE_PARAMETERS_PROPERTY
-    )
+    val methodPropertyNames: List<String> = METHOD_DECLARED_PROPERTIES
 
     // Asked for every property read of every node: the instance check first, then two
     // comparisons, not a list search.

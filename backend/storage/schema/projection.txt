@@ -1,0 +1,99 @@
+# The public projection of the node kinds of node-records.txt: the one definition of what a
+# query sees of a record. Labels, the names a pattern may use, and each kind's properties.
+#
+# generate.py, beside this file, writes both engines' mappings from it: the Rust engine's
+# property reads, property maps, labels and label lookup (props_generated.rs, included by
+# props.rs) and the Kotlin engine's (GeneratedNodeProjection.kt). A property added here is
+# answered by both; a kind added to node-records.txt without lines here does not generate.
+# Each engine's test suite holds its generated mapping to expectations written out by hand
+# (props_tests.rs, NodeProjectionContractTest.kt), so the generator is checked, not trusted.
+#
+#   labels <Kind> <label>...     what labels(n) answers, in this order. A pattern may name any
+#                                of them, in any letter case. The lines' own order is the order
+#                                the Kotlin engine lists its kinds in.
+#   alias <Kind> <name>...       further names a pattern may use for the kind
+#   group <label> <name>...      further names a pattern may use for a label several kinds share
+#   project <Kind> <property>=<source>[:<flag>]...
+#                                the kind's properties, in the order keys(n) and properties(n)
+#                                list them, after `id`
+#
+# A source is a field of the kind's record (node-records.txt), read as its encoding says: a
+# number, a boolean, a string, a tagged value; an optional field is null when absent. Or:
+#
+#   <method field>.class .name .signature .descriptor     parts of a method
+#   <values field>.first         the first value, null for none
+#   <pairs field>.text           the pairs as text, `{k=v, k2=v2}`
+#   <pairs field>.entries        each pair is a property of its own name (the property is `*`),
+#                                after the kind's own; a name the kind has itself wins a read
+#   null                         always null
+#   @declared                    answered by the declared-type table (graph.types) when the
+#                                graph has one for the node; never listed by the record
+#
+# Flags:
+#   detail      left out of the map `RETURN n` shows; keys(n), properties(n) and a read by
+#               name still answer it
+#   unlisted    answered when read by name; not in keys(n), properties(n) or `RETURN n`
+#
+# Every kind also answers `id` (the node id) and, where it has no property of that name,
+# `type` (the class name of the JVM model, `model` in node-records.txt).
+#
+#   method <namespace> <name> <version> <property>=<source>...
+#                                what a query sees of a method declaration (the `Method` label). A
+#                                declaration is an entry of the graph's metadata, not a node record:
+#                                every method the graph holds has one, called or not, and a pattern
+#                                enumerates them one at a time. What a declaration is, is stated once,
+#                                as the definition this line names (fact-definitions.txt, marked
+#                                `specialized`). A source is a role of that definition, `signature`
+#                                (a rendering of its class, name and parameter types) or @declared,
+#                                the declaration's own first; the parts are those a method field of a
+#                                node kind has. This line is the order keys(m) and properties(m) list
+#                                them in; a property answered by the declared-type table is listed
+#                                when the graph has the table's entry for the method. The definition's
+#                                key (class, name, descriptor) is the declaration's `elementId`; the
+#                                descriptor is not a property.
+
+labels CallSite CallSiteNode
+labels IntConstant IntConstant Constant
+labels StringConstant StringConstant Constant
+labels LongConstant LongConstant Constant
+labels FloatConstant FloatConstant Constant
+labels DoubleConstant DoubleConstant Constant
+labels BooleanConstant BooleanConstant Constant
+labels NullConstant NullConstant Constant
+labels EnumConstant EnumConstant Constant
+labels ClassConstant ClassConstant Constant
+labels LocalVariable LocalVariable
+labels Field FieldNode
+labels Parameter ParameterNode
+labels Return ReturnNode
+labels ResourceFile ResourceFileNode ResourceFile
+labels ResourceValue ResourceValueNode ResourceValue Resource
+labels Annotation AnnotationNode Annotation
+
+alias CallSite CallSite
+alias LocalVariable Local
+alias Field Field
+alias Parameter Parameter
+alias Return Return
+
+group Constant ConstantNode
+
+project CallSite callee_class=callee.class callee_name=callee.name callee_signature=callee.signature:detail callee_descriptor=callee.descriptor:detail caller_class=caller.class caller_name=caller.name caller_signature=caller.signature:detail caller_descriptor=caller.descriptor:detail line=line ordinal=ordinal
+project IntConstant value=value
+project StringConstant value=value
+project LongConstant value=value
+project FloatConstant value=value
+project DoubleConstant value=value
+project BooleanConstant value=value
+project NullConstant value=null
+project EnumConstant value=args.first name=name enum_type=enum_type
+project ClassConstant value=value
+project LocalVariable name=name type=type method=method.signature:detail
+project Field name=name type=type class=class static=is_static generic_type=@declared type_info=@declared
+project Parameter index=index type=type method=method.signature generic_type=@declared type_info=@declared
+project Return method=method.signature actual_type=actual_type generic_type=@declared type_info=@declared
+project ResourceFile path=path source=source format=format profile=profile
+project ResourceValue path=path key=key value=value format=format profile=profile
+project Annotation name=name class=class member=member values=values.text:unlisted *=values.entries
+
+method graphite method-declaration 1 signature=signature class=class name=name parameter_types=parameter_types return_type=return_type generic_return_type=@declared generic_parameter_types=@declared return_type_info=@declared parameter_type_info=@declared type_parameters=@declared

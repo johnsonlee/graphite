@@ -122,6 +122,16 @@ pub trait GraphContext {
         false
     }
 
+    /// Rows of a selected semantic fact family in the active graph sources.
+    fn fact_rows(
+        &self,
+        _identity: &graphite_storage::facts::wire::FactIdentity,
+    ) -> crate::CypherResult<Value> {
+        Err(crate::CypherError::NotImplemented(
+            "facts() requires a persisted graph executor".into(),
+        ))
+    }
+
     /// Cancellation / timeout polling hook; returns Err when cancelled.
     fn check_cancelled(&self) -> crate::CypherResult<()> {
         Ok(())

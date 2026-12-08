@@ -25168,3 +25168,68 @@ Not established: 64 graphs with all six cases, which this host cannot hold, and 
 host under its frozen protocol.
 
 **Decision: kept.**
+
+### Attempt340 — share the grouped aggregate update across entry paths (2026-12-08)
+
+After the universal-schema review fixes, the native release build grew the
+compiled grouped accumulation function and slowed caller rollup and target
+support on both orders of a parent comparison. Put the existing weighted
+aggregate update loop in one non-inlined helper shared by the occupied and
+vacant entry paths. Each state still comes from the same aggregate plan, in
+plan order. The row's provenance and error propagation follow the existing
+entry paths.
+
+**Multi-graph pilot.** Compare the PR review head `de580dd1` and candidate
+`509df67f` on the same 64 persisted JAR graphs from the sealed complex
+workload (16 shards each of Android, Hive, Kotlin compiler and Tika), on
+Linux AArch64. Fresh server per arm, both BA and AB orders,
+six cases at concurrency four, 20 measured requests per case and arm,
+nearest-rank p50 and p95. All 480 measured responses and the setup responses
+matched through complete consumption. All 436 native Cypher unit tests passed.
+
+| Case | BA p50, ms | BA p95, ms | AB p50, ms | AB p95, ms |
+| --- | ---: | ---: | ---: | ---: |
+| `bi-caller-dependency-rollup` | 1909.146 → 1761.053 (-148.092) | 1998.673 → 1829.137 (-169.536) | 1919.523 → 1795.518 (-124.005) | 2002.107 → 1858.493 (-143.615) |
+| `bi-global-target-support` | 2229.897 → 2084.418 (-145.479) | 2290.415 → 2167.154 (-123.261) | 2218.220 → 2107.416 (-110.804) | 2293.379 → 2174.244 (-119.136) |
+| `bi-two-hop-dataflow` | 2416.857 → 2434.840 (+17.983) | 2447.853 → 2478.427 (+30.574) | 2405.504 → 2437.415 (+31.911) | 2455.768 → 2490.431 (+34.662) |
+| `bi-dataflow-degree-histogram` | 4162.056 → 3988.340 (-173.715) | 4260.769 → 4067.500 (-193.269) | 4132.789 → 4017.895 (-114.894) | 4231.364 → 4111.063 (-120.301) |
+| `bi-dependency-co-use` | 2946.967 → 2927.986 (-18.981) | 3050.119 → 2997.786 (-52.333) | 2958.918 → 2964.207 (+5.289) | 3051.927 → 3029.504 (-22.423) |
+| `bi-dataflow-optional-sinks` | 6454.038 → 6414.691 (-39.347) | 6566.014 → 6502.747 (-63.267) | 6410.214 → 6493.735 (+83.521) | 6534.409 → 6589.028 (+54.619) |
+
+| Phase | BA CPU, s | BA peak RSS, MiB | AB CPU, s | AB peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Load to ready | 3.840 → 3.850 (+0.010, +0.260%) | 1138.145 → 1141.125 (+2.980, +0.262%) | 4.060 → 3.800 (-0.260, -6.404%) | 1127.027 → 1132.547 (+5.520, +0.490%) |
+| First use | 18.830 → 18.880 (+0.050, +0.266%) | 9396.789 → 9282.250 (-114.539, -1.219%) | 18.790 → 18.470 (-0.320, -1.703%) | 9308.941 → 9303.676 (-5.266, -0.057%) |
+| Query pressure | 402.890 → 392.010 (-10.880, -2.700%) | 11992.371 → 11872.043 (-120.328, -1.003%) | 400.950 → 396.120 (-4.830, -1.205%) | 11741.703 → 11783.336 (+41.633, +0.355%) |
+
+**Decision: retained as a candidate.** Caller rollup, target support and
+degree histogram improved at both percentiles in both orders. Two-hop
+latency rose in both orders and optional sinks moved in opposite directions.
+Pressure CPU fell and all pilot CPU and RSS comparisons met the 5% ceiling
+relative to the review head. The formal comparison against accepted main
+`b0229d25` uses the full 100-request-per-case protocol in both orders.
+
+**Formal comparison against `b0229d25`.** Both orders completed, with 100
+measured requests per case and arm. All 2,400 measured responses and all
+setup responses matched, and cgroup OOM counters were unchanged.
+
+| Case | BA p50, ms | BA p95, ms | AB p50, ms | AB p95, ms |
+| --- | ---: | ---: | ---: | ---: |
+| `bi-caller-dependency-rollup` | 1856.980 → 1802.136 (-54.844) | 1901.171 → 2132.506 (+231.335) | 1851.240 → 1828.514 (-22.727) | 1895.398 → 1882.438 (-12.959) |
+| `bi-global-target-support` | 2225.227 → 2139.990 (-85.237) | 2296.381 → 2585.572 (+289.191) | 2213.441 → 2182.867 (-30.574) | 2292.239 → 2249.534 (-42.705) |
+| `bi-two-hop-dataflow` | 2665.514 → 2462.675 (-202.840) | 2802.431 → 3130.572 (+328.141) | 2646.925 → 2445.157 (-201.768) | 2691.757 → 2480.412 (-211.346) |
+| `bi-dataflow-degree-histogram` | 4293.576 → 4149.931 (-143.645) | 4450.691 → 5192.566 (+741.875) | 4256.622 → 4210.801 (-45.821) | 4352.735 → 4299.387 (-53.349) |
+| `bi-dependency-co-use` | 3163.363 → 3043.287 (-120.076) | 3248.249 → 3613.243 (+364.994) | 3158.504 → 3090.532 (-67.972) | 3247.655 → 3185.485 (-62.170) |
+| `bi-dataflow-optional-sinks` | 6986.172 → 6610.075 (-376.096) | 7143.924 → 8059.715 (+915.791) | 6881.948 → 6713.071 (-168.877) | 7037.557 → 6824.687 (-212.870) |
+
+| Phase | BA CPU, s | BA peak RSS, MiB | AB CPU, s | AB peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Load to ready | 4.100 → 3.690 (-0.410, -10.000%) | 1122.941 → 1133.133 (+10.191, +0.908%) | 3.980 → 3.860 (-0.120, -3.015%) | 1119.438 → 1127.422 (+7.984, +0.713%) |
+| First use | 21.660 → 17.810 (-3.850, -17.775%) | 9243.695 → 9465.570 (+221.875, +2.400%) | 19.920 → 18.860 (-1.060, -5.321%) | 9245.086 → 9317.441 (+72.355, +0.783%) |
+| Query pressure | 2120.150 → 2098.050 (-22.100, -1.042%) | 11951.945 → 12240.543 (+288.598, +2.415%) | 2101.330 → 2045.500 (-55.830, -2.657%) | 12483.363 → 12473.793 (-9.570, -0.077%) |
+
+All resource comparisons met the independent limits. The candidate improved
+all p50 values in both orders, and all p95 values in AB. All six BA p95 values
+increased. The increase was concentrated late in the BA candidate arm and
+its cause has not been established. Retain the candidate for diagnosis and
+further composition. The cumulative latency acceptance remains unresolved.

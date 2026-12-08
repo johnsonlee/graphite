@@ -376,7 +376,7 @@ jobs:
         ASSET="graphite-frontend-apple-${RELEASE_VERSION}-${{ matrix.target }}.tar.gz"
         BIN="frontend/apple/.build/release/graphite-frontend-apple"
         "${BIN}" version
-        "${BIN}" describe | grep -F '"ir_schema": [1]'
+        "${BIN}" describe | grep -F '"ir_schema": [1, 2]'
         mkdir -p release-assets
         tar -czf "release-assets/${ASSET}" -C "$(dirname "${BIN}")" graphite-frontend-apple
         (cd release-assets && shasum -a 256 "${ASSET}" > "${ASSET}.sha256")

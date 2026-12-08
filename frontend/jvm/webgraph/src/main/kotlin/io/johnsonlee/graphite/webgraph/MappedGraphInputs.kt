@@ -30,7 +30,13 @@ internal class MappedGraphDeclarations(
     val declaredTypeTable: Lazy<DeclaredTypeTable> = lazyOf(DeclaredTypeTable.EMPTY),
     val declaredPresence: Lazy<DeclaredPresence?> = lazyOf(null),
     val analysisCompleteness: Lazy<AnalysisCompleteness?> = lazyOf(null)
-)
+) {
+    /**
+     * The binding of the completeness evidence this graph was loaded with ([AnalysisCompletenessStore.Bound.binding]), asked
+     * only when the graph's inventory holds a statement about that evidence: it reads and verifies the evidence.
+     */
+    var evidenceBinding: (() -> String?)? = null
+}
 
 internal class MappedGraphSidecars(
     val metadataFile: File,
@@ -40,7 +46,8 @@ internal class MappedGraphSidecars(
     val resourceAccessor: Lazy<ResourceAccessor>,
     val branchDefinitions: Lazy<PersistedBranchDefinitions> = lazy { PersistedBranchDefinitions.EMPTY },
     val callSiteOrdinals: Lazy<CallSiteOrdinals> = lazy { CallSiteOrdinals.EMPTY },
-    val declarations: MappedGraphDeclarations = MappedGraphDeclarations()
+    val declarations: MappedGraphDeclarations = MappedGraphDeclarations(),
+    val holdsFactInventory: Boolean = false
 )
 
 /**

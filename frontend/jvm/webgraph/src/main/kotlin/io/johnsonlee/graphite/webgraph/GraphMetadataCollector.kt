@@ -14,6 +14,7 @@ import io.johnsonlee.graphite.graph.EnumValueIndexSource
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.MethodPattern
 import io.johnsonlee.graphite.graph.PackedBranchMetadataSource
+import io.johnsonlee.graphite.graph.TypeHierarchyEntrySource
 
 /** Collects the graph metadata sections, using indexes when available and complete scans otherwise. */
 internal class GraphMetadataCollector(private val graph: Graph) {
@@ -29,11 +30,19 @@ internal class GraphMetadataCollector(private val graph: Graph) {
                 collectReferencedTypes()
             }
 
+        // Each table is written as the graph records it: an entry that lists no type stays an entry, and a type without
+        // one gets none. Without that capability, pass the original descriptor to the graph's lookups as before.
+        val hierarchy = graph as? TypeHierarchyEntrySource
         for (type in allTypes) {
-            val sups = graph.supertypes(type).toSet()
-            if (sups.isNotEmpty()) supertypes[type.className] = sups
-            val subs = graph.subtypes(type).toSet()
-            if (subs.isNotEmpty()) subtypes[type.className] = subs
+            if (hierarchy != null) {
+                hierarchy.supertypeEntry(type.className)?.let { supertypes[type.className] = it }
+                hierarchy.subtypeEntry(type.className)?.let { subtypes[type.className] = it }
+            } else {
+                val supers = graph.supertypes(type).toSet()
+                val subs = graph.subtypes(type).toSet()
+                if (supers.isNotEmpty()) supertypes[type.className] = supers
+                if (subs.isNotEmpty()) subtypes[type.className] = subs
+            }
         }
 
         // Collect methods

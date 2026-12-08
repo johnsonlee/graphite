@@ -72,6 +72,23 @@ pub fn call(name: &str, args: &[Value], ctx: &dyn GraphContext) -> CypherResult<
             _ => Value::Null,
         },
         // -- completeness: an absent fact versus one never recorded --------
+        "facts" => {
+            let &[Value::Str(ref namespace), Value::Str(ref name), Value::Int(version)] = args
+            else {
+                return Err(CypherError::runtime(
+                    "facts() expects namespace, name and a positive integer version",
+                ));
+            };
+            let version = u32::try_from(version)
+                .ok()
+                .filter(|&version| version != 0)
+                .ok_or_else(|| CypherError::runtime("facts() expects a positive 32-bit version"))?;
+            ctx.fact_rows(&graphite_storage::facts::wire::FactIdentity {
+                namespace: namespace.to_string(),
+                name: name.to_string(),
+                version,
+            })?
+        }
         "analysisstatus" => ctx.analysis_status(arg(args, 0)?)?,
         "dispatchgap" => ctx.dispatch_gap(arg(args, 0)?)?,
         "graphid" => {
@@ -216,7 +233,7 @@ pub fn call(name: &str, args: &[Value], ctx: &dyn GraphContext) -> CypherResult<
             }
             Value::Method(_) => Value::list(vec![Value::str("Method")]),
             _ if ctx.dialect() == crate::CypherDialect::OpenCypherM23 => {
-                return Err(invalid_conversion(name))
+                return Err(invalid_conversion(name));
             }
             _ => Value::list(vec![]),
         },
@@ -229,7 +246,7 @@ pub fn call(name: &str, args: &[Value], ctx: &dyn GraphContext) -> CypherResult<
                 .unwrap_or(Value::Null),
             Value::Rel(r) => Value::str(ctx.rel_type(*r)),
             _ if ctx.dialect() == crate::CypherDialect::OpenCypherM23 => {
-                return Err(invalid_conversion(name))
+                return Err(invalid_conversion(name));
             }
             _ => Value::Null,
         },

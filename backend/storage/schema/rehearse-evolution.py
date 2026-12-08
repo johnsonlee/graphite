@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A schema evolution, rehearsed for real: one field added, compiled, and round-tripped.
 
-    rehearse-evolution.py [--jvm] [--keep]
+    rehearse-evolution.py [--jvm] [--keep] [--old-reader=<graphite binary>]...
 
 `test_generate.py` shows that one schema line reaches the text of every generated codec.
 This runs it. In a copy of the Rust workspace it
@@ -31,9 +31,23 @@ Rust steps cannot show (review of #229: "evolved Kotlin is not compiled by this 
    is read by the evolved JVM reader in both modes;
 7. reads the graph the evolved JVM writer saved with the evolved Rust reader.
 
+Then the version boundary a later kind would rely on. No kind is added: an existing one is
+moved to a format later than any this tree knows, which proves the boundary and nothing
+about a new kind's meaning. (The class literal's real format, 4, is the tree's own: that
+released readers refuse it is checked against real released binaries, not here.)
+
+8. moves the class literal's kind from format 4 to format 5, one `format` line, and
+   regenerates; the evolved importer writes a graph without a class literal as format 3,
+   byte for byte the header it had, and a graph with one as format 5, and reads both;
+9. for each `--old-reader`, a `graphite` binary that predates format 5 (the tree's own
+   build, a released one, a baseline revision's): it answers the first graph and refuses
+   the second by the file and the version, where skipping the records it cannot decode
+   would have answered "no rows".
+
 The copy lives under the workspace's `target/` so its builds are reused between runs;
 `--keep` leaves the sources in place for inspection.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -66,7 +80,27 @@ JVM_EDITS = [
      "    val index: Int,\n    val type: TypeDescriptor,\n    val method: MethodDescriptor\n) : ValueNode",
      "    val index: Int,\n    val type: TypeDescriptor,\n    val method: MethodDescriptor,\n"
      "    val name: String? = null\n) : ValueNode"),
+    # The Graph IR: the generated importer reads every field of the schema from its message, so the field is one
+    # line of the proto; without it the importer does not compile.
+    ("ir/graphite_ir.proto",
+     "message Parameter {\n  uint32 index = 1;\n  TypeRef type = 2;\n  MethodRef method = 3;\n}",
+     "message Parameter {\n  uint32 index = 1;\n  TypeRef type = 2;\n  MethodRef method = 3;\n"
+     "  optional uint32 name = 4;\n}"),
 ]
+
+# The second rehearsal: the version boundary a kind added after today would rely on. The class literal already has
+# a node format of its own (4); here it is moved to a later one (5) by its `format` line, and nothing else is
+# edited. That exercises the writer's choice of format and the readers' refusal for a format later than any this
+# tree knows, so the tree's own build is an older reader of it; it does not add a kind, and proves nothing about one.
+FORMAT_EDIT = ("backend/storage/schema/node-records.txt", "format 4 16-16\n", "format 5 16-16\n")
+REHEARSED_FORMAT = 5
+KNOWN_KINDS_QUERY = "MATCH (n) RETURN labels(n)[0] AS kind, n.value AS value ORDER BY kind"
+KNOWN_KINDS_ANSWER = {
+    "columns": ["kind", "value"],
+    "rows": [{"kind": "IntConstant", "value": 7}, {"kind": "StringConstant", "value": "seven"}],
+    "rowCount": 2,
+}
+NEWER_KIND_QUERY = "MATCH (c:ClassConstant) RETURN c.value AS value"
 
 IMPORTED = "a_field_added_to_the_schema_is_imported_stored_and_read_back"
 SAVED_BY_JVM = "the_graph_the_evolved_jvm_writer_saved_is_read_by_the_evolved_rust_reader"
@@ -118,6 +152,37 @@ fn the_graph_the_evolved_jvm_writer_saved_is_read_by_the_evolved_rust_reader() {
     assert_eq!(parameter(&loaded, 2), (1, None));
     assert!(matches!(loaded.node(3).unwrap().kind, NodeKind::Return { actual_type: None, .. }));
     println!("read the graph the evolved JVM writer saved");
+}
+'''
+
+FORMAT_TEST = r'''//! Written by backend/storage/schema/rehearse-evolution.py: a kind on a node format of its own.
+use graphite_storage::node::TAG_CLASS_CONSTANT;
+use graphite_storage::Graph;
+use serde_json::json;
+
+fn import(name: &str, nodes: serde_json::Value) -> std::path::PathBuf {
+    let dir = std::path::PathBuf::from(std::env::var_os("GRAPHITE_FORMAT_GRAPHS").unwrap()).join(name);
+    let graph = json!({"version": 1, "methods": [], "edges": [], "nodes": nodes});
+    graphite_storage::interchange::import_json(graph.to_string().as_bytes(), &dir).unwrap();
+    dir
+}
+
+#[test]
+fn a_graph_is_written_as_the_newest_format_among_the_kinds_it_holds() {
+    let known = import("known-kinds", json!([
+        {"id": 0, "kind": "IntConstant", "value": 7},
+        {"id": 1, "kind": "StringConstant", "value": "seven"},
+    ]));
+    let newer = import("newer-kind", json!([
+        {"id": 0, "kind": "IntConstant", "value": 7},
+        {"id": 1, "kind": "ClassConstant", "value": "Lsample/Owner;"},
+    ]));
+    // The writer that knows the later kind writes a graph without one exactly as before.
+    assert_eq!(std::fs::read(known.join("graph.nodedata")).unwrap()[3], 3);
+    assert_eq!(std::fs::read(newer.join("graph.nodedata")).unwrap()[3], 5);
+    // And reads both itself.
+    assert_eq!(Graph::load(&known).unwrap().node_count(), 2);
+    assert_eq!(Graph::load(&newer).unwrap().ids_by_tag(TAG_CLASS_CONSTANT), &[1]);
 }
 '''
 
@@ -177,11 +242,44 @@ def run(argv, **kwargs):
     return done.stdout
 
 
-def cargo(source, env, name, said=""):
-    out = run(["cargo", "test", "--locked", "-p", "graphite-storage", "--test", "evolution_rehearsal", "--", "--exact",
+def cargo(source, env, name, said="", test="evolution_rehearsal"):
+    out = run(["cargo", "test", "--locked", "-p", "graphite-storage", "--test", test, "--", "--exact",
                "--nocapture", name], cwd=source, env=env)
     if "test result: ok. 1 passed" not in out or said not in out:
         sys.exit(f"rehearse-evolution: {name} did not pass\n{out[-4000:]}")
+
+
+def rehearse_format(source, env, graphs, readers):
+    """An existing kind promoted to a node format of its own: the evolved writer names the format only for a graph
+    that holds the kind, and each of `readers` (a `graphite` binary that predates the format) answers the graph
+    without it, row for row, and refuses the graph with it. A refusal is an error exit that names the file and the
+    version; an answer of no rows would be the defect this guards against."""
+    os.makedirs(graphs)
+    edit(source, [FORMAT_EDIT])
+    run([sys.executable, os.path.join(source, "backend/storage/schema/generate.py")])
+    with open(os.path.join(source, "backend/storage/tests/format_rehearsal.rs"), "w", encoding="utf-8") as f:
+        f.write(FORMAT_TEST)
+    cargo(source, dict(env, GRAPHITE_FORMAT_GRAPHS=graphs), "a_graph_is_written_as_the_newest_format_among_the_kinds_it_holds",
+          test="format_rehearsal")
+    known, newer = os.path.join(graphs, "known-kinds"), os.path.join(graphs, "newer-kind")
+    for reader in readers:
+        answered = subprocess.run(
+            [reader, "query", "--format", "json", known, KNOWN_KINDS_QUERY], capture_output=True, text=True)
+        try:
+            answer = json.loads(answered.stdout)
+        except ValueError:
+            answer = None
+        if answered.returncode != 0 or answer != KNOWN_KINDS_ANSWER:
+            sys.exit(f"rehearse-evolution: {reader} did not answer a graph of the kinds it knows, written by the evolved "
+                     f"writer ({answered.returncode})\n{answered.stdout}{answered.stderr}")
+        refused = subprocess.run(
+            [reader, "query", "--format", "json", newer, NEWER_KIND_QUERY], capture_output=True, text=True)
+        said = refused.stdout + refused.stderr
+        if refused.returncode == 0 or "graph.nodedata" not in said or f"version {REHEARSED_FORMAT}" not in said:
+            sys.exit(f"rehearse-evolution: {reader} did not refuse a graph that holds a kind of a format it does not know "
+                     f"({refused.returncode})\n{said}")
+        print(f"rehearse-evolution: {reader} answered the graph of known kinds exactly and refused the newer one: "
+              f"{said.strip().splitlines()[-1]}")
 
 
 def edit(source, edits):
@@ -209,6 +307,10 @@ def clear_sources(source):
 
 def main():
     keep, jvm = "--keep" in sys.argv[1:], "--jvm" in sys.argv[1:]
+    readers = [os.path.abspath(arg.split("=", 1)[1]) for arg in sys.argv[1:] if arg.startswith("--old-reader=")]
+    for reader in readers:
+        if not os.path.isfile(reader):
+            sys.exit(f"rehearse-evolution: no reader at {reader}")
     members = MEMBERS + (JVM_MEMBERS if jvm else [])
     listed = run(["git", "ls-files", "-co", "--exclude-standard", "-z", "--"] + members, cwd=ROOT).split("\0")
     source = os.path.join(WORK, "workspace")
@@ -221,7 +323,7 @@ def main():
             shutil.copy(os.path.join(ROOT, path), target)  # with the mode: gradlew is run from the copy
     # The generator writes the Kotlin codecs too; without --jvm they are not compiled.
     generate = __import__("importlib").import_module("generate")
-    for generated in (generate.WEBGRAPH, generate.SPILL):
+    for generated in (generate.WEBGRAPH, generate.SPILL, generate.KOTLIN_PROJECTION, generate.KOTLIN_IR):
         os.makedirs(os.path.dirname(os.path.join(source, generated)), exist_ok=True)
     edit(source, EDITS + (JVM_EDITS if jvm else []))
     run([sys.executable, os.path.join(source, "backend/storage/schema/generate.py")])
@@ -248,12 +350,15 @@ def main():
             sys.exit(f"rehearse-evolution: the evolved JVM codecs did not round-trip\n{out[-4000:]}")
         cargo(source, dict(env, GRAPHITE_EVOLVED_JVM_GRAPH=saved), SAVED_BY_JVM,
               said="read the graph the evolved JVM writer saved")
+    rehearse_format(source, env, os.path.join(graphs, "formats"), readers)
     if not keep:
         clear_sources(source)
         shutil.rmtree(graphs, ignore_errors=True)
     print("rehearse-evolution: one schema line and two Rust model fields; the evolved record is imported, stored and "
           "read back" + ("; one Kotlin model field: the evolved JVM codecs compile, spill, save and read it, and each "
-                         "language reads the graph the other wrote" if jvm else ""))
+                         "language reads the graph the other wrote" if jvm else "")
+          + "; a kind on a node format of its own is written as that format only where a graph holds it"
+          + (f", and {len(readers)} older reader(s) answered the one graph and refused the other" if readers else ""))
 
 
 if __name__ == "__main__":

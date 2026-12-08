@@ -3,6 +3,7 @@ package io.johnsonlee.graphite.webgraph
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.graph.Graph
 import it.unimi.dsi.fastutil.io.BinIO
+import it.unimi.dsi.io.ByteBufferInputStream
 import it.unimi.dsi.webgraph.BVGraph
 import java.io.BufferedInputStream
 import java.io.DataInputStream
@@ -18,6 +19,12 @@ internal fun graphNotDirectoryMessage(dir: Path): String = "${GraphStore.NOT_A_D
 internal fun readPersistedMetadataMethodCount(metadataFile: Path): Long =
     DataInputStream(BufferedInputStream(metadataFile.toFile().inputStream())).use { dis ->
         readGraphMetadataMethodCount(dis).toLong()
+    }
+
+/** Whether the metadata's header names the format that holds a fact inventory: four bytes, read without the metadata. */
+internal fun metadataHoldsFactInventory(metadataFile: Path): Boolean =
+    DataInputStream(metadataFile.toFile().inputStream()).use { dis ->
+        NodeSerializer.readHeader(dis, NodeSerializer.MAGIC_METADATA) == NodeSerializer.FACT_INVENTORY_METADATA_VERSION
     }
 
 internal fun <T> joinGraphLoad(future: CompletableFuture<T>): T =
@@ -64,6 +71,8 @@ internal fun loadEagerGraph(dir: Path): Graph {
 
     val metadata = loadGraphMetadataWithTrailer(dir, stringTable)
     val classOverview = PersistedClassOverviewProvider(dir, stringTable)::load
+    // One mapping of the evidence for the status questions and for a statement about it; nothing of it is read here.
+    val evidence = AnalysisCompletenessStore.bound(dir)
 
     return WebGraphBackedGraph(
         EagerNodeStorage(nodesById, nodeDataVersion),
@@ -77,7 +86,8 @@ internal fun loadEagerGraph(dir: Path): Graph {
                     dir, metadata, nodeCount, eagerBranchDefinitionNodeTags(nodesById))
             },
             lazy { DeclaredTypeStore.load(dir, stringTable) },
-            AnalysisCompletenessStore.bind(dir).let { bound -> lazy { bound() } }))
+            evidence.evidence)
+            .also { it.evidenceBinding = evidence::binding })
 }
 
 @Suppress("TooGenericExceptionCaught")
@@ -96,6 +106,7 @@ internal fun loadMappedGraph(
     val nodeIndexFuture = CompletableFuture.supplyAsync { readMappedNodeIndex(dir) }
     val labelsFuture = CompletableFuture.supplyAsync { BinIO.loadBytes(dir.resolve(GraphStore.LABELS_FILE).toString()) }
     val methodCountFuture = CompletableFuture.supplyAsync { readPersistedMetadataMethodCount(metadataFile) }
+    val holdsFactInventory = metadataHoldsFactInventory(metadataFile)
     val comparisonFuture = CompletableFuture.supplyAsync { MappedBranchComparisonLookup.load(dir.resolve(GraphStore.COMPARISONS_FILE)) }
 
     val nodeDataPath = dir.resolve(GraphStore.NODE_DATA_FILE)
@@ -113,12 +124,26 @@ internal fun loadMappedGraph(
     val identity = GraphManifest.identity(dir)
     val backward = lazy { loadBackwardGraph(dir, forward, identity) }
     val cumulativeOutdeg = loadCumulativeOutdeg(dir, forward)
-    val metadata = lazy { loadGraphMetadataWithTrailer(dir, stringTable) }
+    // Pin format-4 metadata to this generation without decoding methods, annotations or facts at startup.
+    val mappedMetadata = if (holdsFactInventory) {
+        FileChannel.open(metadataFile, StandardOpenOption.READ).use { ByteBufferInputStream.map(it) }
+    } else {
+        null
+    }
+    val metadata = lazy {
+        if (mappedMetadata == null) {
+            loadGraphMetadataWithTrailer(dir, stringTable)
+        } else {
+            DataInputStream(BufferedInputStream(mappedMetadata.copy())).use { readMetadataWithTrailer(it, stringTable) }
+        }
+    }
     val branchDefinitions = lazy {
         loadPersistedBranchDefinitions(
             dir, metadata.value, nodeCount, mappedBranchDefinitionNodeTags(nodeIndex.nodeOffsets, mappedBuffer))
     }
     val classOverview = PersistedClassOverviewProvider(dir, stringTable)::load
+    // One mapping of the evidence for the status questions and for a statement about it; nothing of it is read here.
+    val evidence = AnalysisCompletenessStore.bound(dir)
 
     val graph =
         MappedWebGraphBackedGraph(
@@ -137,20 +162,20 @@ internal fun loadMappedGraph(
                         // Query-only state: preserve the lazy reads, bindings and validation.
                         lazy { DeclaredTypeStore.load(dir, stringTable) },
                         lazy { DeclaredPresence.load(dir, nodeIndex.nodeOffsets.size, methodCount.toInt()) },
-                        AnalysisCompletenessStore.bind(dir).let { bound -> lazy { bound() } })),
+                        evidence.evidence)
+                        .also { it.evidenceBinding = evidence::binding },
+                    holdsFactInventory = holdsFactInventory),
             indexes =
                 MappedIndexFiles(
                     dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE),
                     persistentCallSiteStringIndex,
                     ClosedGraphMappings.mappableBytes(dir),
                     closedMappings))
-    if (prepareCallSiteStringIndex) {
-        try {
-            if (graph.prepareCallSiteStringIndex()) graph.persistPreparedCallSiteStringIndex()
-        } catch (error: Exception) {
-            graph.close()
-            throw error
-        }
+    try {
+        if (prepareCallSiteStringIndex && graph.prepareCallSiteStringIndex()) graph.persistPreparedCallSiteStringIndex()
+    } catch (error: Exception) {
+        graph.close()
+        throw error
     }
     return graph
 }
@@ -169,7 +194,11 @@ internal fun loadPersistedCallSiteOrdinals(dir: Path): CallSiteOrdinals =
  * identities, when present.
  */
 internal fun loadGraphMetadataWithTrailer(dir: Path, stringTable: StringTable): GraphMetadata =
-    DataInputStream(BufferedInputStream(dir.resolve(GraphStore.METADATA_FILE).toFile().inputStream())).use { dis ->
-        val metadata = readGraphMetadata(dis, stringTable)
-        readGraphMetadataOptionalSections(dis, stringTable, metadata)
+    DataInputStream(BufferedInputStream(dir.resolve(GraphStore.METADATA_FILE).toFile().inputStream())).use {
+        readMetadataWithTrailer(it, stringTable)
     }
+
+private fun readMetadataWithTrailer(dis: DataInputStream, stringTable: StringTable): GraphMetadata {
+    val metadata = readGraphMetadata(dis, stringTable)
+    return readGraphMetadataOptionalSections(dis, stringTable, metadata)
+}

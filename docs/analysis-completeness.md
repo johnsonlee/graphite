@@ -128,10 +128,10 @@ graph.analysisStatus(callSite.callee)               // AnalysisStatus, or null w
   analysed; that keeps the evidence proportional to the exceptions, not to the corpus.
 - `duplicateClasses`: a class name defined by more than one archive of the input, with every
   archive, loaded or not, in the order the runtime loads them where the archive declares it
-  (a Spring Boot jar's `BOOT-INF/classpath.idx`) and in the input's listing order otherwise;
-  the first is the definition that runs. A Spring Boot jar's nested libraries are also read by
-  the view in that order, so the class's own `origin`, the definition the graph holds, is the
-  one the launcher loads; for other layouts it is the first the input lists.
+  (a Spring Boot jar's `BOOT-INF/classpath.idx`) and in the input's listing order otherwise.
+  The list is the producer's ranking and is kept as recorded. Which definition the graph holds
+  is recorded separately, as the class's own `origin`; the evidence does not derive one from
+  the other, and a reader does not take the first archive for the origin.
 - `callSiteGaps`: the node id of every call on a function value (`fn.apply(x)`,
   `supplier.get()`, Kotlin's `fn(x)`) that the dispatch fixpoint resolved to no body, with why:
   `DISPATCH_UNRESOLVED` (no function value is known to reach the receiver: it comes from
@@ -183,6 +183,127 @@ build of its own there, of a valid method that holds 20,000 values on the operan
 15,000 jumps and runs a 512 MB frontend out of memory inside that one body. A graph built by a frontend before
 this evidence existed has none, and every answer is `null`: unknown, not analysed.
 
+The scope and the recorded method exceptions are also readable as recorded, in both engines, through
+`facts('graphite', 'analysis-scope', 1)` and `facts('graphite', 'method-analysis-gap', 1)`
+(`webgraph-storage.md`, the fact inventory): one scope record when the graph holds the evidence and none when
+it does not, and one record per method whose status is not `ANALYZED`, under the status's own name with the
+frontend's message where it left one. Their coverage is always `UNKNOWN`: a producer without such options (the
+JavaScript importer, the Apple import) records the empty scope, so the file's presence attests nothing by
+itself, and a listed exception is the producer's record, not a claim about every body.
+
+`artifacts` is readable the same way, through `facts('graphite', 'analysis-artifact', 1)`: one record per
+artifact the evidence lists, with `artifact` (the producer's name for it), `role` and `multi_release`, each
+exactly as recorded.
+
+- **The name is a graph's own.** It is an application classes directory, a jar's file name or a platform jar,
+  as the producer spelled it. Two graphs can record the same name for different archives (two real corpora
+  both record `shard-00.jar` as `APPLICATION`, one with versioned class entries and one without), so equal
+  names establish nothing about equal content, version or service, and nothing here compares them.
+- **`multi_release` is an observation.** True means the producer saw class entries under `META-INF/versions/`
+  in what it listed of that artifact; the frontend reads every class at its base version all the same. False
+  means it saw none, and is not a statement about the archive's manifest.
+- **Only loaded artifacts are listed.** A nested library the build did not load has no record, whatever it
+  contains, and its classes can still have an `origin`.
+- **No record is not "no artifact", and missing evidence is a third answer.** A graph whose producer writes
+  evidence and lists no artifact (the JavaScript importer, the Apple import) answers an empty list under
+  coverage `UNKNOWN`. A graph without evidence answers `ABSENT`: it does not hold the definition. This one
+  family distinguishes the two; the other families derived from the evidence answer as they did.
+
+`duplicateClasses` is readable the same way, through `facts('graphite', 'duplicate-class', 1)`: one record per
+class name that more than one archive defines, with its `sources` in the order above. Before, only the Kotlin
+library accessor could read it. The list is the producer's record and its coverage is `UNKNOWN`: a graph
+without evidence, and a graph whose producer looks for no duplicates (the JavaScript importer, the Apple
+import), lists none, which is not "no class is defined twice". The first source is the one the producer
+ranks first and nothing more. The definition the graph holds is the class's `origin`, a record of
+`graphite:class-origin@1`: when the same graph recorded an origin for the class and that origin is one of the
+record's `sources`, wherever it stands among them, the record's `class_origin` refers to that origin record,
+and otherwise the role is missing. Missing means the two records could not be bound, not that the class has no
+origin. Neither the order nor the link says which definition a runtime would load.
+
+```cypher
+UNWIND facts('graphite', 'duplicate-class', 1) AS g UNWIND g.records AS d
+UNWIND facts('graphite', 'class-origin', 1) AS og UNWIND og.records AS o
+WITH g, og, d, o WHERE og.graphId = g.graphId AND o.class = d.class_origin.key.class
+RETURN d.class, d.sources, o.origin
+```
+
+### What the producer states
+
+The rule under `methods` above ("a method of an analysed class that the graph holds and this map does not is
+analysed") is this frontend's: it lists every method it does not analyse completely. Evidence alone does not
+say whether its producer applies that rule, so a graph this frontend builds also states it, as one record of
+`facts('graphite', 'method-gap-enumeration', 1)` with coverage `COMPLETE`:
+
+| role | value |
+|---|---|
+| `domain` | `held-methods-of-analyzed-classes` |
+| `evidence` | the SHA-256 trailer of the `graph.completeness` the statement is about |
+
+It says exactly this: among the methods the graph holds whose class the evidence records as `ANALYZED`, every
+one whose status is not `ANALYZED` is in `method-analysis-gap`. It is read together with the scope record of
+the same graph, and it says nothing more:
+
+- not about a method of a class with any other status. A class that is `EXCLUDED_BY_SCOPE`, `NOT_EXPANDED` or
+  never loaded has no body in the graph, and a class that ends `RESOLUTION_FAILED` may still hold methods read
+  before the failure: none of them is in the domain;
+- not about a method the graph does not hold. The gap list can name one (a method whose bytecode could not be
+  converted is listed and has no node), so the list is not limited to the domain;
+- not about calls on function values (`callSiteGaps`), and not about anything outside the scope.
+
+`method-analysis-gap` and `analysis-scope` keep coverage `UNKNOWN`, and `analysisStatus` answers what it did:
+the statement adds a fact and changes none. A graph without the record makes no such statement, whatever
+evidence it holds: a graph built before this existed, a JavaScript or Apple import (their producers write
+evidence without applying the rule), and a build that holds no method of an analysed class. For those the call
+answers `ABSENT`. How the record is stored, bound to its evidence and refused by older readers is in
+`webgraph-storage.md`.
+
+### Known gaps under the attested scope
+
+`facts('graphite', 'method-body-gap', 1)` puts the statement and the recorded exceptions together, in both
+engines, without storing anything new: both readers derive it from the statement and the evidence the graph
+already holds.
+
+- **Only a graph that answers the statement holds it.** Any other graph answers `ABSENT`: one built before the
+  statement existed, an import, a graph whose evidence is gone or another's. Its recorded exceptions are still
+  readable through `method-analysis-gap`, where nothing bounds them.
+- **Only gaps shown to be in the domain are listed.** A listed method is included when the graph's method
+  inventory holds it and the evidence records its class as `ANALYZED`. A listed method of a class the scope
+  excluded, never expanded or failed to resolve, and one the graph does not hold, are left out: nothing is said
+  of them here, and they stay unknown.
+- **Coverage is the statement's.** It is `COMPLETE`: within the domain these are every method whose status is
+  not `ANALYZED`. A graph that answers the statement and lists none has no known gap there, which is a different
+  answer from `ABSENT`.
+
+Each record carries the method's identity, its `status` as recorded, a `reason`, and `enumeration`, a
+reference to the statement's record in the same graph (whose `evidence` names the bound evidence):
+
+| `reason` | `status` | what it says, and no more |
+|---|---|---|
+| `no-analyzable-bytecode` | `ABSTRACT`, `NATIVE`, `NO_BODY` | the method has no body of its own for the frontend to read |
+| `body-not-read` | `RESOLUTION_FAILED` | a body exists and none of it is in the graph |
+| `body-partly-read` | `INCOMPLETE` | processing stopped part way: what was produced before is in the graph, and each such fact is an observation, never the whole body |
+| `control-flow-omitted` | `ANALYZED_WITHOUT_CONTROL_FLOW` | the body was read and its branch scopes were left out |
+
+No reason says which calls or dataflow of a body the graph holds, and a status is never read as more than its
+definition: `control-flow-omitted` is a gap for branch scopes and is not a statement that anything else is
+complete. A report therefore has three parts, and only the first two are answered:
+
+```cypher
+// Cross-graph /api/cypher: calls observed in the same graph as each known gap.
+UNWIND facts('graphite', 'method-body-gap', 1) AS g UNWIND g.records AS r
+OPTIONAL MATCH (c:CallSite)
+WHERE c.graphId = g.graphId
+  AND c.caller_class + '.' + c.caller_name + c.caller_descriptor = r.method
+RETURN g.graphId AS graphId, g.coverage, r.method, r.status, r.reason,
+       r.enumeration.key.domain, count(c) AS observed_calls
+```
+
+- the calls the graph holds are findings, whichever method they are in;
+- the methods above are known gaps of the attested domain: a body there may hold what the graph does not;
+- everything else is unknown and is not claimed: callers in classes outside the domain or outside the build,
+  calls on function values (`dispatchGap`), and any other graph or service. Finding no caller of a method is
+  never "it has no caller".
+
 ## Persistence
 
 `GraphStore.save` writes the evidence as `graph.completeness` beside the graph and removes the
@@ -220,6 +341,13 @@ What the statuses mean for compiled JavaScript:
 | An artifact that does not parse (the build warns and goes on) | class `RESOLUTION_FAILED`, named by its module path | a call that would have reached it is a dispatch gap; the class is on record as failed, not as calling nothing |
 | A callee that is a JavaScript library binding (`JSON.stringify`, `Array.prototype.map`) | nothing: its owner is not a class of the build | `EXTERNAL` |
 | A callee outside the artifacts (`node_modules`, an unresolved import) or a value nothing binds (a callback parameter, a computed member) | call site `DISPATCH_UNRESOLVED` | `dispatchGap`: `DISPATCH_UNRESOLVED`; `analysisStatus`: `EXTERNAL` |
+
+An artifact that does not parse is the callee class of no call, so `analysisStatus` never names
+it. The class record is read with `facts('graphite', 'class-analysis-gap', 1)`: one record per
+class the evidence records as anything but `ANALYZED`, with its status as recorded, for every
+frontend. It is the evidence's exceptions and no more. A graph without evidence does not hold the
+definition (`ABSENT`); evidence that records no such class answers an empty list under unknown
+coverage, which says nothing of classes the build never loaded.
 
 The gap set is exactly the calls whose `CALL` edge is `isDynamic`. A call the TypeScript checker
 resolves to a body is not a gap, and that resolution is static: JavaScript can rebind a function
