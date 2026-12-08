@@ -1263,7 +1263,7 @@ mod tests {
             // The charge made before building: one unit per record and one per name its row
             // stores, so a wide row costs its width. Only the last row of a type is counted.
             // (`app.Base` stores `app.Child` twice: the importer wrote the relation it was given twice.)
-            let stored: usize = if name == "type-supertypes" { 3 + 0 + 1 } else { 2 + 1 + 1 + 1 };
+            let stored = if name == "type-supertypes" { 4 } else { 5 };
             assert_eq!(
                 graph.derived_fact_records(&identity),
                 Some(family.records.len() + stored)
@@ -1272,7 +1272,13 @@ mod tests {
                 .records
                 .iter()
                 .map(|record| {
-                    let text = |index: usize| match record.fields[index].value.as_ref().unwrap().value.clone() {
+                    let text = |index: usize| match record.fields[index]
+                        .value
+                        .as_ref()
+                        .unwrap()
+                        .value
+                        .clone()
+                    {
                         Some(StringValue(text)) => vec![text],
                         Some(ListValue(list)) => list
                             .values
@@ -1288,7 +1294,12 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let names = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
             table("type-supertypes"),
             [
@@ -1315,7 +1326,12 @@ mod tests {
         // list nothing, and the hierarchy walk still knows the type that is only an empty key.
         assert!(graph.supertypes("app.Alone").is_empty());
         assert!(graph.supertypes("app.Unnamed").is_empty());
-        assert_eq!(graph.strings().get(graph.supertypes("app.Twice")[0] as usize), "app.Last");
+        assert_eq!(
+            graph
+                .strings()
+                .get(graph.supertypes("app.Twice")[0] as usize),
+            "app.Last"
+        );
         let walk = |root: &str| {
             graph
                 .type_hierarchy(root, false, 1, 0, 10, &mut || Ok::<(), ()>(()))
