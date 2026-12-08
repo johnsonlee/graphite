@@ -5,6 +5,7 @@ import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.graph.AnalysisStatus
 import io.johnsonlee.graphite.graph.EnumValueIndexSource
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.GraphWorkBatchConsumer
 import io.johnsonlee.graphite.graph.MethodMetadataScanConsumer
 import io.johnsonlee.graphite.graph.TypeHierarchyEntrySource
 import io.johnsonlee.graphite.ir.v1.FactEnumRef
@@ -30,7 +31,12 @@ internal object DerivedFactFamilies {
      * The family of [identity], or null when the identity is not a definition the metadata provides. [scan] is polled by
      * the one family that reads the method inventory to build its records.
      */
-    fun of(graph: Graph, identity: FactIdentity, scan: MethodMetadataScanConsumer? = null): FactFamily? =
+    fun of(
+        graph: Graph,
+        identity: FactIdentity,
+        scan: MethodMetadataScanConsumer? = null,
+        work: GraphWorkBatchConsumer? = null
+    ): FactFamily? =
         when (identity) {
             ENUM_DECLARATION_IDENTITY -> enumDeclarations(graph, scan)
             CLASS_ORIGIN_IDENTITY -> classOrigins(graph)
@@ -44,7 +50,7 @@ internal object DerivedFactFamilies {
             TYPE_SUPERTYPES_IDENTITY -> typeRelations(graph, supertypes = true, scan)
             TYPE_SUBTYPES_IDENTITY -> typeRelations(graph, supertypes = false, scan)
             // Held only by a graph that answers its producer's statement; null for any other.
-            METHOD_BODY_GAP_IDENTITY -> MethodBodyGaps.of(graph, scan)
+            METHOD_BODY_GAP_IDENTITY -> MethodBodyGaps.of(graph, scan, work)
             else -> null
         }
 

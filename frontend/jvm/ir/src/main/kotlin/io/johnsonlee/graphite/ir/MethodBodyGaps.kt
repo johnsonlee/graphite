@@ -3,6 +3,7 @@ package io.johnsonlee.graphite.ir
 import io.johnsonlee.graphite.graph.AnalysisCompleteness
 import io.johnsonlee.graphite.graph.AnalysisStatus
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.GraphWorkBatchConsumer
 import io.johnsonlee.graphite.graph.MethodMetadataScanConsumer
 import io.johnsonlee.graphite.graph.MethodPattern
 import io.johnsonlee.graphite.graph.methods
@@ -30,8 +31,8 @@ internal object MethodBodyGaps {
      * the caller's cancellation ends the lookup as it ends any method scan, whichever way the storage answers it; like
      * any method scan it charges no graph work.
      */
-    fun of(graph: Graph, scan: MethodMetadataScanConsumer?): FactFamily? {
-        val evidence = graph.analysisCompleteness()?.takeIf { attested(graph) } ?: return null
+    fun of(graph: Graph, scan: MethodMetadataScanConsumer?, work: GraphWorkBatchConsumer?): FactFamily? {
+        val evidence = graph.analysisCompleteness()?.takeIf { attested(graph, work) } ?: return null
         val records =
             inDomain(graph, evidence, scan).map { identity ->
                 val status = evidence.methods.getValue(identity).status.name
@@ -60,8 +61,8 @@ internal object MethodBodyGaps {
     fun size(graph: Graph): Int = graph.analysisCompleteness()?.methods.orEmpty().size
 
     /** Whether [graph] answers its producer's statement, as `facts()` would. */
-    private fun attested(graph: Graph): Boolean =
-        FactInventories.storedFamilies(graph).any { it.identity == METHOD_GAP_ENUMERATION_IDENTITY }
+    private fun attested(graph: Graph, work: GraphWorkBatchConsumer?): Boolean =
+        FactInventories.storedFamilies(graph, work).any { it.identity == METHOD_GAP_ENUMERATION_IDENTITY }
 
     /**
      * The listed methods that are in the statement's domain, in identity order: the evidence records the method's class

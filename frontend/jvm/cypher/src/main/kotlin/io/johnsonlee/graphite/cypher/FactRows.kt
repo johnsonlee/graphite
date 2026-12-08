@@ -2,6 +2,7 @@ package io.johnsonlee.graphite.cypher
 
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.GraphWorkBatchConsumer
 import io.johnsonlee.graphite.graph.MethodMetadataScanConsumer
 import io.johnsonlee.graphite.ir.FactDefinition
 import io.johnsonlee.graphite.ir.FactDefinitions
@@ -39,21 +40,25 @@ internal const val FUNCTION_FACTS = "facts"
  * reading them together is refused; each is still read alone.
  */
 internal class FactRows(private val sources: List<CypherGraph>, private val qualified: Boolean) {
-    fun select(args: List<Any?>, checkCancelled: (() -> Unit)?): List<Map<String, Any?>> {
+    fun select(
+        args: List<Any?>,
+        checkCancelled: (() -> Unit)?,
+        work: GraphWorkBatchConsumer? = null
+    ): List<Map<String, Any?>> {
         val identity = identity(args)
         // A definition read through a pattern is known and is not a family: an error, not `ABSENT`.
         FactDefinitions.requireSelectable(identity)
         val definitions = HashMap<FactIdentity, Definition>()
         return sources.map { source ->
             checkCancelled?.invoke()
-            val family = family(source, identity, checkCancelled)
+            val family = family(source, identity, checkCancelled, work)
             // The list grows with the records the caller's check has let through: nothing is sized by the family before a
             // record is charged.
             val records = ArrayList<Map<String, Any?>>()
             if (family != null) {
-                checkDefinitions(source, family, definitions, checkCancelled)
+                checkDefinitions(source, family, definitions, checkCancelled, work)
                 // Once a family, not once a record: the key role names of what each reference role refers to.
-                val keys = family.rolesList.map { if (it.hasTarget()) keyNames(source, it.target) else null }
+                val keys = family.rolesList.map { if (it.hasTarget()) keyNames(source, it.target, work) else null }
                 for (record in family.recordsList) records.add(record(source, family, keys, record, checkCancelled))
             }
             linkedMapOf(GRAPH_ID_PROPERTY to source.id, "coverage" to coverage(family), "records" to records)
@@ -89,8 +94,8 @@ internal class FactRows(private val sources: List<CypherGraph>, private val qual
     }
 
     /** The key role names of the definition a reference role refers to, looked up without the target's records. */
-    private fun keyNames(source: CypherGraph, target: FactIdentity): List<String> =
-        definition(source, target).roles.filter { it.isKey }.map { it.name }
+    private fun keyNames(source: CypherGraph, target: FactIdentity, work: GraphWorkBatchConsumer?): List<String> =
+        definition(source, target, work).roles.filter { it.isKey }.map { it.name }
 
     /**
      * A record reference as a query sees it: the definition it refers to and the key of the record by the target's key role
@@ -122,8 +127,9 @@ internal class FactRows(private val sources: List<CypherGraph>, private val qual
     }
 
     /** The definition of [identity] in [source], which holds it: the inventory's check refuses a missing dependency. */
-    private fun definition(source: CypherGraph, identity: FactIdentity): FactDefinition =
-        FactDefinitions.of(source.graph, identity) ?: throw CypherException("${source.id}: missing fact dependency ${named(identity)}")
+    private fun definition(source: CypherGraph, identity: FactIdentity, work: GraphWorkBatchConsumer?): FactDefinition =
+        FactDefinitions.of(source.graph, identity, work)
+            ?: throw CypherException("${source.id}: missing fact dependency ${named(identity)}")
 
     /**
      * Holds [selected] and every definition it depends on, at any distance, to what the graphs read before [source] said
@@ -134,7 +140,8 @@ internal class FactRows(private val sources: List<CypherGraph>, private val qual
         source: CypherGraph,
         selected: FactFamily,
         definitions: MutableMap<FactIdentity, Definition>,
-        checkCancelled: (() -> Unit)?
+        checkCancelled: (() -> Unit)?,
+        work: GraphWorkBatchConsumer?
     ) {
         checkDefinition(selected.identity, FactDefinition(selected.rolesList, selected.dependenciesList), definitions)
         val visited = hashSetOf(selected.identity)
@@ -145,7 +152,7 @@ internal class FactRows(private val sources: List<CypherGraph>, private val qual
             checkCancelled?.invoke()
             // A dependency is compared by its definition alone: its records are not built for a query that selected
             // another family.
-            val depended = definition(source, id)
+            val depended = definition(source, id, work)
             checkDefinition(id, depended, definitions)
             pending.addAll(depended.dependencies)
         }
@@ -187,16 +194,20 @@ internal class FactRows(private val sources: List<CypherGraph>, private val qual
      * anything is built: a query that cannot afford the metadata section ends here, and a serving process retains no copy
      * of a large graph's metadata on a query's account.
      */
-    private fun family(source: CypherGraph, identity: FactIdentity, checkCancelled: (() -> Unit)?): FactFamily? {
+    private fun family(
+        source: CypherGraph,
+        identity: FactIdentity,
+        checkCancelled: (() -> Unit)?,
+        work: GraphWorkBatchConsumer?
+    ): FactFamily? {
         val records = FactInventories.derivedRecordCount(source.graph, identity)
         if (records != null) {
             if (checkCancelled != null) repeat(records) { checkCancelled() }
-            // A family that reads the method inventory polls cancellation as every method lookup does; a method scan
-            // charges no graph work, here as elsewhere.
-            return FactInventories.derivedFamily(source.graph, identity, checkCancelled?.let { MethodMetadataScanConsumer(it) })
+            val scan = checkCancelled?.let { MethodMetadataScanConsumer(it) }
+            return FactInventories.derivedFamily(source.graph, identity, scan, work)
         }
         return synchronized(stored) {
-            stored.getOrPut(source.graph) { FactInventories.storedFamilies(source.graph).associateBy { it.identity } }[identity]
+            stored.getOrPut(source.graph) { FactInventories.storedFamilies(source.graph, work).associateBy { it.identity } }[identity]
         }
     }
 

@@ -1,6 +1,7 @@
 package io.johnsonlee.graphite.ir
 
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.GraphWorkBatchConsumer
 import io.johnsonlee.graphite.ir.v1.FactFamily
 import io.johnsonlee.graphite.ir.v1.FactIdentity
 import io.johnsonlee.graphite.ir.v1.FactInventory
@@ -21,12 +22,14 @@ data class FactDefinition(val roles: List<FactRole>, val dependencies: List<Fact
  */
 object FactDefinitions {
     /** The definition of [identity] in [graph], or null when the graph neither derives nor stores it. */
-    fun of(graph: Graph, identity: FactIdentity): FactDefinition? {
+    fun of(graph: Graph, identity: FactIdentity): FactDefinition? = of(graph, identity, null)
+
+    fun of(graph: Graph, identity: FactIdentity, work: GraphWorkBatchConsumer?): FactDefinition? {
         if (identity in DERIVED_IDENTITIES) {
             val roles = DEFINITION_ROLES.getValue(identity)
             return FactDefinition(roles, FactRecordReferences.dependencies(roles))
         }
-        return FactInventories.storedFamilies(graph).firstOrNull { it.identity == identity }?.let {
+        return FactInventories.storedFamilies(graph, work).firstOrNull { it.identity == identity }?.let {
             FactDefinition(it.rolesList, it.dependenciesList)
         }
     }
@@ -81,7 +84,8 @@ internal object FactRecordReferences {
         families: Map<FactIdentity, FactFamily>,
         allowed: Boolean,
         what: String,
-        same: (FactValue) -> Any
+        same: (FactValue) -> Any,
+        work: GraphWorkBatchConsumer?
     ): Map<Int, Target> {
         val targets = HashMap<Int, Target>()
         family.rolesList.forEachIndexed { at, role ->
@@ -100,7 +104,10 @@ internal object FactRecordReferences {
             targets[at] =
                 Target(
                     keys.map { held.getRoles(it).type },
-                    held.recordsList.mapTo(HashSet()) { record -> record.fieldsList.filter { it.role in keys }.map { same(it.value) } })
+                    held.recordsList.mapTo(HashSet()) { record ->
+                        work?.consume()
+                        record.fieldsList.filter { it.role in keys }.map { same(it.value) }
+                    })
         }
         return targets
     }

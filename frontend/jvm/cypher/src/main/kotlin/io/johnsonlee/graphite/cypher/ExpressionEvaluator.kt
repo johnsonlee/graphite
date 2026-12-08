@@ -2,6 +2,7 @@ package io.johnsonlee.graphite.cypher
 
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.GraphWorkBatchConsumer
 import java.util.LinkedHashMap
 import java.util.RandomAccess
 import java.util.regex.Pattern
@@ -28,7 +29,7 @@ private constructor(
     private val graph: Graph?,
     /** The fact records of the graphs the query selected, for `facts(...)`; null where no graph was selected. */
     private val facts: FactRows? = null,
-    private val consumeFactWork: (() -> Unit)? = null
+    private val factWork: (() -> GraphWorkBatchConsumer?)? = null
 ) {
     constructor(checkCancelled: (() -> Unit)? = null) : this(checkCancelled, null, null)
 
@@ -37,8 +38,8 @@ private constructor(
         checkCancelled: (() -> Unit)?,
         graph: Graph? = null,
         facts: FactRows? = null,
-        consumeFactWork: (() -> Unit)? = null
-    ) : this(checkCancelled, parameterResolver, graph, facts, consumeFactWork)
+        factWork: (() -> GraphWorkBatchConsumer?)? = null
+    ) : this(checkCancelled, parameterResolver, graph, facts, factWork)
 
     private val regexCache =
         object : LinkedHashMap<String, CompiledCypherRegex>(MAX_REGEX_CACHE_SIZE + 1, LOAD_FACTOR, true) {
@@ -144,7 +145,8 @@ private constructor(
         val args = expr.args.map { evaluate(it, bindings) }
         val result =
             if (facts != null && expr.name.equals(FUNCTION_FACTS, ignoreCase = true)) {
-                facts.select(args, consumeFactWork ?: checkCancelled)
+                val work = factWork?.invoke()
+                facts.select(args, if (work == null) checkCancelled else work::consume, work)
             } else {
                 CypherFunctions.call(expr.name, args, checkCancelled, graph)
             }

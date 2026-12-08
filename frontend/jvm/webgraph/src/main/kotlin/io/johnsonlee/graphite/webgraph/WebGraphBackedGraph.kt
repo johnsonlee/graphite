@@ -18,6 +18,7 @@ import io.johnsonlee.graphite.ir.CheckedFactInventorySource
 import io.johnsonlee.graphite.ir.FactInventories
 import io.johnsonlee.graphite.ir.v1.FactInventory
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.GraphWorkBatchConsumer
 import io.johnsonlee.graphite.graph.MethodPattern
 
 /**
@@ -147,8 +148,8 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
     override fun factInventory(): ByteArray? = metadata.factInventory?.copyOf()
 
     // Check stored facts on first use. Eager graph loading still reads the original metadata and specialized records.
-    private val checkedFacts = CheckedFactInventoryCache {
-        metadata.factInventory?.let { FactInventories.parse(it, nodesById::containsKey) }
+    private val checkedFacts = CheckedFactInventoryCache { work ->
+        metadata.factInventory?.let { FactInventories.parse(it, work, nodesById::containsKey) }
     }
     private val evidenceBinding = sidecars.evidenceBinding
 
@@ -158,8 +159,10 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
 
     // What the graph answers: the checked inventory, less a statement about evidence the graph does not bind. The bytes
     // above stay what the file holds.
-    override fun checkedFactInventory(): FactInventory? =
-        checkedFacts.get()?.let { io.johnsonlee.graphite.ir.MethodGapEnumeration.projected(it) { evidenceBinding?.invoke() } }
+    override fun checkedFactInventory(): FactInventory? = checkedFactInventory(null)
+
+    override fun checkedFactInventory(work: GraphWorkBatchConsumer?): FactInventory? =
+        checkedFacts.get(work)?.let { io.johnsonlee.graphite.ir.MethodGapEnumeration.projected(it) { evidenceBinding?.invoke() } }
 
     override fun memberAnnotations(className: String, memberName: String): Map<String, Map<String, Any?>> =
         metadata.memberAnnotations["$className#$memberName"] ?: emptyMap()

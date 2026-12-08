@@ -1,9 +1,11 @@
 package io.johnsonlee.graphite.webgraph
 
+import io.johnsonlee.graphite.graph.ParallelGraphWorkBatchConsumer
 import io.johnsonlee.graphite.ir.v1.FactInventory
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -48,6 +50,40 @@ class CheckedFactInventoryCacheTest {
         }
         assertSame(inventory, first.get(5, SECONDS))
         assertSame(inventory, cache.get())
+    }
+
+    @Test
+    fun `a budgeted reader checks cancellation without charging while it waits`() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val checked = CountDownLatch(1)
+        val cancelled = AtomicBoolean()
+        val cache = CheckedFactInventoryCache {
+            entered.countDown()
+            release.await()
+            null
+        }
+        val first = thread(isDaemon = true) { cache.get() }
+        val stopped = CompletableFuture<Throwable?>()
+        val work = ParallelGraphWorkBatchConsumer { units ->
+            assertEquals(0L, units)
+            checked.countDown()
+            if (cancelled.get()) throw InterruptedException()
+        }
+        val second = thread(start = false, isDaemon = true) {
+            stopped.complete(runCatching { cache.get(work) }.exceptionOrNull())
+        }
+        try {
+            assertTrue(entered.await(5, SECONDS))
+            second.start()
+            assertTrue(checked.await(5, SECONDS))
+            cancelled.set(true)
+            assertIs<InterruptedException>(stopped.get(5, SECONDS))
+        } finally {
+            release.countDown()
+            first.join(SECONDS.toMillis(5))
+            second.join(SECONDS.toMillis(5))
+        }
     }
 
     @Test

@@ -2,6 +2,9 @@ package io.johnsonlee.graphite.webgraph
 
 import io.johnsonlee.graphite.core.IntConstant
 import io.johnsonlee.graphite.core.NodeId
+import io.johnsonlee.graphite.cypher.CypherBudgetExceededException
+import io.johnsonlee.graphite.cypher.CypherExecutionBudget
+import io.johnsonlee.graphite.cypher.CypherExecutor
 import io.johnsonlee.graphite.graph.DefaultGraph
 import io.johnsonlee.graphite.graph.FactInventorySource
 import io.johnsonlee.graphite.graph.Graph
@@ -181,6 +184,25 @@ class FactInventoryPersistenceTest {
                 GraphStore.save(mapped, resaved)
                 assertEquals(3, metadataVersion(resaved))
                 assertContentEquals(replacementInventory, stored(GraphStore.load(saved, GraphStore.LoadMode.EAGER)))
+            }
+        }
+    }
+
+    @Test
+    fun `the public work budget stops a cold lookup before caching an inventory`() = inDirectory { root ->
+        val saved = root.resolve("saved")
+        GraphStore.save(graph(inventory(1)), saved)
+        val query = "RETURN facts('acme.http', 'unknown', 1) AS held"
+        for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
+            val loaded = GraphStore.load(saved, mode)
+            try {
+                val limited = CypherExecutor(loaded, CypherExecutionBudget(1))
+                // The graph visit fits. A cold lookup cannot decode an inventory with no remaining work.
+                repeat(2) { assertFailsWith<CypherBudgetExceededException> { limited.execute(query) } }
+                val funded = CypherExecutor(loaded, CypherExecutionBudget(100)).execute(query)
+                assertEquals(funded.rows, limited.execute(query).rows)
+            } finally {
+                (loaded as? java.io.Closeable)?.close()
             }
         }
     }

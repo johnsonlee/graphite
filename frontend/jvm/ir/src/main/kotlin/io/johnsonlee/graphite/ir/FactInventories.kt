@@ -7,6 +7,7 @@ import io.johnsonlee.graphite.core.EnumValueReference
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.graph.FactInventorySource
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.GraphWorkBatchConsumer
 import io.johnsonlee.graphite.graph.MethodMetadataScanConsumer
 import io.johnsonlee.graphite.ir.v1.FactCoverage
 import io.johnsonlee.graphite.ir.v1.FactFamily
@@ -27,11 +28,14 @@ const val FACT_CONTRACT_VERSION = 1
 class FactInventoryException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
 
 /**
- * A graph that holds its stored inventory as it was parsed and checked against its nodes when the graph was opened, or null
- * when it stores none. A query reads the families from it and decodes nothing.
+ * A graph that checks a stored inventory against its nodes on first use and retains the checked result.
+ * It returns null when it stores no inventory.
  */
 interface CheckedFactInventorySource {
     fun checkedFactInventory(): FactInventory?
+
+    /** The first read may charge [work] while checking previously unread records. */
+    fun checkedFactInventory(work: GraphWorkBatchConsumer?): FactInventory? = checkedFactInventory()
 }
 
 /**
@@ -40,6 +44,7 @@ interface CheckedFactInventorySource {
  * A consumer selects a family by its identity, reads records by role, follows node references and counts; it needs no code for
  * a definition it has never seen.
  */
+@Suppress("TooManyFunctions")
 object FactInventories {
     /** The identity of the enum declaration family: the cases a graph declares, with or without a use. */
     val ENUM_DECLARATION: FactIdentity = ENUM_DECLARATION_IDENTITY
@@ -64,6 +69,13 @@ object FactInventories {
     fun derivedFamily(graph: Graph, identity: FactIdentity, scan: MethodMetadataScanConsumer? = null): FactFamily? =
         DerivedFactFamilies.of(graph, identity, scan)
 
+    fun derivedFamily(
+        graph: Graph,
+        identity: FactIdentity,
+        scan: MethodMetadataScanConsumer?,
+        work: GraphWorkBatchConsumer?
+    ): FactFamily? = DerivedFactFamilies.of(graph, identity, scan, work)
+
     /**
      * How many records [derivedFamily] builds for [identity], or null when the identity is not a derived definition. A
      * derived family is built whole on each call; a caller that works under a budget charges this many before asking.
@@ -71,16 +83,18 @@ object FactInventories {
     fun derivedRecordCount(graph: Graph, identity: FactIdentity): Int? = DerivedFactFamilies.size(graph, identity)
 
     /**
-     * The families of the inventory [graph] stores. A graph opened from a saved directory parsed and checked its inventory
-     * as it was opened ([CheckedFactInventorySource]) and answers from that; any other graph's bytes are parsed and checked
-     * against the graph on each call. An inventory that does not hold is an error, never an empty answer.
+     * The families of the inventory [graph] stores. A graph opened from a saved directory checks and caches its inventory
+     * on first use ([CheckedFactInventorySource]); any other graph's bytes are checked against its nodes on each call.
+     * An invalid inventory is an error, never an empty answer.
      */
-    fun storedFamilies(graph: Graph): List<FactFamily> {
+    fun storedFamilies(graph: Graph): List<FactFamily> = storedFamilies(graph, null)
+
+    fun storedFamilies(graph: Graph, work: GraphWorkBatchConsumer?): List<FactFamily> {
         val inventory =
             if (graph is CheckedFactInventorySource) {
-                graph.checkedFactInventory()
+                graph.checkedFactInventory(work)
             } else {
-                (graph as? FactInventorySource)?.factInventory()?.let { parse(it) { id -> graph.node(NodeId(id)) != null } }
+                (graph as? FactInventorySource)?.factInventory()?.let { parse(it, work) { id -> graph.node(NodeId(id)) != null } }
             }
         return inventory?.familiesList.orEmpty()
     }
@@ -121,29 +135,35 @@ object FactInventories {
      * define, and every family ([check]). [hasNode] says whether the graph holds a node id. Any encoding of the message is
      * read: protobuf has no canonical byte form, and a field's place among its neighbours says nothing.
      */
-    fun parse(bytes: ByteArray, hasNode: (Int) -> Boolean): FactInventory {
+    fun parse(bytes: ByteArray, hasNode: (Int) -> Boolean): FactInventory = parse(bytes, null, hasNode)
+
+    fun parse(bytes: ByteArray, work: GraphWorkBatchConsumer?, hasNode: (Int) -> Boolean): FactInventory {
         val inventory =
             try {
-                FactInventory.parseFrom(InterruptibleFactInput(bytes))
+                FactInventory.parseFrom(InterruptibleFactInput(bytes, work))
             } catch (e: InvalidProtocolBufferException) {
                 throw FactInventoryException("The fact inventory is not a FactInventory message", e)
             }
-        check(inventory, hasNode)
+        check(inventory, work, hasNode)
         checkInterrupted()
+        work?.consume(0)
         return inventory
     }
 
     /** Checks [inventory] as [parse] does. */
-    fun check(inventory: FactInventory, hasNode: (Int) -> Boolean) {
+    fun check(inventory: FactInventory, hasNode: (Int) -> Boolean) = check(inventory, null, hasNode)
+
+    private fun check(inventory: FactInventory, work: GraphWorkBatchConsumer?, hasNode: (Int) -> Boolean) {
         checkInterrupted()
         val references = FactRecordReferences.allowedBy(inventory)
-        requireKnownFields(inventory)
+        requireKnownFields(inventory, work)
         val families = inventory.familiesList.associateBy { it.identity }
         // An inventory holds at least one family: a graph without facts has no inventory, and says so by its format.
         if (inventory.familiesCount == 0) throw FactInventoryException("The fact inventory holds no family")
         val identities = HashSet<FactIdentity>()
         val twice = inventory.familiesList.map { it.identity }.filterNot(identities::add).toSet()
         for (family in inventory.familiesList) {
+            work?.consume()
             val id = family.identity
             // The version is an unsigned 32-bit number: every value but 0 names one, the upper half included.
             val what = "${id.namespace}:${id.name}@${id.version.toUInt()}"
@@ -157,11 +177,12 @@ object FactInventories {
             val missing = family.dependenciesList.filter { it !in DERIVED_IDENTITIES && it !in identities }
             require(missing.isEmpty() && id !in family.dependenciesList, what) { "depends on definitions the inventory does not hold" }
             checkRoles(family, what)
-            val targets = FactRecordReferences.targets(family, families, references, what, ::same)
+            val targets = FactRecordReferences.targets(family, families, references, what, ::same, work)
             val keys = family.rolesList.indices.filter { family.getRoles(it).isKey }
             val seen = HashSet<List<Any>>()
             family.recordsList.forEachIndexed { at, record ->
                 checkInterrupted()
+                work?.consume()
                 checkRecord(family, record, "$what record $at", targets, hasNode)
                 // The key roles are required, so each is the field of its own position among the key roles' fields.
                 val key = record.fieldsList.filter { it.role in keys }.map { same(it.value) }
@@ -273,15 +294,16 @@ object FactInventories {
         }
 
     /** Refuses a message, anywhere in [message], that carries a field the contract does not define. */
-    private fun requireKnownFields(message: Message) {
+    private fun requireKnownFields(message: Message, work: GraphWorkBatchConsumer?) {
         checkInterrupted()
+        work?.consume(0)
         if (message.unknownFields.asMap().isNotEmpty()) {
             val fields = message.unknownFields.asMap().keys
             throw FactInventoryException("${message.descriptorForType.name} carries fields $fields the fact contract does not define")
         }
         for ((field, value) in message.allFields) {
             if (field.javaType == FieldDescriptor.JavaType.MESSAGE) {
-                (if (field.isRepeated) value as List<*> else listOf(value)).forEach { requireKnownFields(it as Message) }
+                (if (field.isRepeated) value as List<*> else listOf(value)).forEach { requireKnownFields(it as Message, work) }
             }
         }
     }
@@ -352,9 +374,12 @@ private fun checkInterrupted() {
 }
 
 /** Keep the generated protobuf decoder, which refills its stream buffer in bounded chunks. */
-private class InterruptibleFactInput(bytes: ByteArray) : ByteArrayInputStream(bytes) {
+private class InterruptibleFactInput(bytes: ByteArray, private val work: GraphWorkBatchConsumer?) : ByteArrayInputStream(bytes) {
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         checkInterrupted()
-        return super.read(buffer, offset, length)
+        work?.consume()
+        return super.read(buffer, offset, if (work == null) length else length.coerceAtMost(FACT_READ_CHUNK_BYTES))
     }
 }
+
+private const val FACT_READ_CHUNK_BYTES = 4096

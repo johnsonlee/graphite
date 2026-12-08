@@ -11,6 +11,7 @@ import io.johnsonlee.graphite.graph.DeclaredTypeTable
 import io.johnsonlee.graphite.graph.EnumValueIndexSource
 import io.johnsonlee.graphite.graph.FactInventorySource
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.GraphWorkBatchConsumer
 import io.johnsonlee.graphite.graph.TypeHierarchyEntrySource
 import io.johnsonlee.graphite.ir.CheckedFactInventorySource
 import io.johnsonlee.graphite.ir.FactInventories
@@ -34,14 +35,16 @@ internal abstract class MappedGraphMetadataProcessor(protected val context: Mapp
     override fun factInventory(): ByteArray? = context.factInventoryBytes()?.copyOf()
 
     // Check the inventory against this graph's nodes when a query first needs it.
-    private val checkedFacts = CheckedFactInventoryCache {
-        context.factInventoryBytes()?.let { bytes -> FactInventories.parse(bytes) { id -> node(NodeId(id)) != null } }
+    private val checkedFacts = CheckedFactInventoryCache { work ->
+        context.factInventoryBytes()?.let { bytes -> FactInventories.parse(bytes, work) { id -> node(NodeId(id)) != null } }
     }
 
     // What the graph answers: the checked inventory, less a statement about evidence the graph does not bind. The bytes
     // above stay what the file holds.
-    override fun checkedFactInventory(): FactInventory? =
-        checkedFacts.get()?.let { io.johnsonlee.graphite.ir.MethodGapEnumeration.projected(it) { context.evidenceBinding?.invoke() } }
+    override fun checkedFactInventory(): FactInventory? = checkedFactInventory(null)
+
+    override fun checkedFactInventory(work: GraphWorkBatchConsumer?): FactInventory? =
+        checkedFacts.get(work)?.let { io.johnsonlee.graphite.ir.MethodGapEnumeration.projected(it) { context.evidenceBinding?.invoke() } }
 
     override val resources: ResourceAccessor
         get() = context.resources
