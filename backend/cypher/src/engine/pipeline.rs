@@ -1162,11 +1162,17 @@ impl Executor {
                     keyv.push(value_key(&v));
                     vals.push(v);
                 }
-                let acc = groups.entry(keyv).or_insert_with(|| GroupAcc {
-                    first_row: row.clone(),
-                    group_values: vals,
-                    agg_states: plan.states(),
-                });
+                let (acc, first) = match groups.entry(keyv) {
+                    indexmap::map::Entry::Occupied(entry) => (entry.into_mut(), false),
+                    indexmap::map::Entry::Vacant(entry) => (
+                        entry.insert(GroupAcc {
+                            first_row: Row::new(),
+                            group_values: vals,
+                            agg_states: plan.states(),
+                        }),
+                        true,
+                    ),
+                };
                 let weight = row_weight(&row);
                 for (ai, agg) in plan.aggs.iter().enumerate() {
                     let v = match &agg.arg {
@@ -1175,7 +1181,14 @@ impl Executor {
                     };
                     acc.agg_states[ai].push(v, weight);
                 }
-                merge_provenance(&mut acc.first_row, &row);
+                if first && provenance_in_order(&row) {
+                    acc.first_row = row;
+                } else {
+                    if first {
+                        acc.first_row = row.clone();
+                    }
+                    merge_provenance(&mut acc.first_row, &row);
+                }
                 Ok(true)
             };
             for r in rows {
