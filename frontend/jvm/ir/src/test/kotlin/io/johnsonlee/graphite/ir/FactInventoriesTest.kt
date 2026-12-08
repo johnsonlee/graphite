@@ -269,7 +269,12 @@ class FactInventoriesTest {
 
     @Test
     fun `the envelope is held to the contract`() {
-        assertTrue("contract version 2" in refused(inventory(requests()).toBuilder().setContractVersion(2).build()))
+        // This build reads contract versions 1 and 2; 0 and 3 are the nearest it does not.
+        for (unknown in listOf(0, 3)) {
+            assertTrue("contract version $unknown" in refused(inventory(requests()).toBuilder().setContractVersion(unknown).build()))
+        }
+        // An inventory without a record reference reads the same under either version it knows.
+        FactInventories.check(inventory(requests()).toBuilder().setContractVersion(FACT_REFERENCE_CONTRACT_VERSION).build()) { true }
         assertTrue("holds no family" in refused(inventory()))
         assertTrue("is given twice" in refused(inventory(requests(), requests())))
         assertFailsWith<FactInventoryException> { FactInventories.parse(byteArrayOf(-1), { true }) }

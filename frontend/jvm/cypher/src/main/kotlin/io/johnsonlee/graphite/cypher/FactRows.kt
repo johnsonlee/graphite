@@ -2,6 +2,8 @@ package io.johnsonlee.graphite.cypher
 
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.ir.FactDefinition
+import io.johnsonlee.graphite.ir.FactDefinitions
 import io.johnsonlee.graphite.ir.FactInventories
 import io.johnsonlee.graphite.ir.v1.FactCoverage
 import io.johnsonlee.graphite.ir.v1.FactFamily
@@ -47,7 +49,9 @@ internal class FactRows(private val sources: List<CypherGraph>, private val qual
             val records = ArrayList<Map<String, Any?>>()
             if (family != null) {
                 checkDefinitions(source, family, definitions, checkCancelled)
-                for (record in family.recordsList) records.add(record(source, family, record, checkCancelled))
+                // Once a family, not once a record: the key role names of what each reference role refers to.
+                val keys = family.rolesList.map { if (it.hasTarget()) keyNames(source, it.target) else null }
+                for (record in family.recordsList) records.add(record(source, family, keys, record, checkCancelled))
             }
             linkedMapOf(GRAPH_ID_PROPERTY to source.id, "coverage" to coverage(family), "records" to records)
         }
@@ -62,12 +66,61 @@ internal class FactRows(private val sources: List<CypherGraph>, private val qual
             else -> "UNKNOWN"
         }
 
-    private fun record(source: CypherGraph, family: FactFamily, record: FactRecord, checkCancelled: (() -> Unit)?): Map<String, Any?> {
+    private fun record(
+        source: CypherGraph,
+        family: FactFamily,
+        keys: List<List<String>?>,
+        record: FactRecord,
+        checkCancelled: (() -> Unit)?
+    ): Map<String, Any?> {
         checkCancelled?.invoke()
         val roles = LinkedHashMap<String, Any?>()
-        for (field in record.fieldsList) roles[family.getRoles(field.role).name] = value(source, field.value, checkCancelled)
+        for (field in record.fieldsList) {
+            val role = family.getRoles(field.role)
+            val referred = keys[field.role]
+            roles[role.name] =
+                if (referred != null) referenceTo(source, role.target, referred, field.value, checkCancelled)
+                else value(source, field.value, checkCancelled)
+        }
         return roles
     }
+
+    /** The key role names of the definition a reference role refers to, looked up without the target's records. */
+    private fun keyNames(source: CypherGraph, target: FactIdentity): List<String> =
+        definition(source, target).roles.filter { it.isKey }.map { it.name }
+
+    /**
+     * A record reference as a query sees it: the definition it refers to and the key of the record by the target's key role
+     * names, `{target: {namespace, name, version}, key: {...}}`; a repeated role holds a list of them. A join compares `key`
+     * with the target's own roles in the same graph, and the target is on the row so that what was joined to can be read
+     * off it.
+     */
+    private fun referenceTo(
+        source: CypherGraph,
+        target: FactIdentity,
+        keys: List<String>,
+        value: FactValue,
+        checkCancelled: (() -> Unit)?
+    ): Any? {
+        checkCancelled?.invoke()
+        return when (value.valueCase) {
+            FactValue.ValueCase.LIST_VALUE -> value.listValue.valuesList.map { referenceTo(source, target, keys, it, checkCancelled) }
+            FactValue.ValueCase.RECORD_REF_VALUE ->
+                linkedMapOf(
+                    "target" to
+                        linkedMapOf("namespace" to target.namespace, "name" to target.name, "version" to target.version.toUInt().toLong()),
+                    "key" to
+                        keys.zip(value.recordRefValue.keyList).associateTo(LinkedHashMap()) { (name, member) ->
+                            name to value(source, member, checkCancelled)
+                        })
+            // The one null the contract names, in an optional reference role.
+            else -> null
+        }
+    }
+
+    /** The definition of [identity] in [source], which holds it: the inventory's check refuses a missing dependency. */
+    private fun definition(source: CypherGraph, identity: FactIdentity): FactDefinition =
+        FactDefinitions.of(source.graph, identity) ?: throw CypherException("${source.id}: missing fact dependency ${named(identity)}")
 
     /**
      * Holds [selected] and every definition it depends on, at any distance, to what the graphs read before [source] said
@@ -80,24 +133,25 @@ internal class FactRows(private val sources: List<CypherGraph>, private val qual
         definitions: MutableMap<FactIdentity, Definition>,
         checkCancelled: (() -> Unit)?
     ) {
-        checkDefinition(selected, definitions)
+        checkDefinition(selected.identity, FactDefinition(selected.rolesList, selected.dependenciesList), definitions)
         val visited = hashSetOf(selected.identity)
         val pending = ArrayDeque(selected.dependenciesList)
         while (pending.isNotEmpty()) {
             val id = pending.removeLast()
             if (!visited.add(id)) continue
             checkCancelled?.invoke()
-            val family =
-                family(source, id, checkCancelled) ?: throw CypherException("${source.id}: missing fact dependency ${named(id)}")
-            checkDefinition(family, definitions)
-            pending.addAll(family.dependenciesList)
+            // A dependency is compared by its definition alone: its records are not built for a query that selected
+            // another family.
+            val depended = definition(source, id)
+            checkDefinition(id, depended, definitions)
+            pending.addAll(depended.dependencies)
         }
     }
 
-    private fun checkDefinition(family: FactFamily, definitions: MutableMap<FactIdentity, Definition>) {
-        val found = Definition(family.rolesList, family.dependenciesList.toSet())
-        val previous = definitions.putIfAbsent(family.identity, found)
-        if (previous != null && previous != found) throw CypherException("Conflicting fact definitions for ${named(family.identity)}")
+    private fun checkDefinition(identity: FactIdentity, stated: FactDefinition, definitions: MutableMap<FactIdentity, Definition>) {
+        val found = Definition(stated.roles, stated.dependencies.toSet())
+        val previous = definitions.putIfAbsent(identity, found)
+        if (previous != null && previous != found) throw CypherException("Conflicting fact definitions for ${named(identity)}")
     }
 
     /** The version is the contract's unsigned 32-bit number: an integer from 1 to 4294967295, and no other number. */

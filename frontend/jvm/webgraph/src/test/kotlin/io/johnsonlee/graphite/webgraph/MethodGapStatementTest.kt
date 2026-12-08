@@ -227,7 +227,8 @@ class MethodGapStatementTest {
         val bytes = Files.readAllBytes(metadata)
         val graph = GraphStore.load(dir, GraphStore.LoadMode.EAGER)
         val inventory = (graph as FactInventorySource).factInventory()!!
-        val later = FactInventory.parseFrom(inventory).toBuilder().setContractVersion(2).build().toByteArray()
+        // 3: this build reads 1 and 2, so 3 is the first contract it does not know.
+        val later = FactInventory.parseFrom(inventory).toBuilder().setContractVersion(3).build().toByteArray()
         assertEquals(inventory.size, later.size)
         val at = (0..bytes.size - inventory.size).first { start -> inventory.indices.all { bytes[start + it] == inventory[it] } }
         later.copyInto(bytes, at)
@@ -237,9 +238,9 @@ class MethodGapStatementTest {
             val loaded = load(dir)
             try {
                 val refused = assertFailsWith<FactInventoryException> { statement(loaded) }
-                assertTrue("contract version 2" in refused.message!!, refused.message)
+                assertTrue("contract version 3" in refused.message!!, refused.message)
                 val refusedSave = assertFailsWith<FactInventoryException> { GraphStore.save(loaded, directory()) }
-                assertTrue("contract version 2" in refusedSave.message!!, refusedSave.message)
+                assertTrue("contract version 3" in refusedSave.message!!, refusedSave.message)
             } finally {
                 (loaded as? Closeable)?.close()
             }

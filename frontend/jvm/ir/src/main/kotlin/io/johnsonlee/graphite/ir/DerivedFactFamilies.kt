@@ -10,6 +10,7 @@ import io.johnsonlee.graphite.ir.v1.FactIdentity
 import io.johnsonlee.graphite.ir.v1.FactList
 import io.johnsonlee.graphite.ir.v1.FactNull
 import io.johnsonlee.graphite.ir.v1.FactRecord
+import io.johnsonlee.graphite.ir.v1.FactRecordRef
 import io.johnsonlee.graphite.ir.v1.FactRole
 import io.johnsonlee.graphite.ir.v1.FactValue
 
@@ -146,13 +147,24 @@ internal object DerivedFactFamilies {
     private fun duplicateClasses(graph: Graph): FactFamily {
         val records =
             graph.analysisCompleteness()?.duplicateClasses.orEmpty().toSortedMap().map { (className, sources) ->
-                record(className, sources)
+                // The record refers to the origin this same graph recorded for the class ([Graph.classOrigin]) exactly when
+                // that origin is one of its sources: the reference is the key of that `class-origin` record, the class.
+                // A class without a recorded origin, or whose origin is not listed, has no such role, and where the
+                // origin stands in the list is not looked at.
+                val key = FactRecordRef.newBuilder().addKey(valueOf(className)).build()
+                sparse(className, sources, key.takeIf { graph.classOrigin(className) in sources })
             }
         return family(DUPLICATE_CLASS_IDENTITY, DUPLICATE_CLASS_ROLES, records)
     }
 
+    /** A derived family: its dependencies are the definitions its reference roles refer to ([FactRecordReferences.dependencies]). */
     private fun family(identity: FactIdentity, roles: List<FactRole>, records: List<FactRecord>): FactFamily =
-        FactFamily.newBuilder().setIdentity(identity).addAllRoles(roles).addAllRecords(records).build()
+        FactFamily.newBuilder()
+            .setIdentity(identity)
+            .addAllRoles(roles)
+            .addAllDependencies(FactRecordReferences.dependencies(roles))
+            .addAllRecords(records)
+            .build()
 
     /** One value per role of the definition, in role order. */
     private fun record(vararg values: Any?): FactRecord =
@@ -175,6 +187,7 @@ internal object DerivedFactFamilies {
                     is EnumValueReference ->
                         enumRefValue = FactEnumRef.newBuilder().setEnumClass(value.enumClass).setEnumName(value.enumName).build()
                     is List<*> -> listValue = FactList.newBuilder().addAllValues(value.map(::valueOf)).build()
+                    is FactRecordRef -> recordRefValue = value
                     else -> throw FactInventoryException("An enum argument of ${value::class.java.name} is no value of the fact contract")
                 }
             }

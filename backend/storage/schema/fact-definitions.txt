@@ -10,9 +10,15 @@
 #   definition <namespace> <name> <version>
 #   role <name> <type> [required] [key] [repeated] [ordered] [unique]
 #
-# A type is one of the contract's: bool int32 int64 float32 float64 string enum_ref node value.
-# The contract's rules hold here as they do for a stored family: a key is required and not
-# repeated, and only a repeated role is ordered or unique.
+# A type is one of the contract's: bool int32 int64 float32 float64 string enum_ref node value
+# record_ref. The contract's rules hold here as they do for a stored family: a key is required
+# and not repeated, and only a repeated role is ordered or unique.
+#
+#   role <name> record_ref <namespace> <name> <version> [required] [repeated] [ordered] [unique]
+#
+# A record reference role refers to a record of the definition it names, in the same graph, by
+# that record's key. The target is stated earlier in this file and has a key role; the family
+# depends on it, which the reader adds from the role; a reference is not itself a key.
 
 # The enum cases a graph declares, with or without a use: its metadata's enum values, keyed by
 # declaring class and case name, with the constructor arguments in argument order (an empty
@@ -86,14 +92,21 @@ role identity string required
 # The class names the completeness evidence records as defined by more than one archive of the
 # input, each with every archive that defines it, in the order the evidence records them: the
 # runtime's load order where the input declares one (a Spring Boot jar's classpath index),
-# the input's listing order otherwise. The order is the producer's and is kept as recorded. It
-# does not say which definition the graph holds: that is the class's recorded origin
-# (`class-origin`), which the producer chooses on its own terms and which need not be the first
-# source here. A graph without the evidence, or whose producer looks for no duplicates, has no
-# record, which is not "no class is defined twice".
+# the input's listing order otherwise. The order is the producer's and is kept as recorded. A
+# graph without the evidence, or whose producer looks for no duplicates, has no record, which is
+# not "no class is defined twice".
+#
+# The archive the graph read the class from is the class's `class-origin` record, which the
+# producer records independently of this list. `class_origin` refers to that record when the
+# same graph holds one for the class and its origin is one of `sources`; otherwise the role is
+# missing. It is a link this reader derives from the two recorded facts, and it says only that
+# the recorded origin is one of the listed archives. Whether that origin is the source the
+# runtime would load first is a separate statement that neither record makes: the position of
+# the origin in `sources` is not consulted and not implied.
 definition graphite duplicate-class 1
 role class string required key
 role sources string repeated ordered required
+role class_origin record_ref graphite class-origin 1
 
 # A definition marked `stored` is not derived by a reader: a writer puts it in a graph's fact
 # inventory, where it is carried through every save, and a reader that predates the inventory

@@ -34,7 +34,10 @@ option java_outer_classname = "GraphiteFactsProto";
 option swift_prefix = "GraphiteIR";
 
 message FactInventory {
-  // 1 for this file. A reader refuses any other value (see Compatibility above).
+  // 1, or 2 for an inventory that holds a record reference (`FACT_TYPE_RECORD_REF`, a role's
+  // `target`, a `record_ref_value`). An inventory without one is written as 1, so a reader
+  // that knows only 1 still reads it; a reader refuses any other value, and a version-1
+  // inventory that holds a record reference (see Compatibility above).
   uint32 contract_version = 1;
   // At most one family per identity.
   repeated FactFamily families = 2;
@@ -82,8 +85,16 @@ enum FactType {
   // the graph does not hold is refused.
   FACT_TYPE_NODE = 8;
   // Any value of `FactValue`: an argument whose type the definition does not fix, a list
-  // or a named structure.
+  // or a named structure. It holds no record reference: a reference is typed by its role.
   FACT_TYPE_VALUE = 9;
+  // A record of the definition the role names as its `target`, in the same graph, by that
+  // record's key (contract version 2). The target has key roles and is one of the family's
+  // dependencies. In a stored inventory the target is a family of the same inventory and
+  // the record it names must be there: a reference to a missing record, or to a definition
+  // a reader only derives, is refused. An optional role that is not repeated may be missing
+  // or hold null, either of which refers to nothing and is read as written; a required role
+  // and every element of a repeated one is a reference that resolves.
+  FACT_TYPE_RECORD_REF = 10;
 }
 
 message FactRole {
@@ -103,6 +114,9 @@ message FactRole {
   // records are distinguished by their position alone. A key role is required and not
   // repeated.
   bool is_key = 7;
+  // The definition whose records a `FACT_TYPE_RECORD_REF` role refers to. Set for such a
+  // role and for no other; a record reference role is not a key.
+  FactIdentity target = 8;
 }
 
 message FactRecord {
@@ -134,7 +148,15 @@ message FactValue {
     uint32 node_value = 9;
     FactList list_value = 10;
     FactMap map_value = 11;
+    // Only as the value of a `FACT_TYPE_RECORD_REF` role, or an element of its list.
+    FactRecordRef record_ref_value = 12;
   }
+}
+
+// A record of the role's target definition: the values of the target's key roles, in the
+// target's role order. Two references are the same when their keys are, value by value.
+message FactRecordRef {
+  repeated FactValue key = 1;
 }
 
 enum FactNull {

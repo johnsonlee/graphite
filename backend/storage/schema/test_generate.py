@@ -474,6 +474,7 @@ class FactDefinitions(unittest.TestCase):
                     ("message", "String", "STRING", set()),
                     ("member", "String", "STRING", key), ("identity", "String", "STRING", required),
                     ("class", "String", "STRING", key), ("sources", "String", "STRING", strings),
+                    ("class_origin", "RecordRef", "RECORD_REF", set()),
                     ("domain", "String", "STRING", key), ("evidence", "String", "STRING", required)]
         rust_roles, kotlin_roles = rust.split("wire::FactRole {")[1:], kotlin.split("FactRole.newBuilder()")[1:]
         self.assertEqual(len(rust_roles), len(expected))
@@ -522,12 +523,49 @@ class FactDefinitions(unittest.TestCase):
         # of what a reader derives: a family under a derived identity cannot be stored, and this one is.
         derived = rust.split("DERIVED_DEFINITIONS")[1]
         self.assertNotIn("METHOD_GAP_ENUMERATION", derived)
-        self.assertNotIn("METHOD_GAP_ENUMERATION_IDENTITY", kotlin.split("DERIVED_IDENTITIES")[1])
+        self.assertNotIn("METHOD_GAP_ENUMERATION_IDENTITY", kotlin.split("DERIVED_IDENTITIES")[1].split("DEFINITION_ROLES")[0])
         # Marking another definition stored takes it out of both lists and changes nothing else about it.
         marked = outputs(facts=FACTS.replace("definition graphite class-origin 1\n", "definition graphite class-origin 1\nstored\n"))
         self.assertNotIn("CLASS_ORIGIN", marked[generate.RUST_FACTS].split("DERIVED_DEFINITIONS")[1])
-        self.assertNotIn("CLASS_ORIGIN_IDENTITY", marked[generate.KOTLIN_FACTS].split("DERIVED_IDENTITIES")[1])
+        derived_kotlin = marked[generate.KOTLIN_FACTS].split("DERIVED_IDENTITIES")[1].split("DEFINITION_ROLES")[0]
+        self.assertNotIn("CLASS_ORIGIN_IDENTITY", derived_kotlin)
         self.assertIn('pub const CLASS_ORIGIN: Identity<\'static> = ("graphite", "class-origin", 1);', marked[generate.RUST_FACTS])
+
+    def test_a_record_reference_role_names_its_target_for_both_readers(self):
+        rust, kotlin = outputs()[generate.RUST_FACTS], outputs()[generate.KOTLIN_FACTS]
+        # The one reference role of the file: `duplicate-class.class_origin` refers to `class-origin`, spelled from that
+        # definition's own constant in both languages, and no other role names a target.
+        self.assertIn('name: "class_origin".into(),\n            r#type: wire::FactType::RecordRef as i32,', rust)
+        self.assertIn("target: Some(wire::FactIdentity {\n                namespace: CLASS_ORIGIN.0.into(),\n"
+                      "                name: CLASS_ORIGIN.1.into(),\n                version: CLASS_ORIGIN.2,\n            }),", rust)
+        self.assertEqual(rust.count("target: Some("), 1)
+        self.assertEqual(rust.count("target: None,"), len(rust.split("wire::FactRole {")) - 2)
+        self.assertIn('.setName("class_origin")\n            .setType(FactType.FACT_TYPE_RECORD_REF)\n'
+                      "            .setTarget(CLASS_ORIGIN_IDENTITY)\n            .build()", kotlin)
+        self.assertEqual(kotlin.count(".setTarget("), 1)
+        # Every stated definition's roles can be looked up by identity without building a family, the stored one too.
+        for constant in ("ENUM_DECLARATION", "CLASS_ORIGIN", "DUPLICATE_CLASS", "METHOD_GAP_ENUMERATION"):
+            self.assertIn(f"    if id == {constant} {{\n        return Some({constant.lower()}_roles());\n    }}", rust)
+            self.assertIn(f"        {constant}_IDENTITY to {constant}_ROLES", kotlin.split("DEFINITION_ROLES")[1])
+
+    def test_a_record_reference_refers_to_an_earlier_keyed_definition_and_is_not_a_key(self):
+        def refused(message, text):
+            with self.assertRaises(generate.SchemaError) as raised:
+                outputs(facts=text)
+            self.assertIn(message, str(raised.exception))
+
+        link = "definition graphite link 1\nrole id string required key\n"
+        # A reference to a definition stated earlier that has a key is generated like any role.
+        outputs(facts=FACTS + link + "role origin record_ref graphite class-origin 1 repeated ordered\n")
+        earlier = "a record reference names an earlier definition that has a key"
+        refused(earlier, FACTS + link + "role origin record_ref graphite absent 1\n")
+        refused(earlier, FACTS + link + "role origin record_ref graphite link 1\n")
+        refused(earlier, FACTS + link + "role origin record_ref graphite class-origin\n")
+        refused(earlier, FACTS + link + "role origin record_ref graphite class-origin one\n")
+        # `analysis-scope` has no key role: nothing can be referred to by a key it does not have.
+        refused(earlier, FACTS + link + "role scope record_ref graphite analysis-scope 1\n")
+        refused("a record reference is not a key", FACTS + link + "role origin record_ref graphite class-origin 1 required key\n")
+        refused("not a line of a fact definition", FACTS + link + "role origin record_ref graphite class-origin 1 sometimes\n")
 
 
 if __name__ == "__main__":

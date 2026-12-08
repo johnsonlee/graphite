@@ -205,6 +205,11 @@ internal val DUPLICATE_CLASS_ROLES: List<FactRole> =
             .setIsRepeated(true)
             .setIsOrdered(true)
             .setIsRequired(true)
+            .build(),
+        FactRole.newBuilder()
+            .setName("class_origin")
+            .setType(FactType.FACT_TYPE_RECORD_REF)
+            .setTarget(CLASS_ORIGIN_IDENTITY)
             .build())
 
 /** The identity of `graphite:method-gap-enumeration@1`. */
@@ -236,3 +241,18 @@ internal val DERIVED_IDENTITIES: Set<FactIdentity> =
         METHOD_ANALYSIS_GAP_IDENTITY,
         SYNTHETIC_IDENTITY_IDENTITY,
         DUPLICATE_CLASS_IDENTITY)
+
+/**
+ * The roles of every definition this file states, by identity: what a reader needs to name the key of a record another
+ * record refers to, without building the family.
+ */
+internal val DEFINITION_ROLES: Map<FactIdentity, List<FactRole>> =
+    mapOf(
+        ENUM_DECLARATION_IDENTITY to ENUM_DECLARATION_ROLES,
+        CLASS_ORIGIN_IDENTITY to CLASS_ORIGIN_ROLES,
+        ARTIFACT_DEPENDENCY_IDENTITY to ARTIFACT_DEPENDENCY_ROLES,
+        ANALYSIS_SCOPE_IDENTITY to ANALYSIS_SCOPE_ROLES,
+        METHOD_ANALYSIS_GAP_IDENTITY to METHOD_ANALYSIS_GAP_ROLES,
+        SYNTHETIC_IDENTITY_IDENTITY to SYNTHETIC_IDENTITY_ROLES,
+        DUPLICATE_CLASS_IDENTITY to DUPLICATE_CLASS_ROLES,
+        METHOD_GAP_ENUMERATION_IDENTITY to METHOD_GAP_ENUMERATION_ROLES)

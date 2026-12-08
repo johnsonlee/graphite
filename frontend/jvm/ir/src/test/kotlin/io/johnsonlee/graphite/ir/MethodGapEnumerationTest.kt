@@ -11,6 +11,7 @@ import io.johnsonlee.graphite.ir.v1.FactValue
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -130,10 +131,20 @@ class MethodGapEnumerationTest {
 
     @Test
     fun `replacing or removing the statement keeps the rest of the inventory as it was, its version included`() {
-        // Not a version this build reads: the strict check refuses it, and nothing here turns it into one that passes.
-        val later = FactInventory.parseFrom(MethodGapEnumeration.attested(other, first)).toBuilder().setContractVersion(2).build()
-        assertEquals(2, FactInventory.parseFrom(MethodGapEnumeration.attested(later.toByteArray(), second)).contractVersion)
-        assertEquals(2, FactInventory.parseFrom(MethodGapEnumeration.without(later.toByteArray())).contractVersion)
-        assertEquals(2, MethodGapEnumeration.projected(later) { null }!!.contractVersion)
+        val stated = FactInventory.parseFrom(MethodGapEnumeration.attested(other, first))
+        // 2 is the contract of an inventory that holds a record reference, which this build reads; 3 is one it does not,
+        // which the strict check refuses. Neither is turned into another by replacing or removing the statement.
+        for (version in listOf(FACT_REFERENCE_CONTRACT_VERSION, 3)) {
+            val later = stated.toBuilder().setContractVersion(version).build()
+            assertEquals(version, FactInventory.parseFrom(MethodGapEnumeration.attested(later.toByteArray(), second)).contractVersion)
+            assertEquals(version, FactInventory.parseFrom(MethodGapEnumeration.without(later.toByteArray())).contractVersion)
+            assertEquals(version, MethodGapEnumeration.projected(later) { null }!!.contractVersion)
+        }
+        // The supported one passes the strict check as it stands; the future one does not, statement or no statement.
+        FactInventories.check(stated.toBuilder().setContractVersion(FACT_REFERENCE_CONTRACT_VERSION).build()) { true }
+        val future = stated.toBuilder().setContractVersion(3).build()
+        assertTrue("contract version 3" in assertFailsWith<FactInventoryException> { FactInventories.check(future) { true } }.message!!)
+        // A statement written into no inventory starts one of the first contract: it holds no record reference.
+        assertEquals(FACT_CONTRACT_VERSION, FactInventory.parseFrom(MethodGapEnumeration.attested(null, first)).contractVersion)
     }
 }

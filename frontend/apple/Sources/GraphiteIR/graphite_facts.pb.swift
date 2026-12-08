@@ -101,8 +101,17 @@ public nonisolated enum GraphiteIRFactType: SwiftProtobuf.Enum, Swift.CaseIterab
   case node // = 8
 
   /// Any value of `FactValue`: an argument whose type the definition does not fix, a list
-  /// or a named structure.
+  /// or a named structure. It holds no record reference: a reference is typed by its role.
   case value // = 9
+
+  /// A record of the definition the role names as its `target`, in the same graph, by that
+  /// record's key (contract version 2). The target has key roles and is one of the family's
+  /// dependencies. In a stored inventory the target is a family of the same inventory and
+  /// the record it names must be there: a reference to a missing record, or to a definition
+  /// a reader only derives, is refused. An optional role that is not repeated may be missing
+  /// or hold null, either of which refers to nothing and is read as written; a required role
+  /// and every element of a repeated one is a reference that resolves.
+  case recordRef // = 10
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -121,6 +130,7 @@ public nonisolated enum GraphiteIRFactType: SwiftProtobuf.Enum, Swift.CaseIterab
     case 7: self = .enumRef
     case 8: self = .node
     case 9: self = .value
+    case 10: self = .recordRef
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -137,6 +147,7 @@ public nonisolated enum GraphiteIRFactType: SwiftProtobuf.Enum, Swift.CaseIterab
     case .enumRef: return 7
     case .node: return 8
     case .value: return 9
+    case .recordRef: return 10
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -153,6 +164,7 @@ public nonisolated enum GraphiteIRFactType: SwiftProtobuf.Enum, Swift.CaseIterab
     .enumRef,
     .node,
     .value,
+    .recordRef,
   ]
 
 }
@@ -192,7 +204,10 @@ public nonisolated struct GraphiteIRFactInventory: Sendable {
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  /// 1 for this file. A reader refuses any other value (see Compatibility above).
+  /// 1, or 2 for an inventory that holds a record reference (`FACT_TYPE_RECORD_REF`, a role's
+  /// `target`, a `record_ref_value`). An inventory without one is written as 1, so a reader
+  /// that knows only 1 still reads it; a reader refuses any other value, and a version-1
+  /// inventory that holds a record reference (see Compatibility above).
   public var contractVersion: UInt32 = 0
 
   /// At most one family per identity.
@@ -283,9 +298,22 @@ public nonisolated struct GraphiteIRFactRole: Sendable {
   /// repeated.
   public var isKey: Bool = false
 
+  /// The definition whose records a `FACT_TYPE_RECORD_REF` role refers to. Set for such a
+  /// role and for no other; a record reference role is not a key.
+  public var target: GraphiteIRFactIdentity {
+    get {_target ?? GraphiteIRFactIdentity()}
+    set {_target = newValue}
+  }
+  /// Returns true if `target` has been explicitly set.
+  public var hasTarget: Bool {self._target != nil}
+  /// Clears the value of `target`. Subsequent reads from it will return its default value.
+  public mutating func clearTarget() {self._target = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _target: GraphiteIRFactIdentity? = nil
 }
 
 public nonisolated struct GraphiteIRFactRecord: Sendable {
@@ -425,6 +453,15 @@ public nonisolated struct GraphiteIRFactValue: Sendable {
     set {value = .mapValue(newValue)}
   }
 
+  /// Only as the value of a `FACT_TYPE_RECORD_REF` role, or an element of its list.
+  public var recordRefValue: GraphiteIRFactRecordRef {
+    get {
+      if case .recordRefValue(let v)? = value {return v}
+      return GraphiteIRFactRecordRef()
+    }
+    set {value = .recordRefValue(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Value: Equatable, Sendable {
@@ -440,8 +477,24 @@ public nonisolated struct GraphiteIRFactValue: Sendable {
     case nodeValue(UInt32)
     case listValue(GraphiteIRFactList)
     case mapValue(GraphiteIRFactMap)
+    /// Only as the value of a `FACT_TYPE_RECORD_REF` role, or an element of its list.
+    case recordRefValue(GraphiteIRFactRecordRef)
 
   }
+
+  public init() {}
+}
+
+/// A record of the role's target definition: the values of the target's key roles, in the
+/// target's role order. Two references are the same when their keys are, value by value.
+public nonisolated struct GraphiteIRFactRecordRef: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var key: [GraphiteIRFactValue] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 }
@@ -518,7 +571,7 @@ nonisolated extension GraphiteIRFactCoverage: SwiftProtobuf._ProtoNameProviding 
 }
 
 nonisolated extension GraphiteIRFactType: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0FACT_TYPE_UNSPECIFIED\0\u{1}FACT_TYPE_BOOL\0\u{1}FACT_TYPE_INT32\0\u{1}FACT_TYPE_INT64\0\u{1}FACT_TYPE_FLOAT32\0\u{1}FACT_TYPE_FLOAT64\0\u{1}FACT_TYPE_STRING\0\u{1}FACT_TYPE_ENUM_REF\0\u{1}FACT_TYPE_NODE\0\u{1}FACT_TYPE_VALUE\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0FACT_TYPE_UNSPECIFIED\0\u{1}FACT_TYPE_BOOL\0\u{1}FACT_TYPE_INT32\0\u{1}FACT_TYPE_INT64\0\u{1}FACT_TYPE_FLOAT32\0\u{1}FACT_TYPE_FLOAT64\0\u{1}FACT_TYPE_STRING\0\u{1}FACT_TYPE_ENUM_REF\0\u{1}FACT_TYPE_NODE\0\u{1}FACT_TYPE_VALUE\0\u{1}FACT_TYPE_RECORD_REF\0")
 }
 
 nonisolated extension GraphiteIRFactNull: SwiftProtobuf._ProtoNameProviding {
@@ -656,7 +709,7 @@ nonisolated extension GraphiteIRFactIdentity: SwiftProtobuf.Message, SwiftProtob
 
 nonisolated extension GraphiteIRFactRole: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".FactRole"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{1}type\0\u{3}is_repeated\0\u{3}is_ordered\0\u{3}is_unique\0\u{3}is_required\0\u{3}is_key\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{1}type\0\u{3}is_repeated\0\u{3}is_ordered\0\u{3}is_unique\0\u{3}is_required\0\u{3}is_key\0\u{1}target\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -671,12 +724,17 @@ nonisolated extension GraphiteIRFactRole: SwiftProtobuf.Message, SwiftProtobuf._
       case 5: try { try decoder.decodeSingularBoolField(value: &self.isUnique) }()
       case 6: try { try decoder.decodeSingularBoolField(value: &self.isRequired) }()
       case 7: try { try decoder.decodeSingularBoolField(value: &self.isKey) }()
+      case 8: try { try decoder.decodeSingularMessageField(value: &self._target) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.name.isEmpty {
       try visitor.visitSingularStringField(value: self.name, fieldNumber: 1)
     }
@@ -698,6 +756,9 @@ nonisolated extension GraphiteIRFactRole: SwiftProtobuf.Message, SwiftProtobuf._
     if self.isKey != false {
       try visitor.visitSingularBoolField(value: self.isKey, fieldNumber: 7)
     }
+    try { if let v = self._target {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -709,6 +770,7 @@ nonisolated extension GraphiteIRFactRole: SwiftProtobuf.Message, SwiftProtobuf._
     if lhs.isUnique != rhs.isUnique {return false}
     if lhs.isRequired != rhs.isRequired {return false}
     if lhs.isKey != rhs.isKey {return false}
+    if lhs._target != rhs._target {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -785,7 +847,7 @@ nonisolated extension GraphiteIRFactField: SwiftProtobuf.Message, SwiftProtobuf.
 
 nonisolated extension GraphiteIRFactValue: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".FactValue"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}null_value\0\u{3}bool_value\0\u{3}int32_value\0\u{3}int64_value\0\u{3}float32_value\0\u{3}float64_value\0\u{3}string_value\0\u{3}enum_ref_value\0\u{3}node_value\0\u{3}list_value\0\u{3}map_value\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}null_value\0\u{3}bool_value\0\u{3}int32_value\0\u{3}int64_value\0\u{3}float32_value\0\u{3}float64_value\0\u{3}string_value\0\u{3}enum_ref_value\0\u{3}node_value\0\u{3}list_value\0\u{3}map_value\0\u{3}record_ref_value\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -896,6 +958,19 @@ nonisolated extension GraphiteIRFactValue: SwiftProtobuf.Message, SwiftProtobuf.
           self.value = .mapValue(v)
         }
       }()
+      case 12: try {
+        var v: GraphiteIRFactRecordRef?
+        var hadOneofValue = false
+        if let current = self.value {
+          hadOneofValue = true
+          if case .recordRefValue(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.value = .recordRefValue(v)
+        }
+      }()
       default: break
       }
     }
@@ -951,6 +1026,10 @@ nonisolated extension GraphiteIRFactValue: SwiftProtobuf.Message, SwiftProtobuf.
       guard case .mapValue(let v)? = self.value else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
     }()
+    case .recordRefValue?: try {
+      guard case .recordRefValue(let v)? = self.value else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 12)
+    }()
     case nil: break
     }
     try unknownFields.traverse(visitor: &visitor)
@@ -958,6 +1037,36 @@ nonisolated extension GraphiteIRFactValue: SwiftProtobuf.Message, SwiftProtobuf.
 
   public static func ==(lhs: GraphiteIRFactValue, rhs: GraphiteIRFactValue) -> Bool {
     if lhs.value != rhs.value {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension GraphiteIRFactRecordRef: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".FactRecordRef"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}key\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.key) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.key.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.key, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: GraphiteIRFactRecordRef, rhs: GraphiteIRFactRecordRef) -> Bool {
+    if lhs.key != rhs.key {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

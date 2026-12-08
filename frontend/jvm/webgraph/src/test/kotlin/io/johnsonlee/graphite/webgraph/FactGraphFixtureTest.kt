@@ -6,6 +6,7 @@ import io.johnsonlee.graphite.graph.DefaultGraph
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.ir.CheckedFactInventorySource
 import io.johnsonlee.graphite.ir.FACT_CONTRACT_VERSION
+import io.johnsonlee.graphite.ir.FACT_REFERENCE_CONTRACT_VERSION
 import io.johnsonlee.graphite.ir.v1.FactCoverage
 import io.johnsonlee.graphite.ir.v1.FactEntry
 import io.johnsonlee.graphite.ir.v1.FactEnumRef
@@ -17,6 +18,7 @@ import io.johnsonlee.graphite.ir.v1.FactList
 import io.johnsonlee.graphite.ir.v1.FactMap
 import io.johnsonlee.graphite.ir.v1.FactNull
 import io.johnsonlee.graphite.ir.v1.FactRecord
+import io.johnsonlee.graphite.ir.v1.FactRecordRef
 import io.johnsonlee.graphite.ir.v1.FactRole
 import io.johnsonlee.graphite.ir.v1.FactType
 import io.johnsonlee.graphite.ir.v1.FactValue
@@ -31,7 +33,8 @@ import kotlin.test.assertEquals
  * The graphs under `backend/storage/fixtures/facts-graph*`, which this writer saved and the Rust reader's tests open
  * (`backend/cypher/src/engine/fact_rows_tests.rs`): one definition claimed complete with records, one of unknown coverage
  * without any, one claimed complete without any, and none of a fourth; `facts-graph-other` holds the same request definition
- * over another definition of what it depends on. The checked-in directories must still be what this test describes, read by
+ * over another definition of what it depends on, and `facts-graph-references` an inventory of contract version 2 whose
+ * records refer to one another. The checked-in directories must still be what this test describes, read by
  * both load modes; `GRAPHITE_REGENERATE_FACT_FIXTURES=<absolute backend/storage/fixtures>` saves them again.
  */
 class FactGraphFixtureTest {
@@ -104,7 +107,53 @@ class FactGraphFixtureTest {
             .build()
     }
 
-    private val fixtures = mapOf("facts-graph" to inventory("key"), "facts-graph-other" to inventory("other"))
+    private fun reference(region: String, site: Int): FactValue {
+        val key = FactRecordRef.newBuilder().addKey(value { stringValue = region }).addKey(value { nodeValue = site })
+        return value { recordRefValue = key.build() }
+    }
+
+    /**
+     * An inventory of the contract that has the record reference: `shop:order@1`, keyed by a string and a node, and
+     * `shop:shipment@1`, which refers to an order once (`order`, missing in the second record) and to several in order
+     * (`earlier`).
+     */
+    private fun references(): FactInventory {
+        val order = identity("shop", "order")
+        val orders =
+            FactFamily.newBuilder()
+                .setIdentity(order)
+                .setCoverage(FactCoverage.FACT_COVERAGE_COMPLETE)
+                .addRoles(role("region", FactType.FACT_TYPE_STRING) { isRequired = true; isKey = true })
+                .addRoles(role("site", FactType.FACT_TYPE_NODE) { isRequired = true; isKey = true })
+                .addRecords(record(0 to value { stringValue = "eu" }, 1 to value { nodeValue = 1 }))
+                .addRecords(record(0 to value { stringValue = "us" }, 1 to value { nodeValue = 2 }))
+        val shipments =
+            FactFamily.newBuilder()
+                .setIdentity(identity("shop", "shipment"))
+                .addDependencies(order)
+                .addRoles(role("id", FactType.FACT_TYPE_STRING) { isRequired = true; isKey = true })
+                .addRoles(role("order", FactType.FACT_TYPE_RECORD_REF) { target = order })
+                .addRoles(role("earlier", FactType.FACT_TYPE_RECORD_REF) { target = order; isRepeated = true; isOrdered = true })
+                .addRecords(
+                    record(
+                        0 to value { stringValue = "s-1" },
+                        1 to reference("eu", 1),
+                        2 to list(reference("us", 2), reference("eu", 1))))
+                .addRecords(record(0 to value { stringValue = "s-2" }, 2 to list()))
+                // Null where a reference would be.
+                .addRecords(record(0 to value { stringValue = "s-3" }, 1 to value { nullValue = FactNull.FACT_NULL }))
+        return FactInventory.newBuilder()
+            .setContractVersion(FACT_REFERENCE_CONTRACT_VERSION)
+            .addFamilies(orders)
+            .addFamilies(shipments)
+            .build()
+    }
+
+    private val fixtures =
+        mapOf(
+            "facts-graph" to inventory("key"),
+            "facts-graph-other" to inventory("other"),
+            "facts-graph-references" to references())
 
     /** A lambda and an anonymous class, the two kinds of member a producer fingerprints. */
     private val syntheticIdentities =

@@ -14,6 +14,7 @@ pub(crate) fn enum_declaration_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: true,
+            target: None,
         },
         wire::FactRole {
             name: "name".into(),
@@ -23,6 +24,7 @@ pub(crate) fn enum_declaration_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: true,
+            target: None,
         },
         wire::FactRole {
             name: "values".into(),
@@ -32,6 +34,7 @@ pub(crate) fn enum_declaration_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: false,
+            target: None,
         },
     ]
 }
@@ -48,6 +51,7 @@ pub(crate) fn class_origin_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: true,
+            target: None,
         },
         wire::FactRole {
             name: "origin".into(),
@@ -57,6 +61,7 @@ pub(crate) fn class_origin_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: false,
+            target: None,
         },
     ]
 }
@@ -73,6 +78,7 @@ pub(crate) fn artifact_dependency_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: true,
+            target: None,
         },
         wire::FactRole {
             name: "to_artifact".into(),
@@ -82,6 +88,7 @@ pub(crate) fn artifact_dependency_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: true,
+            target: None,
         },
         wire::FactRole {
             name: "weight".into(),
@@ -91,6 +98,7 @@ pub(crate) fn artifact_dependency_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: false,
+            target: None,
         },
     ]
 }
@@ -107,6 +115,7 @@ pub(crate) fn analysis_scope_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: false,
+            target: None,
         },
         wire::FactRole {
             name: "exclude_packages".into(),
@@ -116,6 +125,7 @@ pub(crate) fn analysis_scope_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: false,
+            target: None,
         },
         wire::FactRole {
             name: "include_libraries".into(),
@@ -125,6 +135,7 @@ pub(crate) fn analysis_scope_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: false,
+            target: None,
         },
         wire::FactRole {
             name: "library_filters".into(),
@@ -134,6 +145,7 @@ pub(crate) fn analysis_scope_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: false,
+            target: None,
         },
         wire::FactRole {
             name: "android_platform_sha256".into(),
@@ -143,6 +155,7 @@ pub(crate) fn analysis_scope_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: false,
             is_key: false,
+            target: None,
         },
         wire::FactRole {
             name: "dependency_artifacts".into(),
@@ -152,6 +165,7 @@ pub(crate) fn analysis_scope_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: false,
+            target: None,
         },
         wire::FactRole {
             name: "dependency_packages".into(),
@@ -161,6 +175,7 @@ pub(crate) fn analysis_scope_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: false,
+            target: None,
         },
         wire::FactRole {
             name: "dependency_reachable".into(),
@@ -170,6 +185,7 @@ pub(crate) fn analysis_scope_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: false,
             is_key: false,
+            target: None,
         },
         wire::FactRole {
             name: "dependency_roots".into(),
@@ -179,6 +195,7 @@ pub(crate) fn analysis_scope_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: false,
+            target: None,
         },
     ]
 }
@@ -195,6 +212,7 @@ pub(crate) fn method_analysis_gap_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: true,
+            target: None,
         },
         wire::FactRole {
             name: "status".into(),
@@ -204,6 +222,7 @@ pub(crate) fn method_analysis_gap_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: false,
+            target: None,
         },
         wire::FactRole {
             name: "message".into(),
@@ -213,6 +232,7 @@ pub(crate) fn method_analysis_gap_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: false,
             is_key: false,
+            target: None,
         },
     ]
 }
@@ -229,6 +249,7 @@ pub(crate) fn synthetic_identity_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: true,
+            target: None,
         },
         wire::FactRole {
             name: "identity".into(),
@@ -238,6 +259,7 @@ pub(crate) fn synthetic_identity_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: false,
+            target: None,
         },
     ]
 }
@@ -254,6 +276,7 @@ pub(crate) fn duplicate_class_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: true,
+            target: None,
         },
         wire::FactRole {
             name: "sources".into(),
@@ -263,6 +286,21 @@ pub(crate) fn duplicate_class_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: false,
+            target: None,
+        },
+        wire::FactRole {
+            name: "class_origin".into(),
+            r#type: wire::FactType::RecordRef as i32,
+            is_repeated: false,
+            is_ordered: false,
+            is_unique: false,
+            is_required: false,
+            is_key: false,
+            target: Some(wire::FactIdentity {
+                namespace: CLASS_ORIGIN.0.into(),
+                name: CLASS_ORIGIN.1.into(),
+                version: CLASS_ORIGIN.2,
+            }),
         },
     ]
 }
@@ -279,6 +317,7 @@ pub(crate) fn method_gap_enumeration_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: true,
+            target: None,
         },
         wire::FactRole {
             name: "evidence".into(),
@@ -288,8 +327,38 @@ pub(crate) fn method_gap_enumeration_roles() -> Vec<wire::FactRole> {
             is_unique: false,
             is_required: true,
             is_key: false,
+            target: None,
         },
     ]
+}
+/// The roles of a definition this file states, or `None` for an identity it does not: what a reader needs to
+/// name the key of a record another record refers to, without building the family.
+pub(crate) fn definition_roles(id: Identity<'_>) -> Option<Vec<wire::FactRole>> {
+    if id == ENUM_DECLARATION {
+        return Some(enum_declaration_roles());
+    }
+    if id == CLASS_ORIGIN {
+        return Some(class_origin_roles());
+    }
+    if id == ARTIFACT_DEPENDENCY {
+        return Some(artifact_dependency_roles());
+    }
+    if id == ANALYSIS_SCOPE {
+        return Some(analysis_scope_roles());
+    }
+    if id == METHOD_ANALYSIS_GAP {
+        return Some(method_analysis_gap_roles());
+    }
+    if id == SYNTHETIC_IDENTITY {
+        return Some(synthetic_identity_roles());
+    }
+    if id == DUPLICATE_CLASS {
+        return Some(duplicate_class_roles());
+    }
+    if id == METHOD_GAP_ENUMERATION {
+        return Some(method_gap_enumeration_roles());
+    }
+    None
 }
 /// Every definition a reader derives from a graph's metadata: none of them is stored as a family.
 pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; 7] = [ENUM_DECLARATION, CLASS_ORIGIN, ARTIFACT_DEPENDENCY, ANALYSIS_SCOPE, METHOD_ANALYSIS_GAP, SYNTHETIC_IDENTITY, DUPLICATE_CLASS];

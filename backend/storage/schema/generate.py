@@ -1302,7 +1302,8 @@ def generate_kotlin_edges(layouts, families):
 
 # The fact definitions a graph provides from its own metadata (fact-definitions.txt).
 
-FACT_TYPES = ("bool", "int32", "int64", "float32", "float64", "string", "enum_ref", "node", "value")
+FACT_RECORD_REF = "record_ref"
+FACT_TYPES = ("bool", "int32", "int64", "float32", "float64", "string", "enum_ref", "node", "value", FACT_RECORD_REF)
 FACT_FLAGS = ("repeated", "ordered", "unique", "required", "key")
 # detekt's StringLiteralDuplication threshold: a literal this many times in one Kotlin file is a finding.
 KOTLIN_LITERAL_REPEATS = 3
@@ -1323,6 +1324,16 @@ class FactDefinition:
         return f"{self.namespace}:{self.name}@{self.version}"
 
 
+def fact_reference_target(definitions, stated, where, line):
+    """The definition a record reference role names: one stated earlier in the file, other than the role's own, that has
+    a key role, since a reference is the key of the record it refers to."""
+    identity = tuple(stated[:2]) + (int(stated[2]),) if len(stated) == 3 and stated[2].isdigit() else None
+    for d in definitions[:-1]:
+        if (d.namespace, d.name, d.version) == identity and any("key" in role[2] for role in d.roles):
+            return d
+    raise SchemaError(f"{where}: `{line}`: a record reference names an earlier definition that has a key")
+
+
 def parse_fact_definitions(text):
     where = "fact-definitions.txt"
     definitions = []
@@ -1335,15 +1346,23 @@ def parse_fact_definitions(text):
             definitions.append(FactDefinition(rest[0], rest[1], int(rest[2])))
         elif head == "stored" and not rest and definitions and not definitions[-1].stored and not definitions[-1].roles:
             definitions[-1].stored = True
-        elif head == "role" and definitions and len(rest) >= 2 and rest[1] in FACT_TYPES and set(rest[2:]) <= set(FACT_FLAGS):
-            flags = set(rest[2:])
-            if len(flags) != len(rest[2:]) or rest[0] in [name for name, _, _ in definitions[-1].roles]:
+        elif head == "role" and definitions and len(rest) >= 2 and rest[1] in FACT_TYPES:
+            # A record reference names its target definition after its type: `role r record_ref <ns> <name> <version>`.
+            target, stated = None, rest[2:]
+            if rest[1] == FACT_RECORD_REF:
+                target, stated = fact_reference_target(definitions, rest[2:5], where, line), rest[5:]
+            flags = set(stated)
+            if not flags <= set(FACT_FLAGS):
+                raise SchemaError(f"{where}: not a line of a fact definition: `{line}`")
+            if len(flags) != len(stated) or rest[0] in [role[0] for role in definitions[-1].roles]:
                 raise SchemaError(f"{where}: `{line}`: a role and each of its flags is stated once")
             if "key" in flags and ("required" not in flags or "repeated" in flags):
                 raise SchemaError(f"{where}: `{line}`: a key is required and not repeated")
             if flags & {"ordered", "unique"} and "repeated" not in flags:
                 raise SchemaError(f"{where}: `{line}`: only a repeated role is ordered or unique")
-            definitions[-1].roles.append((rest[0], rest[1], flags))
+            if target is not None and "key" in flags:
+                raise SchemaError(f"{where}: `{line}`: a record reference is not a key")
+            definitions[-1].roles.append((rest[0], rest[1], flags, target))
         else:
             raise SchemaError(f"{where}: not a line of a fact definition: `{line}`")
     identities = [(d.namespace, d.name, d.version) for d in definitions]
@@ -1361,14 +1380,26 @@ def generate_rust_fact_definitions(definitions):
         out.append(f'pub const {d.constant}: Identity<\'static> = ("{d.namespace}", "{d.name}", {d.version});')
         out.append(f"/// The roles of `{d.text}`, in order.")
         out.append(f"pub(crate) fn {d.constant.lower()}_roles() -> Vec<wire::FactRole> {{\n    vec![")
-        for name, kind, flags in d.roles:
+        for name, kind, flags, target in d.roles:
             variant = "".join(part.capitalize() for part in kind.split("_"))
+            # The identity a reference role refers to, spelled from the target's own constant.
+            names = ("None" if target is None else
+                     f"Some(wire::FactIdentity {{\n                namespace: {target.constant}.0.into(),\n"
+                     f"                name: {target.constant}.1.into(),\n                version: {target.constant}.2,\n"
+                     "            })")
             out.append("        wire::FactRole {\n"
                        f'            name: "{name}".into(),\n'
                        f"            r#type: wire::FactType::{variant} as i32,\n"
                        + "".join(f"            is_{flag}: {str(flag in flags).lower()},\n" for flag in FACT_FLAGS)
+                       + f"            target: {names},\n"
                        + "        },")
         out.append("    ]\n}")
+    out.append("/// The roles of a definition this file states, or `None` for an identity it does not: what a reader needs to\n"
+               "/// name the key of a record another record refers to, without building the family.")
+    out.append("pub(crate) fn definition_roles(id: Identity<'_>) -> Option<Vec<wire::FactRole>> {")
+    for d in definitions:
+        out.append(f"    if id == {d.constant} {{\n        return Some({d.constant.lower()}_roles());\n    }}")
+    out.append("    None\n}")
     out.append("/// Every definition a reader derives from a graph's metadata: none of them is stored as a family.")
     derived = [d for d in definitions if not d.stored]
     out.append(f"pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; {len(derived)}] = ["
@@ -1388,7 +1419,7 @@ def generate_kotlin_fact_definitions(definitions):
         namespaces.setdefault(d.namespace, "NAMESPACE_" + re.sub(r"\W", "_", d.namespace).upper())
     out += [f'private const val {constant} = "{namespace}"\n' for namespace, constant in namespaces.items()]
     # A role name several definitions share is spelled once, as the namespace is: the lint counts a literal's repeats.
-    uses = collections.Counter(name for d in definitions for name, _, _ in d.roles)
+    uses = collections.Counter(role[0] for d in definitions for role in d.roles)
     shared = {name: "ROLE_" + name.upper() for name, count in uses.items() if count >= KOTLIN_LITERAL_REPEATS}
     out += [f'private const val {constant} = "{name}"\n' for name, constant in shared.items()]
     for d in definitions:
@@ -1397,16 +1428,22 @@ def generate_kotlin_fact_definitions(definitions):
                    f'    FactIdentity.newBuilder().setNamespace({namespaces[d.namespace]}).setName("{d.name}")'
                    f".setVersion({d.version}).build()\n")
         roles = []
-        for name, kind, flags in d.roles:
+        for name, kind, flags, target in d.roles:
             spelled = shared.get(name, f'"{name}"')
             setters = [f".setName({spelled})", f".setType(FactType.FACT_TYPE_{kind.upper()})"]
             setters += [f".setIs{flag.capitalize()}(true)" for flag in FACT_FLAGS if flag in flags]
+            if target is not None:
+                setters.append(f".setTarget({target.constant}_IDENTITY)")
             roles.append("        FactRole.newBuilder()\n" + "".join(f"            {s}\n" for s in setters) + "            .build()")
         out.append(f"/** The roles of `{d.text}`, in order. */\n"
                    f"internal val {d.constant}_ROLES: List<FactRole> =\n    listOf(\n" + ",\n".join(roles) + ")\n")
     out.append("/** Every definition a reader derives from a graph's metadata: none of them is stored as a family. */\n"
                "internal val DERIVED_IDENTITIES: Set<FactIdentity> =\n    setOf(\n"
                + ",\n".join(f"        {d.constant}_IDENTITY" for d in definitions if not d.stored) + ")\n")
+    out.append("/**\n * The roles of every definition this file states, by identity: what a reader needs to name the key of a record"
+               " another\n * record refers to, without building the family.\n */\n"
+               "internal val DEFINITION_ROLES: Map<FactIdentity, List<FactRole>> =\n    mapOf(\n"
+               + ",\n".join(f"        {d.constant}_IDENTITY to {d.constant}_ROLES" for d in definitions) + ")\n")
     return "\n".join(out)
 
 

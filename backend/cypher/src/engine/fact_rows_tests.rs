@@ -202,6 +202,64 @@ fn a_node_reference_joins_the_node_of_its_own_graph_only() {
     );
 }
 
+/// `facts-graph-references` is an inventory of contract version 2 the JVM writer saved:
+/// `shop:order@1` keyed by (`region`, `site`) with the orders (`eu`, node 1) and (`us`, node 2),
+/// and `shop:shipment@1`, whose `s-1` refers to the first as `order` and to both, in the
+/// order written, as `earlier`, whose `s-2` refers to none, and whose `s-3` holds null where
+/// a reference would be.
+#[test]
+fn a_record_reference_is_read_with_its_target_and_named_key_and_joins_that_record() {
+    let graph = fixture("facts-graph-references");
+    let one = executor(&[("g", &graph)]);
+    let shipments = "UNWIND facts('shop', 'shipment', 1) AS g UNWIND g.records AS s";
+    let target = "target: {namespace: 'shop', name: 'order', version: 1}";
+    assert_eq!(
+        rows(&one, &format!("{shipments} RETURN s ORDER BY s.id")),
+        [
+            format!(
+                "s={{id: 's-1', order: {{{target}, key: {{region: 'eu', site: node(g#1)}}}}, \
+                 earlier: [{{{target}, key: {{region: 'us', site: node(g#2)}}}}, \
+                 {{{target}, key: {{region: 'eu', site: node(g#1)}}}}]}}"
+            ),
+            // A missing optional reference is no key of the record; an empty list is one.
+            "s={id: 's-2', earlier: []}".to_string(),
+            // A reference role that holds null is a key of the record, and reads null.
+            "s={id: 's-3', order: null}".to_string(),
+        ]
+    );
+    // The key a reference holds is the key of one record of the family it names.
+    let orders = "UNWIND facts('shop', 'order', 1) AS og UNWIND og.records AS o";
+    let join = format!(
+        "{shipments} {orders} WITH g, og, s, o \
+         WHERE og.graphId = g.graphId AND o.region = s.order.key.region AND o.site = s.order.key.site \
+         MATCH (n:IntConstant) WHERE n = o.site \
+         RETURN g.graphId AS graph, s.id AS shipment, o.region AS region, n.graphId AS owner, n.value AS value \
+         ORDER BY graph"
+    );
+    assert_eq!(
+        rows(&one, &join),
+        // A node of a single graph names no graph, as in every single-graph query.
+        ["graph='g' shipment='s-1' region='eu' owner=null value=7"]
+    );
+    // One graph registered twice: a reference resolves in the graph that holds it, so two
+    // shipments and four orders make two joins, and the node of the key is that graph's node.
+    let two = executor(&[("a", &graph), ("b", &graph)]);
+    assert_eq!(
+        rows(&two, &join),
+        [
+            "graph='a' shipment='s-1' region='eu' owner='a' value=7",
+            "graph='b' shipment='s-1' region='eu' owner='b' value=7",
+        ]
+    );
+    assert_eq!(
+        rows(&two, &format!("UNWIND facts('shop', 'order', 1) {STATES}")),
+        [
+            "graph='a' coverage='COMPLETE' n=2",
+            "graph='b' coverage='COMPLETE' n=2",
+        ]
+    );
+}
+
 #[test]
 fn a_query_that_does_not_name_the_function_sees_no_record() {
     let graph = fixture("facts-graph");

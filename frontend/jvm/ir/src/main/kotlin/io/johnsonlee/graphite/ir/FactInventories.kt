@@ -90,9 +90,25 @@ object FactInventories {
      * role a record lacks is not a key of its map. A node reference is a map of the graph it belongs to and its id
      * (`{graphId, id}`), with [graphId] the id the graph is registered under: node ids repeat from graph to graph, so a join
      * compares both (`n.graphId = r.site.graphId AND id(n) = r.site.id`) and cannot meet another graph's node by its number.
+     *
+     * A record reference is `{target: {namespace, name, version}, key: {...}}`, the key by the target's key role names, which
+     * [roles] answers: the definitions this build states are known without it; a target another inventory stores needs that
+     * inventory's roles.
      */
-    fun rows(family: FactFamily, graphId: String): List<Map<String, Any?>> =
-        family.recordsList.map { record -> record.fieldsList.associate { family.getRoles(it.role).name to plain(it.value, graphId) } }
+    fun rows(
+        family: FactFamily,
+        graphId: String,
+        roles: (FactIdentity) -> List<FactRole>? = DEFINITION_ROLES::get
+    ): List<Map<String, Any?>> =
+        family.recordsList.map { record ->
+            record.fieldsList.associate { field ->
+                val role = family.getRoles(field.role)
+                val keys = if (role.hasTarget()) FactRecordReferences.keyNames(roles(role.target).orEmpty()) else null
+                role.name to
+                    if (keys == null) plain(field.value, graphId)
+                    else FactRecordReferences.projected(role.target, keys, field.value) { plain(it, graphId) }
+            }
+        }
 
     /**
      * Parses a serialized inventory and checks it: the contract version, every message for fields the contract does not
@@ -112,10 +128,9 @@ object FactInventories {
 
     /** Checks [inventory] as [parse] does. */
     fun check(inventory: FactInventory, hasNode: (Int) -> Boolean) {
-        if (inventory.contractVersion != FACT_CONTRACT_VERSION) {
-            throw FactInventoryException("Fact contract version ${inventory.contractVersion} is not $FACT_CONTRACT_VERSION")
-        }
+        val references = FactRecordReferences.allowedBy(inventory)
         requireKnownFields(inventory)
+        val families = inventory.familiesList.associateBy { it.identity }
         // An inventory holds at least one family: a graph without facts has no inventory, and says so by its format.
         if (inventory.familiesCount == 0) throw FactInventoryException("The fact inventory holds no family")
         val identities = HashSet<FactIdentity>()
@@ -131,10 +146,11 @@ object FactInventories {
             val missing = family.dependenciesList.filter { it !in DERIVED_IDENTITIES && it !in identities }
             require(missing.isEmpty() && id !in family.dependenciesList, what) { "depends on definitions the inventory does not hold" }
             checkRoles(family, what)
+            val targets = FactRecordReferences.targets(family, families, references, what, ::same)
             val keys = family.rolesList.indices.filter { family.getRoles(it).isKey }
             val seen = HashSet<List<Any>>()
             family.recordsList.forEachIndexed { at, record ->
-                checkRecord(family, record, "$what record $at", hasNode)
+                checkRecord(family, record, "$what record $at", targets, hasNode)
                 // The key roles are required, so each is the field of its own position among the key roles' fields.
                 val key = record.fieldsList.filter { it.role in keys }.map { same(it.value) }
                 require(keys.isEmpty() || seen.add(key), "$what record $at") { "repeats the key of an earlier record" }
@@ -157,7 +173,13 @@ object FactInventories {
     /** A role of a family or of one of its records, for a message. */
     private fun named(what: String, role: FactRole): String = "$what.${role.name}"
 
-    private fun checkRecord(family: FactFamily, record: FactRecord, what: String, hasNode: (Int) -> Boolean) {
+    private fun checkRecord(
+        family: FactFamily,
+        record: FactRecord,
+        what: String,
+        targets: Map<Int, FactRecordReferences.Target>,
+        hasNode: (Int) -> Boolean
+    ) {
         val roles = record.fieldsList.map { it.role }
         // In role order, so no role has two fields.
         require(roles.zipWithNext().all { (a, b) -> a < b } && roles.all { it in 0 until family.rolesCount }, what) {
@@ -167,13 +189,24 @@ object FactInventories {
         for (field in record.fieldsList) {
             val role = family.getRoles(field.role)
             val value = field.value
+            // A reference role holds references to records its target holds, and nothing else holds one: `holds` refuses a
+            // reference wherever no role types it.
+            val target = targets[field.role]
+            val held = { element: FactValue ->
+                if (target == null) holds(role.type, element, hasNode)
+                else FactRecordReferences.refers(target, element, { type, member -> holds(type, member, hasNode) }, ::same)
+            }
             val fits =
                 if (role.isRepeated) {
                     value.valueCase == FactValue.ValueCase.LIST_VALUE &&
-                        value.listValue.valuesList.all { holds(role.type, it, hasNode) } &&
+                        value.listValue.valuesList.all(held) &&
                         (!role.isUnique || value.listValue.valuesList.map(::same).toSet().size == value.listValue.valuesCount)
+                } else if (target != null && value.valueCase == FactValue.ValueCase.NULL_VALUE) {
+                    // An optional single reference may hold the contract's null: it refers to nothing, so there is no key to
+                    // resolve. A required one, and every element of a repeated one, is a reference that resolves.
+                    value.nullValue == FactNull.FACT_NULL && !role.isRequired
                 } else {
-                    holds(role.type, value, hasNode) && !(role.isKey && value.valueCase == FactValue.ValueCase.NULL_VALUE)
+                    held(value) && !(role.isKey && value.valueCase == FactValue.ValueCase.NULL_VALUE)
                 }
             require(fits, named(what, role)) { "does not hold what the role declares" }
         }
@@ -187,7 +220,8 @@ object FactInventories {
             FactValue.ValueCase.NODE_VALUE -> (free || type == FactType.FACT_TYPE_NODE) && hasNode(value.nodeValue)
             FactValue.ValueCase.LIST_VALUE -> free && value.listValue.valuesList.all { holds(FactType.FACT_TYPE_VALUE, it, hasNode) }
             FactValue.ValueCase.MAP_VALUE -> free && holdsEntries(value.mapValue, hasNode)
-            FactValue.ValueCase.VALUE_NOT_SET -> false
+            // A record reference is a value only of a role that names its target, never inside a free value.
+            FactValue.ValueCase.RECORD_REF_VALUE, FactValue.ValueCase.VALUE_NOT_SET -> false
             // A scalar is a value of its own type, and of the free one.
             else -> free || SCALAR_TYPES[value.valueCase] == type
         }
@@ -221,6 +255,7 @@ object FactInventories {
             FactValue.ValueCase.FLOAT64_VALUE -> value.valueCase to value.float64Value.toRawBits()
             FactValue.ValueCase.LIST_VALUE -> value.valueCase to value.listValue.valuesList.map(::same)
             FactValue.ValueCase.MAP_VALUE -> value.valueCase to value.mapValue.entriesList.map { it.name to same(it.value) }
+            FactValue.ValueCase.RECORD_REF_VALUE -> value.valueCase to value.recordRefValue.keyList.map(::same)
             // Every other member's payload is compared as the value it is.
             else -> value
         }
@@ -289,6 +324,11 @@ object FactInventories {
             FactValue.ValueCase.MAP_VALUE -> {
                 val entries = value.mapValue.entriesList.map { it.toBuilder().setValue(shiftNodes(it.value, shift)).build() }
                 value.toBuilder().setMapValue(value.mapValue.toBuilder().clearEntries().addAllEntries(entries)).build()
+            }
+            // A reference to a record keyed by a node names that node: it moves with the record it names.
+            FactValue.ValueCase.RECORD_REF_VALUE -> {
+                val key = value.recordRefValue.keyList.map { shiftNodes(it, shift) }
+                value.toBuilder().setRecordRefValue(value.recordRefValue.toBuilder().clearKey().addAllKey(key)).build()
             }
             else -> value
         }

@@ -28,17 +28,20 @@ pub(super) fn select(executor: &Executor, identity: &FactIdentity) -> CypherResu
             None => ABSENT,
             Some(family) => {
                 check_definitions(executor, source, family, &mut definitions)?;
+                let targets = reference_targets(source, family)?;
                 // The list grows with the records the budget has let through: nothing is sized by
                 // the family before a record is charged.
                 for record in &family.records {
                     executor.tick()?;
                     let mut values = IndexMap::with_capacity(record.fields.len());
                     for field in &record.fields {
-                        let name = &family.roles[field.role as usize].name;
-                        values.insert(
-                            name.clone(),
-                            value(executor, index as SourceIdx, field.value.as_ref().unwrap())?,
-                        );
+                        let role = &family.roles[field.role as usize];
+                        let wire = field.value.as_ref().unwrap();
+                        let projected = match targets.get(&field.role) {
+                            Some(target) => reference(executor, index as SourceIdx, target, wire)?,
+                            None => value(executor, index as SourceIdx, wire)?,
+                        };
+                        values.insert(role.name.clone(), projected);
                     }
                     records.push(Value::map(values));
                 }
@@ -91,7 +94,12 @@ fn check_definitions(
         .identity
         .as_ref()
         .expect("storage validates family identity");
-    check_definition(identity, selected, definitions)?;
+    check_definition(
+        identity,
+        &selected.roles,
+        &selected.dependencies,
+        definitions,
+    )?;
     let mut visited = HashSet::from([identity.clone()]);
     let mut pending = selected.dependencies.clone();
     while let Some(id) = pending.pop() {
@@ -99,33 +107,126 @@ fn check_definitions(
             continue;
         }
         executor.tick()?;
-        let family = family_of(executor, source, &id)?.ok_or_else(|| {
+        // A dependency is compared by its definition alone: its records are not built for a
+        // query that selected another family.
+        let (roles, dependencies) = definition_of(source, &id)?.ok_or_else(|| {
             CypherError::runtime(format!(
                 "{}: missing fact dependency {}:{}@{}",
                 source.id, id.namespace, id.name, id.version
             ))
         })?;
-        check_definition(&id, &family, definitions)?;
-        pending.extend(family.dependencies.iter().cloned());
+        check_definition(&id, &roles, &dependencies, definitions)?;
+        pending.extend(dependencies);
     }
     Ok(())
 }
 
+/// The roles and dependencies of `identity` in `source`, without its records.
+fn definition_of(
+    source: &Source,
+    identity: &FactIdentity,
+) -> CypherResult<Option<(Vec<FactRole>, Vec<FactIdentity>)>> {
+    source
+        .graph
+        .fact_definition(identity)
+        .map_err(|e| CypherError::runtime(format!("{}: {e}", source.id)))
+}
+
+/// What a record reference role refers to: the target's identity and the names of its key
+/// roles, in role order, which is the order a reference holds their values in.
+struct ReferenceTarget {
+    identity: FactIdentity,
+    key: Vec<String>,
+}
+
+/// The targets of `family`'s record reference roles, by role position.
+fn reference_targets(
+    source: &Source,
+    family: &FactFamily,
+) -> CypherResult<HashMap<u32, ReferenceTarget>> {
+    let mut targets = HashMap::new();
+    for (at, role) in family.roles.iter().enumerate() {
+        let Some(identity) = role.target.as_ref() else {
+            continue;
+        };
+        // Storage checked a stored family's targets; a derived family's are definitions this
+        // build states. Either way the definition is there.
+        let (roles, _) = definition_of(source, identity)?.ok_or_else(|| {
+            CypherError::runtime(format!(
+                "{}: missing fact dependency {}:{}@{}",
+                source.id, identity.namespace, identity.name, identity.version
+            ))
+        })?;
+        let key = roles.into_iter().filter(|role| role.is_key);
+        targets.insert(
+            at as u32,
+            ReferenceTarget {
+                identity: identity.clone(),
+                key: key.map(|role| role.name).collect(),
+            },
+        );
+    }
+    Ok(targets)
+}
+
+/// A record reference as a query sees it: the definition it refers to and the key of the
+/// record, by the target's key role names, `{target: {namespace, name, version}, key: {...}}`.
+/// A join compares `key` with the target's own roles, in the same graph; the target is named
+/// so that what was joined to is on the row. A repeated role holds a list of them.
+fn reference(
+    executor: &Executor,
+    source: SourceIdx,
+    target: &ReferenceTarget,
+    wire: &FactValue,
+) -> CypherResult<Value> {
+    executor.tick()?;
+    match wire.value.as_ref().unwrap() {
+        WireValue::ListValue(list) => Ok(Value::list(
+            list.values
+                .iter()
+                .map(|element| reference(executor, source, target, element))
+                .collect::<CypherResult<_>>()?,
+        )),
+        WireValue::RecordRefValue(record) => {
+            let mut key = IndexMap::with_capacity(record.key.len());
+            for (name, member) in target.key.iter().zip(&record.key) {
+                // A key member that is a node is a node of the graph that holds the record.
+                key.insert(name.clone(), value(executor, source, member)?);
+            }
+            let identity = &target.identity;
+            Ok(Value::map(IndexMap::from([
+                (
+                    "target".into(),
+                    Value::map(IndexMap::from([
+                        ("namespace".into(), Value::str(identity.namespace.as_str())),
+                        ("name".into(), Value::str(identity.name.as_str())),
+                        ("version".into(), Value::Int(i64::from(identity.version))),
+                    ])),
+                ),
+                ("key".into(), Value::map(key)),
+            ])))
+        }
+        // The one null the contract names, in an optional reference role.
+        _ => Ok(Value::Null),
+    }
+}
+
 fn check_definition(
     identity: &FactIdentity,
-    family: &FactFamily,
+    roles: &[FactRole],
+    stated: &[FactIdentity],
     definitions: &mut HashMap<FactIdentity, Definition>,
 ) -> CypherResult<()> {
-    let dependencies = family.dependencies.iter().cloned().collect::<HashSet<_>>();
-    if let Some((roles, previous_dependencies)) = definitions.get(identity) {
-        if roles != &family.roles || previous_dependencies != &dependencies {
+    let dependencies = stated.iter().cloned().collect::<HashSet<_>>();
+    if let Some((previous_roles, previous_dependencies)) = definitions.get(identity) {
+        if previous_roles.as_slice() != roles || previous_dependencies != &dependencies {
             return Err(CypherError::runtime(format!(
                 "Conflicting fact definitions for {}:{}@{}",
                 identity.namespace, identity.name, identity.version
             )));
         }
     } else {
-        definitions.insert(identity.clone(), (family.roles.clone(), dependencies));
+        definitions.insert(identity.clone(), (roles.to_vec(), dependencies));
     }
     Ok(())
 }
@@ -142,6 +243,9 @@ fn value(executor: &Executor, source: SourceIdx, wire: &FactValue) -> CypherResu
         WireValue::Float64Value(v) => Value::Float(*v),
         WireValue::StringValue(v) => Value::str(v.as_str()),
         WireValue::NodeValue(id) => Value::Node(NodeRef { source, id: *id }),
+        // A reference is the value of a role that names its target and is projected with it
+        // (`reference`); storage refuses one anywhere else.
+        WireValue::RecordRefValue(_) => Value::Null,
         WireValue::EnumRefValue(v) => Value::map(IndexMap::from([
             ("enumClass".into(), Value::str(v.enum_class.as_str())),
             ("enumName".into(), Value::str(v.enum_name.as_str())),

@@ -128,10 +128,10 @@ graph.analysisStatus(callSite.callee)               // AnalysisStatus, or null w
   analysed; that keeps the evidence proportional to the exceptions, not to the corpus.
 - `duplicateClasses`: a class name defined by more than one archive of the input, with every
   archive, loaded or not, in the order the runtime loads them where the archive declares it
-  (a Spring Boot jar's `BOOT-INF/classpath.idx`) and in the input's listing order otherwise;
-  the first is the definition that runs. A Spring Boot jar's nested libraries are also read by
-  the view in that order, so the class's own `origin`, the definition the graph holds, is the
-  one the launcher loads; for other layouts it is the first the input lists.
+  (a Spring Boot jar's `BOOT-INF/classpath.idx`) and in the input's listing order otherwise.
+  The list is the producer's ranking and is kept as recorded. Which definition the graph holds
+  is recorded separately, as the class's own `origin`; the evidence does not derive one from
+  the other, and a reader does not take the first archive for the origin.
 - `callSiteGaps`: the node id of every call on a function value (`fn.apply(x)`,
   `supplier.get()`, Kotlin's `fn(x)`) that the dispatch fixpoint resolved to no body, with why:
   `DISPATCH_UNRESOLVED` (no function value is known to reach the receiver: it comes from
@@ -196,7 +196,18 @@ class name that more than one archive defines, with its `sources` in the order a
 library accessor could read it. The list is the producer's record and its coverage is `UNKNOWN`: a graph
 without evidence, and a graph whose producer looks for no duplicates (the JavaScript importer, the Apple
 import), lists none, which is not "no class is defined twice". The first source is the one the producer
-ranks first; the definition the graph holds is the class's `origin`.
+ranks first and nothing more. The definition the graph holds is the class's `origin`, a record of
+`graphite:class-origin@1`: when the same graph recorded an origin for the class and that origin is one of the
+record's `sources`, wherever it stands among them, the record's `class_origin` refers to that origin record,
+and otherwise the role is missing. Missing means the two records could not be bound, not that the class has no
+origin. Neither the order nor the link says which definition a runtime would load.
+
+```cypher
+UNWIND facts('graphite', 'duplicate-class', 1) AS g UNWIND g.records AS d
+UNWIND facts('graphite', 'class-origin', 1) AS og UNWIND og.records AS o
+WITH g, og, d, o WHERE og.graphId = g.graphId AND o.class = d.class_origin.key.class
+RETURN d.class, d.sources, o.origin
+```
 
 ### What the producer states
 

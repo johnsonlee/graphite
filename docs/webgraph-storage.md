@@ -402,7 +402,9 @@ used to walk past and no query could reach: one record per class name that more 
 defines, with those archives as `sources` in the order the evidence records them. That order is the
 producer's (the runtime's load order where the input declares one, the listing order otherwise) and is kept
 as recorded, not sorted. It does not say which definition the graph holds: that is the class's recorded
-origin (`graphite:class-origin@1`). The file and its writer are unchanged. The Rust reader notes where the
+origin (`graphite:class-origin@1`), and the record's `class_origin` role refers to that origin record when
+the same graph recorded one and it is one of `sources` (see "Record references" below); otherwise the role
+is missing. The file and its writer are unchanged. The Rust reader notes where the
 section sits when it first reads the evidence, keeps none of it, and decodes that range alone when the
 definition is read.
 
@@ -439,6 +441,36 @@ hold the definition), and `records` is a list of maps from role name to value. A
 map's own graph. Two selected graphs that hold one identity, or an identity it depends on, with different
 definitions are refused when read together. The function is provisional: it is not part of a declared projection
 revision, and it adds no row, label, key or edge to any other query.
+
+#### Record references (contract version 2)
+
+A role of type `FACT_TYPE_RECORD_REF` refers to a record of another definition of the same graph, which the
+role names as its `target`, by the values of the target's key roles. The role's family depends on the target,
+the target has a key, and a reference role is not itself a key.
+
+- **Version.** An inventory that holds a reference declares contract version `2`; every other inventory is
+  written as version `1`, byte for byte as before, and both versions are read. A version-1 inventory that
+  declares a reference role or holds a reference value is refused, as is any version other than `1` and `2`.
+  A reader that predates version 2 refuses a version-2 inventory when it first selects a stored fact, the
+  JVM reader by its version (`Fact contract version 2 is not 1`) and the Rust reader by the field it does not
+  know (`FactRole carries fields the fact contract does not define`), instead of reading records whose
+  references it would drop; its ordinary queries, which read no fact, answer as before.
+- **Stored references resolve.** The target of a stored reference role is another family of the same
+  inventory, never one a reader only derives: each reference holds a key of the target's key role types, in
+  role order, that one of the target's records has. A reference to a record that is not there, a key of
+  another arity or type, a null key member, and a reference in a free value (`FACT_TYPE_VALUE`, or inside a
+  list or map of one) are refused when the inventory is checked.
+- **Missing and null.** An optional reference role that is not repeated may be missing from a record or hold
+  null. Both refer to nothing, no key is looked up, and each is read as written: a missing role is no key of
+  the record's map, a null one is a key whose value is null. A required reference role, and every element of
+  a repeated one, is a reference that resolves.
+- **Derived references.** A derived definition's reference is emitted by the reader that derives it, after
+  it found the record it names in the same graph. `graphite:duplicate-class@1.class_origin` is the one such
+  role; it is always omitted, never null, when the evidence does not bind the two records.
+- **Projection.** `facts()` reads a reference as `{target: {namespace, name, version}, key: {<key role>:
+  value, ...}}`, and a repeated role as a list of them. A join compares `key` with the target's own roles in
+  the same graph (`o.class = d.class_origin.key.class`), and the target on the row says what was joined to. A
+  node in a key is a node of the map's own graph.
 
 Current builds always write `graph.resources`, including a valid zero-entry store when no supported text resources
 exist. Its absence therefore identifies a graph produced without resource persistence (for example by a legacy CLI),

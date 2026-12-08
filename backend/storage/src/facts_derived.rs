@@ -1,7 +1,7 @@
 use super::wire::fact_value::Value;
 use super::wire::{
-    FactCoverage, FactEnumRef, FactFamily, FactField, FactIdentity, FactList, FactRecord, FactRole,
-    FactValue,
+    FactCoverage, FactEnumRef, FactFamily, FactField, FactIdentity, FactList, FactRecord,
+    FactRecordRef, FactRole, FactValue,
 };
 use super::{
     analysis_scope_roles, artifact_dependency_roles, class_origin_roles, duplicate_class_roles,
@@ -54,11 +54,24 @@ fn derived(id: Identity<'_>, roles: Vec<FactRole>, records: Vec<FactRecord>) -> 
             name: id.1.into(),
             version: id.2,
         }),
+        dependencies: dependencies(&roles),
         roles,
         coverage: FactCoverage::Unknown as i32,
         records,
-        ..Default::default()
     }
+}
+
+/// What a derived definition depends on: the definitions its record reference roles refer to,
+/// each once, in role order. The definitions file states a target with its role, so this is
+/// the dependency set and no second list has to agree with it.
+pub(super) fn dependencies(roles: &[FactRole]) -> Vec<FactIdentity> {
+    let mut targets: Vec<FactIdentity> = Vec::new();
+    for target in roles.iter().filter_map(|role| role.target.as_ref()) {
+        if !targets.contains(target) {
+            targets.push(target.clone());
+        }
+    }
+    targets
 }
 
 /// A recorded artifact dependency: source key, target key, weight.
@@ -205,8 +218,15 @@ pub(crate) fn synthetic_identity_family<'a>(
 /// The class names the completeness evidence records as defined by more than one archive:
 /// `(class, sources)`, one per class, in class order, the sources in the order the evidence
 /// records them. That order is the producer's and is passed on unread.
+///
+/// `origin_of` answers the origin the same graph recorded for a class, when it recorded one. A
+/// record refers to its class's `class-origin` record exactly when that origin is one of its
+/// sources: the reference is the key of that record, which is the class. A class without a
+/// recorded origin, or whose origin is not among its sources, has no such role. Where the
+/// origin stands in the list is not looked at.
 pub(crate) fn duplicate_class_family<'a>(
     entries: impl Iterator<Item = (&'a str, &'a [String])>,
+    origin_of: impl Fn(&str) -> Option<&'a str>,
 ) -> FactFamily {
     let classes: BTreeMap<Vec<u16>, (&str, &[String])> = entries
         .map(|(class, sources)| (utf16(class), (class, sources)))
@@ -214,18 +234,24 @@ pub(crate) fn duplicate_class_family<'a>(
     let records = classes
         .into_values()
         .map(|(class, sources)| {
-            let sources = sources
+            let listed = sources
                 .iter()
                 .map(|source| FactValue {
                     value: Some(Value::StringValue(source.clone())),
                 })
                 .collect();
-            FactRecord {
-                fields: vec![
-                    field(0, Value::StringValue(class.into())),
-                    field(1, Value::ListValue(FactList { values: sources })),
-                ],
+            let mut fields = vec![
+                field(0, Value::StringValue(class.into())),
+                field(1, Value::ListValue(FactList { values: listed })),
+            ];
+            let origin = origin_of(class).filter(|origin| sources.iter().any(|s| s == origin));
+            if origin.is_some() {
+                let key = vec![FactValue {
+                    value: Some(Value::StringValue(class.into())),
+                }];
+                fields.push(field(2, Value::RecordRefValue(FactRecordRef { key })));
             }
+            FactRecord { fields }
         })
         .collect();
     derived(DUPLICATE_CLASS, duplicate_class_roles(), records)

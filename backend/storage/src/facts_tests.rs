@@ -171,11 +171,23 @@ fn the_envelope_and_the_graph_are_checked() {
     assert!(read(&valid.encode_to_vec()).is_ok());
     let failure =
         |inventory: FactInventory| read(&inventory.encode_to_vec()).unwrap_err().to_string();
-    assert!(failure(FactInventory {
-        contract_version: 2,
-        ..valid.clone()
-    })
-    .contains("version"));
+    // Neither of the two versions this reader knows.
+    for unknown in [0, 3] {
+        assert!(failure(FactInventory {
+            contract_version: unknown,
+            ..valid.clone()
+        })
+        .contains("version"));
+    }
+    // An inventory without a record reference reads the same under either known version.
+    assert!(read(
+        &FactInventory {
+            contract_version: FACT_REFERENCE_CONTRACT_VERSION,
+            ..valid.clone()
+        }
+        .encode_to_vec()
+    )
+    .is_ok());
     assert!(failure(FactInventory {
         families: vec![],
         ..valid.clone()
@@ -501,31 +513,333 @@ fn the_duplicate_classes_are_the_recorded_classes_with_their_sources_in_recorded
         "BOOT-INF/classes/".to_string(),
         "lib/acme-old.jar".to_string(),
     ];
-    let family = duplicate_class_family(
+    let util = ["lib/z.jar".to_string(), "lib/y.jar".to_string()];
+    let entries = || {
         [
             ("org.slf4j.Logger", logger.as_slice()),
             ("com.acme.App", app.as_slice()),
+            ("com.acme.Util", util.as_slice()),
         ]
-        .into_iter(),
-    );
+        .into_iter()
+    };
+    // The origins the same graph recorded: the last of App's sources, an archive that is not
+    // among Logger's, and none for Util.
+    let origins = |class: &str| match class {
+        "com.acme.App" => Some("lib/acme-old.jar"),
+        "org.slf4j.Logger" => Some("lib/logback.jar"),
+        _ => None,
+    };
+    let family = duplicate_class_family(entries(), origins);
+    // The sources are as recorded; only the record whose recorded origin is one of them refers
+    // to its origin record, by that record's key, and it does so wherever the origin stands.
+    let reference = |record: &FactRecord| {
+        record
+            .fields
+            .iter()
+            .find(|field| field.role == 2)
+            .map(|field| same(field.value.as_ref().unwrap()))
+    };
+    let listed: Vec<(String, Option<Same>)> = family
+        .records
+        .iter()
+        .map(|record| {
+            let class = match &record.fields[0].value.as_ref().unwrap().value {
+                Some(V::StringValue(class)) => class.clone(),
+                other => panic!("{other:?}"),
+            };
+            (class, reference(record))
+        })
+        .collect();
     assert_eq!(
-        shown(&family),
+        listed,
         [
-            "class=com.acme.App sources=[BOOT-INF/classes/, lib/acme-old.jar]",
-            "class=org.slf4j.Logger sources=[lib/slf4j-api-2.jar, lib/a-shaded.jar]",
+            (
+                "com.acme.App".to_string(),
+                Some(Same::RecordRef(vec![Same::String("com.acme.App".into())]))
+            ),
+            ("com.acme.Util".to_string(), None),
+            ("org.slf4j.Logger".to_string(), None),
         ]
     );
-    let none = duplicate_class_family(std::iter::empty());
+    let sources: Vec<String> = family
+        .records
+        .iter()
+        .map(|record| format!("{:?}", same(record.fields[1].value.as_ref().unwrap())))
+        .collect();
+    assert!(sources[0].contains("BOOT-INF/classes/") && sources[0].contains("lib/acme-old.jar"));
+    // The definition says what the role refers to, and the family depends on it for that.
+    let role = &family.roles[2];
+    assert_eq!(role.r#type, FactType::RecordRef as i32);
+    assert!(!role.is_required && !role.is_key && !role.is_repeated);
+    let target = role.target.clone().unwrap();
+    assert_eq!(identity(&target), CLASS_ORIGIN);
+    assert_eq!(family.dependencies, [target]);
+    // A graph that recorded no origin at all links nothing and lists the same classes.
+    let unlinked = duplicate_class_family(entries(), |_| None);
+    assert_eq!(unlinked.records.len(), 3);
+    assert!(unlinked.records.iter().all(|r| reference(r).is_none()));
+    let none = duplicate_class_family(std::iter::empty(), origins);
     assert!(none.records.is_empty());
     for family in [&family, &none] {
         // No claim either way: a producer that looks for no duplicates lists none.
         assert_eq!(family.coverage, FactCoverage::Unknown as i32);
-        let refused = read(&inventory(family.clone()).encode_to_vec()).unwrap_err();
-        assert!(
-            refused
-                .0
-                .contains("is derived from the graph's metadata and cannot be stored"),
-            "{refused}"
-        );
+        // It is a derived definition: no inventory stores it, under either contract version.
+        for version in [FACT_CONTRACT_VERSION, FACT_REFERENCE_CONTRACT_VERSION] {
+            let stored = FactInventory {
+                contract_version: version,
+                families: vec![family.clone()],
+            };
+            let refused = read(&stored.encode_to_vec()).unwrap_err();
+            assert!(
+                refused
+                    .0
+                    .contains("is derived from the graph's metadata and cannot be stored"),
+                "{refused}"
+            );
+        }
     }
+}
+
+/// Two stored families of one inventory: `shop:order@1`, keyed by a string and an int, and
+/// `shop:shipment@1`, whose `order` role refers to an order by that key.
+fn referring(reference: Option<FactValue>) -> FactInventory {
+    let named = |name: &str| FactIdentity {
+        namespace: "shop".into(),
+        name: name.into(),
+        version: 1,
+    };
+    let role = |name: &str, kind: FactType, key: bool| FactRole {
+        name: name.into(),
+        r#type: kind as i32,
+        is_required: key,
+        is_key: key,
+        ..Default::default()
+    };
+    let field = |role: u32, v: V| FactField {
+        role,
+        value: Some(value(v)),
+    };
+    let order = FactFamily {
+        identity: Some(named("order")),
+        roles: vec![
+            role("region", FactType::String, true),
+            role("number", FactType::Int32, true),
+            role("total", FactType::Int64, false),
+        ],
+        records: vec![FactRecord {
+            fields: vec![
+                field(0, V::StringValue("eu".into())),
+                field(1, V::Int32Value(7)),
+                field(2, V::Int64Value(1200)),
+            ],
+        }],
+        ..Default::default()
+    };
+    let mut fields = vec![field(0, V::StringValue("s-1".into()))];
+    fields.extend(reference.map(|value| FactField {
+        role: 1,
+        value: Some(value),
+    }));
+    let shipment = FactFamily {
+        identity: Some(named("shipment")),
+        dependencies: vec![named("order")],
+        roles: vec![
+            role("id", FactType::String, true),
+            FactRole {
+                target: Some(named("order")),
+                ..role("order", FactType::RecordRef, false)
+            },
+        ],
+        records: vec![FactRecord { fields }],
+        ..Default::default()
+    };
+    FactInventory {
+        contract_version: FACT_REFERENCE_CONTRACT_VERSION,
+        families: vec![order, shipment],
+    }
+}
+
+/// A reference to the order `(region, number)`.
+fn to_order(region: &str, number: i32) -> FactValue {
+    value(V::RecordRefValue(wire::FactRecordRef {
+        key: vec![
+            value(V::StringValue(region.into())),
+            value(V::Int32Value(number)),
+        ],
+    }))
+}
+
+/// A stored record reference resolves, inside its own inventory, to a keyed record that is
+/// there; an inventory that holds one declares contract version 2, and one that declares 1 is
+/// what it always was.
+#[test]
+fn a_stored_record_reference_names_a_keyed_record_of_the_same_inventory() {
+    let held = referring(Some(to_order("eu", 7)));
+    let read_back = read(&held.encode_to_vec()).unwrap();
+    assert_eq!(read_back, held);
+    // An optional reference may be missing: that is no reference, not a broken one.
+    read(&referring(None).encode_to_vec()).unwrap();
+    // A version-1 inventory holds no reference of any kind, and is read as before.
+    let kept = inventory(family(vec![], false));
+    assert_eq!(kept.contract_version, FACT_CONTRACT_VERSION);
+    read(&kept.encode_to_vec()).unwrap();
+    let refused = |inventory: FactInventory, problem: &str| {
+        let error = read(&inventory.encode_to_vec()).unwrap_err();
+        assert!(error.0.contains(problem), "{problem}: {error}");
+    };
+    let mut declared_one = held.clone();
+    declared_one.contract_version = FACT_CONTRACT_VERSION;
+    refused(declared_one, "contract version 1 does not have");
+    let mut later = held.clone();
+    later.contract_version = 3;
+    refused(later, "is not the version this reader knows");
+
+    // The record it names is not there: another key, a key of another arity, a member of
+    // another type, a null member.
+    let unresolved = "does not hold what the role declares";
+    refused(referring(Some(to_order("us", 7))), unresolved);
+    refused(referring(Some(to_order("eu", 8))), unresolved);
+    let short = value(V::RecordRefValue(wire::FactRecordRef {
+        key: vec![value(V::StringValue("eu".into()))],
+    }));
+    refused(referring(Some(short)), unresolved);
+    let retyped = value(V::RecordRefValue(wire::FactRecordRef {
+        key: vec![value(V::StringValue("eu".into())), value(V::Int64Value(7))],
+    }));
+    refused(referring(Some(retyped)), unresolved);
+    let null_member = value(V::RecordRefValue(wire::FactRecordRef {
+        key: vec![value(V::StringValue("eu".into())), value(V::NullValue(0))],
+    }));
+    refused(referring(Some(null_member)), unresolved);
+    // Not a reference at all where the role declares one.
+    refused(
+        referring(Some(value(V::StringValue("eu".into())))),
+        unresolved,
+    );
+    // A repeated reference role holds a list of them; two references are the same when their
+    // keys are, so a unique role holds the same order once.
+    let twice = value(V::ListValue(FactList {
+        values: vec![to_order("eu", 7), to_order("eu", 7)],
+    }));
+    let mut repeated = referring(Some(twice));
+    repeated.families[1].roles[1].is_repeated = true;
+    read(&repeated.encode_to_vec()).unwrap();
+    repeated.families[1].roles[1].is_unique = true;
+    refused(repeated, unresolved);
+    // Null where a reference would be: an optional single role holds it and refers to nothing;
+    // a required role does not, and neither does an element of a repeated one.
+    let null = || value(V::NullValue(0));
+    read(&referring(Some(null())).encode_to_vec()).unwrap();
+    let mut required = referring(Some(null()));
+    required.families[1].roles[1].is_required = true;
+    refused(required, unresolved);
+    let mut required = referring(Some(to_order("eu", 7)));
+    required.families[1].roles[1].is_required = true;
+    read(&required.encode_to_vec()).unwrap();
+    let mut items = referring(Some(value(V::ListValue(FactList {
+        values: vec![to_order("eu", 7), null()],
+    }))));
+    items.families[1].roles[1].is_repeated = true;
+    refused(items, unresolved);
+    let mut whole = referring(Some(null()));
+    whole.families[1].roles[1].is_repeated = true;
+    refused(whole, unresolved);
+}
+
+/// What a reference role may refer to, and where a reference may appear: every rule a stored
+/// family is held to, each with the inventory that breaks it.
+#[test]
+fn a_record_reference_needs_a_declared_stored_keyed_target_and_appears_nowhere_else() {
+    let held = || referring(Some(to_order("eu", 7)));
+    let refused = |inventory: FactInventory, problem: &str| {
+        let error = read(&inventory.encode_to_vec()).unwrap_err();
+        assert!(error.0.contains(problem), "{problem}: {error}");
+    };
+    let shipment = |change: &dyn Fn(&mut FactFamily)| {
+        let mut inventory = held();
+        change(&mut inventory.families[1]);
+        inventory
+    };
+    refused(
+        shipment(&|f| f.roles[1].target = None),
+        "is a record reference that names no target",
+    );
+    refused(
+        shipment(&|f| f.roles[0].target = f.roles[1].target.clone()),
+        "names a target but is not a record reference",
+    );
+    refused(
+        shipment(&|f| {
+            f.roles[1].is_key = true;
+            f.roles[1].is_required = true;
+        }),
+        "is a record reference and cannot be a key",
+    );
+    // The target is another family this inventory stores: not the family itself, not one the
+    // inventory lacks, and not a definition a reader only derives from the graph.
+    refused(
+        shipment(&|f| f.roles[1].target = f.identity.clone()),
+        "is not another family of this inventory",
+    );
+    refused(
+        shipment(&|f| {
+            let missing = FactIdentity {
+                name: "invoice".into(),
+                ..f.roles[1].target.clone().unwrap()
+            };
+            f.roles[1].target = Some(missing.clone());
+            f.dependencies = vec![missing];
+        }),
+        "depends on definitions the inventory does not hold",
+    );
+    refused(
+        shipment(&|f| {
+            let derived = FactIdentity {
+                namespace: CLASS_ORIGIN.0.into(),
+                name: CLASS_ORIGIN.1.into(),
+                version: CLASS_ORIGIN.2,
+            };
+            f.roles[1].target = Some(derived.clone());
+            f.dependencies = vec![derived];
+        }),
+        "is not another family of this inventory",
+    );
+    refused(
+        shipment(&|f| f.dependencies.clear()),
+        "refers to a definition the family does not depend on",
+    );
+    let mut keyless = held();
+    for role in &mut keyless.families[0].roles {
+        role.is_key = false;
+    }
+    refused(keyless, "refers to a definition that has no key");
+
+    // A reference where no role names its target: in a free value, in a list or a map inside
+    // one, and as an element of a typed list.
+    let free = |values: Vec<FactValue>| FactInventory {
+        contract_version: FACT_REFERENCE_CONTRACT_VERSION,
+        families: vec![family(values, false)],
+    };
+    let untyped = "does not hold what the role declares";
+    refused(free(vec![to_order("eu", 7)]), untyped);
+    refused(
+        free(vec![value(V::ListValue(FactList {
+            values: vec![to_order("eu", 7)],
+        }))]),
+        untyped,
+    );
+    refused(
+        free(vec![value(V::MapValue(wire::FactMap {
+            entries: vec![wire::FactEntry {
+                name: "order".into(),
+                value: Some(to_order("eu", 7)),
+            }],
+        }))]),
+        untyped,
+    );
+    // A version-1 inventory holds none either, by the same check of the same values: no role
+    // of it can name a target, so a reference in it is always one no role types.
+    let mut declared_one = free(vec![to_order("eu", 7)]);
+    declared_one.contract_version = FACT_CONTRACT_VERSION;
+    refused(declared_one, untyped);
 }

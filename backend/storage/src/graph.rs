@@ -1373,6 +1373,36 @@ impl Graph {
         }
     }
 
+    /// The definition of `identity` in this snapshot, its roles and what it depends on,
+    /// without building or decoding a record: what a reader needs to compare definitions
+    /// across graphs and to name the key a record reference holds. `None` when the graph
+    /// neither derives nor stores the definition. A stored inventory is checked on its first
+    /// use here as it is by [`Graph::fact_family`].
+    #[allow(clippy::type_complexity)]
+    pub fn fact_definition(
+        &self,
+        identity: &crate::facts::wire::FactIdentity,
+    ) -> Result<
+        Option<(
+            Vec<crate::facts::wire::FactRole>,
+            Vec<crate::facts::wire::FactIdentity>,
+        )>,
+        crate::facts::FactError,
+    > {
+        if let Some(derived) = crate::facts::definition(None, identity) {
+            return Ok(Some(derived));
+        }
+        let Some(bytes) = self.metadata.fact_inventory.as_deref() else {
+            return Ok(None);
+        };
+        let inventory = self
+            .facts
+            .get_or_init(|| crate::facts::parse(bytes, &|id| self.node(id).is_some()))
+            .as_ref()
+            .map_err(|error| crate::facts::FactError(error.0.clone()))?;
+        Ok(crate::facts::definition(Some(inventory), identity))
+    }
+
     /// Select a fact family by definition identity within this snapshot. A missing family
     /// remains absent; a declared family with no records is still present.
     pub fn fact_family(
@@ -1477,10 +1507,13 @@ impl Graph {
                     .map_err(crate::facts::FactError)?,
                 _ => Vec::new(),
             };
+            // Each record refers to the origin this same graph recorded for its class, when it
+            // recorded one that is among the record's sources: one index lookup per class.
             let family = crate::facts::duplicate_class_family(
                 duplicates
                     .iter()
                     .map(|(class, sources)| (class.as_str(), sources.as_slice())),
+                |class| self.class_origin(class),
             );
             return Ok(Some(std::borrow::Cow::Owned(family)));
         }

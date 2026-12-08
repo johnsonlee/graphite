@@ -195,7 +195,8 @@ class FactInventoryPersistenceTest {
             }
         }
         // Valid framing lets ordinary graph reads proceed. Selecting an unsupported contract still fails explicitly.
-        val refusedContract = original.copyOf().also { it[lengthAt + Int.SIZE_BYTES + 1] = 2 }
+        // 3: this build reads contract versions 1 and 2, so 3 is the first it does not know.
+        val refusedContract = original.copyOf().also { it[lengthAt + Int.SIZE_BYTES + 1] = 3 }
         Files.write(file, refusedContract)
         for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
             val loaded = GraphStore.load(saved, mode)
@@ -204,7 +205,7 @@ class FactInventoryPersistenceTest {
                 val error = assertFailsWith<FactInventoryException>("$mode") {
                     (loaded as CheckedFactInventorySource).checkedFactInventory()
                 }
-                assertTrue("Fact contract version 2" in error.message!!, error.message)
+                assertTrue("Fact contract version 3" in error.message!!, error.message)
             } finally {
                 (loaded as? java.io.Closeable)?.close()
             }

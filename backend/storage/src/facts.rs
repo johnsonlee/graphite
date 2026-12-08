@@ -19,7 +19,7 @@ pub mod wire {
 }
 
 use prost_reflect::{DescriptorPool, DynamicMessage, ReflectMessage, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use wire::fact_value::Value as V;
 
@@ -35,8 +35,31 @@ use wire::{
     FactCoverage, FactFamily, FactIdentity, FactInventory, FactRecord, FactType, FactValue,
 };
 
-/// The contract of `ir/graphite_facts.proto` this build reads.
+/// The contract of `ir/graphite_facts.proto` an inventory without a record reference declares,
+/// which is every inventory written before the reference existed.
 pub const FACT_CONTRACT_VERSION: u32 = 1;
+/// The contract an inventory that holds a record reference declares. This build reads both.
+pub const FACT_REFERENCE_CONTRACT_VERSION: u32 = 2;
+
+/// The definition of `identity` as a reader that never builds its records needs it: its roles
+/// and what it depends on. `stored` is the graph's own inventory, when it holds one; a
+/// definition this file states (`schema/fact-definitions.txt`) is answered from there, and one
+/// neither holds is `None`.
+pub fn definition(
+    stored: Option<&FactInventory>,
+    id: &FactIdentity,
+) -> Option<(Vec<wire::FactRole>, Vec<FactIdentity>)> {
+    if DERIVED_DEFINITIONS.contains(&identity(id)) {
+        let roles = definition_roles(identity(id))?;
+        let dependencies = derived::dependencies(&roles);
+        return Some((roles, dependencies));
+    }
+    let family = stored?
+        .families
+        .iter()
+        .find(|family| family.identity.as_ref() == Some(id))?;
+    Some((family.roles.clone(), family.dependencies.clone()))
+}
 
 /// A fact inventory that is not what the contract defines, or that its graph does not bear out.
 #[derive(Debug, thiserror::Error)]
@@ -173,36 +196,126 @@ fn validate_inventory(
     inventory: &FactInventory,
     has_node: &dyn Fn(u32) -> bool,
 ) -> Result<(), FactError> {
-    if inventory.contract_version != FACT_CONTRACT_VERSION {
+    let version = inventory.contract_version;
+    if version != FACT_CONTRACT_VERSION && version != FACT_REFERENCE_CONTRACT_VERSION {
         return fail(
-            format_args!("contract version {}", inventory.contract_version),
+            format_args!("contract version {version}"),
             "is not the version this reader knows",
         );
     }
     if inventory.families.is_empty() {
         return fail("the inventory", "holds no family");
     }
-    let mut identities: HashSet<Identity> = HashSet::new();
+    let mut identities: HashMap<Identity, &FactFamily> = HashMap::new();
     for family in &inventory.families {
         let Some(id) = family.identity.as_ref() else {
             return fail("a family", "has no identity");
         };
-        if !identities.insert(identity(id)) {
+        if identities.insert(identity(id), family).is_some() {
             return fail(
                 format_args!("{}:{}@{}", id.namespace, id.name, id.version),
                 "is given twice",
             );
         }
     }
+    // A record reference is what version 2 adds, and it needs no pass of its own to keep out of
+    // version 1: a reference is a value only of a role that names its target, so a version-1
+    // inventory is refused where its roles are checked if it declares such a role, and where
+    // its values are checked if a reference appears in one.
+    let references = version == FACT_REFERENCE_CONTRACT_VERSION;
     for family in &inventory.families {
-        check_family(family, &identities, has_node)?;
+        check_family(family, &identities, references, has_node)?;
     }
     Ok(())
 }
 
+/// What a record reference role of a stored family refers to: the target's key role types, in
+/// role order, and the keys of the records the target holds.
+struct Target {
+    key_types: Vec<FactType>,
+    keys: HashSet<Vec<Same>>,
+}
+
+/// The targets of `family`'s record reference roles, by role position, checked as the contract
+/// says for a stored family: a role refers to a record exactly when its type says so; the
+/// target is another family of this same inventory (a definition a reader only derives is not
+/// one a stored record can be checked against, so it is refused), it is one of the family's
+/// dependencies, and it has a key.
+fn reference_targets(
+    family: &FactFamily,
+    id: Identity,
+    identities: &HashMap<Identity, &FactFamily>,
+    references: bool,
+    what: &str,
+) -> Result<HashMap<usize, Target>, FactError> {
+    let mut targets = HashMap::new();
+    for (at, role) in family.roles.iter().enumerate() {
+        let reference = role.r#type == FactType::RecordRef as i32;
+        // Every role that has nothing to do with a reference, which is every role of every
+        // inventory written before the reference existed, is done here.
+        if !reference && role.target.is_none() {
+            continue;
+        }
+        let what = format!("{what}.{}", role.name);
+        if !references {
+            return fail(
+                &what,
+                "is a record reference, which contract version 1 does not have",
+            );
+        }
+        let Some(target) = role.target.as_ref() else {
+            return fail(&what, "is a record reference that names no target");
+        };
+        if !reference {
+            return fail(&what, "names a target but is not a record reference");
+        }
+        if role.is_key {
+            return fail(&what, "is a record reference and cannot be a key");
+        }
+        let named = identity(target);
+        let Some(held) = identities.get(&named).filter(|_| named != id) else {
+            return fail(
+                &what,
+                "refers to a definition that is not another family of this inventory",
+            );
+        };
+        if !family.dependencies.iter().any(|d| identity(d) == named) {
+            return fail(
+                &what,
+                "refers to a definition the family does not depend on",
+            );
+        }
+        let key_roles: Vec<usize> = (0..held.roles.len())
+            .filter(|&role| held.roles[role].is_key)
+            .collect();
+        if key_roles.is_empty() {
+            return fail(&what, "refers to a definition that has no key");
+        }
+        let key_of = |record: &FactRecord| -> Vec<Same> {
+            let fields = record.fields.iter();
+            fields
+                .filter(|field| key_roles.contains(&(field.role as usize)))
+                .filter_map(|field| field.value.as_ref().map(same))
+                .collect()
+        };
+        targets.insert(
+            at,
+            Target {
+                key_types: key_roles
+                    .iter()
+                    .map(|&role| FactType::try_from(held.roles[role].r#type).unwrap_or_default())
+                    .collect(),
+                keys: held.records.iter().map(key_of).collect(),
+            },
+        );
+    }
+    Ok(targets)
+}
+
 fn check_family(
     family: &FactFamily,
-    identities: &HashSet<Identity>,
+    identities: &HashMap<Identity, &FactFamily>,
+    references: bool,
     has_node: &dyn Fn(u32) -> bool,
 ) -> Result<(), FactError> {
     // `parse` refused a family without an identity.
@@ -221,7 +334,7 @@ fn check_family(
         return fail(&what, "has a coverage the contract does not name");
     }
     let held = |d: &FactIdentity| {
-        DERIVED_DEFINITIONS.contains(&identity(d)) || identities.contains(&identity(d))
+        DERIVED_DEFINITIONS.contains(&identity(d)) || identities.contains_key(&identity(d))
     };
     if family
         .dependencies
@@ -252,11 +365,12 @@ fn check_family(
             );
         }
     }
+    let targets = reference_targets(family, id, identities, references, &what)?;
     let keyed = family.roles.iter().any(|r| r.is_key);
     let mut seen: HashSet<Vec<Same>> = HashSet::new();
     for (at, record) in family.records.iter().enumerate() {
         let what = format!("{what} record {at}");
-        check_record(family, record, &what, has_node)?;
+        check_record(family, record, &what, &targets, has_node)?;
         // A family without a key role makes no claim about its records.
         if keyed {
             let key: Vec<Same> = record
@@ -277,6 +391,7 @@ fn check_record(
     family: &FactFamily,
     record: &FactRecord,
     what: &str,
+    targets: &HashMap<usize, Target>,
     has_node: &dyn Fn(u32) -> bool,
 ) -> Result<(), FactError> {
     // In role order, so no role has two fields; `at` walks the roles alongside the fields.
@@ -302,6 +417,14 @@ fn check_record(
         // A role type that is not a known one was refused with the family's roles.
         let role_type = FactType::try_from(role.r#type).unwrap_or(FactType::Unspecified);
         let value = field.value.as_ref();
+        // A reference role holds references to records its target holds, and nothing else
+        // holds one: `holds` refuses a reference wherever no role types it.
+        let target = targets.get(&(field.role as usize));
+        let holds =
+            |role_type: FactType, value: &FactValue, has_node: &dyn Fn(u32) -> bool| match target {
+                Some(target) => refers(target, value, has_node),
+                None => holds(role_type, value, has_node),
+            };
         let fits = match value.and_then(|v| v.value.as_ref()) {
             None => false,
             Some(V::ListValue(list)) if role.is_repeated => {
@@ -312,6 +435,10 @@ fn check_record(
                             == list.values.len())
             }
             Some(_) if role.is_repeated => false,
+            // An optional single reference may hold the contract's null: it refers to nothing,
+            // so there is no key to resolve. A required one, and every element of a repeated
+            // one, is a reference that resolves.
+            Some(V::NullValue(null)) if target.is_some() => *null == 0 && !role.is_required,
             Some(member) => {
                 value.is_some_and(|v| holds(role_type, v, has_node))
                     && !(role.is_key && matches!(member, V::NullValue(_)))
@@ -327,8 +454,29 @@ fn check_record(
     Ok(())
 }
 
+/// Whether `value` is a reference to a record `target` holds: a key of the target's key roles,
+/// each of that role's type and not null, that one of the target's records has. Null is not
+/// one: only an optional single reference role may hold it (`check_record`).
+fn refers(target: &Target, value: &FactValue, has_node: &dyn Fn(u32) -> bool) -> bool {
+    let Some(V::RecordRefValue(reference)) = value.value.as_ref() else {
+        return false;
+    };
+    reference.key.len() == target.key_types.len()
+        && reference
+            .key
+            .iter()
+            .zip(&target.key_types)
+            .all(|(member, &role_type)| {
+                !matches!(member.value, Some(V::NullValue(_))) && holds(role_type, member, has_node)
+            })
+        && target
+            .keys
+            .contains(&reference.key.iter().map(same).collect::<Vec<_>>())
+}
+
 /// Whether `value` is a value of `role_type`: null is one of every type, and nothing unset or
-/// unnamed is a value.
+/// unnamed is a value. A record reference is a value of no type here: it is one only as the
+/// value of a role that names its target (`refers`), never inside a free value.
 fn holds(role_type: FactType, value: &FactValue, has_node: &dyn Fn(u32) -> bool) -> bool {
     let any = role_type == FactType::Value;
     match value.value.as_ref() {
@@ -343,6 +491,7 @@ fn holds(role_type: FactType, value: &FactValue, has_node: &dyn Fn(u32) -> bool)
         Some(V::StringValue(_)) => any || role_type == FactType::String,
         Some(V::EnumRefValue(_)) => any || role_type == FactType::EnumRef,
         Some(V::NodeValue(node)) => (any || role_type == FactType::Node) && has_node(*node),
+        Some(V::RecordRefValue(_)) => false,
         Some(V::ListValue(list)) => {
             any && list
                 .values
@@ -377,6 +526,8 @@ pub enum Same {
     String(String),
     EnumRef(String, String),
     Node(u32),
+    /// A record reference: the key it names, value by value.
+    RecordRef(Vec<Same>),
     List(Vec<Same>),
     Map(Vec<(String, Same)>),
 }
@@ -401,6 +552,7 @@ pub fn same(value: &FactValue) -> Same {
         Some(V::StringValue(v)) => Same::String(v.clone()),
         Some(V::EnumRefValue(v)) => Same::EnumRef(v.enum_class.clone(), v.enum_name.clone()),
         Some(V::NodeValue(v)) => Same::Node(*v),
+        Some(V::RecordRefValue(v)) => Same::RecordRef(v.key.iter().map(same).collect()),
         Some(V::ListValue(list)) => Same::List(list.values.iter().map(same).collect()),
         Some(V::MapValue(map)) => Same::Map(
             map.entries
