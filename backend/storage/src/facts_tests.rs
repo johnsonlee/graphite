@@ -736,6 +736,22 @@ fn to_order(region: &str, number: i32) -> FactValue {
     }))
 }
 
+#[test]
+fn indexing_reference_keys_can_be_interrupted() {
+    let inventory = referring(Some(to_order("eu", 7)));
+    let identities: HashMap<_, _> = inventory
+        .families
+        .iter()
+        .map(|family| (identity(family.identity.as_ref().unwrap()), family))
+        .collect();
+    let shipment = &inventory.families[1];
+    let name = identity(shipment.identity.as_ref().unwrap());
+    let result = reference_targets(shipment, name, &identities, true, "shipment", &mut || {
+        Err(FactError::Interrupted)
+    });
+    assert!(matches!(result, Err(FactError::Interrupted)));
+}
+
 /// A stored record reference resolves, inside its own inventory, to a keyed record that is
 /// there; an inventory that holds one declares contract version 2, and one that declares 1 is
 /// what it always was.

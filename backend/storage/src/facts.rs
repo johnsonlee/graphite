@@ -293,6 +293,7 @@ fn reference_targets(
     identities: &HashMap<Identity, &FactFamily>,
     references: bool,
     what: &str,
+    check: &mut dyn FnMut() -> Result<(), FactError>,
 ) -> Result<HashMap<usize, Target>, FactError> {
     let mut targets = HashMap::new();
     for (at, role) in family.roles.iter().enumerate() {
@@ -344,6 +345,11 @@ fn reference_targets(
                 .filter_map(|field| field.value.as_ref().map(same))
                 .collect()
         };
+        let mut keys = HashSet::new();
+        for record in &held.records {
+            check()?;
+            keys.insert(key_of(record));
+        }
         targets.insert(
             at,
             Target {
@@ -351,7 +357,7 @@ fn reference_targets(
                     .iter()
                     .map(|&role| FactType::try_from(held.roles[role].r#type).unwrap_or_default())
                     .collect(),
-                keys: held.records.iter().map(key_of).collect(),
+                keys,
             },
         );
     }
@@ -420,7 +426,7 @@ fn check_family(
             );
         }
     }
-    let targets = reference_targets(family, id, identities, references, &what)?;
+    let targets = reference_targets(family, id, identities, references, &what, check)?;
     let keyed = family.roles.iter().any(|r| r.is_key);
     let mut seen: HashSet<Vec<Same>> = HashSet::new();
     for (at, record) in family.records.iter().enumerate() {

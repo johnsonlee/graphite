@@ -66,8 +66,8 @@ pub(super) fn select(executor: &Executor, identity: &FactIdentity) -> CypherResu
     Ok(Value::list(graphs))
 }
 
-/// The family of `identity` in `source`. A stored family is borrowed from the graph, which
-/// decoded it when it was opened. A family the graph derives from its metadata is built whole,
+/// The family of `identity` in `source`. A stored family is borrowed from the graph after
+/// its inventory is decoded and validated on first use. A family the graph derives from its metadata is built whole,
 /// so the records it will build are charged to the query, and cancellation is polled, before
 /// anything is allocated for them: a budget smaller than the metadata section ends the call
 /// here, and the metadata of a large graph is never copied on behalf of a query that could not
