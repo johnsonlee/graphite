@@ -18,7 +18,7 @@ pub mod wire {
     include!("facts_generated.rs");
 }
 
-use prost_reflect::{DescriptorPool, DynamicMessage, ReflectMessage, Value};
+use prost_reflect::{DescriptorPool, DynamicMessage, Kind, MessageDescriptor};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use wire::fact_value::Value as V;
@@ -144,26 +144,38 @@ fn inventory_descriptor() -> &'static prost_reflect::MessageDescriptor {
     })
 }
 
-/// Refuses a message, anywhere in `message`, that carries a field the contract does not define.
-fn require_known_fields(message: &DynamicMessage) -> Result<(), FactError> {
-    if message.unknown_fields().next().is_some() {
-        return fail(
-            message.descriptor().name(),
-            "carries fields the fact contract does not define",
-        );
+/// Check declared field numbers without building a second, reflection-backed inventory.
+fn require_known_fields(
+    mut bytes: &[u8],
+    message: &MessageDescriptor,
+    depth: usize,
+) -> Result<(), FactError> {
+    use prost::encoding::{decode_key, skip_field, DecodeContext, WireType};
+    use prost::decode_length_delimiter;
+
+    // Match prost's recursion bound, including for empty nested messages.
+    if depth > 100 {
+        return fail(message.name(), "exceeds the fact message nesting limit");
     }
-    for (_, value) in message.fields() {
-        match value {
-            Value::Message(nested) => require_known_fields(nested)?,
-            Value::List(values) => {
-                for value in values {
-                    if let Value::Message(nested) = value {
-                        require_known_fields(nested)?;
-                    }
-                }
+    let malformed = |error| FactError(format!("not a FactInventory message: {error}"));
+    while !bytes.is_empty() {
+        let (number, wire) = decode_key(&mut bytes).map_err(malformed)?;
+        let Some(field) = message.get_field(number) else {
+            return fail(message.name(), "carries fields the fact contract does not define");
+        };
+        if let Kind::Message(nested) = field.kind() {
+            if wire != WireType::LengthDelimited {
+                return fail(field.name(), "does not carry a length-delimited message");
             }
-            // The contract has no map field; a scalar holds no message.
-            _ => {}
+            let length = decode_length_delimiter(&mut bytes).map_err(malformed)?;
+            if length > bytes.len() {
+                return fail(field.name(), "is truncated");
+            }
+            let (value, remaining) = bytes.split_at(length);
+            require_known_fields(value, &nested, depth + 1)?;
+            bytes = remaining;
+        } else {
+            skip_field(wire, number, &mut bytes, DecodeContext::default()).map_err(malformed)?;
         }
     }
     Ok(())
@@ -174,13 +186,7 @@ fn require_known_fields(message: &DynamicMessage) -> Result<(), FactError> {
 /// says whether the graph holds a node id.
 pub fn parse(bytes: &[u8], has_node: &dyn Fn(u32) -> bool) -> Result<FactInventory, FactError> {
     use prost::Message;
-    {
-        // The descriptor's view of the bytes is dropped before the typed one is built, so a
-        // large inventory is never held twice.
-        let dynamic = DynamicMessage::decode(inventory_descriptor().clone(), bytes)
-            .map_err(|e| FactError(format!("not a FactInventory message: {e}")))?;
-        require_known_fields(&dynamic)?;
-    }
+    require_known_fields(bytes, inventory_descriptor(), 0)?;
     let inventory = FactInventory::decode(bytes)
         .map_err(|e| FactError(format!("not a FactInventory message: {e}")))?;
     validate_inventory(&inventory, has_node)?;
