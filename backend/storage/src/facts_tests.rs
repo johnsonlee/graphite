@@ -334,7 +334,7 @@ fn the_completeness_evidence_gives_its_scope_and_its_recorded_exceptions_as_reco
         let refused = read(&inventory(family.clone()).encode_to_vec()).unwrap_err();
         assert!(
             refused
-                .0
+                .to_string()
                 .contains("is derived from the graph's metadata and cannot be stored"),
             "{refused}"
         );
@@ -379,7 +379,7 @@ fn the_synthetic_identities_are_the_recorded_members_and_fingerprints() {
         let refused = read(&inventory(family.clone()).encode_to_vec()).unwrap_err();
         assert!(
             refused
-                .0
+                .to_string()
                 .contains("is derived from the graph's metadata and cannot be stored"),
             "{refused}"
         );
@@ -562,7 +562,7 @@ fn the_recorded_artifacts_are_listed_with_their_role_and_multi_release_observati
     let refused = read(&stored.encode_to_vec()).unwrap_err();
     assert!(
         refused
-            .0
+            .to_string()
             .contains("is derived from the graph's metadata and cannot be stored"),
         "{refused}"
     );
@@ -659,7 +659,7 @@ fn the_duplicate_classes_are_the_recorded_classes_with_their_sources_in_recorded
             let refused = read(&stored.encode_to_vec()).unwrap_err();
             assert!(
                 refused
-                    .0
+                    .to_string()
                     .contains("is derived from the graph's metadata and cannot be stored"),
                 "{refused}"
             );
@@ -752,7 +752,7 @@ fn a_stored_record_reference_names_a_keyed_record_of_the_same_inventory() {
     read(&kept.encode_to_vec()).unwrap();
     let refused = |inventory: FactInventory, problem: &str| {
         let error = read(&inventory.encode_to_vec()).unwrap_err();
-        assert!(error.0.contains(problem), "{problem}: {error}");
+        assert!(error.to_string().contains(problem), "{problem}: {error}");
     };
     let mut declared_one = held.clone();
     declared_one.contract_version = FACT_CONTRACT_VERSION;
@@ -820,7 +820,7 @@ fn a_record_reference_needs_a_declared_stored_keyed_target_and_appears_nowhere_e
     let held = || referring(Some(to_order("eu", 7)));
     let refused = |inventory: FactInventory, problem: &str| {
         let error = read(&inventory.encode_to_vec()).unwrap_err();
-        assert!(error.0.contains(problem), "{problem}: {error}");
+        assert!(error.to_string().contains(problem), "{problem}: {error}");
     };
     let shipment = |change: &dyn Fn(&mut FactFamily)| {
         let mut inventory = held();
@@ -954,7 +954,7 @@ fn a_specialized_definition_is_named_and_is_neither_derived_stored_referred_to_n
     assert!(definition(Some(&referring(None)), &id).is_none());
     let unavailable = selectable(&id).unwrap_err();
     assert!(
-        unavailable.0.contains(
+        unavailable.to_string().contains(
             "graphite:method-declaration@1 is not available through facts(): its records are \
              read one at a time by a pattern (MATCH (m:Method))"
         ),
@@ -980,7 +980,7 @@ fn a_specialized_definition_is_named_and_is_neither_derived_stored_referred_to_n
 
     let refused = |inventory: FactInventory, problem: &str| {
         let error = read(&inventory.encode_to_vec()).unwrap_err();
-        assert!(error.0.contains(problem), "{problem}: {error}");
+        assert!(error.to_string().contains(problem), "{problem}: {error}");
     };
     // A family stored under the identity, under either contract version.
     for version in [FACT_CONTRACT_VERSION, FACT_REFERENCE_CONTRACT_VERSION] {
@@ -1108,7 +1108,7 @@ fn the_known_gaps_of_the_attested_domain_are_listed_with_their_status_and_a_stat
     // no reason calls a body complete.
     for status in ["ANALYZED", "EXCLUDED_BY_SCOPE", "LATER_STATUS"] {
         let refused = method_body_gap_family([("app.Service.now()V", status)].into_iter());
-        let message = refused.unwrap_err().0;
+        let message = refused.unwrap_err().to_string();
         assert!(
             message.contains(&format!(
                 "has status {status}, which graphite:method-body-gap@1 does not classify"

@@ -3,6 +3,7 @@ use crate::value::{NodeRef, SourceIdx, Value};
 use crate::{CypherError, CypherResult};
 use graphite_storage::facts::wire::fact_value::Value as WireValue;
 use graphite_storage::facts::wire::{FactCoverage, FactFamily, FactIdentity, FactRole, FactValue};
+use graphite_storage::facts::FactError;
 use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
 
@@ -31,7 +32,7 @@ pub(super) fn select(executor: &Executor, identity: &FactIdentity) -> CypherResu
             None => ABSENT,
             Some(family) => {
                 check_definitions(executor, source, family, &mut definitions)?;
-                let targets = reference_targets(source, family)?;
+                let targets = reference_targets(executor, source, family)?;
                 // The list grows with the records the budget has let through: nothing is sized by
                 // the family before a record is charged.
                 for record in &family.records {
@@ -79,10 +80,29 @@ fn family_of<'g>(
     for _ in 0..source.graph.derived_fact_records(identity).unwrap_or(0) {
         executor.tick()?;
     }
+    prepare_inventory(executor, source, identity)?;
     source
         .graph
         .fact_family(identity)
         .map_err(|e| CypherError::runtime(format!("{}: {e}", source.id)))
+}
+
+fn prepare_inventory(
+    executor: &Executor,
+    source: &Source,
+    identity: &FactIdentity,
+) -> CypherResult<()> {
+    let mut interrupted = None;
+    let result = source.graph.prepare_fact_inventory(identity, &mut || {
+        executor.tick().map_err(|error| {
+            interrupted = Some(error);
+            FactError::Interrupted
+        })
+    });
+    if let Some(error) = interrupted {
+        return Err(error);
+    }
+    result.map_err(|error| CypherError::runtime(format!("{}: {error}", source.id)))
 }
 
 type Definition = (Vec<FactRole>, HashSet<FactIdentity>);
@@ -112,7 +132,7 @@ fn check_definitions(
         executor.tick()?;
         // A dependency is compared by its definition alone: its records are not built for a
         // query that selected another family.
-        let (roles, dependencies) = definition_of(source, &id)?.ok_or_else(|| {
+        let (roles, dependencies) = definition_of(executor, source, &id)?.ok_or_else(|| {
             CypherError::runtime(format!(
                 "{}: missing fact dependency {}:{}@{}",
                 source.id, id.namespace, id.name, id.version
@@ -126,9 +146,11 @@ fn check_definitions(
 
 /// The roles and dependencies of `identity` in `source`, without its records.
 fn definition_of(
+    executor: &Executor,
     source: &Source,
     identity: &FactIdentity,
 ) -> CypherResult<Option<(Vec<FactRole>, Vec<FactIdentity>)>> {
+    prepare_inventory(executor, source, identity)?;
     source
         .graph
         .fact_definition(identity)
@@ -144,6 +166,7 @@ struct ReferenceTarget {
 
 /// The targets of `family`'s record reference roles, by role position.
 fn reference_targets(
+    executor: &Executor,
     source: &Source,
     family: &FactFamily,
 ) -> CypherResult<HashMap<u32, ReferenceTarget>> {
@@ -154,7 +177,7 @@ fn reference_targets(
         };
         // Storage checked a stored family's targets; a derived family's are definitions this
         // build states. Either way the definition is there.
-        let (roles, _) = definition_of(source, identity)?.ok_or_else(|| {
+        let (roles, _) = definition_of(executor, source, identity)?.ok_or_else(|| {
             CypherError::runtime(format!(
                 "{}: missing fact dependency {}:{}@{}",
                 source.id, identity.namespace, identity.name, identity.version

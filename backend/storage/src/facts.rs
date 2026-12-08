@@ -78,12 +78,16 @@ pub fn selectable(id: &FactIdentity) -> Result<(), FactError> {
 }
 
 /// A fact inventory that is not what the contract defines, or that its graph does not bear out.
-#[derive(Debug, thiserror::Error)]
-#[error("fact inventory: {0}")]
-pub struct FactError(pub String);
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum FactError {
+    #[error("fact inventory: {0}")]
+    Invalid(String),
+    #[error("fact inventory read interrupted")]
+    Interrupted,
+}
 
 fn fail<T>(what: impl std::fmt::Display, problem: &str) -> Result<T, FactError> {
-    Err(FactError(format!("{what} {problem}")))
+    Err(FactError::Invalid(format!("{what} {problem}")))
 }
 
 type Identity<'a> = (&'a str, &'a str, u32);
@@ -149,19 +153,24 @@ fn require_known_fields(
     mut bytes: &[u8],
     message: &MessageDescriptor,
     depth: usize,
+    check: &mut dyn FnMut() -> Result<(), FactError>,
 ) -> Result<(), FactError> {
-    use prost::encoding::{decode_key, skip_field, DecodeContext, WireType};
     use prost::decode_length_delimiter;
+    use prost::encoding::{decode_key, skip_field, DecodeContext, WireType};
 
     // Match prost's recursion bound, including for empty nested messages.
     if depth > 100 {
         return fail(message.name(), "exceeds the fact message nesting limit");
     }
-    let malformed = |error| FactError(format!("not a FactInventory message: {error}"));
+    let malformed = |error| FactError::Invalid(format!("not a FactInventory message: {error}"));
     while !bytes.is_empty() {
+        check()?;
         let (number, wire) = decode_key(&mut bytes).map_err(malformed)?;
         let Some(field) = message.get_field(number) else {
-            return fail(message.name(), "carries fields the fact contract does not define");
+            return fail(
+                message.name(),
+                "carries fields the fact contract does not define",
+            );
         };
         if let Kind::Message(nested) = field.kind() {
             if wire != WireType::LengthDelimited {
@@ -172,7 +181,7 @@ fn require_known_fields(
                 return fail(field.name(), "is truncated");
             }
             let (value, remaining) = bytes.split_at(length);
-            require_known_fields(value, &nested, depth + 1)?;
+            require_known_fields(value, &nested, depth + 1, check)?;
             bytes = remaining;
         } else {
             skip_field(wire, number, &mut bytes, DecodeContext::default()).map_err(malformed)?;
@@ -185,11 +194,21 @@ fn require_known_fields(
 /// fields the contract does not define, the contract version, and every family. `has_node`
 /// says whether the graph holds a node id.
 pub fn parse(bytes: &[u8], has_node: &dyn Fn(u32) -> bool) -> Result<FactInventory, FactError> {
+    parse_checked(bytes, has_node, &mut || Ok(()))
+}
+
+pub(crate) fn parse_checked(
+    bytes: &[u8],
+    has_node: &dyn Fn(u32) -> bool,
+    check: &mut dyn FnMut() -> Result<(), FactError>,
+) -> Result<FactInventory, FactError> {
     use prost::Message;
-    require_known_fields(bytes, inventory_descriptor(), 0)?;
+    require_known_fields(bytes, inventory_descriptor(), 0, check)?;
+    check()?;
     let inventory = FactInventory::decode(bytes)
-        .map_err(|e| FactError(format!("not a FactInventory message: {e}")))?;
-    validate_inventory(&inventory, has_node)?;
+        .map_err(|e| FactError::Invalid(format!("not a FactInventory message: {e}")))?;
+    validate_inventory(&inventory, has_node, check)?;
+    check()?;
     Ok(inventory)
 }
 
@@ -205,18 +224,21 @@ pub(crate) fn encode_json(
             inventory_descriptor().clone(),
             &mut serde_json::Deserializer::from_str(json.get()),
         )
-        .map_err(|error| FactError(format!("not a FactInventory JSON message: {error}")))?;
+        .map_err(|error| {
+            FactError::Invalid(format!("not a FactInventory JSON message: {error}"))
+        })?;
         message
             .transcode_to()
-            .map_err(|error| FactError(format!("not a FactInventory message: {error}")))?
+            .map_err(|error| FactError::Invalid(format!("not a FactInventory message: {error}")))?
     };
-    validate_inventory(&inventory, has_node)?;
+    validate_inventory(&inventory, has_node, &mut || Ok(()))?;
     Ok(inventory.encode_to_vec())
 }
 
 fn validate_inventory(
     inventory: &FactInventory,
     has_node: &dyn Fn(u32) -> bool,
+    check: &mut dyn FnMut() -> Result<(), FactError>,
 ) -> Result<(), FactError> {
     let version = inventory.contract_version;
     if version != FACT_CONTRACT_VERSION && version != FACT_REFERENCE_CONTRACT_VERSION {
@@ -230,6 +252,7 @@ fn validate_inventory(
     }
     let mut identities: HashMap<Identity, &FactFamily> = HashMap::new();
     for family in &inventory.families {
+        check()?;
         let Some(id) = family.identity.as_ref() else {
             return fail("a family", "has no identity");
         };
@@ -246,7 +269,8 @@ fn validate_inventory(
     // its values are checked if a reference appears in one.
     let references = version == FACT_REFERENCE_CONTRACT_VERSION;
     for family in &inventory.families {
-        check_family(family, &identities, references, has_node)?;
+        check()?;
+        check_family(family, &identities, references, has_node, check)?;
     }
     Ok(())
 }
@@ -339,6 +363,7 @@ fn check_family(
     identities: &HashMap<Identity, &FactFamily>,
     references: bool,
     has_node: &dyn Fn(u32) -> bool,
+    check: &mut dyn FnMut() -> Result<(), FactError>,
 ) -> Result<(), FactError> {
     // `parse` refused a family without an identity.
     let id = identity(family.identity.as_ref().expect("checked by parse"));
@@ -399,6 +424,7 @@ fn check_family(
     let keyed = family.roles.iter().any(|r| r.is_key);
     let mut seen: HashSet<Vec<Same>> = HashSet::new();
     for (at, record) in family.records.iter().enumerate() {
+        check()?;
         let what = format!("{what} record {at}");
         check_record(family, record, &what, &targets, has_node)?;
         // A family without a key role makes no claim about its records.

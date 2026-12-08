@@ -603,7 +603,10 @@ fn a_derived_family_is_charged_for_its_source_before_it_is_built() {
     assert_eq!(origin - absent, 4);
     // A budget below the source's size ends the call before the family exists.
     let query = "RETURN facts('graphite', 'enum-declaration', 1) AS f";
-    let below = smallest_budget(&facts, "RETURN facts('probe', 'absent', 1) AS f") + 1;
+    let missing = "RETURN facts('probe', 'absent', 1) AS f";
+    // Match only the projection budget here, after the stored inventory has been checked.
+    executor(&[("g", &facts)]).execute(missing, None).unwrap();
+    let below = smallest_budget(&facts, missing) + 1;
     assert!(matches!(
         executor(&[("g", &facts)])
             .with_cancel(CancelToken::child_with_limits(

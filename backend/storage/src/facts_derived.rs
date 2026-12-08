@@ -25,9 +25,9 @@ pub(crate) fn enum_family<'a>(
     let records = entries
         .into_iter()
         .map(|(key, values)| {
-            let (class, name) = key
-                .rsplit_once('#')
-                .ok_or_else(|| FactError(format!("invalid enum declaration key {key:?}")))?;
+            let (class, name) = key.rsplit_once('#').ok_or_else(|| {
+                FactError::Invalid(format!("invalid enum declaration key {key:?}"))
+            })?;
             Ok(FactRecord {
                 fields: vec![
                     field(0, Value::StringValue(class.into())),
@@ -265,7 +265,7 @@ pub(crate) fn method_body_gap_family<'a>(
         .into_iter()
         .map(|(identity, status)| {
             let reason = super::method_body_gap_reason(status).ok_or_else(|| {
-                FactError(format!(
+                FactError::Invalid(format!(
                     "method {identity} has status {status}, which graphite:method-body-gap@1 does not classify"
                 ))
             })?;

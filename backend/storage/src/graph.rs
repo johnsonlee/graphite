@@ -249,6 +249,7 @@ pub struct Graph {
     // Ordinary queries use the specialized graph records. Decode the extra facts only when
     // an operation selects a stored definition, then retain its checked result.
     facts: std::sync::OnceLock<Result<crate::facts::wire::FactInventory, crate::facts::FactError>>,
+    facts_initializer: parking_lot::Mutex<()>,
     pub class_overview: Option<ClassOverview>,
     pub resources: Option<Resources>,
     /// The declaration types and the key-set summaries over them, read on first use: the
@@ -435,6 +436,7 @@ impl Graph {
             comparisons,
             metadata,
             facts: std::sync::OnceLock::new(),
+            facts_initializer: parking_lot::Mutex::new(()),
             class_overview,
             resources,
             declared: std::sync::OnceLock::new(),
@@ -1418,6 +1420,58 @@ impl Graph {
         }
     }
 
+    /// Prepare a stored inventory on a query's first use. Method-body coverage also reads its
+    /// stored statement. Cancellation leaves the cache available for a later retry.
+    pub fn prepare_fact_inventory(
+        &self,
+        identity: &crate::facts::wire::FactIdentity,
+        check: &mut dyn FnMut() -> Result<(), crate::facts::FactError>,
+    ) -> Result<(), crate::facts::FactError> {
+        let id = (
+            identity.namespace.as_str(),
+            identity.name.as_str(),
+            identity.version,
+        );
+        if id == crate::facts::METHOD_BODY_GAP || !crate::facts::DERIVED_DEFINITIONS.contains(&id) {
+            self.read_fact_inventory(check)?;
+        }
+        Ok(())
+    }
+
+    fn read_fact_inventory(
+        &self,
+        check: &mut dyn FnMut() -> Result<(), crate::facts::FactError>,
+    ) -> Result<Option<&crate::facts::wire::FactInventory>, crate::facts::FactError> {
+        let Some(bytes) = self.metadata.fact_inventory.as_deref() else {
+            return Ok(None);
+        };
+        if self.facts.get().is_none() {
+            let _initializer = loop {
+                check()?;
+                if let Some(guard) = self
+                    .facts_initializer
+                    .try_lock_for(std::time::Duration::from_millis(1))
+                {
+                    break guard;
+                }
+            };
+            if self.facts.get().is_none() {
+                let parsed =
+                    crate::facts::parse_checked(bytes, &|id| self.node(id).is_some(), check);
+                if matches!(parsed, Err(crate::facts::FactError::Interrupted)) {
+                    return Err(crate::facts::FactError::Interrupted);
+                }
+                let _ = self.facts.set(parsed);
+            }
+        }
+        self.facts
+            .get()
+            .expect("stored inventory was initialized")
+            .as_ref()
+            .map(Some)
+            .map_err(Clone::clone)
+    }
+
     /// The definition of `identity` in this snapshot, its roles and what it depends on,
     /// without building or decoding a record: what a reader needs to compare definitions
     /// across graphs and to name the key a record reference holds. `None` when the graph
@@ -1437,14 +1491,9 @@ impl Graph {
         if let Some(derived) = crate::facts::definition(None, identity) {
             return Ok(Some(derived));
         }
-        let Some(bytes) = self.metadata.fact_inventory.as_deref() else {
+        let Some(inventory) = self.read_fact_inventory(&mut || Ok(()))? else {
             return Ok(None);
         };
-        let inventory = self
-            .facts
-            .get_or_init(|| crate::facts::parse(bytes, &|id| self.node(id).is_some()))
-            .as_ref()
-            .map_err(|error| crate::facts::FactError(error.0.clone()))?;
         Ok(crate::facts::definition(Some(inventory), identity))
     }
 
@@ -1503,7 +1552,7 @@ impl Graph {
                     ((member as usize) < self.strings.len())
                         .then(|| (self.str(member), &entry[4..]))
                         .ok_or_else(|| {
-                            crate::facts::FactError(format!(
+                            crate::facts::FactError::Invalid(format!(
                                 "synthetic identity names string {member}, which graph.strings does not hold"
                             ))
                         })
@@ -1538,7 +1587,10 @@ impl Graph {
             // A graph without the evidence does not hold the definition. Evidence whose producer
             // listed no artifact holds it with no record, under unknown coverage: that says
             // nothing of the input, and is another answer than having no evidence.
-            let Some(index) = self.completeness().map_err(crate::facts::FactError)? else {
+            let Some(index) = self
+                .completeness()
+                .map_err(crate::facts::FactError::Invalid)?
+            else {
                 return Ok(None);
             };
             let artifacts = index.evidence.artifacts.iter();
@@ -1553,7 +1605,7 @@ impl Graph {
             // bound and does not read is an error, as it is for every reader of it.
             let evidence = self
                 .completeness()
-                .map_err(crate::facts::FactError)?
+                .map_err(crate::facts::FactError::Invalid)?
                 .map(|index| &index.evidence);
             let family = if id == crate::facts::ANALYSIS_SCOPE {
                 crate::facts::analysis_scope_family(evidence.map(|evidence| &evidence.scope))
@@ -1573,7 +1625,10 @@ impl Graph {
             // definition, which is another answer than evidence that records no exception (the
             // definition with no record, under unknown coverage). Evidence that is bound and
             // does not read is an error.
-            let Some(index) = self.completeness().map_err(crate::facts::FactError)? else {
+            let Some(index) = self
+                .completeness()
+                .map_err(crate::facts::FactError::Invalid)?
+            else {
                 return Ok(None);
             };
             let classes = index.evidence.classes.iter();
@@ -1597,7 +1652,10 @@ impl Graph {
                 return Ok(None);
             }
             // A graph that answers the statement binds evidence that reads.
-            let Some(index) = self.completeness().map_err(crate::facts::FactError)? else {
+            let Some(index) = self
+                .completeness()
+                .map_err(crate::facts::FactError::Invalid)?
+            else {
                 return Ok(None);
             };
             // In the domain, and so in the bounded list, only when both are shown: the method
@@ -1625,7 +1683,7 @@ impl Graph {
             // holds the definition and no record.
             let section = self
                 .completeness()
-                .map_err(crate::facts::FactError)?
+                .map_err(crate::facts::FactError::Invalid)?
                 .map(|index| index.evidence.duplicate_classes);
             let bound = self
                 .completeness_source
@@ -1635,7 +1693,7 @@ impl Graph {
             let duplicates = match (section, bound) {
                 (Some(section), Some(bound)) => bound
                     .duplicate_classes(section)
-                    .map_err(crate::facts::FactError)?,
+                    .map_err(crate::facts::FactError::Invalid)?,
                 _ => Vec::new(),
             };
             // Each record refers to the origin this same graph recorded for its class, when it
@@ -1648,14 +1706,9 @@ impl Graph {
             );
             return Ok(Some(std::borrow::Cow::Owned(family)));
         }
-        let Some(bytes) = self.metadata.fact_inventory.as_deref() else {
+        let Some(inventory) = self.read_fact_inventory(&mut || Ok(()))? else {
             return Ok(None);
         };
-        let inventory = self
-            .facts
-            .get_or_init(|| crate::facts::parse(bytes, &|id| self.node(id).is_some()))
-            .as_ref()
-            .map_err(|error| crate::facts::FactError(error.0.clone()))?;
         let stored = inventory
             .families
             .iter()
@@ -1669,7 +1722,7 @@ impl Graph {
             };
             let evidence = self
                 .completeness()
-                .map_err(crate::facts::FactError)?
+                .map_err(crate::facts::FactError::Invalid)?
                 .and(
                     self.completeness_source
                         .as_ref()
@@ -2035,6 +2088,17 @@ mod stored_facts_load_tests {
             name: "request".to_owned(),
             version: 1,
         };
+        let mut checks = 0;
+        let aborted = graph.prepare_fact_inventory(&identity, &mut || {
+            checks += 1;
+            if checks == 5 {
+                Err(crate::facts::FactError::Interrupted)
+            } else {
+                Ok(())
+            }
+        });
+        assert!(matches!(aborted, Err(crate::facts::FactError::Interrupted)));
+        assert!(graph.facts.get().is_none());
         assert!(graph.fact_family(&identity).unwrap().is_some());
         assert!(graph.facts.get().unwrap().is_ok());
 
