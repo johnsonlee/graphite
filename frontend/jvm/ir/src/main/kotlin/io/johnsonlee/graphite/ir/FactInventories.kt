@@ -146,7 +146,7 @@ object FactInventories {
                 throw FactInventoryException("The fact inventory is not a FactInventory message", e)
             }
         validate(inventory, work, hasNode)
-        checkInterrupted()
+        checkFactReadInterrupted()
         work?.consume(0)
         return inventory
     }
@@ -158,7 +158,7 @@ object FactInventories {
     }
 
     private fun validate(inventory: FactInventory, work: GraphWorkBatchConsumer?, hasNode: (Int) -> Boolean) {
-        checkInterrupted()
+        checkFactReadInterrupted()
         val references = FactRecordReferences.allowedBy(inventory)
         val families = inventory.familiesList.associateBy { it.identity }
         // An inventory holds at least one family: a graph without facts has no inventory, and says so by its format.
@@ -184,7 +184,7 @@ object FactInventories {
             val keys = family.rolesList.indices.filter { family.getRoles(it).isKey }
             val seen = HashSet<List<Any>>()
             family.recordsList.forEachIndexed { at, record ->
-                checkInterrupted()
+                checkFactReadInterrupted()
                 work?.consume()
                 checkRecord(family, record, "$what record $at", targets, hasNode)
                 // The key roles are required, so each is the field of its own position among the key roles' fields.
@@ -298,7 +298,7 @@ object FactInventories {
 
     /** Refuses a message, anywhere in [message], that carries a field the contract does not define. */
     private fun requireKnownFields(message: Message) {
-        checkInterrupted()
+        checkFactReadInterrupted()
         if (message.unknownFields.asMap().isNotEmpty()) {
             val fields = message.unknownFields.asMap().keys
             throw FactInventoryException("${message.descriptorForType.name} carries fields $fields the fact contract does not define")
@@ -371,14 +371,10 @@ object FactInventories {
         }
 }
 
-private fun checkInterrupted() {
-    if (Thread.currentThread().isInterrupted) throw InterruptedException("Fact inventory read interrupted")
-}
-
 /** Keep the generated protobuf decoder, which refills its stream buffer in bounded chunks. */
 private class InterruptibleFactInput(bytes: ByteArray, private val work: GraphWorkBatchConsumer?) : ByteArrayInputStream(bytes) {
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-        checkInterrupted()
+        checkFactReadInterrupted()
         work?.consume()
         return super.read(buffer, offset, if (work == null) length else length.coerceAtMost(FACT_READ_CHUNK_BYTES))
     }

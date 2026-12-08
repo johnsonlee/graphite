@@ -17,12 +17,7 @@ internal fun checkFactWire(bytes: ByteArray, work: GraphWorkBatchConsumer?) =
 
 /** Only fact payloads are strict. Other fields retain the Graph IR compatibility rules. */
 internal fun readFactAwareChunk(stream: InputStream): Chunk? {
-    val first = stream.read()
-    if (first < 0) return null
-    val length = CodedInputStream.readRawVarint32(first, stream)
-    if (length < 0) throw IrFormatException("IR chunk declares a negative size")
-    val bytes = stream.readNBytes(length)
-    if (bytes.size != length) throw IrFormatException("IR chunk is truncated")
+    val bytes = readChunkFrame(stream) ?: return null
     val input = CodedInputStream.newInstance(bytes)
     while (!input.isAtEnd) {
         val tag = input.readTag()
@@ -43,15 +38,25 @@ internal fun readFactAwareChunk(stream: InputStream): Chunk? {
     return Chunk.parseFrom(bytes)
 }
 
+private fun readChunkFrame(stream: InputStream): ByteArray? {
+    val first = stream.read()
+    if (first < 0) return null
+    val length = CodedInputStream.readRawVarint32(first, stream)
+    if (length < 0) throw IrFormatException("IR chunk declares a negative size")
+    val bytes = stream.readNBytes(length)
+    if (bytes.size != length) throw IrFormatException("IR chunk is truncated")
+    return bytes
+}
+
 private fun checkFactMessage(
     input: CodedInputStream,
     descriptor: Descriptor,
     work: GraphWorkBatchConsumer?,
     depth: Int
 ) {
-    if (depth > FACT_RECURSION_LIMIT) throw FactInventoryException("The fact inventory exceeds the message nesting limit")
+    checkFactNesting(depth)
     while (!input.isAtEnd) {
-        if (Thread.currentThread().isInterrupted) throw InterruptedException("Fact inventory read interrupted")
+        checkFactReadInterrupted()
         work?.consume()
         val tag = input.readTag()
         val number = WireFormat.getTagFieldNumber(tag)
@@ -69,4 +74,12 @@ private fun checkFactMessage(
             input.skipField(tag)
         }
     }
+}
+
+private fun checkFactNesting(depth: Int) {
+    if (depth > FACT_RECURSION_LIMIT) throw FactInventoryException("The fact inventory exceeds the message nesting limit")
+}
+
+internal fun checkFactReadInterrupted() {
+    if (Thread.currentThread().isInterrupted) throw InterruptedException("Fact inventory read interrupted")
 }
