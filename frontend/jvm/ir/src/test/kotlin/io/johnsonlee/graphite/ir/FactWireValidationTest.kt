@@ -1,17 +1,39 @@
 package io.johnsonlee.graphite.ir
 
 import com.google.protobuf.UnknownFieldSet
+import io.johnsonlee.graphite.graph.DefaultGraph
 import io.johnsonlee.graphite.ir.v1.Chunk
 import io.johnsonlee.graphite.ir.v1.FactIdentity
+import io.johnsonlee.graphite.ir.v1.FactInventory
 import io.johnsonlee.graphite.ir.v1.FactList
 import io.johnsonlee.graphite.ir.v1.FactRole
 import io.johnsonlee.graphite.ir.v1.FactType
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class FactWireValidationTest {
+    @Test
+    fun `a decoded inventory still rejects unknown fields`() {
+        val fields = UnknownFieldSet.newBuilder()
+            .addField(99, UnknownFieldSet.Field.newBuilder().addVarint(1).build())
+            .build()
+        val inventory = FactInventory.newBuilder().setUnknownFields(fields).build()
+        val error = assertFailsWith<FactInventoryException> { FactInventories.check(inventory) { true } }
+        assertTrue("fields [99]" in error.message.orEmpty())
+    }
+
+    @Test
+    fun `the budget aware adapter preserves derived records`() {
+        val graph = DefaultGraph.Builder().build()
+        val identity = FactInventories.ENUM_DECLARATION
+        assertEquals(
+            FactInventories.derivedFamily(graph, identity),
+            FactInventories.derivedFamily(graph, identity, null, null))
+    }
+
     @Test
     fun `an overwritten oneof arm must not hide unknown wire fields`() {
         fun wire(write: com.google.protobuf.CodedOutputStream.() -> Unit): ByteArray {
