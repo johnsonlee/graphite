@@ -1232,6 +1232,100 @@ mod tests {
         }
     }
 
+    /// The two hierarchy tables as `facts()` reads them, on what this importer writes for a
+    /// document that names a type with a supertype, a type with an explicit empty list, a type
+    /// twice and a supertype twice. Nothing is normalized between the cases: the declaration is a
+    /// record with its supertype, the explicit empty entry is a record with an empty list, and a
+    /// type the document does not name has no record. The subtype table is the inverse this
+    /// importer wrote from the relations it was given, and is read as stored: the empty entry
+    /// has no row there, and none is made up for it.
+    #[test]
+    fn hierarchy_tables_are_read_as_stored_with_an_explicit_empty_entry_kept_apart_from_none() {
+        use crate::facts::wire::fact_value::Value::{ListValue, StringValue};
+        let tmp = Temp::new();
+        let dir = tmp.0.join("hierarchy");
+        let input = json!({"version": 1, "methods": [], "nodes": [], "edges": [], "supertypes": [
+            {"type": "app.Child", "supertypes": ["app.Base", "app.Named", "app.Base"]},
+            {"type": "app.Alone", "supertypes": []},
+            {"type": "app.Twice", "supertypes": ["app.First"]},
+            {"type": "app.Twice", "supertypes": ["app.Last"]},
+        ]});
+        import_json(input.to_string().as_bytes(), &dir).unwrap();
+        let graph = Graph::load(&dir).unwrap();
+        let table = |name: &str| {
+            let identity = crate::facts::wire::FactIdentity {
+                namespace: "graphite".to_owned(),
+                name: name.to_owned(),
+                version: 1,
+            };
+            let family = graph.fact_family(&identity).unwrap().unwrap();
+            assert_eq!(family.coverage, 0, "{name}: coverage stays unknown");
+            // The charge made before building: one unit per record and one per name its row
+            // stores, so a wide row costs its width. Only the last row of a type is counted.
+            // (`app.Base` stores `app.Child` twice: the importer wrote the relation it was given twice.)
+            let stored: usize = if name == "type-supertypes" { 3 + 0 + 1 } else { 2 + 1 + 1 + 1 };
+            assert_eq!(
+                graph.derived_fact_records(&identity),
+                Some(family.records.len() + stored)
+            );
+            family
+                .records
+                .iter()
+                .map(|record| {
+                    let text = |index: usize| match record.fields[index].value.as_ref().unwrap().value.clone() {
+                        Some(StringValue(text)) => vec![text],
+                        Some(ListValue(list)) => list
+                            .values
+                            .into_iter()
+                            .map(|value| match value.value {
+                                Some(StringValue(text)) => text,
+                                other => panic!("expected a type name, got {other:?}"),
+                            })
+                            .collect(),
+                        other => panic!("expected a name or a list, got {other:?}"),
+                    };
+                    (text(0).remove(0), text(1))
+                })
+                .collect::<Vec<_>>()
+        };
+        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            table("type-supertypes"),
+            [
+                // The explicit empty entry: a record, with nothing listed.
+                ("app.Alone".to_string(), names(&[])),
+                // A repeated neighbour is one member of the set the lookup answers with.
+                ("app.Child".to_string(), names(&["app.Base", "app.Named"])),
+                // A type listed twice answers with its last row, as the lookup does.
+                ("app.Twice".to_string(), names(&["app.Last"])),
+            ]
+        );
+        assert_eq!(
+            table("type-subtypes"),
+            [
+                // As stored, duplicates and all rows included: nothing here is taken from the
+                // logical supertype rows above.
+                ("app.Base".to_string(), names(&["app.Child"])),
+                ("app.First".to_string(), names(&["app.Twice"])),
+                ("app.Last".to_string(), names(&["app.Twice"])),
+                ("app.Named".to_string(), names(&["app.Child"])),
+            ]
+        );
+        // The public lookups answer as they did: both an explicit empty entry and no entry
+        // list nothing, and the hierarchy walk still knows the type that is only an empty key.
+        assert!(graph.supertypes("app.Alone").is_empty());
+        assert!(graph.supertypes("app.Unnamed").is_empty());
+        assert_eq!(graph.strings().get(graph.supertypes("app.Twice")[0] as usize), "app.Last");
+        let walk = |root: &str| {
+            graph
+                .type_hierarchy(root, false, 1, 0, 10, &mut || Ok::<(), ()>(()))
+                .unwrap()
+                .map(|(entries, more)| (entries.len(), more))
+        };
+        assert_eq!(walk("app.Alone"), Some((0, false)));
+        assert_eq!(walk("app.Unnamed"), None);
+    }
+
     #[test]
     fn fact_inventory_uses_the_same_metadata_and_checks_as_binary_ir() {
         let tmp = Temp::new();

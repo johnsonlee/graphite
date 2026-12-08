@@ -3,6 +3,7 @@ package io.johnsonlee.graphite.webgraph
 import io.johnsonlee.graphite.core.BranchScope
 import io.johnsonlee.graphite.core.LocalDefinition
 import io.johnsonlee.graphite.core.NodeId
+import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.graph.AnalysisCompleteness
 import io.johnsonlee.graphite.graph.ClassOverview
 import io.johnsonlee.graphite.graph.DeclaredTypeBinding
@@ -10,6 +11,7 @@ import io.johnsonlee.graphite.graph.DeclaredTypeTable
 import io.johnsonlee.graphite.graph.EnumValueIndexSource
 import io.johnsonlee.graphite.graph.FactInventorySource
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.TypeHierarchyEntrySource
 import io.johnsonlee.graphite.ir.CheckedFactInventorySource
 import io.johnsonlee.graphite.ir.FactInventories
 import io.johnsonlee.graphite.ir.v1.FactInventory
@@ -26,7 +28,7 @@ internal class MappedProducerStatement(private val context: MappedGraphContext) 
 }
 
 internal abstract class MappedGraphMetadataProcessor(protected val context: MappedGraphContext) :
-    Graph, EnumValueIndexSource, FactInventorySource, CheckedFactInventorySource {
+    Graph, EnumValueIndexSource, FactInventorySource, CheckedFactInventorySource, TypeHierarchyEntrySource {
     // Read with the metadata, on first use: a graph without an inventory, and a query that asks for none, pay nothing.
     override fun factInventory(): ByteArray? = context.metadata.value.factInventory?.copyOf()
 
@@ -79,4 +81,8 @@ internal abstract class MappedGraphMetadataProcessor(protected val context: Mapp
     override fun branchScopesFor(conditionNodeId: NodeId): Sequence<BranchScope> = context.branchScopesFor(conditionNodeId)
 
     override fun typeHierarchyTypes(): Set<String> = context.typeHierarchyTypes()
+
+    override fun supertypeEntry(typeName: String): Set<TypeDescriptor>? = context.metadata.value.supertypes[typeName]
+
+    override fun subtypeEntry(typeName: String): Set<TypeDescriptor>? = context.metadata.value.subtypes[typeName]
 }

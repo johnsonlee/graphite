@@ -14,6 +14,8 @@ import io.johnsonlee.graphite.graph.EnumValueIndexSource
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.MethodPattern
 import io.johnsonlee.graphite.graph.PackedBranchMetadataSource
+import io.johnsonlee.graphite.graph.recordedSubtypes
+import io.johnsonlee.graphite.graph.recordedSupertypes
 
 /** Collects the graph metadata sections, using indexes when available and complete scans otherwise. */
 internal class GraphMetadataCollector(private val graph: Graph) {
@@ -29,11 +31,11 @@ internal class GraphMetadataCollector(private val graph: Graph) {
                 collectReferencedTypes()
             }
 
+        // Each table is written as the graph records it: an entry that lists no type stays an entry, and a type without
+        // one gets none. A graph that cannot tell those apart yields an entry only where it lists a type, as before.
         for (type in allTypes) {
-            val sups = graph.supertypes(type).toSet()
-            if (sups.isNotEmpty()) supertypes[type.className] = sups
-            val subs = graph.subtypes(type).toSet()
-            if (subs.isNotEmpty()) subtypes[type.className] = subs
+            graph.recordedSupertypes(type.className)?.let { supertypes[type.className] = it }
+            graph.recordedSubtypes(type.className)?.let { subtypes[type.className] = it }
         }
 
         // Collect methods

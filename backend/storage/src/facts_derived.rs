@@ -105,6 +105,42 @@ pub(crate) fn class_origin_family<'a>(
     derived(CLASS_ORIGIN, class_origin_roles(), records)
 }
 
+/// One type hierarchy table of the metadata as it is stored: `(type, the types its entry
+/// lists)`, one record per entry in type order. An entry that lists none is a record with an
+/// empty list, which is not a type without an entry. A type the table lists twice keeps its
+/// last entry, the one every reader's lookup answers with; the list is a set, in name order.
+pub(crate) fn type_relation_family<'a>(
+    id: Identity<'_>,
+    roles: Vec<FactRole>,
+    entries: impl Iterator<Item = (&'a str, Vec<&'a str>)>,
+) -> FactFamily {
+    let entries: BTreeMap<Vec<u16>, (&str, Vec<&str>)> = entries
+        .map(|(name, related)| (utf16(name), (name, related)))
+        .collect();
+    let records = entries
+        .into_values()
+        .map(|(name, mut related)| {
+            related.sort_unstable_by_key(|text| utf16(text));
+            related.dedup();
+            let values = related.into_iter().map(|text| FactValue {
+                value: Some(Value::StringValue(text.into())),
+            });
+            FactRecord {
+                fields: vec![
+                    field(0, Value::StringValue(name.into())),
+                    field(
+                        1,
+                        Value::ListValue(FactList {
+                            values: values.collect(),
+                        }),
+                    ),
+                ],
+            }
+        })
+        .collect();
+    derived(id, roles, records)
+}
+
 /// The artifact dependencies the metadata records, field for field: `(source key, target key,
 /// weight)`, one per pair, by source key and then target key. The keys are the producer's own,
 /// not class origins, and the weight is the producer's count (`schema/fact-definitions.txt`).

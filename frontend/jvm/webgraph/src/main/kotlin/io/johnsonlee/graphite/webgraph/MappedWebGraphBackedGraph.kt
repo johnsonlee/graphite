@@ -30,6 +30,8 @@ internal class MappedWebGraphBackedGraph private constructor(internal val contex
     Graph by context.graphCapabilities,
     EnumValueIndexSource by context.graphCapabilities,
     FactInventorySource by context.graphCapabilities,
+    // The facade delegates `Graph` member by member, so a capability its processor has is one it must name itself.
+    io.johnsonlee.graphite.graph.TypeHierarchyEntrySource by context.graphCapabilities,
     io.johnsonlee.graphite.ir.CheckedFactInventorySource by context.graphCapabilities,
     io.johnsonlee.graphite.graph.MethodGapAttestationSource by MappedProducerStatement(context),
     NodePropertyTextCandidates by context.nodeCapabilities,

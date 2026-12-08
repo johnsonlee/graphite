@@ -30,6 +30,7 @@ import io.johnsonlee.graphite.graph.MethodPattern
 @Suppress("TooManyFunctions")
 internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStorage, sidecars: EagerGraphSidecars) :
     Graph, EnumValueIndexSource, FactInventorySource, CheckedFactInventorySource, ImportSourceCarrier,
+    io.johnsonlee.graphite.graph.TypeHierarchyEntrySource,
     io.johnsonlee.graphite.graph.MethodGapAttestationSource {
     override var importHeader: String? = null
     private val forward = edges.forward
@@ -185,4 +186,8 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
         branchScopeIndex[conditionNodeId.value]?.asSequence() ?: emptySequence()
 
     override fun typeHierarchyTypes(): Set<String> = metadata.supertypes.keys + metadata.subtypes.keys
+
+    override fun supertypeEntry(typeName: String): Set<TypeDescriptor>? = metadata.supertypes[typeName]
+
+    override fun subtypeEntry(typeName: String): Set<TypeDescriptor>? = metadata.subtypes[typeName]
 }

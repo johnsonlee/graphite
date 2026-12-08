@@ -447,6 +447,7 @@ class FactDefinitions(unittest.TestCase):
                                ("SYNTHETIC_IDENTITY", "synthetic-identity"),
                                ("DUPLICATE_CLASS", "duplicate-class"),
                                ("ANALYSIS_ARTIFACT", "analysis-artifact"),
+                               ("TYPE_SUPERTYPES", "type-supertypes"), ("TYPE_SUBTYPES", "type-subtypes"),
                                ("METHOD_GAP_ENUMERATION", "method-gap-enumeration"),
                                ("METHOD_BODY_GAP", "method-body-gap")):
             self.assertIn(f'pub const {constant}: Identity<\'static> = ("graphite", "{name}", 1);', rust)
@@ -454,13 +455,16 @@ class FactDefinitions(unittest.TestCase):
                           f'.setName("{name}").setVersion(1).build()', kotlin)
         self.assertIn('private const val NAMESPACE_GRAPHITE = "graphite"\n', kotlin)
         # Three kinds of definition, each in exactly one place. What a reader derives and answers as a family:
-        self.assertIn("pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; 9] = "
+        self.assertIn("pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; 11] = "
                       "[ENUM_DECLARATION, CLASS_ORIGIN, ARTIFACT_DEPENDENCY, ANALYSIS_SCOPE, METHOD_ANALYSIS_GAP, "
-                      "SYNTHETIC_IDENTITY, DUPLICATE_CLASS, ANALYSIS_ARTIFACT, METHOD_BODY_GAP];", rust)
+                      "SYNTHETIC_IDENTITY, DUPLICATE_CLASS, ANALYSIS_ARTIFACT, TYPE_SUPERTYPES, TYPE_SUBTYPES, "
+                      "METHOD_BODY_GAP];", rust)
         self.assertIn("DERIVED_IDENTITIES: Set<FactIdentity> =\n    setOf(\n        ENUM_DECLARATION_IDENTITY,\n"
                       "        CLASS_ORIGIN_IDENTITY,\n        ARTIFACT_DEPENDENCY_IDENTITY,\n"
                       "        ANALYSIS_SCOPE_IDENTITY,\n        METHOD_ANALYSIS_GAP_IDENTITY,\n        SYNTHETIC_IDENTITY_IDENTITY,\n"
-                      "        DUPLICATE_CLASS_IDENTITY,\n        ANALYSIS_ARTIFACT_IDENTITY,\n        METHOD_BODY_GAP_IDENTITY)", kotlin)
+                      "        DUPLICATE_CLASS_IDENTITY,\n        ANALYSIS_ARTIFACT_IDENTITY,\n"
+                      "        TYPE_SUPERTYPES_IDENTITY,\n        TYPE_SUBTYPES_IDENTITY,\n"
+                      "        METHOD_BODY_GAP_IDENTITY)", kotlin)
         # What is known and read through an access of its own, which is no inventory a reader can hand out:
         self.assertIn("pub(crate) const SPECIALIZED_DEFINITIONS: [Identity<'static>; 1] = [METHOD_DECLARATION];", rust)
         self.assertIn("SPECIALIZED_IDENTITIES: Set<FactIdentity> =\n    setOf(\n        METHOD_DECLARATION_IDENTITY)", kotlin)
@@ -488,6 +492,10 @@ class FactDefinitions(unittest.TestCase):
                     # The recorded artifacts: the producer's name as the key, the role and the flag both required.
                     ("artifact", "String", "STRING", key), ("role", "String", "STRING", required),
                     ("multi_release", "Bool", "BOOL", required),
+                    # The two hierarchy tables: the type as the key, and the set of types its entry lists, which is
+                    # required (an entry that lists none is an empty list) and has no order.
+                    ("type", "String", "STRING", key), ("supertypes", "String", "STRING", {"repeated", "unique", "required"}),
+                    ("type", "String", "STRING", key), ("subtypes", "String", "STRING", {"repeated", "unique", "required"}),
                     ("domain", "String", "STRING", key), ("evidence", "String", "STRING", required),
                     # The known gaps of the attested domain: the method, its recorded status, the stated reason, and a
                     # required reference to the producer's statement.

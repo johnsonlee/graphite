@@ -1,9 +1,11 @@
 package io.johnsonlee.graphite.ir
 
 import io.johnsonlee.graphite.core.EnumValueReference
+import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.graph.EnumValueIndexSource
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.MethodMetadataScanConsumer
+import io.johnsonlee.graphite.graph.TypeHierarchyEntrySource
 import io.johnsonlee.graphite.ir.v1.FactEnumRef
 import io.johnsonlee.graphite.ir.v1.FactFamily
 import io.johnsonlee.graphite.ir.v1.FactField
@@ -37,6 +39,8 @@ internal object DerivedFactFamilies {
             METHOD_ANALYSIS_GAP_IDENTITY -> methodAnalysisGaps(graph)
             SYNTHETIC_IDENTITY_IDENTITY -> syntheticIdentities(graph)
             DUPLICATE_CLASS_IDENTITY -> duplicateClasses(graph)
+            TYPE_SUPERTYPES_IDENTITY -> typeRelations(graph, supertypes = true, scan)
+            TYPE_SUBTYPES_IDENTITY -> typeRelations(graph, supertypes = false, scan)
             // Held only by a graph that answers its producer's statement; null for any other.
             METHOD_BODY_GAP_IDENTITY -> MethodBodyGaps.of(graph, scan)
             else -> null
@@ -56,6 +60,10 @@ internal object DerivedFactFamilies {
             METHOD_ANALYSIS_GAP_IDENTITY -> graph.analysisCompleteness()?.methods.orEmpty().size
             SYNTHETIC_IDENTITY_IDENTITY -> graph.syntheticIdentities().size
             DUPLICATE_CLASS_IDENTITY -> graph.analysisCompleteness()?.duplicateClasses.orEmpty().size
+            // At most one record per type either table names, read off the type list without opening an entry. The
+            // width of the entries is not counted here: they are read once, in the pass that builds the family, which
+            // polls the caller's cancellation for each type an entry lists.
+            TYPE_SUPERTYPES_IDENTITY, TYPE_SUBTYPES_IDENTITY -> graph.typeHierarchyTypes().size
             METHOD_BODY_GAP_IDENTITY -> MethodBodyGaps.size(graph)
             else -> null
         }
@@ -181,6 +189,46 @@ internal object DerivedFactFamilies {
             }
         return family(DUPLICATE_CLASS_IDENTITY, DUPLICATE_CLASS_ROLES, records)
     }
+
+    /**
+     * One type hierarchy table of [graph] as it is recorded, in type order: a record per type the table has an entry for
+     * ([entry] answers it; null is no entry), with the types the entry lists in name order. An entry that lists none is a
+     * record with an empty list, which is not a type without an entry. Each table is read for itself: nothing of one is
+     * derived from the other, and a record says nothing of relations the producer did not record.
+     */
+    private fun typeRelations(graph: Graph, supertypes: Boolean, scan: MethodMetadataScanConsumer?): FactFamily {
+        val source = graph as? TypeHierarchyEntrySource
+        val records =
+            graph.typeHierarchyTypes().sorted().mapNotNull { typeName ->
+                // One pass over what the graph holds for the type, polling the caller's cancellation for the type and
+                // for each type it lists, so a wide entry ends with the query. The poll is a cancellation check and
+                // charges no work, as for every family this reader derives. A graph with the capability hands out
+                // the entry it holds, which can list nothing. Any other graph is read through `Graph` itself, lazily
+                // and once: it has a record only where it lists a type, since it cannot tell an entry that lists
+                // nothing from no entry.
+                scan?.inspect()
+                val related =
+                    if (source != null) {
+                        val entry = if (supertypes) source.supertypeEntry(typeName) else source.subtypeEntry(typeName)
+                        entry?.asSequence() ?: return@mapNotNull null
+                    } else {
+                        val type = TypeDescriptor(typeName)
+                        if (supertypes) graph.supertypes(type) else graph.subtypes(type)
+                    }
+                val names = sortedSetOf<String>()
+                for (other in related) {
+                    scan?.inspect()
+                    names += other.className
+                }
+                if (source == null && names.isEmpty()) null else record(typeName, names.toList())
+            }
+        return if (supertypes) {
+            family(TYPE_SUPERTYPES_IDENTITY, TYPE_SUPERTYPES_ROLES, records)
+        } else {
+            family(TYPE_SUBTYPES_IDENTITY, TYPE_SUBTYPES_ROLES, records)
+        }
+    }
+
 
     /** A derived family: its dependencies are the definitions its reference roles refer to ([FactRecordReferences.dependencies]). */
     private fun family(identity: FactIdentity, roles: List<FactRole>, records: List<FactRecord>): FactFamily =

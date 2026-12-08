@@ -1289,6 +1289,29 @@ impl Graph {
         self.metadata.methods.len()
     }
 
+    /// One hierarchy table with its index, which names for each type the row a lookup answers
+    /// with (the last, for a type the table lists more than once).
+    #[allow(clippy::type_complexity)]
+    fn type_table(
+        &self,
+        supertypes: bool,
+    ) -> (
+        &[(StrId, Vec<StrId>)],
+        &std::collections::HashMap<StrId, usize>,
+    ) {
+        if supertypes {
+            (
+                self.metadata.supertypes.as_slice(),
+                &self.metadata.supertypes_index,
+            )
+        } else {
+            (
+                self.metadata.subtypes.as_slice(),
+                &self.metadata.subtypes_index,
+            )
+        }
+    }
+
     pub fn supertypes(&self, class: &str) -> &[StrId] {
         self.strings
             .index_of(class)
@@ -1330,7 +1353,8 @@ impl Graph {
     /// How many records [`Graph::fact_family`] builds for `identity` when the identity is a
     /// definition this reader derives from the metadata, `None` for any other identity. A
     /// derived family is built whole on each call; a caller that works under a budget charges
-    /// this many records before asking for it.
+    /// this many records before asking for it. For the two hierarchy tables the number also
+    /// counts the names each record lists, so a wide row is charged for its width.
     pub fn derived_fact_records(
         &self,
         identity: &crate::facts::wire::FactIdentity,
@@ -1350,6 +1374,13 @@ impl Graph {
         } else if id == crate::facts::SYNTHETIC_IDENTITY {
             let entries = self.metadata.synthetic_identities.len();
             Some(entries / crate::metadata::SYNTHETIC_IDENTITY_ENTRY)
+        } else if id == crate::facts::TYPE_SUPERTYPES || id == crate::facts::TYPE_SUBTYPES {
+            // One record per type the table names, an entry that lists none included, and one
+            // more unit per type its row lists: a few types with wide rows are charged for the
+            // names that are copied and sorted, not for the number of records alone. Only the
+            // row the lookup answers with is counted, as only that row is read.
+            let (table, index) = self.type_table(id == crate::facts::TYPE_SUPERTYPES);
+            Some(index.values().map(|&row| 1 + table[row].1.len()).sum())
         } else if id == crate::facts::ANALYSIS_SCOPE
             || id == crate::facts::ANALYSIS_ARTIFACT
             || id == crate::facts::METHOD_ANALYSIS_GAP
@@ -1475,6 +1506,27 @@ impl Graph {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let family = crate::facts::synthetic_identity_family(entries.into_iter());
+            return Ok(Some(std::borrow::Cow::Owned(family)));
+        }
+        if id == crate::facts::TYPE_SUPERTYPES || id == crate::facts::TYPE_SUBTYPES {
+            // Each hierarchy table as the load already holds it, read here and nowhere else for
+            // this: one record per entry, an entry that lists no type included, and no record for
+            // a type the table does not name. Neither table is derived from the other.
+            let supertypes = id == crate::facts::TYPE_SUPERTYPES;
+            let roles = if supertypes {
+                crate::facts::type_supertypes_roles()
+            } else {
+                crate::facts::type_subtypes_roles()
+            };
+            // Through the index: for a type the table lists twice, only the row the lookup
+            // answers with is read, and an earlier row costs nothing here.
+            let (table, index) = self.type_table(supertypes);
+            let entries = index.values().map(|&row| {
+                let (name, related) = &table[row];
+                let related = related.iter().map(|&other| self.str(other)).collect();
+                (self.str(*name), related)
+            });
+            let family = crate::facts::type_relation_family(id, roles, entries);
             return Ok(Some(std::borrow::Cow::Owned(family)));
         }
         if id == crate::facts::ANALYSIS_ARTIFACT {

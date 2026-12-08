@@ -341,6 +341,60 @@ pub(crate) fn analysis_artifact_roles() -> Vec<wire::FactRole> {
         },
     ]
 }
+/// The identity of `graphite:type-supertypes@1`.
+pub const TYPE_SUPERTYPES: Identity<'static> = ("graphite", "type-supertypes", 1);
+/// The roles of `graphite:type-supertypes@1`, in order.
+pub(crate) fn type_supertypes_roles() -> Vec<wire::FactRole> {
+    vec![
+        wire::FactRole {
+            name: "type".into(),
+            r#type: wire::FactType::String as i32,
+            is_repeated: false,
+            is_ordered: false,
+            is_unique: false,
+            is_required: true,
+            is_key: true,
+            target: None,
+        },
+        wire::FactRole {
+            name: "supertypes".into(),
+            r#type: wire::FactType::String as i32,
+            is_repeated: true,
+            is_ordered: false,
+            is_unique: true,
+            is_required: true,
+            is_key: false,
+            target: None,
+        },
+    ]
+}
+/// The identity of `graphite:type-subtypes@1`.
+pub const TYPE_SUBTYPES: Identity<'static> = ("graphite", "type-subtypes", 1);
+/// The roles of `graphite:type-subtypes@1`, in order.
+pub(crate) fn type_subtypes_roles() -> Vec<wire::FactRole> {
+    vec![
+        wire::FactRole {
+            name: "type".into(),
+            r#type: wire::FactType::String as i32,
+            is_repeated: false,
+            is_ordered: false,
+            is_unique: false,
+            is_required: true,
+            is_key: true,
+            target: None,
+        },
+        wire::FactRole {
+            name: "subtypes".into(),
+            r#type: wire::FactType::String as i32,
+            is_repeated: true,
+            is_ordered: false,
+            is_unique: true,
+            is_required: true,
+            is_key: false,
+            target: None,
+        },
+    ]
+}
 /// The identity of `graphite:method-gap-enumeration@1`.
 pub const METHOD_GAP_ENUMERATION: Identity<'static> = ("graphite", "method-gap-enumeration", 1);
 /// The roles of `graphite:method-gap-enumeration@1`, in order.
@@ -552,6 +606,12 @@ pub(crate) fn definition_roles(id: Identity<'_>) -> Option<Vec<wire::FactRole>> 
     if id == ANALYSIS_ARTIFACT {
         return Some(analysis_artifact_roles());
     }
+    if id == TYPE_SUPERTYPES {
+        return Some(type_supertypes_roles());
+    }
+    if id == TYPE_SUBTYPES {
+        return Some(type_subtypes_roles());
+    }
     if id == METHOD_GAP_ENUMERATION {
         return Some(method_gap_enumeration_roles());
     }
@@ -567,7 +627,7 @@ pub(crate) fn definition_roles(id: Identity<'_>) -> Option<Vec<wire::FactRole>> 
     None
 }
 /// Every definition a reader derives from a graph's metadata: none of them is stored as a family.
-pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; 9] = [ENUM_DECLARATION, CLASS_ORIGIN, ARTIFACT_DEPENDENCY, ANALYSIS_SCOPE, METHOD_ANALYSIS_GAP, SYNTHETIC_IDENTITY, DUPLICATE_CLASS, ANALYSIS_ARTIFACT, METHOD_BODY_GAP];
+pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; 11] = [ENUM_DECLARATION, CLASS_ORIGIN, ARTIFACT_DEPENDENCY, ANALYSIS_SCOPE, METHOD_ANALYSIS_GAP, SYNTHETIC_IDENTITY, DUPLICATE_CLASS, ANALYSIS_ARTIFACT, TYPE_SUPERTYPES, TYPE_SUBTYPES, METHOD_BODY_GAP];
 /// Every definition read through an access of its own, one record at a time: none of them is stored as a
 /// family, and none is built as one.
 pub(crate) const SPECIALIZED_DEFINITIONS: [Identity<'static>; 1] = [METHOD_DECLARATION];

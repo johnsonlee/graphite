@@ -31,6 +31,7 @@ pub(crate) use derived::{
     analysis_artifact_family, analysis_scope_family, artifact_dependency_family,
     class_origin_family, duplicate_class_family, enum_family, in_method_gap_domain,
     method_analysis_gap_family, method_body_gap_family, synthetic_identity_family,
+    type_relation_family,
 };
 use wire::{
     FactCoverage, FactFamily, FactIdentity, FactInventory, FactRecord, FactType, FactValue,

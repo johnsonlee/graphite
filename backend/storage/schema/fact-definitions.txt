@@ -130,6 +130,28 @@ role artifact string required key
 role role string required
 role multi_release bool required
 
+# The two type hierarchy tables of a graph's metadata, each as it is stored: one record per entry
+# of the table, the type and the types the entry lists for it. `type-supertypes` is the table
+# `supertypes(type)` answers from and `type-subtypes` the table `subtypes(type)` answers from.
+# Neither is derived from the other: the tables are two recorded facts, a writer may hold one
+# without the other's inverse, and each reader answers a direction from its own table.
+#
+# An entry that lists no type is a record with an empty list: the producer named the type and
+# recorded no relation for it in that direction (the interchange importer writes such an entry
+# as it is given one). A type without an entry has no record. The two are kept apart here as they
+# are in the file, although `supertypes(type)` and `subtypes(type)` answer both with nothing.
+# A record says what was recorded and no more: it is no claim that the type has no other
+# relation, and the family's coverage stays unknown. The relation's kind (extends, implements)
+# is not in these tables and is not said here; it is the type edge's. The list is a set: its
+# order means nothing and is given in name order.
+definition graphite type-supertypes 1
+role type string required key
+role supertypes string repeated unique required
+
+definition graphite type-subtypes 1
+role type string required key
+role subtypes string repeated unique required
+
 # A definition marked `stored` is not derived by a reader: a writer puts it in a graph's fact
 # inventory, where it is carried through every save, and a reader that predates the inventory
 # refuses the graph. Its identity and roles are stated here so both readers name them alike.

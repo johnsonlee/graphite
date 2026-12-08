@@ -307,6 +307,12 @@ private constructor(private val supertypeMap: Map<String, Set<TypeDescriptor>>, 
 
     fun allKeys(): Set<String> = supertypeMap.keys + subtypeMap.keys
 
+    /** The supertype table's entry for [typeName] as it is held, which can list nothing; null without an entry. */
+    fun supertypeEntry(typeName: String): Set<TypeDescriptor>? = supertypeMap[typeName]
+
+    /** The subtype table's entry for [typeName] as it is held, which can list nothing; null without an entry. */
+    fun subtypeEntry(typeName: String): Set<TypeDescriptor>? = subtypeMap[typeName]
+
     class Builder {
         private val supertypes = mutableMapOf<String, MutableSet<TypeDescriptor>>()
         private val subtypes = mutableMapOf<String, MutableSet<TypeDescriptor>>()

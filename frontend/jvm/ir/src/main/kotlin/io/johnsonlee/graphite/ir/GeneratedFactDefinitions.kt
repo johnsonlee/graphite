@@ -236,6 +236,48 @@ internal val ANALYSIS_ARTIFACT_ROLES: List<FactRole> =
             .setIsRequired(true)
             .build())
 
+/** The identity of `graphite:type-supertypes@1`. */
+internal val TYPE_SUPERTYPES_IDENTITY: FactIdentity =
+    FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE).setName("type-supertypes").setVersion(1).build()
+
+/** The roles of `graphite:type-supertypes@1`, in order. */
+internal val TYPE_SUPERTYPES_ROLES: List<FactRole> =
+    listOf(
+        FactRole.newBuilder()
+            .setName("type")
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRequired(true)
+            .setIsKey(true)
+            .build(),
+        FactRole.newBuilder()
+            .setName("supertypes")
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRepeated(true)
+            .setIsUnique(true)
+            .setIsRequired(true)
+            .build())
+
+/** The identity of `graphite:type-subtypes@1`. */
+internal val TYPE_SUBTYPES_IDENTITY: FactIdentity =
+    FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE).setName("type-subtypes").setVersion(1).build()
+
+/** The roles of `graphite:type-subtypes@1`, in order. */
+internal val TYPE_SUBTYPES_ROLES: List<FactRole> =
+    listOf(
+        FactRole.newBuilder()
+            .setName("type")
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRequired(true)
+            .setIsKey(true)
+            .build(),
+        FactRole.newBuilder()
+            .setName("subtypes")
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRepeated(true)
+            .setIsUnique(true)
+            .setIsRequired(true)
+            .build())
+
 /** The identity of `graphite:method-gap-enumeration@1`. */
 internal val METHOD_GAP_ENUMERATION_IDENTITY: FactIdentity =
     FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE).setName("method-gap-enumeration").setVersion(1).build()
@@ -367,6 +409,8 @@ internal val DERIVED_IDENTITIES: Set<FactIdentity> =
         SYNTHETIC_IDENTITY_IDENTITY,
         DUPLICATE_CLASS_IDENTITY,
         ANALYSIS_ARTIFACT_IDENTITY,
+        TYPE_SUPERTYPES_IDENTITY,
+        TYPE_SUBTYPES_IDENTITY,
         METHOD_BODY_GAP_IDENTITY)
 
 /**
@@ -391,6 +435,8 @@ internal val DEFINITION_ROLES: Map<FactIdentity, List<FactRole>> =
         SYNTHETIC_IDENTITY_IDENTITY to SYNTHETIC_IDENTITY_ROLES,
         DUPLICATE_CLASS_IDENTITY to DUPLICATE_CLASS_ROLES,
         ANALYSIS_ARTIFACT_IDENTITY to ANALYSIS_ARTIFACT_ROLES,
+        TYPE_SUPERTYPES_IDENTITY to TYPE_SUPERTYPES_ROLES,
+        TYPE_SUBTYPES_IDENTITY to TYPE_SUBTYPES_ROLES,
         METHOD_GAP_ENUMERATION_IDENTITY to METHOD_GAP_ENUMERATION_ROLES,
         METHOD_BODY_GAP_IDENTITY to METHOD_BODY_GAP_ROLES,
         IR_TYPE_RELATION_IDENTITY to IR_TYPE_RELATION_ROLES,
