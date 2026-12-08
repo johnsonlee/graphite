@@ -140,23 +140,26 @@ object FactInventories {
     fun parse(bytes: ByteArray, work: GraphWorkBatchConsumer?, hasNode: (Int) -> Boolean): FactInventory {
         val inventory =
             try {
+                checkFactWire(bytes, work)
                 FactInventory.parseFrom(InterruptibleFactInput(bytes, work))
             } catch (e: InvalidProtocolBufferException) {
                 throw FactInventoryException("The fact inventory is not a FactInventory message", e)
             }
-        check(inventory, work, hasNode)
+        validate(inventory, work, hasNode)
         checkInterrupted()
         work?.consume(0)
         return inventory
     }
 
     /** Checks [inventory] as [parse] does. */
-    fun check(inventory: FactInventory, hasNode: (Int) -> Boolean) = check(inventory, null, hasNode)
+    fun check(inventory: FactInventory, hasNode: (Int) -> Boolean) {
+        requireKnownFields(inventory)
+        validate(inventory, null, hasNode)
+    }
 
-    private fun check(inventory: FactInventory, work: GraphWorkBatchConsumer?, hasNode: (Int) -> Boolean) {
+    private fun validate(inventory: FactInventory, work: GraphWorkBatchConsumer?, hasNode: (Int) -> Boolean) {
         checkInterrupted()
         val references = FactRecordReferences.allowedBy(inventory)
-        requireKnownFields(inventory, work)
         val families = inventory.familiesList.associateBy { it.identity }
         // An inventory holds at least one family: a graph without facts has no inventory, and says so by its format.
         if (inventory.familiesCount == 0) throw FactInventoryException("The fact inventory holds no family")
@@ -294,16 +297,15 @@ object FactInventories {
         }
 
     /** Refuses a message, anywhere in [message], that carries a field the contract does not define. */
-    private fun requireKnownFields(message: Message, work: GraphWorkBatchConsumer?) {
+    private fun requireKnownFields(message: Message) {
         checkInterrupted()
-        work?.consume(0)
         if (message.unknownFields.asMap().isNotEmpty()) {
             val fields = message.unknownFields.asMap().keys
             throw FactInventoryException("${message.descriptorForType.name} carries fields $fields the fact contract does not define")
         }
         for ((field, value) in message.allFields) {
             if (field.javaType == FieldDescriptor.JavaType.MESSAGE) {
-                (if (field.isRepeated) value as List<*> else listOf(value)).forEach { requireKnownFields(it as Message, work) }
+                (if (field.isRepeated) value as List<*> else listOf(value)).forEach { requireKnownFields(it as Message) }
             }
         }
     }

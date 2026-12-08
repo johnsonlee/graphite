@@ -73,7 +73,10 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
         var chunk = Chunk.parseDelimitedFrom(input)
         while (chunk != null && trailer == null) {
             trailer = readChunk(chunk)
-            if (trailer == null) chunk = Chunk.parseDelimitedFrom(input)
+            if (trailer == null) {
+                chunk = if (header?.schemaVersion == IR_EXTENDED_SCHEMA_VERSION) readFactAwareChunk(input)
+                else Chunk.parseDelimitedFrom(input)
+            }
         }
         val head = header ?: throw IrFormatException("IR stream is empty")
         val tail = trailer ?: throw IrFormatException("IR stream is truncated: no trailer")
