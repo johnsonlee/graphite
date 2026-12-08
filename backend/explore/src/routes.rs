@@ -624,7 +624,7 @@ async fn capabilities(State(s): St) -> Response {
                 "continuation": "nextOffset",
                 "fanout": false,
             },
-            "graphiteFunctions": ["analysisStatus", "dispatchGap", "graphId", "qualifiedId"],
+            "graphiteFunctions": ["analysisStatus", "dispatchGap", "graphId", "qualifiedId", "facts"],
         },
         "hierarchy": {
             "directions": ["subtypes", "supertypes"],
@@ -3269,6 +3269,11 @@ mod tests {
         let (status, body) = get_json(&app, "/api/capabilities").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["cypher"]["pagination"]["continuation"], "nextOffset");
+        assert!(body["cypher"]["graphiteFunctions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|function| function == "facts"));
         assert_eq!(
             body["cypher"]["pagination"]["maxLimit"],
             MAX_CYPHER_ROW_LIMIT
