@@ -3,7 +3,7 @@ use crate::value::{NodeRef, SourceIdx, Value};
 use crate::{CypherError, CypherResult};
 use graphite_storage::facts::wire::fact_value::Value as WireValue;
 use graphite_storage::facts::wire::{FactCoverage, FactFamily, FactIdentity, FactRole, FactValue};
-use graphite_storage::facts::FactError;
+use graphite_storage::facts::{FactError, FactReadStep};
 use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
 
@@ -82,19 +82,24 @@ fn family_of<'g>(
     for _ in 0..source.graph.derived_fact_records(identity).unwrap_or(0) {
         executor.tick()?;
     }
-    with_inventory_checks(executor, source, |check| {
+    with_inventory_checks(executor, &source.id, |check| {
         source.graph.fact_family_checked(identity, check)
     })
 }
 
 fn with_inventory_checks<T>(
     executor: &Executor,
-    source: &Source,
-    read: impl FnOnce(&mut dyn FnMut() -> Result<(), FactError>) -> Result<T, FactError>,
+    source_id: &str,
+    read: impl FnOnce(&mut dyn FnMut(FactReadStep) -> Result<(), FactError>) -> Result<T, FactError>,
 ) -> CypherResult<T> {
     let mut interrupted = None;
-    let result = read(&mut || {
-        executor.tick().map_err(|error| {
+    let result = read(&mut |step| {
+        let checked = match step {
+            // Lock retries are time-based, so check the deadline on every retry without charging work.
+            FactReadStep::Waiting => executor.cancel.check_wait(),
+            FactReadStep::Work => executor.tick(),
+        };
+        checked.map_err(|error| {
             interrupted = Some(error);
             FactError::Interrupted
         })
@@ -102,7 +107,7 @@ fn with_inventory_checks<T>(
     if let Some(error) = interrupted {
         return Err(error);
     }
-    result.map_err(|error| CypherError::runtime(format!("{}: {error}", source.id)))
+    result.map_err(|error| CypherError::runtime(format!("{source_id}: {error}")))
 }
 
 type Definition = (Vec<FactRole>, HashSet<FactIdentity>);
@@ -150,7 +155,7 @@ fn definition_of(
     source: &Source,
     identity: &FactIdentity,
 ) -> CypherResult<Option<(Vec<FactRole>, Vec<FactIdentity>)>> {
-    with_inventory_checks(executor, source, |check| {
+    with_inventory_checks(executor, &source.id, |check| {
         source.graph.prepare_fact_inventory(identity, check)?;
         source.graph.fact_definition(identity)
     })
@@ -293,4 +298,38 @@ fn value(executor: &Executor, source: SourceIdx, wire: &FactValue) -> CypherResu
                 .collect::<CypherResult<_>>()?,
         ),
     })
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+    use crate::engine::CancelToken;
+
+    fn wait(executor: &Executor) -> CypherResult<()> {
+        with_inventory_checks(executor, "g", |check| check(FactReadStep::Waiting))
+    }
+
+    #[test]
+    fn waiting_checks_root_and_parent_deadlines_without_charging_either_budget() {
+        let root = CancelToken::new();
+        let parent = CancelToken::child_with_limits(root.clone(), 60_000, 1);
+        let child = CancelToken::child_with_limits(parent.clone(), 60_000, 1);
+        let executor = Executor::new(Vec::new(), false).with_cancel(child.clone());
+        for _ in 0..3 {
+            wait(&executor).unwrap();
+        }
+        // The one work unit in each bounded token is still available.
+        child.check().unwrap();
+        assert_eq!(parent.check(), Err(CypherError::BudgetExceeded(1)));
+        wait(&executor).unwrap();
+        root.cancel();
+        assert_eq!(wait(&executor), Err(CypherError::Cancelled));
+
+        let root = CancelToken::with_timeout(0);
+        let executor = Executor::new(Vec::new(), false).with_cancel(root.clone());
+        assert_eq!(wait(&executor), Err(CypherError::Timeout(0)));
+        let child = CancelToken::child_with_limits(root, 60_000, 1);
+        let executor = Executor::new(Vec::new(), false).with_cancel(child);
+        assert_eq!(wait(&executor), Err(CypherError::Timeout(0)));
+    }
 }

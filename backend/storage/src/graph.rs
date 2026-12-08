@@ -2,6 +2,7 @@
 
 use crate::bvgraph::{BvError, BvGraph};
 use crate::container::Bytes;
+use crate::facts::FactReadStep;
 use crate::io::{
     check_header, read_i32_at, read_i64_at, Cursor, MAGIC_NODEDATA, MAGIC_NODEOFFSETS,
     MAGIC_TYPEINDEX,
@@ -1425,7 +1426,7 @@ impl Graph {
     pub fn prepare_fact_inventory(
         &self,
         identity: &crate::facts::wire::FactIdentity,
-        check: &mut dyn FnMut() -> Result<(), crate::facts::FactError>,
+        check: &mut dyn FnMut(FactReadStep) -> Result<(), crate::facts::FactError>,
     ) -> Result<(), crate::facts::FactError> {
         let id = (
             identity.namespace.as_str(),
@@ -1440,14 +1441,14 @@ impl Graph {
 
     fn read_fact_inventory(
         &self,
-        check: &mut dyn FnMut() -> Result<(), crate::facts::FactError>,
+        check: &mut dyn FnMut(FactReadStep) -> Result<(), crate::facts::FactError>,
     ) -> Result<Option<&crate::facts::wire::FactInventory>, crate::facts::FactError> {
         let Some(bytes) = self.metadata.fact_inventory.as_deref() else {
             return Ok(None);
         };
         if self.facts.get().is_none() {
             let _initializer = loop {
-                check()?;
+                check(FactReadStep::Waiting)?;
                 if let Some(guard) = self
                     .facts_initializer
                     .try_lock_for(std::time::Duration::from_millis(1))
@@ -1457,7 +1458,9 @@ impl Graph {
             };
             if self.facts.get().is_none() {
                 let parsed =
-                    crate::facts::parse_checked(bytes, &|id| self.node(id).is_some(), check);
+                    crate::facts::parse_checked(bytes, &|id| self.node(id).is_some(), &mut || {
+                        check(FactReadStep::Work)
+                    });
                 if matches!(parsed, Err(crate::facts::FactError::Interrupted)) {
                     return Err(crate::facts::FactError::Interrupted);
                 }
@@ -1501,7 +1504,7 @@ impl Graph {
                 .fact_family(identity)?
                 .map(|family| (family.roles.clone(), family.dependencies.clone())));
         }
-        let Some(inventory) = self.read_fact_inventory(&mut || Ok(()))? else {
+        let Some(inventory) = self.read_fact_inventory(&mut |_| Ok(()))? else {
             return Ok(None);
         };
         Ok(crate::facts::definition(Some(inventory), identity))
@@ -1514,14 +1517,14 @@ impl Graph {
         identity: &crate::facts::wire::FactIdentity,
     ) -> Result<Option<std::borrow::Cow<'_, crate::facts::wire::FactFamily>>, crate::facts::FactError>
     {
-        self.fact_family_checked(identity, &mut || Ok(()))
+        self.fact_family_checked(identity, &mut |_| Ok(()))
     }
 
     /// Select a family with cooperative checks during first-use validation and value conversion.
     pub fn fact_family_checked(
         &self,
         identity: &crate::facts::wire::FactIdentity,
-        check: &mut dyn FnMut() -> Result<(), crate::facts::FactError>,
+        check: &mut dyn FnMut(FactReadStep) -> Result<(), crate::facts::FactError>,
     ) -> Result<Option<std::borrow::Cow<'_, crate::facts::wire::FactFamily>>, crate::facts::FactError>
     {
         // The definitions this reader derives from the metadata (`schema/fact-definitions.txt`),
@@ -1538,7 +1541,7 @@ impl Graph {
                     let (key, values) = &self.metadata.enum_values[index];
                     (self.str(*key), values.as_slice())
                 }),
-                check,
+                &mut || check(FactReadStep::Work),
             )
             .map(|family| Some(std::borrow::Cow::Owned(family)));
         }
@@ -2138,7 +2141,7 @@ mod stored_facts_load_tests {
             version: 1,
         };
         let mut checks = 0;
-        let aborted = graph.prepare_fact_inventory(&identity, &mut || {
+        let aborted = graph.prepare_fact_inventory(&identity, &mut |_| {
             checks += 1;
             if checks == 5 {
                 Err(crate::facts::FactError::Interrupted)

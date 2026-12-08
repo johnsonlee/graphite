@@ -86,6 +86,14 @@ pub enum FactError {
     Interrupted,
 }
 
+/// A checkpoint during a checked fact read.
+pub enum FactReadStep {
+    /// Waiting for another reader to finish initializing the inventory.
+    Waiting,
+    /// Processing fact data.
+    Work,
+}
+
 fn fail<T>(what: impl std::fmt::Display, problem: &str) -> Result<T, FactError> {
     Err(FactError::Invalid(format!("{what} {problem}")))
 }
