@@ -17,11 +17,12 @@ import kotlin.test.assertNull
  * apart: no evidence (the definition is not held), evidence without an exception (held, no record), and the exceptions.
  */
 class ClassAnalysisGapsTest {
-    private fun graph(vararg classes: Pair<String, AnalysisStatus>): Graph =
-        DefaultGraph.Builder()
-            .setAnalysisCompleteness(
-                AnalysisCompleteness(AnalysisIdentity(), emptyMap(), classes.associate { (name, status) -> name to ClassEvidence(null, status) }, emptyMap()))
+    private fun graph(vararg classes: Pair<String, AnalysisStatus>): Graph {
+        val recorded = classes.associate { (name, status) -> name to ClassEvidence(null, status) }
+        return DefaultGraph.Builder()
+            .setAnalysisCompleteness(AnalysisCompleteness(AnalysisIdentity(), emptyMap(), recorded, emptyMap()))
             .build()
+    }
 
     private fun rows(graph: Graph): List<Pair<String, String>> =
         FactInventories.derivedFamily(graph, CLASS_ANALYSIS_GAP_IDENTITY)!!.recordsList.map {
