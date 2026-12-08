@@ -289,10 +289,13 @@ definition: `control-flow-omitted` is a gap for branch scopes and is not a state
 complete. A report therefore has three parts, and only the first two are answered:
 
 ```cypher
-// What the graph holds of each known gap: observations, beside the gap itself.
+// Cross-graph /api/cypher: calls observed in the same graph as each known gap.
 UNWIND facts('graphite', 'method-body-gap', 1) AS g UNWIND g.records AS r
-OPTIONAL MATCH (c:CallSite) WHERE c.caller_class + '.' + c.caller_name + c.caller_descriptor = r.method
-RETURN g.coverage, r.method, r.status, r.reason, r.enumeration.key.domain, count(c) AS observed_calls
+OPTIONAL MATCH (c:CallSite)
+WHERE c.graphId = g.graphId
+  AND c.caller_class + '.' + c.caller_name + c.caller_descriptor = r.method
+RETURN g.graphId AS graphId, g.coverage, r.method, r.status, r.reason,
+       r.enumeration.key.domain, count(c) AS observed_calls
 ```
 
 - the calls the graph holds are findings, whichever method they are in;

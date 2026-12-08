@@ -1491,6 +1491,16 @@ impl Graph {
         if let Some(derived) = crate::facts::definition(None, identity) {
             return Ok(Some(derived));
         }
+        if (
+            identity.namespace.as_str(),
+            identity.name.as_str(),
+            identity.version,
+        ) == crate::facts::METHOD_GAP_ENUMERATION
+        {
+            return Ok(self
+                .fact_family(identity)?
+                .map(|family| (family.roles.clone(), family.dependencies.clone())));
+        }
         let Some(inventory) = self.read_fact_inventory(&mut || Ok(()))? else {
             return Ok(None);
         };
@@ -2073,6 +2083,34 @@ mod stored_facts_load_tests {
     use super::Graph;
     use crate::facts::wire::FactIdentity;
     use std::path::Path;
+
+    #[test]
+    fn an_unbound_method_gap_statement_has_no_query_definition() {
+        use crate::facts::wire::{FactCoverage, FactFamily, FactInventory};
+        use crate::facts::{method_gap_enumeration_roles, FACT_CONTRACT_VERSION};
+        use prost::Message;
+
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/facts-graph");
+        let mut graph = Graph::load(&path).unwrap();
+        let identity = FactIdentity {
+            namespace: "graphite".to_owned(),
+            name: "method-gap-enumeration".to_owned(),
+            version: 1,
+        };
+        let inventory = FactInventory {
+            contract_version: FACT_CONTRACT_VERSION,
+            families: vec![FactFamily {
+                identity: Some(identity.clone()),
+                roles: method_gap_enumeration_roles(),
+                coverage: FactCoverage::Unknown as i32,
+                ..Default::default()
+            }],
+        };
+        graph.metadata.fact_inventory = Some(inventory.encode_to_vec());
+
+        assert!(graph.fact_family(&identity).unwrap().is_none());
+        assert!(graph.fact_definition(&identity).unwrap().is_none());
+    }
 
     #[test]
     fn stored_inventory_is_checked_on_first_use() {
