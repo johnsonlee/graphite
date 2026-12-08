@@ -32,7 +32,7 @@ internal object DerivedFactFamilies {
      */
     fun of(graph: Graph, identity: FactIdentity, scan: MethodMetadataScanConsumer? = null): FactFamily? =
         when (identity) {
-            ENUM_DECLARATION_IDENTITY -> enumDeclarations(graph)
+            ENUM_DECLARATION_IDENTITY -> enumDeclarations(graph, scan)
             CLASS_ORIGIN_IDENTITY -> classOrigins(graph)
             ARTIFACT_DEPENDENCY_IDENTITY -> artifactDependencies(graph)
             ANALYSIS_SCOPE_IDENTITY -> analysisScope(graph)
@@ -155,11 +155,11 @@ internal object DerivedFactFamilies {
      * The enum cases [graph] declares, with or without a use. A constructor argument that is no value of the contract (which
      * only a graph never saved can hold) is an error.
      */
-    fun enumDeclarations(graph: Graph): FactFamily {
+    fun enumDeclarations(graph: Graph, scan: MethodMetadataScanConsumer? = null): FactFamily {
         val records =
             (graph as? EnumValueIndexSource)?.enumValueIndex().orEmpty().toSortedMap().map { (key, values) ->
                 // The metadata keys a case as "class#name"; a class name holds no '#'.
-                record(key.substringBeforeLast('#'), key.substringAfterLast('#'), values)
+                record(key.substringBeforeLast('#'), key.substringAfterLast('#'), values, scan = scan)
             }
         return family(ENUM_DECLARATION_IDENTITY, ENUM_DECLARATION_ROLES, records)
     }
@@ -264,14 +264,17 @@ internal object DerivedFactFamilies {
             .build()
 
     /** One value per role of the definition, in role order. */
-    internal fun record(vararg values: Any?): FactRecord =
+    internal fun record(vararg values: Any?, scan: MethodMetadataScanConsumer? = null): FactRecord =
         FactRecord.newBuilder()
-            .addAllFields(values.mapIndexed { role, value -> FactField.newBuilder().setRole(role).setValue(valueOf(value)).build() })
+            .addAllFields(values.mapIndexed { role, value ->
+                FactField.newBuilder().setRole(role).setValue(valueOf(value, scan)).build()
+            })
             .build()
 
     /** A value of the graph's own model as the contract's value; one the contract has no form for is an error, not text. */
-    private fun valueOf(value: Any?): FactValue =
-        FactValue.newBuilder()
+    private fun valueOf(value: Any?, scan: MethodMetadataScanConsumer? = null): FactValue {
+        scan?.inspect()
+        return FactValue.newBuilder()
             .apply {
                 when (value) {
                     null -> nullValue = FactNull.FACT_NULL
@@ -283,10 +286,11 @@ internal object DerivedFactFamilies {
                     is String -> stringValue = value
                     is EnumValueReference ->
                         enumRefValue = FactEnumRef.newBuilder().setEnumClass(value.enumClass).setEnumName(value.enumName).build()
-                    is List<*> -> listValue = FactList.newBuilder().addAllValues(value.map(::valueOf)).build()
+                    is List<*> -> listValue = FactList.newBuilder().addAllValues(value.map { valueOf(it, scan) }).build()
                     is FactRecordRef -> recordRefValue = value
                     else -> throw FactInventoryException("An enum argument of ${value::class.java.name} is no value of the fact contract")
                 }
             }
             .build()
+    }
 }

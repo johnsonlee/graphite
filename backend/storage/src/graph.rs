@@ -1514,6 +1514,16 @@ impl Graph {
         identity: &crate::facts::wire::FactIdentity,
     ) -> Result<Option<std::borrow::Cow<'_, crate::facts::wire::FactFamily>>, crate::facts::FactError>
     {
+        self.fact_family_checked(identity, &mut || Ok(()))
+    }
+
+    /// Select a family with cooperative checks during first-use validation and value conversion.
+    pub fn fact_family_checked(
+        &self,
+        identity: &crate::facts::wire::FactIdentity,
+        check: &mut dyn FnMut() -> Result<(), crate::facts::FactError>,
+    ) -> Result<Option<std::borrow::Cow<'_, crate::facts::wire::FactFamily>>, crate::facts::FactError>
+    {
         // The definitions this reader derives from the metadata (`schema/fact-definitions.txt`),
         // each from the section every other reader of that metadata answers from.
         let id = (
@@ -1528,6 +1538,7 @@ impl Graph {
                     let (key, values) = &self.metadata.enum_values[index];
                     (self.str(*key), values.as_slice())
                 }),
+                check,
             )
             .map(|family| Some(std::borrow::Cow::Owned(family)));
         }
@@ -1658,7 +1669,7 @@ impl Graph {
                 name: crate::facts::METHOD_GAP_ENUMERATION.1.into(),
                 version: crate::facts::METHOD_GAP_ENUMERATION.2,
             };
-            if self.fact_family(&statement)?.is_none() {
+            if self.fact_family_checked(&statement, check)?.is_none() {
                 return Ok(None);
             }
             // A graph that answers the statement binds evidence that reads.
@@ -1716,7 +1727,7 @@ impl Graph {
             );
             return Ok(Some(std::borrow::Cow::Owned(family)));
         }
-        let Some(inventory) = self.read_fact_inventory(&mut || Ok(()))? else {
+        let Some(inventory) = self.read_fact_inventory(check)? else {
             return Ok(None);
         };
         let stored = inventory

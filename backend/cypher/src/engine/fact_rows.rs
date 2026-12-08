@@ -80,20 +80,18 @@ fn family_of<'g>(
     for _ in 0..source.graph.derived_fact_records(identity).unwrap_or(0) {
         executor.tick()?;
     }
-    prepare_inventory(executor, source, identity)?;
-    source
-        .graph
-        .fact_family(identity)
-        .map_err(|e| CypherError::runtime(format!("{}: {e}", source.id)))
+    with_inventory_checks(executor, source, |check| {
+        source.graph.fact_family_checked(identity, check)
+    })
 }
 
-fn prepare_inventory(
+fn with_inventory_checks<T>(
     executor: &Executor,
     source: &Source,
-    identity: &FactIdentity,
-) -> CypherResult<()> {
+    read: impl FnOnce(&mut dyn FnMut() -> Result<(), FactError>) -> Result<T, FactError>,
+) -> CypherResult<T> {
     let mut interrupted = None;
-    let result = source.graph.prepare_fact_inventory(identity, &mut || {
+    let result = read(&mut || {
         executor.tick().map_err(|error| {
             interrupted = Some(error);
             FactError::Interrupted
@@ -150,11 +148,10 @@ fn definition_of(
     source: &Source,
     identity: &FactIdentity,
 ) -> CypherResult<Option<(Vec<FactRole>, Vec<FactIdentity>)>> {
-    prepare_inventory(executor, source, identity)?;
-    source
-        .graph
-        .fact_definition(identity)
-        .map_err(|e| CypherError::runtime(format!("{}: {e}", source.id)))
+    with_inventory_checks(executor, source, |check| {
+        source.graph.prepare_fact_inventory(identity, check)?;
+        source.graph.fact_definition(identity)
+    })
 }
 
 /// What a record reference role refers to: the target's identity and the names of its key

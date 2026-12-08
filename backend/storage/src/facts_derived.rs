@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 pub(crate) fn enum_family<'a>(
     graph: &Graph,
     entries: impl Iterator<Item = (&'a str, &'a [AnyValue])>,
+    check: &mut dyn FnMut() -> Result<(), FactError>,
 ) -> Result<FactFamily, FactError> {
     let mut entries: Vec<_> = entries.collect();
     // Match the JVM metadata adapter's key ordering, including non-BMP identifiers.
@@ -35,7 +36,7 @@ pub(crate) fn enum_family<'a>(
                     field(
                         2,
                         Value::ListValue(FactList {
-                            values: arguments(graph, values),
+                            values: arguments(graph, values, check)?,
                         }),
                     ),
                 ],
@@ -406,29 +407,34 @@ fn field(role: u32, value: Value) -> FactField {
     }
 }
 
-fn arguments(graph: &Graph, values: &[AnyValue]) -> Vec<FactValue> {
-    values
-        .iter()
-        .map(|v| FactValue {
-            value: Some(match v {
-                AnyValue::Int(v) => Value::Int32Value(*v),
-                AnyValue::Long(v) => Value::Int64Value(*v),
-                AnyValue::Str(id) => Value::StringValue(graph.str(*id).into()),
-                AnyValue::Float(v) => Value::Float32Value(*v),
-                AnyValue::Double(v) => Value::Float64Value(*v),
-                AnyValue::Bool(v) => Value::BoolValue(*v),
-                AnyValue::Null => Value::NullValue(0),
-                AnyValue::EnumRef {
-                    enum_class,
-                    enum_name,
-                } => Value::EnumRefValue(FactEnumRef {
-                    enum_class: graph.str(*enum_class).into(),
-                    enum_name: graph.str(*enum_name).into(),
-                }),
-                AnyValue::List(elements) => Value::ListValue(FactList {
-                    values: arguments(graph, elements),
-                }),
+fn arguments(
+    graph: &Graph,
+    values: &[AnyValue],
+    check: &mut dyn FnMut() -> Result<(), FactError>,
+) -> Result<Vec<FactValue>, FactError> {
+    let mut projected = Vec::new();
+    for v in values {
+        check()?;
+        let value = match v {
+            AnyValue::Int(v) => Value::Int32Value(*v),
+            AnyValue::Long(v) => Value::Int64Value(*v),
+            AnyValue::Str(id) => Value::StringValue(graph.str(*id).into()),
+            AnyValue::Float(v) => Value::Float32Value(*v),
+            AnyValue::Double(v) => Value::Float64Value(*v),
+            AnyValue::Bool(v) => Value::BoolValue(*v),
+            AnyValue::Null => Value::NullValue(0),
+            AnyValue::EnumRef {
+                enum_class,
+                enum_name,
+            } => Value::EnumRefValue(FactEnumRef {
+                enum_class: graph.str(*enum_class).into(),
+                enum_name: graph.str(*enum_name).into(),
             }),
-        })
-        .collect()
+            AnyValue::List(elements) => Value::ListValue(FactList {
+                values: arguments(graph, elements, check)?,
+            }),
+        };
+        projected.push(FactValue { value: Some(value) });
+    }
+    Ok(projected)
 }
