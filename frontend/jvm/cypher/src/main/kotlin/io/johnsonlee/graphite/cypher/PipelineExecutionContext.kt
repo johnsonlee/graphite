@@ -12,7 +12,8 @@ internal class PipelineExecutionContext(graph: Graph?, val workTrackingEnabled: 
         checkCancelled = if (workTrackingEnabled) ::checkCancelled else null,
         parameterResolver = { name -> activeParameters.get()?.get(name) },
         graph = graph,
-        facts = facts
+        facts = facts,
+        consumeFactWork = if (workTrackingEnabled) ::consumeFactWork else null
     )
 
     fun <T> execute(parameters: Map<String, Any?>, tracker: CypherWorkTracker?, block: () -> T): T {
@@ -41,6 +42,10 @@ internal class PipelineExecutionContext(graph: Graph?, val workTrackingEnabled: 
 
     fun checkCancelled() {
         if (workTrackingEnabled) activeWorkTracker.get()?.checkCancelled()
+    }
+
+    private fun consumeFactWork() {
+        workTracker?.consume()
     }
 
     fun literalLimitCount(expr: CypherExpr): Int? {

@@ -243,6 +243,31 @@ class FactRowsTest {
     }
 
     @Test
+    fun `the public work budget applies to fact sources and records`() {
+        val first = graph(7, requests("GET", "POST"))
+        val second = graph(8, requests("PATCH"))
+        val sources = listOf(CypherGraph("first", first), CypherGraph("second", second))
+        val limited = CrossGraphCypherExecutor(sources, CypherExecutionBudget(1))
+        assertFailsWith<CypherBudgetExceededException> {
+            limited.execute("RETURN facts('acme.http', 'absent', 1) AS held")
+        }
+
+        assertFailsWith<CypherBudgetExceededException> {
+            limited.execute("RETURN $request AS held")
+        }
+
+        val funded = CypherExecutionContext(CypherExecutionBudget(100))
+        val result = CrossGraphCypherExecutor(sources, funded)
+            .execute("UNWIND $request AS g RETURN size(g.records) AS records ORDER BY g.graphId")
+        assertEquals(listOf(2L, 1L), result.rows.map { (it["records"] as Number).toLong() })
+        assertTrue(funded.diagnostics.workUnitsConsumed >= 5)
+
+        val ordinary = CypherExecutionContext(CypherExecutionBudget(1))
+        CrossGraphCypherExecutor(sources, ordinary).execute("RETURN 1 AS held")
+        assertEquals(0L, ordinary.diagnostics.workUnitsConsumed)
+    }
+
+    @Test
     fun `a query that does not name the function answers as it did, with or without an inventory`() {
         val queries =
             listOf(
