@@ -25,6 +25,8 @@ pub(super) fn select(executor: &Executor, identity: &FactIdentity) -> CypherResu
     let mut graphs = Vec::with_capacity(executor.sources.len());
     let mut definitions = HashMap::new();
     for (index, source) in executor.sources.iter().enumerate() {
+        // Opening a graph's evidence may do substantial work before the next record.
+        executor.cancel.check_state()?;
         executor.tick()?;
         let family = family_of(executor, source, identity)?;
         let mut records = Vec::new();
