@@ -147,7 +147,9 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
     override fun factInventory(): ByteArray? = metadata.factInventory?.copyOf()
 
     // Check stored facts on first use. Eager graph loading still reads the original metadata and specialized records.
-    private val checkedFacts by lazy { metadata.factInventory?.let { FactInventories.parse(it, nodesById::containsKey) } }
+    private val checkedFacts = CheckedFactInventoryCache {
+        metadata.factInventory?.let { FactInventories.parse(it, nodesById::containsKey) }
+    }
     private val evidenceBinding = sidecars.evidenceBinding
 
     // Whether the inventory holds the statement about the evidence this graph binds. Only a save asks.
@@ -157,7 +159,7 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
     // What the graph answers: the checked inventory, less a statement about evidence the graph does not bind. The bytes
     // above stay what the file holds.
     override fun checkedFactInventory(): FactInventory? =
-        checkedFacts?.let { io.johnsonlee.graphite.ir.MethodGapEnumeration.projected(it) { evidenceBinding?.invoke() } }
+        checkedFacts.get()?.let { io.johnsonlee.graphite.ir.MethodGapEnumeration.projected(it) { evidenceBinding?.invoke() } }
 
     override fun memberAnnotations(className: String, memberName: String): Map<String, Map<String, Any?>> =
         metadata.memberAnnotations["$className#$memberName"] ?: emptyMap()

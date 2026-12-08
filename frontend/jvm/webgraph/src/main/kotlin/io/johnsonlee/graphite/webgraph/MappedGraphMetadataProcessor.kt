@@ -33,17 +33,15 @@ internal abstract class MappedGraphMetadataProcessor(protected val context: Mapp
     // Read with the metadata, on first use: a graph without an inventory, and a query that asks for none, pay nothing.
     override fun factInventory(): ByteArray? = context.metadata.value.factInventory?.copyOf()
 
-    // Parsed and checked against this graph's nodes once. The load asks for it when the metadata's header says the graph
-    // holds an inventory (format 4), so such a graph fails to open rather than to answer; any other graph's metadata stays
-    // unread until something needs it.
-    internal val checkedFacts = lazy {
+    // Check the inventory against this graph's nodes when a query first needs it.
+    private val checkedFacts = CheckedFactInventoryCache {
         context.metadata.value.factInventory?.let { bytes -> FactInventories.parse(bytes) { id -> node(NodeId(id)) != null } }
     }
 
     // What the graph answers: the checked inventory, less a statement about evidence the graph does not bind. The bytes
     // above stay what the file holds.
     override fun checkedFactInventory(): FactInventory? =
-        checkedFacts.value?.let { io.johnsonlee.graphite.ir.MethodGapEnumeration.projected(it) { context.evidenceBinding?.invoke() } }
+        checkedFacts.get()?.let { io.johnsonlee.graphite.ir.MethodGapEnumeration.projected(it) { context.evidenceBinding?.invoke() } }
 
     override val resources: ResourceAccessor
         get() = context.resources
