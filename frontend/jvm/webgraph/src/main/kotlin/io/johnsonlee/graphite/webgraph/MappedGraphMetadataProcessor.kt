@@ -27,6 +27,7 @@ internal class MappedProducerStatement(private val context: MappedGraphContext) 
         io.johnsonlee.graphite.ir.MethodGapEnumeration.names(context.metadata.value.factInventory) { context.evidenceBinding?.invoke() }
 }
 
+@Suppress("TooManyFunctions")
 internal abstract class MappedGraphMetadataProcessor(protected val context: MappedGraphContext) :
     Graph, EnumValueIndexSource, FactInventorySource, CheckedFactInventorySource, TypeHierarchyEntrySource {
     // Read with the metadata, on first use: a graph without an inventory, and a query that asks for none, pay nothing.

@@ -52,7 +52,8 @@ class TypeRelationFamiliesTest {
             object : Graph by built, TypeHierarchyEntrySource {
                 override fun typeHierarchyTypes(): Set<String> = built.typeHierarchyTypes() + "app.Alone"
 
-                override fun supertypeEntry(typeName: String) = if (typeName == "app.Alone") emptySet() else built.recordedSupertypes(typeName)
+                override fun supertypeEntry(typeName: String) =
+                    if (typeName == "app.Alone") emptySet() else built.recordedSupertypes(typeName)
 
                 override fun subtypeEntry(typeName: String) = built.recordedSubtypes(typeName)
             }

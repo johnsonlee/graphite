@@ -290,9 +290,6 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
 
     private fun type(t: TypeRef): TypeDescriptor = TypeDescriptor(string(t.name), t.typeArgumentsList.map(::type))
 
-    private fun descriptor(type: TypeDescriptor): List<Any> =
-        listOf(type.className, type.typeArguments.map(::descriptor))
-
     private fun method(m: MethodRef): MethodDescriptor =
         MethodDescriptor(type(m.declaringClass), string(m.name), m.parameterTypesList.map(::type), type(m.returnType))
 
@@ -309,3 +306,6 @@ class IrReader(private val builder: FullGraphBuilder = DefaultGraph.Builder()) {
             Value.ValueCase.ENUM_VALUE -> EnumValueReference(v.enumValue.enumClass, v.enumValue.enumName)
         }
 }
+
+private fun descriptor(type: TypeDescriptor): List<Any> =
+    listOf(type.className, type.typeArguments.map(::descriptor))
