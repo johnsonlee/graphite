@@ -141,6 +141,9 @@ object FactInventories {
             val what = "${id.namespace}:${id.name}@${id.version.toUInt()}"
             require(id.namespace.isNotEmpty() && id.name.isNotEmpty() && id.version != 0, what) { "is not an identity" }
             require(id !in DERIVED_IDENTITIES, what) { "is derived from the graph's metadata and cannot be stored as a family" }
+            // Nor one read through an access of its own: a stored family under that identity would be a second copy no
+            // reader consults, and a reference to it could not be resolved.
+            require(id !in SPECIALIZED_IDENTITIES, what) { "is read from the graph's own records and cannot be stored as a family" }
             require(id !in twice, what) { "is given twice" }
             require(family.coverage != FactCoverage.UNRECOGNIZED, what) { "has a coverage the contract does not name" }
             val missing = family.dependenciesList.filter { it !in DERIVED_IDENTITIES && it !in identities }

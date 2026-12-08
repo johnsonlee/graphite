@@ -843,3 +843,101 @@ fn a_record_reference_needs_a_declared_stored_keyed_target_and_appears_nowhere_e
     declared_one.contract_version = FACT_CONTRACT_VERSION;
     refused(declared_one, untyped);
 }
+
+/// `graphite:method-declaration@1` is a definition both readers name and type alike and read
+/// through a pattern: it is no family a reader derives, none an inventory stores, none another
+/// record refers to, and asking `facts()` for it says so instead of answering "absent".
+#[test]
+fn a_specialized_definition_is_named_and_is_neither_derived_stored_referred_to_nor_selected() {
+    let id = FactIdentity {
+        namespace: METHOD_DECLARATION.0.into(),
+        name: METHOD_DECLARATION.1.into(),
+        version: METHOD_DECLARATION.2,
+    };
+    assert_eq!(METHOD_DECLARATION, ("graphite", "method-declaration", 1));
+    assert_eq!(SPECIALIZED_DEFINITIONS, [METHOD_DECLARATION]);
+    assert!(!DERIVED_DEFINITIONS.contains(&METHOD_DECLARATION));
+    // Its key is the declaration's whole identity; the parameter types are an ordered list.
+    let roles = definition_roles(METHOD_DECLARATION).unwrap();
+    let stated: Vec<_> = roles
+        .iter()
+        .map(|r| {
+            (
+                r.name.as_str(),
+                r.r#type,
+                r.is_key,
+                r.is_repeated && r.is_ordered,
+            )
+        })
+        .collect();
+    let string = FactType::String as i32;
+    assert_eq!(
+        stated,
+        [
+            ("class", string, true, false),
+            ("name", string, true, false),
+            ("descriptor", string, true, false),
+            ("parameter_types", string, false, true),
+            ("return_type", string, false, false),
+        ]
+    );
+    assert!(roles.iter().all(|r| r.is_required));
+    // No reader hands it out as a family's definition, with or without an inventory.
+    assert!(definition(None, &id).is_none());
+    assert!(definition(Some(&referring(None)), &id).is_none());
+    let unavailable = selectable(&id).unwrap_err();
+    assert!(
+        unavailable.0.contains(
+            "graphite:method-declaration@1 is not available through facts(): its records are \
+             read one at a time by a pattern (MATCH (m:Method))"
+        ),
+        "{unavailable}"
+    );
+    // Every other identity is selectable: a derived one, a stored one, one nothing knows.
+    for name in [
+        "class-origin",
+        "method-gap-enumeration",
+        "method-declarations",
+    ] {
+        selectable(&FactIdentity {
+            name: name.into(),
+            ..id.clone()
+        })
+        .unwrap();
+    }
+    selectable(&FactIdentity {
+        version: 2,
+        ..id.clone()
+    })
+    .unwrap();
+
+    let refused = |inventory: FactInventory, problem: &str| {
+        let error = read(&inventory.encode_to_vec()).unwrap_err();
+        assert!(error.0.contains(problem), "{problem}: {error}");
+    };
+    // A family stored under the identity, under either contract version.
+    for version in [FACT_CONTRACT_VERSION, FACT_REFERENCE_CONTRACT_VERSION] {
+        let mut stored = referring(None);
+        stored.families.truncate(1);
+        stored.families[0].identity = Some(id.clone());
+        stored.contract_version = version;
+        refused(
+            stored,
+            "graphite:method-declaration@1 is read from the graph's own records and cannot be stored",
+        );
+    }
+    // A dependency on it, and a reference to it: nothing in an inventory can resolve either.
+    let mut depending = referring(None);
+    depending.families[1].dependencies.push(id.clone());
+    refused(
+        depending,
+        "depends on definitions the inventory does not hold",
+    );
+    let mut referring_to = referring(Some(to_order("eu", 7)));
+    referring_to.families[1].roles[1].target = Some(id.clone());
+    referring_to.families[1].dependencies = vec![id];
+    refused(
+        referring_to,
+        "depends on definitions the inventory does not hold",
+    );
+}

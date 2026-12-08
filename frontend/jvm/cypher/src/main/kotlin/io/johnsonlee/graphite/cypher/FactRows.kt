@@ -40,6 +40,8 @@ internal const val FUNCTION_FACTS = "facts"
 internal class FactRows(private val sources: List<CypherGraph>, private val qualified: Boolean) {
     fun select(args: List<Any?>, checkCancelled: (() -> Unit)?): List<Map<String, Any?>> {
         val identity = identity(args)
+        // A definition read through a pattern is known and is not a family: an error, not `ABSENT`.
+        FactDefinitions.requireSelectable(identity)
         val definitions = HashMap<FactIdentity, Definition>()
         return sources.map { source ->
             checkCancelled?.invoke()

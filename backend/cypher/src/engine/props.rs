@@ -240,14 +240,6 @@ fn project_generic_method_property(
     }
 }
 
-pub const GENERIC_METHOD_KEYS: [&str; 5] = [
-    "generic_return_type",
-    "generic_parameter_types",
-    "return_type_info",
-    "parameter_type_info",
-    "type_parameters",
-];
-
 pub(super) fn node_property_is_null(g: &Graph, node: &Node, key: &str) -> bool {
     if matches!(key, "generic_type" | "type_info")
         && matches!(
@@ -386,15 +378,10 @@ pub fn method_properties(
     m: &MethodDesc,
     graph_id: Option<&str>,
 ) -> IndexMap<String, Value> {
+    // What a query sees of a declaration is stated once (`schema/projection.txt`, the `method`
+    // line): its own properties, then those the declared-type table answers for it.
     let mut map = IndexMap::new();
-    map.insert("signature".to_string(), sig(g, m));
-    map.insert("class".to_string(), s(g, m.declaring_class));
-    map.insert("name".to_string(), s(g, m.name));
-    map.insert(
-        "parameter_types".to_string(),
-        Value::list(m.parameter_types.iter().map(|p| s(g, *p)).collect()),
-    );
-    map.insert("return_type".to_string(), s(g, m.return_type));
+    put_method_record_properties(g, m, &mut map);
     if let Some((table, types)) = declared_method(g, m) {
         for key in GENERIC_METHOD_KEYS {
             map.insert(
@@ -410,20 +397,18 @@ pub fn method_properties(
 }
 
 pub fn method_property(g: &Graph, m: &MethodDesc, key: &str, graph_id: Option<&str>) -> Value {
-    match key {
-        "signature" => sig(g, m),
-        "class" => s(g, m.declaring_class),
-        "name" => s(g, m.name),
-        "parameter_types" => Value::list(m.parameter_types.iter().map(|p| s(g, *p)).collect()),
-        "return_type" => s(g, m.return_type),
-        "generic_return_type"
-        | "generic_parameter_types"
-        | "return_type_info"
-        | "parameter_type_info"
-        | "type_parameters" => generic_method_property(g, m, key),
-        "graphId" => graph_id.map(Value::str).unwrap_or(Value::Null),
-        _ => Value::Null,
-    }
+    // One match on the name, as before; which names are the declaration's own and which the
+    // declared-type table answers is stated once (`schema/projection.txt`, the `method` line).
+    method_projected_property(
+        g,
+        m,
+        key,
+        || generic_method_property(g, m, key),
+        || match key {
+            "graphId" => graph_id.map(Value::str).unwrap_or(Value::Null),
+            _ => Value::Null,
+        },
+    )
 }
 
 #[allow(dead_code)]

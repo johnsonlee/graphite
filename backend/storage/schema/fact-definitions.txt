@@ -126,3 +126,22 @@ definition graphite method-gap-enumeration 1
 stored
 role domain string required key
 role evidence string required
+
+# A definition marked `specialized` is read through an access of its own, one record at a time,
+# and is neither stored as a family nor built as one: both engines already enumerate it by a
+# pattern. Its identity and roles are stated here so both readers name and type them alike, and
+# `projection.txt` names the definition whose roles the pattern projects. A stored family cannot
+# take its identity, and `facts()` does not answer it: reading it as an inventory is not provided.
+
+# The method declarations a graph holds: its metadata's methods, one record per declaration,
+# whether or not a call site names the method. The key is the declaration's identity as
+# `elementId` of a `Method` spells it. `descriptor` is an opaque string in the producer's own
+# grammar (a JVM method descriptor for bytecode), rendered from the parameter and return types
+# the graph recorded: it tells apart what the graph recorded apart, and no more.
+definition graphite method-declaration 1
+specialized
+role class string required key
+role name string required key
+role descriptor string required key
+role parameter_types string repeated ordered required
+role return_type string required

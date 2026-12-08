@@ -744,8 +744,38 @@ def generate_rust_interchange(kinds, bindings):
 # ---------------------------------------------------------------------------------------------------------------
 
 SCALAR_ENCODINGS = {"i32", "i64", "f32", "f64", "bool", "sid", "type", "sid?", "type?", "i32?", "i32?min", "value"}
-PARTS = {"method": {"class", "name", "signature", "descriptor"}, "values": {"first"}, "pairs": {"text", "entries"}}
+# The parts of a method, one vocabulary for a node kind's method field (`callee.class`) and for a method declaration
+# of the metadata (the `method` line): `rust_method_part` and `kotlin_method_part` read each in either place.
+METHOD_PARTS = ("class", "name", "signature", "descriptor", "parameter_types", "return_type")
+# The parts that are a rendering of the others, not a role of the declaration's definition.
+METHOD_RENDERINGS = {"signature"}
+# The shape each engine's method model has for a part that is a role: the type and flags a definition of a method
+# declaration states for it, which is what `rust_method_part` and `kotlin_method_part` read. The three keys are the
+# declaration's identity.
+METHOD_ROLE_SHAPES = {
+    "class": ("string", {"required", "key"}),
+    "name": ("string", {"required", "key"}),
+    "descriptor": ("string", {"required", "key"}),
+    "parameter_types": ("string", {"repeated", "ordered", "required"}),
+    "return_type": ("string", {"required"}),
+}
+PARTS = {"method": set(METHOD_PARTS), "values": {"first"}, "pairs": {"text", "entries"}}
 FLAGS = {"detail", "unlisted"}
+
+
+def rust_method_part(x, part):
+    """The Cypher value of `part` of the Rust `MethodDesc` reference `x`."""
+    return {"class": f"s(g, {x}.declaring_class)", "name": f"s(g, {x}.name)", "signature": f"sig(g, {x})",
+            "descriptor": f"Value::str({x}.descriptor(g.strings()))",
+            "parameter_types": f"Value::list({x}.parameter_types.iter().map(|p| s(g, *p)).collect())",
+            "return_type": f"s(g, {x}.return_type)"}[part]
+
+
+def kotlin_method_part(x, part):
+    """`part` of the Kotlin `MethodDescriptor` `x`."""
+    return {"class": f"{x}.declaringClass.className", "name": f"{x}.name", "signature": f"{x}.signature",
+            "descriptor": f"{x}.descriptor", "parameter_types": f"{x}.parameterTypes.map {{ it.className }}",
+            "return_type": f"{x}.returnType.className"}[part]
 
 
 class Property:
@@ -761,6 +791,16 @@ class Property:
 class Projection:
     def __init__(self):
         self.order, self.labels, self.aliases, self.groups, self.properties = [], {}, {}, {}, {}
+        # The `method` line: (property, source) in the order keys(m) lists them, the declaration's own first.
+        self.method = None
+
+    @property
+    def method_record(self):
+        return [(name, source) for name, source in self.method if source != "@declared"]
+
+    @property
+    def method_declared(self):
+        return [name for name, source in self.method if source == "@declared"]
 
     def names(self, kinds):
         """Every name a pattern may use, lowercased, with the kinds it selects in tag order."""
@@ -777,7 +817,8 @@ class Projection:
         return sum(label in labels for labels in self.labels.values()) > 1
 
 
-def parse_projection(text, kinds):
+def parse_projection(text, kinds, definitions):
+    """`definitions` are the fact definitions (fact-definitions.txt): the `method` line names the one it projects."""
     by_name = {kind.name: kind for kind in kinds}
     projection = Projection()
     for number, line in enumerate(text.splitlines(), 1):
@@ -785,8 +826,14 @@ def parse_projection(text, kinds):
         if not words:
             continue
         where = f"projection.txt:{number}"
+        if words[0] == "method":
+            if projection.method is not None:
+                raise SchemaError(f"{where}: the method declaration is projected already")
+            projection.method = method_projected(words[1:], where, definitions)
+            continue
         if words[0] not in ("labels", "alias", "group", "project") or len(words) < 3:
-            raise SchemaError(f"{where}: expected `labels`, `alias`, `group` or `project`, a name and what it lists")
+            raise SchemaError(
+                f"{where}: expected `labels`, `alias`, `group` or `project`, a name and what it lists, or `method`")
         if words[0] == "group":
             projection.groups.setdefault(words[1], []).extend(words[2:])
             continue
@@ -804,6 +851,8 @@ def parse_projection(text, kinds):
             if kind.name in projection.properties:
                 raise SchemaError(f"{where}: {kind.name} is projected already")
             projection.properties[kind.name] = [projected(word, kind, where) for word in words[2:]]
+    if projection.method is None:
+        raise SchemaError("projection.txt: no `method` line; it states what a query sees of a method declaration")
     for kind in kinds:
         if kind.name not in projection.labels or kind.name not in projection.properties:
             raise SchemaError(
@@ -828,6 +877,51 @@ def parse_projection(text, kinds):
         if len(owners) > 1 or name == "node" or name == "method":
             raise SchemaError(f"projection.txt: the pattern name `{name}` is taken: {', '.join(sorted(owners))}")
     return projection
+
+
+def method_projected(words, where, definitions):
+    """The `method` line: the identity of the definition it projects (a `specialized` one of fact-definitions.txt),
+    then `<property>=<source>` words, the declaration's own parts first and then what the declared-type table
+    answers. A source is a role of that definition, a rendering of its roles (`signature`), or @declared: the line
+    can name nothing the definition does not state."""
+    stated = tuple(words[:2]) + (int(words[2]),) if len(words) > 3 and words[2].isdigit() else None
+    definition = next((d for d in definitions if (d.namespace, d.name, d.version) == stated and d.specialized), None)
+    if definition is None:
+        raise SchemaError(f"{where}: `method` names a definition fact-definitions.txt marks `specialized`, then its properties")
+    roles = {role[0] for role in definition.roles}
+    if not roles <= set(METHOD_ROLE_SHAPES):
+        raise SchemaError(
+            f"{where}: {definition.text} has a role that is no part of a method: {', '.join(sorted(roles - set(METHOD_ROLE_SHAPES)))}")
+    # The engines read a part as their method model holds it, so the definition states that shape or the generated
+    # reads would answer something other than what it defines.
+    for name, kind, flags, _ in definition.roles:
+        typed, shape = METHOD_ROLE_SHAPES[name]
+        if (kind, flags) != (typed, shape):
+            raise SchemaError(
+                f"{where}: {definition.text} states `{name}` as {' '.join([kind] + sorted(flags))}, and both engines read a "
+                f"method's `{name}` as {' '.join([typed] + sorted(shape))}")
+    identity = {name for name, (_, shape) in METHOD_ROLE_SHAPES.items() if "key" in shape}
+    if not identity <= roles:
+        raise SchemaError(
+            f"{where}: {definition.text} has no {', '.join(sorted(identity - roles))}: a method declaration is identified by "
+            f"its {', '.join(sorted(identity))}")
+    properties = []
+    for word in words[3:]:
+        match = re.fullmatch(r"([a-z][a-z0-9_]*)=(@declared|[a-z][a-z0-9_]*)", word)
+        if match is None or match.group(2) not in roles | METHOD_RENDERINGS | {"@declared"}:
+            raise SchemaError(
+                f"{where}: `{word}` is not <property>=<source>, a source being a role of {definition.text} "
+                f"({', '.join(sorted(roles))}), a rendering of them ({', '.join(sorted(METHOD_RENDERINGS))}) or @declared")
+        properties.append((match.group(1), match.group(2)))
+    names = [name for name, _ in properties]
+    for name in names:
+        # `graphId` is every value's own answer across graphs, never a property a definition states.
+        if names.count(name) > 1 or name in ("id", "graphid"):
+            raise SchemaError(f"{where}: the method declaration projects `{name}` twice")
+    declared = [source == "@declared" for _, source in properties]
+    if not properties or declared[0] or declared != sorted(declared):
+        raise SchemaError(f"{where}: a method declaration lists its own parts, then what the declared-type table answers")
+    return properties
 
 
 def projected(word, kind, where):
@@ -884,8 +978,7 @@ def rust_value(p, names):
     x = "f_" + names[p.field.name]
     e = p.field.encoding
     if e == "method":
-        return {"class": f"s(g, {x}.declaring_class)", "name": f"s(g, {x}.name)", "signature": f"sig(g, {x})",
-                "descriptor": f"Value::str({x}.descriptor(g.strings()))"}[p.part]
+        return rust_method_part(x, p.part)
     if p.part == "first":
         return f"{x}.first().map(|a| any_to_value(g, a)).unwrap_or(Value::Null)"
     if p.part == "text":
@@ -986,7 +1079,35 @@ def generate_rust_projection(kinds, projection, bindings):
         "pub fn label_tags(label: &str) -> Option<Vec<u8>> {\n    let l = label.to_ascii_lowercase();\n"
         "    Some(match l.as_str() {\n" + indent("\n".join(arms), "        ")
         + '\n        "node" => (0..TAG_COUNT as u8).collect(),\n        _ => return None,\n    })\n}\n')
+    out.append(generate_rust_method_projection(projection))
     return "\n".join(out)
+
+
+def generate_rust_method_projection(projection):
+    """What a query sees of a method declaration of the metadata (the `Method` label): the names, and the reads of
+    the declaration itself. What the declared-type table answers is read by props.rs, under the names listed here."""
+    record, declared = projection.method_record, projection.method_declared
+    quoted = lambda names: ", ".join(f'"{name}"' for name in names)  # noqa: E731
+    arms = "\n".join(f'"{name}" => {rust_method_part("m", source)},' for name, source in record)
+    puts = "\n".join(f'map.insert("{name}".to_string(), {rust_method_part("m", source)});' for name, source in record)
+    return (
+        "/// The properties of a method declaration, in the order `keys(m)` lists them: the declaration's own, then\n"
+        "/// those the declared-type table answers.\n"
+        f"pub const METHOD_KEYS: [&str; {len(projection.method)}] = [{quoted(name for name, _ in projection.method)}];\n\n"
+        "/// The properties of a method declaration that the declared-type table (`graph.types`) answers, when the\n"
+        "/// graph has one for the method.\n"
+        f"pub const GENERIC_METHOD_KEYS: [&str; {len(declared)}] = [{quoted(declared)}];\n\n"
+        "/// The property `key` of a declaration, by one match on the name: the declaration's own is read here, one\n"
+        "/// the declared-type table answers is `declared`'s, and any other name is `other`'s.\n"
+        "#[inline(always)]\n"
+        "fn method_projected_property(\n    g: &Graph,\n    m: &MethodDesc,\n    key: &str,\n"
+        "    declared: impl FnOnce() -> Value,\n    other: impl FnOnce() -> Value,\n) -> Value {\n"
+        "    match key {\n" + indent(arms, "        ") + "\n        "
+        + " | ".join(f'"{name}"' for name in declared) + " => declared(),\n        _ => other(),\n    }\n}\n\n"
+        "/// Adds the declaration's own properties to `map`, in the projection's order.\n"
+        "#[inline(always)]\n"
+        "fn put_method_record_properties(g: &Graph, m: &MethodDesc, map: &mut IndexMap<String, Value>) {\n"
+        + indent(puts, "    ") + "\n}\n")
 
 
 def kotlin_value(kind, p, bindings):
@@ -996,8 +1117,7 @@ def kotlin_value(kind, p, bindings):
     x = kotlin_access(kind, p.field, bindings)
     e = p.field.encoding
     if e == "method":
-        return {"class": f"{x}.declaringClass.className", "name": f"{x}.name", "signature": f"{x}.signature",
-                "descriptor": f"{x}.descriptor"}[p.part]
+        return kotlin_method_part(x, p.part)
     if p.part == "first":
         return f"{x}.firstOrNull()"
     if p.part == "text":
@@ -1013,7 +1133,8 @@ def generate_kotlin_projection(kinds, projection, bindings):
         if not model:
             raise SchemaError(f"bindings.kotlin.txt: no `groupclass {label} <class>` for the shared label `{label}`")
         group_classes[label] = model
-    imports = sorted(f"io.johnsonlee.graphite.core.{name}" for name in set(models) | set(group_classes.values()) | {"Node"})
+    core = set(models) | set(group_classes.values()) | {"Node", "MethodDescriptor"}
+    imports = sorted(f"io.johnsonlee.graphite.core.{name}" for name in core)
     out = [KOTLIN_HEADER.format(also=" and projection.txt", package="io.johnsonlee.graphite.cypher")]
     out.append("\n".join(f"import {name}" for name in imports) + "\n")
 
@@ -1075,7 +1196,31 @@ def generate_kotlin_projection(kinds, projection, bindings):
     rows.append('        "node" to Node::class.java')
     out.append("/** Every name a pattern may use for a node, lowercased, with the class it selects. */\n"
                "internal val NODE_TYPES_BY_PATTERN_NAME: Map<String, Class<out Node>> =\n    mapOf(\n" + ",\n".join(rows) + ")\n")
+    out.append(generate_kotlin_method_projection(projection))
     return "\n".join(out)
+
+
+def generate_kotlin_method_projection(projection):
+    """As `generate_rust_method_projection`, for the Kotlin engine: a constant per property name, the two lists, and
+    the reads of the declaration itself, none of which is ever null."""
+    record, declared = projection.method_record, projection.method_declared
+    constant = lambda name: f"METHOD_{upper_snake(name)}_PROPERTY"  # noqa: E731
+    constants = "\n".join(f'internal const val {constant(name)} = "{name}"' for name, _ in projection.method)
+    arms = "\n".join(f"{constant(name)} -> {kotlin_method_part('method', source)}" for name, source in record)
+    pairs = ",\n".join(f"{constant(name)} to {kotlin_method_part('method', source)}" for name, source in record)
+    listed = lambda names: ",\n".join(f"        {constant(name)}" for name in names)  # noqa: E731
+    return (
+        constants + "\n\n"
+        "/** The properties a method declaration holds itself, in the order `keys(m)` lists them. */\n"
+        "internal val METHOD_RECORD_PROPERTIES: List<String> =\n    listOf(\n" + listed(name for name, _ in record) + ")\n\n"
+        "/** The properties of a method declaration that the declared-type table answers, after its own. */\n"
+        "internal val METHOD_DECLARED_PROPERTIES: List<String> =\n    listOf(\n" + listed(declared) + ")\n\n"
+        "/** The property [property] of the declaration itself, which is never null; null for a name it does not hold. */\n"
+        "internal fun methodRecordProperty(method: MethodDescriptor, property: String): Any? =\n    when (property) {\n"
+        + indent(arms, "        ") + "\n        else -> null\n    }\n\n"
+        "/** The declaration's own properties, in the projection's order, for the caller to add to. */\n"
+        "internal fun methodRecordProperties(method: MethodDescriptor): MutableMap<String, Any?> =\n    linkedMapOf(\n"
+        + indent(pairs, "        ") + ")\n")
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -1314,6 +1459,9 @@ class FactDefinition:
         self.namespace, self.name, self.version, self.roles = namespace, name, version, []
         # A stored definition is one a writer puts in a graph's inventory: it is not derived by a reader.
         self.stored = False
+        # A specialized definition is read through an access of its own (projection.txt), one record at a time: it
+        # is neither stored as a family nor built as one.
+        self.specialized = False
 
     @property
     def constant(self):
@@ -1344,8 +1492,9 @@ def parse_fact_definitions(text):
         head, *rest = line.split()
         if head == "definition" and len(rest) == 3 and rest[2].isdigit() and 0 < int(rest[2]) < 1 << 31:
             definitions.append(FactDefinition(rest[0], rest[1], int(rest[2])))
-        elif head == "stored" and not rest and definitions and not definitions[-1].stored and not definitions[-1].roles:
-            definitions[-1].stored = True
+        elif (head in ("stored", "specialized") and not rest and definitions and not definitions[-1].roles
+              and not definitions[-1].stored and not definitions[-1].specialized):
+            setattr(definitions[-1], head, True)
         elif head == "role" and definitions and len(rest) >= 2 and rest[1] in FACT_TYPES:
             # A record reference names its target definition after its type: `role r record_ref <ns> <name> <version>`.
             target, stated = None, rest[2:]
@@ -1401,9 +1550,14 @@ def generate_rust_fact_definitions(definitions):
         out.append(f"    if id == {d.constant} {{\n        return Some({d.constant.lower()}_roles());\n    }}")
     out.append("    None\n}")
     out.append("/// Every definition a reader derives from a graph's metadata: none of them is stored as a family.")
-    derived = [d for d in definitions if not d.stored]
+    derived = [d for d in definitions if not d.stored and not d.specialized]
     out.append(f"pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; {len(derived)}] = ["
                + ", ".join(d.constant for d in derived) + "];")
+    specialized = [d for d in definitions if d.specialized]
+    out.append("/// Every definition read through an access of its own, one record at a time: none of them is stored as a\n"
+               "/// family, and none is built as one.")
+    out.append(f"pub(crate) const SPECIALIZED_DEFINITIONS: [Identity<'static>; {len(specialized)}] = ["
+               + ", ".join(d.constant for d in specialized) + "];")
     return "\n".join(out) + "\n"
 
 
@@ -1439,7 +1593,12 @@ def generate_kotlin_fact_definitions(definitions):
                    f"internal val {d.constant}_ROLES: List<FactRole> =\n    listOf(\n" + ",\n".join(roles) + ")\n")
     out.append("/** Every definition a reader derives from a graph's metadata: none of them is stored as a family. */\n"
                "internal val DERIVED_IDENTITIES: Set<FactIdentity> =\n    setOf(\n"
-               + ",\n".join(f"        {d.constant}_IDENTITY" for d in definitions if not d.stored) + ")\n")
+               + ",\n".join(f"        {d.constant}_IDENTITY" for d in definitions if not d.stored and not d.specialized)
+               + ")\n")
+    out.append("/**\n * Every definition read through an access of its own, one record at a time: none of them is stored as a"
+               " family, and\n * none is built as one.\n */\n"
+               "internal val SPECIALIZED_IDENTITIES: Set<FactIdentity> =\n    setOf(\n"
+               + ",\n".join(f"        {d.constant}_IDENTITY" for d in definitions if d.specialized) + ")\n")
     out.append("/**\n * The roles of every definition this file states, by identity: what a reader needs to name the key of a record"
                " another\n * record refers to, without building the family.\n */\n"
                "internal val DEFINITION_ROLES: Map<FactIdentity, List<FactRole>> =\n    mapOf(\n"
@@ -1464,7 +1623,7 @@ def generate(schema, files, kotlin, rust, projection=None, ir=None, edge_labels=
     rust_bindings = Bindings(rust, "bindings.rust.txt", kinds, {"rename", "carried", "interchange", "bounded"})
     ir_bindings = Bindings(
         read("bindings.ir.txt") if ir is None else ir, "bindings.ir.txt", kinds, {"message", "field", "absent"})
-    projected = parse_projection(read("projection.txt") if projection is None else projection, kinds)
+    projected = parse_projection(read("projection.txt") if projection is None else projection, kinds, definitions)
     return {
         WEBGRAPH: generate_webgraph(kinds, required, kotlin_bindings),
         SPILL: generate_spill(kinds, kotlin_bindings),

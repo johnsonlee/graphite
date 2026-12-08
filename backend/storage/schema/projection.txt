@@ -36,6 +36,21 @@
 #
 # Every kind also answers `id` (the node id) and, where it has no property of that name,
 # `type` (the class name of the JVM model, `model` in node-records.txt).
+#
+#   method <namespace> <name> <version> <property>=<source>...
+#                                what a query sees of a method declaration (the `Method` label). A
+#                                declaration is an entry of the graph's metadata, not a node record:
+#                                every method the graph holds has one, called or not, and a pattern
+#                                enumerates them one at a time. What a declaration is, is stated once,
+#                                as the definition this line names (fact-definitions.txt, marked
+#                                `specialized`). A source is a role of that definition, `signature`
+#                                (a rendering of its class, name and parameter types) or @declared,
+#                                the declaration's own first; the parts are those a method field of a
+#                                node kind has. This line is the order keys(m) and properties(m) list
+#                                them in; a property answered by the declared-type table is listed
+#                                when the graph has the table's entry for the method. The definition's
+#                                key (class, name, descriptor) is the declaration's `elementId`; the
+#                                descriptor is not a property.
 
 labels CallSite CallSiteNode
 labels IntConstant IntConstant Constant
@@ -80,3 +95,5 @@ project Return method=method.signature actual_type=actual_type generic_type=@dec
 project ResourceFile path=path source=source format=format profile=profile
 project ResourceValue path=path key=key value=value format=format profile=profile
 project Annotation name=name class=class member=member values=values.text:unlisted *=values.entries
+
+method graphite method-declaration 1 signature=signature class=class name=name parameter_types=parameter_types return_type=return_type generic_return_type=@declared generic_parameter_types=@declared return_type_info=@declared parameter_type_info=@declared type_parameters=@declared

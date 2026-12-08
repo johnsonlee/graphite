@@ -61,6 +61,20 @@ pub fn definition(
     Some((family.roles.clone(), family.dependencies.clone()))
 }
 
+/// Refuses `id` when it is a definition read through an access of its own (`specialized` in
+/// `schema/fact-definitions.txt`). Such a family is known, so asking `facts()` for it is not
+/// "the graph does not hold it": it is unavailable that way, and the answer says so.
+pub fn selectable(id: &FactIdentity) -> Result<(), FactError> {
+    if SPECIALIZED_DEFINITIONS.contains(&identity(id)) {
+        let what = format!("{}:{}@{}", id.namespace, id.name, id.version);
+        return fail(
+            what,
+            "is not available through facts(): its records are read one at a time by a pattern (MATCH (m:Method))",
+        );
+    }
+    Ok(())
+}
+
 /// A fact inventory that is not what the contract defines, or that its graph does not bear out.
 #[derive(Debug, thiserror::Error)]
 #[error("fact inventory: {0}")]
@@ -328,6 +342,14 @@ fn check_family(
         return fail(
             &what,
             "is derived from the graph's metadata and cannot be stored",
+        );
+    }
+    // Nor one read through an access of its own: a stored family under that identity would be a
+    // second copy no reader consults, and a reference to it could not be resolved.
+    if SPECIALIZED_DEFINITIONS.contains(&id) {
+        return fail(
+            &what,
+            "is read from the graph's own records and cannot be stored",
         );
     }
     if FactCoverage::try_from(family.coverage).is_err() {

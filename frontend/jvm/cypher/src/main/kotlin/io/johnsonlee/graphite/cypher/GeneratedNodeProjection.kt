@@ -18,6 +18,7 @@ import io.johnsonlee.graphite.core.FloatConstant
 import io.johnsonlee.graphite.core.IntConstant
 import io.johnsonlee.graphite.core.LocalVariable
 import io.johnsonlee.graphite.core.LongConstant
+import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NullConstant
 import io.johnsonlee.graphite.core.ParameterNode
@@ -401,3 +402,52 @@ internal val NODE_TYPES_BY_PATTERN_NAME: Map<String, Class<out Node>> =
         "classconstant" to ClassConstant::class.java,
         "constantnode" to ConstantNode::class.java,
         "node" to Node::class.java)
+
+internal const val METHOD_SIGNATURE_PROPERTY = "signature"
+internal const val METHOD_CLASS_PROPERTY = "class"
+internal const val METHOD_NAME_PROPERTY = "name"
+internal const val METHOD_PARAMETER_TYPES_PROPERTY = "parameter_types"
+internal const val METHOD_RETURN_TYPE_PROPERTY = "return_type"
+internal const val METHOD_GENERIC_RETURN_TYPE_PROPERTY = "generic_return_type"
+internal const val METHOD_GENERIC_PARAMETER_TYPES_PROPERTY = "generic_parameter_types"
+internal const val METHOD_RETURN_TYPE_INFO_PROPERTY = "return_type_info"
+internal const val METHOD_PARAMETER_TYPE_INFO_PROPERTY = "parameter_type_info"
+internal const val METHOD_TYPE_PARAMETERS_PROPERTY = "type_parameters"
+
+/** The properties a method declaration holds itself, in the order `keys(m)` lists them. */
+internal val METHOD_RECORD_PROPERTIES: List<String> =
+    listOf(
+        METHOD_SIGNATURE_PROPERTY,
+        METHOD_CLASS_PROPERTY,
+        METHOD_NAME_PROPERTY,
+        METHOD_PARAMETER_TYPES_PROPERTY,
+        METHOD_RETURN_TYPE_PROPERTY)
+
+/** The properties of a method declaration that the declared-type table answers, after its own. */
+internal val METHOD_DECLARED_PROPERTIES: List<String> =
+    listOf(
+        METHOD_GENERIC_RETURN_TYPE_PROPERTY,
+        METHOD_GENERIC_PARAMETER_TYPES_PROPERTY,
+        METHOD_RETURN_TYPE_INFO_PROPERTY,
+        METHOD_PARAMETER_TYPE_INFO_PROPERTY,
+        METHOD_TYPE_PARAMETERS_PROPERTY)
+
+/** The property [property] of the declaration itself, which is never null; null for a name it does not hold. */
+internal fun methodRecordProperty(method: MethodDescriptor, property: String): Any? =
+    when (property) {
+        METHOD_SIGNATURE_PROPERTY -> method.signature
+        METHOD_CLASS_PROPERTY -> method.declaringClass.className
+        METHOD_NAME_PROPERTY -> method.name
+        METHOD_PARAMETER_TYPES_PROPERTY -> method.parameterTypes.map { it.className }
+        METHOD_RETURN_TYPE_PROPERTY -> method.returnType.className
+        else -> null
+    }
+
+/** The declaration's own properties, in the projection's order, for the caller to add to. */
+internal fun methodRecordProperties(method: MethodDescriptor): MutableMap<String, Any?> =
+    linkedMapOf(
+        METHOD_SIGNATURE_PROPERTY to method.signature,
+        METHOD_CLASS_PROPERTY to method.declaringClass.className,
+        METHOD_NAME_PROPERTY to method.name,
+        METHOD_PARAMETER_TYPES_PROPERTY to method.parameterTypes.map { it.className },
+        METHOD_RETURN_TYPE_PROPERTY to method.returnType.className)

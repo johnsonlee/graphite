@@ -80,6 +80,60 @@ fn refused(ex: &Executor, query: &str) -> String {
 
 const STATES: &str = "AS g RETURN g.graphId AS graph, g.coverage AS coverage, size(g.records) AS n";
 
+/// `graphite:method-declaration@1` is defined and read by a pattern. Asking `facts()` for it is
+/// an error that says so, in one graph and across graphs, never the `ABSENT` an identity
+/// nothing defines gets; and the pattern lists the declaration's properties in the definition's
+/// projected order.
+#[test]
+fn a_definition_read_by_a_pattern_is_unavailable_through_facts_and_says_so() {
+    let graph = fixture("importer-graph");
+    let unavailable =
+        "graphite:method-declaration@1 is not available through facts(): its records \
+                       are read one at a time by a pattern (MATCH (m:Method))";
+    let call = "UNWIND facts('graphite', 'method-declaration', 1) AS g RETURN g";
+    for ex in [
+        executor(&[("g", &graph)]),
+        executor(&[("a", &graph), ("b", &graph)]),
+    ] {
+        let said = refused(&ex, call);
+        assert!(said.contains(unavailable), "{said}");
+    }
+    let one = executor(&[("g", &graph)]);
+    // Another version, and a name nothing defines, are identities the graph does not hold.
+    for identity in [
+        "'graphite', 'method-declaration', 2",
+        "'graphite', 'method-declarations', 1",
+    ] {
+        assert_eq!(
+            rows(&one, &format!("UNWIND facts({identity}) {STATES}")),
+            ["graph='g' coverage='ABSENT' n=0"]
+        );
+    }
+    // The pattern reads them: every declaration lists the definition's projected properties,
+    // the declaration's own first, in the stated order. This graph has no declared-type table.
+    let own = &super::props::METHOD_KEYS
+        [..super::props::METHOD_KEYS.len() - super::props::GENERIC_METHOD_KEYS.len()];
+    let listed = format!(
+        "keys=[{}]",
+        own.iter()
+            .map(|key| format!("'{key}'"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let keys = rows(&one, "MATCH (m:Method) RETURN DISTINCT keys(m) AS keys");
+    assert_eq!(keys, [listed]);
+    assert_eq!(
+        own,
+        [
+            "signature",
+            "class",
+            "name",
+            "parameter_types",
+            "return_type"
+        ]
+    );
+}
+
 #[test]
 fn an_empty_answer_is_one_of_three_states_per_selected_graph() {
     let graph = fixture("facts-graph");

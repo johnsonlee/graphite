@@ -490,6 +490,50 @@ class FactInventoriesTest {
     }
 
     @Test
+    fun `a specialized definition is named and is neither derived, stored, referred to nor selected`() {
+        // The Rust reader's test of the same name (`facts_tests.rs`) holds its reader to the same.
+        val id = METHOD_DECLARATION_IDENTITY
+        assertEquals(listOf("graphite", "method-declaration", 1), listOf(id.namespace, id.name, id.version))
+        assertEquals(setOf(id), SPECIALIZED_IDENTITIES)
+        assertTrue(id !in DERIVED_IDENTITIES)
+        // Its key is the declaration's whole identity; the parameter types are an ordered list.
+        val string = FactType.FACT_TYPE_STRING
+        assertEquals(
+            listOf(
+                listOf("class", string, true, false),
+                listOf("name", string, true, false),
+                listOf("descriptor", string, true, false),
+                listOf("parameter_types", string, false, true),
+                listOf("return_type", string, false, false)),
+            METHOD_DECLARATION_ROLES.map { listOf(it.name, it.type, it.isKey, it.isRepeated && it.isOrdered) })
+        assertTrue(METHOD_DECLARATION_ROLES.all { it.isRequired })
+        assertEquals(METHOD_DECLARATION_ROLES, DEFINITION_ROLES[id])
+        // No reader hands it out: it is no family the graph derives, and no definition of one.
+        val bare = DefaultGraph.Builder().build()
+        assertNull(FactInventories.derivedFamily(bare, id))
+        assertNull(FactInventories.derivedRecordCount(bare, id))
+        assertNull(FactDefinitions.of(bare, id))
+        assertTrue(FactInventories.families(bare).none { it.identity == id })
+        assertEquals(
+            "graphite:method-declaration@1 is not available through facts(): its records are read one at a time by a pattern " +
+                "(MATCH (m:Method))",
+            assertFailsWith<FactInventoryException> { FactDefinitions.requireSelectable(id) }.message)
+        // Every other identity is selectable: a derived one, a stored one, one nothing knows, another version.
+        val others = listOf(CLASS_ORIGIN_IDENTITY, METHOD_GAP_ENUMERATION_IDENTITY, identity, id.toBuilder().setVersion(2).build())
+        others.forEach(FactDefinitions::requireSelectable)
+        // A family stored under the identity, a dependency on it, and a reference to it.
+        val stored = "graphite:method-declaration@1 is read from the graph's own records and cannot be stored as a family"
+        for (version in listOf(FACT_CONTRACT_VERSION, FACT_REFERENCE_CONTRACT_VERSION)) {
+            val taken = inventory(requests().toBuilder().setIdentity(id).build()).toBuilder().setContractVersion(version).build()
+            assertTrue(stored in refused(taken))
+        }
+        refused("depends on definitions") { addDependencies(id) }
+        val referring = role("declared", FactType.FACT_TYPE_RECORD_REF) { target = id }
+        val references = inventory(requests().toBuilder().addDependencies(id).addRoles(referring).build())
+        assertTrue("depends on definitions" in refused(references.toBuilder().setContractVersion(FACT_REFERENCE_CONTRACT_VERSION).build()))
+    }
+
+    @Test
     fun `a definition that is not one is refused`() {
         refused("is not an identity") { setIdentity(identity.toBuilder().setVersion(0)) }
         refused("is not an identity") { setIdentity(identity.toBuilder().setName("")) }

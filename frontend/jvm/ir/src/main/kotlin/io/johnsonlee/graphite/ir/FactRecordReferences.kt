@@ -30,6 +30,19 @@ object FactDefinitions {
             FactDefinition(it.rolesList, it.dependenciesList)
         }
     }
+
+    /**
+     * Refuses [identity] when it is a definition read through an access of its own (`specialized` in
+     * `fact-definitions.txt`). Such a family is known, so asking `facts()` for it is not "the graph does not hold it": it
+     * is unavailable that way, and the answer says so, as the Rust reader's does.
+     */
+    fun requireSelectable(identity: FactIdentity) {
+        if (identity in SPECIALIZED_IDENTITIES) {
+            throw FactInventoryException(
+                "${identity.namespace}:${identity.name}@${identity.version.toUInt()} is not available through facts(): " +
+                    "its records are read one at a time by a pattern (MATCH (m:Method))")
+        }
+    }
 }
 
 /**

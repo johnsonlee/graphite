@@ -408,6 +408,20 @@ is missing. The file and its writer are unchanged. The Rust reader notes where t
 section sits when it first reads the evidence, keeps none of it, and decodes that range alone when the
 definition is read.
 
+One definition of that file is marked `specialized`: `graphite:method-declaration@1`, the method declarations
+a graph's metadata holds, one per declaration whether or not a call site names the method. Its key is the
+declaring class, the name and the descriptor, an opaque string in the producer's own grammar (a JVM method
+descriptor for bytecode) rendered from the parameter and return types the graph recorded, so it tells a
+bridge from its covariant override and `byte[]` from `byte[][]` exactly where the graph recorded them apart.
+The definition is read by a pattern, `MATCH (m:Method)`, one declaration at a time, which is how both engines
+already enumerated methods; `elementId(m)` is the key. What the pattern lists of a declaration is the
+`method` line of `backend/storage/schema/projection.txt`, which names the definition and may read only its
+roles, and the generator holds each role to the shape both engines read (a retyped or re-keyed role does not
+generate). This changes no query's answer. It is not an inventory: `facts('graphite', 'method-declaration',
+1)` is an error that says the family is unavailable through `facts()` and names the pattern, not `ABSENT`; a
+stored family cannot take the identity, and nothing stored can depend on or refer to it. Reading method
+declarations as a generic fact family stays open until `facts()` can enumerate without building a whole list.
+
 `graphite:synthetic-identity@1` is the metadata's synthetic identity section, which until it existed only the
 JVM reader could read: one record per fingerprinted member, the member key as stored and the 128-bit
 fingerprint as 32 lower-case hexadecimal digits, as `Graph.syntheticIdentity` answers. The section's layout

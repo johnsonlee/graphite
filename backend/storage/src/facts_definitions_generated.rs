@@ -331,6 +331,63 @@ pub(crate) fn method_gap_enumeration_roles() -> Vec<wire::FactRole> {
         },
     ]
 }
+/// The identity of `graphite:method-declaration@1`.
+pub const METHOD_DECLARATION: Identity<'static> = ("graphite", "method-declaration", 1);
+/// The roles of `graphite:method-declaration@1`, in order.
+pub(crate) fn method_declaration_roles() -> Vec<wire::FactRole> {
+    vec![
+        wire::FactRole {
+            name: "class".into(),
+            r#type: wire::FactType::String as i32,
+            is_repeated: false,
+            is_ordered: false,
+            is_unique: false,
+            is_required: true,
+            is_key: true,
+            target: None,
+        },
+        wire::FactRole {
+            name: "name".into(),
+            r#type: wire::FactType::String as i32,
+            is_repeated: false,
+            is_ordered: false,
+            is_unique: false,
+            is_required: true,
+            is_key: true,
+            target: None,
+        },
+        wire::FactRole {
+            name: "descriptor".into(),
+            r#type: wire::FactType::String as i32,
+            is_repeated: false,
+            is_ordered: false,
+            is_unique: false,
+            is_required: true,
+            is_key: true,
+            target: None,
+        },
+        wire::FactRole {
+            name: "parameter_types".into(),
+            r#type: wire::FactType::String as i32,
+            is_repeated: true,
+            is_ordered: true,
+            is_unique: false,
+            is_required: true,
+            is_key: false,
+            target: None,
+        },
+        wire::FactRole {
+            name: "return_type".into(),
+            r#type: wire::FactType::String as i32,
+            is_repeated: false,
+            is_ordered: false,
+            is_unique: false,
+            is_required: true,
+            is_key: false,
+            target: None,
+        },
+    ]
+}
 /// The roles of a definition this file states, or `None` for an identity it does not: what a reader needs to
 /// name the key of a record another record refers to, without building the family.
 pub(crate) fn definition_roles(id: Identity<'_>) -> Option<Vec<wire::FactRole>> {
@@ -358,7 +415,13 @@ pub(crate) fn definition_roles(id: Identity<'_>) -> Option<Vec<wire::FactRole>> 
     if id == METHOD_GAP_ENUMERATION {
         return Some(method_gap_enumeration_roles());
     }
+    if id == METHOD_DECLARATION {
+        return Some(method_declaration_roles());
+    }
     None
 }
 /// Every definition a reader derives from a graph's metadata: none of them is stored as a family.
 pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; 7] = [ENUM_DECLARATION, CLASS_ORIGIN, ARTIFACT_DEPENDENCY, ANALYSIS_SCOPE, METHOD_ANALYSIS_GAP, SYNTHETIC_IDENTITY, DUPLICATE_CLASS];
+/// Every definition read through an access of its own, one record at a time: none of them is stored as a
+/// family, and none is built as one.
+pub(crate) const SPECIALIZED_DEFINITIONS: [Identity<'static>; 1] = [METHOD_DECLARATION];

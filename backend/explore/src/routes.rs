@@ -1359,7 +1359,8 @@ fn schema_payload(
         "nodes": nodes,
         "virtual_nodes": [{
             "labels": ["Method"],
-            "keys": ["signature", "class", "name", "parameter_types", "return_type", "generic_return_type", "generic_parameter_types", "return_type_info", "parameter_type_info", "type_parameters"],
+            // The one statement of what a query sees of a method declaration (`schema/projection.txt`).
+            "keys": graphite_cypher::engine::props::METHOD_KEYS,
             "properties": {
                 "generic_return_type": { "type": "String", "nullable": true },
                 "generic_parameter_types": { "type": "List<String>", "nullable": true },

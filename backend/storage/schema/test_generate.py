@@ -451,11 +451,19 @@ class FactDefinitions(unittest.TestCase):
             self.assertIn(f"{constant}_IDENTITY: FactIdentity =\n    FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE)"
                           f'.setName("{name}").setVersion(1).build()', kotlin)
         self.assertIn('private const val NAMESPACE_GRAPHITE = "graphite"\n', kotlin)
-        self.assertIn("[ENUM_DECLARATION, CLASS_ORIGIN, ARTIFACT_DEPENDENCY, ANALYSIS_SCOPE, METHOD_ANALYSIS_GAP, "
+        # Three kinds of definition, each in exactly one place. What a reader derives and answers as a family:
+        self.assertIn("pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; 7] = "
+                      "[ENUM_DECLARATION, CLASS_ORIGIN, ARTIFACT_DEPENDENCY, ANALYSIS_SCOPE, METHOD_ANALYSIS_GAP, "
                       "SYNTHETIC_IDENTITY, DUPLICATE_CLASS];", rust)
-        self.assertIn("setOf(\n        ENUM_DECLARATION_IDENTITY,\n        CLASS_ORIGIN_IDENTITY,\n        ARTIFACT_DEPENDENCY_IDENTITY,\n"
+        self.assertIn("DERIVED_IDENTITIES: Set<FactIdentity> =\n    setOf(\n        ENUM_DECLARATION_IDENTITY,\n"
+                      "        CLASS_ORIGIN_IDENTITY,\n        ARTIFACT_DEPENDENCY_IDENTITY,\n"
                       "        ANALYSIS_SCOPE_IDENTITY,\n        METHOD_ANALYSIS_GAP_IDENTITY,\n        SYNTHETIC_IDENTITY_IDENTITY,\n"
                       "        DUPLICATE_CLASS_IDENTITY)", kotlin)
+        # What is known and read through an access of its own, which is no inventory a reader can hand out:
+        self.assertIn("pub(crate) const SPECIALIZED_DEFINITIONS: [Identity<'static>; 1] = [METHOD_DECLARATION];", rust)
+        self.assertIn("SPECIALIZED_IDENTITIES: Set<FactIdentity> =\n    setOf(\n        METHOD_DECLARATION_IDENTITY)", kotlin)
+        self.assertIn('pub const METHOD_DECLARATION: Identity<\'static> = ("graphite", "method-declaration", 1);', rust)
+        # And the stored one, in neither list (asserted below).
         # Every role of the definitions in order, written out by hand. The enum declaration's are what both readers
         # answered before the definition was generated: class and name as required string keys, values as a required,
         # repeated, ordered free value. The scope's lists are required and ordered; its digest and budget are optional.
@@ -475,21 +483,32 @@ class FactDefinitions(unittest.TestCase):
                     ("member", "String", "STRING", key), ("identity", "String", "STRING", required),
                     ("class", "String", "STRING", key), ("sources", "String", "STRING", strings),
                     ("class_origin", "RecordRef", "RECORD_REF", set()),
-                    ("domain", "String", "STRING", key), ("evidence", "String", "STRING", required)]
+                    ("domain", "String", "STRING", key), ("evidence", "String", "STRING", required),
+                    # The specialized definition: its key is the declaration's whole identity.
+                    ("class", "String", "STRING", key), ("name", "String", "STRING", key),
+                    ("descriptor", "String", "STRING", key), ("parameter_types", "String", "STRING", strings),
+                    ("return_type", "String", "STRING", required)]
         rust_roles, kotlin_roles = rust.split("wire::FactRole {")[1:], kotlin.split("FactRole.newBuilder()")[1:]
         self.assertEqual(len(rust_roles), len(expected))
         self.assertEqual(len(kotlin_roles), len(expected))
         for (name, rust_type, kotlin_type, flags), in_rust, in_kotlin in zip(expected, rust_roles, kotlin_roles):
             self.assertIn(f'name: "{name}".into(),\n            r#type: wire::FactType::{rust_type} as i32,', in_rust)
-            # A role name three definitions share (`class`) is spelled once in the Kotlin file and referred to.
+            # A role name three or more definitions share (`class`) is spelled once in the Kotlin file and referred to.
             spelled = "ROLE_CLASS" if name == "class" else f'"{name}"'
             self.assertIn(f".setName({spelled})\n            .setType(FactType.FACT_TYPE_{kotlin_type})", in_kotlin)
             for flag in generate.FACT_FLAGS:
                 self.assertIn(f"is_{flag}: {str(flag in flags).lower()},", in_rust)
                 self.assertEqual(f".setIs{flag.capitalize()}(true)" in in_kotlin, flag in flags, f"{name} {flag}")
 
+    @staticmethod
+    def with_statement_role(line):
+        """The definitions with `line` added to `graphite:method-gap-enumeration@1`, named by its last role."""
+        last = "role evidence string required\n"
+        assert FACTS.count(last) == 1
+        return FACTS.replace(last, last + line)
+
     def test_a_role_reaches_both_readers_and_nothing_else(self):
-        before, after = outputs(), outputs(facts=FACTS + "role origin enum_ref unique repeated\n")
+        before, after = outputs(), outputs(facts=self.with_statement_role("role origin enum_ref unique repeated\n"))
         self.assertEqual({path for path in before if before[path] != after[path]}, {generate.RUST_FACTS, generate.KOTLIN_FACTS})
         self.assertIn('name: "origin".into(),\n            r#type: wire::FactType::EnumRef as i32,\n            is_repeated: true,\n'
                       "            is_ordered: false,\n            is_unique: true,", after[generate.RUST_FACTS])
@@ -502,11 +521,12 @@ class FactDefinitions(unittest.TestCase):
                 outputs(facts=text)
             self.assertIn(message, str(raised.exception))
 
-        refused("a key is required and not repeated", FACTS + "role other string key\n")
-        refused("only a repeated role is ordered or unique", FACTS + "role other string ordered\n")
-        refused("a role and each of its flags is stated once", FACTS + "role domain string\n")
-        refused("a role and each of its flags is stated once", FACTS + "role other string required required\n")
-        refused("not a line of a fact definition", FACTS + "role other text\n")
+        extra = self.with_statement_role
+        refused("a key is required and not repeated", extra("role other string key\n"))
+        refused("only a repeated role is ordered or unique", extra("role other string ordered\n"))
+        refused("a role and each of its flags is stated once", extra("role domain string\n"))
+        refused("a role and each of its flags is stated once", extra("role other string required required\n"))
+        refused("not a line of a fact definition", extra("role other text\n"))
         refused("not a line of a fact definition", "role class string\n")
         refused("not a line of a fact definition", FACTS + "definition graphite other 0\n")
         refused("a definition is stated once", FACTS + "definition graphite enum-declaration 1\nrole class string\n")
@@ -516,6 +536,94 @@ class FactDefinitions(unittest.TestCase):
         refused("not a line of a fact definition", FACTS + "definition graphite other 1\nstored\nstored\nrole key string\n")
         refused("not a line of a fact definition", FACTS + "definition graphite other 1\nstored now\nrole key string\n")
         refused("not a line of a fact definition", "stored\n")
+        # `specialized` likewise, and a definition is not both.
+        refused("not a line of a fact definition", FACTS + "specialized\n")
+        refused("not a line of a fact definition", FACTS + "definition graphite other 1\nstored\nspecialized\nrole key string\n")
+        refused("not a line of a fact definition", FACTS + "definition graphite other 1\nspecialized\nstored\nrole key string\n")
+
+    def test_the_method_declaration_is_defined_once_and_its_projection_names_only_what_it_states(self):
+        rust, kotlin = outputs()[generate.RUST_PROJECTION], outputs()[generate.KOTLIN_PROJECTION]
+        # What `keys(m)` lists, in the line's order: the declaration's own, then what the declared-type table answers.
+        own = ["signature", "class", "name", "parameter_types", "return_type"]
+        declared = ["generic_return_type", "generic_parameter_types", "return_type_info", "parameter_type_info", "type_parameters"]
+        quoted = lambda names: ", ".join(f'"{name}"' for name in names)  # noqa: E731
+        self.assertIn(f"pub const METHOD_KEYS: [&str; 10] = [{quoted(own + declared)}];", rust)
+        self.assertIn(f"pub const GENERIC_METHOD_KEYS: [&str; 5] = [{quoted(declared)}];", rust)
+        # One match on the name: the declaration's own in order, then one arm for what the table answers.
+        read = function(rust, "fn method_projected_property(")
+        arms = [line.split(" => ")[0].strip() for line in read.splitlines() if " => " in line]
+        self.assertEqual(arms, [f'"{name}"' for name in own] + [" | ".join(f'"{name}"' for name in declared), "_"])
+        self.assertIn(" => declared(),\n        _ => other(),", read)
+        self.assertIn('"parameter_types" => Value::list(m.parameter_types.iter().map(|p| s(g, *p)).collect()),', read)
+        put = function(rust, "fn put_method_record_properties(")
+        self.assertEqual([name for name in own if f'map.insert("{name}".to_string(),' in put], own)
+        self.assertNotIn("generic_", put)
+        for name in own + declared:
+            self.assertIn(f'internal const val METHOD_{name.upper()}_PROPERTY = "{name}"\n', kotlin)
+        listed = lambda names: ",\n".join(f"        METHOD_{name.upper()}_PROPERTY" for name in names)  # noqa: E731
+        self.assertIn(f"METHOD_RECORD_PROPERTIES: List<String> =\n    listOf(\n{listed(own)})", kotlin)
+        self.assertIn(f"METHOD_DECLARED_PROPERTIES: List<String> =\n    listOf(\n{listed(declared)})", kotlin)
+        self.assertIn("METHOD_PARAMETER_TYPES_PROPERTY -> method.parameterTypes.map { it.className }\n", kotlin)
+        self.assertIn("METHOD_RETURN_TYPE_PROPERTY to method.returnType.className)", kotlin)
+        # The descriptor is the definition's key and no property: nothing lists or reads it for a declaration.
+        self.assertNotIn("descriptor", read + put)
+        self.assertNotIn("METHOD_DESCRIPTOR_PROPERTY", kotlin)
+
+        line = next(text for text in PROJECTION.splitlines() if text.startswith("method "))
+
+        def refused(message, replacement=None, facts=FACTS, projection=None):
+            with self.assertRaises(generate.SchemaError) as raised:
+                outputs(facts=facts, projection=PROJECTION.replace(line, replacement) if projection is None else projection)
+            self.assertIn(message, str(raised.exception))
+
+        # The line names a definition the fact definitions mark specialized, and reads only what that definition states.
+        named = "`method` names a definition fact-definitions.txt marks `specialized`"
+        refused(named, line.replace("method-declaration 1", "method-declaration 2"))
+        refused(named, line.replace("graphite method-declaration 1", "graphite class-origin 1"))
+        refused(named, "method signature=signature class=class")
+        refused(named, facts=FACTS.replace("definition graphite method-declaration 1\nspecialized\n",
+                                           "definition graphite method-declaration 1\n"), replacement=line)
+        source = "is not <property>=<source>, a source being a role of graphite:method-declaration@1"
+        refused(source, line.replace("return_type=return_type", "return_type=returns"))
+        refused(source, line.replace("class=class", "class=origin"))
+        # A role the definition loses is a source the line can no longer name.
+        refused(source, facts=FACTS.replace("role return_type string required\n", ""), replacement=line)
+        # And a role that is no part of a method cannot be read at all.
+        refused("has a role that is no part of a method: arity", facts=FACTS + "role arity int32\n", replacement=line)
+        # The definition states each part in the shape both engines read it in: a retyped, rescaled or re-keyed role
+        # is refused instead of generating reads that answer something other than what it defines.
+        def restated(role, as_line):
+            stated = next(text for text in FACTS.splitlines() if text.startswith(f"role {role} ") and "string" in text
+                          and text in FACTS.split("definition graphite method-declaration 1")[1])
+            head, tail = FACTS.split("definition graphite method-declaration 1")
+            return head + "definition graphite method-declaration 1" + tail.replace(stated + "\n", as_line)
+
+        shape = "and both engines read a method's `{}` as {}"
+        refused("states `parameter_types` as int32 required, " + shape.format("parameter_types", "string ordered repeated required"),
+                facts=restated("parameter_types", "role parameter_types int32 required\n"), replacement=line)
+        refused(shape.format("parameter_types", "string ordered repeated required"),
+                facts=restated("parameter_types", "role parameter_types string repeated required\n"), replacement=line)
+        refused(shape.format("return_type", "string required"),
+                facts=restated("return_type", "role return_type string repeated ordered required\n"), replacement=line)
+        refused(shape.format("return_type", "string required"),
+                facts=restated("return_type", "role return_type string\n"), replacement=line)
+        refused(shape.format("descriptor", "string key required"),
+                facts=restated("descriptor", "role descriptor string required\n"), replacement=line)
+        refused(shape.format("class", "string key required"),
+                facts=restated("class", "role class value required\n"), replacement=line)
+        # The identity is whole: a definition without one of its three parts identifies no declaration.
+        refused("has no descriptor: a method declaration is identified by its class, descriptor, name",
+                facts=restated("descriptor", ""), replacement=line)
+        refused("projects `class` twice", line.replace("name=name", "class=name"))
+        refused("lists its own parts, then what the declared-type table answers",
+                line.replace("return_type=return_type generic_return_type=@declared",
+                             "generic_return_type=@declared return_type=return_type"))
+        refused("the method declaration is projected already", projection=PROJECTION + line + "\n")
+        refused("no `method` line", projection=PROJECTION.replace(line + "\n", ""))
+        # One vocabulary of method parts: a node kind's method field reads the same parts by the same code.
+        wider = outputs(projection=PROJECTION.replace("caller_class=caller.class", "caller_class=caller.class callee_returns=callee.return_type"))
+        self.assertIn('"callee_returns" => s(g, f_callee.return_type),', wider[generate.RUST_PROJECTION])
+        self.assertIn('"callee_returns" -> node.callee.returnType.className', wider[generate.KOTLIN_PROJECTION])
 
     def test_a_stored_definition_is_named_for_both_readers_and_derived_by_neither(self):
         rust, kotlin = outputs()[generate.RUST_FACTS], outputs()[generate.KOTLIN_FACTS]

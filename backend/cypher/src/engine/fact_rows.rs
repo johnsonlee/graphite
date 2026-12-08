@@ -18,6 +18,9 @@ const ABSENT: &str = "ABSENT";
 /// value, empty for an absent definition; a role a record lacks is not a key. A node reference
 /// is a node of the graph the map belongs to.
 pub(super) fn select(executor: &Executor, identity: &FactIdentity) -> CypherResult<Value> {
+    // A definition read through a pattern is known and is not a family: an error, not `ABSENT`.
+    graphite_storage::facts::selectable(identity)
+        .map_err(|e| CypherError::runtime(e.to_string()))?;
     let mut graphs = Vec::with_capacity(executor.sources.len());
     let mut definitions = HashMap::new();
     for (index, source) in executor.sources.iter().enumerate() {

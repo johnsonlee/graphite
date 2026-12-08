@@ -298,6 +298,45 @@ pub fn label_tags(label: &str) -> Option<Vec<u8>> {
     })
 }
 
+/// The properties of a method declaration, in the order `keys(m)` lists them: the declaration's own, then
+/// those the declared-type table answers.
+pub const METHOD_KEYS: [&str; 10] = ["signature", "class", "name", "parameter_types", "return_type", "generic_return_type", "generic_parameter_types", "return_type_info", "parameter_type_info", "type_parameters"];
+
+/// The properties of a method declaration that the declared-type table (`graph.types`) answers, when the
+/// graph has one for the method.
+pub const GENERIC_METHOD_KEYS: [&str; 5] = ["generic_return_type", "generic_parameter_types", "return_type_info", "parameter_type_info", "type_parameters"];
+
+/// The property `key` of a declaration, by one match on the name: the declaration's own is read here, one
+/// the declared-type table answers is `declared`'s, and any other name is `other`'s.
+#[inline(always)]
+fn method_projected_property(
+    g: &Graph,
+    m: &MethodDesc,
+    key: &str,
+    declared: impl FnOnce() -> Value,
+    other: impl FnOnce() -> Value,
+) -> Value {
+    match key {
+        "signature" => sig(g, m),
+        "class" => s(g, m.declaring_class),
+        "name" => s(g, m.name),
+        "parameter_types" => Value::list(m.parameter_types.iter().map(|p| s(g, *p)).collect()),
+        "return_type" => s(g, m.return_type),
+        "generic_return_type" | "generic_parameter_types" | "return_type_info" | "parameter_type_info" | "type_parameters" => declared(),
+        _ => other(),
+    }
+}
+
+/// Adds the declaration's own properties to `map`, in the projection's order.
+#[inline(always)]
+fn put_method_record_properties(g: &Graph, m: &MethodDesc, map: &mut IndexMap<String, Value>) {
+    map.insert("signature".to_string(), sig(g, m));
+    map.insert("class".to_string(), s(g, m.declaring_class));
+    map.insert("name".to_string(), s(g, m.name));
+    map.insert("parameter_types".to_string(), Value::list(m.parameter_types.iter().map(|p| s(g, *p)).collect()));
+    map.insert("return_type".to_string(), s(g, m.return_type));
+}
+
 // From edge-labels.txt.
 
 /// Every name a relationship pattern may use for an edge: each family's type, its aliases and its kinds' own types.

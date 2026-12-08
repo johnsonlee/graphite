@@ -231,6 +231,44 @@ internal val METHOD_GAP_ENUMERATION_ROLES: List<FactRole> =
             .setIsRequired(true)
             .build())
 
+/** The identity of `graphite:method-declaration@1`. */
+internal val METHOD_DECLARATION_IDENTITY: FactIdentity =
+    FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE).setName("method-declaration").setVersion(1).build()
+
+/** The roles of `graphite:method-declaration@1`, in order. */
+internal val METHOD_DECLARATION_ROLES: List<FactRole> =
+    listOf(
+        FactRole.newBuilder()
+            .setName(ROLE_CLASS)
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRequired(true)
+            .setIsKey(true)
+            .build(),
+        FactRole.newBuilder()
+            .setName("name")
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRequired(true)
+            .setIsKey(true)
+            .build(),
+        FactRole.newBuilder()
+            .setName("descriptor")
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRequired(true)
+            .setIsKey(true)
+            .build(),
+        FactRole.newBuilder()
+            .setName("parameter_types")
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRepeated(true)
+            .setIsOrdered(true)
+            .setIsRequired(true)
+            .build(),
+        FactRole.newBuilder()
+            .setName("return_type")
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRequired(true)
+            .build())
+
 /** Every definition a reader derives from a graph's metadata: none of them is stored as a family. */
 internal val DERIVED_IDENTITIES: Set<FactIdentity> =
     setOf(
@@ -241,6 +279,14 @@ internal val DERIVED_IDENTITIES: Set<FactIdentity> =
         METHOD_ANALYSIS_GAP_IDENTITY,
         SYNTHETIC_IDENTITY_IDENTITY,
         DUPLICATE_CLASS_IDENTITY)
+
+/**
+ * Every definition read through an access of its own, one record at a time: none of them is stored as a family, and
+ * none is built as one.
+ */
+internal val SPECIALIZED_IDENTITIES: Set<FactIdentity> =
+    setOf(
+        METHOD_DECLARATION_IDENTITY)
 
 /**
  * The roles of every definition this file states, by identity: what a reader needs to name the key of a record another
@@ -255,4 +301,5 @@ internal val DEFINITION_ROLES: Map<FactIdentity, List<FactRole>> =
         METHOD_ANALYSIS_GAP_IDENTITY to METHOD_ANALYSIS_GAP_ROLES,
         SYNTHETIC_IDENTITY_IDENTITY to SYNTHETIC_IDENTITY_ROLES,
         DUPLICATE_CLASS_IDENTITY to DUPLICATE_CLASS_ROLES,
-        METHOD_GAP_ENUMERATION_IDENTITY to METHOD_GAP_ENUMERATION_ROLES)
+        METHOD_GAP_ENUMERATION_IDENTITY to METHOD_GAP_ENUMERATION_ROLES,
+        METHOD_DECLARATION_IDENTITY to METHOD_DECLARATION_ROLES)
