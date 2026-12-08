@@ -312,6 +312,23 @@ class FactInventoriesTest {
     }
 
     @Test
+    fun `the wire check rejects invalid fields and malformed frames`() {
+        val wrongContractVersionType = byteArrayOf(10, 0)
+        val invalidWireType = assertFailsWith<FactInventoryException> {
+            FactInventories.parse(wrongContractVersionType) { true }
+        }
+        assertTrue("wire type" in invalidWireType.message.orEmpty())
+
+        val endGroupFrame = byteArrayOf(1, 12)
+        val truncatedFrame = byteArrayOf(4, 8, 1)
+        val negativeFrameSize = byteArrayOf(-1, -1, -1, -1, 15)
+        for (frame in listOf(endGroupFrame, truncatedFrame, negativeFrameSize)) {
+            assertFailsWith<IrFormatException> { readFactAwareChunk(frame.inputStream()) }
+        }
+        assertNull(readFactAwareChunk(byteArrayOf().inputStream()))
+    }
+
+    @Test
     fun `the envelope is held to the contract`() {
         // This build reads contract versions 1 and 2; 0 and 3 are the nearest it does not.
         for (unknown in listOf(0, 3)) {
