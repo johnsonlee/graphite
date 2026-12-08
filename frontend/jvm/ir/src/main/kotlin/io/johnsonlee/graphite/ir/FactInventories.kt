@@ -18,6 +18,7 @@ import io.johnsonlee.graphite.ir.v1.FactRecord
 import io.johnsonlee.graphite.ir.v1.FactRole
 import io.johnsonlee.graphite.ir.v1.FactType
 import io.johnsonlee.graphite.ir.v1.FactValue
+import java.io.ByteArrayInputStream
 
 /** The contract of `ir/graphite_facts.proto` this build reads; an inventory of another version is refused. */
 const val FACT_CONTRACT_VERSION = 1
@@ -123,16 +124,18 @@ object FactInventories {
     fun parse(bytes: ByteArray, hasNode: (Int) -> Boolean): FactInventory {
         val inventory =
             try {
-                FactInventory.parseFrom(bytes)
+                FactInventory.parseFrom(InterruptibleFactInput(bytes))
             } catch (e: InvalidProtocolBufferException) {
                 throw FactInventoryException("The fact inventory is not a FactInventory message", e)
             }
         check(inventory, hasNode)
+        checkInterrupted()
         return inventory
     }
 
     /** Checks [inventory] as [parse] does. */
     fun check(inventory: FactInventory, hasNode: (Int) -> Boolean) {
+        checkInterrupted()
         val references = FactRecordReferences.allowedBy(inventory)
         requireKnownFields(inventory)
         val families = inventory.familiesList.associateBy { it.identity }
@@ -158,6 +161,7 @@ object FactInventories {
             val keys = family.rolesList.indices.filter { family.getRoles(it).isKey }
             val seen = HashSet<List<Any>>()
             family.recordsList.forEachIndexed { at, record ->
+                checkInterrupted()
                 checkRecord(family, record, "$what record $at", targets, hasNode)
                 // The key roles are required, so each is the field of its own position among the key roles' fields.
                 val key = record.fieldsList.filter { it.role in keys }.map { same(it.value) }
@@ -270,6 +274,7 @@ object FactInventories {
 
     /** Refuses a message, anywhere in [message], that carries a field the contract does not define. */
     private fun requireKnownFields(message: Message) {
+        checkInterrupted()
         if (message.unknownFields.asMap().isNotEmpty()) {
             val fields = message.unknownFields.asMap().keys
             throw FactInventoryException("${message.descriptorForType.name} carries fields $fields the fact contract does not define")
@@ -340,4 +345,21 @@ object FactInventories {
             }
             else -> value
         }
+}
+
+private fun checkInterrupted() {
+    if (Thread.currentThread().isInterrupted) throw InterruptedException("Fact inventory read interrupted")
+}
+
+/** Keep the generated protobuf decoder, which refills its stream buffer in bounded chunks. */
+private class InterruptibleFactInput(bytes: ByteArray) : ByteArrayInputStream(bytes) {
+    override fun read(): Int {
+        checkInterrupted()
+        return super.read()
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        checkInterrupted()
+        return super.read(buffer, offset, length)
+    }
 }
