@@ -25,8 +25,10 @@ interface TypeHierarchyEntrySource {
  * entry, and none is claimed for it.
  */
 fun Graph.recordedSupertypes(typeName: String): Set<TypeDescriptor>? =
-    if (this is TypeHierarchyEntrySource) supertypeEntry(typeName) else supertypes(TypeDescriptor(typeName)).toSet().takeIf { it.isNotEmpty() }
+    if (this is TypeHierarchyEntrySource) supertypeEntry(typeName)
+    else supertypes(TypeDescriptor(typeName)).toSet().takeIf { it.isNotEmpty() }
 
 /** What this graph records for [typeName] in its subtype table, as [recordedSupertypes] answers for the other table. */
 fun Graph.recordedSubtypes(typeName: String): Set<TypeDescriptor>? =
-    if (this is TypeHierarchyEntrySource) subtypeEntry(typeName) else subtypes(TypeDescriptor(typeName)).toSet().takeIf { it.isNotEmpty() }
+    if (this is TypeHierarchyEntrySource) subtypeEntry(typeName)
+    else subtypes(TypeDescriptor(typeName)).toSet().takeIf { it.isNotEmpty() }

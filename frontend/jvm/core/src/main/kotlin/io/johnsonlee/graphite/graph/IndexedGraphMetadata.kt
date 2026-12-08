@@ -4,6 +4,7 @@ import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.TypeDescriptor
 
 /** Shared read-only metadata lookups, independent of mapped node and edge decoding. */
+@Suppress("TooManyFunctions")
 abstract class IndexedGraphMetadata internal constructor(metadata: GraphMetadataInputs) :
     Graph,
     EnumValueIndexSource,

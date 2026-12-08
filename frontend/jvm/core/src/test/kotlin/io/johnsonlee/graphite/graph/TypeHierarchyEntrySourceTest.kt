@@ -43,7 +43,8 @@ class TypeHierarchyEntrySourceTest {
     fun `a graph with the capability can hold an entry that lists nothing, apart from no entry`() {
         val explicit =
             object : Graph by graph, TypeHierarchyEntrySource {
-                override fun supertypeEntry(typeName: String) = if (typeName == "app.Alone") emptySet() else graph.recordedSupertypes(typeName)
+                override fun supertypeEntry(typeName: String) =
+                    if (typeName == "app.Alone") emptySet() else graph.recordedSupertypes(typeName)
 
                 override fun subtypeEntry(typeName: String) = graph.recordedSubtypes(typeName)
             }
