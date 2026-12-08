@@ -2,6 +2,7 @@ package io.johnsonlee.graphite.ir
 
 import io.johnsonlee.graphite.core.EnumValueReference
 import io.johnsonlee.graphite.core.TypeDescriptor
+import io.johnsonlee.graphite.graph.AnalysisStatus
 import io.johnsonlee.graphite.graph.EnumValueIndexSource
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.MethodMetadataScanConsumer
@@ -37,6 +38,7 @@ internal object DerivedFactFamilies {
             ANALYSIS_SCOPE_IDENTITY -> analysisScope(graph)
             ANALYSIS_ARTIFACT_IDENTITY -> analysisArtifacts(graph)
             METHOD_ANALYSIS_GAP_IDENTITY -> methodAnalysisGaps(graph)
+            CLASS_ANALYSIS_GAP_IDENTITY -> classAnalysisGaps(graph, scan)
             SYNTHETIC_IDENTITY_IDENTITY -> syntheticIdentities(graph)
             DUPLICATE_CLASS_IDENTITY -> duplicateClasses(graph)
             TYPE_SUPERTYPES_IDENTITY -> typeRelations(graph, supertypes = true, scan)
@@ -58,6 +60,8 @@ internal object DerivedFactFamilies {
             ANALYSIS_SCOPE_IDENTITY -> if (graph.analysisCompleteness() == null) 0 else 1
             ANALYSIS_ARTIFACT_IDENTITY -> graph.analysisCompleteness()?.artifacts.orEmpty().size
             METHOD_ANALYSIS_GAP_IDENTITY -> graph.analysisCompleteness()?.methods.orEmpty().size
+            // At most one record per recorded class: every one is looked at, and only the exceptions are built.
+            CLASS_ANALYSIS_GAP_IDENTITY -> graph.analysisCompleteness()?.classes.orEmpty().size
             SYNTHETIC_IDENTITY_IDENTITY -> graph.syntheticIdentities().size
             DUPLICATE_CLASS_IDENTITY -> graph.analysisCompleteness()?.duplicateClasses.orEmpty().size
             // At most one record per type either table names, read off the type list without opening an entry. The
@@ -116,6 +120,26 @@ internal object DerivedFactFamilies {
                 sparse(identity, evidence.status.name, evidence.message)
             }
         return family(METHOD_ANALYSIS_GAP_IDENTITY, METHOD_ANALYSIS_GAP_ROLES, records)
+    }
+
+    /**
+     * The classes the evidence records with a status other than `ANALYZED`, as it records them, in class order. The
+     * status is the evidence's name for it, passed on unread. A class that is not listed is one the evidence records as
+     * analysed or does not record at all: this family does not say which. A graph without the evidence does not hold the
+     * definition (null); evidence that records no exception holds it with no record, which is another answer.
+     *
+     * One pass over the recorded classes, polling [scan] for each, so the caller's cancellation ends it; the poll
+     * charges no work. Only the exceptions are sorted: a graph of many analysed classes sorts none of them.
+     */
+    private fun classAnalysisGaps(graph: Graph, scan: MethodMetadataScanConsumer?): FactFamily? {
+        val evidence = graph.analysisCompleteness() ?: return null
+        val exceptions = ArrayList<Pair<String, String>>()
+        for ((className, recorded) in evidence.classes) {
+            scan?.inspect()
+            if (recorded.status != AnalysisStatus.ANALYZED) exceptions += className to recorded.status.name
+        }
+        val records = exceptions.sortedBy { it.first }.map { (className, status) -> record(className, status) }
+        return family(CLASS_ANALYSIS_GAP_IDENTITY, CLASS_ANALYSIS_GAP_ROLES, records)
     }
 
     /** One value per role of the definition, in role order; a null is a role the record does not have. */

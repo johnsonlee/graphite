@@ -10,6 +10,8 @@ private const val NAMESPACE_GRAPHITE = "graphite"
 
 private const val ROLE_CLASS = "class"
 
+private const val ROLE_STATUS = "status"
+
 /** The identity of `graphite:enum-declaration@1`. */
 internal val ENUM_DECLARATION_IDENTITY: FactIdentity =
     FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE).setName("enum-declaration").setVersion(1).build()
@@ -158,13 +160,32 @@ internal val METHOD_ANALYSIS_GAP_ROLES: List<FactRole> =
             .setIsKey(true)
             .build(),
         FactRole.newBuilder()
-            .setName("status")
+            .setName(ROLE_STATUS)
             .setType(FactType.FACT_TYPE_STRING)
             .setIsRequired(true)
             .build(),
         FactRole.newBuilder()
             .setName("message")
             .setType(FactType.FACT_TYPE_STRING)
+            .build())
+
+/** The identity of `graphite:class-analysis-gap@1`. */
+internal val CLASS_ANALYSIS_GAP_IDENTITY: FactIdentity =
+    FactIdentity.newBuilder().setNamespace(NAMESPACE_GRAPHITE).setName("class-analysis-gap").setVersion(1).build()
+
+/** The roles of `graphite:class-analysis-gap@1`, in order. */
+internal val CLASS_ANALYSIS_GAP_ROLES: List<FactRole> =
+    listOf(
+        FactRole.newBuilder()
+            .setName(ROLE_CLASS)
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRequired(true)
+            .setIsKey(true)
+            .build(),
+        FactRole.newBuilder()
+            .setName(ROLE_STATUS)
+            .setType(FactType.FACT_TYPE_STRING)
+            .setIsRequired(true)
             .build())
 
 /** The identity of `graphite:synthetic-identity@1`. */
@@ -311,7 +332,7 @@ internal val METHOD_BODY_GAP_ROLES: List<FactRole> =
             .setIsKey(true)
             .build(),
         FactRole.newBuilder()
-            .setName("status")
+            .setName(ROLE_STATUS)
             .setType(FactType.FACT_TYPE_STRING)
             .setIsRequired(true)
             .build(),
@@ -406,6 +427,7 @@ internal val DERIVED_IDENTITIES: Set<FactIdentity> =
         ARTIFACT_DEPENDENCY_IDENTITY,
         ANALYSIS_SCOPE_IDENTITY,
         METHOD_ANALYSIS_GAP_IDENTITY,
+        CLASS_ANALYSIS_GAP_IDENTITY,
         SYNTHETIC_IDENTITY_IDENTITY,
         DUPLICATE_CLASS_IDENTITY,
         ANALYSIS_ARTIFACT_IDENTITY,
@@ -432,6 +454,7 @@ internal val DEFINITION_ROLES: Map<FactIdentity, List<FactRole>> =
         ARTIFACT_DEPENDENCY_IDENTITY to ARTIFACT_DEPENDENCY_ROLES,
         ANALYSIS_SCOPE_IDENTITY to ANALYSIS_SCOPE_ROLES,
         METHOD_ANALYSIS_GAP_IDENTITY to METHOD_ANALYSIS_GAP_ROLES,
+        CLASS_ANALYSIS_GAP_IDENTITY to CLASS_ANALYSIS_GAP_ROLES,
         SYNTHETIC_IDENTITY_IDENTITY to SYNTHETIC_IDENTITY_ROLES,
         DUPLICATE_CLASS_IDENTITY to DUPLICATE_CLASS_ROLES,
         ANALYSIS_ARTIFACT_IDENTITY to ANALYSIS_ARTIFACT_ROLES,

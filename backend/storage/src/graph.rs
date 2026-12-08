@@ -1384,6 +1384,7 @@ impl Graph {
         } else if id == crate::facts::ANALYSIS_SCOPE
             || id == crate::facts::ANALYSIS_ARTIFACT
             || id == crate::facts::METHOD_ANALYSIS_GAP
+            || id == crate::facts::CLASS_ANALYSIS_GAP
             || id == crate::facts::METHOD_BODY_GAP
             || id == crate::facts::DUPLICATE_CLASS
         {
@@ -1403,6 +1404,9 @@ impl Graph {
                     evidence.methods.len()
                 }
                 Some(evidence) if id == crate::facts::ANALYSIS_ARTIFACT => evidence.artifacts.len(),
+                // The listed classes are among the recorded ones: every recorded class is
+                // looked at, and a record is built for each that is not ANALYZED.
+                Some(evidence) if id == crate::facts::CLASS_ANALYSIS_GAP => evidence.classes.len(),
                 Some(evidence) if id == crate::facts::DUPLICATE_CLASS => {
                     evidence.duplicate_classes.count
                 }
@@ -1561,6 +1565,23 @@ impl Graph {
                     },
                 ))
             };
+            return Ok(Some(std::borrow::Cow::Owned(family)));
+        }
+        if id == crate::facts::CLASS_ANALYSIS_GAP {
+            // The classes the evidence records as anything but ANALYZED, from the evidence the
+            // status questions already read. A graph without the evidence does not hold the
+            // definition, which is another answer than evidence that records no exception (the
+            // definition with no record, under unknown coverage). Evidence that is bound and
+            // does not read is an error.
+            let Some(index) = self.completeness().map_err(crate::facts::FactError)? else {
+                return Ok(None);
+            };
+            let classes = index.evidence.classes.iter();
+            let family = crate::facts::class_analysis_gap_family(
+                classes
+                    .filter(|(_, (_, status))| *status != crate::completeness::ANALYZED)
+                    .map(|(class, (_, status))| (class.as_str(), *status)),
+            );
             return Ok(Some(std::borrow::Cow::Owned(family)));
         }
         if id == crate::facts::METHOD_BODY_GAP {

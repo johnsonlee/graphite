@@ -227,6 +227,30 @@ pub(crate) fn method_analysis_gap_family<'a>(
     derived(METHOD_ANALYSIS_GAP, method_analysis_gap_roles(), records)
 }
 
+/// The classes the completeness evidence records with a status other than `ANALYZED`, as it
+/// records them: `(class, status)`, in class order. The caller passes only those; the status
+/// is the evidence's name for it and is passed on unread.
+pub(crate) fn class_analysis_gap_family<'a>(
+    classes: impl Iterator<Item = (&'a str, &'a str)>,
+) -> FactFamily {
+    let mut classes: Vec<_> = classes.collect();
+    classes.sort_unstable_by_key(|(class, _)| utf16(class));
+    let records = classes
+        .into_iter()
+        .map(|(class, status)| FactRecord {
+            fields: vec![
+                field(0, Value::StringValue(class.into())),
+                field(1, Value::StringValue(status.into())),
+            ],
+        })
+        .collect();
+    derived(
+        super::CLASS_ANALYSIS_GAP,
+        super::class_analysis_gap_roles(),
+        records,
+    )
+}
+
 /// The known method-body gaps of the domain a graph's producer statement names: `(identity,
 /// status)` of each listed method the caller has shown to be in that domain, in identity order.
 /// The caller builds this only for a graph that answers the statement, so the family's coverage

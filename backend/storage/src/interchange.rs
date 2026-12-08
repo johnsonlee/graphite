@@ -1232,6 +1232,69 @@ mod tests {
         }
     }
 
+    /// `graphite:class-analysis-gap@1` on what this importer writes for a build that skipped an
+    /// artifact it could not parse, as the JavaScript frontend records one: the failed module is
+    /// a record with its status, the analysed one is not listed. Three answers are kept apart:
+    /// no evidence (the definition is not held), evidence without an exception (held, with no
+    /// record) and the exceptions.
+    #[test]
+    fn a_class_recorded_as_not_analysed_is_listed_and_no_evidence_is_not_an_empty_list() {
+        use crate::facts::wire::fact_value::Value::StringValue;
+        let tmp = Temp::new();
+        let identity = crate::facts::wire::FactIdentity {
+            namespace: "graphite".to_owned(),
+            name: "class-analysis-gap".to_owned(),
+            version: 1,
+        };
+        let load = |name: &str, completeness: Option<serde_json::Value>| {
+            let dir = tmp.0.join(name);
+            let mut input = json!({"version": 1, "methods": [], "nodes": [], "edges": []});
+            if let Some(completeness) = completeness {
+                input["completeness"] = completeness;
+            }
+            import_json(input.to_string().as_bytes(), &dir).unwrap();
+            Graph::load(&dir).unwrap()
+        };
+        let skipped = load(
+            "skipped",
+            Some(json!({"classes": [
+                {"className": "ok.js", "status": "ANALYZED"},
+                {"className": "broken.js", "status": "RESOLUTION_FAILED"},
+            ]})),
+        );
+        let family = skipped.fact_family(&identity).unwrap().unwrap();
+        assert_eq!(family.coverage, 0, "coverage stays unknown");
+        let rows: Vec<Vec<String>> = family
+            .records
+            .iter()
+            .map(|record| {
+                record
+                    .fields
+                    .iter()
+                    .map(|field| match field.value.as_ref().unwrap().value.clone() {
+                        Some(StringValue(text)) => text,
+                        other => panic!("expected text, got {other:?}"),
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(rows, [["broken.js", "RESOLUTION_FAILED"]]);
+        // The charge made before building covers every recorded class, each of which is looked at.
+        assert_eq!(skipped.derived_fact_records(&identity), Some(2));
+
+        let analysed = load(
+            "analysed",
+            Some(json!({"classes": [{"className": "ok.js", "status": "ANALYZED"}]})),
+        );
+        let family = analysed.fact_family(&identity).unwrap().unwrap();
+        assert!(family.records.is_empty());
+        assert_eq!(family.coverage, 0);
+
+        let unrecorded = load("unrecorded", None);
+        assert!(unrecorded.fact_family(&identity).unwrap().is_none());
+        assert_eq!(unrecorded.derived_fact_records(&identity), Some(0));
+    }
+
     /// The two hierarchy tables as `facts()` reads them, on what this importer writes for a
     /// document that names a type with a supertype, a type with an explicit empty list, a type
     /// twice and a supertype twice. Nothing is normalized between the cases: the declaration is a

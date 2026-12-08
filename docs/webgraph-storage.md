@@ -390,10 +390,11 @@ the Apple frontend and the jar are installed as a pair, and a newer frontend wit
 import instead of saving a graph without the records. A build that reads no call writes the version-1 stream
 every importer reads.
 
-Eleven definitions are not stored: a reader derives them from what the graph already holds, and their identities
+Twelve definitions are not stored: a reader derives them from what the graph already holds, and their identities
 and roles are stated once in `backend/storage/schema/fact-definitions.txt` and generated for both readers:
 `graphite:enum-declaration@1`, `graphite:class-origin@1`, `graphite:artifact-dependency@1`,
-`graphite:analysis-scope@1`, `graphite:method-analysis-gap@1`, `graphite:synthetic-identity@1`,
+`graphite:analysis-scope@1`, `graphite:method-analysis-gap@1`, `graphite:class-analysis-gap@1`,
+`graphite:synthetic-identity@1`,
 `graphite:duplicate-class@1`, `graphite:analysis-artifact@1`, `graphite:type-supertypes@1`,
 `graphite:type-subtypes@1` and `graphite:method-body-gap@1`. A stored family cannot use these identities. Only
 an attested method-body-gap inventory declares complete coverage.

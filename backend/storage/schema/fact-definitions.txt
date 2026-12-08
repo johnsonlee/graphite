@@ -78,6 +78,20 @@ role method string required key
 role status string required
 role message string
 
+# The classes the completeness evidence records with a status other than ANALYZED, as it records
+# them: the class's name (for JavaScript, a module's path) and the status by its name
+# (EXCLUDED_BY_SCOPE, NOT_EXPANDED, RESOLUTION_FAILED). `analysisStatus(x)` answers the same
+# status for a class some call names as its callee; a class no call names (an artifact that did
+# not parse, whose calls are dispatch gaps) is on record only here. These are the exceptions the
+# producer listed, within the scope `analysis-scope` states: a class that is not listed is one the
+# evidence records as ANALYZED or does not record at all, and this family does not say which. A
+# graph without the evidence does not hold this definition. A graph whose evidence records no
+# such class holds it with no record, which says nothing of classes the producer did not load:
+# the coverage stays unknown.
+definition graphite class-analysis-gap 1
+role class string required key
+role status string required
+
 # The stable identities a graph recorded for compiler-numbered synthetic members: its
 # metadata's synthetic identities, as `Graph.syntheticIdentity` answers them. `member` is the
 # producer's key, exactly as stored: a class name or a method signature without its return type,

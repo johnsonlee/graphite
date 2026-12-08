@@ -339,6 +339,13 @@ What the statuses mean for compiled JavaScript:
 | A callee that is a JavaScript library binding (`JSON.stringify`, `Array.prototype.map`) | nothing: its owner is not a class of the build | `EXTERNAL` |
 | A callee outside the artifacts (`node_modules`, an unresolved import) or a value nothing binds (a callback parameter, a computed member) | call site `DISPATCH_UNRESOLVED` | `dispatchGap`: `DISPATCH_UNRESOLVED`; `analysisStatus`: `EXTERNAL` |
 
+An artifact that does not parse is the callee class of no call, so `analysisStatus` never names
+it. The class record is read with `facts('graphite', 'class-analysis-gap', 1)`: one record per
+class the evidence records as anything but `ANALYZED`, with its status as recorded, for every
+frontend. It is the evidence's exceptions and no more. A graph without evidence does not hold the
+definition (`ABSENT`); evidence that records no such class answers an empty list under unknown
+coverage, which says nothing of classes the build never loaded.
+
 The gap set is exactly the calls whose `CALL` edge is `isDynamic`. A call the TypeScript checker
 resolves to a body is not a gap, and that resolution is static: JavaScript can rebind a function
 at run time, and the frontend follows only the bindings it can see. `ABSTRACT`, `NATIVE`,

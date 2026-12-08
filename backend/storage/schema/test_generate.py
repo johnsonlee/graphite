@@ -444,6 +444,7 @@ class FactDefinitions(unittest.TestCase):
         for constant, name in (("ENUM_DECLARATION", "enum-declaration"), ("CLASS_ORIGIN", "class-origin"),
                                ("ARTIFACT_DEPENDENCY", "artifact-dependency"), ("ANALYSIS_SCOPE", "analysis-scope"),
                                ("METHOD_ANALYSIS_GAP", "method-analysis-gap"),
+                               ("CLASS_ANALYSIS_GAP", "class-analysis-gap"),
                                ("SYNTHETIC_IDENTITY", "synthetic-identity"),
                                ("DUPLICATE_CLASS", "duplicate-class"),
                                ("ANALYSIS_ARTIFACT", "analysis-artifact"),
@@ -456,13 +457,14 @@ class FactDefinitions(unittest.TestCase):
                           f'.setName("{name}").setVersion(1).build()', kotlin)
         self.assertIn('private const val NAMESPACE_GRAPHITE = "graphite"\n', kotlin)
         # Three kinds of definition, each in exactly one place. What a reader derives and answers as a family:
-        self.assertIn("pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; 11] = "
+        self.assertIn("pub(crate) const DERIVED_DEFINITIONS: [Identity<'static>; 12] = "
                       "[ENUM_DECLARATION, CLASS_ORIGIN, ARTIFACT_DEPENDENCY, ANALYSIS_SCOPE, METHOD_ANALYSIS_GAP, "
-                      "SYNTHETIC_IDENTITY, DUPLICATE_CLASS, ANALYSIS_ARTIFACT, TYPE_SUPERTYPES, TYPE_SUBTYPES, "
-                      "METHOD_BODY_GAP];", rust)
+                      "CLASS_ANALYSIS_GAP, SYNTHETIC_IDENTITY, DUPLICATE_CLASS, ANALYSIS_ARTIFACT, TYPE_SUPERTYPES, "
+                      "TYPE_SUBTYPES, METHOD_BODY_GAP];", rust)
         self.assertIn("DERIVED_IDENTITIES: Set<FactIdentity> =\n    setOf(\n        ENUM_DECLARATION_IDENTITY,\n"
                       "        CLASS_ORIGIN_IDENTITY,\n        ARTIFACT_DEPENDENCY_IDENTITY,\n"
-                      "        ANALYSIS_SCOPE_IDENTITY,\n        METHOD_ANALYSIS_GAP_IDENTITY,\n        SYNTHETIC_IDENTITY_IDENTITY,\n"
+                      "        ANALYSIS_SCOPE_IDENTITY,\n        METHOD_ANALYSIS_GAP_IDENTITY,\n"
+                      "        CLASS_ANALYSIS_GAP_IDENTITY,\n        SYNTHETIC_IDENTITY_IDENTITY,\n"
                       "        DUPLICATE_CLASS_IDENTITY,\n        ANALYSIS_ARTIFACT_IDENTITY,\n"
                       "        TYPE_SUPERTYPES_IDENTITY,\n        TYPE_SUBTYPES_IDENTITY,\n"
                       "        METHOD_BODY_GAP_IDENTITY)", kotlin)
@@ -487,6 +489,8 @@ class FactDefinitions(unittest.TestCase):
                     ("dependency_roots", "String", "STRING", strings),
                     ("method", "String", "STRING", key), ("status", "String", "STRING", required),
                     ("message", "String", "STRING", set()),
+                    # The class exceptions: the class as the key and its recorded status.
+                    ("class", "String", "STRING", key), ("status", "String", "STRING", required),
                     ("member", "String", "STRING", key), ("identity", "String", "STRING", required),
                     ("class", "String", "STRING", key), ("sources", "String", "STRING", strings),
                     ("class_origin", "RecordRef", "RECORD_REF", set()),
@@ -513,8 +517,9 @@ class FactDefinitions(unittest.TestCase):
         self.assertEqual(len(kotlin_roles), len(expected))
         for (name, rust_type, kotlin_type, flags), in_rust, in_kotlin in zip(expected, rust_roles, kotlin_roles):
             self.assertIn(f'name: "{name}".into(),\n            r#type: wire::FactType::{rust_type} as i32,', in_rust)
-            # A role name three or more definitions share (`class`) is spelled once in the Kotlin file and referred to.
-            spelled = "ROLE_CLASS" if name == "class" else f'"{name}"'
+            # A role name three or more definitions share (`class`, `status`) is spelled once in the Kotlin file and
+            # referred to.
+            spelled = f"ROLE_{name.upper()}" if name in ("class", "status") else f'"{name}"'
             self.assertIn(f".setName({spelled})\n            .setType(FactType.FACT_TYPE_{kotlin_type})", in_kotlin)
             for flag in generate.FACT_FLAGS:
                 self.assertIn(f"is_{flag}: {str(flag in flags).lower()},", in_rust)
