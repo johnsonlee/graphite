@@ -353,11 +353,6 @@ private fun checkInterrupted() {
 
 /** Keep the generated protobuf decoder, which refills its stream buffer in bounded chunks. */
 private class InterruptibleFactInput(bytes: ByteArray) : ByteArrayInputStream(bytes) {
-    override fun read(): Int {
-        checkInterrupted()
-        return super.read()
-    }
-
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         checkInterrupted()
         return super.read(buffer, offset, length)

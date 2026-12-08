@@ -286,6 +286,25 @@ class FactInventoriesTest {
     }
 
     @Test
+    fun `an interrupted inventory check can be retried`() {
+        val expected = inventory(requests())
+        val bytes = expected.toByteArray()
+        val reader = Thread.currentThread()
+        try {
+            assertFailsWith<InterruptedException> {
+                FactInventories.parse(bytes) {
+                    reader.interrupt()
+                    true
+                }
+            }
+            assertTrue(reader.isInterrupted)
+        } finally {
+            Thread.interrupted()
+        }
+        assertEquals(expected, FactInventories.parse(bytes) { true })
+    }
+
+    @Test
     fun `a field the contract does not define is refused wherever it sits, and survives the node shift to be seen`() {
         val unknown = UnknownFieldSet.newBuilder().addField(99, UnknownFieldSet.Field.newBuilder().addVarint(1).build()).build()
         val inList = FactList.newBuilder().addValues(int32(1)).setUnknownFields(unknown).build()
