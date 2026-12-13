@@ -40,16 +40,22 @@ pub(super) fn select(executor: &Executor, identity: &FactIdentity) -> CypherResu
                 for record in &family.records {
                     executor.tick()?;
                     let mut values = IndexMap::with_capacity(record.fields.len());
+                    let mut key = Vec::new();
                     for field in &record.fields {
                         let role = &family.roles[field.role as usize];
                         let wire = field.value.as_ref().unwrap();
                         let projected = match targets.get(&field.role) {
                             Some(target) => reference(executor, index as SourceIdx, target, wire)?,
-                            None => value(executor, index as SourceIdx, wire)?,
+                            None => {
+                                let tokens = role
+                                    .is_key
+                                    .then(|| key_member(&mut key, identity, &role.name));
+                                value(executor, index as SourceIdx, wire, tokens)?
+                            }
                         };
                         values.insert(role.name.clone(), projected);
                     }
-                    records.push(Value::map(values));
+                    records.push(Value::fact_map(values, key));
                 }
                 // Storage refuses a coverage the contract does not name.
                 if family.coverage == FactCoverage::Complete as i32 {
@@ -201,8 +207,8 @@ fn reference_targets(
 
 /// A record reference as a query sees it: the definition it refers to and the key of the
 /// record, by the target's key role names, `{target: {namespace, name, version}, key: {...}}`.
-/// A join compares `key` with the target's own roles, in the same graph; the target is named
-/// so that what was joined to is on the row. A repeated role holds a list of them.
+/// Join within a graph using factKey() on the key map and target record. A repeated
+/// role holds a list of references.
 fn reference(
     executor: &Executor,
     source: SourceIdx,
@@ -219,9 +225,11 @@ fn reference(
         )),
         WireValue::RecordRefValue(record) => {
             let mut key = IndexMap::with_capacity(record.key.len());
+            let mut tokens = Vec::new();
             for (name, member) in target.key.iter().zip(&record.key) {
                 // A key member that is a node is a node of the graph that holds the record.
-                key.insert(name.clone(), value(executor, source, member)?);
+                let tokens = key_member(&mut tokens, &target.identity, name);
+                key.insert(name.clone(), value(executor, source, member, Some(tokens))?);
             }
             let identity = &target.identity;
             Ok(Value::map(IndexMap::from([
@@ -233,7 +241,7 @@ fn reference(
                         ("version".into(), Value::Int(i64::from(identity.version))),
                     ])),
                 ),
-                ("key".into(), Value::map(key)),
+                ("key".into(), Value::fact_map(key, tokens)),
             ])))
         }
         // The one null the contract names, in an optional reference role.
@@ -261,8 +269,71 @@ fn check_definition(
     Ok(())
 }
 
-fn value(executor: &Executor, source: SourceIdx, wire: &FactValue) -> CypherResult<Value> {
+// Storage validates field order and complete keys. The record and the reference
+// both visit key members in definition order. No header means an unkeyed family.
+fn key_member<'a>(
+    tokens: &'a mut Vec<Value>,
+    family: &FactIdentity,
+    name: &str,
+) -> &'a mut Vec<Value> {
+    if tokens.is_empty() {
+        tokens.extend([
+            Value::str("fk1"),
+            Value::str(family.namespace.as_str()),
+            Value::str(family.name.as_str()),
+            Value::str(family.version.to_string()),
+        ]);
+    }
+    tokens.push(Value::str(name));
+    tokens
+}
+
+// One token per string, never delimiter concatenation. Container counts frame
+// their children, appended during the existing checked walk of the wire value.
+fn key_tokens(tokens: &mut Vec<Value>, graph: &str, wire: &WireValue) {
+    let text = |s: &str| Value::str(s);
+    match wire {
+        WireValue::NullValue(_) => tokens.push(text("null")),
+        WireValue::BoolValue(v) => tokens.extend([text("bool"), Value::str(v.to_string())]),
+        WireValue::Int32Value(v) => tokens.extend([text("i32"), Value::str(v.to_string())]),
+        WireValue::Int64Value(v) => tokens.extend([text("i64"), Value::str(v.to_string())]),
+        WireValue::Float32Value(v) => {
+            tokens.extend([text("f32"), Value::str(format!("{:08x}", v.to_bits()))])
+        }
+        WireValue::Float64Value(v) => {
+            tokens.extend([text("f64"), Value::str(format!("{:016x}", v.to_bits()))])
+        }
+        WireValue::StringValue(v) => tokens.extend([text("str"), text(v)]),
+        WireValue::NodeValue(v) => {
+            tokens.extend([text("node"), text(graph), Value::str(v.to_string())])
+        }
+        WireValue::EnumRefValue(v) => {
+            tokens.extend([text("enum"), text(&v.enum_class), text(&v.enum_name)])
+        }
+        WireValue::ListValue(v) => {
+            tokens.extend([text("list"), Value::str(v.values.len().to_string())])
+        }
+        WireValue::MapValue(v) => {
+            tokens.extend([text("map"), Value::str(v.entries.len().to_string())])
+        }
+        WireValue::RecordRefValue(_) => unreachable!("a reference cannot be a key member"),
+    }
+}
+
+fn value(
+    executor: &Executor,
+    source: SourceIdx,
+    wire: &FactValue,
+    mut key: Option<&mut Vec<Value>>,
+) -> CypherResult<Value> {
     executor.tick()?;
+    if let Some(tokens) = key.as_deref_mut() {
+        key_tokens(
+            tokens,
+            &executor.sources[source as usize].id,
+            wire.value.as_ref().unwrap(),
+        );
+    }
     // Storage validates all wire oneofs and fields before returning the family.
     Ok(match wire.value.as_ref().unwrap() {
         WireValue::NullValue(_) => Value::Null,
@@ -283,16 +354,24 @@ fn value(executor: &Executor, source: SourceIdx, wire: &FactValue) -> CypherResu
         WireValue::ListValue(list) => Value::list(
             list.values
                 .iter()
-                .map(|v| value(executor, source, v))
+                .map(|v| value(executor, source, v, key.as_deref_mut()))
                 .collect::<CypherResult<_>>()?,
         ),
         WireValue::MapValue(map) => Value::map(
             map.entries
                 .iter()
                 .map(|entry| {
+                    if let Some(tokens) = key.as_deref_mut() {
+                        tokens.push(Value::str(entry.name.as_str()));
+                    }
                     Ok((
                         entry.name.clone(),
-                        value(executor, source, entry.value.as_ref().unwrap())?,
+                        value(
+                            executor,
+                            source,
+                            entry.value.as_ref().unwrap(),
+                            key.as_deref_mut(),
+                        )?,
                     ))
                 })
                 .collect::<CypherResult<_>>()?,

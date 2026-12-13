@@ -17,6 +17,54 @@ import java.util.IdentityHashMap
 
 internal const val FUNCTION_FACTS = "facts"
 
+internal fun factKey(args: List<Any?>): List<String>? {
+    if (args.size != 1) throw CypherException("factKey() expects one facts() record or reference key map")
+    return when (val row = args.single()) {
+        null -> null
+        is FactRecordMap -> row.tokens.ifEmpty { null }
+        else -> throw CypherException("factKey() expects one facts() record or reference key map")
+    }
+}
+
+/** Only the explicit accessor sees the key. The map entries keep their ordinary Cypher values. */
+private class FactRecordMap : LinkedHashMap<String, Any?>() {
+    val tokens = ArrayList<String>()
+
+    fun member(family: FactIdentity, role: String): MutableList<String> {
+        if (tokens.isEmpty()) {
+            tokens.add("fk1")
+            tokens.add(family.namespace)
+            tokens.add(family.name)
+            tokens.add(family.version.toUInt().toString())
+        }
+        tokens.add(role)
+        return tokens
+    }
+}
+
+private const val HEX32 = 8
+private const val HEX64 = 16
+
+// Same token stream as Rust fact_rows.rs. Children follow their container count in wire order.
+private fun MutableList<String>.appendKey(graph: String, wire: FactValue) {
+    when (wire.valueCase) {
+        FactValue.ValueCase.NULL_VALUE -> add("null")
+        FactValue.ValueCase.BOOL_VALUE -> addAll(listOf("bool", wire.boolValue.toString()))
+        FactValue.ValueCase.INT32_VALUE -> addAll(listOf("i32", wire.int32Value.toString()))
+        FactValue.ValueCase.INT64_VALUE -> addAll(listOf("i64", wire.int64Value.toString()))
+        FactValue.ValueCase.FLOAT32_VALUE ->
+            addAll(listOf("f32", Integer.toHexString(wire.float32Value.toRawBits()).padStart(HEX32, '0')))
+        FactValue.ValueCase.FLOAT64_VALUE ->
+            addAll(listOf("f64", java.lang.Long.toHexString(wire.float64Value.toRawBits()).padStart(HEX64, '0')))
+        FactValue.ValueCase.STRING_VALUE -> addAll(listOf("str", wire.stringValue))
+        FactValue.ValueCase.NODE_VALUE -> addAll(listOf("node", graph, wire.nodeValue.toUInt().toString()))
+        FactValue.ValueCase.ENUM_REF_VALUE -> addAll(listOf("enum", wire.enumRefValue.enumClass, wire.enumRefValue.enumName))
+        FactValue.ValueCase.LIST_VALUE -> addAll(listOf("list", wire.listValue.valuesCount.toString()))
+        FactValue.ValueCase.MAP_VALUE -> addAll(listOf("map", wire.mapValue.entriesCount.toString()))
+        else -> error("Invalid key member in a validated fact inventory")
+    }
+}
+
 /**
  * `facts(namespace, name, version)`: what each graph the query selected holds of one fact definition, as a list a query
  * unwinds with the operators it already has. There is one map per selected graph, in the order the graphs were selected:
@@ -82,13 +130,13 @@ internal class FactRows(private val sources: List<CypherGraph>, private val qual
         checkCancelled: (() -> Unit)?
     ): Map<String, Any?> {
         checkCancelled?.invoke()
-        val roles = LinkedHashMap<String, Any?>()
+        val roles = FactRecordMap()
         for (field in record.fieldsList) {
             val role = family.getRoles(field.role)
             val referred = keys[field.role]
             roles[role.name] =
                 if (referred != null) referenceTo(source, role.target, referred, field.value, checkCancelled)
-                else value(source, field.value, checkCancelled)
+                else value(source, field.value, checkCancelled, if (role.isKey) roles.member(family.identity, role.name) else null)
         }
         return roles
     }
@@ -99,9 +147,8 @@ internal class FactRows(private val sources: List<CypherGraph>, private val qual
 
     /**
      * A record reference as a query sees it: the definition it refers to and the key of the record by the target's key role
-     * names, `{target: {namespace, name, version}, key: {...}}`; a repeated role holds a list of them. A join compares `key`
-     * with the target's own roles in the same graph, and the target is on the row so that what was joined to can be read
-     * off it.
+     * names, `{target: {namespace, name, version}, key: {...}}`; a repeated role holds a list of them. Use factKey() on
+     * the key map and target record to join within the same graph.
      */
     private fun referenceTo(
         source: CypherGraph,
@@ -118,8 +165,10 @@ internal class FactRows(private val sources: List<CypherGraph>, private val qual
                     "target" to
                         linkedMapOf("namespace" to target.namespace, "name" to target.name, "version" to target.version.toUInt().toLong()),
                     "key" to
-                        keys.zip(value.recordRefValue.keyList).associateTo(LinkedHashMap()) { (name, member) ->
-                            name to value(source, member, checkCancelled)
+                        FactRecordMap().apply {
+                            keys.forEachIndexed { index, name ->
+                                put(name, value(source, value.recordRefValue.getKey(index), checkCancelled, member(target, name)))
+                            }
                         })
             // The one null the contract names, in an optional reference role.
             else -> null
@@ -211,8 +260,14 @@ internal class FactRows(private val sources: List<CypherGraph>, private val qual
         }
     }
 
-    private fun value(source: CypherGraph, value: FactValue, checkCancelled: (() -> Unit)?): Any? {
+    private fun value(
+        source: CypherGraph,
+        value: FactValue,
+        checkCancelled: (() -> Unit)?,
+        key: MutableList<String>?
+    ): Any? {
         checkCancelled?.invoke()
+        key?.appendKey(source.id, value)
         return when (value.valueCase) {
             FactValue.ValueCase.BOOL_VALUE -> value.boolValue
             FactValue.ValueCase.INT32_VALUE -> value.int32Value.toLong()
@@ -223,9 +278,12 @@ internal class FactRows(private val sources: List<CypherGraph>, private val qual
             FactValue.ValueCase.ENUM_REF_VALUE ->
                 linkedMapOf("enumClass" to value.enumRefValue.enumClass, "enumName" to value.enumRefValue.enumName)
             FactValue.ValueCase.NODE_VALUE -> node(source, value.nodeValue)
-            FactValue.ValueCase.LIST_VALUE -> value.listValue.valuesList.map { value(source, it, checkCancelled) }
+            FactValue.ValueCase.LIST_VALUE -> value.listValue.valuesList.map { value(source, it, checkCancelled, key) }
             FactValue.ValueCase.MAP_VALUE ->
-                value.mapValue.entriesList.associateTo(LinkedHashMap()) { it.name to value(source, it.value, checkCancelled) }
+                value.mapValue.entriesList.associateTo(LinkedHashMap()) {
+                    key?.add(it.name)
+                    it.name to value(source, it.value, checkCancelled, key)
+                }
             // Null: the inventory's check lets no unset value through.
             else -> null
         }

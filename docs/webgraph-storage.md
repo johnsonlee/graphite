@@ -508,9 +508,50 @@ the target has a key, and a reference role is not itself a key.
   it found the record it names in the same graph. `graphite:duplicate-class@1.class_origin` is the one such
   role; it is always omitted, never null, when the evidence does not bind the two records.
 - **Projection.** `facts()` reads a reference as `{target: {namespace, name, version}, key: {<key role>:
-  value, ...}}`, and a repeated role as a list of them. A join compares `key` with the target's own roles in
-  the same graph (`o.class = d.class_origin.key.class`), and the target on the row says what was joined to. A
-  node in a key is a node of the map's own graph.
+  value, ...}}`, and a repeated role as a list of them. A node in a key belongs to the map's own graph.
+
+#### Joining fact records
+
+Use `factKey(record)` on the target and `factKey(reference.key)` on the reference's **whole key map**.
+For a repeated reference, unwind it first. Keep the graph IDs alongside the keys and compare them explicitly.
+For example, migrate `o.class = d.class_origin.key.class` to the following join.
+
+```cypher
+UNWIND facts('graphite', 'duplicate-class', 1) AS g UNWIND g.records AS d
+UNWIND facts('graphite', 'class-origin', 1) AS og UNWIND og.records AS o
+WITH g.graphId AS source, og.graphId AS target, d.class AS name, o.origin AS origin,
+     factKey(d.class_origin.key) AS wanted, factKey(o) AS candidate
+WHERE source = target AND wanted = candidate
+RETURN name, origin
+```
+
+Compute both keys **before** projecting individual fields, reconstructing maps, using `DISTINCT`, or
+grouping. Pass the returned lists through aliases, equality, deduplication and grouping as ordinary Cypher
+values. Existing role projections keep their original shapes and numeric comparisons. For example, both
+Int32(1) and Int64(1) still compare equal to `1`. A scalar comparison can therefore join extra records,
+and deduplicating the scalars first can discard the intended target. Previously saved graphs need no rewrite.
+
+`factKey` accepts one argument. Null (including a missing optional link) and records of unkeyed families
+return null. Other inputs, including a scalar, the outer reference object and a user-built map, are errors.
+A key identifies a record within one graph. Only node members encode the graph ID, so the same non-node
+key can occur in several graphs.
+
+The result is a flat list of string tokens beginning with `fk1`, namespace, family name and unsigned
+decimal version. Each key role contributes its name followed by a tagged value in definition order.
+Each string occupies one token, including empty strings. There is no delimiter escaping.
+
+| Tag | Following tokens |
+| --- | --- |
+| `i32`, `i64` | Signed decimal integer |
+| `f32`, `f64` | Raw IEEE bits as 8 or 16 lowercase hex digits, preserving zero signs and NaN payloads |
+| `bool`, `str` | `true` or `false`, or the original string, respectively |
+| `enum` | Enum class and name |
+| `node` | Graph ID and unsigned decimal graph-local node ID |
+| `list` | Decimal count followed by each tagged value in order |
+| `map` | Decimal count followed by each entry name and tagged value in stored order |
+| `null` | No payload. Only nested nulls can occur in a key |
+
+#### Other saved graph files
 
 Current builds always write `graph.resources`, including a valid zero-entry store when no supported text resources
 exist. Its absence therefore identifies a graph produced without resource persistence (for example by a legacy CLI),

@@ -2,11 +2,17 @@ package io.johnsonlee.graphite.webgraph
 
 import io.johnsonlee.graphite.core.IntConstant
 import io.johnsonlee.graphite.core.NodeId
+import io.johnsonlee.graphite.cypher.CypherException
+import io.johnsonlee.graphite.cypher.CypherExecutionBudget
+import io.johnsonlee.graphite.cypher.CypherExecutor
 import io.johnsonlee.graphite.graph.DefaultGraph
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.ir.CheckedFactInventorySource
 import io.johnsonlee.graphite.ir.FACT_CONTRACT_VERSION
 import io.johnsonlee.graphite.ir.FACT_REFERENCE_CONTRACT_VERSION
+import io.johnsonlee.graphite.ir.IR_EXTENDED_SCHEMA_VERSION
+import io.johnsonlee.graphite.ir.IrReader
+import io.johnsonlee.graphite.ir.v1.Chunk
 import io.johnsonlee.graphite.ir.v1.FactCoverage
 import io.johnsonlee.graphite.ir.v1.FactEntry
 import io.johnsonlee.graphite.ir.v1.FactEnumRef
@@ -22,12 +28,16 @@ import io.johnsonlee.graphite.ir.v1.FactRecordRef
 import io.johnsonlee.graphite.ir.v1.FactRole
 import io.johnsonlee.graphite.ir.v1.FactType
 import io.johnsonlee.graphite.ir.v1.FactValue
+import io.johnsonlee.graphite.ir.v1.Header
+import io.johnsonlee.graphite.ir.v1.Trailer
+import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 /**
  * The graphs under `backend/storage/fixtures/facts-graph*`, which this writer saved and the Rust reader's tests open
@@ -146,7 +156,105 @@ class FactGraphFixtureTest {
             .setContractVersion(FACT_REFERENCE_CONTRACT_VERSION)
             .addFamilies(orders)
             .addFamilies(shipments)
+            .addAllFamilies(keyFamilies())
             .build()
+    }
+
+    // Each reference must find just its own tag, including when Cypher displays the same value for several keys.
+    private fun keyFamilies(): List<FactFamily> {
+        val target = identity("probe", "target")
+        val targets = FactFamily.newBuilder().setIdentity(target)
+            .addRoles(role("key", FactType.FACT_TYPE_VALUE) { isRequired = true; isKey = true })
+            .addRoles(role("tag", FactType.FACT_TYPE_STRING) { isRequired = true })
+        val sources = FactFamily.newBuilder().setIdentity(identity("probe", "source")).addDependencies(target)
+            .addRoles(role("link", FactType.FACT_TYPE_RECORD_REF) { this.target = target; isRequired = true })
+            .addRoles(role("tag", FactType.FACT_TYPE_STRING) { isRequired = true })
+        val map = FactMap.newBuilder()
+            .addEntries(FactEntry.newBuilder().setName("a").setValue(value { int32Value = 1 }))
+            .addEntries(FactEntry.newBuilder().setName("b").setValue(value { int64Value = 1 })).build()
+        val enumeration = FactEnumRef.newBuilder().setEnumClass("shop.Method").setEnumName("applePay").build()
+        val shaped = FactMap.newBuilder()
+            .addEntries(FactEntry.newBuilder().setName("enumClass").setValue(value { stringValue = enumeration.enumClass }))
+            .addEntries(FactEntry.newBuilder().setName("enumName").setValue(value { stringValue = enumeration.enumName })).build()
+        val missing = value { nullValue = FactNull.FACT_NULL }
+        val flag = value { boolValue = true }
+        val keys = listOf(
+            value { int32Value = 1 }, value { int64Value = 1 },
+            value { float32Value = 1f }, value { float64Value = 1.0 },
+            value { float64Value = 0.0 }, value { float64Value = -0.0 },
+            value { float32Value = Float.fromBits(0x7fc00001) }, value { float32Value = Float.fromBits(0x7fc00002) },
+            list(value { mapValue = map }),
+            list(value { mapValue = FactMap.newBuilder().addAllEntries(map.entriesList.reversed()).build() }),
+            list(missing, flag), list(flag, missing),
+            value { enumRefValue = enumeration }, value { mapValue = shaped })
+        keys.forEachIndexed { index, key ->
+            val tag = value { stringValue = "k$index" }
+            targets.addRecords(record(0 to key, 1 to tag))
+            sources.addRecords(record(0 to value { recordRefValue = FactRecordRef.newBuilder().addKey(key).build() }, 1 to tag))
+        }
+        return listOf(targets.build(), sources.build())
+    }
+
+    @Test
+    fun `imported references join exactly one wire key after save and reopen`() {
+        val stream = ByteArrayOutputStream()
+        val header = Header.newBuilder().setSchemaVersion(IR_EXTENDED_SCHEMA_VERSION).setLanguage("probe")
+        Chunk.newBuilder().setHeader(header).build().writeDelimitedTo(stream)
+        val facts = FactInventory.newBuilder().setContractVersion(FACT_REFERENCE_CONTRACT_VERSION).addAllFamilies(keyFamilies())
+        Chunk.newBuilder().setFacts(facts).build().writeDelimitedTo(stream)
+        Chunk.newBuilder().setTrailer(Trailer.getDefaultInstance()).build().writeDelimitedTo(stream)
+        val graph = IrReader(DefaultGraph.Builder()).read(stream.toByteArray().inputStream()).first
+        val scratch = Files.createTempDirectory("wire-key")
+        try {
+            val dir = scratch.resolve("graph")
+            GraphStore.save(graph, dir)
+            val loaded = GraphStore.load(dir, GraphStore.LoadMode.EAGER)
+            try {
+                assertKeyJoins(CypherExecutor(loaded))
+                assertKeyJoins(CypherExecutor(loaded, CypherExecutionBudget(100_000)))
+            } finally {
+                (loaded as? AutoCloseable)?.close()
+            }
+        } finally {
+            scratch.toFile().deleteRecursively()
+        }
+    }
+
+    private fun assertKeyJoins(executor: CypherExecutor) {
+        val prefix = "UNWIND facts('probe','source',1) AS sg UNWIND sg.records AS s " +
+            "UNWIND facts('probe','target',1) AS tg UNWIND tg.records AS t " +
+            "WITH sg,tg,s,t WHERE sg.graphId = tg.graphId AND "
+        val expected = (0..13).map { "k$it" }.sorted().map { mapOf("src" to it, "dst" to it) }
+        val direct = prefix + "factKey(t) = factKey(s.link.key) RETURN s.tag AS src,t.tag AS dst ORDER BY src"
+        assertEquals(expected, executor.execute(direct).rows)
+        val inputs = prefix.substringBefore("WITH")
+        val keys = "sg.graphId AS g,tg.graphId AS h,factKey(t) AS tk,factKey(s.link.key) AS rk"
+        val aliases = "${inputs}WITH $keys,s.tag AS src,t.tag AS dst WHERE g=h AND tk=rk RETURN src,dst ORDER BY src"
+        assertEquals(expected, executor.execute(aliases).rows)
+        for (order in listOf("ASC", "DESC")) {
+            val ordered = "${inputs}WITH sg,tg,s,t ORDER BY t.tag $order"
+            for (projection in listOf("DISTINCT $keys", "$keys,count(*) AS n")) {
+                val pairs = "$ordered WITH $projection"
+                assertEquals(196L, executor.execute("$pairs RETURN count(*) AS total").rows.single()["total"])
+                val joined = "$pairs WITH g,h,rk,tk WHERE g=h AND tk=rk RETURN count(*) AS total"
+                assertEquals(14L, executor.execute(joined).rows.single()["total"])
+            }
+        }
+        val source = "UNWIND facts('probe','source',1) AS g UNWIND g.records AS s"
+        val first = "$source WITH s WHERE s.tag='k0' RETURN factKey(s.link.key) AS k,factKey(s) AS u,factKey(null) AS n"
+        val key = listOf("fk1", "probe", "target", "1", "key", "i32", "1")
+        assertEquals(mapOf("k" to key, "u" to null, "n" to null), executor.execute(first).rows.single())
+        for (arg in listOf("{}", "1", "", "null,null")) {
+            assertFailsWith<CypherException> { executor.execute("RETURN factKey($arg) AS k") }
+        }
+        val scalar = prefix + "s.tag='k0' AND t.key = s.link.key.key RETURN count(*) AS n"
+        assertEquals(4L, executor.execute(scalar).rows.single()["n"])
+        assertEquals(listOf(mapOf("n" to 4L)), executor.execute(prefix + "s.tag = 'k0' AND t.key = 1 RETURN count(*) AS n").rows)
+        val projection = prefix + "s.tag = 'k0' AND t.tag = 'k1' " +
+            "RETURN keys(t) AS names, s.link.key AS refKey, t.key + 1 AS incremented"
+        assertEquals(
+            listOf(mapOf("names" to listOf("key", "tag"), "refKey" to mapOf("key" to 1L), "incremented" to 2L)),
+            executor.execute(projection).rows)
     }
 
     private val fixtures =

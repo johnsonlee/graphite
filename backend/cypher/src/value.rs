@@ -68,6 +68,22 @@ pub struct PathValue {
     pub edges: Vec<Edge>,
 }
 
+/// Only facts() records and reference key maps carry an explicit factKey().
+/// The ordinary map operations see exactly the original role entries.
+#[derive(Debug)]
+pub struct MapValue {
+    entries: IndexMap<String, Value>,
+    pub(crate) fact_key: Option<Arc<Vec<Value>>>,
+}
+
+impl std::ops::Deref for MapValue {
+    type Target = IndexMap<String, Value>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Value {
     Null,
@@ -80,7 +96,7 @@ pub enum Value {
     Str(Arc<str>),
     Temporal(Arc<crate::temporal::Temporal>),
     List(Arc<Vec<Value>>),
-    Map(Arc<IndexMap<String, Value>>),
+    Map(Arc<MapValue>),
     Node(NodeRef),
     Rel(EdgeRef),
     Path(Arc<PathValue>),
@@ -95,7 +111,16 @@ impl Value {
         Value::List(Arc::new(v))
     }
     pub fn map(m: IndexMap<String, Value>) -> Value {
-        Value::Map(Arc::new(m))
+        Value::Map(Arc::new(MapValue {
+            entries: m,
+            fact_key: None,
+        }))
+    }
+    pub(crate) fn fact_map(entries: IndexMap<String, Value>, key: Vec<Value>) -> Value {
+        Value::Map(Arc::new(MapValue {
+            entries,
+            fact_key: Some(Arc::new(key)),
+        }))
     }
     #[inline]
     pub fn is_null(&self) -> bool {

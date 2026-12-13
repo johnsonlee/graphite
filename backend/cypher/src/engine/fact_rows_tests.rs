@@ -285,7 +285,7 @@ fn a_record_reference_is_read_with_its_target_and_named_key_and_joins_that_recor
     let orders = "UNWIND facts('shop', 'order', 1) AS og UNWIND og.records AS o";
     let join = format!(
         "{shipments} {orders} WITH g, og, s, o \
-         WHERE og.graphId = g.graphId AND o.region = s.order.key.region AND o.site = s.order.key.site \
+         WHERE og.graphId = g.graphId AND factKey(o) = factKey(s.order.key) \
          MATCH (n:IntConstant) WHERE n = o.site \
          RETURN g.graphId AS graph, s.id AS shipment, o.region AS region, n.graphId AS owner, n.value AS value \
          ORDER BY graph"
@@ -298,6 +298,11 @@ fn a_record_reference_is_read_with_its_target_and_named_key_and_joins_that_recor
     // One graph registered twice: a reference resolves in the graph that holds it, so two
     // shipments and four orders make two joins, and the node of the key is that graph's node.
     let two = executor(&[("a", &graph), ("b", &graph)]);
+    let keys = format!("{shipments} WITH g,s WHERE s.id = 's-1' RETURN g.graphId AS graph, factKey(s.order.key) AS k ORDER BY graph");
+    assert_eq!(rows(&two, &keys), [
+        "graph='a' k=['fk1', 'shop', 'order', '1', 'region', 'str', 'eu', 'site', 'node', 'a', '1']",
+        "graph='b' k=['fk1', 'shop', 'order', '1', 'region', 'str', 'eu', 'site', 'node', 'b', '1']",
+    ]);
     assert_eq!(
         rows(&two, &join),
         [
@@ -667,4 +672,60 @@ fn the_version_is_an_unsigned_32_bit_integer_and_the_work_is_charged() {
         Err(CypherError::BudgetExceeded(4))
     ));
     assert!(bounded(10_000).execute(query, None).is_ok());
+}
+
+#[test]
+fn references_join_only_the_exact_wire_key_after_reopening_the_jvm_graph() {
+    let graph = fixture("facts-graph-references");
+    let ex = executor(&[("g", &graph)]);
+    let prefix = "UNWIND facts('probe','source',1) AS sg UNWIND sg.records AS s \
+                  UNWIND facts('probe','target',1) AS tg UNWIND tg.records AS t \
+                  WITH sg,tg,s,t WHERE sg.graphId = tg.graphId AND";
+    // Widths, signs of zero, NaN payloads and nested map order (FactGraphFixtureTest).
+    let mut expected: Vec<_> = (0..14).map(|i| format!("src='k{i}' dst='k{i}'")).collect();
+    expected.sort();
+    let direct = format!(
+        "{prefix} factKey(t) = factKey(s.link.key) RETURN s.tag AS src,t.tag AS dst ORDER BY src"
+    );
+    assert_eq!(rows(&ex, &direct), expected);
+    let inputs = prefix.split_once("WITH").unwrap().0;
+    let keys = "sg.graphId AS g,tg.graphId AS h,factKey(t) AS tk,factKey(s.link.key) AS rk";
+    let aliases = format!("{inputs}WITH {keys},s.tag AS src,t.tag AS dst WHERE g=h AND tk=rk RETURN src,dst ORDER BY src");
+    assert_eq!(rows(&ex, &aliases), expected);
+    for order in ["ASC", "DESC"] {
+        let ordered = format!("{inputs}WITH sg,tg,s,t ORDER BY t.tag {order}");
+        for projection in [format!("DISTINCT {keys}"), format!("{keys},count(*) AS n")] {
+            let pairs = format!("{ordered} WITH {projection}");
+            assert_eq!(
+                rows(&ex, &format!("{pairs} RETURN count(*) AS total")),
+                ["total=196"]
+            );
+            let joined =
+                format!("{pairs} WITH g,h,rk,tk WHERE g=h AND tk=rk RETURN count(*) AS total");
+            assert_eq!(rows(&ex, &joined), ["total=14"]);
+        }
+    }
+    let source = "UNWIND facts('probe','source',1) AS g UNWIND g.records AS s";
+    let first = format!("{source} WITH s WHERE s.tag='k0' RETURN factKey(s.link.key) AS k,factKey(s) AS u,factKey(null) AS n");
+    assert_eq!(
+        rows(&ex, &first),
+        ["k=['fk1', 'probe', 'target', '1', 'key', 'i32', '1'] u=null n=null"]
+    );
+    for arg in ["{}", "1", "", "null,null"] {
+        assert!(refused(&ex, &format!("RETURN factKey({arg}) AS k"))
+            .to_lowercase()
+            .contains("factkey"));
+    }
+    let scalar = format!("{prefix} s.tag='k0' AND t.key = s.link.key.key RETURN count(*) AS n");
+    assert_eq!(rows(&ex, &scalar), ["n=4"]);
+    let ordinary = format!("{prefix} s.tag = 'k0' AND t.key = 1 RETURN count(*) AS n");
+    assert_eq!(rows(&ex, &ordinary), ["n=4"]);
+    let public = format!(
+        "{prefix} s.tag = 'k0' AND t.tag = 'k1' \
+         RETURN keys(t) AS names, s.link.key AS refKey, t.key + 1 AS incremented"
+    );
+    assert_eq!(
+        rows(&ex, &public),
+        ["names=['key', 'tag'] refKey={key: 1} incremented=2"]
+    );
 }

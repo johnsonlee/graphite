@@ -72,6 +72,22 @@ pub fn call(name: &str, args: &[Value], ctx: &dyn GraphContext) -> CypherResult<
             _ => Value::Null,
         },
         // -- completeness: an absent fact versus one never recorded --------
+        "factkey" => match args {
+            [Value::Null] => Value::Null,
+            [Value::Map(map)] if map.fact_key.is_some() => {
+                let key = map.fact_key.as_ref().unwrap();
+                if key.is_empty() {
+                    Value::Null
+                } else {
+                    Value::List(key.clone())
+                }
+            }
+            _ => {
+                return Err(CypherError::runtime(
+                    "factKey() expects one facts() record or reference key map",
+                ))
+            }
+        },
         "facts" => {
             let &[Value::Str(ref namespace), Value::Str(ref name), Value::Int(version)] = args
             else {

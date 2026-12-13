@@ -624,7 +624,7 @@ async fn capabilities(State(s): St) -> Response {
                 "continuation": "nextOffset",
                 "fanout": false,
             },
-            "graphiteFunctions": ["analysisStatus", "dispatchGap", "graphId", "qualifiedId", "facts"],
+            "graphiteFunctions": ["analysisStatus", "dispatchGap", "graphId", "qualifiedId", "facts", "factKey"],
         },
         "hierarchy": {
             "directions": ["subtypes", "supertypes"],
@@ -3324,17 +3324,65 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[tokio::test]
+    async fn fact_key_resolves_the_imported_wire_key_over_rest_and_mcp() {
+        use crate::mcp::{encode_uri_component, McpServer};
+
+        let (app, state) = metrics_app();
+        let dir = std::env::temp_dir().join(format!("graphite-fact-key-{}", uuid::Uuid::new_v4()));
+        let input = include_bytes!("../../storage/fixtures/fact-key-width.json");
+        graphite_storage::interchange::import_json(&input[..], &dir).unwrap();
+        state.registry.load("g", &dir, None).unwrap();
+
+        let query = "UNWIND facts('probe','source',1) AS sg UNWIND sg.records AS s \
+                     UNWIND facts('probe','target',1) AS tg UNWIND tg.records AS t \
+                     WITH sg,tg,factKey(s.link.key) AS rk,factKey(t) AS tk,t.tag AS tag \
+                     WHERE sg.graphId=tg.graphId AND rk=tk RETURN tag,tk";
+        let uri = format!("/api/graphs/g/cypher?query={}", encode_uri_component(query));
+        let (status, body) = get_json(&app, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let expected = json!([{"tag":"i32","tk":["fk1","probe","target","1","key","i32","1"]}]);
+        assert_eq!(body["rows"], expected);
+
+        let server = McpServer::new(app);
+        async fn call(server: &McpServer, tool: &str, args: J) -> J {
+            let reply = server
+                .handle(&json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name":tool,"arguments":args}
+                }))
+                .await
+                .unwrap();
+            assert!(reply["result"]["isError"].is_null(), "{reply}");
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        }
+        let result = call(&server, "cypher", json!({"graph_id":"g", "query":query})).await;
+        assert_eq!(result["rows"], expected);
+        let cross = call(&server, "cypher", json!({"query":query})).await;
+        let mut cross_expected = expected;
+        cross_expected[0]["$metadata"] = json!({"graphIds":[]});
+        assert_eq!(cross["rows"], cross_expected);
+        let caps = call(&server, "capabilities", json!({})).await;
+        assert!(caps["cypher"]["graphiteFunctions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("factKey")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn capabilities_name_the_server_contract_and_each_graphs_recorded_facts() {
         let (app, _state, dir) = service_fixture();
         let (status, body) = get_json(&app, "/api/capabilities").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["cypher"]["pagination"]["continuation"], "nextOffset");
-        assert!(body["cypher"]["graphiteFunctions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|function| function == "facts"));
+        let functions = body["cypher"]["graphiteFunctions"].as_array().unwrap();
+        for name in ["facts", "factKey"] {
+            assert!(
+                functions.contains(&json!(name)),
+                "{name} missing from {functions:?}"
+            );
+        }
         assert_eq!(
             body["cypher"]["pagination"]["maxLimit"],
             MAX_CYPHER_ROW_LIMIT

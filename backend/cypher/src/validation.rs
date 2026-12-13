@@ -153,7 +153,7 @@ fn infer(expr: &Expr, scope: &Scope) -> Kind {
                 Kind::Float
             }
             "collect" | "range" | "nodes" | "relationships" | "labels" | "keys" | "tail"
-            | "split" | "facts" => Kind::List,
+            | "split" | "facts" | "factkey" => Kind::List,
             "properties" => Kind::Map,
             "toboolean" | "exists" => Kind::Bool,
             n if n.starts_with("date")
@@ -242,6 +242,7 @@ fn signature(name: &str) -> Option<(usize, usize)> {
         | "elementid"
         | "qualifiedid"
         | "graphid"
+        | "factkey"
         | "analysisstatus"
         | "dispatchgap"
         | "exists"

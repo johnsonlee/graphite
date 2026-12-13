@@ -87,7 +87,7 @@ class FactRecordReferenceRowsTest {
 
     private val join =
         "$shipments UNWIND facts('shop', 'order', 1) AS og UNWIND og.records AS o WITH g, og, s, o " +
-            "WHERE og.graphId = g.graphId AND o.region = s.order.key.region AND o.site = s.order.key.site " +
+            "WHERE og.graphId = g.graphId AND factKey(o) = factKey(s.order.key) " +
             "MATCH (n:IntConstant) WHERE n = o.site " +
             "RETURN g.graphId AS graph, s.id AS shipment, o.region AS region, n.value AS value ORDER BY graph"
 
@@ -118,7 +118,13 @@ class FactRecordReferenceRowsTest {
     fun `across graphs a reference resolves in the graph that holds it and its node key is that graph's node`() {
         // The same ids in both graphs, with other values: two shipments and four orders make two joins.
         val graphs = listOf(CypherGraph("a", shop(7)), CypherGraph("b", shop(70)))
-        val rows = CrossGraphCypherExecutor(graphs).execute(join).rows
+        val executor = CrossGraphCypherExecutor(graphs)
+        val rows = executor.execute(join).rows
+        val query = "$shipments WITH g,s WHERE s.id = 's-1' RETURN g.graphId AS graph, factKey(s.order.key) AS k ORDER BY graph"
+        val keys = executor.execute(query).rows.map { it["k"] }
+        assertEquals(
+            listOf("a", "b").map { listOf("fk1", "shop", "order", "1", "region", "str", "eu", "site", "node", it, "1") },
+            keys)
         assertEquals(
             listOf(listOf("a", "s-1", "eu", 7), listOf("b", "s-1", "eu", 70)),
             rows.map { listOf(it["graph"], it["shipment"], it["region"], it["value"]) })
@@ -141,7 +147,7 @@ class FactRecordReferenceRowsTest {
         val query =
             "UNWIND facts('graphite', 'duplicate-class', 1) AS g UNWIND g.records AS d " +
                 "UNWIND facts('graphite', 'class-origin', 1) AS og UNWIND og.records AS o WITH g, og, d, o " +
-                "WHERE og.graphId = g.graphId AND o.class = d.class_origin.key.class " +
+                "WHERE og.graphId = g.graphId AND factKey(o) = factKey(d.class_origin.key) " +
                 "RETURN g.graphId AS graph, d.class AS class, d.class_origin.target.name AS target, o.origin AS origin ORDER BY graph"
         val one = CypherExecutor(linked).execute(query).rows.single()
         assertEquals(listOf("com.acme.App", "class-origin", "lib/acme-old.jar"), listOf(one["class"], one["target"], one["origin"]))

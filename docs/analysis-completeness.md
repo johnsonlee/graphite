@@ -220,10 +220,14 @@ record's `sources`, wherever it stands among them, the record's `class_origin` r
 and otherwise the role is missing. Missing means the two records could not be bound, not that the class has no
 origin. Neither the order nor the link says which definition a runtime would load.
 
+Use `d.class_origin.key.class` to display the class name. To resolve the reference, compare
+[the complete keys](webgraph-storage.md#joining-fact-records) in the same graph. A missing link
+produces a null key and cannot match an origin.
+
 ```cypher
 UNWIND facts('graphite', 'duplicate-class', 1) AS g UNWIND g.records AS d
 UNWIND facts('graphite', 'class-origin', 1) AS og UNWIND og.records AS o
-WITH g, og, d, o WHERE og.graphId = g.graphId AND o.class = d.class_origin.key.class
+WITH g, og, d, o WHERE og.graphId = g.graphId AND factKey(o) = factKey(d.class_origin.key)
 RETURN d.class, d.sources, o.origin
 ```
 
