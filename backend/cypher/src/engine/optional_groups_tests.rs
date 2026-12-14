@@ -719,3 +719,56 @@ fn admission_observes_cancel_and_deadline_for_empty_and_short_inputs() {
         ));
     }
 }
+
+#[test]
+fn finish_reuses_short_row_key_and_bounds_wide_rows_without_changing_provenance() {
+    let ex = Executor::new(vec![], true);
+    let clauses = parse(&format!("{WITH} RETURN degree")).unwrap();
+    let plan = Plan::build(&clauses).unwrap();
+    let mut groups = CompactGroups::build(&ex, &plan).unwrap();
+    let mut keys = Vec::new();
+    for (id, capacity) in [3, 7, 128, 3].into_iter().enumerate() {
+        let mut provenance = Row::with_capacity(capacity);
+        if id != 3 {
+            let value = if id == 0 {
+                Value::Null
+            } else {
+                Value::list(vec![Value::str("g")])
+            };
+            provenance.insert(INTERNAL_PROVENANCE_KEY.into(), value);
+            keys.push(provenance.first().unwrap().0.as_ptr());
+        }
+        groups.groups.insert(
+            NodeRef {
+                source: 0,
+                id: id as u32,
+            },
+            CompactGroup {
+                graph: Value::str("g"),
+                count: DeferredCount::default(),
+                provenance,
+            },
+        );
+    }
+    let (_, rows) = groups.finish(&ex).unwrap();
+    assert_eq!(rows.len(), 4);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row.len(), if i == 3 { 3 } else { 4 });
+        assert_eq!(row.first().unwrap().0, "graph");
+        assert_eq!(row["graph"].as_str(), Some("g"));
+        assert!(matches!(row["source"], Value::Node(n) if n.id == i as u32));
+        assert!(matches!(row["degree"], Value::Int(0)));
+        match i {
+            0 => assert!(matches!(row[INTERNAL_PROVENANCE_KEY], Value::Null)),
+            3 => assert!(!row.contains_key(INTERNAL_PROVENANCE_KEY)),
+            _ => assert!(
+                matches!(&row[INTERNAL_PROVENANCE_KEY], Value::List(ids) if ids[0].as_str() == Some("g"))
+            ),
+        }
+        if i < 2 {
+            assert_eq!(row.first().unwrap().0.as_ptr(), keys[i]);
+            assert!(row.first().unwrap().0.capacity() >= INTERNAL_PROVENANCE_KEY.len());
+        }
+        assert!(row.capacity() <= 7);
+    }
+}

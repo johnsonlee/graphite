@@ -245,21 +245,34 @@ impl<'a> CompactGroups<'a> {
             "proved distinct columns"
         );
         let mut rows = Vec::with_capacity(self.groups.len());
-        for (index, (node, mut group)) in self.groups.into_iter().enumerate() {
+        for (index, (node, group)) in self.groups.into_iter().enumerate() {
             if index & 1023 == 0 {
                 ex.cancel.check()?;
             }
             // All groups, including zero-degree sinks, finish in encounter order
             // before any subsequent LIMIT can discard a row or hide overflow.
             let count = group.count.finish();
-            let mut row = match group.provenance.swap_remove(INTERNAL_PROVENANCE_KEY) {
-                Some(provenance) => {
-                    let mut row = traced.clone();
-                    row[3] = provenance;
-                    row
-                }
-                None => plain.clone(),
+            // count retained only the provenance entry. Move its value out but
+            // leave the key for clone_from to reuse as the first column name.
+            let mut row = group.provenance;
+            let provenance = row.first_mut().map(|(key, value)| {
+                debug_assert_eq!(key, INTERNAL_PROVENANCE_KEY);
+                std::mem::replace(value, Value::Null)
+            });
+            let template = if provenance.is_some() {
+                &traced
+            } else {
+                &plain
             };
+            if row.capacity() > template.capacity() {
+                // A wide seed must not keep its oversized allocation in the output.
+                row = template.clone();
+            } else {
+                row.clone_from(template);
+            }
+            if let Some(value) = provenance {
+                row[3] = value;
+            }
             row[0] = group.graph;
             row[1] = Value::Node(node);
             row[2] = Value::Int(count);
