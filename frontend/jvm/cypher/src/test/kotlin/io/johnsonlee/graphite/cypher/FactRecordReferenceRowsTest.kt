@@ -8,11 +8,14 @@ import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.input.AnalysisIdentity
 import io.johnsonlee.graphite.ir.FACT_REFERENCE_CONTRACT_VERSION
 import io.johnsonlee.graphite.ir.v1.FactCoverage
+import io.johnsonlee.graphite.ir.v1.FactEntry
+import io.johnsonlee.graphite.ir.v1.FactEnumRef
 import io.johnsonlee.graphite.ir.v1.FactFamily
 import io.johnsonlee.graphite.ir.v1.FactField
 import io.johnsonlee.graphite.ir.v1.FactIdentity
 import io.johnsonlee.graphite.ir.v1.FactInventory
 import io.johnsonlee.graphite.ir.v1.FactList
+import io.johnsonlee.graphite.ir.v1.FactMap
 import io.johnsonlee.graphite.ir.v1.FactNull
 import io.johnsonlee.graphite.ir.v1.FactRecord
 import io.johnsonlee.graphite.ir.v1.FactRecordRef
@@ -21,6 +24,7 @@ import io.johnsonlee.graphite.ir.v1.FactType
 import io.johnsonlee.graphite.ir.v1.FactValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 /**
  * A record reference through `facts()`: the role reads as the definition it refers to and the key of the record, by the
@@ -90,6 +94,35 @@ class FactRecordReferenceRowsTest {
             "WHERE og.graphId = g.graphId AND factKey(o) = factKey(s.order.key) " +
             "MATCH (n:IntConstant) WHERE n = o.site " +
             "RETURN g.graphId AS graph, s.id AS shipment, o.region AS region, n.value AS value ORDER BY graph"
+
+    @Test
+    fun `factKey preserves nested wire tags and raw bits and rejects an ordinary map`() {
+        val fields = FactMap.newBuilder()
+            .addEntries(FactEntry.newBuilder().setName("z").setValue(value { int32Value = 1 }))
+            .addEntries(FactEntry.newBuilder().setName("a").setValue(value { int64Value = 1 }))
+        val key = list(
+            value { mapValue = fields.build() },
+            value { float32Value = Float.fromBits(0x7fc00001) },
+            value { float64Value = -0.0 },
+            value { enumRefValue = FactEnumRef.newBuilder().setEnumClass("shop.Kind").setEnumName("A").build() },
+            value { boolValue = false },
+            value { nullValue = FactNull.FACT_NULL })
+        val family = FactFamily.newBuilder()
+            .setIdentity(identity("shop", "item"))
+            .addRoles(role("id", FactType.FACT_TYPE_VALUE) { isRequired = true; isKey = true })
+            .addRecords(record(0 to key))
+        val inventory = FactInventory.newBuilder().setContractVersion(FACT_REFERENCE_CONTRACT_VERSION).addFamilies(family)
+        val builder = DefaultGraph.Builder()
+        builder.setFactInventory(inventory.build().toByteArray())
+        val executor = CypherExecutor(builder.build())
+        val query = "UNWIND facts('shop','item',1) AS g UNWIND g.records AS r RETURN factKey(r) AS k"
+        assertEquals(
+            listOf(
+                "fk1", "shop", "item", "1", "id", "list", "6", "map", "2", "z", "i32", "1", "a", "i64", "1",
+                "f32", "7fc00001", "f64", "8000000000000000", "enum", "shop.Kind", "A", "bool", "false", "null"),
+            executor.execute(query).rows.single()["k"])
+        assertFailsWith<CypherException> { executor.execute("RETURN factKey({id: 1}) AS k") }
+    }
 
     @Test
     fun `a stored reference is read with its target and named key, and joins the record it names`() {
