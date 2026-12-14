@@ -626,6 +626,22 @@ impl Executor {
                             } else {
                                 Vec::new()
                             };
+                            if with_where.is_none() {
+                                if let Some((cols, projected)) = degree_groups::try_histogram(
+                                    self,
+                                    &matcher,
+                                    &ev,
+                                    &rows,
+                                    patterns,
+                                    &shape,
+                                    &clauses[i + consumed..],
+                                )? {
+                                    columns = cols;
+                                    rows = projected;
+                                    i += consumed + 1;
+                                    continue;
+                                }
+                            }
                             let (cols, projected) = self.run_fused_with(
                                 &matcher,
                                 &ev,
@@ -2891,6 +2907,44 @@ fn push_group_aggregates(
         state.push(input, weight);
     }
     Ok(())
+}
+
+/// Project completed (graph, node, count) groups in encounter order. Both
+/// callers prove three distinct columns and a grouped RETURN. Only a new
+/// group retains a copy of the row. Keep plain and traced keys separate.
+fn project_node_counts(
+    ex: &Executor,
+    ev: &Evaluator,
+    columns: Vec<String>,
+    finished: Vec<(Value, crate::value::NodeRef, i64, Option<Value>)>,
+    items: &[ReturnItem],
+    order: Option<&[OrderItem]>,
+) -> CypherResult<(Vec<String>, Vec<Row>)> {
+    ex.cancel.check()?; // pipeline entry for RETURN
+    let plan = AggPlan::new(items, order, ex.dialect)?;
+    let mut groups = IndexMap::new();
+    let mut plain = columns
+        .into_iter()
+        .map(|key| (key, Value::Null))
+        .collect::<Row>();
+    let mut traced = plain.clone();
+    traced.insert(INTERNAL_PROVENANCE_KEY.into(), Value::Null);
+    for (graph, node, count, ids) in finished {
+        let row = if let Some(value) = ids {
+            traced[3] = value;
+            &mut traced
+        } else {
+            &mut plain
+        };
+        row[0] = graph;
+        row[1] = Value::Node(node);
+        row[2] = Value::Int(count);
+        accumulate_input(ev, &plan, &mut groups, &*row, Row::clone)?;
+    }
+    Ok((
+        item_names(items),
+        finalize_groups(ev, &plan, items, groups)?,
+    ))
 }
 
 fn finalize_groups(

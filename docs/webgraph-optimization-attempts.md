@@ -26282,3 +26282,85 @@ co-use p95 are sensitive to one matched position. Optional p95 increased
 the five long-window misses, qualify A/A or establish cumulative recovery.
 Construction was unaffected and not measured here. Preserve the older
 +17.454% construction RSS failure and all earlier observations.
+
+### Attempt353 — lend completed source counts to a degree histogram (2026-12-15)
+
+**Evidence and hypothesis.** Attempt352 increased degree p95 by
+76.67/71.35 ms. Its five slowest degree requests in each order all
+started in the second half. Both versions in the earlier instrumented
+real64 pair delivered 2,974,820 rows to this RETURN in each of 103
+requests, eventually yielding 64 groups. This establishes substantial
+materialization, without attributing the earlier tail changes to it.
+
+**Change.** Reuse the adjacent count projection from Attempt351 for an
+already admitted compact physical degree count followed immediately by
+a non-DISTINCT RETURN of graph, degree and count(*). Preserve the original
+streaming traversal and source identities. Finish every count and release
+its map in encounter order with the same cancellation polls, then check
+cancellation on RETURN entry. Lend one of two ordered templates to the
+normal group accumulator, retaining an owned copy when a group opens.
+Keep plain and provenance-bearing inputs separate. Leave RETURN order,
+offset, limit and the server probe downstream. Preserve the original
+path for filters, other projections and inherited work budgets.
+
+**Checks.** Release Cypher 515, Explore 161, 64 fixture-enforced checks,
+32 parallel provenance rounds, debug overflow and cancellation checks,
+formatting and workspace Clippy passed with existing manifest warnings.
+The initial two-filter command failed argument parsing before running
+tests. Corrected test invocation passed. Differential tests require
+the new path on real multi-source data across both dialects and cross
+modes, including aliases, SKIP and LIMIT 0. All 12 typed smoke responses
+passed. Neither branch contains observation code in the timed server.
+
+**Protocol.** Parent fc89135950e1d8b0040521999c9a26b06ffdc955, trial
+tree e200776c290847fb679b2210f74c2770be7a5e54. Separate locked release
+targets with binary SHA-256 prefixes c9587cf8 and 54757adb. Same native
+macOS real64 head corpus (16 shards each from Android, Hive, Kotlin
+compiler and Tika). Parent/trial then trial/parent. Load-only through
+verified registry, separate query process through ready, six first-use
+and twelve warmups, then 120 continuous mixed C4 requests per arm. All
+requests cover 64 graphs through HTTP EOF with complete typed validation.
+Report per-case nearest ranks 10 and 19 of 20 pressure observations and
+first/last ten median drift. Phase CPU is user plus system. Later phase
+peaks require a fresh kernel high. Short pilot only, no formal standing.
+#### parent → trial
+
+| Case | First p50, ms | First p95, ms | Reverse p50, ms | Reverse p95, ms |
+| --- | ---: | ---: | ---: | ---: |
+| bi-caller-dependency-rollup | 1292.221 → 1320.352 (+28.131, +2.177%) | 1335.561 → 1381.649 (+46.088, +3.451%) | 1298.284 → 1329.706 (+31.422, +2.420%) | 1370.580 → 1355.184 (-15.396, -1.123%) |
+| bi-dataflow-degree-histogram | 3026.332 → 2209.459 (-816.874, -26.992%) | 3203.516 → 2237.232 (-966.283, -30.163%) | 3006.321 → 2235.762 (-770.559, -25.631%) | 3303.435 → 2254.430 (-1049.004, -31.755%) |
+| bi-dataflow-optional-sinks | 3719.873 → 3656.251 (-63.622, -1.710%) | 3815.668 → 3733.529 (-82.139, -2.153%) | 3718.959 → 3644.814 (-74.145, -1.994%) | 3798.007 → 3737.052 (-60.955, -1.605%) |
+| bi-dependency-co-use | 1873.401 → 1847.027 (-26.374, -1.408%) | 1978.906 → 1909.753 (-69.153, -3.495%) | 1887.683 → 1839.535 (-48.148, -2.551%) | 1977.907 → 1913.080 (-64.826, -3.278%) |
+| bi-global-target-support | 1466.808 → 1531.298 (+64.491, +4.397%) | 1531.440 → 1626.632 (+95.192, +6.216%) | 1487.819 → 1554.410 (+66.591, +4.476%) | 1524.228 → 1614.609 (+90.380, +5.930%) |
+| bi-two-hop-dataflow | 2274.191 → 2293.678 (+19.488, +0.857%) | 2287.051 → 2305.367 (+18.316, +0.801%) | 2289.508 → 2285.802 (-3.706, -0.162%) | 2332.844 → 2300.570 (-32.274, -1.383%) |
+
+| Phase | First CPU, s | First peak RSS, MiB | Reverse CPU, s | Reverse peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| load | 3.628 → 3.681 (+0.053, +1.462%) | 1147.625 → 1146.844 (-0.781, -0.068%) | 3.673 → 3.657 (-0.016, -0.449%) | 1152.859 → 1145.938 (-6.922, -0.600%) |
+| firstUse | 13.618 → 12.766 (-0.852, -6.257%) | 8488.609 → 7014.922 (-1473.688, -17.361%) | 13.658 → 12.705 (-0.953, -6.976%) | 8493.766 → 6999.234 (-1494.531, -17.596%) |
+| pressure | 271.766 → 255.524 (-16.242, -5.977%) | 15418.297 → 13604.125 (-1814.172, -11.766%) | 273.082 → 256.272 (-16.810, -6.156%) | 16114.781 → 13071.094 (-3043.688, -18.888%) |
+
+#### Wall times and variability
+
+| Arm | Load ms | Query ready ms | First-use span ms | Pressure s | All query stages s | C4 % | Max absolute drift % | Swapout page change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| one-parent | 2720.544 | 2623.965 | 4919.991 | 69.944 | 82.876 | 96.352 | 2.771 | 0 |
+| one-trial | 2696.435 | 2706.755 | 4845.680 | 65.749 | 78.235 | 95.935 | 2.398 | 0 |
+| two-trial | 2749.895 | 2710.146 | 4863.743 | 65.911 | 78.417 | 95.958 | 1.419 | 0 |
+| two-parent | 2730.619 | 2725.759 | 4945.084 | 70.330 | 83.396 | 96.213 | 4.017 | 0 |
+
+**Decision.** Retain the cumulative experiment separately. All 552 arm
+responses passed, all peaks were attributable, and no OOM or failed
+arm was observed. Degree improved at all 40 paired positions. Its p95
+fell 966.283/1049.004 ms. Both optional and co-use improved at both
+quantiles. First use and pressure CPU and peak RSS decreased. Pressure
+wall fell 4195.638/4418.904 ms. Load wall and CPU varied by order.
+All resource observations stayed within bounds. Global p50 increased
+64.491/66.591 ms and p95 increased 95.192/90.380 ms. Caller p50 rose
+28.131/31.422 ms while p95 rose 46.088 then fell 15.396 ms. Both global
+quantiles and caller p50 remain adverse under any single matched-position
+omission for sensitivity only. All positions remain in the table. Two-hop
+changed direction across orders. These comparisons are against 352 only.
+Keep the original five misses against b0229d25, all earlier failed A/A
+runs and the separate historical construction RSS failure. No change to
+the JVM build path. No formal qualification.

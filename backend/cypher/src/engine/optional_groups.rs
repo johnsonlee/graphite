@@ -266,31 +266,10 @@ impl<'a> CompactGroups<'a> {
             finished.push((group.graph, node, count, ids));
         }
         ex.cancel.check()?;
-        ex.cancel.check()?; // pipeline entry for RETURN
-        let plan = AggPlan::new(items, order, ex.dialect)?;
-        let mut groups = IndexMap::new();
-        let mut plain = self
-            .columns
-            .into_iter()
-            .map(|key| (key, Value::Null))
-            .collect::<Row>();
-        let mut traced = plain.clone();
-        traced.insert(INTERNAL_PROVENANCE_KEY.into(), Value::Null);
-        for (graph, node, count, ids) in finished {
-            let row = if let Some(value) = ids {
-                traced[3] = value;
-                &mut traced
-            } else {
-                &mut plain
-            };
-            row[0] = graph;
-            row[1] = Value::Node(node);
-            row[2] = Value::Int(count);
-            accumulate_input(ev, &plan, &mut groups, &*row, Row::clone)?;
-        }
+        let (columns, rows) = project_node_counts(ex, ev, self.columns, finished, items, order)?;
         Ok(Output {
-            columns: item_names(items),
-            rows: finalize_groups(ev, &plan, items, groups)?,
+            columns,
+            rows,
             consumed: 3,
         })
     }
