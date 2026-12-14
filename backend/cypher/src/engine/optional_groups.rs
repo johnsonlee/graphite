@@ -244,6 +244,9 @@ impl<'a> CompactGroups<'a> {
             plain.len() == 3 && traced.len() == 4,
             "proved distinct columns"
         );
+        // Avoid keeping a string buffer more than twice the size of its
+        // replacement for every output row.
+        let first_key_limit = self.columns[0].len().saturating_mul(2);
         let mut rows = Vec::with_capacity(self.groups.len());
         for (index, (node, group)) in self.groups.into_iter().enumerate() {
             if index & 1023 == 0 {
@@ -252,8 +255,7 @@ impl<'a> CompactGroups<'a> {
             // All groups, including zero-degree sinks, finish in encounter order
             // before any subsequent LIMIT can discard a row or hide overflow.
             let count = group.count.finish();
-            // count retained only the provenance entry. Move its value out but
-            // leave the key for clone_from to reuse as the first column name.
+            // count retained only the provenance entry.
             let mut row = group.provenance;
             let provenance = row.first_mut().map(|(key, value)| {
                 debug_assert_eq!(key, INTERNAL_PROVENANCE_KEY);
@@ -268,6 +270,14 @@ impl<'a> CompactGroups<'a> {
                 // A wide seed must not keep its oversized allocation in the output.
                 row = template.clone();
             } else {
+                if row
+                    .first()
+                    .is_some_and(|(key, _)| key.capacity() > first_key_limit)
+                {
+                    // The provenance value is already safe. Drop just its oversized
+                    // key and let clone_from reuse the map in template order.
+                    row.clear();
+                }
                 row.clone_from(template);
             }
             if let Some(value) = provenance {

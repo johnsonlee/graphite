@@ -721,12 +721,12 @@ fn admission_observes_cancel_and_deadline_for_empty_and_short_inputs() {
 }
 
 #[test]
-fn finish_reuses_short_row_key_and_bounds_wide_rows_without_changing_provenance() {
+fn finish_bounds_key_capacity_and_wide_rows_without_changing_provenance() {
     let ex = Executor::new(vec![], true);
     let clauses = parse(&format!("{WITH} RETURN degree")).unwrap();
     let plan = Plan::build(&clauses).unwrap();
     let mut groups = CompactGroups::build(&ex, &plan).unwrap();
-    let mut keys = Vec::new();
+    let mut key_slots = Vec::new();
     for (id, capacity) in [3, 7, 128, 3].into_iter().enumerate() {
         let mut provenance = Row::with_capacity(capacity);
         if id != 3 {
@@ -736,7 +736,7 @@ fn finish_reuses_short_row_key_and_bounds_wide_rows_without_changing_provenance(
                 Value::list(vec![Value::str("g")])
             };
             provenance.insert(INTERNAL_PROVENANCE_KEY.into(), value);
-            keys.push(provenance.first().unwrap().0.as_ptr());
+            key_slots.push(std::ptr::from_ref(provenance.first().unwrap().0));
         }
         groups.groups.insert(
             NodeRef {
@@ -765,10 +765,39 @@ fn finish_reuses_short_row_key_and_bounds_wide_rows_without_changing_provenance(
                 matches!(&row[INTERNAL_PROVENANCE_KEY], Value::List(ids) if ids[0].as_str() == Some("g"))
             ),
         }
-        if i < 2 {
-            assert_eq!(row.first().unwrap().0.as_ptr(), keys[i]);
-            assert!(row.first().unwrap().0.capacity() >= INTERNAL_PROVENANCE_KEY.len());
+        assert_eq!(row.first().unwrap().0.capacity(), "graph".len());
+        if i == 1 {
+            // Enough capacity for all four columns: retain the entry storage.
+            assert_eq!(std::ptr::from_ref(row.first().unwrap().0), key_slots[i]);
         }
         assert!(row.capacity() <= 7);
     }
+}
+
+#[test]
+fn finish_reuses_a_suitably_sized_first_key_without_reordering_columns() {
+    let ex = Executor::new(vec![], true);
+    let clauses = parse(&format!("{WITH} RETURN degree")).unwrap();
+    let plan = Plan::build(&clauses).unwrap();
+    let mut groups = CompactGroups::build(&ex, &plan).unwrap();
+    groups.columns[0] = "graphName".into();
+    let provenance = Row::from([(INTERNAL_PROVENANCE_KEY.into(), Value::Null)]);
+    let ptr = provenance.first().unwrap().0.as_ptr();
+    groups.groups.insert(
+        NodeRef { source: 0, id: 0 },
+        CompactGroup {
+            graph: Value::str("g"),
+            count: DeferredCount::default(),
+            provenance,
+        },
+    );
+    let (columns, rows) = groups.finish(&ex).unwrap();
+    assert_eq!(columns, ["graphName", "source", "degree"]);
+    assert_eq!(
+        rows[0].keys().map(String::as_str).collect::<Vec<_>>(),
+        ["graphName", "source", "degree", INTERNAL_PROVENANCE_KEY]
+    );
+    assert_eq!(rows[0].first().unwrap().0.as_ptr(), ptr);
+    assert_eq!(rows[0]["graphName"].as_str(), Some("g"));
+    assert!(matches!(rows[0][INTERNAL_PROVENANCE_KEY], Value::Null));
 }
