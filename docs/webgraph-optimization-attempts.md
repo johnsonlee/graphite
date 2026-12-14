@@ -26364,3 +26364,89 @@ changed direction across orders. These comparisons are against 352 only.
 Keep the original five misses against b0229d25, all earlier failed A/A
 runs and the separate historical construction RSS failure. No change to
 the JVM build path. No formal qualification.
+
+
+### Attempt354 — inline the state of a lone count(*) (2026-12-15)
+
+**Evidence.** On Apple Silicon the same b0229d25 executable with process-local
+jemalloc retain enabled passed the continuous A/A. Both arms kept all 600
+pressure requests after six first uses and twelve warmups. The 18 pair
+comparisons and 12 half-window checks passed. Earlier A/A failures stand.
+The same-window BA/AB against 019bb2aa passed all 2,472 full responses
+and every resource limit, but caller p50 increased 15.645/4.233 ms, caller
+p95 increased 8.715/9.149 ms and global p95 increased 16.764/26.063 ms.
+Global spent about 43/43% of request time overlapping caller on the base
+and 66/65% on the candidate. The changing peer mix in a closed loop cannot
+identify a cause. Both queries have the same first WITH. Prior real64
+stage traces counted 992,523 groups per request. Attempt352 removed a
+temporary name allocation but each group still allocated a vector.
+
+**Change.** Keep DeferredCount inline when the complete plan contains
+one non-distinct star count with no argument or percentile. Keep the
+weighted update and finish-time overflow behavior. Group key evaluation,
+provenance merges, cancellation and work charging stay in place. Retain
+the vector for other aggregates. An isolated allocation counter replayed
+the observed number of state constructors in both dialects. Each dropped
+from 992,523 requests for 111,162,576 bytes to zero with the same state
+field size. This counts requested vector storage only.
+
+**Checks.** The first test incorrectly expected both dialects to add
+ORDER BY aggregates to the plan. Corrected that expectation for Graphite.
+Debug 31, release Cypher 516, Explore 161, forced fixtures 75, formatting
+and workspace Clippy passed. The reference group tests keep the vector.
+Both independent release targets passed six typed smoke responses each.
+The candidate passed 46 key comparisons, 73 current and 146 legacy
+responses, two archives, 18 count comparisons and 65 format refusals.
+The capacity probe first encountered a port in TIME_WAIT, then passed
+on a separate port with four concurrent successes and two recoveries.
+The measured port stayed unchanged.
+
+**Protocol.** Compare 019bb2aa with staged tree
+`41d84fcc4a63a1ba519870960c1dc3ecf902ed22` in both orders using
+the same retain-enabled controller, 64 sealed JAR graphs (16 each from
+Android, Hive, Kotlin compiler and Tika), 64 actual graph IDs per request.
+Each fresh load runs to verified registry readiness. A separate query
+process reaches readiness, serves six first uses and twelve warmups,
+then 120 continuous mixed C4 pressure requests through HTTP EOF. Use
+nearest ranks 10 and 19 of 20 per case. Keep both orders, all responses,
+zero permitted latency increase and independent +5% CPU and peak limits.
+
+#### parent → trial
+
+| Case | First p50, ms | First p95, ms | Reverse p50, ms | Reverse p95, ms |
+| --- | ---: | ---: | ---: | ---: |
+| bi-caller-dependency-rollup | 1384.833 → 1302.290 (-82.542, -5.960%) | 1413.911 → 1342.232 (-71.679, -5.070%) | 1395.428 → 1293.221 (-102.206, -7.324%) | 1448.309 → 1315.536 (-132.773, -9.167%) |
+| bi-dataflow-degree-histogram | 2262.349 → 2270.012 (+7.663, +0.339%) | 2312.533 → 2322.636 (+10.103, +0.437%) | 2255.913 → 2278.168 (+22.255, +0.987%) | 2292.784 → 2324.641 (+31.857, +1.389%) |
+| bi-dataflow-optional-sinks | 3820.564 → 3806.808 (-13.756, -0.360%) | 3878.804 → 3842.727 (-36.077, -0.930%) | 3762.101 → 3790.392 (+28.291, +0.752%) | 3819.834 → 3859.782 (+39.947, +1.046%) |
+| bi-dependency-co-use | 1932.705 → 1851.716 (-80.988, -4.190%) | 2032.563 → 1972.702 (-59.861, -2.945%) | 1878.137 → 1903.585 (+25.449, +1.355%) | 1951.572 → 1986.763 (+35.191, +1.803%) |
+| bi-global-target-support | 1606.420 → 1530.048 (-76.372, -4.754%) | 1648.880 → 1569.994 (-78.886, -4.784%) | 1605.667 → 1532.212 (-73.455, -4.575%) | 1638.761 → 1571.572 (-67.189, -4.100%) |
+| bi-two-hop-dataflow | 2291.946 → 2316.631 (+24.685, +1.077%) | 2313.472 → 2332.875 (+19.402, +0.839%) | 2290.382 → 2321.987 (+31.605, +1.380%) | 2311.694 → 2345.233 (+33.539, +1.451%) |
+
+| Phase | First CPU, s | First peak RSS, MiB | Reverse CPU, s | Reverse peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| load | 3.613 → 3.703 (+0.089, +2.475%) | 1155.484 → 1152.812 (-2.672, -0.231%) | 3.669 → 3.707 (+0.038, +1.042%) | 1148.938 → 1150.656 (+1.719, +0.150%) |
+| firstUse | 13.128 → 12.892 (-0.237, -1.804%) | 6413.891 → 6398.953 (-14.938, -0.233%) | 12.984 → 13.056 (+0.072, +0.552%) | 6365.016 → 6451.438 (+86.422, +1.358%) |
+| pressure | 263.777 → 260.137 (-3.641, -1.380%) | 9624.344 → 9641.766 (+17.422, +0.181%) | 261.475 → 260.078 (-1.397, -0.534%) | 9599.172 → 9379.016 (-220.156, -2.293%) |
+
+#### Wall times and variability
+
+| Arm | Load ms | Query ready ms | First-use span ms | Pressure s | All query stages s | C4 % | Max absolute drift % | Swapout page change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| one-parent | 2720.418 | 2627.034 | 5067.784 | 67.949 | 80.834 | 95.740 | 3.857 | 0 |
+| one-trial | 2736.568 | 2713.791 | 4948.749 | 67.047 | 79.744 | 95.880 | 5.044 | 0 |
+| two-trial | 2707.808 | 2737.574 | 4999.510 | 67.106 | 79.686 | 95.878 | 2.227 | 0 |
+| two-parent | 2713.805 | 2720.551 | 5024.516 | 67.526 | 80.373 | 95.906 | 1.870 | 0 |
+
+**Decision.** Retain the isolated cumulative candidate. All 552 complete
+responses matched and every arm and restoration exited successfully.
+No observed pageout or swapout. Other process load varied across arms.
+Caller and global improved at all 40 matched positions each. Their p95
+fell 71.679/132.773 and 78.886/67.189 ms respectively. Degree and two-hop
+p50 and p95 rose in both orders. Reverse optional and co-use also rose
+at both ranks. Pressure wall fell 901.834/420.468 ms and CPU declined
+in both orders. Pressure peak RSS and first-use resources changed sign.
+Loading CPU rose in both orders, with mixed wall and peak changes.
+All phase resource deltas stayed inside the separate limits. No JVM
+change. Retain prior long-window failures, the earlier construction
+RSS overrun and the failed 353 comparison. These parent comparisons
+do not establish recovery against b0229d25.

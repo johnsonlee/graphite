@@ -430,7 +430,7 @@ pub(super) fn try_execute(
                 Some(expr) => ev.eval(expr, &row)?,
                 None => star_input(aggregate, &row),
             };
-            group.agg_states[at].push(value, 1);
+            group.agg_states.push(at, value, 1);
         }
         merge_provenance(&mut group.first_row, &row);
         Ok(true)

@@ -2495,7 +2495,20 @@ struct AggPlan {
 }
 
 impl AggPlan {
-    fn states(&self) -> Vec<AggregateState> {
+    fn states(&self) -> GroupStates {
+        if let [agg] = self.aggs.as_slice() {
+            if agg.arg.is_none()
+                && agg.percentile.is_none()
+                && !agg.distinct
+                && agg.name.eq_ignore_ascii_case("count")
+            {
+                return GroupStates::CountStar(aggregate_state::DeferredCount::default());
+            }
+        }
+        GroupStates::General(self.general_states())
+    }
+
+    fn general_states(&self) -> Vec<AggregateState> {
         self.aggs
             .iter()
             .enumerate()
@@ -2754,10 +2767,30 @@ fn star_input(agg: &AggCall, row: &Row) -> Value {
     )
 }
 
+// A lone count(*) needs no argument, distinct set or per-group vector.
+// Keep the weighted total and its deferred overflow at the original boundary.
+enum GroupStates {
+    CountStar(aggregate_state::DeferredCount),
+    General(Vec<AggregateState>),
+}
+
+impl GroupStates {
+    fn push(&mut self, index: usize, value: Value, weight: i64) {
+        match self {
+            Self::CountStar(count) => {
+                debug_assert_eq!(index, 0);
+                debug_assert!(!value.is_null());
+                count.add(weight);
+            }
+            Self::General(states) => states[index].push(value, weight),
+        }
+    }
+}
+
 struct GroupAcc {
     first_row: Row,
     group_values: Vec<Value>,
-    agg_states: Vec<AggregateState>,
+    agg_states: GroupStates,
 }
 
 /// An aggregate over inputs that each stand for `weights` rows: `count` sums the
@@ -2896,9 +2929,16 @@ fn push_group_aggregates(
     ev: &Evaluator,
     plan: &AggPlan,
     row: &Row,
-    states: &mut [AggregateState],
+    states: &mut GroupStates,
 ) -> CypherResult<()> {
     let weight = row_weight(row);
+    let states = match states {
+        GroupStates::CountStar(count) => {
+            count.add(weight);
+            return Ok(());
+        }
+        GroupStates::General(states) => states,
+    };
     for (state, aggregate) in states.iter_mut().zip(&plan.aggs) {
         let input = match &aggregate.arg {
             Some(expr) => ev.eval(expr, row)?,
@@ -3053,13 +3093,18 @@ impl<'a> GroupOutput<'a> {
     fn row(&self, ev: &Evaluator, acc: GroupAcc) -> CypherResult<Row> {
         let plan = self.plan;
         let mut finished = Vec::with_capacity(plan.aggs.len());
-        for (agg, state) in plan.aggs.iter().zip(acc.agg_states) {
-            let percentile = agg
-                .percentile
-                .as_ref()
-                .map(|expr| ev.eval(expr, &acc.first_row))
-                .transpose()?;
-            finished.push(state.finish(agg, percentile.as_ref())?);
+        match acc.agg_states {
+            GroupStates::CountStar(count) => finished.push(Value::Int(count.finish())),
+            GroupStates::General(states) => {
+                for (agg, state) in plan.aggs.iter().zip(states) {
+                    let percentile = agg
+                        .percentile
+                        .as_ref()
+                        .map(|expr| ev.eval(expr, &acc.first_row))
+                        .transpose()?;
+                    finished.push(state.finish(agg, percentile.as_ref())?);
+                }
+            }
         }
         // Only an expression around an aggregate, or an ORDER BY key that is not a
         // column, reads the first row: a group whose items are its keys and bare
