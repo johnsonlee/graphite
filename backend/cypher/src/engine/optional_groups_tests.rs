@@ -245,6 +245,17 @@ fn native_optional_counts_preserve_multi_source_identity_and_provenance() {
                 .rows
             })
             .collect();
+        for suffix in ["", " ORDER BY graph", " ORDER BY graph DESC SKIP 1 LIMIT 1"] {
+            let query = format!("{WITH} RETURN graph, sum(degree) AS total, count(*) AS n{suffix}");
+            let plan = parse(&query).unwrap();
+            let before = REDUCED.with(|n| n.get());
+            let result = ex.run_segment_seeded(&plan, rows.clone()).unwrap();
+            assert_eq!(REDUCED.with(|n| n.get()), before + 1);
+            same(
+                &result,
+                &original(|| ex.run_segment_seeded(&plan, rows.clone())).unwrap(),
+            );
+        }
         let clauses = parse(&format!("{WITH} RETURN graph, source, degree")).unwrap();
         assert!(
             Plan::build(&clauses)
@@ -367,6 +378,25 @@ fn compact_native_counts_keep_sinks_duplicates_source_identity_and_provenance() 
             assert!(matches!(row["degree"], Value::Int(0)));
             assert_eq!(QueryResult::graph_ids(row), ["sink"]);
         }
+        for (tail, reduced) in [
+            ("RETURN graph, count(*) AS sources, sum(degree) AS edges, sum(CASE WHEN degree = 0 THEN 1 ELSE 0 END) AS sinks ORDER BY graph LIMIT 100", true),
+            ("RETURN graph AS g, sum(degree) AS total ORDER BY total DESC LIMIT 0", true),
+            ("RETURN graph, collect(degree) AS degrees", false),
+            ("RETURN DISTINCT graph, count(*) AS n", false),
+            ("RETURN source, count(*) AS n", false),
+            ("RETURN graph, degree", false),
+            ("RETURN *", false),
+            ("LIMIT 1 RETURN graph, count(*) AS n", false),
+        ] {
+            let clauses = parse(&format!("{WITH} {tail}")).unwrap();
+            for input in [seeds.clone(), vec![]] {
+                let before = REDUCED.with(|n| n.get());
+                let actual = ex.run_segment_seeded(&clauses, input.clone()).unwrap();
+                let expected = original(|| ex.run_segment_seeded(&clauses, input)).unwrap();
+                same(&actual, &expected);
+                assert_eq!(REDUCED.with(|n| n.get()) - before, usize::from(reduced), "{tail}");
+            }
+        }
         let query = format!("{WITH} RETURN graph, source, degree");
         let clauses = parse(&query).unwrap();
         let before = COMPACT_HITS.with(|hits| hits.get());
@@ -419,47 +449,55 @@ fn compact_native_counts_keep_sinks_duplicates_source_identity_and_provenance() 
             &actual,
             &original(|| ex.run_segment_seeded(&clauses, seeds.clone())).unwrap(),
         );
-        for limit in [1, 1000] {
-            let token = || CancelToken::child_with_limits(CancelToken::new(), 60_000, limit);
-            let fast_token = token();
-            let slow_token = token();
-            let bounded = |parent| {
-                Executor::new(
-                    (0..2)
-                        .map(|_| Source {
-                            id: Arc::from("same"),
-                            graph: graph.clone(),
-                        })
-                        .collect(),
-                    true,
-                )
-                .with_dialect(dialect)
-                .with_cancel(Arc::new(CancelToken {
-                    parent: Some(parent),
-                    ..CancelToken::default()
-                }))
-            };
-            let before = COMPACT_HITS.with(|hits| hits.get());
-            let actual = bounded(fast_token.clone()).run_segment_seeded(&clauses, seeds.clone());
-            let expected = original(|| {
-                bounded(slow_token.clone()).run_segment_seeded(&clauses, seeds.clone())
-            });
-            assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
-            assert_eq!(COMPACT_HITS.with(|hits| hits.get()), before);
-            assert_eq!(
-                fast_token
-                    .work
-                    .as_ref()
-                    .unwrap()
-                    .consumed
-                    .load(AtomicOrdering::Relaxed),
-                slow_token
-                    .work
-                    .as_ref()
-                    .unwrap()
-                    .consumed
-                    .load(AtomicOrdering::Relaxed)
-            );
+        let error = parse(&format!("{WITH} RETURN graph, sum(1 / 0) AS n LIMIT 0")).unwrap();
+        let actual = ex.run_segment_seeded(&error, seeds.clone());
+        let expected = original(|| ex.run_segment_seeded(&error, seeds.clone()));
+        assert!(actual.is_err());
+        assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
+        let rollup = parse(&format!("{WITH} RETURN graph, count(*) AS n")).unwrap();
+        for clauses in [&clauses, &rollup] {
+            for limit in [1, 1000] {
+                let token = || CancelToken::child_with_limits(CancelToken::new(), 60_000, limit);
+                let fast_token = token();
+                let slow_token = token();
+                let bounded = |parent| {
+                    Executor::new(
+                        (0..2)
+                            .map(|_| Source {
+                                id: Arc::from("same"),
+                                graph: graph.clone(),
+                            })
+                            .collect(),
+                        true,
+                    )
+                    .with_dialect(dialect)
+                    .with_cancel(Arc::new(CancelToken {
+                        parent: Some(parent),
+                        ..CancelToken::default()
+                    }))
+                };
+                let before = COMPACT_HITS.with(|hits| hits.get());
+                let actual = bounded(fast_token.clone()).run_segment_seeded(clauses, seeds.clone());
+                let expected = original(|| {
+                    bounded(slow_token.clone()).run_segment_seeded(clauses, seeds.clone())
+                });
+                assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
+                assert_eq!(COMPACT_HITS.with(|hits| hits.get()), before);
+                assert_eq!(
+                    fast_token
+                        .work
+                        .as_ref()
+                        .unwrap()
+                        .consumed
+                        .load(AtomicOrdering::Relaxed),
+                    slow_token
+                        .work
+                        .as_ref()
+                        .unwrap()
+                        .consumed
+                        .load(AtomicOrdering::Relaxed)
+                );
+            }
         }
         let token = CancelToken::new();
         token.cancel();
@@ -800,4 +838,54 @@ fn finish_reuses_a_suitably_sized_first_key_without_reordering_columns() {
     assert_eq!(rows[0].first().unwrap().0.as_ptr(), ptr);
     assert_eq!(rows[0]["graphName"].as_str(), Some("g"));
     assert!(matches!(rows[0][INTERNAL_PROVENANCE_KEY], Value::Null));
+}
+
+#[test]
+fn compact_return_observes_overflow_before_return_errors_and_empty_cancellation() {
+    let ex = Executor::new(vec![], true);
+    let clauses = parse(&format!("{WITH} RETURN graph, sum(1 / 0) AS n LIMIT 0")).unwrap();
+    let plan = Plan::build(&clauses).unwrap();
+    let Clause::Return {
+        items: Some(items), ..
+    } = &clauses[2]
+    else {
+        unreachable!()
+    };
+    let mut groups = CompactGroups::build(&ex, &plan).unwrap();
+    for id in [0, 1] {
+        let mut count = DeferredCount::default();
+        if id == 1 {
+            count.add(i64::MAX);
+            count.add(1);
+        }
+        groups.groups.insert(
+            NodeRef { source: 0, id },
+            CompactGroup {
+                graph: Value::str("g"),
+                count,
+                provenance: Row::new(),
+            },
+        );
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        groups.reduce(&ex, &Evaluator::new(&ex, &ex.params), items, None)
+    }));
+    if cfg!(debug_assertions) {
+        assert!(result.is_err());
+    } else {
+        assert!(result.unwrap().is_err());
+    }
+    let token = CancelToken::new();
+    token.cancel();
+    let cancelled = ex.with_cancel(token);
+    let empty = CompactGroups::build(&cancelled, &plan).unwrap();
+    assert!(matches!(
+        empty.reduce(
+            &cancelled,
+            &Evaluator::new(&cancelled, &cancelled.params),
+            items,
+            None
+        ),
+        Err(CypherError::Cancelled)
+    ));
 }

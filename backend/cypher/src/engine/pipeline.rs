@@ -566,16 +566,16 @@ impl Executor {
                     where_clause,
                 } => {
                     if *optional {
-                        if let Some((cols, projected)) = optional_groups::try_execute(
+                        if let Some(output) = optional_groups::try_execute(
                             self,
                             &matcher,
                             &ev,
                             &clauses[i..],
                             &mut rows,
                         )? {
-                            columns = cols;
-                            rows = projected;
-                            i += 2;
+                            columns = output.columns;
+                            rows = output.rows;
+                            i += output.consumed;
                             continue;
                         }
                     }
@@ -2824,27 +2824,40 @@ fn accumulate_group(
     groups: &mut IndexMap<Vec<Key>, GroupAcc>,
     row: Row,
 ) -> CypherResult<()> {
+    accumulate_input(ev, plan, groups, row, std::convert::identity)
+}
+
+// Only a new group can retain the input. A reusable projection can lend
+// its row for an existing group and copy it once when a group opens.
+fn accumulate_input<R: std::borrow::Borrow<Row>>(
+    ev: &Evaluator,
+    plan: &AggPlan,
+    groups: &mut IndexMap<Vec<Key>, GroupAcc>,
+    input: R,
+    own: impl FnOnce(R) -> Row,
+) -> CypherResult<()> {
+    let row = input.borrow();
     let mut keyv = Vec::with_capacity(plan.group_exprs.len());
     let mut vals = Vec::with_capacity(plan.group_exprs.len());
     for e in &plan.group_exprs {
-        let v = ev.eval(e, &row)?;
+        let v = ev.eval(e, row)?;
         keyv.push(value_key(&v));
         vals.push(v);
     }
     match groups.entry(keyv) {
         indexmap::map::Entry::Occupied(entry) => {
             let acc = entry.into_mut();
-            push_group_aggregates(ev, plan, &row, &mut acc.agg_states)?;
-            merge_provenance(&mut acc.first_row, &row);
+            push_group_aggregates(ev, plan, row, &mut acc.agg_states)?;
+            merge_provenance(&mut acc.first_row, row);
         }
         // A group's first row is the row that opens it. Merging its provenance
         // into a copy of itself changes nothing while the list is in order, so
         // the row is kept as it is, not copied.
-        indexmap::map::Entry::Vacant(entry) if provenance_in_order(&row) => {
+        indexmap::map::Entry::Vacant(entry) if provenance_in_order(row) => {
             let mut agg_states = plan.states();
-            push_group_aggregates(ev, plan, &row, &mut agg_states)?;
+            push_group_aggregates(ev, plan, row, &mut agg_states)?;
             entry.insert(GroupAcc {
-                first_row: row,
+                first_row: own(input),
                 group_values: vals,
                 agg_states,
             });
@@ -2855,8 +2868,8 @@ fn accumulate_group(
                 group_values: vals,
                 agg_states: plan.states(),
             });
-            push_group_aggregates(ev, plan, &row, &mut acc.agg_states)?;
-            merge_provenance(&mut acc.first_row, &row);
+            push_group_aggregates(ev, plan, row, &mut acc.agg_states)?;
+            merge_provenance(&mut acc.first_row, row);
         }
     }
     Ok(())

@@ -1,9 +1,9 @@
 //! Fuse a deliberately total OPTIONAL one-hop match into its WITH counts.
 //!
 //! Keep the original matcher, unmatched-null row, aggregate states and encounter
-//! order. Only the intermediate matched-row Vec disappears; input seeds and the
-//! grouped result retain their original cardinalities. Arbitrary expressions or
-//! bounded work tokens keep the original clause boundaries.
+//! order. For an adjacent graph rollup, finish the WITH into compact values
+//! before lending reusable rows to the ordinary RETURN accumulator. Bounded
+//! work tokens keep the original clause boundaries.
 use super::aggregate_state::DeferredCount;
 use super::*;
 use crate::ast::Direction;
@@ -227,6 +227,74 @@ impl<'a> CompactGroups<'a> {
         Ok(true)
     }
 
+    // The adjacent RETURN must group only by the graph column. Leave
+    // expansion, DISTINCT and other grouping shapes to normal projection.
+    fn can_reduce(&self, items: &[ReturnItem]) -> bool {
+        let [graph, aggregates @ ..] = items else {
+            return false;
+        };
+        matches!(&graph.expr, Expr::Variable(v) if v == &self.columns[0])
+            && !aggregates.is_empty()
+            && aggregates.iter().all(|item| match &item.expr {
+                Expr::CountStar => true,
+                Expr::FunctionCall {
+                    name,
+                    distinct: false,
+                    args,
+                } if name.eq_ignore_ascii_case("sum") && args.len() == 1 => true,
+                _ => false,
+            })
+    }
+
+    fn reduce(
+        self,
+        ex: &Executor,
+        ev: &Evaluator,
+        items: &[ReturnItem],
+        order: Option<&[OrderItem]>,
+    ) -> CypherResult<Output> {
+        // Finish every WITH count before RETURN planning or evaluation can
+        // fail. Keep the original cancellation polls and encounter order.
+        // Release seed maps in this polled pass, including for zero counts.
+        let mut finished = Vec::with_capacity(self.groups.len());
+        for (index, (node, group)) in self.groups.into_iter().enumerate() {
+            if index & 1023 == 0 {
+                ex.cancel.check()?;
+            }
+            let count = group.count.finish();
+            let ids = group.provenance.into_values().next();
+            finished.push((group.graph, node, count, ids));
+        }
+        ex.cancel.check()?;
+        ex.cancel.check()?; // pipeline entry for RETURN
+        let plan = AggPlan::new(items, order, ex.dialect)?;
+        let mut groups = IndexMap::new();
+        let mut plain = self
+            .columns
+            .into_iter()
+            .map(|key| (key, Value::Null))
+            .collect::<Row>();
+        let mut traced = plain.clone();
+        traced.insert(INTERNAL_PROVENANCE_KEY.into(), Value::Null);
+        for (graph, node, count, ids) in finished {
+            let row = if let Some(value) = ids {
+                traced[3] = value;
+                &mut traced
+            } else {
+                &mut plain
+            };
+            row[0] = graph;
+            row[1] = Value::Node(node);
+            row[2] = Value::Int(count);
+            accumulate_input(ev, &plan, &mut groups, &*row, Row::clone)?;
+        }
+        Ok(Output {
+            columns: item_names(items),
+            rows: finalize_groups(ev, &plan, items, groups)?,
+            consumed: 3,
+        })
+    }
+
     fn finish(self, ex: &Executor) -> CypherResult<(Vec<String>, Vec<Row>)> {
         // Every finished row has the same keys in the same order: the three columns (distinct
         // and not internal, or the plan was declined), then the provenance when the group has
@@ -293,13 +361,19 @@ impl<'a> CompactGroups<'a> {
     }
 }
 
+pub(super) struct Output {
+    pub(super) columns: Vec<String>,
+    pub(super) rows: Vec<Row>,
+    pub(super) consumed: usize,
+}
+
 pub(super) fn try_execute(
     ex: &Executor,
     matcher: &Matcher,
     ev: &Evaluator,
     clauses: &[Clause],
     rows: &mut Vec<Row>,
-) -> CypherResult<Option<(Vec<String>, Vec<Row>)>> {
+) -> CypherResult<Option<Output>> {
     #[cfg(test)]
     if DISABLED.with(|flag| flag.get()) {
         return Ok(None);
@@ -339,7 +413,23 @@ pub(super) fn try_execute(
             }
         }
         ex.cancel.check()?;
-        return groups.finish(ex).map(Some);
+        if let [Clause::Return {
+            distinct: false,
+            items: Some(items),
+        }, rest @ ..] = &clauses[2..]
+        {
+            if groups.can_reduce(items) {
+                #[cfg(test)]
+                REDUCED.with(|hits| hits.set(hits.get() + 1));
+                return groups.reduce(ex, ev, items, next_order_by(rest)).map(Some);
+            }
+        }
+        let (columns, rows) = groups.finish(ex)?;
+        return Ok(Some(Output {
+            columns,
+            rows,
+            consumed: 2,
+        }));
     }
     let agg = AggPlan::new(plan.items, plan.order, ex.dialect)?;
     let mut groups: IndexMap<Vec<Key>, GroupAcc> = IndexMap::new();
@@ -385,7 +475,11 @@ pub(super) fn try_execute(
     ex.cancel.check()?;
     let output = finalize_groups(ev, &agg, plan.items, groups)?;
     ex.cancel.check()?;
-    Ok(Some((item_names(plan.items), output)))
+    Ok(Some(Output {
+        columns: item_names(plan.items),
+        rows: output,
+        consumed: 2,
+    }))
 }
 
 fn has_work_budget(ex: &Executor) -> bool {
@@ -404,6 +498,7 @@ thread_local! {
     static DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static COMPACT_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static REDUCED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static COMPACT_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
