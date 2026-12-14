@@ -26450,3 +26450,94 @@ All phase resource deltas stayed inside the separate limits. No JVM
 change. Retain prior long-window failures, the earlier construction
 RSS overrun and the failed 353 comparison. These parent comparisons
 do not establish recovery against b0229d25.
+
+#### Attempt354 cumulative native validation (2026-12-15)
+
+**Scope.** Compare accepted `b0229d25` with `d03a9bbd` in one native
+macOS arm64 window. Both direct release binaries used jemalloc
+`retain:true` with default oversize routing. Only the experiment
+controller passed this setting to both roles. It reuses virtual address
+space. This result applies to that configuration. The earlier default,
+no-swap, blocked, oversize-routing and idle failures remain on record.
+
+Each arm ran load-only to verified registry readiness, a fresh query
+server through readiness, six first uses, twelve warmups, then 600
+continuous closed-loop C4 requests on the same 64 real JAR graphs as
+the pilot. Each request targeted all graphs through EOF. Compare ranks
+50 and 95 of 100 per case. No observations replaced. Baseline A/A passed
+all 18 absolute 5% comparisons and all twelve first/last 50 median checks
+at 10%. Largest difference was 2.902% for pressure peak RSS. Both
+crossover orders passed all 24 zero-regression latency checks and 12
+independent +5% resource checks. All 3,708 full typed responses passed.
+Conservative C4 coverage was at least 98.93% in every arm. No pageouts,
+swapouts or service loss observed. The largest repeated same-role
+difference in the crossover was 2.338%. No hosted timing inference.
+
+| Case or phase | Metric | BA, base to candidate (change) | AB, base to candidate (change) |
+| --- | --- | ---: | ---: |
+| bi-caller-dependency-rollup | p50 ms | 1382.302 → 1294.916 (-87.386, -6.322%) | 1377.683 → 1295.191 (-82.492, -5.988%) |
+| bi-caller-dependency-rollup | p95 ms | 1411.020 → 1320.111 (-90.909, -6.443%) | 1406.810 → 1313.608 (-93.201, -6.625%) |
+| bi-global-target-support | p50 ms | 1612.712 → 1511.341 (-101.371, -6.286%) | 1606.241 → 1509.467 (-96.774, -6.025%) |
+| bi-global-target-support | p95 ms | 1636.546 → 1549.982 (-86.563, -5.289%) | 1636.090 → 1557.610 (-78.480, -4.797%) |
+| bi-two-hop-dataflow | p50 ms | 2798.381 → 2312.765 (-485.616, -17.353%) | 2789.738 → 2310.061 (-479.678, -17.194%) |
+| bi-two-hop-dataflow | p95 ms | 2816.141 → 2323.552 (-492.588, -17.492%) | 2807.939 → 2319.286 (-488.654, -17.403%) |
+| bi-dataflow-degree-histogram | p50 ms | 3383.775 → 2234.128 (-1149.647, -33.975%) | 3372.970 → 2233.490 (-1139.480, -33.783%) |
+| bi-dataflow-degree-histogram | p95 ms | 3445.934 → 2287.440 (-1158.494, -33.619%) | 3441.306 → 2278.645 (-1162.661, -33.785%) |
+| bi-dataflow-optional-sinks | p50 ms | 5271.115 → 3730.376 (-1540.739, -29.230%) | 5251.776 → 3760.238 (-1491.538, -28.401%) |
+| bi-dataflow-optional-sinks | p95 ms | 5344.384 → 3800.873 (-1543.512, -28.881%) | 5351.977 → 3830.166 (-1521.811, -28.435%) |
+| bi-dependency-co-use | p50 ms | 2000.055 → 1881.514 (-118.541, -5.927%) | 1989.136 → 1877.004 (-112.132, -5.637%) |
+| bi-dependency-co-use | p95 ms | 2049.509 → 1942.660 (-106.849, -5.213%) | 2039.940 → 1944.985 (-94.955, -4.655%) |
+| load | CPU s | 3.632 → 3.678 (+0.045, +1.252%) | 3.628 → 3.676 (+0.048, +1.329%) |
+| load | RSS MiB | 1148.906 → 1152.562 (+3.656, +0.318%) | 1149.156 → 1153.266 (+4.109, +0.358%) |
+| firstUse | CPU s | 16.457 → 12.827 (-3.630, -22.057%) | 16.425 → 12.790 (-3.635, -22.128%) |
+| firstUse | RSS MiB | 9490.812 → 6433.609 (-3057.203, -32.212%) | 9463.422 → 6420.703 (-3042.719, -32.152%) |
+| pressure | CPU s | 1630.801 → 1286.848 (-343.953, -21.091%) | 1625.734 → 1288.237 (-337.497, -20.760%) |
+| pressure | RSS MiB | 15245.391 → 10314.938 (-4930.453, -32.341%) | 15336.281 → 10073.844 (-5262.438, -34.314%) |
+
+Pressure elapsed time fell from 413.543 to 326.047 s and 412.330 to
+326.635 s. First-use spans fell from 6554.62 to 4912.71 ms and 6550.36
+to 4945.82 ms. Load wall increased from 2710.95 to 2716.65 ms and
+2689.43 to 2713.57 ms. These observations resolve the earlier caller,
+co-use and load CPU misses for this candidate on this native setup.
+The original five misses at 24886380 and both failed orders at 019bb2aa
+are retained. Local archive SHA-256
+`cb67bc5c3f4e9e6c1694fd8e7ed64089a961e33e474db5959113ee47a9e39c19`.
+
+#### Matched JVM construction and save
+
+The exhaustive diff from `24886380` to `d03a9bbd` contains eight Rust
+Cypher files and the experiment log. No JVM source, build configuration,
+dependency, harness or fixture input changed. Preserve the JAR identities
+at `b0229d25` and `24886380`. The existing native AB and fresh reverse
+BA use those same verified binaries, respectively SHA-256
+`9e915f775e87dfd4f441c04ea423566866df8c77c25ee162ea97513b6cdf50ca`
+and `96f59f5bebc61ddc5b14bc17d4dede4102fbeb205c46827b6f30d0fbd362a5f6`.
+The reverse run changes only order and fresh output paths. Single-shot
+JMH on native macOS arm64, JDK 17.0.21.0.3, one fork, no warmup, 4 GiB
+G1 with heap guard on launcher, fork and independent verification.
+
+Measure the full real64 build and save through mapped verification and
+manifest publication. Snapshot at iteration setup return and teardown
+entry. Check saved facts afterward and require fresh mapped readback.
+Use fork user plus system and reaped child CPU. Check parentage, absence
+of outstanding children and a new fork peak via Mach and getrusage.
+All four arms passed with matching 64-row provenance and 1,536 files
+per role per order. The reverse arm pair had no observed pageouts or
+swapouts. Both CPU and peak limits passed in each order.
+
+| Order | Elapsed ms | Fork and descendants CPU s | Peak fork RSS bytes |
+| --- | ---: | ---: | ---: |
+| AB | 222423.563 → 225734.930 (+3311.367) | 331.365 → 324.760 (−6.605, −1.993%) | 3285401600 → 2952019968 (−333381632, −10.147%) |
+| BA | 225822.979 → 225977.386 (+154.407) | 326.676 → 329.496 (+2.820, +0.863%) | 3519528960 → 3030269952 (−489259008, −13.901%) |
+
+Wall time rose in both orders. Two pairs cannot establish a stable cost or
+wall-time recovery. Do not offset these increases with query gains.
+The earlier Lima root-disk run at `33a4b10a` remains a failed RSS gate
+(3143049216 → 3691634688 bytes, +548585472, +17.454%, CPU 304.428 →
+296.442 s). It used a different candidate, Ubuntu arm64 JDK 17.0.21.1,
+dedicated cgroup CPU and reset fork VmHWM around the same build/save
+operation. Both snapshot before teardown fact checks. macOS lacks these
+Linux counters. The dedicated ext4 reverse and forward diagnostics
+(−11.227% and +0.332% RSS) and historic identical-builder +10.034%
+variation do not isolate the reason for the root-disk peak. Preserve all
+orders separately.
