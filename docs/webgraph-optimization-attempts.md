@@ -26197,3 +26197,88 @@ bounds. First-use and pressure CPU and peak RSS were lower, as were
 first-use span and total query wall. Preserve the earlier construction,
 latency, +5.061% pressure RSS and A/A failures. Pilot only. No formal
 qualification, new construction conclusion or merge.
+
+### Attempt352 — compare aggregate names without temporary lowercase strings (2026-12-15)
+
+**Evidence.** The uninstrumented long b0229d25 to 24886380 diagnostic kept
+all 1,236 typed responses. Caller p50/p95 rose 39.06/28.54 ms, co-use
+14.15/55.75 ms and load CPU 183.56 ms (+5.269%). Optional p95 fell
+3,165.10 ms. Its first to last half median drift fell from 17.75% to 2.40%.
+The earlier baseline A/A failures still preclude qualification.
+
+A separate instrumented reverse pair on those same sources also verified
+1,236 responses. Each caller WITH opened 992,523 groups. Paired median
+thread CPU rose 18.50/23.27 ms in the first/last 50 pressure requests,
+positive in 41/44 of 50. Median ns per input increased 425.42 to 445.35
+and 418.07 to 439.77. Global support's corresponding paired increases
+were 2.65/8.87 ms. Overall caller CPU improved 46.33/36.40 ms. Co-use
+expansion increased 1.41/41.33 ms, largely late. Startup CPU reversed,
+falling 50.27/49.98 ms at load-only and query readiness. No attribution
+to one code change from those probes.
+
+**Hypothesis.** Avoid an allocation for every aggregate state in the
+measured grouping loop. Both versions had this cost. Compare the borrowed
+name with ASCII case folding, preserving the aggregate kind, dialect,
+DISTINCT, prefix and fallback selection. Evaluation, grouped output,
+weights, overflow, cancellation and work checks stay in place. A separate
+release test with the two constructors and a counting allocator measured
+992,523 fewer allocations and 4,962,615 fewer requested bytes for that
+many count states. This is a work check only.
+
+**Method.** Parent 24886380ec1a1ce750f776b39fbc3cdd4894f747, trial tree
+528d44e305c8a891b2768a4770ceb416341353d9. Native macOS arm64, isolated
+release targets, binary prefixes f3da1b82 and c9587cf8. Same sealed head
+real64 corpus (16 shards each from Android, Hive, Tika and Kotlin compiler).
+Parent/trial then trial/parent. Each arm loads through verified mapped
+registry readiness. A fresh server handles six first-use, twelve warmups
+and 120 continuous mixed C4 requests, every query spanning 64 graphs.
+Measure HTTP through EOF. Validate complete typed bodies before reuse.
+Nearest ranks 10 and 19 per 20 pressure observations per case. Report
+first/last ten median drift. CPU is process user plus system. RSS uses
+kernel peaks through each boundary, with new highs required for exact
+later peaks. This short pilot does not qualify the full workload.
+
+**Checks.** Release Cypher 514, Explore 161, forced fixture subset 59,
+32 parallel provenance test rounds, formatting and workspace Clippy
+passed with existing manifest warnings. Both six-case smoke checks passed.
+#### parent → trial
+
+| Case | First p50, ms | First p95, ms | Reverse p50, ms | Reverse p95, ms |
+| --- | ---: | ---: | ---: | ---: |
+| bi-caller-dependency-rollup | 1316.096 → 1287.569 (-28.527, -2.168%) | 1362.227 → 1326.120 (-36.107, -2.651%) | 1320.204 → 1292.692 (-27.512, -2.084%) | 1362.170 → 1336.239 (-25.930, -1.904%) |
+| bi-dataflow-degree-histogram | 3027.886 → 3061.843 (+33.958, +1.122%) | 3227.180 → 3303.851 (+76.672, +2.376%) | 3032.712 → 3028.969 (-3.743, -0.123%) | 3138.574 → 3209.919 (+71.345, +2.273%) |
+| bi-dataflow-optional-sinks | 3669.041 → 3769.663 (+100.622, +2.742%) | 3771.781 → 3876.641 (+104.861, +2.780%) | 3724.396 → 3702.655 (-21.741, -0.584%) | 3789.474 → 3764.090 (-25.384, -0.670%) |
+| bi-dependency-co-use | 1867.799 → 1884.495 (+16.696, +0.894%) | 1928.199 → 1939.738 (+11.539, +0.598%) | 1875.019 → 1885.618 (+10.600, +0.565%) | 1939.542 → 1949.852 (+10.310, +0.532%) |
+| bi-global-target-support | 1480.865 → 1488.930 (+8.065, +0.545%) | 1528.045 → 1553.077 (+25.032, +1.638%) | 1507.293 → 1476.432 (-30.861, -2.047%) | 1533.489 → 1508.376 (-25.113, -1.638%) |
+| bi-two-hop-dataflow | 2278.222 → 2281.345 (+3.122, +0.137%) | 2289.411 → 2293.142 (+3.731, +0.163%) | 2284.080 → 2275.096 (-8.983, -0.393%) | 2304.931 → 2293.257 (-11.674, -0.506%) |
+
+| Phase | First CPU, s | First peak RSS, MiB | Reverse CPU, s | Reverse peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| load | 3.560 → 3.672 (+0.111, +3.125%) | 1145.328 → 1152.375 (+7.047, +0.615%) | 3.667 → 3.664 (-0.003, -0.089%) | 1150.297 → 1145.328 (-4.969, -0.432%) |
+| firstUse | 13.626 → 13.680 (+0.053, +0.392%) | 8492.812 → 8502.094 (+9.281, +0.109%) | 13.676 → 13.624 (-0.052, -0.379%) | 8510.688 → 8579.594 (+68.906, +0.810%) |
+| pressure | 271.081 → 273.940 (+2.859, +1.055%) | 15458.172 → 14811.562 (-646.609, -4.183%) | 272.595 → 271.535 (-1.060, -0.389%) | 16239.047 → 15432.172 (-806.875, -4.969%) |
+
+#### Wall times and variability
+
+| Arm | Load ms | Query ready ms | First-use span ms | Pressure s | All query stages s | C4 % | Max absolute drift % | Swapout page change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| one-parent | 2588.972 | 2627.900 | 4899.979 | 69.909 | 82.989 | 96.503 | 2.072 | 0 |
+| one-trial | 2725.528 | 2714.558 | 4951.817 | 70.586 | 83.534 | 96.522 | 3.431 | 0 |
+| two-trial | 2730.591 | 2693.620 | 4910.944 | 70.050 | 82.989 | 95.961 | 4.187 | 0 |
+| two-parent | 2721.034 | 2717.672 | 4919.571 | 70.084 | 83.181 | 96.667 | 1.596 | 0 |
+
+**Decision.** Retain as an isolated incremental candidate. All 552 arm
+responses and phase boundaries passed independent verification. Caller
+p50 fell 28.53/27.51 ms and p95 fell 36.11/25.93 ms. Both improvements
+survive deletion of any single matched position for sensitivity only.
+All 20 observations per case remain in the tables. Pressure peak RSS
+fell 4.18/4.97%. Pressure CPU and wall moved in opposite directions
+across orders. Load wall increased in both. All CPU and RSS deltas
+remain within the independent 5% bounds. No observed OOM or failed arm.
+Co-use p50 increased 16.70/10.60 ms and p95 increased 11.54/10.31 ms.
+Degree p95 increased 76.67/71.35 ms. Reverse degree p95 and first
+co-use p95 are sensitive to one matched position. Optional p95 increased
+104.86 ms then fell 25.38 ms. The incremental benefit does not resolve
+the five long-window misses, qualify A/A or establish cumulative recovery.
+Construction was unaffected and not measured here. Preserve the older
++17.454% construction RSS failure and all earlier observations.

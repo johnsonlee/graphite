@@ -72,24 +72,29 @@ impl AggregateState {
         prefix: Option<usize>,
         dialect: crate::CypherDialect,
     ) -> Self {
-        let kind = match agg.name.to_ascii_lowercase().as_str() {
-            "count" => Kind::Count(DeferredCount::default()),
-            "sum" | "avg" => Kind::Number(Box::new(NumberState {
-                average: agg.name.eq_ignore_ascii_case("avg"),
-                sum: std::iter::empty::<f64>().sum(),
-                count: 0,
-                weighted_count: DeferredCount::default(),
-                total: 0,
-                magnitude: 0,
-                overflow: false,
-                non_integer: None,
-                weighted: false,
-            })),
-            "min" | "max" => Kind::Extreme {
-                min: agg.name.eq_ignore_ascii_case("min"),
-                best: None,
-            },
-            "collect" => Kind::Collect {
+        // This runs once per group. Compare the borrowed name without allocating a lowercase copy.
+        let kind = match agg.name.as_str() {
+            name if name.eq_ignore_ascii_case("count") => Kind::Count(DeferredCount::default()),
+            name if name.eq_ignore_ascii_case("sum") || name.eq_ignore_ascii_case("avg") => {
+                Kind::Number(Box::new(NumberState {
+                    average: agg.name.eq_ignore_ascii_case("avg"),
+                    sum: std::iter::empty::<f64>().sum(),
+                    count: 0,
+                    weighted_count: DeferredCount::default(),
+                    total: 0,
+                    magnitude: 0,
+                    overflow: false,
+                    non_integer: None,
+                    weighted: false,
+                }))
+            }
+            name if name.eq_ignore_ascii_case("min") || name.eq_ignore_ascii_case("max") => {
+                Kind::Extreme {
+                    min: agg.name.eq_ignore_ascii_case("min"),
+                    best: None,
+                }
+            }
+            name if name.eq_ignore_ascii_case("collect") => Kind::Collect {
                 values: Vec::new(),
                 cap: prefix.filter(|_| !agg.distinct),
                 weighted: false,
@@ -324,6 +329,13 @@ mod tests {
             "collect",
             "stdev",
             "percentilecont",
+            "CoUnT",
+            "SuM",
+            "AvG",
+            "MiN",
+            "MaX",
+            "CoLlEcT",
+            "StDeV",
         ] {
             for distinct in [false, true] {
                 let agg = call(name, distinct);
