@@ -25338,3 +25338,137 @@ Against accepted base, caller and co-use missed both percentiles in both
 orders. Optional sinks and global support missed reverse p95. The pilot
 does not qualify the full A/A or crossover. Earlier latency, construction
 and repeatability failures remain recorded. No landing.
+
+### Attempt345 — retain ordered pair partitions through emission
+
+**Hypothesis.** Preserve the tracked-trail savings of attempt344 while
+reducing shared CallSite grouping work. In the separate 64-graph trace
+(`trace-33703b7f`) co-use, caller rollup and target support each partition
+5,051,914 nodes into 992,523 local string pairs. Each pair used to allocate
+a vector and enter another ordered hash map before row emission. Co-use
+then groups 126,308 callers and traverses 23,063,177 pair positions. The
+trace establishes duplicate work, without explaining the earlier mixed
+latency shift. Co-use p95 had increased by 44.304 and 90.919 ms against
+a 39.469 ms full range over eight head arms.
+
+**Change.** Only the existing sorted two-column, single-tag sweep with
+no predicate stores its ordered counts until the source's turn. These
+keys are never empty and cannot merge across sources. All scans still
+precede emission. The same first IDs, insertion order, binding, weights,
+source provenance, tick per representative and scan polling are retained.
+The original fallback handles all other sources.
+
+**Inputs.** Local attempt on 2026-12-14. Parent
+`33703b7f3280c3f59b21ff55969de970b5b25996`, head
+`a3916b054c776bdc23c3dbce5559ce69f3aa981b`, base
+`b0229d25929250ece2868c75487c6f1a41b629ea`, tested tree before log
+`bea26ee659682069cfa8ba4430127d620647d2dc`. Native trial SHA-256
+`eb90cca89e46f550c0dcd5731940d26afad8eb2bf1cee69c3edfd44f842ef871`.
+Receipts in `opt-20261214T141707Z`. Parent archived in `archive-33703b7f`.
+
+**Correctness.** Formatting, Clippy, 509 Cypher and 161 Explore tests
+passed. A supplemental Tika index run failed two annotation tests. No
+annotation nodes exist in that shard. The parent also failed the annotation
+plan assertion. With the persisted customers-service index (84 annotations)
+all 42 partition and matcher checks passed. No test changes. All 24 typed
+64-graph smoke responses verified before timing.
+
+**Pilot.** Native macOS Apple Silicon release, locked Rust 1.100.1.
+Head, parent, trial, base then the reverse. Same sealed head fixtures for
+head, parent and trial and corresponding base fixtures for base. Android,
+Hive, Kotlin compiler and Tika, 16 graphs each, all 64 in every request.
+Fresh load through registry readiness, separate fresh query server through
+readiness, six first uses then two warmups and twenty pressure requests per
+case at C4 through full HTTP EOF with validation between requests. Nearest
+ranks 10 and 19 per order. CPU is user plus system. Mach peak RSS can
+carry over when flagged. Spans include final validation. Filesystem cache
+uncontrolled after sealing. No changes to construction or new builder runs.
+All eight controllers exited 0 and all 1,104 full responses verified.
+No observed swapouts or process failures. macOS lacks cgroup OOM counters.
+
+**Incremental against 33703b7f.**
+
+| Case | First p50, ms | First p95, ms | Reverse p50, ms | Reverse p95, ms |
+| --- | ---: | ---: | ---: | ---: |
+| bi-caller-dependency-rollup | 1374.315 → 1353.755 (-20.560, -1.496%) | 1412.687 → 1404.251 (-8.436, -0.597%) | 1381.343 → 1345.914 (-35.429, -2.565%) | 1567.891 → 1389.054 (-178.837, -11.406%) |
+| bi-dataflow-degree-histogram | 3116.211 → 3161.246 (+45.034, +1.445%) | 3401.475 → 3368.919 (-32.556, -0.957%) | 3211.711 → 3194.039 (-17.673, -0.550%) | 3641.667 → 3297.463 (-344.204, -9.452%) |
+| bi-dataflow-optional-sinks | 4858.000 → 4999.223 (+141.223, +2.907%) | 5220.309 → 5298.103 (+77.794, +1.490%) | 4873.876 → 4849.301 (-24.576, -0.504%) | 5872.298 → 5297.779 (-574.519, -9.784%) |
+| bi-dependency-co-use | 1975.206 → 1939.276 (-35.931, -1.819%) | 1999.130 → 1997.116 (-2.014, -0.101%) | 1981.320 → 1920.630 (-60.690, -3.063%) | 2081.893 → 1960.237 (-121.656, -5.844%) |
+| bi-global-target-support | 1590.124 → 1556.924 (-33.201, -2.088%) | 1626.509 → 1612.919 (-13.590, -0.836%) | 1594.700 → 1550.419 (-44.280, -2.777%) | 1771.799 → 1596.023 (-175.776, -9.921%) |
+| bi-two-hop-dataflow | 2392.814 → 2424.333 (+31.519, +1.317%) | 2404.699 → 2440.398 (+35.699, +1.485%) | 2386.649 → 2419.776 (+33.126, +1.388%) | 2401.664 → 2436.985 (+35.321, +1.471%) |
+
+| Phase | First CPU, s | First peak RSS, MiB | Reverse CPU, s | Reverse peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| load | 3.668 → 3.649 (-0.019, -0.520%) | 1147.078 → 1146.562 (-0.516, -0.045%) | 3.666 → 3.670 (+0.004, +0.099%) | 1145.453 → 1142.641 (-2.812, -0.246%) |
+| firstUse | 15.448 → 15.464 (+0.015, +0.100%) | 11400.797 → 11324.953 (-75.844, -0.665%) | 15.440 → 15.401 (-0.039, -0.249%) | 11416.547 → 11362.016 (-54.531, -0.478%) |
+| pressure | 304.214 → 306.657 (+2.442, +0.803%) | 21012.984 → 20770.344 (-242.641, -1.155%) | 309.427 → 303.741 (-5.687, -1.838%) | 21990.438 → 20442.719 (-1547.719, -7.038%) |
+
+**Against PR head a3916b05.**
+
+| Case | First p50, ms | First p95, ms | Reverse p50, ms | Reverse p95, ms |
+| --- | ---: | ---: | ---: | ---: |
+| bi-caller-dependency-rollup | 1371.434 → 1353.755 (-17.680, -1.289%) | 1413.371 → 1404.251 (-9.120, -0.645%) | 1366.951 → 1345.914 (-21.036, -1.539%) | 1387.675 → 1389.054 (+1.379, +0.099%) |
+| bi-dataflow-degree-histogram | 3170.029 → 3161.246 (-8.783, -0.277%) | 3404.662 → 3368.919 (-35.744, -1.050%) | 3182.090 → 3194.039 (+11.949, +0.375%) | 3264.209 → 3297.463 (+33.255, +1.019%) |
+| bi-dataflow-optional-sinks | 5027.268 → 4999.223 (-28.045, -0.558%) | 5205.927 → 5298.103 (+92.176, +1.771%) | 4878.527 → 4849.301 (-29.226, -0.599%) | 5095.904 → 5297.779 (+201.874, +3.962%) |
+| bi-dependency-co-use | 2019.051 → 1939.276 (-79.775, -3.951%) | 2066.364 → 1997.116 (-69.248, -3.351%) | 2017.888 → 1920.630 (-97.259, -4.820%) | 2062.036 → 1960.237 (-101.799, -4.937%) |
+| bi-global-target-support | 1606.032 → 1556.924 (-49.108, -3.058%) | 1670.104 → 1612.919 (-57.185, -3.424%) | 1587.411 → 1550.419 (-36.991, -2.330%) | 1625.419 → 1596.023 (-29.396, -1.809%) |
+| bi-two-hop-dataflow | 2488.411 → 2424.333 (-64.078, -2.575%) | 2499.704 → 2440.398 (-59.307, -2.373%) | 2493.008 → 2419.776 (-73.232, -2.938%) | 2503.006 → 2436.985 (-66.021, -2.638%) |
+
+| Phase | First CPU, s | First peak RSS, MiB | Reverse CPU, s | Reverse peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| load | 3.568 → 3.649 (+0.081, +2.269%) | 1146.438 → 1146.562 (+0.125, +0.011%) | 3.668 → 3.670 (+0.002, +0.058%) | 1145.812 → 1142.641 (-3.172, -0.277%) |
+| firstUse | 15.750 → 15.464 (-0.287, -1.821%) | 11429.031 → 11324.953 (-104.078, -0.911%) | 15.629 → 15.401 (-0.228, -1.461%) | 11461.906 → 11362.016 (-99.891, -0.872%) |
+| pressure | 311.080 → 306.657 (-4.423, -1.422%) | 20711.188 → 20770.344 (+59.156, +0.286%) | 307.848 → 303.741 (-4.108, -1.334%) | 20584.219 → 20442.719 (-141.500, -0.687%) |
+
+**Cumulative against b0229d25.**
+
+| Case | First p50, ms | First p95, ms | Reverse p50, ms | Reverse p95, ms |
+| --- | ---: | ---: | ---: | ---: |
+| bi-caller-dependency-rollup | 1364.315 → 1353.755 (-10.561, -0.774%) | 1379.930 → 1404.251 (+24.321, +1.762%) | 1368.763 → 1345.914 (-22.849, -1.669%) | 1408.625 → 1389.054 (-19.571, -1.389%) |
+| bi-dataflow-degree-histogram | 3307.339 → 3161.246 (-146.093, -4.417%) | 3459.052 → 3368.919 (-90.133, -2.606%) | 3271.183 → 3194.039 (-77.144, -2.358%) | 3459.263 → 3297.463 (-161.799, -4.677%) |
+| bi-dataflow-optional-sinks | 5183.123 → 4999.223 (-183.900, -3.548%) | 5354.944 → 5298.103 (-56.841, -1.061%) | 5142.433 → 4849.301 (-293.133, -5.700%) | 5354.181 → 5297.779 (-56.402, -1.053%) |
+| bi-dependency-co-use | 1974.528 → 1939.276 (-35.253, -1.785%) | 2013.235 → 1997.116 (-16.119, -0.801%) | 1936.637 → 1920.630 (-16.008, -0.827%) | 2025.408 → 1960.237 (-65.170, -3.218%) |
+| bi-global-target-support | 1596.826 → 1556.924 (-39.902, -2.499%) | 1625.543 → 1612.919 (-12.624, -0.777%) | 1588.354 → 1550.419 (-37.934, -2.388%) | 1619.883 → 1596.023 (-23.860, -1.473%) |
+| bi-two-hop-dataflow | 2799.076 → 2424.333 (-374.743, -13.388%) | 2826.493 → 2440.398 (-386.096, -13.660%) | 2809.645 → 2419.776 (-389.869, -13.876%) | 2835.648 → 2436.985 (-398.663, -14.059%) |
+
+| Phase | First CPU, s | First peak RSS, MiB | Reverse CPU, s | Reverse peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| load | 3.624 → 3.649 (+0.025, +0.702%) | 1146.672 → 1146.562 (-0.109, -0.010%) | 3.629 → 3.670 (+0.041, +1.124%) | 1141.438 → 1142.641 (+1.203, +0.105%) |
+| firstUse | 16.384 → 15.464 (-0.920, -5.615%) | 11176.469 → 11324.953 (+148.484, +1.329%) | 16.390 → 15.401 (-0.989, -6.034%) | 11238.312 → 11362.016 (+123.703, +1.101%) |
+| pressure | 322.201 → 306.657 (-15.544, -4.824%) | 20467.031 → 20770.344 (+303.312, +1.482%) | 321.202 → 303.741 (-17.462, -5.436%) | 21015.547 → 20442.719 (-572.828, -2.726%) |
+
+**Wall times and variability.**
+
+| Arm | Load ms | Query ready ms | First-use span ms | Pressure s | All query stages s | C4 % | Max absolute drift % | Swapout page change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| one-head | 2604.928 | 2605.527 | 6260.075 | 80.566 | 96.592 | 95.600 | 3.342 | 0 |
+| one-parent | 2698.710 | 2729.538 | 6203.752 | 79.106 | 94.661 | 95.236 | 5.015 | 0 |
+| one-trial | 2692.464 | 2722.926 | 6190.524 | 79.259 | 95.029 | 96.190 | 5.644 | 0 |
+| one-base | 2702.555 | 2724.714 | 6521.296 | 83.395 | 99.936 | 95.932 | 2.527 | 0 |
+| two-base | 2723.108 | 2700.886 | 6501.270 | 83.419 | 99.731 | 95.582 | 1.777 | 0 |
+| two-trial | 2692.149 | 2708.144 | 6156.417 | 79.048 | 94.551 | 95.156 | 2.331 | 0 |
+| two-parent | 2743.717 | 2745.363 | 6136.734 | 81.159 | 96.669 | 95.238 | 12.589 | 0 |
+| two-head | 2728.944 | 2713.334 | 6204.823 | 79.578 | 95.327 | 95.721 | 1.167 | 0 |
+
+**Decision.** Preserve both candidates locally. No landing. The shared
+partition change improved co-use at 35 of 40 matched positions against
+the active parent. Parent p95 varied by 82.763 ms and trial p95 by 36.879 ms.
+The first 2.014 ms improvement was sensitive to individual observations.
+The reverse parent showed 12.589% optional-sinks median drift, over the
+10% screen, with 2.830% for co-use. Head co-use p95 now measured 2066.364
+and 2062.036 ms. That expands the historical head range to 84.193 ms.
+The parent was faster than head once and slower once. Attribution of the
+previous co-use penalty to traversal is unsupported. No samples excluded.
+
+Caller and target support improved at both percentiles against parent.
+Two-hop slowed at all 40 matched positions against parent, giving back
+35.699 and 35.321 ms at p95. Against PR head two-hop still improved at
+both percentiles and pressure CPU fell 4.423 and 4.108 seconds. Optional
+sinks p95 rose in both orders against head. Degree and caller p95 each
+missed once. Relative to parent, pressure wall and CPU changed direction
+while peak RSS fell. All independent phase CPU and RSS ceilings held.
+
+Against accepted baseline every case improved at p50 in both orders.
+Caller rollup p95 missed once by 24.321 ms. Other p95 observations and
+all query spans improved against base. These diagnostic comparisons do
+not qualify formal acceptance. All prior failures remain recorded.
