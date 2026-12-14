@@ -345,12 +345,12 @@ impl<'a> Matcher<'a> {
             return Ok(true);
         }
         let target_class = resolve_node_class(&target.labels);
-        if matches!(target_class, NodeClass::None | NodeClass::Method) {
-            return Ok(true);
-        }
-        let target_tags = match &target_class {
-            NodeClass::Tags(t) => t.clone(),
-            _ => unreachable!(),
+        // Reuse the resolved vector for tracked trails. Keep independent
+        // expansions on their existing allocation path.
+        let target_tags = match target_class {
+            NodeClass::Tags(tags) if state.tracking => tags,
+            NodeClass::Tags(ref tags) => tags.clone(),
+            NodeClass::None | NodeClass::Method => return Ok(true),
         };
         if rel.variable_length {
             let min = rel.min_hops.unwrap_or(1) as usize;

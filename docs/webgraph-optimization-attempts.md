@@ -25233,3 +25233,108 @@ all p50 values in both orders, and all p95 values in AB. All six BA p95 values
 increased. The increase was concentrated late in the BA candidate arm and
 its cause has not been established. Retain the candidate for diagnosis and
 further composition. The cumulative latency acceptance remains unresolved.
+
+### Attempt344 — reuse resolved tag vectors on tracked trails (2026-12-14)
+
+**Hypothesis.** Attempt343 improved two-hop traversal in both orders but
+hurt multiple mixed tails. Use the matcher's existing relationship reuse
+state to scope the move. This covers multi-hop, named and comma-separated
+patterns. The two-hop case tracks used edges. Optional sinks and degree
+use independent unnamed single hops. Co-use has no expansion. The native
+release branches around Vec::clone only on the tracked path. Both paths
+pass identical tags in order. All edge checks, variable-length traversal,
+errors, cancellation and budget polling remain unchanged. Shared code
+layout and concurrent execution can still affect all cases.
+
+**Inputs.** Parent `a3916b054c776bdc23c3dbce5559ce69f3aa981b`, base
+`b0229d25929250ece2868c75487c6f1a41b629ea`, tested tree
+`7bc70c944adb39ca308243f8120ff2f14ec6fd3d` before this history entry.
+Trial native release SHA-256
+`7fad3020c3c8e3da3921afab66c316d6b85ac60e31b2334e39e0b5d2b7fb68e4`.
+Independent of archived attempts 341–343. Evidence in
+`opt-20261214T140012Z`. Attempt343 retained separately in
+`archive-191d11d7` with its bundle and original receipts.
+The seven matcher tests also passed with the Tika shard required for
+both persisted fixture inputs, including edge reuse and cancellation.
+
+**Correctness.** Formatting, workspace Clippy, 509 Cypher tests including
+the seven focused matcher tests, 161 Explore library tests and 18 real64
+smoke responses passed before timing.
+
+**Multi-graph pilot.** Apple Silicon macOS, locked Rust 1.100.1 release.
+Head, trial, base followed by base, trial, head. Each request used all
+64 sealed graphs from Android, Hive, Kotlin compiler and Tika JARs, 16 per
+source. Identical head fixtures for parent and trial, matching role-specific
+base fixtures. Fresh processes and complete fixture hashing, uncontrolled
+filesystem cache. Six complex cases at C4 with validation between requests.
+One first use, two warmups and twenty mixed pressure requests per case,
+nearest ranks 10 and 19 through complete HTTP EOF. All 828 responses
+verified. All six controllers exited 0. No swapouts or observed process
+failures. macOS lacks cgroup OOM counters. No construction changes or
+new construction timings.
+
+First and reverse refer to the two three-arm sequences. Both comparisons
+use the same trial measurements. CPU is server user plus system. Mach peak
+RSS hit new highs in each phase. Load-only and query-ready walls include
+launch through verified readiness. Spans include final validation.
+**Incremental against a3916b05.**
+
+| Case | First p50, ms | First p95, ms | Reverse p50, ms | Reverse p95, ms |
+| --- | ---: | ---: | ---: | ---: |
+| bi-caller-dependency-rollup | 1368.685 → 1386.936 (+18.251, +1.333%) | 1405.617 → 1422.931 (+17.314, +1.232%) | 1382.243 → 1367.487 (-14.756, -1.068%) | 1417.224 → 1429.450 (+12.226, +0.863%) |
+| bi-dataflow-degree-histogram | 3205.165 → 3102.622 (-102.543, -3.199%) | 3458.537 → 3282.598 (-175.939, -5.087%) | 3207.550 → 3202.277 (-5.273, -0.164%) | 3369.711 → 3430.135 (+60.424, +1.793%) |
+| bi-dataflow-optional-sinks | 4909.432 → 4819.619 (-89.814, -1.829%) | 5215.568 → 5214.549 (-1.018, -0.020%) | 4977.850 → 4855.188 (-122.662, -2.464%) | 5520.493 → 5592.853 (+72.360, +1.311%) |
+| bi-dependency-co-use | 1926.506 → 1982.942 (+56.436, +2.929%) | 1992.330 → 2036.634 (+44.304, +2.224%) | 1940.161 → 1990.088 (+49.927, +2.573%) | 1982.171 → 2073.090 (+90.919, +4.587%) |
+| bi-global-target-support | 1594.015 → 1578.474 (-15.542, -0.975%) | 1638.939 → 1640.164 (+1.225, +0.075%) | 1601.558 → 1592.418 (-9.140, -0.571%) | 1645.359 → 1730.961 (+85.602, +5.203%) |
+| bi-two-hop-dataflow | 2481.814 → 2383.343 (-98.471, -3.968%) | 2493.112 → 2408.692 (-84.420, -3.386%) | 2494.842 → 2400.631 (-94.211, -3.776%) | 2504.331 → 2417.259 (-87.072, -3.477%) |
+
+| Phase | First CPU, s | First peak RSS, MiB | Reverse CPU, s | Reverse peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| load | 3.585 → 3.657 (+0.073, +2.027%) | 1146.016 → 1149.781 (+3.766, +0.329%) | 3.648 → 3.657 (+0.010, +0.265%) | 1149.734 → 1146.594 (-3.141, -0.273%) |
+| firstUse | 15.460 → 15.411 (-0.049, -0.317%) | 11449.484 → 11453.938 (+4.453, +0.039%) | 15.645 → 15.449 (-0.196, -1.251%) | 11426.531 → 11413.469 (-13.062, -0.114%) |
+| pressure | 309.133 → 303.994 (-5.139, -1.662%) | 20429.766 → 21169.219 (+739.453, +3.619%) | 311.019 → 306.809 (-4.210, -1.354%) | 20582.000 → 19889.484 (-692.516, -3.365%) |
+
+**Cumulative against b0229d25.**
+
+| Case | First p50, ms | First p95, ms | Reverse p50, ms | Reverse p95, ms |
+| --- | ---: | ---: | ---: | ---: |
+| bi-caller-dependency-rollup | 1362.844 → 1386.936 (+24.092, +1.768%) | 1404.915 → 1422.931 (+18.016, +1.282%) | 1363.199 → 1367.487 (+4.287, +0.315%) | 1387.522 → 1429.450 (+41.928, +3.022%) |
+| bi-dataflow-degree-histogram | 3332.783 → 3102.622 (-230.161, -6.906%) | 3493.153 → 3282.598 (-210.555, -6.028%) | 3287.532 → 3202.277 (-85.255, -2.593%) | 3448.038 → 3430.135 (-17.903, -0.519%) |
+| bi-dataflow-optional-sinks | 5339.506 → 4819.619 (-519.887, -9.737%) | 5752.028 → 5214.549 (-537.479, -9.344%) | 5124.729 → 4855.188 (-269.541, -5.260%) | 5311.599 → 5592.853 (+281.255, +5.295%) |
+| bi-dependency-co-use | 1975.618 → 1982.942 (+7.323, +0.371%) | 2032.462 → 2036.634 (+4.172, +0.205%) | 1957.775 → 1990.088 (+32.313, +1.650%) | 2048.194 → 2073.090 (+24.896, +1.215%) |
+| bi-global-target-support | 1594.611 → 1578.474 (-16.138, -1.012%) | 1659.715 → 1640.164 (-19.551, -1.178%) | 1601.384 → 1592.418 (-8.966, -0.560%) | 1645.417 → 1730.961 (+85.544, +5.199%) |
+| bi-two-hop-dataflow | 2800.107 → 2383.343 (-416.764, -14.884%) | 2818.793 → 2408.692 (-410.101, -14.549%) | 2805.645 → 2400.631 (-405.014, -14.436%) | 2828.114 → 2417.259 (-410.855, -14.528%) |
+
+| Phase | First CPU, s | First peak RSS, MiB | Reverse CPU, s | Reverse peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| load | 3.631 → 3.657 (+0.027, +0.731%) | 1143.547 → 1149.781 (+6.234, +0.545%) | 3.631 → 3.657 (+0.027, +0.738%) | 1146.109 → 1146.594 (+0.484, +0.042%) |
+| firstUse | 16.434 → 15.411 (-1.022, -6.221%) | 11205.656 → 11453.938 (+248.281, +2.216%) | 16.475 → 15.449 (-1.026, -6.227%) | 11200.875 → 11413.469 (+212.594, +1.898%) |
+| pressure | 325.730 → 303.994 (-21.737, -6.673%) | 21094.391 → 21169.219 (+74.828, +0.355%) | 321.796 → 306.809 (-14.987, -4.657%) | 21083.922 → 19889.484 (-1194.438, -5.665%) |
+
+**Wall times and variability.**
+
+| Arm | Load ms | Query ready ms | First-use span ms | Pressure s | All query stages s | C4 % | Max absolute drift % | Swapout page change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| one-head | 2623.903 | 2628.687 | 6166.576 | 79.807 | 95.597 | 96.216 | 5.236 | 0 |
+| one-trial | 2714.235 | 2721.509 | 6141.353 | 79.523 | 95.085 | 94.454 | 3.312 | 0 |
+| one-base | 2721.470 | 2741.369 | 6524.766 | 84.148 | 100.949 | 96.497 | 3.955 | 0 |
+| two-base | 2728.722 | 2714.581 | 6527.467 | 83.434 | 100.150 | 95.844 | 1.700 | 0 |
+| two-trial | 2725.473 | 2716.042 | 6193.400 | 80.661 | 96.296 | 94.495 | 8.256 | 0 |
+| two-head | 2708.163 | 2727.230 | 6266.832 | 80.724 | 96.290 | 95.695 | 4.115 | 0 |
+
+**Decision.** Retain only as an isolated experiment. Two-hop improved at
+all 40 matched positions against head. Co-use slowed at 35 of 40. Both
+percentiles kept their respective directions under every exploratory
+single aligned omission. All reported measurements include every sample.
+The co-use path bypasses the changed branch. Shared contention or code
+layout remain possibilities. These comparisons cannot identify a cause.
+Optional sinks p95 changed direction, with 440.429 ms between base repeats.
+Caller and global support p95 increased against head in both orders.
+
+All CPU and RSS deltas satisfied their separate limits. Pressure CPU
+fell in both orders against head, peak RSS changed direction and pressure
+wall improved by only 0.284 and 0.063 s. Load wall increased against head.
+Against accepted base, caller and co-use missed both percentiles in both
+orders. Optional sinks and global support missed reverse p95. The pilot
+does not qualify the full A/A or crossover. Earlier latency, construction
+and repeatability failures remain recorded. No landing.
