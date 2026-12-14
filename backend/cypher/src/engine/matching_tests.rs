@@ -307,8 +307,11 @@ fn shared_start_paths_use_distinct_edges_and_restore_state_after_stop() {
 
 // Synthetic fixtures exercise correctness only, never performance.
 fn adjacency_fixture() -> (std::path::PathBuf, Graph) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
     let path = std::env::temp_dir().join(format!(
-        "graphite-adjacency-{}-{}",
+        "graphite-adjacency-{}-{}-{}",
+        NEXT.fetch_add(1, Ordering::Relaxed),
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
