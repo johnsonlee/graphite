@@ -1,6 +1,6 @@
 //! Pattern matching (MATCH / OPTIONAL MATCH) with relationship-uniqueness semantics.
 
-use super::pipeline::{add_provenance, Row};
+use super::pipeline::{add_provenance, Row, INTERNAL_PROVENANCE_KEY};
 use super::props::{is_method_label, label_tags, REL_TYPE_NAMES};
 use super::Executor;
 use crate::ast::{Direction, Expr, NodePattern, Pattern, RelPattern};
@@ -11,6 +11,7 @@ use crate::CypherResult;
 use graphite_storage::graph::EdgeFamily;
 use graphite_storage::node::TAG_COUNT;
 use graphite_storage::Edge;
+use std::cell::OnceCell;
 use std::sync::Arc;
 
 /// Emit callback: return Ok(false) to stop enumeration.
@@ -133,7 +134,7 @@ impl<'a> Matcher<'a> {
         let mut inner = |r: Row, st: &mut MatchState| -> CypherResult<bool> {
             self.match_from(&r, patterns, 1, st, emit)
         };
-        self.match_candidate(row, &patterns[0], cand, &mut state, &mut inner)
+        self.match_candidate(row, &patterns[0], cand, None, &mut state, &mut inner)
     }
 
     fn state_for(patterns: &[Pattern]) -> MatchState {
@@ -178,6 +179,7 @@ impl<'a> Matcher<'a> {
         row: &Row,
         pattern: &Pattern,
         cand: Value,
+        singleton: Option<&OnceCell<Value>>,
         state: &mut MatchState,
         next: &mut dyn FnMut(Row, &mut MatchState) -> CypherResult<bool>,
     ) -> CypherResult<bool> {
@@ -188,7 +190,16 @@ impl<'a> Matcher<'a> {
         let mut r = row.clone();
         if let Some(v) = &first.variable {
             r.insert(v.clone(), cand.clone());
-            add_provenance(&mut r, self.ex, &cand);
+            if let (Some(ids), Value::Node(node)) = (singleton, &cand) {
+                let list = ids.get_or_init(|| {
+                    Value::list(vec![Value::Str(
+                        self.ex.sources[node.source as usize].id.clone(),
+                    )])
+                });
+                r.insert(INTERNAL_PROVENANCE_KEY.to_owned(), list.clone());
+            } else {
+                add_provenance(&mut r, self.ex, &cand);
+            }
         }
         let mut trail_nodes: Vec<Value> = Vec::new();
         let mut trail_edges: Vec<EdgeRef> = Vec::new();
@@ -232,7 +243,7 @@ impl<'a> Matcher<'a> {
                 if !ok {
                     return Ok(true);
                 }
-                return self.match_candidate(row, pattern, existing.clone(), state, next);
+                return self.match_candidate(row, pattern, existing.clone(), None, state, next);
             }
         }
         match class {
@@ -245,7 +256,7 @@ impl<'a> Matcher<'a> {
                             source: si as SourceIdx,
                             index: i as u32,
                         });
-                        if !self.match_candidate(row, pattern, v, state, next)? {
+                        if !self.match_candidate(row, pattern, v, None, state, next)? {
                             return Ok(false);
                         }
                     }
@@ -256,13 +267,17 @@ impl<'a> Matcher<'a> {
                 for (si, src) in self.ex.sources.iter().enumerate() {
                     let walk =
                         MergedWalk::new(tags.iter().map(|&tag| (tag, src.graph.ids_by_tag(tag))));
+                    // An empty seed starts with just this source's id. Share its list
+                    // within this scan. Later merges detach via Arc::make_mut.
+                    let singleton = OnceCell::new();
+                    let shared = (self.ex.cross && row.is_empty()).then_some(&singleton);
                     for (_, id) in walk {
                         self.ex.tick()?;
                         let v = Value::Node(NodeRef {
                             source: si as SourceIdx,
                             id,
                         });
-                        if !self.match_candidate(row, pattern, v, state, next)? {
+                        if !self.match_candidate(row, pattern, v, shared, state, next)? {
                             return Ok(false);
                         }
                     }

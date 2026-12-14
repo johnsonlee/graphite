@@ -432,3 +432,130 @@ fn adjacency_iterator_checks_both_slices_before_early_stop() {
     drop(ex);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+fn singleton_scan(ex: &Executor, seed: &Row, emit: &mut Emit<'_>) -> CypherResult<bool> {
+    let ev = Evaluator::new(ex, &ex.params);
+    let matcher = Matcher { ex, ev: &ev };
+    let mut pattern = method("a");
+    pattern.nodes[0].labels.clear();
+    matcher.match_patterns(seed, &[pattern], emit)
+}
+
+#[test]
+fn singleton_provenance_is_shared_per_source_and_detaches_on_merge() {
+    use crate::engine::pipeline::{add_provenance_id, merge_provenance, INTERNAL_PROVENANCE_KEY};
+    fn list(row: &Row) -> &Arc<Vec<Value>> {
+        let Value::List(ids) = &row[INTERNAL_PROVENANCE_KEY] else {
+            panic!("expected provenance")
+        };
+        ids
+    }
+    let (path, graph) = adjacency_fixture();
+    let graph = Arc::new(graph);
+    let ex = Executor::new(
+        ["z", "a"]
+            .into_iter()
+            .map(|id| Source {
+                id: id.into(),
+                graph: graph.clone(),
+            })
+            .collect(),
+        true,
+    );
+    let mut rows = Vec::new();
+    assert!(singleton_scan(&ex, &Row::new(), &mut |r| {
+        rows.push(r);
+        Ok(true)
+    })
+    .unwrap());
+    assert_eq!(rows.len(), 6);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(
+            row.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["a", INTERNAL_PROVENANCE_KEY]
+        );
+        assert!(
+            matches!(row["a"], Value::Node(n) if n.source as usize == i/3 && n.id as usize == i%3)
+        );
+        assert_eq!(QueryResult::graph_ids(row), [if i < 3 { "z" } else { "a" }]);
+    }
+    assert!(Arc::ptr_eq(list(&rows[0]), list(&rows[1])));
+    assert!(Arc::ptr_eq(list(&rows[3]), list(&rows[4])));
+    assert!(!Arc::ptr_eq(list(&rows[0]), list(&rows[3])));
+    add_provenance_id(&mut rows[0], "z".into());
+    assert!(Arc::ptr_eq(list(&rows[0]), list(&rows[1])));
+    let (left, right) = rows.split_at_mut(3);
+    merge_provenance(&mut left[0], &right[0]);
+    assert!(!Arc::ptr_eq(list(&left[0]), list(&left[1])));
+    assert_eq!(QueryResult::graph_ids(&left[0]), ["a", "z"]);
+    assert_eq!(QueryResult::graph_ids(&left[1]), ["z"]);
+    assert_eq!(QueryResult::graph_ids(&right[0]), ["a"]);
+    let mut seed = Row::new();
+    add_provenance_id(&mut seed, "m".into());
+    assert!(!singleton_scan(&ex, &seed, &mut |r| {
+        assert_eq!(QueryResult::graph_ids(&r), ["m", "z"]);
+        Ok(false)
+    })
+    .unwrap());
+    assert_eq!(QueryResult::graph_ids(&seed), ["m"]);
+    let local = Executor::new(
+        vec![Source {
+            id: "local".into(),
+            graph,
+        }],
+        false,
+    );
+    assert!(!singleton_scan(&local, &Row::new(), &mut |r| {
+        assert_eq!(r.len(), 1);
+        assert!(QueryResult::graph_ids(&r).is_empty());
+        Ok(false)
+    })
+    .unwrap());
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn singleton_provenance_preserves_work_and_parent_cancellation() {
+    use crate::engine::CancelToken;
+    let (path, graph) = adjacency_fixture();
+    let graph = Arc::new(graph);
+    for (limit, cancel, expected_rows, charged) in
+        [(2, false, 1, 3), (4, false, 3, 4), (4, true, 1, 2)]
+    {
+        let parent = CancelToken::new();
+        let token = CancelToken::child_with_limits(parent.clone(), 60_000, limit);
+        let ex = Executor::new(
+            vec![Source {
+                id: "g".into(),
+                graph: graph.clone(),
+            }],
+            true,
+        )
+        .with_cancel(token.clone());
+        let mut n = 0;
+        let result = singleton_scan(&ex, &Row::new(), &mut |row| {
+            assert_eq!(QueryResult::graph_ids(&row), ["g"]);
+            n += 1;
+            if cancel {
+                parent.cancel();
+            }
+            Ok(true)
+        });
+        match (cancel, limit) {
+            (true, _) => assert!(matches!(result, Err(CypherError::Cancelled))),
+            (false, 2) => assert!(matches!(result, Err(CypherError::BudgetExceeded(2)))),
+            _ => assert!(result.unwrap()),
+        }
+        assert_eq!(n, expected_rows);
+        assert_eq!(
+            token
+                .work
+                .as_ref()
+                .unwrap()
+                .consumed
+                .load(Ordering::Relaxed),
+            charged
+        );
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
