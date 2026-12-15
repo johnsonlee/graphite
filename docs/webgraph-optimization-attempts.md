@@ -26541,3 +26541,102 @@ Linux counters. The dedicated ext4 reverse and forward diagnostics
 (−11.227% and +0.332% RSS) and historic identical-builder +10.034%
 variation do not isolate the reason for the root-disk peak. Preserve all
 orders separately.
+
+### Attempt355 — primitive per-type counters in the mapped builder (2026-12-15)
+
+**Evidence and scope.** Native macOS arm64, pinned Android, Tika, Hive
+and Kotlin compiler inputs split into 16 shards each. The JVM path at
+`ce223d5a` matches the sealed `24886380` JAR. Its JFR stacks show boxed
+Integer updates in both node-index passes. Isolated `fc3032ce` uses a
+counter object per node class with primitive count and cursor fields.
+File traversal, class lookup, validation and insertion order stay intact.
+Core passed 551 tests, Detekt and JMH packaging passed.
+
+**One instrumented BA, parent → trial.** Both arms used JDK 17 G1,
+4 GiB, one fresh JMH fork, no warmups, one complete real64 construction
+through saved manifest and verification. Independent readbacks and all
+3,072 file seals matched. Both processes exited normally. No query or
+loading acceptance rerun. Single order only, no variance estimate.
+
+| Metric | Parent | Trial | Change |
+| --- | ---: | ---: | ---: |
+| Build/save wall ms | 228334.920 | 227042.078 | −1292.842 |
+| Fork and descendants CPU s | 335.193 | 340.444 | +5.251 (+1.57%) |
+| Peak fork RSS bytes | 3092545536 | 3348004864 | +255459328 (+8.26%) |
+| Loader thread gross allocation MiB | 112245.982 | 111524.744 | −721.238 |
+
+Both boxing sites disappeared from bytecode and sampled stacks (30 and
+27 samples to zero). All 64 loader deltas were negative, median −10.943
+MiB. Save allocation rose 19.974 MiB. Kernel peaks occurred during mapped
+verification of shards 40 and 44. GC remark dropped heap occupancy from
+1409 to 507 MiB and 1822 to 723 MiB respectively. Host pageouts rose
+398, swapouts stayed flat. Causation of the peak difference is unresolved.
+
+**Decision.** Retain only as an isolated allocation improvement. CPU
+within limit, RSS failed independently. No promotion or claim of stable
+wall recovery. Earlier 4-pair native wall interval [−7645.607,+3671.585]
+ms crossed zero and its RSS failures (+15.2746%, +6.0814%) and the Lima
++17.454% failure stand.
+
+### Attempt356 — reuse decoded strings within a mapped CallSite iterator (2026-12-15)
+
+**Hypothesis.** Mapped verification holds a list of decoded call sites
+through semantic hashing. On the parent, StringTable.get accounted for
+22.32 GiB of 31.94 GiB sampled allocation weight in mapped checks outside
+nested hashing. On 64 sealed graphs the list census found 43,945,199
+distinct strings in caller and callee descriptors. A 256-slot scan-local
+table can reuse equal strings by complete table index. No sharing of
+mutable descriptors, graph-level state or thread cache is needed.
+
+**Scope and correctness.** Measured `5aee12df` off `ce223d5a`, excluding
+Attempt355. First corrected a test that assumed insertion order. The
+parent then failed only the string identity assertion. All 27 focused
+tests passed on the change, including interleaved iterators, collisions,
+out-of-range IDs, historical formats, ordinals, scan completion and
+budget tests. Detekt and JMH packaging passed. The external control
+compared full lists in order. The normal iterator reproduced its per-graph
+object counts, retained string bytes and original semantic digests over
+5,051,914 call sites. Distinct strings fell to 3,524,293. Their shallow
+bytes plus distinct backing arrays summed over 64 lists fell from
+2,999,593,632 to 240,896,152. These sums are separate from peak RSS.
+
+#### Parent → trial
+
+One diagnostic BA with matching phase and JFR probes, sealed JVM parent
+`24886380` equivalent to `ce223d5a`. All 3,072 output file hashes matched.
+Mapped checks including lookup and collisions took 20.945 → 17.763 s,
+CPU 29.925 → 26.075 s and calling-thread allocation 40888.404 →
+34696.460 MiB. Allocation fell in all 64, wall in 63, CPU in 43.
+The two global scans together took 15.145 → 9.501 s and 18.441 →
+13.221 CPU s. Loader allocation rose 483.017 MiB. Total wall
+235449.374 → 214843.901 ms, CPU 347.455 → 323.976 s and peak RSS
+3104047104 → 2948464640 bytes. Phase intervals nest. This single
+instrumented order cannot isolate all sources of the overall difference.
+
+#### Cumulative native construction and save
+
+Fixed AB BA BA AB on macOS arm64 JDK 17 G1, 4 GiB for launcher, fork
+and independent reader. A is `b0229d25`, B is `5aee12df`. Each arm built
+16 distinct shards from each pinned Android, Tika, Hive and Kotlin
+compiler input. One fresh JMH fork, one single shot, no warmup, no JFR.
+Setup return through teardown entry includes mapped verification, manifest
+publication and corpus verification. All eight arms and independent
+readbacks completed. All 12,288 role-specific file hashes matched.
+Native fork CPU includes children. Peak RSS matched wait4 in each arm.
+
+| Order | Wall ms | CPU s | Peak RSS bytes |
+| --- | ---: | ---: | ---: |
+| AB | 224421.599 → 213269.902 (−11151.697) | 328.246 → 309.595 (−18.651, −5.68%) | 2630860800 → 2590588928 (−40271872, −1.53%) |
+| BA | 228674.893 → 213671.137 (−15003.756) | 328.329 → 319.402 (−8.927, −2.72%) | 3228368896 → 2955460608 (−272908288, −8.45%) |
+| BA | 226796.619 → 212680.814 (−14115.805) | 323.429 → 304.267 (−19.162, −5.92%) | 3232792576 → 2943352832 (−289439744, −8.95%) |
+| AB | 225941.270 → 213325.721 (−12615.549) | 329.018 → 311.085 (−17.933, −5.45%) | 3098804224 → 2832121856 (−266682368, −8.61%) |
+
+**Decision.** Keep. CPU and RSS separately passed the +5% limits in
+every pair. AB and BA mean wall deltas were −11883.623 and −14559.780
+ms. Equal-order mean −13221.702 ms, paired SD 1695.826 ms, within-order
+residual SD 856.055 ms. The prespecified descriptive 95% t interval
+with two residual degrees of freedom [−15063.355, −11380.049] ms
+passes the nonpositive wall rule. Only two repeats per order. Host
+pageouts rose 9,089 and swapouts 140 over the window. Preserve the
+prior failures above. Native Rust loading and query evidence stays
+attached to Attempt354. This change affects only JVM decoding.

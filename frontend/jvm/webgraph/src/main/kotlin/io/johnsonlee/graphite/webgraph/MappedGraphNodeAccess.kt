@@ -16,15 +16,22 @@ import io.johnsonlee.graphite.graph.propertyTextFragment
 import java.util.concurrent.CancellationException
 import java.util.function.IntPredicate
 
-internal fun MappedGraphContext.node(id: NodeId): Node? {
+internal fun MappedGraphContext.node(id: NodeId): Node? = node(id, stringTable)
+
+private fun MappedGraphContext.node(id: NodeId, strings: StringTable): Node? {
     val nodeId = id.value
     if (nodeId < 0 || nodeId >= nodeOffsets.size) return null
-    return nodeOffsets.offset(nodeId).takeUnless { it == -1L }?.let(::readNodeAt)
+    return nodeOffsets.offset(nodeId).takeUnless { it == -1L }?.let { readNodeAt(it, strings) }
 }
 
 @Suppress("UNCHECKED_CAST")
 internal fun <T : Node> MappedGraphContext.nodes(type: Class<T>): Sequence<T> {
-    return nodeTypeIndex.ids(type).mapNotNull { node(NodeId(it)) as? T }
+    val ids = nodeTypeIndex.ids(type)
+    if (type != CallSiteNode::class.java) return ids.mapNotNull { node(NodeId(it)) as? T }
+    return Sequence {
+        val strings = stringTable.forScan()
+        ids.mapNotNull { node(NodeId(it), strings) as? T }.iterator()
+    }
 }
 
 internal fun MappedGraphContext.nodeCount(type: Class<out Node>): Long = nodeTypeIndex.count(type)
@@ -159,7 +166,7 @@ internal fun MappedGraphContext.rawCallSiteStringPropertyId(nodeId: Int, propert
     }
 }
 
-internal fun MappedGraphContext.readNodeAt(offset: Long): Node {
+private fun MappedGraphContext.readNodeAt(offset: Long, strings: StringTable): Node {
     val position = offset.toInt()
     // A malformed header still goes through the serializer's EOF/unknown-tag validation.
     val isCallSite =
@@ -168,5 +175,5 @@ internal fun MappedGraphContext.readNodeAt(offset: Long): Node {
             mappedNodeData.get(position + Int.SIZE_BYTES).toInt() == NodeSerializer.TAG_CALL_SITE_NODE
     val ordinals = if (isCallSite) callSiteOrdinals.value else CallSiteOrdinals.EMPTY
     val input = ByteBufferDataInput(mappedNodeData, position)
-    return readGraphNode(input, stringTable, nodeDataVersion, ordinals)
+    return readGraphNode(input, strings, nodeDataVersion, ordinals)
 }
