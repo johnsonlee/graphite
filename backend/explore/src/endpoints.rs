@@ -1,5 +1,6 @@
 //! HTTP endpoint discovery from Spring Web annotations.
 
+use graphite_cypher::CypherResult;
 use graphite_storage::{AnyValue, Graph, StrId};
 use serde_json::{json, Map, Value as J};
 
@@ -114,7 +115,12 @@ fn normalize_path(base: &str, method: &str) -> String {
     }
 }
 
-fn combine_paths(bases: &[String], methods: &[String]) -> Vec<String> {
+fn combine_paths(
+    bases: &[String],
+    methods: &[String],
+    limit: usize,
+    visit: &mut impl FnMut() -> CypherResult<()>,
+) -> CypherResult<Vec<String>> {
     let default = vec!["/".to_string()];
     let bases = if bases.is_empty() { &default } else { bases };
     let methods = if methods.is_empty() {
@@ -122,21 +128,37 @@ fn combine_paths(bases: &[String], methods: &[String]) -> Vec<String> {
     } else {
         methods
     };
-    let mut out: Vec<String> = Vec::new();
+    // Every path contributes at least one verb. No path after the first
+    // limit distinct paths can enter the final page.
+    let mut out = std::collections::BTreeSet::new();
     for b in bases {
         for m in methods {
-            let p = normalize_path(b, m);
-            if !out.contains(&p) {
-                out.push(p);
+            visit()?;
+            out.insert(normalize_path(b, m));
+            if out.len() > limit {
+                out.pop_last();
             }
         }
     }
-    out
+    Ok(out.into_iter().collect())
 }
 
 /// Every (method, annotation, path, HTTP verb) combination, sorted by path then verb then signature.
 pub fn extract_endpoints(g: &Graph) -> Vec<Map<String, J>> {
-    let mut out: Vec<Map<String, J>> = Vec::new();
+    page(g, None, usize::MAX, &mut || Ok(())).expect("unrestricted C4 extraction")
+}
+
+/// Keep only the requested prefix in path, verb and signature order. The
+/// insertion index preserves the previous stable sort for otherwise equal keys.
+pub(crate) fn page(
+    g: &Graph,
+    class: Option<&str>,
+    limit: usize,
+    visit: &mut impl FnMut() -> CypherResult<()>,
+) -> CypherResult<Vec<Map<String, J>>> {
+    visit()?;
+    let mut out = std::collections::BTreeMap::new();
+    let mut ordinal = 0usize;
     // Most graphs carry no Spring annotations at all. Resolving the mapping names once
     // tells us immediately whether any method can be an endpoint, and lets the per-method
     // loop skip the string formatting and dictionary lookup that dominate this scan.
@@ -145,22 +167,26 @@ pub fn extract_endpoints(g: &Graph) -> Vec<Map<String, J>> {
         .filter_map(|fqn| g.strings().index_of(fqn).map(|i| i as StrId))
         .collect();
     if mapping_ids.is_empty() {
-        return out;
+        return Ok(Vec::new());
     }
     // Keys ("class#member") whose annotations include a mapping annotation.
-    let annotated: std::collections::HashSet<StrId> = g
-        .metadata
-        .member_annotations
-        .iter()
-        .filter(|(_, anns)| anns.iter().any(|(fqn, _)| mapping_ids.contains(fqn)))
-        .map(|(key, _)| *key)
-        .collect();
+    let mut annotated = std::collections::HashSet::new();
+    for (key, anns) in &g.metadata.member_annotations {
+        visit()?;
+        if anns.iter().any(|(fqn, _)| mapping_ids.contains(fqn)) {
+            annotated.insert(*key);
+        }
+    }
     if annotated.is_empty() {
-        return out;
+        return Ok(Vec::new());
     }
     let mut key_buf = String::new();
     for m in g.methods() {
+        visit()?;
         let class_name = g.str(m.declaring_class);
+        if class.is_some_and(|filter| filter != class_name) {
+            continue;
+        }
         let method_name = g.str(m.name);
         key_buf.clear();
         key_buf.push_str(class_name);
@@ -193,12 +219,26 @@ pub fn extract_endpoints(g: &Graph) -> Vec<Map<String, J>> {
             }
             let method_paths = extract_paths(g, attrs);
             let verbs = extract_http_methods(g, fqn, attrs);
-            for path in combine_paths(&class_bases, &method_paths) {
+            for path in combine_paths(&class_bases, &method_paths, limit, visit)? {
                 for verb in &verbs {
+                    visit()?;
+                    ordinal += 1;
+                    let key = (
+                        path.clone(),
+                        verb.clone(),
+                        m.signature(g.strings()),
+                        ordinal,
+                    );
+                    if out.len() == limit {
+                        if out.last_key_value().is_none_or(|(last, _)| &key >= last) {
+                            continue;
+                        }
+                        out.pop_last();
+                    }
                     let mut e = Map::new();
                     e.insert("class".into(), json!(class_name));
                     e.insert("member".into(), json!(method_name));
-                    e.insert("signature".into(), json!(m.signature(g.strings())));
+                    e.insert("signature".into(), json!(key.2));
                     e.insert("httpMethod".into(), json!(verb));
                     e.insert("path".into(), json!(path));
                     e.insert("annotation".into(), json!(fqn));
@@ -212,24 +252,12 @@ pub fn extract_endpoints(g: &Graph) -> Vec<Map<String, J>> {
                             .collect::<Vec<_>>()),
                     );
                     e.insert("annotations".into(), json!(all_names));
-                    out.push(e);
+                    out.insert(key, e);
                 }
             }
         }
     }
-    out.sort_by(|a, b| {
-        let k = |m: &Map<String, J>, key: &str| {
-            m.get(key)
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string()
-        };
-        k(a, "path")
-            .cmp(&k(b, "path"))
-            .then(k(a, "httpMethod").cmp(&k(b, "httpMethod")))
-            .then(k(a, "signature").cmp(&k(b, "signature")))
-    });
-    out
+    Ok(out.into_values().collect())
 }
 
 #[cfg(test)]
@@ -260,10 +288,39 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_jobs_bound_paths_and_stop_inside_the_product() {
+        let bases = ["z".into(), "a".into()];
+        let methods = ["b".into(), "/b/".into(), "a".into()];
+        assert_eq!(
+            combine_paths(&bases, &methods, 2, &mut || Ok(())).unwrap(),
+            ["/a/a", "/a/b"]
+        );
+        let mut visits = 0;
+        let result = combine_paths(&bases, &methods, 1, &mut || {
+            visits += 1;
+            if visits == 3 {
+                return Err(graphite_cypher::CypherError::Cancelled);
+            }
+            Ok(())
+        });
+        assert!(matches!(
+            result,
+            Err(graphite_cypher::CypherError::Cancelled)
+        ));
+        assert_eq!(visits, 3);
+    }
+
+    #[test]
     fn combine_paths_deduplicates() {
         let bases = vec!["/v1".to_string()];
         let methods = vec!["a".to_string(), "a".to_string()];
-        assert_eq!(combine_paths(&bases, &methods), vec!["/v1/a"]);
-        assert_eq!(combine_paths(&[], &[]), vec!["/"]);
+        assert_eq!(
+            combine_paths(&bases, &methods, usize::MAX, &mut || Ok(())).unwrap(),
+            vec!["/v1/a"]
+        );
+        assert_eq!(
+            combine_paths(&[], &[], usize::MAX, &mut || Ok(())).unwrap(),
+            vec!["/"]
+        );
     }
 }
