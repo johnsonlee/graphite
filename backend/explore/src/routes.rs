@@ -372,8 +372,10 @@ impl AppState {
 
     /// Drop C4 state for generations the registry no longer serves.
     pub(crate) fn prune_c4(&self) {
-        let live: Vec<u64> = self.registry.catalog_version().into_values().collect();
-        self.c4.retain(&live);
+        self.c4.prune(|| {
+            self.registry
+                .read_catalog(|graphs| graphs.values().map(|graph| graph.generation).collect())
+        });
     }
 }
 
@@ -4316,6 +4318,48 @@ mod tests {
         }
         assert!(state.c4.is_warm(a.generation) && state.c4.is_warm(b.generation));
         assert_eq!(state.c4_builds.available_permits(), 1);
+    }
+
+    #[test]
+    fn stale_c4_prune_preserves_the_replacement_builder() {
+        use crate::c4::cache::Claim;
+        use std::sync::Barrier;
+
+        let (_, state, dir) = service_fixture();
+        let old = state.registry.acquire("g").unwrap().unwrap();
+        state
+            .c4
+            .inference(old.generation, || crate::c4::Inference::of(&old.graph));
+        let snapshot = Barrier::new(2);
+        let resume = Barrier::new(2);
+        std::thread::scope(|scope| {
+            let prune = scope.spawn(|| {
+                state.c4.prune(|| {
+                    let live = state.registry.catalog_version().into_values().collect();
+                    snapshot.wait();
+                    resume.wait();
+                    live
+                })
+            });
+            snapshot.wait();
+            let new = state.registry.load("g", &dir, None).unwrap();
+            let first = state.c4.claim(new.generation);
+            resume.wait();
+            prune.join().unwrap();
+            let Claim::Build(ticket) = first else {
+                panic!("first caller builds")
+            };
+            let Claim::Wait(waiter) = state.c4.claim(new.generation) else {
+                panic!("second caller must share the replacement build");
+            };
+            let lease = state.registry.acquire("g").unwrap().unwrap();
+            let built = ticket.build(|| crate::c4::Inference::of(&lease.graph));
+            assert!(Arc::ptr_eq(&built, &waiter.wait().unwrap()));
+            state.prune_c4();
+            assert!(!state.c4.is_warm(old.generation));
+            assert!(state.c4.is_warm(new.generation));
+        });
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Against a real graph (`GRAPHITE_INDEX_FIXTURE`): a request that leased a
