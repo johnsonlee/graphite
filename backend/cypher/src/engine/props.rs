@@ -1,11 +1,10 @@
 //! Node/relationship/method property access — `NodePropertyAccessor` parity.
 
-use crate::value::{EdgeRef, MethodRef, NodeRef, Value};
+use crate::value::{EdgeRef, Value};
 use graphite_storage::graph::EdgeFamily;
 use graphite_storage::node::*;
 use graphite_storage::{AnyValue, Graph, MethodDesc};
 use indexmap::IndexMap;
-use std::sync::Arc;
 
 pub fn any_to_value(g: &Graph, v: &AnyValue) -> Value {
     match v {
@@ -410,9 +409,6 @@ pub fn method_property(g: &Graph, m: &MethodDesc, key: &str, graph_id: Option<&s
         },
     )
 }
-
-#[allow(dead_code)]
-fn _unused(_: NodeRef, _: MethodRef, _: Arc<str>) {}
 
 #[cfg(test)]
 #[path = "props_tests.rs"]

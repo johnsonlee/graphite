@@ -3,7 +3,7 @@
 use super::pipeline::{add_provenance, Row, INTERNAL_PROVENANCE_KEY};
 use super::props::{is_method_label, label_tags, REL_TYPE_NAMES};
 use super::Executor;
-use crate::ast::{Direction, Expr, NodePattern, Pattern, RelPattern};
+use crate::ast::{Direction, NodePattern, Pattern, RelPattern};
 use crate::eval::Evaluator;
 use crate::semantics::cypher_equals;
 use crate::value::{EdgeRef, MethodRef, NodeRef, PathValue, SourceIdx, Value};
@@ -693,9 +693,6 @@ impl<'a> Matcher<'a> {
         }))
     }
 }
-
-#[allow(dead_code)]
-fn _expr_marker(_: &Expr) {}
 
 /// The order one graph's nodes of a class are walked: the class's type id lists, each
 /// in nodedata write order, merged by their current heads, smallest id first. With

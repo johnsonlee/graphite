@@ -1,5 +1,6 @@
 //! Proof correctness only; real fixture execution here is never a performance sample.
 use super::*;
+use crate::node::NODE_HEADER_BYTES;
 
 fn fixture() -> Option<Graph> {
     let Some(path) = std::env::var_os("GRAPHITE_INDEX_FIXTURE") else {

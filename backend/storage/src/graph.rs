@@ -12,8 +12,7 @@ use crate::metadata::{
 };
 use crate::node::{
     read_call_site_scalar_strings, read_call_site_strings, CallSiteStrings, MethodDesc, Node,
-    NodeDecodeError, NodeId, StrId, NODE_HEADER_BYTES, TAG_CALL_SITE_NODE, TAG_COUNT,
-    TAG_INT_CONSTANT,
+    NodeDecodeError, NodeId, StrId, TAG_CALL_SITE_NODE, TAG_COUNT, TAG_INT_CONSTANT,
 };
 use crate::source::{GraphSource, SourceError};
 use crate::strings::{StringTable, StringTableError};
@@ -2073,9 +2072,6 @@ fn build_backward_csr(fwd: &Csr) -> Csr {
         labels,
     }
 }
-
-#[allow(dead_code)]
-const _: usize = NODE_HEADER_BYTES;
 
 // Match Node::read's id/tag/value reads: do not trust the type index, add an id
 // equality requirement, or use node_tag's unchecked indexing on a truncated record.

@@ -8,7 +8,7 @@ use serde_json::Value as J;
 
 /// The captured document, with a placeholder where the version goes.
 const TEMPLATE: &str = include_str!("openapi.json");
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 const VERSION_PLACEHOLDER: &str = "__GRAPHITE_VERSION__";
 
 /// Build the document. `version` becomes `info.version`.

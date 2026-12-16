@@ -7,7 +7,6 @@ use crate::semantics::{
     utf16_substring, value_key,
 };
 use crate::value::Value;
-use indexmap::IndexMap;
 use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -710,9 +709,4 @@ pub fn distinct_values(values: &[Value]) -> Vec<Value> {
         .filter(|v| seen.insert(value_key(v)))
         .cloned()
         .collect()
-}
-
-#[allow(dead_code)]
-fn _map_marker() -> IndexMap<String, Value> {
-    IndexMap::new()
 }

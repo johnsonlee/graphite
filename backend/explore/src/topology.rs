@@ -1,6 +1,6 @@
 //! Graph-to-graph topology derived from Cypher rules.
 
-use crate::registry::{format_instant, GraphStats};
+use crate::registry::GraphStats;
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{json, Value as J};
 use std::path::Path;
@@ -311,11 +311,6 @@ fn required_graph_id(
         ));
     }
     Ok(id)
-}
-
-#[allow(dead_code)]
-fn _instant_marker(t: chrono::DateTime<chrono::Utc>) -> String {
-    format_instant(t)
 }
 
 #[cfg(test)]

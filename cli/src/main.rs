@@ -28,7 +28,6 @@ mod pack;
 mod test_stub;
 
 use clap::{Parser, Subcommand};
-use graphite_cypher::context::GraphContext;
 use graphite_cypher::engine::Executor;
 use graphite_cypher::tostring::{java_to_string, raw_json};
 use graphite_explore::serve::{serve, GraphArgs, ServeArgs, VERSION};
@@ -464,13 +463,6 @@ fn query_unguarded(args: QueryArgs) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// Silences the unused-import warning when the trait is only needed for method
-/// resolution on `Executor`.
-#[allow(dead_code)]
-fn _context_marker(c: &dyn GraphContext) -> usize {
-    c.source_count()
 }
 
 #[cfg(test)]
