@@ -11,12 +11,12 @@ import java.io.Closeable
 import java.io.DataInput
 import java.io.DataInputStream
 import java.io.EOFException
-import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
+import java.util.Objects
 
 private const val BYTE_MASK = 0xFF
 private const val USHORT_MASK = 0xFFFF
@@ -24,8 +24,7 @@ private const val USHORT_MASK = 0xFFFF
 /**
  * A [Graph] implementation backed by disk files.
  *
- * Node and edge data are read on demand from `nodes.dat` and `edges.dat` via [RandomAccessFile.seek]. Only lightweight indexes (nodeId ->
- * file offset, nodeType -> nodeIds) are held in memory.
+ * Nodes and edges are decoded on demand from memory-mapped files using their offset indexes.
  *
  * **Memory profile (5.9M nodes, 6.5M edges):**
  * - Node index: ~47 MB (`LongArray`, 8 bytes per slot x 5.9M)
@@ -104,7 +103,7 @@ internal constructor(
     }
 
     fun forEachOutgoingEdge(nodeId: Int, action: (Edge) -> Unit) {
-        if (nodeId < 0 || nodeId + 1 >= outgoingIndex.starts.size) return
+        if (nodeId < 0 || nodeId >= outgoingIndex.starts.lastIndex) return
         val start = outgoingIndex.starts[nodeId]
         val end = outgoingIndex.starts[nodeId + 1]
         if (start == end) return
@@ -115,7 +114,7 @@ internal constructor(
     }
 
     fun forEachOutgoingTarget(nodeId: Int, action: (Int) -> Unit) {
-        if (nodeId < 0 || nodeId + 1 >= outgoingIndex.starts.size) return
+        if (nodeId < 0 || nodeId >= outgoingIndex.starts.lastIndex) return
         val start = outgoingIndex.starts[nodeId]
         val end = outgoingIndex.starts[nodeId + 1]
         if (start == end) return
@@ -176,7 +175,7 @@ internal constructor(
 
     private fun edgeOffsets(index: EdgeOffsetIndex, id: NodeId): Sequence<Long> {
         val nodeId = id.value
-        if (nodeId < 0 || nodeId + 1 >= index.starts.size) return emptySequence()
+        if (nodeId < 0 || nodeId >= index.starts.lastIndex) return emptySequence()
         val start = index.starts[nodeId]
         val end = index.starts[nodeId + 1]
         return (start until end).asSequence().map { position -> index.offsets[position] }
@@ -248,17 +247,6 @@ internal constructor(
         fun createMappedLongOffsetIndex(path: Path, entries: Int): WritableLongOffsetIndex = WritableLongOffsetIndex.create(path, entries)
     }
 
-    internal class ByteBufferInputStream(private val buf: ByteBuffer) : InputStream() {
-        override fun read(): Int = if (buf.hasRemaining()) buf.get().toInt() and BYTE_MASK else -1
-
-        override fun read(b: ByteArray, off: Int, len: Int): Int {
-            if (!buf.hasRemaining()) return -1
-            val n = minOf(len, buf.remaining())
-            buf.get(b, off, n)
-            return n
-        }
-    }
-
     private class ByteBufferDataInput(private val buf: ByteBuffer, var position: Int) : DataInput {
         fun hasRemaining(): Boolean = position < buf.limit()
 
@@ -267,6 +255,7 @@ internal constructor(
         }
 
         override fun readFully(bytes: ByteArray, off: Int, len: Int) {
+            Objects.checkFromIndexSize(off, len, bytes.size)
             requireRemaining(len)
             for (index in 0 until len) {
                 bytes[off + index] = buf.get(position + index)

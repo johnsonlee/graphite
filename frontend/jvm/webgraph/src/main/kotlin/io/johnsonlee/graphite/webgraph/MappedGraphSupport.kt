@@ -26,6 +26,7 @@ import java.io.EOFException
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.LinkedHashMap
+import java.util.Objects
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -634,6 +635,7 @@ internal class ByteBufferDataInput(private val buf: ByteBuffer, private var posi
     }
 
     override fun readFully(bytes: ByteArray, off: Int, len: Int) {
+        Objects.checkFromIndexSize(off, len, bytes.size)
         requireRemaining(len)
         for (i in 0 until len) {
             bytes[off + i] = buf.get(position + i)

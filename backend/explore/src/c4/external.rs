@@ -65,7 +65,6 @@ pub struct ExternalDependency {
     pub confidence: String,
     pub responsibility: String,
     /// Member artifacts when several collapse into one family entry.
-    #[allow(dead_code)]
     pub artifacts: Vec<String>,
 }
 

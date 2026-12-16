@@ -4,7 +4,7 @@
 //! both render as `1 + 2 * 3`, so they collide as column names exactly as in Kotlin.
 
 use crate::ast::*;
-use crate::semantics::{java_double_to_string, java_float_to_string};
+use crate::semantics::java_double_to_string;
 
 pub fn to_cypher_string(expr: &Expr) -> String {
     let mut s = String::new();
@@ -254,11 +254,6 @@ fn str_op_str(op: StrOp) -> &'static str {
         StrOp::Contains => "CONTAINS",
         StrOp::Regex => "=~",
     }
-}
-
-#[allow(dead_code)]
-fn _f32_marker(v: f32) -> String {
-    java_float_to_string(v)
 }
 
 pub fn pattern_to_string(pattern: &Pattern) -> String {

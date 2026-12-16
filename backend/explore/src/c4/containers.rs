@@ -31,7 +31,6 @@ pub struct ContainerLayout {
     pub containers: Vec<Container>,
     /// Package unit to container id. Part of the ported layout; the renderers use
     /// the containers directly.
-    #[allow(dead_code)]
     pub unit_to_container: IndexMap<String, String>,
     pub external_dependencies: Vec<ExternalDependency>,
 }

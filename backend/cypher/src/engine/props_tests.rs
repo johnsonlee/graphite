@@ -1,6 +1,8 @@
 use super::*;
 use crate::context::GraphContext;
 use crate::engine::{Executor, Source};
+use crate::value::{MethodRef, NodeRef};
+use std::sync::Arc;
 
 #[test]
 fn generic_null_checks_preserve_binding_and_do_not_read_type_values() {

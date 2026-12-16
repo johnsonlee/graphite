@@ -1,6 +1,7 @@
 package io.johnsonlee.graphite.sootup
 
 import io.johnsonlee.graphite.core.MethodDescriptor
+import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.core.ResourceFileNode
 import java.util.Locale
 import java.util.ResourceBundle
@@ -170,7 +171,7 @@ internal class BundleControl(private val context: SootUpAdapter) {
             else -> "bundle"
         }
         val fileNode = ResourceFileNode(
-            id = metadata.nextNodeId(RESOURCE_SOURCE),
+            id = NodeId.next(),
             path = path,
             source = "runtime-bundle",
             format = format,

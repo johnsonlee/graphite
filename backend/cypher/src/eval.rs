@@ -6,7 +6,7 @@ use crate::error::{CypherError, CypherResult};
 use crate::functions;
 use crate::semantics::{
     compare_values_with, cypher_equals, kotlin_to_string, predicate_order, to_double, utf16_len,
-    value_key, PredicateOrder, Row,
+    PredicateOrder, Row,
 };
 use crate::value::Value;
 use indexmap::IndexMap;
@@ -934,9 +934,4 @@ fn class_cast(v: &Value, target: &str) -> CypherError {
         _ => "java.lang.Object",
     };
     CypherError::Other(format!("class {actual} cannot be cast to class {target}"))
-}
-
-#[allow(dead_code)]
-fn _value_key_marker(v: &Value) -> crate::semantics::Key {
-    value_key(v)
 }

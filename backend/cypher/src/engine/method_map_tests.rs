@@ -1,5 +1,6 @@
 use super::*;
 use crate::engine::{CancelToken, Executor, QueryResult, Source};
+use std::sync::Arc;
 
 fn fixtures() -> Vec<Graph> {
     let names = [

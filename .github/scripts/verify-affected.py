@@ -21,6 +21,7 @@ Usage:
 """
 
 import argparse
+import os
 import subprocess
 import sys
 import time
@@ -45,10 +46,17 @@ CARGO_DIRS = {
     "cli/": "graphite-cli",
     "tck/": "graphite-tck",
     "benchmark/src/": "graphite-benchmark",
+    "benchmark/tests/": "graphite-benchmark",
+    "benchmark/jvm/": "graphite-benchmark",
+}
+CARGO_FILES = {
+    "benchmark/Cargo.toml": {"graphite-benchmark"},
+    "benchmark/complex_aggregation_queries.json": {"graphite-benchmark", "graphite-cypher"},
+    "ir/graphite_facts.proto": {"graphite-storage"},
 }
 GRADLE_DEPENDENTS = {
     "core": ["ir", "sootup", "cypher", "webgraph", "query", "explore"],
-    "ir": ["query"],
+    "ir": ["cypher", "webgraph", "query"],
     "sootup": ["webgraph", "query", "explore"],
     "cypher": ["webgraph", "query", "explore"],
     "webgraph": ["query", "explore"],
@@ -79,6 +87,7 @@ def plan(paths, everything=False):
         return closure(CARGO_DEPENDENTS, CARGO_DEPENDENTS), set(GRADLE_DEPENDENTS), True
     crates, modules, web = set(), set(), False
     for path in paths:
+        crates.update(CARGO_FILES.get(path, ()))
         for prefix, crate in CARGO_DIRS.items():
             if path.startswith(prefix):
                 crates.add(crate)
@@ -88,7 +97,9 @@ def plan(paths, everything=False):
                 modules.add(module)
         if path.startswith("frontend/web/"):
             web = True
-        if path.startswith("benchmark/jvm/"):
+        if path.startswith("ir/") and path.endswith(".proto"):
+            modules.add("ir")
+        if path.startswith(("benchmark/jvm/", "backend/storage/fixtures/")):
             modules.add("webgraph")
     return closure(crates, CARGO_DEPENDENTS), closure(modules, GRADLE_DEPENDENTS), web
 
@@ -117,10 +128,15 @@ def run_group(name, steps):
 def changed_files(base):
     merge_base = subprocess.run(["git", "merge-base", base, "HEAD"], cwd=ROOT, capture_output=True, text=True)
     revision = merge_base.stdout.strip() if merge_base.returncode == 0 else base
-    tracked = subprocess.run(["git", "diff", "--name-only", revision], cwd=ROOT, capture_output=True, text=True, check=True)
-    untracked = subprocess.run(
-        ["git", "ls-files", "--others", "--exclude-standard"], cwd=ROOT, capture_output=True, text=True, check=True)
-    return sorted(set(tracked.stdout.split()) | set(untracked.stdout.split()))
+
+    def names(*args):
+        output = subprocess.check_output(["git", *args], cwd=ROOT)
+        return {os.fsdecode(path) for path in output.split(b"\0") if path}
+
+    # A move across modules affects both the old and new consumers.
+    tracked = names("diff", "--name-only", "--no-renames", "-z", revision, "--")
+    untracked = names("ls-files", "--others", "--exclude-standard", "-z")
+    return sorted(tracked | untracked)
 
 
 def main():

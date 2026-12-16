@@ -6,12 +6,9 @@ import io.johnsonlee.graphite.core.ClassConstant
 import io.johnsonlee.graphite.core.BranchComparison
 import io.johnsonlee.graphite.core.CallEdge
 import io.johnsonlee.graphite.core.CallSiteNode
-import io.johnsonlee.graphite.core.ComparisonOp
 import io.johnsonlee.graphite.core.ConstantNode
 import io.johnsonlee.graphite.core.ControlFlowEdge
-import io.johnsonlee.graphite.core.ControlFlowKind
 import io.johnsonlee.graphite.core.DataFlowEdge
-import io.johnsonlee.graphite.core.DataFlowKind
 import io.johnsonlee.graphite.core.DoubleConstant
 import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.core.EnumConstant
@@ -29,7 +26,6 @@ import io.johnsonlee.graphite.core.NullConstant
 import io.johnsonlee.graphite.core.ParameterNode
 import io.johnsonlee.graphite.core.ResourceEdge
 import io.johnsonlee.graphite.core.ResourceFileNode
-import io.johnsonlee.graphite.core.ResourceRelation
 import io.johnsonlee.graphite.core.ResourceValueNode
 import io.johnsonlee.graphite.core.ReturnNode
 import io.johnsonlee.graphite.core.StringConstant
@@ -413,35 +409,6 @@ class MmapGraphBuilder(internal val workDir: Path = Files.createTempDirectory("g
         /** The node of a spilled record; the record's codec is generated from the schema (`GeneratedNodeSpill.kt`). */
         internal fun deserializeNode(s: DataInput, nodeMethods: List<MethodDescriptor>, nodeTypes: List<TypeDescriptor>): Node =
             readSpilledNode(s, nodeMethods, nodeTypes)
-
-        /**
-         * Deserialize an edge from a [RandomAccessFile] at its current position. The file pointer is advanced past the entire edge record.
-         */
-        internal fun deserializeEdge(input: java.io.DataInput): Edge {
-            val from = NodeId(input.readInt())
-            val to = NodeId(input.readInt())
-            return when (val tag = input.readByte().toInt()) {
-                TAG_EDGE_DATAFLOW -> DataFlowEdge(from, to, DataFlowKind.entries[input.readByte().toInt()])
-                TAG_EDGE_CALL -> {
-                    val flags = input.readByte().toInt()
-                    CallEdge(from, to, isVirtual = (flags and 1) != 0, isDynamic = (flags and 2) != 0)
-                }
-                TAG_EDGE_TYPE -> TypeEdge(from, to, TypeRelation.entries[input.readByte().toInt()])
-                TAG_EDGE_CONTROL_FLOW -> {
-                    val kind = ControlFlowKind.entries[input.readByte().toInt()]
-                    val hasComparison = input.readByte().toInt() == 1
-                    val comparison =
-                        if (hasComparison) {
-                            BranchComparison(ComparisonOp.entries[input.readByte().toInt()], NodeId(input.readInt()))
-                        } else {
-                            null
-                        }
-                    ControlFlowEdge(from, to, kind, comparison)
-                }
-                TAG_EDGE_RESOURCE -> ResourceEdge(from, to, ResourceRelation.entries[input.readByte().toInt()])
-                else -> error("Unknown edge type tag: $tag")
-            }
-        }
 
         private fun nodeClassForTag(tag: Int): Class<out Node> {
             require(tag in NODE_CLASSES_BY_TAG.indices) { "Unknown node type tag during index build: $tag" }

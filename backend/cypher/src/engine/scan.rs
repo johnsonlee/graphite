@@ -36,9 +36,7 @@ use crate::ast::{Expr, Pattern, StrOp};
 use crate::eval::Evaluator;
 use crate::value::{NodeRef, SourceIdx, Value};
 use crate::CypherResult;
-use graphite_storage::node::{
-    read_call_site_strings, StrId, TAG_ANNOTATION_NODE, TAG_CALL_SITE_NODE,
-};
+use graphite_storage::node::{read_call_site_strings, TAG_ANNOTATION_NODE, TAG_CALL_SITE_NODE};
 use graphite_storage::Graph;
 use rayon::prelude::*;
 
@@ -4133,9 +4131,6 @@ fn boolean_text_can_satisfy(p: &StringPredicate) -> bool {
         PushOp::Regex => true,
     })
 }
-
-#[allow(dead_code)]
-fn _strid_marker(_: StrId) {}
 
 /// Matching string ids per CallSite property, for a subtree that is a leaf or a
 /// disjunction of them. A node satisfies it when any one of its four string ids is in

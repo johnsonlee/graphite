@@ -181,9 +181,6 @@ internal class NodeMetadata(private val context: SootUpAdapter) {
         return !excluded && included
     }
 
-    @Suppress("UNUSED_PARAMETER")
-    fun nextNodeId(prefix: String): NodeId = NodeId.next()
-
     fun localKey(method: MethodDescriptor, localName: String): LocalKey {
         if (activeMethod === method) {
             return activeLocalKeysByName.getOrPut(localName) {
