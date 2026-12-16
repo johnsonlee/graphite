@@ -2825,6 +2825,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn compact_union_preserves_rows_provenance_and_pages() {
+        use tower::ServiceExt;
+
+        let (app, state, dir) = service_fixture();
+        state.registry.load("h", &dir, None).unwrap();
+        let branch = |id: &str, order: &str| {
+            format!("MATCH (n:StringConstant) WHERE n.graphId = '{id}' RETURN n.graphId AS graphId {order} LIMIT 2")
+        };
+        let g = branch("g", "");
+        let h = branch("h", "");
+        let compact = Executor::new(state.registry.acquire_all_sources(), true).with_compact();
+        for q in [&g, &h] {
+            assert!(compact.execute(q, Some(10)).unwrap().compact.is_some());
+        }
+        let ordinary = Executor::new(state.registry.acquire_all_sources(), true).with_probe();
+        let row = |id: &str| json!({"graphId":id, "$metadata":{"graphIds":[id]}});
+        let rows = [row("g"), row("g"), row("h"), row("h")];
+        for (query, expected) in [
+            (format!("{g} UNION ALL {h}"), rows.to_vec()),
+            (
+                format!("{g} UNION ALL {}", branch("h", "ORDER BY graphId")),
+                rows.to_vec(),
+            ),
+            (
+                format!("{} UNION ALL {h}", branch("g", "ORDER BY graphId")),
+                rows.to_vec(),
+            ),
+            (format!("{g} UNION {h}"), vec![row("g"), row("h")]),
+        ] {
+            let result = ordinary.execute(&query, Some(10)).unwrap();
+            let reference: J = serde_json::from_str(&result_body(&result, &ordinary, &[])).unwrap();
+            assert_eq!(reference["rows"], json!(expected), "{query}");
+            for (offset, limit) in [(0, 10), (0, 1), (1, 2), (3, 1)] {
+                let request =
+                    axum::http::Request::post(format!("/api/cypher?limit={limit}&offset={offset}"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(json!({"query":query}).to_string()))
+                        .unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK, "{query}");
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let body: J = serde_json::from_slice(&bytes).unwrap();
+                let end = expected.len().min(offset + limit);
+                let page = &expected[offset.min(end)..end];
+                assert_eq!(body["rows"], json!(page), "{query} offset {offset}");
+                assert_eq!(body["columns"], reference["columns"]);
+                assert_eq!(body["rowCount"], page.len());
+                let window = ordinary.execute(&query, Some(offset + limit)).unwrap();
+                assert_eq!(body["total"], total_json(end, window.more));
+                assert_eq!(body["graphCount"], 2);
+                assert_eq!(
+                    body["nextOffset"].as_u64(),
+                    (end < expected.len()).then_some(end as u64),
+                    "{query} {body}"
+                );
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_fact_request_times_out_while_another_reader_initializes_the_inventory() {
         use graphite_storage::facts::{wire::FactIdentity, FactReadStep};
         use std::sync::atomic::Ordering;
