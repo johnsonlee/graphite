@@ -8,6 +8,7 @@ import io.johnsonlee.graphite.core.CallEdge
 import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.DataFlowEdge
 import io.johnsonlee.graphite.core.DataFlowKind
+import io.johnsonlee.graphite.core.NodeId
 import it.unimi.dsi.fastutil.ints.IntArrayList
 import java.util.BitSet
 import sootup.core.jimple.common.Local
@@ -292,7 +293,7 @@ internal class DispatchResolution(private val context: SootUpAdapter) {
         val resolved = dispatchHierarchy.resolveDispatch(target, callSite.callee, callSite.receiver, callSite.arguments,
             pending.argumentSlots) ?: return
         val resolvedCallSite = CallSiteNode(
-            id = metadata.nextNodeId("call"),
+            id = NodeId.next(),
             caller = callSite.caller,
             callee = resolved.method,
             lineNumber = callSite.lineNumber,

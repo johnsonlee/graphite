@@ -3,6 +3,7 @@ package io.johnsonlee.graphite.sootup
 import io.johnsonlee.graphite.core.EnumValueReference
 import io.johnsonlee.graphite.core.FieldDescriptor
 import io.johnsonlee.graphite.core.FieldNode
+import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.core.TypeRelation
 import sootup.apk.frontend.dexpler.DexClassSource
 import sootup.core.jimple.common.Local
@@ -316,7 +317,7 @@ internal class ClassDeclarationsEmitter(private val context: SootUpAdapter) {
             val fieldType = descriptors.getFieldTypeWithGenerics(className, fieldName, baseType)
 
             val node = FieldNode(
-                id = metadata.nextNodeId("field"),
+                id = NodeId.next(),
                 descriptor = FieldDescriptor(
                     declaringClass = declaringClassType,
                     name = fieldName,

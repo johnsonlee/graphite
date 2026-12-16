@@ -28,7 +28,6 @@ import io.johnsonlee.graphite.sootup.SootUpAdapter.Companion.CHANNELS_CLASS
 
 /** Recognizes wrapper conversions and resource APIs with specialized graph semantics. */
 internal class CallClassification(private val context: SootUpAdapter) {
-    private val metadata get() = context.metadata
     private val values get() = context.values
 
     fun argumentNodeIds(args: List<Value>, caller: MethodDescriptor): List<NodeId> {
@@ -36,7 +35,7 @@ internal class CallClassification(private val context: SootUpAdapter) {
         val nodeIds = ArrayList<NodeId>(args.size)
         for (arg in args) {
             val argNode = values.getOrCreateValueNode(arg, caller)
-            nodeIds += argNode?.id ?: metadata.nextNodeId("unknown")
+            nodeIds += argNode?.id ?: NodeId.next()
         }
         return nodeIds
     }

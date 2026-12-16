@@ -34,7 +34,6 @@ internal class FunctionObjectMethods(private val context: SootUpAdapter) {
     private val descriptors get() = context.descriptors
     private val dispatchFlows get() = context.dispatchFlows
     private val dispatchHierarchy get() = context.dispatchHierarchy
-    private val metadata get() = context.metadata
     private val methodSources get() = context.methodSources
     private val declarations get() = context.declarations
     private val resources get() = context.resources
@@ -82,7 +81,7 @@ internal class FunctionObjectMethods(private val context: SootUpAdapter) {
             .forEach { body ->
                 val callee = descriptors.toMethodDescriptor(body)
                 val callSite = CallSiteNode(
-                    id = metadata.nextNodeId("call"),
+                    id = NodeId.next(),
                     caller = method,
                     callee = callee,
                     lineNumber = null,

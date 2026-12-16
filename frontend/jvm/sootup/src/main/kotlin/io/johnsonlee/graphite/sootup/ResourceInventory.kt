@@ -2,6 +2,7 @@ package io.johnsonlee.graphite.sootup
 
 import io.johnsonlee.graphite.bytecode.ASM_API_VERSION
 
+import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.core.ResourceFileNode
 import io.johnsonlee.graphite.input.ResourceEntry
 import java.nio.file.Files
@@ -42,7 +43,6 @@ internal class ResourceInventory(private val context: SootUpAdapter) {
     private val bytecodeMethods get() = context.bytecodeMethods
     private val declarations get() = context.declarations
     private val localeValues get() = context.localeValues
-    private val metadata get() = context.metadata
     private val methodSources get() = context.methodSources
 
     fun indexSootClassOrigins(classes: Iterable<SootClass>): List<IndexedClass> {
@@ -85,7 +85,7 @@ internal class ResourceInventory(private val context: SootUpAdapter) {
             val format = localeValues.resourceFormat(entry.path)
             val profile = localeValues.resourceProfile(entry.path)
             val fileNode = ResourceFileNode(
-                id = metadata.nextNodeId(RESOURCE_SOURCE),
+                id = NodeId.next(),
                 path = entry.path,
                 source = entry.source,
                 format = format,
@@ -267,7 +267,7 @@ internal class ResourceInventory(private val context: SootUpAdapter) {
         val path = sootClass.type.fullyQualifiedName
         if (resourceFilesByPath.containsKey(path)) return
         val fileNode = ResourceFileNode(
-            id = metadata.nextNodeId(RESOURCE_SOURCE),
+            id = NodeId.next(),
             path = path,
             source = "class-bundle",
             format = "listbundle",

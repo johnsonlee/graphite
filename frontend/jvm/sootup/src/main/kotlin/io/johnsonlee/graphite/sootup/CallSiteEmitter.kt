@@ -153,7 +153,7 @@ internal class CallSiteEmitter(private val context: SootUpAdapter) {
 
         // Create call site node
         val callSite = CallSiteNode(
-            id = metadata.nextNodeId("call"),
+            id = NodeId.next(),
             caller = caller,
             callee = callee,
             lineNumber = null, // SootUp may provide position info
@@ -377,7 +377,7 @@ internal class CallSiteEmitter(private val context: SootUpAdapter) {
         // An instance handle takes its first captured value as the receiver, so the remaining
         // captures line up with the implementation's parameters
         val callSite = CallSiteNode(
-            id = metadata.nextNodeId("call"),
+            id = NodeId.next(),
             caller = caller,
             callee = target,
             lineNumber = null,
@@ -479,7 +479,7 @@ internal class CallSiteEmitter(private val context: SootUpAdapter) {
     ) {
         val callee = descriptors.toMethodDescriptor(invokeExpr.methodSignature)
         val callSite = CallSiteNode(
-            id = metadata.nextNodeId("call"),
+            id = NodeId.next(),
             caller = caller,
             callee = callee,
             lineNumber = null,

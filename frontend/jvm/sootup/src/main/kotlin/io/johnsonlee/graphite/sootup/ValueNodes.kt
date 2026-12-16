@@ -10,6 +10,7 @@ import io.johnsonlee.graphite.core.IntConstant
 import io.johnsonlee.graphite.core.LocalVariable
 import io.johnsonlee.graphite.core.LongConstant
 import io.johnsonlee.graphite.core.MethodDescriptor
+import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.core.NullConstant
 import io.johnsonlee.graphite.core.StringConstant
 import io.johnsonlee.graphite.core.TypeDescriptor
@@ -63,7 +64,7 @@ internal class ValueNodes(private val context: SootUpAdapter) {
         allocationNodes[key]?.let { return it }
         return localNodes.getOrPut(key) {
             val node = LocalVariable(
-                id = metadata.nextNodeId("local"),
+                id = NodeId.next(),
                 name = local.name,
                 type = descriptors.toTypeDescriptor(local.type),
                 method = method
@@ -77,7 +78,7 @@ internal class ValueNodes(private val context: SootUpAdapter) {
         val key = metadata.localKey(method, local.name)
         return localNodes.getOrPut(key) {
             val node = LocalVariable(
-                id = metadata.nextNodeId("local"),
+                id = NodeId.next(),
                 name = local.name,
                 type = type,
                 method = method
@@ -94,38 +95,38 @@ internal class ValueNodes(private val context: SootUpAdapter) {
         return constantNodes.getOrPut(key ?: constant) {
             val node = when (constant) {
                 is SootIntConstant -> IntConstant(
-                    id = metadata.nextNodeId(CONST_NODE_PREFIX),
+                    id = NodeId.next(),
                     value = constant.value
                 )
                 is SootLongConstant -> LongConstant(
-                    id = metadata.nextNodeId(CONST_NODE_PREFIX),
+                    id = NodeId.next(),
                     value = constant.value
                 )
                 is SootFloatConstant -> FloatConstant(
-                    id = metadata.nextNodeId(CONST_NODE_PREFIX),
+                    id = NodeId.next(),
                     value = constant.value
                 )
                 is SootDoubleConstant -> DoubleConstant(
-                    id = metadata.nextNodeId(CONST_NODE_PREFIX),
+                    id = NodeId.next(),
                     value = constant.value
                 )
                 // Note: JVM bytecode represents boolean true/false as int constants (1/0),
                 // so SootUp produces IntConstant, not BooleanConstant, for boolean values.
                 is SootStringConstant -> StringConstant(
-                    id = metadata.nextNodeId(CONST_NODE_PREFIX),
+                    id = NodeId.next(),
                     value = constant.value
                 )
                 is SootNullConstant -> NullConstant(
-                    id = metadata.nextNodeId(CONST_NODE_PREFIX)
+                    id = NodeId.next()
                 )
                 is SootClassConstant -> ClassConstant(
-                    id = metadata.nextNodeId(CONST_NODE_PREFIX),
+                    id = NodeId.next(),
                     value = classLiteralDescriptor(constant)
                 )
                 else -> {
                     declarations.log { "Unsupported constant type: ${constant.javaClass.simpleName} = $constant" }
                     IntConstant(
-                        id = metadata.nextNodeId(CONST_NODE_PREFIX),
+                        id = NodeId.next(),
                         value = 0
                     )
                 }
@@ -154,7 +155,7 @@ internal class ValueNodes(private val context: SootUpAdapter) {
             val fieldType = descriptors.getFieldTypeWithGenerics(declaringClassName, fieldName, baseType)
 
             val node = FieldNode(
-                id = metadata.nextNodeId("field"),
+                id = NodeId.next(),
                 descriptor = FieldDescriptor(
                     declaringClass = descriptors.toTypeDescriptor(fieldSig.declClassType),
                     name = fieldName,

@@ -97,7 +97,7 @@ internal class MethodBodyEmitter(private val context: SootUpAdapter) {
 
         // Create return node for this method
         val returnNode = ReturnNode(
-            id = metadata.nextNodeId("return"),
+            id = NodeId.next(),
             method = methodDescriptor
         )
         methodReturnNodes[methodDescriptor] = returnNode
@@ -254,7 +254,7 @@ internal class MethodBodyEmitter(private val context: SootUpAdapter) {
     fun processParameters(method: SootMethod, methodDescriptor: MethodDescriptor) {
         val nodes = method.parameterTypes.mapIndexed { index, paramType ->
             val paramNode = ParameterNode(
-                id = metadata.nextNodeId("param"),
+                id = NodeId.next(),
                 index = index,
                 type = descriptors.toTypeDescriptor(paramType),
                 method = methodDescriptor
