@@ -202,6 +202,10 @@ graphite build --lang js ./dist -o project.graphite
 graphite verify project.graphite
 ```
 
+For JavaScript builds, the Web analyzer writes a temporary `graph.json`.
+The Rust importer validates the JSON and saves the graph. See the
+[graph construction paths](docs/universal-schema-logical-model.md).
+
 `graphite frontend install ts` and `graphite frontend install es` install the same executable.
 It includes the Bun runtime, TypeScript parser and standard library declarations,
 so building a graph requires no separate Node.js, Bun or npm installation. Saved graphs use
@@ -436,10 +440,12 @@ graphite serve --graph myapp:myapp.graphite
 For toolchain setup, directory selection, existing DerivedData and correctness
 checks on an iOS app, see [Build an iOS application graph](docs/ios-app-build.md).
 
-Under the hood every non-JVM frontend writes a **Graph IR** (`ir/graphite_ir.proto`, a
-stream of protobuf chunks) and `graphite import <ir> -o <graph>` persists it with the
-JVM frontend's writer; `build` does both steps and removes the IR. The frontend itself
-speaks a three-command protocol (`describe`, `build --out`, `version`) and can be run on
+The Apple frontend writes **Graph IR** as a stream of Protobuf chunks
+(`ir/graphite_ir.proto`). `graphite build` passes that stream to the JVM importer
+and writer, then removes the temporary IR. To import an existing stream, run
+`graphite import <ir> -o <graph>`.
+
+The Apple frontend speaks a three-command protocol (`describe`, `build --out`, `version`) and can be run on
 its own, or built from source with `frontend/apple/swift.sh build -c release`.
 
 For a project or workspace the frontend picks the scheme when there is exactly one
@@ -986,9 +992,9 @@ For the proposed scope of analysis across artifacts and services, see
 
 ```
 graphite/
-├── ir/                     # graphite_ir.proto: the Graph IR other frontends write
+├── ir/                     # graphite_ir.proto: Protobuf Graph IR for Apple builds and explicit imports
 ├── frontend/
-│   ├── web/                # JavaScript artifact frontend (standalone release binary)
+│   ├── web/                # JavaScript artifact frontend (graph.json → Rust importer)
 │   ├── jvm/                # JVM frontend (Kotlin, Gradle projects keep their short names)
 │   │   ├── core/           # Graph interface, nodes, edges, analysis
 │   │   ├── ir/             # Graph IR reader (protobuf bindings + DefaultGraph builder)
