@@ -21,6 +21,7 @@
 //! the former `graphite-mcp` npm package, so an existing client configuration only
 //! changes its `command`.
 
+use crate::guard::{json_integer, MAX_CYPHER_ROW_LIMIT};
 use crate::metrics::McpMetrics;
 use crate::serve::{
     open, report_c4_warmup, report_loaded, runtime, warn_if_debug_build, GraphArgs, VERSION,
@@ -108,10 +109,10 @@ pub fn tools() -> Vec<ToolDef> {
                     "all_graphs": {"type": "boolean", "default": false, "description": "Explicitly select all loaded graphs for /api/cypher/graphs"},
                     "graphs": {"type": "array", "items": {"type": "string"}, "description": "Explicit graph ids for /api/cypher/graphs"},
                     "mode": {"type": "string", "enum": ["cross-graph", "fanout"], "default": "cross-graph", "description": "One union query across graphs, or independent per-graph fan-out"},
-                    "limit": {"type": "number", "description": "Maximum total result rows for the request"},
+                    "limit": {"type": "integer", "minimum": 0, "maximum": MAX_CYPHER_ROW_LIMIT, "description": "Maximum total result rows for the request"},
                     "offset": {"type": "integer", "minimum": 0, "description": "Rows to skip: pass a response's nextOffset to fetch the next page (cross-graph mode)"},
                     "timeout_ms": {"type": "integer", "exclusiveMinimum": 0, "description": "Client timeout in milliseconds, capped by the server maximum (60 seconds by default)"},
-                    "per_graph_limit": {"type": "number", "description": "Optional maximum result rows per graph for multi-graph queries"},
+                    "per_graph_limit": {"type": "integer", "minimum": 0, "maximum": MAX_CYPHER_ROW_LIMIT, "description": "Optional maximum result rows per graph for multi-graph queries"},
                     "include_graph_rows": {"type": "boolean", "default": false, "description": "Include duplicate per-graph row arrays in multi-graph responses"}
                 }),
                 &["query"],
@@ -445,19 +446,14 @@ impl ToolArgs<'_> {
             .ok_or_else(|| format!("{key} is required"))
     }
 
-    /// An integer argument within `min..=max`, or `default` when absent. A fraction
-    /// or a value out of range is refused rather than silently replaced: the route
-    /// parses the parameter as an integer and would fall back to its default.
-    fn integer_in(&self, key: &str, min: i64, max: i64, default: i64) -> Result<String, String> {
+    fn integer_in(&self, key: &str, min: i64, max: i64) -> Result<Option<String>, String> {
         let value = match self.present(key) {
-            None => return Ok(default.to_string()),
-            Some(Value::Number(n)) => n
-                .as_i64()
-                .or_else(|| n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64)),
+            None => return Ok(None),
+            Some(Value::Number(n)) => json_integer(n),
             Some(_) => None,
         };
         match value {
-            Some(i) if (min..=max).contains(&i) => Ok(i.to_string()),
+            Some(i) if (min..=max).contains(&i) => Ok(Some(i.to_string())),
             _ => Err(format!("{key} must be an integer between {min} and {max}")),
         }
     }
@@ -651,7 +647,9 @@ pub fn plan(tool: &str, args: &Map<String, Value>) -> Result<ApiCall, String> {
         }
         "schema" => {
             let graph_id = a.string("graph_id")?;
-            let limit = a.integer_in("limit", 0, 1000, 50)?;
+            let limit = a
+                .integer_in("limit", 0, 1000)?
+                .unwrap_or_else(|| "50".into());
             Ok(ApiCall::get(graph_api_path(graph_id.as_deref(), "/schema")).param("limit", limit))
         }
         other => Err(format!("Tool {other} not found")),
@@ -671,10 +669,10 @@ fn plan_cypher(a: &ToolArgs) -> Result<ApiCall, String> {
         .map(|g| g.into_iter().filter(|s| !s.trim().is_empty()).collect());
     let has_selected = selected.as_ref().is_some_and(|g| !g.is_empty());
     let mode = a.one_of("mode", &["cross-graph", "fanout"], "cross-graph")?;
-    let limit = a.number("limit")?;
+    let limit = a.integer_in("limit", 0, MAX_CYPHER_ROW_LIMIT)?;
     let offset = a.number("offset")?;
     let timeout_ms = a.positive_integer("timeout_ms")?;
-    let per_graph_limit = a.number("per_graph_limit")?;
+    let per_graph_limit = a.integer_in("per_graph_limit", 0, MAX_CYPHER_ROW_LIMIT)?;
     let include_graph_rows = a.bool("include_graph_rows")?;
 
     if graph_id.is_some() && (all_graphs || has_selected) {
@@ -702,7 +700,7 @@ fn plan_cypher(a: &ToolArgs) -> Result<ApiCall, String> {
             call = call.param("dialect", dialect.clone());
         }
         if let Some(limit) = &limit {
-            call = call.param("limit", number_text(limit));
+            call = call.param("limit", limit.clone());
         }
         if let Some(offset) = &offset {
             call = call.param("offset", number_text(offset));
@@ -711,7 +709,7 @@ fn plan_cypher(a: &ToolArgs) -> Result<ApiCall, String> {
             call = call.param("timeoutMs", t.to_string());
         }
         if let Some(p) = &per_graph_limit {
-            call = call.param("perGraphLimit", number_text(p));
+            call = call.param("perGraphLimit", p.clone());
         }
         if include_graph_rows {
             call = call.param("includeGraphRows", "true".to_string());
@@ -1571,6 +1569,37 @@ mod tests {
         assert!(plan("c4", &args(&[("level", json!("floor"))]))
             .unwrap_err()
             .contains("level must be one of"));
+    }
+
+    #[test]
+    fn cypher_row_limits_are_bounded_in_the_schema_and_before_dispatch() {
+        for (key, param) in [("limit", "limit"), ("per_graph_limit", "perGraphLimit")] {
+            let plan_limit = |value| {
+                plan(
+                    "cypher",
+                    &args(&[
+                        ("query", json!("RETURN 1")),
+                        ("all_graphs", json!(true)),
+                        ("mode", json!("fanout")),
+                        (key, value),
+                    ]),
+                )
+            };
+            for bad in [json!(1.5), json!(-1), json!(5001), json!("2"), json!(true)] {
+                let error = plan_limit(bad).unwrap_err();
+                assert!(error.contains(key) && error.contains("integer"), "{error}");
+            }
+            for (value, text) in [(json!(0), "0"), (json!(2.0), "2"), (json!(5000), "5000")] {
+                assert_eq!(
+                    plan_limit(value).unwrap().uri(),
+                    format!("/api/cypher/graphs?{param}={text}")
+                );
+            }
+            let prop = &tools()[2].input_schema["properties"][key];
+            assert_eq!(prop["type"], "integer");
+            assert_eq!(prop["minimum"], 0);
+            assert_eq!(prop["maximum"], 5000);
+        }
     }
 
     #[test]
