@@ -60,23 +60,27 @@ internal class C4ClassifierContractTest : ExploreCommandTestSupport() {
         assertEquals("artifact", ExternalSystemClassifier.source("artifact:lucene-core"))
         assertEquals("runtime", ExternalSystemClassifier.source("runtime:java"))
         assertEquals("namespace", ExternalSystemClassifier.source("namespace:org.apache"))
-        assertEquals("runtime", ExternalSystemClassifier.kind("runtime:java"))
-        assertEquals("library", ExternalSystemClassifier.kind("artifact:lucene-core"))
-        assertEquals("external-system", ExternalSystemClassifier.kind("namespace:org.apache"))
         assertEquals("high", ExternalSystemClassifier.confidence("artifact:lucene-core"))
         assertEquals("high", ExternalSystemClassifier.confidence("runtime:java"))
         assertEquals("medium", ExternalSystemClassifier.confidence("namespace:org.apache"))
+
+        val dependencies = ExternalSystemClassifier.summarize(
+            originFallbackGraph,
+            mapOf("java.util.List" to 3, "custom.External" to 2, "org.apache.lucene.Index" to 1)
+        )
+        assertEquals(listOf("runtime", "library", "external-system"), dependencies.map { it.kind.wireName })
+        val (runtime, library, external) = dependencies
         assertEquals(
             "Provides language and platform runtime services used by the application",
-            ExternalSystemClassifier.responsibility("runtime", "runtime:java"))
+            runtime.responsibility)
         assertEquals(
             "Provides reusable library capabilities linked from the application runtime",
-            ExternalSystemClassifier.responsibility("library", "artifact:lucene-core"))
+            library.responsibility)
         assertEquals(
             "Represents an inferred external software system boundary grouped from referenced classes",
-            ExternalSystemClassifier.responsibility("external-system", "namespace:org.apache"))
-        assertEquals("Language and platform runtime supporting the subject system", ExternalSystemClassifier.description("runtime"))
-        assertEquals("External collaborator inferred from code graph evidence", ExternalSystemClassifier.description("other"))
+            external.responsibility)
+        assertEquals("Language and platform runtime supporting the subject system", ExternalSystemClassifier.description(runtime.kind))
+        assertEquals(ExternalDependencyKind.EXTERNAL_SYSTEM, ExternalDependencyKind.fromWire("other"))
     }
 
     @Test

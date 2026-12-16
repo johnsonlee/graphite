@@ -34,7 +34,7 @@ internal object ExternalSystemClassifier {
                     source = source(key),
                     kind = kind,
                     confidence = confidence(key),
-                    responsibility = responsibility(kind, key)
+                    responsibility = responsibility(kind)
                 )
             }
             .sortedByDescending { it.weight }
@@ -73,10 +73,7 @@ internal object ExternalSystemClassifier {
             else -> "namespace"
         }
 
-    fun kind(key: String): String =
-        dependencyKind(key).wireName
-
-    fun dependencyKind(key: String): ExternalDependencyKind =
+    private fun dependencyKind(key: String): ExternalDependencyKind =
         when {
             key.startsWith(RUNTIME_ID_PREFIX) -> ExternalDependencyKind.RUNTIME
             key.startsWith(ARTIFACT_ID_PREFIX) -> ExternalDependencyKind.LIBRARY
@@ -90,22 +87,13 @@ internal object ExternalSystemClassifier {
             else -> "medium"
         }
 
-    fun responsibility(kind: String, key: String): String =
-        responsibility(ExternalDependencyKind.fromWire(kind), key)
-
-    fun responsibility(kind: ExternalDependencyKind, @Suppress("UNUSED_PARAMETER") key: String): String =
+    private fun responsibility(kind: ExternalDependencyKind): String =
         when (kind) {
             ExternalDependencyKind.RUNTIME -> "Provides language and platform runtime services used by the application"
             ExternalDependencyKind.LIBRARY -> "Provides reusable library capabilities linked from the application runtime"
             ExternalDependencyKind.EXTERNAL_SYSTEM ->
                 "Represents an inferred external software system boundary grouped from referenced classes"
         }
-
-    fun description(kind: String): String =
-        ExternalDependencyKind.entries
-            .firstOrNull { it.wireName == kind }
-            ?.let(::description)
-            ?: "External collaborator inferred from code graph evidence"
 
     fun description(kind: ExternalDependencyKind): String =
         when (kind) {
