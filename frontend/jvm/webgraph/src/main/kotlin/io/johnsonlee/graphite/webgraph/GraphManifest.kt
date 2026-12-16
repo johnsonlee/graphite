@@ -133,7 +133,7 @@ object GraphManifest {
         return body
     }
 
-    private fun entry(line: String, origin: String): Pair<String, Entry> {
+    internal fun entry(line: String, origin: String): Pair<String, Entry> {
         val parts = line.split(ENTRY_SEPARATOR, limit = ENTRY_FIELDS)
         val sha = parts[0].takeIf { it.length == SHA256_HEX_LENGTH && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
         val size = parts.getOrNull(1)?.toLongOrNull()
