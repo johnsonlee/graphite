@@ -821,6 +821,8 @@ repositories {
 stdio 客户端无需另外启动 `serve`。两者都接受图目录和 `.graphite` 文件，
 位置参数的 graph ID 默认由 basename 推导。
 
+在 stdio 会话中，发送 `notifications/cancelled`，并在 `params.requestId` 中指定原始请求 ID，即可取消本会话内正在执行的工具调用。数字 ID 与字符串 ID 不同。通知没有响应，未知或已完成的 ID 会被忽略。查询被取消后，直到工作线程结束执行才释放并发名额。
+
 `graphite` 可执行文件也是一个 [Model Context Protocol](https://modelcontextprotocol.io) 服务端。它提供原先由 `graphite-mcp` npm 包暴露的十三个工具（`graphs`、`cypher`、`node`、`outgoing`、`incoming`、`annotations`、`endpoints`、`resources`、`resource`、`subgraph`、`overview`、`c4`、`openapi`），以及新增的 `schema`，均在进程内通过与 REST API 相同的代码提供服务。
 `schema`（`GET /api/schema`、`GET /api/graphs/{id}/schema`）可在毫秒级描述图中的内容：各标签组合的节点数量和属性键、各关系类型的数量，以及最常见的 `(labels)-[type]->(labels)` 模式。智能体可以先读取这些信息再编写 Cypher，无需通过 `MATCH (n) RETURN labels(n), keys(n), count(*)` 之类的探测查询了解图结构。这些探测查询同样会按类型处理（参见 `backend/cypher/src/engine/partition.rs` 中的分区求值），但一次调用比多轮交互成本更低。
 HTTP 客户端使用 `POST /mcp`（Streamable HTTP）。

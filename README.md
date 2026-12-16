@@ -1300,6 +1300,11 @@ Both commands load the graphs themselves. Configure a client for either stdio or
 HTTP; a stdio client does not need a separate `serve` process. Both accept graph
 directories and `.graphite` files, and default the positional graph's ID to its basename.
 
+On stdio, send `notifications/cancelled` with the original `params.requestId`
+to cancel an active tool call in that session. Numeric and string IDs are
+distinct. The notification gets no reply. A cancelled query holds its slot
+until the worker exits. Unknown and completed IDs are ignored.
+
 The `graphite` binary is a [Model Context Protocol](https://modelcontextprotocol.io)
 server: the thirteen tools the `graphite-mcp` npm package used to expose (`graphs`,
 `cypher`, `node`, `outgoing`, `incoming`, `annotations`, `endpoints`, `resources`,

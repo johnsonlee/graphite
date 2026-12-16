@@ -9,8 +9,8 @@
 //! - stdio (`graphite mcp`): one JSON-RPC message per line on stdin, one per line on
 //!   stdout, logs on stderr. This is what Claude Desktop, Cursor and the other local
 //!   clients speak. Requests are handled concurrently: stdin keeps being read while a
-//!   long Cypher call runs, so a `ping` or a cancellation sent meanwhile is answered at
-//!   once; only stdout writes are serialized, one message per line.
+//!   long Cypher call runs. A `ping` can complete and a cancellation can stop the
+//!   matching tool call. Only stdout writes are serialized, one message per line.
 //! - Streamable HTTP (`POST /mcp` on `graphite serve`): one JSON-RPC message per
 //!   request, the response as JSON. The server never opens a stream of its own, so
 //!   `GET /mcp` answers 405 as the protocol allows for that case. Every `/mcp` request
@@ -32,6 +32,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
 use serde_json::{json, Map, Value};
+use std::collections::{hash_map::Entry, HashMap};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -983,17 +986,16 @@ impl McpServer {
             .activity
             .as_ref()
             .map(|state| crate::routes::InFlight::enter(state.clone()));
-        let message = match serde_json::from_str::<Value>(line) {
-            Ok(v) => v,
-            Err(e) => {
-                return Some(
-                    error_response(Value::Null, PARSE_ERROR, &format!("Parse error: {e}"))
-                        .to_string(),
-                )
-            }
-        };
-        self.handle(&message).await.map(|v| v.to_string())
+        match parse_line(line) {
+            Ok(message) => self.handle(&message).await.map(|v| v.to_string()),
+            Err(error) => Some(error.to_string()),
+        }
     }
+}
+
+fn parse_line(line: &str) -> Result<Value, Value> {
+    serde_json::from_str(line)
+        .map_err(|e| error_response(Value::Null, PARSE_ERROR, &format!("Parse error: {e}")))
 }
 
 fn error_response(id: Value, code: i64, message: &str) -> Value {
@@ -1220,17 +1222,92 @@ pub fn run_stdio(cli: GraphArgs) -> Result<(), String> {
     })
 }
 
+type StdioReply = Pin<Box<dyn Future<Output = Option<Value>> + Send>>;
+
+/// One registry per stdin stream. Prepare in wire order before spawning tasks:
+/// a cancellation can be buffered immediately after its request.
+#[derive(Default)]
+struct StdioCalls {
+    active: parking_lot::Mutex<HashMap<Value, Arc<tokio::sync::Notify>>>,
+}
+
+impl StdioCalls {
+    fn prepare(self: &Arc<Self>, server: Arc<McpServer>, message: Value) -> StdioReply {
+        if let Value::Array(batch) = message {
+            if batch.is_empty() {
+                return Box::pin(async move { server.handle(&Value::Array(batch)).await });
+            }
+            let replies: Vec<_> = batch
+                .into_iter()
+                .map(|item| self.prepare(server.clone(), item))
+                .collect();
+            return Box::pin(async move {
+                let mut responses = Vec::new();
+                for reply in replies {
+                    if let Some(value) = reply.await {
+                        responses.push(value);
+                    }
+                }
+                (!responses.is_empty()).then_some(Value::Array(responses))
+            });
+        }
+        if message.get("jsonrpc").and_then(Value::as_str) == Some("2.0") {
+            match (
+                message.get("method").and_then(Value::as_str),
+                message.get("id"),
+            ) {
+                (Some("notifications/cancelled"), None) => {
+                    if let Some(id) = message.pointer("/params/requestId") {
+                        if let Some(cancel) = self.active.lock().get(id) {
+                            cancel.notify_one();
+                        }
+                    }
+                }
+                (Some("tools/call"), Some(id)) if id.is_number() || id.is_string() => {
+                    let id = id.clone();
+                    let cancel = Arc::new(tokio::sync::Notify::new());
+                    let mut calls = self.active.lock();
+                    let Entry::Vacant(slot) = calls.entry(id.clone()) else {
+                        return Box::pin(async move {
+                            Some(error_response(
+                                id,
+                                INVALID_REQUEST,
+                                "Duplicate active request id",
+                            ))
+                        });
+                    };
+                    slot.insert(cancel.clone());
+                    let pending = self.clone();
+                    return Box::pin(async move {
+                        // Drop the waiter, never abort a blocking worker or interrupt a stdout write.
+                        let response = tokio::select! {
+                            biased;
+                            _ = cancel.notified() => None,
+                            response = server.handle(&message) => response,
+                        };
+                        pending.active.lock().remove(&id);
+                        response
+                    });
+                }
+                _ => {}
+            }
+        }
+        Box::pin(async move { server.handle(&message).await })
+    }
+}
+
 /// The stdio transport over any line reader and writer: every non-empty line is a
 /// message handled on its own task, so reading never waits for a request to finish (a
 /// Cypher call may take a minute; a `ping` sent behind it must not). Responses are
 /// written as they complete, one per line, through one lock so lines never interleave.
-/// Returns once the reader is exhausted and every in-flight request has been answered.
+/// Returns once the reader is exhausted and every request has finished or been cancelled.
 pub async fn serve_lines<R, W>(server: Arc<McpServer>, reader: R, writer: W) -> Result<(), String>
 where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let writer = Arc::new(tokio::sync::Mutex::new(writer));
+    let calls = Arc::new(StdioCalls::default());
     let mut in_flight = tokio::task::JoinSet::new();
     let mut lines = tokio::io::BufReader::new(reader).lines();
     let read_error = loop {
@@ -1242,10 +1319,20 @@ where
         if line.trim().is_empty() {
             continue;
         }
-        let (server, writer) = (server.clone(), writer.clone());
+        let activity = server
+            .activity
+            .as_ref()
+            .map(|state| crate::routes::InFlight::enter(state.clone()));
+        let reply = parse_line(&line).map(|message| calls.prepare(server.clone(), message));
+        let writer = writer.clone();
         in_flight.spawn(async move {
-            match server.handle_text(&line).await {
-                Some(response) => write_line(&writer, &response).await,
+            let response = match reply {
+                Ok(reply) => reply.await,
+                Err(error) => Some(error),
+            };
+            drop(activity);
+            match response {
+                Some(response) => write_line(&writer, &response.to_string()).await,
                 None => Ok(()),
             }
         });
@@ -1898,6 +1985,64 @@ mod tests {
         assert_eq!(lines[0]["result"], json!({}));
         assert_eq!(lines[1]["id"], 1);
         assert_eq!(lines[1]["result"]["content"][0]["text"], "[]");
+    }
+
+    #[tokio::test]
+    async fn stdio_cancellation_preserves_buffer_order_and_batch_siblings() {
+        let server = Arc::new(McpServer::new(Router::new()));
+        let call = json!({"jsonrpc":"2.0","method":"tools/call","id":7,"params":{"name":"graphs"}});
+        let cancel =
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}});
+        let ping = json!({"jsonrpc":"2.0","method":"ping","id":8});
+        let response = json!({"jsonrpc":"2.0","id":8,"result":{}});
+        for (line, expected) in [
+            (format!("{call}\n{cancel}\n{ping}\n"), response.clone()),
+            (format!("[{call},{ping}]\n{cancel}\n"), json!([response])),
+        ] {
+            let mut out = Vec::new();
+            let (mut client, writer) = tokio::io::duplex(8192);
+            serve_lines(server.clone(), line.as_bytes(), writer)
+                .await
+                .unwrap();
+            tokio::io::AsyncReadExt::read_to_end(&mut client, &mut out)
+                .await
+                .unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&out).unwrap(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn stdio_cancellation_cleans_up_ids_and_ignores_late_notifications() {
+        let server = Arc::new(McpServer::new(Router::new()));
+        let calls = Arc::new(StdioCalls::default());
+        let request =
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"unknown"}});
+        let cancel =
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}});
+        let original = calls.prepare(server.clone(), request.clone());
+        let duplicate = calls
+            .prepare(server.clone(), request.clone())
+            .await
+            .unwrap();
+        assert_eq!(duplicate["error"]["code"], INVALID_REQUEST);
+        assert!(calls
+            .prepare(server.clone(), cancel.clone())
+            .await
+            .is_none());
+        assert!(original.await.is_none());
+        for _ in 0..2 {
+            assert!(calls.active.lock().is_empty());
+            assert!(calls
+                .prepare(server.clone(), cancel.clone())
+                .await
+                .is_none());
+            let reply = calls
+                .prepare(server.clone(), request.clone())
+                .await
+                .unwrap();
+            assert_eq!(reply["error"]["code"], INVALID_PARAMS);
+        }
+        assert!(calls.active.lock().is_empty());
     }
 
     #[test]
