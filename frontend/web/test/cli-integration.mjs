@@ -58,6 +58,21 @@ try {
     assert.deepEqual(rows('MATCH (c:CallSite) WHERE analysisStatus(c) IS NULL RETURN count(*) AS unknown'), [{ unknown: 0 }]);
   }
 
+  {
+    const tags = path.join(dir, 'tags.js'), saved = path.join(dir, 'tags.graphite');
+    fs.writeFileSync(tags, 'function tag(parts, x) { return x; }\nsink(tag`prefix ${42}`);\nmissing`dynamic`;');
+    run(['build', '--lang', 'js', tags, '-o', saved]);
+    run(['verify', saved]);
+    const rows = query => JSON.parse(run(['query', saved, query, '--format', 'json']).stdout).rows;
+    assert.deepEqual(rows('MATCH (c:CallSite) RETURN c.callee_name AS name, c.line AS line, dispatchGap(c) AS gap ORDER BY name'), [
+      { name: 'missing', line: 3, gap: 'DISPATCH_UNRESOLVED' },
+      { name: 'sink', line: 2, gap: 'DISPATCH_UNRESOLVED' },
+      { name: 'tag', line: 2 },
+    ]);
+    assert.deepEqual(rows("MATCH (v:IntConstant)-[r:DATAFLOW]->(p:Parameter) WHERE r.kind='PARAMETER_PASS' RETURN v.value AS value, p.index AS i"),
+      [{ value: 42, i: 1 }]);
+  }
+
   // A bare output selects an archive and leaves an existing sibling directory alone.
   // Compare actual values and both published files after failed rebuilds.
   const rebuildInput = path.join(dir, 'rebuild.js');

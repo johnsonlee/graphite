@@ -974,6 +974,57 @@ test('library namespace members and global functions keep distinct symbol owners
   ]);
 });
 
+test('tagged templates retain call targets, strings, substitutions, receivers and results', t => {
+  const g = analyze(fixture(t, { 'tags.js': [
+    'function tag(parts, value) { return value; }',
+    'const first = tag`before ${secret()} after`;',
+    'const obj = { render(parts, a, b) { return b; } };',
+    'obj.render`x${first}y${42}z`;',
+    'missing`dynamic`;',
+  ].join('\n') }));
+  const sites = calls(g);
+  assert.deepEqual(sites.map(c => [c.line, c.callee.name]), [[2, 'secret'], [2, 'tag'], [4, 'render'], [5, 'missing']]);
+  const [secret, tag, render, missing] = sites;
+  assert.equal(tag.receiver, undefined);
+  assert.equal(g.nodes[render.receiver].name, 'obj');
+  assert.equal(missing.callee.declaringClass, '<dynamic>');
+  assert.deepEqual(missing.callee.parameterTypes, ['TemplateStringsArray']);
+  assert.deepEqual(g.completeness.callSiteGaps, [secret, missing].map(c => ({ id: c.id, gap: 'DISPATCH_UNRESOLVED' })));
+  for (const [call, parts] of [[tag, ['before ', ' after']], [render, ['x', 'y', 'z']], [missing, ['dynamic']]]) {
+    const strings = g.nodes[call.arguments[0]];
+    assert.equal(strings.varType, 'TemplateStringsArray');
+    assert.deepEqual(g.edges.filter(e => e.to === strings.id).map(e => g.nodes[e.from].value), parts);
+    assert.equal(call.arguments.length, parts.length);
+    const invocation = g.edges.find(e => e.from === call.id && e.kind === 'CALL');
+    assert.equal(invocation.isVirtual, call === render);
+    assert.equal(invocation.isDynamic, call === missing);
+    call.arguments.forEach((id, index) => {
+      assert.ok(edge(g, id, call.id, 'PARAMETER_PASS'));
+      if (call !== missing) assert.ok(edge(g, id, formal(g, call.callee.name, index).id, 'PARAMETER_PASS'));
+    });
+  }
+  assert.equal(tag.arguments[1], secret.id);
+  assert.equal(g.nodes[render.arguments[2]].value, 42);
+  const returned = g.nodes.find(n => n.kind === 'Return' && n.method.name === 'tag');
+  assert.ok(edge(g, returned.id, tag.id, 'RETURN_VALUE'));
+  assert.ok(edge(g, tag.id, render.arguments[1], 'ASSIGN'));
+});
+
+test('tagged templates separate raw and cooked text from defaulted substitutions', t => {
+  const g = analyze(fixture(t, { 'defaults.js': [
+    'function tag(parts = null, value = 17) { return value; }',
+    'tag`a\\nb${undefined}`;',
+  ].join('\n') }));
+  const [call] = calls(g);
+  const observation = g.callArguments.find(record => record.callSite === call.id);
+  const [strings, value] = call.arguments;
+  assert.deepEqual(observation.effective, call.arguments);
+  assert.equal(observation.explicit[0], strings);
+  assert.notEqual(observation.explicit[1], value);
+  assert.equal(g.nodes[value].value, 17);
+  assert.deepEqual(g.edges.filter(e => e.to === strings).map(e => g.nodes[e.from].value), ['a\nb', 'a\\nb', '']);
+});
+
 test('unknown expression callees share a marker while preserving arguments, receivers and evaluation', t => {
   const g = analyze(fixture(t, { 'dynamic.mjs': [
     'async function run(t, a, b, c) {',
