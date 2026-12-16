@@ -177,6 +177,9 @@ type on a mutable binding cannot erase a later supplied value. For example,
 The graph does not claim a precise execution order for all writes. Nested
 defaults use the actual binding for that call; if a default might write an
 earlier parameter, both its previous value and the possible write are retained.
+Within a selected default, a known constant or `undefined` condition selects
+the reachable branch of `&&`, `||`, `??` or a ternary. Unknown conditions join
+the possible parameter values after evaluating each path independently.
 An opaque `void` return type alone does not prove a runtime value is `undefined`.
 The analyzer also recognizes the
 exact leading default-parameter guard emitted by TypeScript for ES5; arbitrary

@@ -341,6 +341,52 @@ export const results=[outer(1),outer(undefined),nested(8),nested(undefined)];
   }
 });
 
+test('conditional writes inside defaults respect known branches on every invocation', async t => {
+  const root = fixture(t, { 'known.mjs': `
+function and(flag,x,y=flag && (x="changed"),z=x) { return [flag,x,y,z]; }
+function or(flag,x,y=flag || (x="changed"),z=x) { return [flag,x,y,z]; }
+function choose(flag,x,y=flag ? (x="yes") : (x="no"),z=x) { return [flag,x,y,z]; }
+function coalesce(flag,x,y=flag ?? (x="changed"),z=x) { return [flag,x,y,z]; }
+function skip(flag,x,y=flag && (x=dead()),z=x) { return [flag,x,y,z]; }
+export const results = [and(false,"initial"),and(true,"initial"),or(true,"initial"),or(false,"initial"),
+  choose(true,"initial"),choose(false,"initial"),coalesce(0,"initial"),coalesce(null,"initial"),skip(false,"initial")];
+` });
+  const { results } = await import(pathToFileURL(path.join(root, 'known.mjs')).href);
+  const g = analyze(root);
+  const sites = calls(g);
+  assert.deepEqual(sites.map(c => c.callee.name), ['and','and','or','or','choose','choose','coalesce','coalesce','skip']);
+  const value = id => g.nodes[id].kind === 'NullConstant' ? null : g.nodes[id].value;
+  sites.forEach((call, index) => {
+    const record = g.callArguments.find(r => r.callSite === call.id);
+    assert.deepEqual(record.explicit.map(value), [results[index][0], 'initial']);
+    assert.deepEqual(record.effective.map(value), results[index]);
+    assert.deepEqual(call.arguments, record.effective);
+    for (const slot of [1, 3]) assert.ok(edge(g, call.arguments[slot], formal(g, call.callee.name, slot).id, 'PARAMETER_PASS'));
+  });
+});
+
+test('conditional writes inside defaults join alternative bindings without leaking across arms', t => {
+  const g = analyze(fixture(t, { 'unknown.js': `
+function and(flag,x,y=flag && (x="changed"),z=x) {}
+function or(flag,x,y=flag || (x="changed"),z=x) {}
+function choose(flag,x,y=flag ? (x="yes") : (x="no"),z=x) {}
+function read(flag,x,y=flag ? (x="yes") : (x=copy(x)),z=x) {}
+function run(flag) { and(flag,"initial"); or(flag,"initial"); choose(flag,"initial"); read(flag,"initial"); }
+` }));
+  const literal = value => g.nodes.find(n => n.kind === 'StringConstant' && n.value === value).id;
+  const site = name => calls(g).find(c => c.callee.name === name);
+  for (const name of ['and','or','choose']) {
+    const call = site(name);
+    const record = g.callArguments.find(r => r.callSite === call.id);
+    assert.equal(record.explicit[1], literal('initial'));
+    assert.equal(record.effective[1], record.effective[3]);
+    const expected = name === 'choose' ? ['yes','no'] : ['initial','changed'];
+    for (const source of expected) assert.ok(flowsTo(g, literal(source), record.effective[1]), name);
+    if (name === 'choose') assert.ok(!flowsTo(g, literal('initial'), record.effective[1]));
+  }
+  assert.deepEqual(site('copy').arguments, [literal('initial')]);
+});
+
 test('argument snapshots, assignment results and pattern defaults retain earlier reads', async t => {
   const root = fixture(t, { 'main.mjs': `
 function pick(x=42) { return x; }
