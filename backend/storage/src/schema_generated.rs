@@ -29,6 +29,24 @@ pub mod tags {
     /// The number of node tags: one more than the highest.
     pub const TAG_COUNT: usize = 17;
 
+    /// The node format a graph of the first kinds is written with, and the oldest a writer names.
+    pub(crate) const BASE_NODE_FORMAT: u8 = 3;
+
+    /// The newest node format this build reads: the one that introduced the last kind.
+    pub(crate) const NEWEST_NODE_FORMAT: u8 = 4;
+
+    /// The node format that introduced each tag's kind (the `format` lines).
+    pub(crate) const NODE_FORMAT_BY_TAG: [u8; TAG_COUNT] = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4];
+
+    /// The node format of a graph that holds nodes of `tags`: the newest among the kinds it
+    /// holds. A reader refuses a newer format than it knows, so a graph is refused exactly by
+    /// the readers that predate one of its kinds.
+    pub(crate) fn node_format_of(tags: impl IntoIterator<Item = u8>) -> u8 {
+        tags.into_iter()
+            .map(|tag| NODE_FORMAT_BY_TAG[tag as usize])
+            .fold(BASE_NODE_FORMAT, u8::max)
+    }
+
     /// The Kotlin class simple name of a tag's nodes (`nodeTypeName`).
     pub fn tag_type_name(tag: u8) -> &'static str {
         match tag {

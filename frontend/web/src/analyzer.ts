@@ -23,8 +23,14 @@ function edgeRank(edge: GraphEdge): number {
 function edgeDescription(edge: GraphEdge): string {
   return edge.kind + (edge.isDynamic ? ' dynamic' : '') + (edge.isVirtual ? ' virtual' : '');
 }
+export interface CallArguments {
+  callSite: number;
+  explicit?: number[];
+  effective?: number[];
+}
 export interface SourceGraph {
-  version: 1;
+  version: 1 | 2;
+  callArguments?: CallArguments[];
   methods: Method[];
   nodes: GraphNode[];
   edges: GraphEdge[];
@@ -812,7 +818,8 @@ class Analyzer {
       this.argumentBindings = savedBindings;
     }
   }
-  private arguments(n: ts.CallExpression | ts.NewExpression, caller: Context, target?: Context): number[] {
+  private arguments(n: ts.CallExpression | ts.NewExpression, caller: Context, target?: Context):
+  { args: number[]; explicit?: number[] } {
     const expressions = [...(n.arguments ?? [])];
     // A fixed literal spread has a known arity; an unknown spread is kept as a
     // value dependency and is not mistaken for a single ordinary actual argument.
@@ -835,7 +842,8 @@ class Analyzer {
       return id;
     });
     const supplied = [...args];
-    if (!target?.declaration) return args;
+    const explicit = unknownSpread < 0 ? supplied : undefined;
+    if (!target?.declaration) return { args, explicit };
     const bindings = new Map(this.argumentBindings);
     for (const [index, parameter] of target.declaration.parameters.entries()) {
       if (parameter.dotDotDotToken && unknownSpread < 0) break;
@@ -877,7 +885,7 @@ class Analyzer {
       const symbol = ts.isIdentifier(parameter.name) ? this.symbol(parameter.name) : undefined;
       if (symbol && bindings.has(symbol)) args[index] = bindings.get(symbol)!.id;
     });
-    return args;
+    return { args, explicit };
   }
   // Minifiers produce long left-associated chains. Allocate ordinary result nodes
   // in preorder, then evaluate operands left to right, as for a shallow expression.
@@ -935,10 +943,15 @@ class Analyzer {
         // Evaluate the complete callee, including calls discarded by a comma expression.
         this.value(n.expression, context);
       }
-      const args = this.arguments(n, context, target.context);
+      const { args, explicit } = this.arguments(n, context, target.context);
       id = this.node('CallSite', { caller: context.method, callee: target.method,
         line: n.getSourceFile().getLineAndCharacterOfPosition(n.getStart()).line + 1,
         ...(receiver === undefined ? {} : { receiver }), arguments: args });
+      const effective = target.context?.declaration ? args : undefined;
+      if (explicit !== undefined || effective !== undefined) {
+        this.graph.version = 2;
+        (this.graph.callArguments ??= []).push({ callSite: id, explicit, effective });
+      }
       this.edge(id, id, 'CALL', { isVirtual: receiver !== undefined, isDynamic: target.dynamic });
       // A dynamic callee names no body: the graph holds nothing of what this call runs.
       if (target.dynamic) this.graph.completeness.callSiteGaps.push({ id, gap: 'DISPATCH_UNRESOLVED' });

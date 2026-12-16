@@ -139,9 +139,27 @@ fn degree_finalization_retains_overflow_and_cancellation_boundaries() {
             Value::Int(i64::MIN)
         ));
     }
+    let Clause::Return {
+        items: Some(items), ..
+    } = &clauses[2]
+    else {
+        panic!("return")
+    };
+    let histogram =
+        |ex: &Executor| make().histogram(ex, &Evaluator::new(ex, &ex.params), items, None);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| histogram(&ex)));
+    if cfg!(debug_assertions) {
+        assert!(result.is_err());
+    } else {
+        assert!(matches!(
+            result.unwrap().unwrap().1[0]["degree"],
+            Value::Int(i64::MIN)
+        ));
+    }
     let cancel = CancelToken::new();
     cancel.cancel();
     let cancelled = Executor::new(vec![], true).with_cancel(cancel);
+    assert!(matches!(histogram(&cancelled), Err(CypherError::Cancelled)));
     assert!(matches!(
         make().finish(&cancelled),
         Err(CypherError::Cancelled)
@@ -167,13 +185,22 @@ fn native_multi_source_degree_histogram_matches_retained_streaming() {
             let ex = Executor::new(sources, cross).with_dialect(dialect);
             for query in [
                 QUERY.to_owned(),
+                QUERY.replace(
+                    "graph, degree, count(*) AS sources ORDER BY graph, degree LIMIT 100",
+                    "graph AS g, degree AS n, count(*) AS total ORDER BY g, n",
+                ),
+                QUERY.replace(
+                    "ORDER BY graph, degree LIMIT 100",
+                    "ORDER BY sources DESC, graph, degree",
+                ),
+                QUERY.replace(" AS source,", " AS firstNode,"),
                 QUERY.replace("LIMIT 100", "LIMIT 0"),
                 QUERY.replace("LIMIT 100", "SKIP 1 LIMIT 2"),
             ] {
-                let before = HITS.with(|hits| hits.get());
+                let before = HISTOGRAMS.with(|hits| hits.get());
                 let actual = ex.execute(&query, None).unwrap();
                 assert!(
-                    HITS.with(|hits| hits.get()) > before,
+                    HISTOGRAMS.with(|hits| hits.get()) > before,
                     "compact degree path not exercised"
                 );
                 let expected = original(|| ex.execute(&query, None)).unwrap();
@@ -203,4 +230,48 @@ fn native_multi_source_degree_histogram_matches_retained_streaming() {
             ));
         }
     }
+}
+
+#[test]
+fn only_adjacent_degree_counts_borrow_rows() {
+    let ex = Executor::new(vec![], true);
+    for (query, admitted) in [
+        (QUERY.to_owned(), true),
+        (
+            QUERY.replace("RETURN graph", "RETURN DISTINCT graph"),
+            false,
+        ),
+        (
+            QUERY.replace("RETURN graph", "WHERE degree > 1 RETURN graph"),
+            false,
+        ),
+        (QUERY.replace("RETURN graph", "LIMIT 3 RETURN graph"), false),
+        (
+            QUERY.replace("RETURN graph, degree,", "RETURN degree, graph,"),
+            false,
+        ),
+        (
+            QUERY.replace("RETURN graph, degree,", "RETURN graph, source,"),
+            false,
+        ),
+        (
+            QUERY.replace("count(*) AS sources", "count(source) AS sources"),
+            false,
+        ),
+    ] {
+        let before = HISTOGRAMS.with(|h| h.get());
+        let actual = ex.execute(&query, None).unwrap();
+        assert_eq!(HISTOGRAMS.with(|h| h.get()) > before, admitted, "{query}");
+        let expected = original(|| ex.execute(&query, None)).unwrap();
+        assert_eq!(actual.columns, expected.columns);
+        assert_eq!(format!("{:?}", actual.rows), format!("{:?}", expected.rows));
+    }
+    let before = HISTOGRAMS.with(|h| h.get());
+    let parent = CancelToken::child_with_limits(CancelToken::new(), 60000, 100);
+    let guarded = ex.with_cancel(Arc::new(CancelToken {
+        parent: Some(parent),
+        ..CancelToken::default()
+    }));
+    guarded.execute(QUERY, None).unwrap();
+    assert_eq!(HISTOGRAMS.with(|h| h.get()), before);
 }

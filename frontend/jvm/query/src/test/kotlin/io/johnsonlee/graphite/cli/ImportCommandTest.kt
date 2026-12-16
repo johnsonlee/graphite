@@ -17,10 +17,12 @@ import io.johnsonlee.graphite.ir.v1.MethodBatch
 import io.johnsonlee.graphite.ir.v1.MethodRef
 import io.johnsonlee.graphite.ir.v1.Node
 import io.johnsonlee.graphite.ir.v1.NodeBatch
+import io.johnsonlee.graphite.ir.v1.Source
 import io.johnsonlee.graphite.ir.v1.StringBatch
 import io.johnsonlee.graphite.ir.v1.StringConstant as IrStringConstant
 import io.johnsonlee.graphite.ir.v1.Trailer
 import io.johnsonlee.graphite.ir.v1.TypeRef
+import io.johnsonlee.graphite.webgraph.GraphManifest
 import io.johnsonlee.graphite.webgraph.GraphStore
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
@@ -47,7 +49,7 @@ class ImportCommandTest {
     }
 
     /** A two-node Swift graph: `"checkout"` flows into `CartService.track(String)`. */
-    private fun writeIr(dir: Path): Path {
+    private fun writeIr(dir: Path, describe: Header.Builder.() -> Unit = {}): Path {
         val strings = listOf("AcmeShop.CartService", "checkout", "Swift.String", "Swift.Void", "track")
         fun type(name: String) = TypeRef.newBuilder().setName(strings.indexOf(name))
         fun method(name: String, vararg params: String) = MethodRef.newBuilder()
@@ -57,6 +59,7 @@ class ImportCommandTest {
             Chunk.newBuilder().setHeader(
                 Header.newBuilder().setSchemaVersion(IR_SCHEMA_VERSION).setLanguage("swift")
                     .setFrontend(Frontend.newBuilder().setName("graphite-frontend-apple").setVersion("0.1.0"))
+                    .apply(describe)
             ),
             Chunk.newBuilder().setStrings(StringBatch.newBuilder().addAllValues(strings)),
             Chunk.newBuilder().setNodes(
@@ -108,6 +111,61 @@ class ImportCommandTest {
         } finally {
             dir.toFile().deleteRecursively()
         }
+    }
+
+    /** Imports a stream whose header is the test's own plus [describe]; the graph must be the one every import saves. */
+    private fun importedHeader(describe: Header.Builder.() -> Unit): Pair<GraphManifest.Manifest, Header> {
+        val dir = Files.createTempDirectory("import-cmd-source")
+        try {
+            val out = dir.resolve("graph")
+            val (err, code) = run(writeIr(dir, describe).toString(), "-o", out.toString())
+            assertEquals(0, code, err)
+            // The graph is the one the stream described, whatever the header said of its origin, and its seal holds.
+            assertEquals(emptyList(), GraphStore.verify(out))
+            assertEquals("checkout", (GraphStore.load(out).node(NodeId(1)) as StringConstant).value)
+            val manifest = GraphManifest.read(out)!!
+            val held = java.util.Base64.getDecoder().decode(manifest.attributes.getValue(GraphManifest.IMPORT_HEADER))
+            return manifest to Header.parseFrom(held)
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `an imported graph says which frontend produced it and from what, and nothing of the machine it ran on`() {
+        val (manifest, held) =
+            importedHeader {
+                setSource(Source.newBuilder().setKind("swiftpm").setPath("/Users/someone/AcmeShop").setDigest("opaque:0af3"))
+                putOptions("index_store", "/Users/someone/AcmeShop/.build/index/store")
+                putOptions("files", "12")
+                putOptions("source_dataflow", "bound-parameters,direct-call-returns")
+            }
+        // The storage writer is still the producer of the files; the frontend is the source of what they hold.
+        assertTrue(manifest.producer!!.startsWith("graphite-jvm "), manifest.producer)
+        assertEquals(
+            listOf(GraphManifest.PRODUCER, GraphManifest.STORAGE_FORMAT, GraphManifest.IMPORT_HEADER), manifest.attributes.keys.toList())
+        // Written out by hand: the header's portable fields, each as written.
+        val expected =
+            Header.newBuilder()
+                .setSchemaVersion(IR_SCHEMA_VERSION)
+                .setLanguage("swift")
+                .setFrontend(Frontend.newBuilder().setName("graphite-frontend-apple").setVersion("0.1.0"))
+                .setSource(Source.newBuilder().setKind("swiftpm").setDigest("opaque:0af3"))
+                .putOptions("source_dataflow", "bound-parameters,direct-call-returns")
+                .build()
+        assertEquals(expected, held)
+        assertEquals(false, "someone" in held.toByteString().toStringUtf8())
+    }
+
+    @Test
+    fun `a header an import always accepted is still accepted, and what it left unsaid stays unsaid`() {
+        // A value that holds line breaks was a valid header before and is one now: the import succeeds and keeps it as written.
+        val (_, awkward) = importedHeader { setFrontend(Frontend.newBuilder().setName("my frontend").setVersion("1.0\r\n@seal 00")) }
+        assertEquals("1.0\r\n@seal 00", awkward.frontend.version)
+        // A header that names only its language and frontend: its source and options read as unset, not as empty answers.
+        val (_, bare) = importedHeader {}
+        assertEquals(false, bare.hasSource())
+        assertEquals(0, bare.optionsCount)
     }
 
     @Test

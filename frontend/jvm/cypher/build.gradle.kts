@@ -22,6 +22,8 @@ kover {
 dependencies {
     antlr("org.antlr:antlr4:4.13.2")
     api(project(":core"))
+    // The fact inventory's contract (ir/graphite_facts.proto): `facts(...)` reads a graph's families through it.
+    implementation(project(":ir"))
     implementation("org.antlr:antlr4-runtime:4.13.2")
 
     jmh(libs.jmh.core)

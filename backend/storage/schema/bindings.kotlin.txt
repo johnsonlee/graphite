@@ -7,6 +7,9 @@
 #   access <Kind>.<field> <property path>      the field is read from another property
 #   construct <Kind> <expression>              the constructor call; {field} is the field's value
 #   sidecar <Kind>.<field> <expression>        how graph.nodedata's reader answers a carried field
+#   groupclass <label> <class>                 the class a label several kinds share selects in a pattern
+#   display <Kind> <property>...               the order the map `RETURN n` lists the kind's properties
+#                                              in, where it is not the projection's
 
 access EnumConstant.name enumName
 access EnumConstant.args constructorArgs
@@ -22,3 +25,8 @@ construct Field FieldNode(id, FieldDescriptor({class}, {name}, {type}), {is_stat
 sidecar CallSite.ordinal ordinals[id.value]
 # Only a derived call site (ordinal below zero) can have an origin.
 sidecar CallSite.origin if (ordinal != null && ordinal < 0) ordinals.origin(id.value) else null
+
+# `Constant` selects every ConstantNode, which in this model includes ResourceValueNode.
+groupclass Constant ConstantNode
+
+display EnumConstant enum_type name value

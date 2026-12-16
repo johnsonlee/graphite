@@ -8,6 +8,7 @@ import io.johnsonlee.graphite.graph.AnalysisStatus
 import io.johnsonlee.graphite.graph.ClassEvidence
 import io.johnsonlee.graphite.graph.DeclaredTypeTable
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.MethodGapAttestationSink
 import sootup.core.model.SootClass
 import sootup.java.core.JavaSootClass
 import sootup.java.bytecode.frontend.conversion.parsedDeclarationNode
@@ -220,6 +221,9 @@ internal class GraphConstruction(private val context: SootUpAdapter) {
         graphBuilder.setDeclaredTypes(buildDeclaredTypes(classes))
         graphBuilder.setResources(resourceAccessor)
         graphBuilder.setAnalysisCompleteness(completeness.analysisCompleteness())
+        // This frontend lists every method it does not analyse completely (AnalysisEvidence.recordMethodEvidence),
+        // which is the statement; a builder that cannot keep it builds a graph that makes none.
+        (graphBuilder as? MethodGapAttestationSink)?.attestMethodGaps()
         return graphBuilder.build().also {
             declarations.log("Finished graphBuilder.build()")
         }

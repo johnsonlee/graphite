@@ -1,19 +1,33 @@
 import Foundation
 import SwiftProtobuf
 
-/// The schema version this writer produces (`ir/graphite_ir.proto`).
+/// The schema version this writer produces (`ir/graphite_ir.proto`) for a stream that holds
+/// nothing version 2 added.
 public let irSchemaVersion: UInt32 = 1
+
+/// The schema version of a stream that carries a fact inventory. A header declares it only
+/// for such a stream: an importer that predates version 2 refuses the header, which is what
+/// keeps it from saving a graph without the facts it could not read. A stream without an
+/// inventory stays version 1 and is read by every importer.
+public let irExtendedSchemaVersion: UInt32 = 2
 
 public enum IRError: Error, CustomStringConvertible, Equatable {
     case cannotOpen(String)
     case truncated
     case malformedLength
+    case factsNeedExtendedSchema(UInt32)
+    case factsAlreadySet
+    case factsAfterFinish
 
     public var description: String {
         switch self {
         case .cannotOpen(let path): return "cannot open \(path) for writing"
         case .truncated: return "IR stream is truncated"
         case .malformedLength: return "IR stream has a malformed chunk length"
+        case .factsNeedExtendedSchema(let declared):
+            return "a fact inventory needs IR schema version \(irExtendedSchemaVersion); the header declared \(declared)"
+        case .factsAlreadySet: return "an IR stream carries one fact inventory, and this one already has it"
+        case .factsAfterFinish: return "the IR stream is finished; a fact inventory given now would not be written"
         }
     }
 }
@@ -37,6 +51,8 @@ public final class IRWriter {
     private var enumValues: [GraphiteIREnumValueEntry] = []
     private var artifacts: [GraphiteIRArtifactDependency] = []
     private var completeness: GraphiteIRCompleteness?
+    private var facts: GraphiteIRFactInventory?
+    private let schemaVersion: UInt32
     private var finished = false
 
     public private(set) var nodeCount: UInt64 = 0
@@ -52,7 +68,23 @@ public final class IRWriter {
         self.handle = handle
         var header = header
         if header.schemaVersion == 0 { header.schemaVersion = irSchemaVersion }
+        self.schemaVersion = header.schemaVersion
         try write(chunk: .header(header))
+    }
+
+    // MARK: Facts
+
+    /// The stream's fact inventory (`ir/graphite_facts.proto`), written once, after every node
+    /// it refers to and before the trailer. The header, which is already written, must have
+    /// declared ``irExtendedSchemaVersion``: an inventory in a version-1 stream would be saved
+    /// by an older importer as a graph without it. A stream carries one inventory, so a second
+    /// call is an error rather than a silent replacement, and so is a call after ``finish()``,
+    /// which could write nothing.
+    public func setFacts(_ inventory: GraphiteIRFactInventory) throws {
+        guard !finished else { throw IRError.factsAfterFinish }
+        guard schemaVersion >= irExtendedSchemaVersion else { throw IRError.factsNeedExtendedSchema(schemaVersion) }
+        guard facts == nil else { throw IRError.factsAlreadySet }
+        facts = inventory
     }
 
     // MARK: Interning
@@ -210,6 +242,7 @@ public final class IRWriter {
         try flushEnumValues()
         try flushArtifacts()
         try flushStrings()
+        if let facts { try write(chunk: .facts(facts)) }
         var trailer = GraphiteIRTrailer()
         trailer.nodeCount = nodeCount
         trailer.edgeCount = edgeCount

@@ -108,6 +108,8 @@ internal class CypherWorkTracker(
 
     override fun consume() = consume(1)
 
+    val hasWorkLimit: Boolean get() = budget.maxWorkUnits != Long.MAX_VALUE
+
     fun checkCancelled() = cancellationSignal.throwIfCancelled()
 
     override fun consume(workUnits: Long) {

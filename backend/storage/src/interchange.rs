@@ -6,7 +6,10 @@
 //! and conflicting labels/flags on one endpoint pair are rejected before writing;
 //! this importer never chooses one relation and discards another. Declaration
 //! generic types are not emitted for dynamically typed JavaScript artifacts.
-use crate::graph::{CONTROL_FLOW_KINDS, DATAFLOW_KINDS, TYPE_KINDS};
+use crate::graph::{
+    EDGE_FAMILY_CALL, INTERCHANGE_EDGE_KINDS, V3_CALL_DYNAMIC_BIT, V3_CALL_VIRTUAL_BIT,
+    V3_EDGE_KIND_SHIFT,
+};
 use crate::io::*;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -128,6 +131,8 @@ struct InputGraph {
     /// Absent: the frontend records none, and the graph answers `null` to a status question.
     #[serde(default)]
     completeness: Option<InputCompleteness>,
+    #[serde(default)]
+    facts: Option<Box<serde_json::value::RawValue>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -303,8 +308,11 @@ fn invalid(message: impl Into<String>) -> ImportError {
     ImportError::Invalid(message.into())
 }
 fn validate(g: &InputGraph) -> Result<(), ImportError> {
-    if g.version != 1 {
-        return Err(invalid(format!("unsupported version {}", g.version)));
+    match (g.version, &g.facts) {
+        (1, None) | (2, Some(_)) => {}
+        (1, Some(_)) => return Err(invalid("fact inventories require version 2")),
+        (2, None) => return Err(invalid("version 2 requires a fact inventory")),
+        _ => return Err(invalid(format!("unsupported version {}", g.version))),
     }
     if g.nodes.len() > (i32::MAX as usize - 8) / 8
         || g.edges.len() > i32::MAX as usize
@@ -385,18 +393,17 @@ fn edge_description(e: &InputEdge) -> String {
 
 fn edge_label(e: &InputEdge) -> Result<u8, ImportError> {
     if e.kind == "CALL" {
-        return Ok(1 | (u8::from(e.is_virtual) << 3) | (u8::from(e.is_dynamic) << 4));
+        return Ok(EDGE_FAMILY_CALL
+            | (u8::from(e.is_virtual) << V3_CALL_VIRTUAL_BIT)
+            | (u8::from(e.is_dynamic) << V3_CALL_DYNAMIC_BIT));
     }
     if e.is_virtual || e.is_dynamic {
         return Err(invalid("call flags on non-CALL edge"));
     }
-    for (family, kinds) in [
-        (0, DATAFLOW_KINDS.as_slice()),
-        (2, TYPE_KINDS.as_slice()),
-        (3, CONTROL_FLOW_KINDS.as_slice()),
-    ] {
+    // The families the interchange carries, as `edge-labels.txt` states them.
+    for (family, kinds) in INTERCHANGE_EDGE_KINDS {
         if let Some(kind) = kinds.iter().position(|&k| k == e.kind) {
-            return Ok(family | ((kind as u8) << 3));
+            return Ok(family | ((kind as u8) << V3_EDGE_KIND_SHIFT));
         }
     }
     Err(invalid(format!("unknown edge kind {}", e.kind)))
@@ -509,6 +516,10 @@ fn encode(g: &InputGraph) -> Result<EncodedFiles, ImportError> {
         data.push(tag);
         encode_input_fields(&mut data, &record.node, &dictionary);
     }
+    // The header names the newest node format among the kinds written (`schema/node-records.txt`):
+    // a reader that predates one of them refuses the graph instead of skipping its records.
+    let present = (0..tags.len()).filter(|&tag| !tags[tag].is_empty());
+    data[3] = crate::node::node_format_of(present.map(|tag| tag as u8));
     let mut type_index = header(MAGIC_TYPEINDEX, tags.len());
     let mut at = 8 + tags.len() * 13;
     for (tag, ids) in tags.iter().enumerate() {
@@ -554,6 +565,15 @@ fn encode(g: &InputGraph) -> Result<EncodedFiles, ImportError> {
     for _ in 0..3 {
         int(&mut metadata, 0);
     } // artifact dependencies, annotations, branches
+    if let Some(facts) = &g.facts {
+        let bytes = crate::facts::encode_json(facts, &|id| (id as usize) < g.nodes.len())
+            .map_err(|error| invalid(error.to_string()))?;
+        let length =
+            i32::try_from(bytes.len()).map_err(|_| invalid("fact inventory is too large"))?;
+        metadata[3] = crate::metadata::FACT_INVENTORY_VERSION;
+        signed(&mut metadata, length);
+        metadata.extend(bytes);
+    }
     let mut adjacency = vec![Vec::new(); g.nodes.len()];
     for e in &g.edges {
         adjacency[e.from as usize].push((e.to, edge_label(e)?));
@@ -1212,6 +1232,230 @@ mod tests {
         }
     }
 
+    /// `graphite:class-analysis-gap@1` on what this importer writes for a build that skipped an
+    /// artifact it could not parse, as the JavaScript frontend records one: the failed module is
+    /// a record with its status, the analysed one is not listed. Three answers are kept apart:
+    /// no evidence (the definition is not held), evidence without an exception (held, with no
+    /// record) and the exceptions.
+    #[test]
+    fn a_class_recorded_as_not_analysed_is_listed_and_no_evidence_is_not_an_empty_list() {
+        use crate::facts::wire::fact_value::Value::StringValue;
+        let tmp = Temp::new();
+        let identity = crate::facts::wire::FactIdentity {
+            namespace: "graphite".to_owned(),
+            name: "class-analysis-gap".to_owned(),
+            version: 1,
+        };
+        let load = |name: &str, completeness: Option<serde_json::Value>| {
+            let dir = tmp.0.join(name);
+            let mut input = json!({"version": 1, "methods": [], "nodes": [], "edges": []});
+            if let Some(completeness) = completeness {
+                input["completeness"] = completeness;
+            }
+            import_json(input.to_string().as_bytes(), &dir).unwrap();
+            Graph::load(&dir).unwrap()
+        };
+        let skipped = load(
+            "skipped",
+            Some(json!({"classes": [
+                {"className": "ok.js", "status": "ANALYZED"},
+                {"className": "broken.js", "status": "RESOLUTION_FAILED"},
+            ]})),
+        );
+        let family = skipped.fact_family(&identity).unwrap().unwrap();
+        assert_eq!(family.coverage, 0, "coverage stays unknown");
+        let rows: Vec<Vec<String>> = family
+            .records
+            .iter()
+            .map(|record| {
+                record
+                    .fields
+                    .iter()
+                    .map(|field| match field.value.as_ref().unwrap().value.clone() {
+                        Some(StringValue(text)) => text,
+                        other => panic!("expected text, got {other:?}"),
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(rows, [["broken.js", "RESOLUTION_FAILED"]]);
+        // The charge made before building covers every recorded class, each of which is looked at.
+        assert_eq!(skipped.derived_fact_records(&identity), Some(2));
+
+        let analysed = load(
+            "analysed",
+            Some(json!({"classes": [{"className": "ok.js", "status": "ANALYZED"}]})),
+        );
+        let family = analysed.fact_family(&identity).unwrap().unwrap();
+        assert!(family.records.is_empty());
+        assert_eq!(family.coverage, 0);
+
+        let unrecorded = load("unrecorded", None);
+        assert!(unrecorded.fact_family(&identity).unwrap().is_none());
+        assert_eq!(unrecorded.derived_fact_records(&identity), Some(0));
+    }
+
+    /// The two hierarchy tables as `facts()` reads them, on what this importer writes for a
+    /// document that names a type with a supertype, a type with an explicit empty list, a type
+    /// twice and a supertype twice. Nothing is normalized between the cases: the declaration is a
+    /// record with its supertype, the explicit empty entry is a record with an empty list, and a
+    /// type the document does not name has no record. The subtype table is the inverse this
+    /// importer wrote from the relations it was given, and is read as stored: the empty entry
+    /// has no row there, and none is made up for it.
+    #[test]
+    fn hierarchy_tables_are_read_as_stored_with_an_explicit_empty_entry_kept_apart_from_none() {
+        use crate::facts::wire::fact_value::Value::{ListValue, StringValue};
+        let tmp = Temp::new();
+        let dir = tmp.0.join("hierarchy");
+        let input = json!({"version": 1, "methods": [], "nodes": [], "edges": [], "supertypes": [
+            {"type": "app.Child", "supertypes": ["app.Base", "app.Named", "app.Base"]},
+            {"type": "app.Alone", "supertypes": []},
+            {"type": "app.Twice", "supertypes": ["app.First"]},
+            {"type": "app.Twice", "supertypes": ["app.Last"]},
+        ]});
+        import_json(input.to_string().as_bytes(), &dir).unwrap();
+        let graph = Graph::load(&dir).unwrap();
+        let table = |name: &str| {
+            let identity = crate::facts::wire::FactIdentity {
+                namespace: "graphite".to_owned(),
+                name: name.to_owned(),
+                version: 1,
+            };
+            let family = graph.fact_family(&identity).unwrap().unwrap();
+            assert_eq!(family.coverage, 0, "{name}: coverage stays unknown");
+            // The charge made before building: one unit per record and one per name its row
+            // stores, so a wide row costs its width. Only the last row of a type is counted.
+            // (`app.Base` stores `app.Child` twice: the importer wrote the relation it was given twice.)
+            let stored = if name == "type-supertypes" { 4 } else { 5 };
+            assert_eq!(
+                graph.derived_fact_records(&identity),
+                Some(family.records.len() + stored)
+            );
+            family
+                .records
+                .iter()
+                .map(|record| {
+                    let text = |index: usize| match record.fields[index]
+                        .value
+                        .as_ref()
+                        .unwrap()
+                        .value
+                        .clone()
+                    {
+                        Some(StringValue(text)) => vec![text],
+                        Some(ListValue(list)) => list
+                            .values
+                            .into_iter()
+                            .map(|value| match value.value {
+                                Some(StringValue(text)) => text,
+                                other => panic!("expected a type name, got {other:?}"),
+                            })
+                            .collect(),
+                        other => panic!("expected a name or a list, got {other:?}"),
+                    };
+                    (text(0).remove(0), text(1))
+                })
+                .collect::<Vec<_>>()
+        };
+        let names = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            table("type-supertypes"),
+            [
+                // The explicit empty entry: a record, with nothing listed.
+                ("app.Alone".to_string(), names(&[])),
+                // A repeated neighbour is one member of the set the lookup answers with.
+                ("app.Child".to_string(), names(&["app.Base", "app.Named"])),
+                // A type listed twice answers with its last row, as the lookup does.
+                ("app.Twice".to_string(), names(&["app.Last"])),
+            ]
+        );
+        assert_eq!(
+            table("type-subtypes"),
+            [
+                // As stored, duplicates and all rows included: nothing here is taken from the
+                // logical supertype rows above.
+                ("app.Base".to_string(), names(&["app.Child"])),
+                ("app.First".to_string(), names(&["app.Twice"])),
+                ("app.Last".to_string(), names(&["app.Twice"])),
+                ("app.Named".to_string(), names(&["app.Child"])),
+            ]
+        );
+        // The public lookups answer as they did: both an explicit empty entry and no entry
+        // list nothing, and the hierarchy walk still knows the type that is only an empty key.
+        assert!(graph.supertypes("app.Alone").is_empty());
+        assert!(graph.supertypes("app.Unnamed").is_empty());
+        assert_eq!(
+            graph
+                .strings()
+                .get(graph.supertypes("app.Twice")[0] as usize),
+            "app.Last"
+        );
+        let walk = |root: &str| {
+            graph
+                .type_hierarchy(root, false, 1, 0, 10, &mut || Ok::<(), ()>(()))
+                .unwrap()
+                .map(|(entries, more)| (entries.len(), more))
+        };
+        assert_eq!(walk("app.Alone"), Some((0, false)));
+        assert_eq!(walk("app.Unnamed"), None);
+    }
+
+    #[test]
+    fn fact_inventory_uses_the_same_metadata_and_checks_as_binary_ir() {
+        let tmp = Temp::new();
+        let dir = tmp.0.join("with-facts");
+        let mut input = fixture();
+        input["version"] = json!(2);
+        input["facts"] = json!({"contractVersion":1,"families":[{
+            "identity":{"namespace":"javascript","name":"call-arguments","version":1},
+            "roles":[
+                {"name":"call_site","type":"FACT_TYPE_NODE","isRequired":true,"isKey":true},
+                {"name":"explicit_arguments","type":"FACT_TYPE_NODE","isRepeated":true,"isOrdered":true}
+            ],
+            "records":[{"fields":[
+                {"role":0,"value":{"nodeValue":3}},
+                {"role":1,"value":{"listValue":{"values":[{"nodeValue":1},{"nodeValue":1}]}}}
+            ]}]
+        }]});
+        import_json(input.to_string().as_bytes(), &dir).unwrap();
+        let loaded = Graph::load(&dir).unwrap();
+        let identity = crate::facts::wire::FactIdentity {
+            namespace: "javascript".to_owned(),
+            name: "call-arguments".to_owned(),
+            version: 1,
+        };
+        let family = loaded.fact_family(&identity).unwrap().unwrap();
+        assert_eq!(family.records.len(), 1);
+        let values = family.records[0].fields[1].value.as_ref().unwrap();
+        use crate::facts::wire::fact_value::Value::{ListValue, NodeValue};
+        let Some(ListValue(list)) = &values.value else {
+            panic!("expected the ordered argument node list");
+        };
+        assert_eq!(
+            list.values
+                .iter()
+                .map(|value| value.value.clone())
+                .collect::<Vec<_>>(),
+            [Some(NodeValue(1)), Some(NodeValue(1))]
+        );
+        let mut unknown_field = input.clone();
+        unknown_field["facts"]["families"][0]["records"][0]["unknownField"] = json!(5);
+        let mut missing_node = input.clone();
+        missing_node["facts"]["families"][0]["records"][0]["fields"][0]["value"]["nodeValue"] =
+            json!(10000);
+        input["version"] = json!(1);
+        for (index, invalid) in [input, unknown_field, missing_node].into_iter().enumerate() {
+            let bad = tmp.0.join(format!("invalid-{index}"));
+            assert!(import_json(invalid.to_string().as_bytes(), &bad).is_err());
+            assert!(!bad.exists());
+        }
+    }
+
     #[test]
     fn invalid_input_never_publishes_a_graph_or_overwrites_existing_output() {
         let tmp = Temp::new();
@@ -1344,6 +1588,7 @@ mod tests {
 
     #[test]
     fn every_edge_kind_round_trips_through_the_existing_decoder() {
+        use crate::graph::{CONTROL_FLOW_KINDS, DATAFLOW_KINDS, TYPE_KINDS};
         use crate::{Edge, EdgeFamily};
         for (family, kinds) in [
             (EdgeFamily::DataFlow, DATAFLOW_KINDS.as_slice()),

@@ -1,23 +1,6 @@
 package io.johnsonlee.graphite.webgraph
 
-import io.johnsonlee.graphite.core.AnnotationNode
-import io.johnsonlee.graphite.core.BooleanConstant
-import io.johnsonlee.graphite.core.ClassConstant
-import io.johnsonlee.graphite.core.CallSiteNode
-import io.johnsonlee.graphite.core.DoubleConstant
-import io.johnsonlee.graphite.core.EnumConstant
-import io.johnsonlee.graphite.core.FieldNode
-import io.johnsonlee.graphite.core.FloatConstant
-import io.johnsonlee.graphite.core.IntConstant
-import io.johnsonlee.graphite.core.LocalVariable
-import io.johnsonlee.graphite.core.LongConstant
 import io.johnsonlee.graphite.core.Node
-import io.johnsonlee.graphite.core.NullConstant
-import io.johnsonlee.graphite.core.ParameterNode
-import io.johnsonlee.graphite.core.ResourceFileNode
-import io.johnsonlee.graphite.core.ResourceValueNode
-import io.johnsonlee.graphite.core.ReturnNode
-import io.johnsonlee.graphite.core.StringConstant
 import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.nio.MappedByteBuffer
@@ -107,9 +90,15 @@ internal class MappedNodeTypeIndex private constructor(
                     val offset = dis.readLong()
                     require(count >= 0) { "Invalid mapped node type index count: $count" }
                     require(offset <= Int.MAX_VALUE) { "Mapped node type index offset exceeds Int range: $offset" }
-                    nodeClassForTag(tag)?.let { type ->
-                        ranges[type] = NodeTypeRange(count, offset.toInt())
+                    val type = nodeClassForTag(tag)
+                    // A writer that knows more kinds lists them all, and an empty list is no node. Nodes of a kind this build
+                    // cannot decode are not skipped: every count and scan would answer as if they were not in the graph.
+                    if (type == null && count > 0) {
+                        throw GraphIntegrityException(
+                            "$path: lists $count nodes of tag $tag, a kind this reader does not know; " +
+                                "the graph was written by a newer producer")
                     }
+                    if (type != null) ranges[type] = NodeTypeRange(count, offset.toInt())
                 }
             }
 
@@ -155,28 +144,7 @@ private class MappedNodeIdIterator(
     }
 }
 
-internal fun nodeClassForTag(tag: Int): Class<out Node>? = NODE_CLASSES_BY_TAG.getOrNull(tag)
+/** The model class of [tag]'s nodes (generated from `schema/node-records.txt`), or null for a tag this build does not know. */
+internal fun nodeClassForTag(tag: Int): Class<out Node>? = GRAPH_NODE_CLASSES.getOrNull(tag)
 
-internal fun nodeTagEntries(): IntArray = NODE_TAGS.copyOf()
-
-private val NODE_CLASSES_BY_TAG: Array<Class<out Node>?> = arrayOf(
-    IntConstant::class.java,
-    StringConstant::class.java,
-    LongConstant::class.java,
-    FloatConstant::class.java,
-    DoubleConstant::class.java,
-    BooleanConstant::class.java,
-    NullConstant::class.java,
-    EnumConstant::class.java,
-    LocalVariable::class.java,
-    FieldNode::class.java,
-    ParameterNode::class.java,
-    ReturnNode::class.java,
-    CallSiteNode::class.java,
-    AnnotationNode::class.java,
-    ResourceValueNode::class.java,
-    ResourceFileNode::class.java,
-    ClassConstant::class.java
-)
-
-private val NODE_TAGS: IntArray = IntArray(NODE_CLASSES_BY_TAG.size) { it }
+internal fun nodeTagEntries(): IntArray = IntArray(GRAPH_NODE_CLASSES.size) { it }

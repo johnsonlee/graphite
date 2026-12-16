@@ -171,6 +171,17 @@ impl CancelToken {
         if let Some(parent) = &self.parent {
             parent.check()?;
         }
+        self.check_own_state()
+    }
+
+    fn check_wait(&self) -> CypherResult<()> {
+        if let Some(parent) = &self.parent {
+            parent.check_wait()?;
+        }
+        self.check_own_state()
+    }
+
+    fn check_own_state(&self) -> CypherResult<()> {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(self.error().unwrap_or(CypherError::Cancelled));
         }
@@ -479,7 +490,18 @@ impl Executor {
     }
 }
 
+mod fact_rows;
+#[cfg(test)]
+mod fact_rows_tests;
+
 impl GraphContext for Executor {
+    fn fact_rows(
+        &self,
+        identity: &graphite_storage::facts::wire::FactIdentity,
+    ) -> CypherResult<Value> {
+        fact_rows::select(self, identity)
+    }
+
     fn pattern_rows(
         &self,
         pattern: &crate::ast::Pattern,

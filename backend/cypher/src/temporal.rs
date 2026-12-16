@@ -563,7 +563,7 @@ fn build(kind: &str, arg: Option<&Value>) -> CypherResult<Value> {
     }
     let mut map = IndexMap::new();
     match arg {
-        Some(Value::Map(fields)) => map = fields.as_ref().clone(),
+        Some(Value::Map(fields)) => map = (**fields).clone(),
         Some(Value::Temporal(t)) => {
             if let Some(d) = t.date() {
                 map.insert("date".into(), temporal(Temporal::Date(d)));

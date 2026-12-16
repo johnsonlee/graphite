@@ -15,7 +15,12 @@ pub enum MetadataError {
     BadHeader(&'static str),
     #[error("unsupported format version {0} in {1}")]
     BadVersion(u8, &'static str),
+    #[error("graph.metadata of format 4 holds no fact inventory")]
+    BadFactInventory,
 }
+
+/// The format of a `graph.metadata` that holds a fact inventory; one without stays format 3.
+pub const FACT_INVENTORY_VERSION: u8 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComparisonOp {
@@ -85,6 +90,13 @@ pub struct Metadata {
     /// the binding section it ends with; `None` for a graph saved without ordinals or by a
     /// writer that predates them.
     pub call_site_ordinal_digest: Option<[u8; 32]>,
+    /// The graph's fact inventory, a serialized `FactInventory` of `ir/graphite_facts.proto`,
+    /// as a format-4 metadata holds it; `None` for every earlier format.
+    pub fact_inventory: Option<Vec<u8>>,
+    /// The synthetic identity section's entries as the file holds them, copied and not decoded:
+    /// [`SYNTHETIC_IDENTITY_ENTRY`] bytes each, a string id and a 16-byte fingerprint. Empty
+    /// for a graph that records none. Nothing but `facts()` reads them.
+    pub synthetic_identities: Vec<u8>,
     // Lookup maps
     pub supertypes_index: HashMap<StrId, usize>,
     pub subtypes_index: HashMap<StrId, usize>,
@@ -98,7 +110,8 @@ impl Metadata {
         let mut c = Cursor::new(data);
         let version = check_header(c.i32()?, MAGIC_METADATA)
             .ok_or(MetadataError::BadHeader("graph.metadata"))?;
-        if !(1..=3).contains(&version) {
+        // Format 4 is format 3 with a fact inventory after the fixed sections.
+        if !(1..=FACT_INVENTORY_VERSION).contains(&version) {
             return Err(MetadataError::BadVersion(version, "graph.metadata"));
         }
         let mut m = Metadata {
@@ -194,7 +207,19 @@ impl Metadata {
                 false_branch,
             });
         }
-        m.call_site_ordinal_digest = read_optional_sections(&mut c);
+        // A format-4 metadata holds its fact inventory here, before the optional sections. It is
+        // required and not empty: a length the file does not hold, or none, fails the load (the
+        // cursor never reads past the file, so nothing is allocated for a length it cannot
+        // bear out) instead of reading as a graph without one. The bytes are kept as they are
+        // and decoded by whoever asks for the families.
+        if version >= FACT_INVENTORY_VERSION {
+            let length = usize::try_from(c.i32()?).unwrap_or(0);
+            if length == 0 {
+                return Err(MetadataError::BadFactInventory);
+            }
+            m.fact_inventory = Some(c.bytes(length)?.to_vec());
+        }
+        m.call_site_ordinal_digest = read_optional_sections(&mut c, &mut m.synthetic_identities);
         for (i, (k, _)) in m.supertypes.iter().enumerate() {
             m.supertypes_index.insert(*k, i);
         }
@@ -219,18 +244,25 @@ impl Metadata {
 /// identities (`GRS`, a count of 20-byte entries) and, last, the binding of the call-site
 /// ordinal sidecar (`GRB`, a 32-byte digest). Reading stops at the end of the file, at a
 /// section cut short or at a header that is none of these, and returns the ordinal binding.
-fn read_optional_sections(c: &mut Cursor) -> Option<[u8; 32]> {
+/// The synthetic identity entries are copied into `identities` as they are; a section cut
+/// short leaves none, as the JVM reader drops it.
+fn read_optional_sections(c: &mut Cursor, identities: &mut Vec<u8>) -> Option<[u8; 32]> {
     let mut binding = None;
     while let Ok(header) = c.i32() {
         let (magic, version) = (header & !0xFF, (header & 0xFF) as u8);
         let read = match (magic, version) {
             (MAGIC_METADATA_TRAILER, 1) => c.skip(32),
             (MAGIC_SYNTHETIC_IDENTITIES, 1) => c.i32().and_then(|count| {
-                c.skip(
-                    usize::try_from(count)
-                        .unwrap_or(usize::MAX)
-                        .saturating_mul(20),
-                )
+                // A count the JVM reader does not take as one (negative, or past its limit) ends
+                // the optional sections here too, like a section the file cuts short.
+                let length = usize::try_from(count)
+                    .ok()
+                    .filter(|count| *count <= MAX_SYNTHETIC_IDENTITIES)
+                    .map_or(usize::MAX, |count| count * SYNTHETIC_IDENTITY_ENTRY);
+                c.bytes(length).map(|entries| {
+                    identities.clear();
+                    identities.extend_from_slice(entries);
+                })
             }),
             (MAGIC_CALL_SITE_ORDINALS_BINDING, 2) => c.bytes(32).map(|bytes| {
                 binding = <[u8; 32]>::try_from(bytes).ok();
@@ -247,6 +279,10 @@ fn read_optional_sections(c: &mut Cursor) -> Option<[u8; 32]> {
 /// Appended to `graph.metadata` by the Kotlin writer, see `read_optional_sections`.
 pub const MAGIC_METADATA_TRAILER: i32 = 0x47525800;
 pub const MAGIC_SYNTHETIC_IDENTITIES: i32 = 0x47525300;
+/// Bytes of one synthetic identity entry: an `int32` string id and a 16-byte fingerprint.
+pub const SYNTHETIC_IDENTITY_ENTRY: usize = 20;
+/// The largest entry count the JVM reader accepts (`NodeSerializer.MAX_SYNTHETIC_IDENTITIES`).
+const MAX_SYNTHETIC_IDENTITIES: usize = 1 << 24;
 pub const MAGIC_CALL_SITE_ORDINALS_BINDING: i32 = 0x47524200;
 
 /// `graph.comparisons`: sorted (key, comparison) where key = from<<32 | to.

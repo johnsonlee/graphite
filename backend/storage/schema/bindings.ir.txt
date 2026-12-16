@@ -1,0 +1,54 @@
+# Where the Graph IR (ir/graphite_ir.proto) does not follow the schema's names.
+#
+# The importer's node mapping (GeneratedIrNodes.kt) is generated from node-records.txt and
+# this file. Every kind of the schema either names the `Node` oneof field that carries it or
+# is stated `absent`, and every field of a carried kind, carried fields included, is read from
+# the message or stated `absent`. A kind or a field added to the schema therefore does not
+# generate until this file says whether the IR carries it: what the IR cannot hold is a line
+# here, not an omission.
+#
+# By default a field is the message's field of the same name, read as its encoding says: a
+# string field is a string id of the stream's table, a type a TypeRef, a method a MethodRef,
+# an optional field one the message declares `optional`.
+#
+#   message <Kind> <oneof field>           the `Node.kind` field that carries the kind
+#   field <Kind>.<field> <path> [inline]   the message field where its name or place differs;
+#                                          `inline` when a string is in the message, not an id
+#   absent <Kind>                          the IR has no node of this kind
+#   absent <Kind>.<field>                  the IR's message has no such field; the importer
+#                                          leaves it unset (an optional field only)
+
+message IntConstant int_constant
+message StringConstant string_constant
+message LongConstant long_constant
+message FloatConstant float_constant
+message DoubleConstant double_constant
+message BooleanConstant boolean_constant
+message NullConstant null_constant
+message EnumConstant enum_constant
+message LocalVariable local_variable
+message Field field
+message Parameter parameter
+message Return return
+message CallSite call_site
+message Annotation annotation
+message ResourceValue resource_value
+message ResourceFile resource_file
+message ClassConstant class_constant
+
+field EnumConstant.name enum_name
+field EnumConstant.args constructor_args
+field Field.class field.declaring_class
+field Field.name field.name
+field Field.type field.type
+field Annotation.name name inline
+field Annotation.class class_name inline
+field Annotation.member member_name inline
+field ResourceValue.path path inline
+field ResourceValue.key key inline
+field ResourceValue.format format inline
+field ResourceValue.profile profile inline
+field ResourceFile.path path inline
+field ResourceFile.source source inline
+field ResourceFile.format format inline
+field ResourceFile.profile profile inline

@@ -1144,7 +1144,21 @@ RETURN c.callee_class, c.callee_name, analysisStatus(c) AS status, dispatchGap(c
 per graph (`facts.completeness`), so a client never reads `null` as "complete". JVM and
 JavaScript builds record this evidence; for JavaScript, a call whose callee resolves to no
 body in the artifacts is `DISPATCH_UNRESOLVED` and an artifact that does not parse is on
-record as `RESOLUTION_FAILED`. Apple builds do not record it yet.
+record as `RESOLUTION_FAILED`. Swift and Objective-C builds record evidence from the
+[compiler index](docs/analysis-completeness.md#the-apple-frontend).
+
+Query a named fact family in the Graphite dialect with `facts(namespace, name, version)`.
+For example, this returns the recorded analysis scope for each selected graph:
+
+```cypher
+UNWIND facts('graphite', 'analysis-scope', 1) AS g
+RETURN g.graphId, g.coverage, g.records
+```
+
+`COMPLETE` means the records cover the family's declared scope, `UNKNOWN` leaves coverage
+unproven, and `ABSENT` means the graph does not hold the family. See the
+[fact inventory format](docs/webgraph-storage.md#the-fact-inventory-metadata-version-4)
+and [shared definitions](backend/storage/schema/fact-definitions.txt).
 
 ## Query service: paging, hierarchy and capabilities
 

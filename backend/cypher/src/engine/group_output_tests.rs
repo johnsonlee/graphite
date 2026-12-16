@@ -12,6 +12,12 @@ fn reference(
     items: &[ReturnItem],
     order: Option<&[OrderItem]>,
 ) -> CypherResult<Vec<Row>> {
+    // Keep the reference on the original vector path even for count(*).
+    struct GroupAcc {
+        first_row: Row,
+        group_values: Vec<Value>,
+        agg_states: Vec<AggregateState>,
+    }
     let plan = AggPlan::new(items, order, ev.context().dialect())?;
     let mut groups: IndexMap<Vec<Key>, GroupAcc> = IndexMap::new();
     for row in rows {
@@ -25,7 +31,7 @@ fn reference(
         let acc = groups.entry(keyv).or_insert_with(|| GroupAcc {
             first_row: row.clone(),
             group_values: vals,
-            agg_states: plan.states(),
+            agg_states: plan.general_states(),
         });
         let weight = row_weight(&row);
         for (ai, agg) in plan.aggs.iter().enumerate() {
@@ -80,7 +86,7 @@ fn reference(
         let acc = GroupAcc {
             first_row: Row::new(),
             group_values: vec![],
-            agg_states: plan.states(),
+            agg_states: plan.general_states(),
         };
         out.push(compute(acc)?);
         return Ok(out);
@@ -188,7 +194,11 @@ fn rendered(result: &CypherResult<Vec<Row>>) -> String {
     }
 }
 
-const QUERIES: [&str; 16] = [
+const QUERIES: [&str; 20] = [
+    "RETURN k, CoUnT(*) AS total",
+    "RETURN count(*) AS n",
+    "RETURN k, count(*) + 1 AS n",
+    "RETURN k, count(v) AS n",
     // Keys and bare aggregates: nothing reads the first row.
     "RETURN k, count(*) AS n, sum(v) AS s",
     "RETURN count(*) AS n, k, collect(v) AS vs, count(DISTINCT v) AS d, min(v) AS lo, max(v) AS hi",
@@ -335,4 +345,29 @@ fn a_first_row_is_kept_only_when_its_provenance_is_in_order() {
     let mut copy = unordered.clone();
     merge_provenance(&mut copy, &unordered);
     assert_ne!(format!("{copy:?}"), format!("{unordered:?}"));
+}
+
+#[test]
+fn only_lone_count_star_uses_inline_state() {
+    for dialect in [CypherDialect::Graphite, CypherDialect::OpenCypherM23] {
+        for (text, inline) in [
+            ("RETURN k, CoUnT(*) AS n", true),
+            ("RETURN count(v)", false),
+            ("RETURN count(DISTINCT v)", false),
+            ("RETURN count(*), sum(v)", false),
+            // Only M23 adds the ORDER BY aggregate to this plan.
+            (
+                "RETURN k, count(*) AS n ORDER BY sum(v)",
+                dialect == CypherDialect::Graphite,
+            ),
+        ] {
+            let (items, order) = clause(text, dialect);
+            let plan = AggPlan::new(&items, order.as_deref(), dialect).unwrap();
+            assert_eq!(
+                matches!(plan.states(), GroupStates::CountStar(_)),
+                inline,
+                "{text}"
+            );
+        }
+    }
 }

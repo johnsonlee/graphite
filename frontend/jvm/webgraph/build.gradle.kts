@@ -91,6 +91,8 @@ dependencies {
     add("jmhImplementation", libs.gson)
     testImplementation(libs.gson)
     api(project(":core"))
+    // The fact inventory's contract and its check (ir/graphite_facts.proto): a save validates an inventory before sealing it.
+    implementation(project(":ir"))
     implementation(libs.webgraph)
     testImplementation(project(":cypher"))
     testImplementation(project(":sootup"))

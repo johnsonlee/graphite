@@ -55,13 +55,14 @@ internal object AnalysisCompletenessStore {
      * Write [completeness] beside the graph in [dir], carrying the node layout digest the save
      * computed, and record the file's trailer digest in `forward.properties` as the binding the
      * load checks. Without evidence, the file and the binding an earlier save left are removed.
+     * Returns that binding, the file's trailer digest in lower-case hexadecimal, or null without evidence.
      */
-    fun save(dir: Path, completeness: AnalysisCompleteness?, layoutDigest: ByteArray) {
+    fun save(dir: Path, completeness: AnalysisCompleteness?, layoutDigest: ByteArray): String? {
         require(layoutDigest.size == DIGEST_BYTES) { "Expected a SHA-256 digest, got ${layoutDigest.size} bytes" }
         if (completeness == null) {
             Files.deleteIfExists(dir.resolve(FILE_NAME))
             ForwardProperties.write(dir, mapOf(ForwardProperties.COMPLETENESS_KEY to null))
-            return
+            return null
         }
         val body = ByteArrayOutputStream()
         DataOutputStream(body).use { out ->
@@ -72,7 +73,34 @@ internal object AnalysisCompletenessStore {
         }
         val digest = MessageDigest.getInstance("SHA-256").digest(body.toByteArray())
         Files.write(dir.resolve(FILE_NAME), body.toByteArray() + digest)
-        ForwardProperties.write(dir, mapOf(ForwardProperties.COMPLETENESS_KEY to HexFormat.of().formatHex(digest)))
+        val binding = HexFormat.of().formatHex(digest)
+        ForwardProperties.write(dir, mapOf(ForwardProperties.COMPLETENESS_KEY to binding))
+        return binding
+    }
+
+    /**
+     * The evidence of one loaded graph: the file as the load mapped it, with the two bindings the directory recorded then.
+     * Nothing is read until [evidence] is asked for, which copies the mapping once, verifies the trailer digest and parses;
+     * [binding] answers from that same verified read, so a statement about the evidence is never served on the strength of
+     * a trailer whose payload no longer hashes.
+     */
+    class Bound internal constructor(private val mapped: java.nio.ByteBuffer?, private val layout: String?, private val recorded: String?) {
+        /** The evidence, or null when the directory binds none or the file is another save's; corruption throws. */
+        val evidence: Lazy<AnalysisCompleteness?> = lazy {
+            mapped?.let { buffer -> ByteArray(buffer.remaining()).also { buffer.duplicate().get(it) } }
+                ?.takeIf { boundTo(it, layout!!, recorded!!) }
+                ?.let(::readBound)
+        }
+
+        /** The trailer digest [save] returned for the evidence this graph binds, once that evidence has read; else null. */
+        fun binding(): String? = recorded?.takeIf { evidence.value != null }
+    }
+
+    /** Maps the evidence of [dir] as a load finds it, without reading it: see [Bound]. */
+    fun bound(dir: Path): Bound {
+        val layout = ForwardProperties.read(dir, ForwardProperties.NODE_LAYOUT_KEY)
+        val binding = ForwardProperties.read(dir, ForwardProperties.COMPLETENESS_KEY)
+        return Bound(if (layout != null && binding != null) mapFile(dir.resolve(FILE_NAME)) else null, layout, binding)
     }
 
     /**
@@ -87,16 +115,7 @@ internal object AnalysisCompletenessStore {
      * load saw: a directory replaced afterwards (a new save of the same path) keeps serving the loaded graph its own evidence, never
      * the new graph's.
      */
-    fun bind(dir: Path): () -> AnalysisCompleteness? {
-        val layout = ForwardProperties.read(dir, ForwardProperties.NODE_LAYOUT_KEY)
-        val binding = ForwardProperties.read(dir, ForwardProperties.COMPLETENESS_KEY)
-        val mapped = if (layout != null && binding != null) mapFile(dir.resolve(FILE_NAME)) else null
-        return {
-            mapped?.let { buffer -> ByteArray(buffer.remaining()).also { buffer.duplicate().get(it) } }
-                ?.takeIf { boundTo(it, layout!!, binding!!) }
-                ?.let(::readBound)
-        }
-    }
+    fun bind(dir: Path): () -> AnalysisCompleteness? = bound(dir).evidence::value
 
     /** Whether [bytes] is the sidecar the directory recorded: its trailer is [binding] and it carries [layout]. */
     private fun boundTo(bytes: ByteArray, layout: String, binding: String): Boolean {

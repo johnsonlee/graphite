@@ -3,7 +3,14 @@ package io.johnsonlee.graphite.webgraph
 import io.johnsonlee.graphite.core.BranchComparison
 import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.Edge
+import io.johnsonlee.graphite.core.NodeId
+import io.johnsonlee.graphite.graph.FactInventorySource
 import io.johnsonlee.graphite.graph.Graph
+import io.johnsonlee.graphite.graph.MethodGapAttestationSource
+import io.johnsonlee.graphite.ir.FactInventories
+import io.johnsonlee.graphite.ir.ImportSource
+import io.johnsonlee.graphite.ir.MethodGapEnumeration
+import io.johnsonlee.graphite.ir.v1.Header
 import it.unimi.dsi.fastutil.io.BinIO
 import it.unimi.dsi.webgraph.BVGraph
 import it.unimi.dsi.webgraph.ImmutableGraph
@@ -22,6 +29,7 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.Arrays
+import java.util.Base64
 
 internal const val NODE_OFFSETS_FILE = "graph.nodeoffsets"
 internal const val NODE_INDEX_FILE = "graph.nodeindex"
@@ -553,6 +561,17 @@ object GraphStore {
     fun save(graph: Graph, dir: Path, compressionThreads: Int = 2, prepareCallSiteStringIndex: Boolean) =
         saveSealed(graph, dir, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION)
 
+    /**
+     * As [save], for a graph imported from a Graph IR stream whose header is [importedFrom]: what the header records
+     * portably ([ImportSource.portable]) goes into the graph's sealed manifest as [GraphManifest.IMPORT_HEADER], beside the
+     * producer, which stays this writer. The saved graph then says which frontend produced what it holds, in which language
+     * and from what kind of input; before, the import knew and the saved graph did not.
+     */
+    fun save(graph: Graph, dir: Path, compressionThreads: Int = 2, prepareCallSiteStringIndex: Boolean, importedFrom: Header) {
+        val portable = Base64.getEncoder().encodeToString(ImportSource.portable(importedFrom).toByteArray())
+        saveSealed(graph, dir, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION, portable)
+    }
+
     /** Explicit compatibility fixture path; ordinary saves always choose the current representation. */
     internal fun saveLegacyDeclaredTypesV3(graph: Graph, dir: Path, compressionThreads: Int = 2) =
         saveSealed(graph, dir, compressionThreads, prepareCallSiteStringIndex = false, SHARED_DECLARED_TYPE_VERSION)
@@ -566,12 +585,44 @@ object GraphStore {
         dir: Path,
         compressionThreads: Int,
         prepareCallSiteStringIndex: Boolean,
-        declaredTypeVersion: Int
+        declaredTypeVersion: Int,
+        importHeader: String? = null
     ) {
+        val factInventory = checkedFactInventory(graph)
+        // What this save was given, else what the graph carries from the directory it was loaded from: an imported graph saved
+        // again still says what it was imported from. A graph that was not imported has nothing to say.
+        val header = importHeader ?: (graph as? ImportSourceCarrier)?.importHeader
+        val attributes = if (header == null) emptyMap() else mapOf(GraphManifest.IMPORT_HEADER to header)
         GraphDirectoryPublication.publish(dir) { stage ->
-            saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, declaredTypeVersion)
-            GraphManifest.write(stage)
+            saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, declaredTypeVersion, factInventory)
+            GraphManifest.write(stage, attributes)
         }
+    }
+
+    /** Hands [graph] what its directory's manifest says of the stream it was imported from, from the manifest the load read. */
+    private fun carrying(graph: Graph, manifest: GraphManifest.Manifest?): Graph {
+        (graph as? ImportSourceCarrier)?.importHeader = manifest?.attributes?.get(GraphManifest.IMPORT_HEADER)
+        return graph
+    }
+
+    /**
+     * The graph's fact inventory for this save, or null when it holds none. The graph is asked once; the bytes it answers
+     * with are checked against the contract and against the graph's nodes (`FactInventories.parse`, the importer's own check)
+     * before any file is written, and those same bytes are what the save writes. So whoever gave a builder an inventory, a
+     * saved graph never seals facts a later reader would refuse, and a source that answers differently a second time cannot
+     * change what was checked.
+     */
+    private fun checkedFactInventory(graph: Graph): ByteArray? {
+        val inventory = (graph as? FactInventorySource)?.factInventory() ?: return null
+        FactInventories.parse(inventory) { id -> graph.node(NodeId(id)) != null }
+        // The statement about the completeness evidence is the save's to write, for a graph whose producer made it about
+        // the evidence the graph carries. One the graph cannot bind (its evidence is gone or another's, or no producer is
+        // behind it) is neither carried into a new graph as if it held nor dropped: the save is refused.
+        check(!MethodGapEnumeration.claims(inventory) || (graph as? MethodGapAttestationSource)?.methodGapsEnumerated() == true) {
+            "The fact inventory states graphite:method-gap-enumeration@1 about evidence this graph does not bind; " +
+                "it cannot be saved as stated"
+        }
+        return inventory
     }
 
     /**
@@ -591,9 +642,9 @@ object GraphStore {
      */
     fun load(dir: Path, mode: LoadMode = LoadMode.AUTO): Graph {
         require(Files.isDirectory(dir)) { graphNotDirectoryMessage(dir) }
-        GraphManifest.checkSizes(dir)
+        val manifest = GraphManifest.checkSizes(dir)
         return when (mode) {
-            LoadMode.EAGER -> loadEagerGraph(dir)
+            LoadMode.EAGER -> carrying(loadEagerGraph(dir), manifest)
             LoadMode.MAPPED -> {
                 ensureGraphNodeIndex(dir)
                 loadMapped(dir)
@@ -601,7 +652,7 @@ object GraphStore {
             LoadMode.AUTO -> {
                 val (_, nodeCount) = readGraphNodeDataHeader(dir)
                 if (nodeCount < MAPPED_THRESHOLD) {
-                    loadEagerGraph(dir)
+                    carrying(loadEagerGraph(dir), manifest)
                 } else {
                     ensureGraphNodeIndex(dir)
                     loadMapped(dir)
@@ -632,11 +683,13 @@ object GraphStore {
      * `false` to disable persisted restore while retaining the in-memory lazy-build fallback.
      */
     fun loadMapped(dir: Path): Graph {
-        GraphManifest.checkSizes(dir)
-        return loadMappedGraph(
-            dir,
-            prepareCallSiteStringIndex = mappedCallSiteStringIndexPreparationEnabled(),
-            persistentCallSiteStringIndex = mappedCallSiteStringIndexPersistenceEnabled())
+        val manifest = GraphManifest.checkSizes(dir)
+        return carrying(
+            loadMappedGraph(
+                dir,
+                prepareCallSiteStringIndex = mappedCallSiteStringIndexPreparationEnabled(),
+                persistentCallSiteStringIndex = mappedCallSiteStringIndexPersistenceEnabled()),
+            manifest)
     }
 
     /**

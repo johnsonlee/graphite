@@ -49,7 +49,7 @@ class QueryPipeline private constructor(
 
     internal val defaultGraph: Graph? get() = sources.singleOrNull()?.graph
 
-    private val context = PipelineExecutionContext(defaultGraph, workTrackingEnabled)
+    private val context = PipelineExecutionContext(defaultGraph, workTrackingEnabled, FactRows(sources, qualified))
     private val rowOperations = CypherRowOperations(context, qualified)
     private val rowProjection = CypherProjection(context, rowOperations)
     private val sourcePlanner = GraphSourcePlanner(sources, context)

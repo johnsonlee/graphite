@@ -126,7 +126,7 @@ private constructor(
     /**
      * Builder for constructing DefaultGraph instances. Uses concurrent collections during building, then compacts to fastutil collections.
      */
-    class Builder : FullGraphBuilder {
+    class Builder : FullGraphBuilder, FactInventorySink, MethodGapAttestationSink {
         private val nodes = Int2ObjectOpenHashMap<Node>()
         private val outgoing = Int2ObjectOpenHashMap<MutableList<Edge>>()
         private val incoming = Int2ObjectOpenHashMap<MutableList<Edge>>()
@@ -147,10 +147,21 @@ private constructor(
         private var resourceAccessor: ResourceAccessor = EmptyResourceAccessor
         private var declaredTypeTable: DeclaredTypeTable = DeclaredTypeTable.EMPTY
         private var analysisCompleteness: AnalysisCompleteness? = null
+        private var factInventory: ByteArray? = null
+        private var methodGapsEnumerated = false
+
+        override fun attestMethodGaps() {
+            methodGapsEnumerated = true
+        }
 
         override fun setDeclaredTypes(table: DeclaredTypeTable): FullGraphBuilder {
             declaredTypeTable = table
             return this
+        }
+
+        override fun setFactInventory(inventory: ByteArray) {
+            // The builder's own copy: the caller's array can change afterwards without changing the graph.
+            factInventory = inventory.copyOf()
         }
 
         override fun setAnalysisCompleteness(completeness: AnalysisCompleteness): FullGraphBuilder {
@@ -275,7 +286,11 @@ private constructor(
                         artifactDependencies = artifactDependencies.mapValues { (_, deps) -> deps.toMap() },
                         memberAnnotations = memberAnnotations.mapValues { it.value.toMap() },
                         declaredTypes = declaredTypeTable,
-                        completeness = analysisCompleteness),
+                        completeness = analysisCompleteness)
+                        .also {
+                            it.factInventory = factInventory
+                            it.methodGapsEnumerated = methodGapsEnumerated
+                        },
                 rawBranchScopes = branchScopes.toTypedArray(),
                 rawLocalDefinitions = localDefinitions,
                 resources = resourceAccessor)
@@ -291,6 +306,12 @@ private constructor(private val supertypeMap: Map<String, Set<TypeDescriptor>>, 
     fun subtypes(type: TypeDescriptor): Sequence<TypeDescriptor> = subtypeMap[type.className]?.asSequence() ?: emptySequence()
 
     fun allKeys(): Set<String> = supertypeMap.keys + subtypeMap.keys
+
+    /** The supertype table's entry for [typeName] as it is held, which can list nothing; null without an entry. */
+    fun supertypeEntry(typeName: String): Set<TypeDescriptor>? = supertypeMap[typeName]
+
+    /** The subtype table's entry for [typeName] as it is held, which can list nothing; null without an entry. */
+    fun subtypeEntry(typeName: String): Set<TypeDescriptor>? = subtypeMap[typeName]
 
     class Builder {
         private val supertypes = mutableMapOf<String, MutableSet<TypeDescriptor>>()

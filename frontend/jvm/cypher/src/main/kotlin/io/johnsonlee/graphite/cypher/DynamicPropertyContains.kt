@@ -9,14 +9,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 private const val MAX_DYNAMIC_PROPERTY_PLANS = 256
 private const val PLAN_CACHE_LOAD_FACTOR = 0.75f
-private val methodPropertyNames =
-    Collections.unmodifiableList(
-        listOf(
-            METHOD_SIGNATURE_PROPERTY,
-            METHOD_CLASS_PROPERTY,
-            METHOD_NAME_PROPERTY,
-            METHOD_PARAMETER_TYPES_PROPERTY,
-            METHOD_RETURN_TYPE_PROPERTY))
+private val methodPropertyNames = Collections.unmodifiableList(METHOD_RECORD_PROPERTIES)
 private val qualifiedMethodPropertyNames = Collections.unmodifiableList(methodPropertyNames + GRAPH_ID_PROPERTY)
 private val declaredMethodPropertyNames = Collections.unmodifiableList(methodPropertyNames + DeclaredTypeProperties.methodPropertyNames)
 private val qualifiedDeclaredMethodPropertyNames = Collections.unmodifiableList(declaredMethodPropertyNames + GRAPH_ID_PROPERTY)

@@ -566,16 +566,16 @@ impl Executor {
                     where_clause,
                 } => {
                     if *optional {
-                        if let Some((cols, projected)) = optional_groups::try_execute(
+                        if let Some(output) = optional_groups::try_execute(
                             self,
                             &matcher,
                             &ev,
                             &clauses[i..],
                             &mut rows,
                         )? {
-                            columns = cols;
-                            rows = projected;
-                            i += 2;
+                            columns = output.columns;
+                            rows = output.rows;
+                            i += output.consumed;
                             continue;
                         }
                     }
@@ -626,6 +626,22 @@ impl Executor {
                             } else {
                                 Vec::new()
                             };
+                            if with_where.is_none() {
+                                if let Some((cols, projected)) = degree_groups::try_histogram(
+                                    self,
+                                    &matcher,
+                                    &ev,
+                                    &rows,
+                                    patterns,
+                                    &shape,
+                                    &clauses[i + consumed..],
+                                )? {
+                                    columns = cols;
+                                    rows = projected;
+                                    i += consumed + 1;
+                                    continue;
+                                }
+                            }
                             let (cols, projected) = self.run_fused_with(
                                 &matcher,
                                 &ev,
@@ -1155,27 +1171,7 @@ impl Executor {
             let columns = item_names(items);
             let mut groups: IndexMap<Vec<Key>, GroupAcc> = IndexMap::new();
             let mut consume = |row: Row| -> CypherResult<bool> {
-                let mut keyv = Vec::with_capacity(plan.group_exprs.len());
-                let mut vals = Vec::with_capacity(plan.group_exprs.len());
-                for e in &plan.group_exprs {
-                    let v = ev.eval(e, &row)?;
-                    keyv.push(value_key(&v));
-                    vals.push(v);
-                }
-                let acc = groups.entry(keyv).or_insert_with(|| GroupAcc {
-                    first_row: row.clone(),
-                    group_values: vals,
-                    agg_states: plan.states(),
-                });
-                let weight = row_weight(&row);
-                for (ai, agg) in plan.aggs.iter().enumerate() {
-                    let v = match &agg.arg {
-                        Some(e) => ev.eval(e, &row)?,
-                        None => star_input(agg, &row),
-                    };
-                    acc.agg_states[ai].push(v, weight);
-                }
-                merge_provenance(&mut acc.first_row, &row);
+                accumulate_group(ev, &plan, &mut groups, row)?;
                 Ok(true)
             };
             for r in rows {
@@ -2499,7 +2495,20 @@ struct AggPlan {
 }
 
 impl AggPlan {
-    fn states(&self) -> Vec<AggregateState> {
+    fn states(&self) -> GroupStates {
+        if let [agg] = self.aggs.as_slice() {
+            if agg.arg.is_none()
+                && agg.percentile.is_none()
+                && !agg.distinct
+                && agg.name.eq_ignore_ascii_case("count")
+            {
+                return GroupStates::CountStar(aggregate_state::DeferredCount::default());
+            }
+        }
+        GroupStates::General(self.general_states())
+    }
+
+    fn general_states(&self) -> Vec<AggregateState> {
         self.aggs
             .iter()
             .enumerate()
@@ -2758,10 +2767,30 @@ fn star_input(agg: &AggCall, row: &Row) -> Value {
     )
 }
 
+// A lone count(*) needs no argument, distinct set or per-group vector.
+// Keep the weighted total and its deferred overflow at the original boundary.
+enum GroupStates {
+    CountStar(aggregate_state::DeferredCount),
+    General(Vec<AggregateState>),
+}
+
+impl GroupStates {
+    fn push(&mut self, index: usize, value: Value, weight: i64) {
+        match self {
+            Self::CountStar(count) => {
+                debug_assert_eq!(index, 0);
+                debug_assert!(!value.is_null());
+                count.add(weight);
+            }
+            Self::General(states) => states[index].push(value, weight),
+        }
+    }
+}
+
 struct GroupAcc {
     first_row: Row,
     group_values: Vec<Value>,
-    agg_states: Vec<AggregateState>,
+    agg_states: GroupStates,
 }
 
 /// An aggregate over inputs that each stand for `weights` rows: `count` sums the
@@ -2836,6 +2865,126 @@ fn aggregate_weighted(name: &str, values: &[Value], weights: &[i64]) -> CypherRe
             )))
         }
     })
+}
+
+fn accumulate_group(
+    ev: &Evaluator,
+    plan: &AggPlan,
+    groups: &mut IndexMap<Vec<Key>, GroupAcc>,
+    row: Row,
+) -> CypherResult<()> {
+    accumulate_input(ev, plan, groups, row, std::convert::identity)
+}
+
+// Only a new group can retain the input. A reusable projection can lend
+// its row for an existing group and copy it once when a group opens.
+fn accumulate_input<R: std::borrow::Borrow<Row>>(
+    ev: &Evaluator,
+    plan: &AggPlan,
+    groups: &mut IndexMap<Vec<Key>, GroupAcc>,
+    input: R,
+    own: impl FnOnce(R) -> Row,
+) -> CypherResult<()> {
+    let row = input.borrow();
+    let mut keyv = Vec::with_capacity(plan.group_exprs.len());
+    let mut vals = Vec::with_capacity(plan.group_exprs.len());
+    for e in &plan.group_exprs {
+        let v = ev.eval(e, row)?;
+        keyv.push(value_key(&v));
+        vals.push(v);
+    }
+    match groups.entry(keyv) {
+        indexmap::map::Entry::Occupied(entry) => {
+            let acc = entry.into_mut();
+            push_group_aggregates(ev, plan, row, &mut acc.agg_states)?;
+            merge_provenance(&mut acc.first_row, row);
+        }
+        // A group's first row is the row that opens it. Merging its provenance
+        // into a copy of itself changes nothing while the list is in order, so
+        // the row is kept as it is, not copied.
+        indexmap::map::Entry::Vacant(entry) if provenance_in_order(row) => {
+            let mut agg_states = plan.states();
+            push_group_aggregates(ev, plan, row, &mut agg_states)?;
+            entry.insert(GroupAcc {
+                first_row: own(input),
+                group_values: vals,
+                agg_states,
+            });
+        }
+        indexmap::map::Entry::Vacant(entry) => {
+            let acc = entry.insert(GroupAcc {
+                first_row: row.clone(),
+                group_values: vals,
+                agg_states: plan.states(),
+            });
+            push_group_aggregates(ev, plan, row, &mut acc.agg_states)?;
+            merge_provenance(&mut acc.first_row, row);
+        }
+    }
+    Ok(())
+}
+
+#[inline(never)]
+fn push_group_aggregates(
+    ev: &Evaluator,
+    plan: &AggPlan,
+    row: &Row,
+    states: &mut GroupStates,
+) -> CypherResult<()> {
+    let weight = row_weight(row);
+    let states = match states {
+        GroupStates::CountStar(count) => {
+            count.add(weight);
+            return Ok(());
+        }
+        GroupStates::General(states) => states,
+    };
+    for (state, aggregate) in states.iter_mut().zip(&plan.aggs) {
+        let input = match &aggregate.arg {
+            Some(expr) => ev.eval(expr, row)?,
+            None => star_input(aggregate, row),
+        };
+        state.push(input, weight);
+    }
+    Ok(())
+}
+
+/// Project completed (graph, node, count) groups in encounter order. Both
+/// callers prove three distinct columns and a grouped RETURN. Only a new
+/// group retains a copy of the row. Keep plain and traced keys separate.
+fn project_node_counts(
+    ex: &Executor,
+    ev: &Evaluator,
+    columns: Vec<String>,
+    finished: Vec<(Value, crate::value::NodeRef, i64, Option<Value>)>,
+    items: &[ReturnItem],
+    order: Option<&[OrderItem]>,
+) -> CypherResult<(Vec<String>, Vec<Row>)> {
+    ex.cancel.check()?; // pipeline entry for RETURN
+    let plan = AggPlan::new(items, order, ex.dialect)?;
+    let mut groups = IndexMap::new();
+    let mut plain = columns
+        .into_iter()
+        .map(|key| (key, Value::Null))
+        .collect::<Row>();
+    let mut traced = plain.clone();
+    traced.insert(INTERNAL_PROVENANCE_KEY.into(), Value::Null);
+    for (graph, node, count, ids) in finished {
+        let row = if let Some(value) = ids {
+            traced[3] = value;
+            &mut traced
+        } else {
+            &mut plain
+        };
+        row[0] = graph;
+        row[1] = Value::Node(node);
+        row[2] = Value::Int(count);
+        accumulate_input(ev, &plan, &mut groups, &*row, Row::clone)?;
+    }
+    Ok((
+        item_names(items),
+        finalize_groups(ev, &plan, items, groups)?,
+    ))
 }
 
 fn finalize_groups(
@@ -2944,13 +3093,18 @@ impl<'a> GroupOutput<'a> {
     fn row(&self, ev: &Evaluator, acc: GroupAcc) -> CypherResult<Row> {
         let plan = self.plan;
         let mut finished = Vec::with_capacity(plan.aggs.len());
-        for (agg, state) in plan.aggs.iter().zip(acc.agg_states) {
-            let percentile = agg
-                .percentile
-                .as_ref()
-                .map(|expr| ev.eval(expr, &acc.first_row))
-                .transpose()?;
-            finished.push(state.finish(agg, percentile.as_ref())?);
+        match acc.agg_states {
+            GroupStates::CountStar(count) => finished.push(Value::Int(count.finish())),
+            GroupStates::General(states) => {
+                for (agg, state) in plan.aggs.iter().zip(states) {
+                    let percentile = agg
+                        .percentile
+                        .as_ref()
+                        .map(|expr| ev.eval(expr, &acc.first_row))
+                        .transpose()?;
+                    finished.push(state.finish(agg, percentile.as_ref())?);
+                }
+            }
         }
         // Only an expression around an aggregate, or an ORDER BY key that is not a
         // column, reads the first row: a group whose items are its keys and bare
@@ -3077,52 +3231,7 @@ fn project_filtered(
         let plan = AggPlan::new(items, order, ev.context().dialect())?;
         let mut groups: IndexMap<Vec<Key>, GroupAcc> = IndexMap::new();
         for row in rows {
-            let mut keyv = Vec::with_capacity(plan.group_exprs.len());
-            let mut vals = Vec::with_capacity(plan.group_exprs.len());
-            for e in &plan.group_exprs {
-                let v = ev.eval(e, &row)?;
-                keyv.push(value_key(&v));
-                vals.push(v);
-            }
-            let weight = row_weight(&row);
-            let push = |states: &mut [AggregateState]| -> CypherResult<()> {
-                for (ai, agg) in plan.aggs.iter().enumerate() {
-                    let v = match &agg.arg {
-                        Some(e) => ev.eval(e, &row)?,
-                        None => star_input(agg, &row),
-                    };
-                    states[ai].push(v, weight);
-                }
-                Ok(())
-            };
-            match groups.entry(keyv) {
-                indexmap::map::Entry::Occupied(entry) => {
-                    let acc = entry.into_mut();
-                    push(&mut acc.agg_states)?;
-                    merge_provenance(&mut acc.first_row, &row);
-                }
-                // A group's first row is the row that opens it. Merging its provenance
-                // into a copy of itself changes nothing while the list is in order, so
-                // the row is kept as it is, not copied.
-                indexmap::map::Entry::Vacant(entry) if provenance_in_order(&row) => {
-                    let mut agg_states = plan.states();
-                    push(&mut agg_states)?;
-                    entry.insert(GroupAcc {
-                        first_row: row,
-                        group_values: vals,
-                        agg_states,
-                    });
-                }
-                indexmap::map::Entry::Vacant(entry) => {
-                    let acc = entry.insert(GroupAcc {
-                        first_row: row.clone(),
-                        group_values: vals,
-                        agg_states: plan.states(),
-                    });
-                    push(&mut acc.agg_states)?;
-                    merge_provenance(&mut acc.first_row, &row);
-                }
-            }
+            accumulate_group(ev, &plan, &mut groups, row)?;
         }
         out = finalize_groups(ev, &plan, items, groups)?;
     } else {

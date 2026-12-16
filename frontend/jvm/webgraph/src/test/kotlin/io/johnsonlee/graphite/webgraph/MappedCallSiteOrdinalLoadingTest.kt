@@ -13,8 +13,11 @@ import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFalse
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class MappedCallSiteOrdinalLoadingTest {
@@ -93,6 +96,60 @@ class MappedCallSiteOrdinalLoadingTest {
                 assertEquals(unknown, mapped.node(unknown.id))
                 assertTrue(mapped.isCallSiteOrdinalsInitialized())
             }
+        }
+    }
+
+    @Test
+    fun `only immutable strings are shared within one mapped CallSite iterator`() = withStored(nodes) { dir ->
+        (GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph).use { graph ->
+            val calls = graph.nodes(CallSiteNode::class.java)
+            val left = calls.iterator()
+            val right = calls.iterator()
+            assertFalse(graph.isCallSiteOrdinalsInitialized())
+            val first = left.next()
+            val other = right.next()
+            val second = left.next()
+            val expected = listOf(ordinary, derived, unknown).associateBy { it.id }
+            assertEquals(expected.getValue(first.id), first)
+            assertEquals(first, other)
+            assertEquals(expected.getValue(second.id), second)
+            assertSame(first.caller.name, second.caller.name)
+            assertNotSame(first.caller, second.caller)
+            assertNotSame(first.caller.name, other.caller.name)
+            first.caller.declarationHandle = 17
+            assertEquals(-1, second.caller.declarationHandle)
+            assertEquals(-1, other.caller.declarationHandle)
+            assertEquals(second, right.next())
+            val third = left.next()
+            assertEquals(expected.getValue(third.id), third)
+            assertEquals(third, right.next())
+            assertEquals(expected.keys, setOf(first.id, second.id, third.id))
+            assertFalse(left.hasNext())
+            assertFalse(right.hasNext())
+            assertEquals(listOf(first, second, third), calls.toList())
+        }
+    }
+
+    @Test
+    fun `scan slots compare the entire index and never cross tables`() {
+        val dir = Files.createTempDirectory("scan-strings")
+        try {
+            val first = Files.createDirectory(dir.resolve("first"))
+            val second = Files.createDirectory(dir.resolve("second"))
+            val words = (0..256).map { "entry-" + it.toString().padStart(3, '0') }
+            val a = StringTable.build(words, first).forScan()
+            val b = StringTable.build(listOf("different"), second).forScan()
+            val original = a.get(0)
+            assertSame(original, a.get(0))
+            assertEquals("different", b.get(0))
+            assertEquals(words.last(), a.get(256))
+            assertFails { a.get(512) }
+            assertFails { a.get(-1) }
+            assertEquals(words.last(), a.get(256))
+            assertEquals(original, a.get(0))
+            assertNotSame(original, a.get(0))
+        } finally {
+            dir.toFile().deleteRecursively()
         }
     }
 

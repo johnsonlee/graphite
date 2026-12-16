@@ -200,6 +200,56 @@
       "n": 89
     }
   ],
+  "knownGaps": [
+    {
+      "coverage": "COMPLETE",
+      "method": "states.app.Big.run(I)I",
+      "status": "ANALYZED_WITHOUT_CONTROL_FLOW",
+      "reason": "control-flow-omitted",
+      "domain": "held-methods-of-analyzed-classes",
+      "observed_calls": 0
+    },
+    {
+      "coverage": "COMPLETE",
+      "method": "states.app.Broken.run(I)I",
+      "status": "RESOLUTION_FAILED",
+      "reason": "body-not-read",
+      "domain": "held-methods-of-analyzed-classes",
+      "observed_calls": 0
+    },
+    {
+      "coverage": "COMPLETE",
+      "method": "states.app.Hollow.<init>()V",
+      "status": "NO_BODY",
+      "reason": "no-analyzable-bytecode",
+      "domain": "held-methods-of-analyzed-classes",
+      "observed_calls": 0
+    },
+    {
+      "coverage": "COMPLETE",
+      "method": "states.app.Hollow.stub()I",
+      "status": "NO_BODY",
+      "reason": "no-analyzable-bytecode",
+      "domain": "held-methods-of-analyzed-classes",
+      "observed_calls": 0
+    },
+    {
+      "coverage": "COMPLETE",
+      "method": "states.app.States$Shape.area()I",
+      "status": "ABSTRACT",
+      "reason": "no-analyzable-bytecode",
+      "domain": "held-methods-of-analyzed-classes",
+      "observed_calls": 0
+    },
+    {
+      "coverage": "COMPLETE",
+      "method": "states.app.States.now()J",
+      "status": "NATIVE",
+      "reason": "no-analyzable-bytecode",
+      "domain": "held-methods-of-analyzed-classes",
+      "observed_calls": 0
+    }
+  ],
   "exhausted": [
     {
       "method": "heavy",
@@ -222,6 +272,15 @@
     {
       "callee": "light",
       "status": "ANALYZED"
+    }
+  ],
+  "exhaustedKnownGaps": [
+    {
+      "coverage": "COMPLETE",
+      "heavy": true,
+      "status": "INCOMPLETE",
+      "reason": "body-partly-read",
+      "domain": "held-methods-of-analyzed-classes"
     }
   ]
 }

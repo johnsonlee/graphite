@@ -624,7 +624,7 @@ async fn capabilities(State(s): St) -> Response {
                 "continuation": "nextOffset",
                 "fanout": false,
             },
-            "graphiteFunctions": ["analysisStatus", "dispatchGap", "graphId", "qualifiedId"],
+            "graphiteFunctions": ["analysisStatus", "dispatchGap", "graphId", "qualifiedId", "facts", "factKey"],
         },
         "hierarchy": {
             "directions": ["subtypes", "supertypes"],
@@ -1359,7 +1359,8 @@ fn schema_payload(
         "nodes": nodes,
         "virtual_nodes": [{
             "labels": ["Method"],
-            "keys": ["signature", "class", "name", "parameter_types", "return_type", "generic_return_type", "generic_parameter_types", "return_type_info", "parameter_type_info", "type_parameters"],
+            // The one statement of what a query sees of a method declaration (`schema/projection.txt`).
+            "keys": graphite_cypher::engine::props::METHOD_KEYS,
             "properties": {
                 "generic_return_type": { "type": "String", "nullable": true },
                 "generic_parameter_types": { "type": "List<String>", "nullable": true },
@@ -2823,6 +2824,67 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap_or(J::Null))
     }
 
+    #[tokio::test]
+    async fn a_fact_request_times_out_while_another_reader_initializes_the_inventory() {
+        use graphite_storage::facts::{wire::FactIdentity, FactReadStep};
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+
+        let (app, state) = metrics_app();
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../storage/fixtures/facts-graph");
+        let graph = state
+            .registry
+            .load("g", &fixture, None)
+            .unwrap()
+            .graph
+            .clone();
+        let (entered, initializing) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let initializer = tokio::task::spawn_blocking(move || {
+            let identity = FactIdentity {
+                namespace: "acme.http".into(),
+                name: "request".into(),
+                version: 1,
+            };
+            let mut entered = Some(entered);
+            graph.prepare_fact_inventory(&identity, &mut |step| {
+                if let FactReadStep::Work = step {
+                    if let Some(entered) = entered.take() {
+                        entered.send(()).unwrap();
+                        let _ = released.recv();
+                    }
+                }
+                Ok(())
+            })
+        });
+        initializing.await.unwrap();
+
+        let path = concat!(
+            "/api/graphs/g/cypher?query=UNWIND%20facts('acme.http','request',1)%20AS%20f",
+            "%20RETURN%20f.coverage%20AS%20coverage,size(f.records)%20AS%20records"
+        );
+        let short_request = format!("{path}&timeoutMs=25");
+        let timed =
+            tokio::time::timeout(Duration::from_millis(500), get_json(&app, &short_request)).await;
+        let active_after_wait = state.guard.metrics.active.load(Ordering::Relaxed);
+        release.send(()).unwrap();
+        initializer.await.unwrap().unwrap();
+
+        let (status, body) =
+            timed.expect("the HTTP request must time out before initialization is released");
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{body}");
+        assert_eq!(body["code"], "cypher_query_timeout");
+        assert_eq!(body["timeoutMs"], 25);
+        assert_eq!(active_after_wait, 0);
+
+        let (status, body) = get_json(&app, path).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["rowCount"], 1);
+        assert_eq!(body["rows"][0]["coverage"], "COMPLETE");
+        assert_eq!(body["rows"][0]["records"], 2);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn cypher_pages_concatenate_to_the_whole_result_and_say_where_the_next_starts() {
         let (app, _state, dir) = service_fixture();
@@ -3262,12 +3324,65 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[tokio::test]
+    async fn fact_key_resolves_the_imported_wire_key_over_rest_and_mcp() {
+        use crate::mcp::{encode_uri_component, McpServer};
+
+        let (app, state) = metrics_app();
+        let dir = std::env::temp_dir().join(format!("graphite-fact-key-{}", uuid::Uuid::new_v4()));
+        let input = include_bytes!("../../storage/fixtures/fact-key-width.json");
+        graphite_storage::interchange::import_json(&input[..], &dir).unwrap();
+        state.registry.load("g", &dir, None).unwrap();
+
+        let query = "UNWIND facts('probe','source',1) AS sg UNWIND sg.records AS s \
+                     UNWIND facts('probe','target',1) AS tg UNWIND tg.records AS t \
+                     WITH sg,tg,factKey(s.link.key) AS rk,factKey(t) AS tk,t.tag AS tag \
+                     WHERE sg.graphId=tg.graphId AND rk=tk RETURN tag,tk";
+        let uri = format!("/api/graphs/g/cypher?query={}", encode_uri_component(query));
+        let (status, body) = get_json(&app, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let expected = json!([{"tag":"i32","tk":["fk1","probe","target","1","key","i32","1"]}]);
+        assert_eq!(body["rows"], expected);
+
+        let server = McpServer::new(app);
+        async fn call(server: &McpServer, tool: &str, args: J) -> J {
+            let reply = server
+                .handle(&json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name":tool,"arguments":args}
+                }))
+                .await
+                .unwrap();
+            assert!(reply["result"]["isError"].is_null(), "{reply}");
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        }
+        let result = call(&server, "cypher", json!({"graph_id":"g", "query":query})).await;
+        assert_eq!(result["rows"], expected);
+        let cross = call(&server, "cypher", json!({"query":query})).await;
+        let mut cross_expected = expected;
+        cross_expected[0]["$metadata"] = json!({"graphIds":[]});
+        assert_eq!(cross["rows"], cross_expected);
+        let caps = call(&server, "capabilities", json!({})).await;
+        assert!(caps["cypher"]["graphiteFunctions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("factKey")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn capabilities_name_the_server_contract_and_each_graphs_recorded_facts() {
         let (app, _state, dir) = service_fixture();
         let (status, body) = get_json(&app, "/api/capabilities").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["cypher"]["pagination"]["continuation"], "nextOffset");
+        let functions = body["cypher"]["graphiteFunctions"].as_array().unwrap();
+        for name in ["facts", "factKey"] {
+            assert!(
+                functions.contains(&json!(name)),
+                "{name} missing from {functions:?}"
+            );
+        }
         assert_eq!(
             body["cypher"]["pagination"]["maxLimit"],
             MAX_CYPHER_ROW_LIMIT

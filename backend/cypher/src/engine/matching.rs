@@ -1,7 +1,7 @@
 //! Pattern matching (MATCH / OPTIONAL MATCH) with relationship-uniqueness semantics.
 
-use super::pipeline::{add_provenance, Row};
-use super::props::{is_method_label, label_tags};
+use super::pipeline::{add_provenance, Row, INTERNAL_PROVENANCE_KEY};
+use super::props::{is_method_label, label_tags, REL_TYPE_NAMES};
 use super::Executor;
 use crate::ast::{Direction, Expr, NodePattern, Pattern, RelPattern};
 use crate::eval::Evaluator;
@@ -11,6 +11,7 @@ use crate::CypherResult;
 use graphite_storage::graph::EdgeFamily;
 use graphite_storage::node::TAG_COUNT;
 use graphite_storage::Edge;
+use std::cell::OnceCell;
 use std::sync::Arc;
 
 /// Emit callback: return Ok(false) to stop enumeration.
@@ -93,23 +94,9 @@ pub fn rel_types_resolvable(types: &[String]) -> bool {
     if types.is_empty() {
         return true;
     }
-    const KNOWN: [&str; 12] = [
-        "DATAFLOW",
-        "DATA_FLOW",
-        "CALL",
-        "TYPE",
-        "CONTROL_FLOW",
-        "CONTROLFLOW",
-        "RESOURCE",
-        "RESOURCE_OPEN",
-        "RESOURCE_LOAD",
-        "RESOURCE_BUNDLE_CANDIDATE",
-        "RESOURCE_LOOKUP",
-        "RESOURCE_KEYS",
-    ];
     types
         .iter()
-        .any(|t| KNOWN.iter().any(|k| k.eq_ignore_ascii_case(t)))
+        .any(|t| REL_TYPE_NAMES.iter().any(|k| k.eq_ignore_ascii_case(t)))
 }
 
 pub struct Matcher<'a> {
@@ -147,7 +134,7 @@ impl<'a> Matcher<'a> {
         let mut inner = |r: Row, st: &mut MatchState| -> CypherResult<bool> {
             self.match_from(&r, patterns, 1, st, emit)
         };
-        self.match_candidate(row, &patterns[0], cand, &mut state, &mut inner)
+        self.match_candidate(row, &patterns[0], cand, None, &mut state, &mut inner)
     }
 
     fn state_for(patterns: &[Pattern]) -> MatchState {
@@ -192,6 +179,7 @@ impl<'a> Matcher<'a> {
         row: &Row,
         pattern: &Pattern,
         cand: Value,
+        singleton: Option<&OnceCell<Value>>,
         state: &mut MatchState,
         next: &mut dyn FnMut(Row, &mut MatchState) -> CypherResult<bool>,
     ) -> CypherResult<bool> {
@@ -202,7 +190,16 @@ impl<'a> Matcher<'a> {
         let mut r = row.clone();
         if let Some(v) = &first.variable {
             r.insert(v.clone(), cand.clone());
-            add_provenance(&mut r, self.ex, &cand);
+            if let (Some(ids), Value::Node(node)) = (singleton, &cand) {
+                let list = ids.get_or_init(|| {
+                    Value::list(vec![Value::Str(
+                        self.ex.sources[node.source as usize].id.clone(),
+                    )])
+                });
+                r.insert(INTERNAL_PROVENANCE_KEY.to_owned(), list.clone());
+            } else {
+                add_provenance(&mut r, self.ex, &cand);
+            }
         }
         let mut trail_nodes: Vec<Value> = Vec::new();
         let mut trail_edges: Vec<EdgeRef> = Vec::new();
@@ -210,7 +207,7 @@ impl<'a> Matcher<'a> {
             trail_nodes.push(cand.clone());
         }
         self.extend(
-            &r,
+            r,
             pattern,
             0,
             &cand,
@@ -246,7 +243,7 @@ impl<'a> Matcher<'a> {
                 if !ok {
                     return Ok(true);
                 }
-                return self.match_candidate(row, pattern, existing.clone(), state, next);
+                return self.match_candidate(row, pattern, existing.clone(), None, state, next);
             }
         }
         match class {
@@ -259,7 +256,7 @@ impl<'a> Matcher<'a> {
                             source: si as SourceIdx,
                             index: i as u32,
                         });
-                        if !self.match_candidate(row, pattern, v, state, next)? {
+                        if !self.match_candidate(row, pattern, v, None, state, next)? {
                             return Ok(false);
                         }
                     }
@@ -270,13 +267,17 @@ impl<'a> Matcher<'a> {
                 for (si, src) in self.ex.sources.iter().enumerate() {
                     let walk =
                         MergedWalk::new(tags.iter().map(|&tag| (tag, src.graph.ids_by_tag(tag))));
+                    // An empty seed starts with just this source's id. Share its list
+                    // within this scan. Later merges detach via Arc::make_mut.
+                    let singleton = OnceCell::new();
+                    let shared = (self.ex.cross && row.is_empty()).then_some(&singleton);
                     for (_, id) in walk {
                         self.ex.tick()?;
                         let v = Value::Node(NodeRef {
                             source: si as SourceIdx,
                             id,
                         });
-                        if !self.match_candidate(row, pattern, v, state, next)? {
+                        if !self.match_candidate(row, pattern, v, shared, state, next)? {
                             return Ok(false);
                         }
                     }
@@ -334,7 +335,7 @@ impl<'a> Matcher<'a> {
     #[allow(clippy::too_many_arguments)]
     fn extend(
         &self,
-        row: &Row,
+        mut row: Row,
         pattern: &Pattern,
         hop: usize,
         current: &Value,
@@ -344,11 +345,10 @@ impl<'a> Matcher<'a> {
         next: &mut dyn FnMut(Row, &mut MatchState) -> CypherResult<bool>,
     ) -> CypherResult<bool> {
         if hop == pattern.rels.len() {
-            let mut r = row.clone();
             if let Some(pv) = &pattern.path_variable {
-                r.insert(pv.clone(), self.build_path(trail_nodes, trail_edges));
+                row.insert(pv.clone(), self.build_path(trail_nodes, trail_edges));
             }
-            return next(r, state);
+            return next(row, state);
         }
         let rel = &pattern.rels[hop];
         let target = &pattern.nodes[hop + 1];
@@ -360,19 +360,19 @@ impl<'a> Matcher<'a> {
             return Ok(true);
         }
         let target_class = resolve_node_class(&target.labels);
-        if matches!(target_class, NodeClass::None | NodeClass::Method) {
-            return Ok(true);
-        }
-        let target_tags = match &target_class {
-            NodeClass::Tags(t) => t.clone(),
-            _ => unreachable!(),
+        // Reuse the resolved vector for tracked trails. Keep independent
+        // expansions on their existing allocation path.
+        let target_tags = match target_class {
+            NodeClass::Tags(tags) if state.tracking => tags,
+            NodeClass::Tags(ref tags) => tags.clone(),
+            NodeClass::None | NodeClass::Method => return Ok(true),
         };
         if rel.variable_length {
             let min = rel.min_hops.unwrap_or(1) as usize;
             let max = rel.max_hops.map(|m| m as usize);
             let mut path: Vec<EdgeRef> = Vec::new();
             return self.extend_var(
-                row,
+                &row,
                 pattern,
                 hop,
                 cur,
@@ -391,7 +391,7 @@ impl<'a> Matcher<'a> {
         let edges = self.edge_iter(cur, rel.direction);
         for e in edges {
             self.ex.tick()?;
-            if !self.edge_ok(cur.source, &e, rel, row, state)? {
+            if !self.edge_ok(cur.source, &e, rel, &row, state)? {
                 continue;
             }
             let tgt_id = if e.from == cur.id && rel.direction != Direction::Incoming {
@@ -403,7 +403,7 @@ impl<'a> Matcher<'a> {
                 source: cur.source,
                 id: tgt_id,
             };
-            if !self.target_ok(tgt, &target_tags, target, row)? {
+            if !self.target_ok(tgt, &target_tags, target, &row)? {
                 continue;
             }
             let er = EdgeRef {
@@ -430,7 +430,7 @@ impl<'a> Matcher<'a> {
                 trail_nodes.push(tv.clone());
             }
             let cont = self.extend(
-                &r,
+                r,
                 pattern,
                 hop + 1,
                 &tv,
@@ -493,7 +493,7 @@ impl<'a> Matcher<'a> {
                 }
             }
             let cont = self.extend(
-                &r,
+                r,
                 pattern,
                 hop + 1,
                 &tv,

@@ -135,7 +135,7 @@ impl<'a> CollectPrefixPlan<'a> {
                 if !value.is_null() {
                     remaining -= 1;
                 }
-                acc.agg_states[0].push(value, 1);
+                acc.agg_states.push(0, value, 1);
             }
         }
         ex.cancel.check()?;

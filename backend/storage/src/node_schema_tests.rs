@@ -13,6 +13,8 @@ struct Schema {
     kinds: BTreeMap<u8, (String, Vec<(String, String)>)>,
     /// value tag -> (its name, the encodings after the tag byte).
     values: BTreeMap<u8, (String, Vec<String>)>,
+    /// tag -> the node format that introduced its kind.
+    formats: BTreeMap<u8, u8>,
     strings: Vec<String>,
     /// node id -> the record.
     golden: BTreeMap<u32, Vec<u8>>,
@@ -26,6 +28,7 @@ fn parse(text: &str) -> Schema {
     let mut schema = Schema {
         kinds: BTreeMap::new(),
         values: BTreeMap::new(),
+        formats: BTreeMap::new(),
         strings: Vec::new(),
         golden: BTreeMap::new(),
     };
@@ -68,6 +71,13 @@ fn parse(text: &str) -> Schema {
                     .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
                     .collect();
                 assert!(schema.golden.insert(id, bytes).is_none());
+            }
+            Some("format") => {
+                let version: u8 = words.next().unwrap().parse().unwrap();
+                let (first, last) = words.next().unwrap().split_once('-').unwrap();
+                for tag in first.parse::<u8>().unwrap()..=last.parse().unwrap() {
+                    assert!(schema.formats.insert(tag, version).is_none());
+                }
             }
             // What the generator reads and the record does not hold: model class names, carried fields.
             Some("model") | Some("carried") => {}
@@ -817,6 +827,95 @@ fn the_importer_writes_the_records_the_schema_defines() {
         assert_eq!(describe(&node, &imported), wanted, "node {id}");
     }
     drop(loaded);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn every_kind_has_the_node_format_the_schema_gives_it() {
+    let schema = schema();
+    assert_eq!(
+        schema.formats.keys().copied().collect::<Vec<u8>>(),
+        (0..TAG_COUNT as u8).collect::<Vec<u8>>(),
+        "every tag is on one `format` line"
+    );
+    for (tag, format) in &schema.formats {
+        assert_eq!(NODE_FORMAT_BY_TAG[*tag as usize], *format, "tag {tag}");
+    }
+    // Format 3 is what every released reader accepts: a graph of the kinds they know keeps it.
+    assert_eq!(BASE_NODE_FORMAT, 3);
+    assert_eq!(schema.formats[&0], BASE_NODE_FORMAT);
+    assert_eq!(NEWEST_NODE_FORMAT, *schema.formats.values().max().unwrap());
+    assert_eq!(node_format_of([]), BASE_NODE_FORMAT);
+    for (tag, format) in &schema.formats {
+        assert_eq!(node_format_of([0, *tag]), *format, "tag {tag}");
+    }
+    assert_eq!(node_format_of(0..TAG_COUNT as u8), NEWEST_NODE_FORMAT);
+}
+
+/// A two-node graph as the importer writes it, unsealed so a test can stand in for another writer.
+fn imported_graph(name: &str) -> std::path::PathBuf {
+    let graph = serde_json::json!({"version": 1, "methods": [], "edges": [], "nodes": [
+        {"id": 0, "kind": "IntConstant", "value": 7},
+        {"id": 1, "kind": "StringConstant", "value": "seven"},
+    ]});
+    let dir = std::env::temp_dir().join(format!("graphite-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    crate::interchange::import_json(graph.to_string().as_bytes(), &dir).unwrap();
+    std::fs::remove_file(dir.join(crate::manifest::FILE_NAME)).unwrap();
+    dir
+}
+
+#[test]
+fn the_importer_names_the_format_of_the_kinds_it_wrote_and_a_newer_one_is_refused() {
+    let dir = imported_graph("node-format");
+    let path = dir.join("graph.nodedata");
+    let mut data = std::fs::read(&path).unwrap();
+    assert_eq!(data[3], BASE_NODE_FORMAT, "a graph of the first kinds");
+    assert_eq!(crate::Graph::load(&dir).unwrap().node_count(), 2);
+    // What a writer that knows a later kind names when the graph holds one.
+    data[3] = NEWEST_NODE_FORMAT + 1;
+    std::fs::write(&path, &data).unwrap();
+    let refused = crate::Graph::load(&dir).err().unwrap().to_string();
+    assert_eq!(
+        refused,
+        format!(
+            "unsupported format version {} in graph.nodedata",
+            NEWEST_NODE_FORMAT + 1
+        )
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn nodes_of_a_kind_the_reader_does_not_know_are_refused_not_skipped() {
+    let dir = imported_graph("unknown-kind");
+    let path = dir.join("graph.typeindex");
+    let original = std::fs::read(&path).unwrap();
+    let entry = |tag: usize| 8 + tag * 13;
+    assert_eq!(
+        original[entry(TAG_LONG_CONSTANT as usize)],
+        TAG_LONG_CONSTANT
+    );
+
+    // A newer writer lists every kind it knows; one it holds no node of takes nothing away.
+    let mut empty = original.clone();
+    empty[entry(TAG_LONG_CONSTANT as usize)] = 200;
+    std::fs::write(&path, &empty).unwrap();
+    let graph = crate::Graph::load(&dir).unwrap();
+    assert_eq!(graph.ids_by_tag(TAG_INT_CONSTANT), &[0]);
+    assert_eq!(graph.ids_by_tag(TAG_STRING_CONSTANT), &[1]);
+    drop(graph);
+
+    // The same list with a node in it: before, the node vanished from every scan and count.
+    let mut held = original.clone();
+    held[entry(TAG_INT_CONSTANT as usize)] = 200;
+    std::fs::write(&path, &held).unwrap();
+    let refused = crate::Graph::load(&dir).err().unwrap().to_string();
+    assert_eq!(
+        refused,
+        "corrupt graph: graph.typeindex lists 1 nodes of tag 200, a kind this reader does not know; \
+         the graph was written by a newer producer"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

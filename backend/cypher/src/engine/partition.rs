@@ -43,7 +43,7 @@
 
 use super::fastpath::{raw_string_field, read_string_field, StringField};
 use super::matching::{rel_type_matches, resolve_node_class, MergedWalk, NodeClass};
-use super::pipeline::{add_provenance, add_provenance_id, Row};
+use super::pipeline::{add_provenance, add_provenance_id, Row, INTERNAL_PROVENANCE_KEY};
 use super::scan::ScanPlan;
 use super::Executor;
 use crate::ast::{BinOp, Clause, Direction, Expr, Literal, Pattern, ReturnItem};
@@ -1175,6 +1175,7 @@ impl PartitionPlan {
             (0..TAG_COUNT as u8).map(tag_columns).collect();
         // Per source: (first id, weight) per partition, keyed by (tag, column ids).
         let mut parts: Vec<Parts> = (0..ex.sources.len()).map(|_| IndexMap::new()).collect();
+        let mut paired = Vec::new();
         let note = |source: usize, tag: u8, id: u32, parts: &mut Vec<Parts>| -> CypherResult<()> {
             let graph: &Graph = &ex.sources[source].graph;
             let masked = |mask: u8| -> CypherResult<Vec<StrId>> {
@@ -1262,12 +1263,9 @@ impl PartitionPlan {
                             &columns[*tag as usize],
                             &mut polled,
                         )? {
-                            // Allocate the general key once per pair, not per node.
-                            parts[si].extend(
-                                counts
-                                    .into_iter()
-                                    .map(|(ids, part)| ((*tag, ids.to_vec(), KeySet::Fixed), part)),
-                            );
+                            // Each pair has a nonempty key and cannot merge across sources.
+                            // Keep its insertion order without rehashing into the general map.
+                            paired.push((si, counts));
                             continue;
                         }
                     }
@@ -1346,8 +1344,41 @@ impl PartitionPlan {
         // A whole type, or a key set, met again in a later graph: the row it joined,
         // or `None` when the WHERE dropped it.
         let mut shared: HashMap<(u8, KeySet), Option<usize>> = HashMap::new();
+        let mut paired = paired.into_iter().peekable();
         for (si, per_source) in parts.into_iter().enumerate() {
             let source = si as SourceIdx;
+            let pairs = paired.next_if(|(index, _)| *index == si);
+            // Every pair represents only this source. Share its singleton
+            // list until a later aggregation adds another id via Arc::make_mut.
+            let share_ids = ex.cross && pairs.is_some();
+            let mut singleton = None;
+            let mut partition_row = |id, weight| {
+                let mut row = Row::with_capacity(3);
+                let node = Value::Node(NodeRef { source, id });
+                if share_ids {
+                    let ids = singleton.get_or_insert_with(|| {
+                        Value::list(vec![Value::Str(ex.sources[si].id.clone())])
+                    });
+                    row.insert(INTERNAL_PROVENANCE_KEY.to_string(), ids.clone());
+                    row.insert(variable.to_string(), node);
+                } else {
+                    bind(ex, &mut row, variable, node);
+                }
+                if weight != 1 {
+                    row.insert(INTERNAL_WEIGHT_KEY.to_string(), Value::Int(weight));
+                }
+                row
+            };
+            // Pair scans have no WHERE and cover the entire source. Emit only
+            // after all scans so cancellation and scan errors keep their order.
+            if let Some((_, counts)) = pairs {
+                debug_assert!(per_source.is_empty() && self.where_clause.is_none());
+                for (id, weight) in counts.into_values() {
+                    ex.tick()?;
+                    out.push(partition_row(id, weight));
+                }
+                continue;
+            }
             // Partitions in the order the walk first meets them: the pushdown's, or
             // the matcher's, which the group-by then meets in the same order.
             for ((tag, ids, keys), (id, weight)) in per_source {
@@ -1361,11 +1392,7 @@ impl PartitionPlan {
                         continue;
                     }
                 }
-                let mut row = Row::with_capacity(3);
-                bind(ex, &mut row, variable, Value::Node(NodeRef { source, id }));
-                if weight != 1 {
-                    row.insert(INTERNAL_WEIGHT_KEY.to_string(), Value::Int(weight));
-                }
+                let row = partition_row(id, weight);
                 let kept = verified || self.keep(ev, &row)?;
                 if mergeable {
                     shared.insert((tag, keys), kept.then_some(out.len()));
@@ -1823,7 +1850,6 @@ fn sweep_edges(
 
 #[cfg(test)]
 mod tests {
-    use super::super::pipeline::INTERNAL_PROVENANCE_KEY;
     use super::*;
     use crate::engine::{QueryResult, Source};
     use graphite_storage::node::{TAG_CALL_SITE_NODE, TAG_LOCAL_VARIABLE};
@@ -3037,6 +3063,46 @@ mod tests {
                 );
             }
         }
+        // Detach just the row receiving an additional source. Repeated
+        // provenance must leave the original shared list intact.
+        let mut rows = rows;
+        fn provenance(row: &Row) -> &Arc<Vec<Value>> {
+            let Value::List(ids) = &row[INTERNAL_PROVENANCE_KEY] else {
+                panic!("missing source list")
+            };
+            ids
+        }
+        assert!(Arc::ptr_eq(provenance(&rows[0]), provenance(&rows[1])));
+        assert!(Arc::ptr_eq(provenance(&rows[3]), provenance(&rows[4])));
+        assert!(!Arc::ptr_eq(provenance(&rows[0]), provenance(&rows[3])));
+        add_provenance_id(&mut rows[3], "b".into());
+        assert!(Arc::ptr_eq(provenance(&rows[3]), provenance(&rows[4])));
+        add_provenance_id(&mut rows[3], "a".into());
+        assert!(!Arc::ptr_eq(provenance(&rows[3]), provenance(&rows[4])));
+        assert_eq!(QueryResult::graph_ids(&rows[3]), ["a", "b"]);
+        assert_eq!(QueryResult::graph_ids(&rows[4]), ["b"]);
+        assert_eq!(QueryResult::graph_ids(&rows[0]), ["a"]);
+        assert_eq!(row_weight(&rows[3]), 2);
+        assert_eq!(
+            rows[3].keys().map(String::as_str).collect::<Vec<_>>(),
+            [INTERNAL_PROVENANCE_KEY, "n", INTERNAL_WEIGHT_KEY]
+        );
+        let local = Executor::new(
+            vec![Source {
+                id: "g".into(),
+                graph: graph.clone(),
+            }],
+            false,
+        );
+        let (local_plan, _) = PartitionPlan::build(&local, &clauses).unwrap();
+        let local_rows = local_plan
+            .rows(&local, &Evaluator::new(&local, &local.params))
+            .unwrap();
+        assert_eq!(local_rows.len(), 3);
+        assert!(local_rows
+            .iter()
+            .all(|r| !r.contains_key(INTERNAL_PROVENANCE_KEY)));
+        assert_eq!(row_weight(&local_rows[0]), 2);
         let actual = ex.execute(query, None).unwrap();
         assert_eq!(actual.columns, ["c", "t", "k"]);
         assert_eq!(actual.rows.len(), 3);

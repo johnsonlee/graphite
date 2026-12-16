@@ -706,7 +706,17 @@ MATCH (c:CallSite {caller_class: 'com.acme.Checkout'})
 RETURN c.callee_class, c.callee_name, analysisStatus(c) AS status, dispatchGap(c) AS gap
 ```
 
-`analysisStatus(x)` 接受 `Method` 或 `CallSite`（取其被调方法），返回 `ANALYZED`、`EXCLUDED_BY_SCOPE`、`EXTERNAL`、`UNKNOWN_MEMBER` 等状态；`dispatchGap(c)` 说明函数值调用为何没有完全解析。没有完整性证据的图返回 `null`，`GET /api/capabilities` 的 `facts.completeness` 会说明这一点，客户端不会把 `null` 误读为"完整"。JVM 和 JavaScript 构建都会记录这份证据：对 JavaScript，被调方在产物中解析不到方法体的调用标为 `DISPATCH_UNRESOLVED`，无法解析的产物文件记为 `RESOLUTION_FAILED`。Apple 构建暂不记录。
+`analysisStatus(x)` 接受 `Method` 或 `CallSite`（取其被调方法），返回 `ANALYZED`、`EXCLUDED_BY_SCOPE`、`EXTERNAL`、`UNKNOWN_MEMBER` 等状态；`dispatchGap(c)` 说明函数值调用为何没有完全解析。没有完整性证据的图返回 `null`，`GET /api/capabilities` 的 `facts.completeness` 会说明这一点，客户端不会把 `null` 误读为"完整"。JVM 和 JavaScript 构建都会记录这份证据：对 JavaScript，被调方在产物中解析不到方法体的调用标为 `DISPATCH_UNRESOLVED`，无法解析的产物文件记为 `RESOLUTION_FAILED`。Swift 和 Objective-C 构建记录来自[编译器索引](docs/analysis-completeness.md#the-apple-frontend)的证据。
+
+在 Graphite 方言中，用 `facts(namespace, name, version)` 查询指定的事实族。以下示例返回每个选中图所记录的分析范围。
+
+```cypher
+UNWIND facts('graphite', 'analysis-scope', 1) AS g
+RETURN g.graphId, g.coverage, g.records
+```
+
+`COMPLETE` 表示记录覆盖该事实族声明的范围，`UNKNOWN` 表示覆盖范围未经证实，`ABSENT` 表示图中没有该事实族。
+参见[事实清单格式](docs/webgraph-storage.md#the-fact-inventory-metadata-version-4)和[共享定义](backend/storage/schema/fact-definitions.txt)。
 
 ## 查询服务：分页、层级与能力
 

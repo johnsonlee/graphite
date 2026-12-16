@@ -23,6 +23,7 @@ internal val scalarFunctions: Map<String, CypherScalarFunction> =
         "id" to { args, _ -> entityId(args[0]) },
         "elementid" to { args, _ -> elementId(args[0]) },
         "qualifiedid" to { args, _ -> elementId(args[0]) },
+        "factkey" to { args, _ -> factKey(args) },
         "graphid" to { args, _ -> graphId(args[0]) },
         "analysisstatus" to { args, _ -> analysisStatusValue(args[0], null) },
         "dispatchgap" to { args, _ -> dispatchGapValue(args[0], null) },

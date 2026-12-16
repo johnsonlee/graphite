@@ -149,8 +149,12 @@ jobs:
     # against the generated codecs, which spill, save and read it; and each language reads
     # the graph the other wrote. A codec the generator does not write, or a string it does
     # not collect, fails here in the language that missed it.
-    - name: Schema evolution rehearsal (one field, generated codecs in both languages, each reads the other's graph)
-      run: python3 backend/storage/schema/rehearse-evolution.py --jvm
+    # Then the version boundary: an existing kind is promoted to a node format of its own, the
+    # evolved importer writes that format only for a graph that holds the kind, and the binary
+    # built above, which does not know the format, answers the graph without the kind row for
+    # row and refuses the graph with it instead of skipping records.
+    - name: Schema evolution rehearsal (one field, generated codecs in both languages, each reads the other's graph; a newer node format is refused)
+      run: python3 backend/storage/schema/rehearse-evolution.py --jvm --old-reader=target/release/graphite
 
     # `graphite build` is the Rust CLI driving the JVM frontend (graphite.jar), found
     # here through GRAPHITE_FRONTEND_JVM as the Homebrew wrapper sets it.

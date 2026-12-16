@@ -27,7 +27,8 @@ internal class StringTable private constructor(
     private val list: FrontCodedStringList,
     private val indexMap: Map<String, Int>?,
     contentIdentity: ByteArray?,
-    serializedDigest: Lazy<ByteArray>?
+    serializedDigest: Lazy<ByteArray>?,
+    private val scan: ScanStrings? = null
 ) {
 
     /** SHA-256 of the serialized file, available when the table was built or loaded for a shared-string type table. */
@@ -72,7 +73,26 @@ internal class StringTable private constructor(
     /**
      * Returns the string at the given [index].
      */
-    fun get(index: Int): String = list.get(index).toString()
+    fun get(index: Int): String = scan?.get(index) ?: list.get(index).toString()
+
+    /** A private view for one iterator. Never store it on the graph or the reusable sequence. */
+    internal fun forScan(): StringTable =
+        StringTable(list, indexMap, persistedContentIdentity, serializedIdentity, ScanStrings(list))
+
+    private class ScanStrings(private val source: FrontCodedStringList) {
+        private val ids = IntArray(SCAN_SIZE)
+        private val values = arrayOfNulls<String>(SCAN_SIZE)
+
+        fun get(index: Int): String {
+            val slot = index and (SCAN_SIZE - 1)
+            val value = values[slot]
+            if (value != null && ids[slot] == index) return value
+            val decoded = source.get(index).toString()
+            ids[slot] = index
+            values[slot] = decoded
+            return decoded
+        }
+    }
 
     /** Decodes into a reusable buffer for allocation-sensitive table scans. */
     internal fun get(index: Int, target: MutableString) = list.get(index, target)
@@ -95,6 +115,7 @@ internal class StringTable private constructor(
 
     companion object {
 
+        private const val SCAN_SIZE = 256
         private const val DIGEST_ALGORITHM = "SHA-256"
         private const val FILE_NAME = "graph.strings"
         internal const val CONTENT_IDENTITY_FILE_NAME = "graph.strings.identity"

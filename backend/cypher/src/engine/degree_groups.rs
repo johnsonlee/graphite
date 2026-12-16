@@ -96,8 +96,6 @@ impl<'a> DegreeGroups<'a> {
         {
             return None;
         }
-        #[cfg(test)]
-        HITS.with(|hits| hits.set(hits.get() + 1));
         Some(Self {
             variable,
             graph_expr: &graph.expr,
@@ -133,6 +131,27 @@ impl<'a> DegreeGroups<'a> {
         Ok(true)
     }
 
+    fn histogram(
+        self,
+        ex: &Executor,
+        ev: &Evaluator,
+        items: &[ReturnItem],
+        order: Option<&[OrderItem]>,
+    ) -> CypherResult<(Vec<String>, Vec<Row>)> {
+        // Finish all counts and poll at the same positions as finish(), before
+        // RETURN planning or evaluation. Only provenance survives consume().
+        let mut finished = Vec::with_capacity(self.groups.len());
+        for (index, (node, group)) in self.groups.into_iter().enumerate() {
+            if index & 1023 == 0 {
+                ex.cancel.check()?;
+            }
+            let count = group.count.finish();
+            let ids = group.provenance.into_values().next();
+            finished.push((group.graph, node, count, ids));
+        }
+        project_node_counts(ex, ev, self.columns, finished, items, order)
+    }
+
     pub(super) fn finish(self, ex: &Executor) -> CypherResult<(Vec<String>, Vec<Row>)> {
         let mut rows = Vec::with_capacity(self.groups.len());
         for (index, (node, group)) in self.groups.into_iter().enumerate() {
@@ -155,10 +174,69 @@ impl<'a> DegreeGroups<'a> {
     }
 }
 
+// Only an adjacent histogram may borrow degree rows. Every other tail
+// still receives the materialized WITH, including DISTINCT and filters.
+pub(super) fn try_histogram(
+    ex: &Executor,
+    matcher: &Matcher,
+    ev: &Evaluator,
+    seeds: &[Row],
+    patterns: &[Pattern],
+    shape: &FusedShape,
+    tail: &[Clause],
+) -> CypherResult<Option<(Vec<String>, Vec<Row>)>> {
+    let [Clause::Return {
+        distinct: false,
+        items: Some(items),
+    }, rest @ ..] = tail
+    else {
+        return Ok(None);
+    };
+    let [graph, degree, count] = items.as_slice() else {
+        return Ok(None);
+    };
+    let (Expr::Variable(g), Expr::Variable(d), Expr::CountStar) =
+        (&graph.expr, &degree.expr, &count.expr)
+    else {
+        return Ok(None);
+    };
+    let Some(input) = shape.items.as_deref() else {
+        return Ok(None);
+    };
+    let Some(mut groups) = DegreeGroups::build(ex, input, shape, patterns, seeds) else {
+        return Ok(None);
+    };
+    if g != &groups.columns[0] || d != &groups.columns[2] || has_unknown_label(patterns) {
+        return Ok(None);
+    }
+    #[cfg(test)]
+    HISTOGRAMS.with(|hits| hits.set(hits.get() + 1));
+    let scan = super::super::scan::ScanPlan::build(patterns, None);
+    let hop = if scan.is_none() {
+        super::super::hop::HopPlan::build(patterns, None)
+    } else {
+        None
+    };
+    ex.stream_match(
+        matcher,
+        ev,
+        &seeds[0],
+        patterns,
+        None,
+        &scan,
+        &hop,
+        &mut |row| groups.consume(ev, row),
+    )?;
+    groups
+        .histogram(ex, ev, items, next_order_by(rest))
+        .map(Some)
+}
+
 #[cfg(test)]
 thread_local! {
     static DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static HISTOGRAMS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+
 }
 
 #[cfg(test)]

@@ -43,6 +43,7 @@ final class IRWriterTests: XCTestCase {
             case .classOrigins: return "classOrigins"
             case .enumValues: return "enumValues"
             case .artifactDependencies: return "artifactDependencies"
+            case .facts: return "facts"
             case .trailer: return "trailer"
             }
         }
@@ -64,6 +65,59 @@ final class IRWriterTests: XCTestCase {
         XCTAssertEqual(trailer.stringCount, 6)
         XCTAssertEqual(writer.nodeCount, 2)
         XCTAssertEqual(writer.stringCount, 6)
+    }
+
+    /// An inventory travels in a stream whose header declared version 2, after the nodes it
+    /// refers to and before the trailer; a version-1 stream cannot be given one.
+    func testAFactInventoryNeedsTheExtendedSchemaAndIsWrittenBeforeTheTrailer() throws {
+        var inventory = GraphiteIRFactInventory()
+        inventory.contractVersion = 1
+        var family = GraphiteIRFactFamily()
+        family.identity.namespace = "probe"
+        family.identity.name = "site"
+        family.identity.version = 1
+        var role = GraphiteIRFactRole()
+        role.name = "node"
+        role.type = .node
+        family.roles = [role]
+        inventory.families = [family]
+
+        let plain = temporaryFile()
+        defer { try? FileManager.default.removeItem(at: plain) }
+        let versionOne = try IRWriter(url: plain, header: GraphiteIRHeader())
+        XCTAssertThrowsError(try versionOne.setFacts(inventory)) { error in
+            XCTAssertEqual(error as? IRError, .factsNeedExtendedSchema(irSchemaVersion))
+            XCTAssertEqual("\(error)", "a fact inventory needs IR schema version 2; the header declared 1")
+        }
+        try versionOne.finish()
+        let withoutFacts = try IRStream.chunks(of: try Data(contentsOf: plain))
+        XCTAssertEqual(withoutFacts.count, 2)
+        XCTAssertEqual(withoutFacts[0].header.schemaVersion, irSchemaVersion)
+
+        let url = temporaryFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var header = GraphiteIRHeader()
+        header.schemaVersion = irExtendedSchemaVersion
+        let writer = try IRWriter(url: url, header: header)
+        var constant = GraphiteIRStringConstant()
+        constant.value = writer.intern("x")
+        try writer.addNode(.stringConstant(constant))
+        try writer.setFacts(inventory)
+        // One inventory per stream: a second is refused, not put in the first one's place.
+        var other = inventory
+        other.families[0].identity.name = "other"
+        XCTAssertThrowsError(try writer.setFacts(other)) { XCTAssertEqual($0 as? IRError, .factsAlreadySet) }
+        try writer.finish()
+        // After the trailer nothing more can be written, and saying so beats dropping it.
+        XCTAssertThrowsError(try writer.setFacts(inventory)) { XCTAssertEqual($0 as? IRError, .factsAfterFinish) }
+        let chunks = try IRStream.chunks(of: try Data(contentsOf: url))
+        XCTAssertEqual(chunks.filter { if case .facts? = $0.chunk { return true } else { return false } }.count, 1)
+        XCTAssertEqual(chunks[0].header.schemaVersion, irExtendedSchemaVersion)
+        guard case .facts(let written)? = chunks[chunks.count - 2].chunk else {
+            return XCTFail("the inventory is the chunk before the trailer")
+        }
+        XCTAssertEqual(written, inventory)
+        guard case .trailer? = chunks.last?.chunk else { return XCTFail("the trailer is last") }
     }
 
     func testLargeBatchesAreSplitAndStringsFlushedFirst() throws {

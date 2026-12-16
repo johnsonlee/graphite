@@ -4,6 +4,7 @@ import io.johnsonlee.graphite.core.AnnotationNode
 import io.johnsonlee.graphite.core.BooleanConstant
 import io.johnsonlee.graphite.core.CallEdge
 import io.johnsonlee.graphite.core.CallSiteNode
+import io.johnsonlee.graphite.core.ClassConstant
 import io.johnsonlee.graphite.core.ComparisonOp
 import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.ControlFlowKind
@@ -29,12 +30,17 @@ import io.johnsonlee.graphite.core.StringConstant
 import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.core.TypeEdge
 import io.johnsonlee.graphite.core.TypeRelation
+import io.johnsonlee.graphite.graph.DefaultGraph
+import io.johnsonlee.graphite.graph.FullGraphBuilder
 import io.johnsonlee.graphite.graph.MethodPattern
 import io.johnsonlee.graphite.ir.v1.BranchComparison
 import io.johnsonlee.graphite.ir.v1.CallSite
 import io.johnsonlee.graphite.ir.v1.Chunk
 import io.johnsonlee.graphite.ir.v1.Edge
 import io.johnsonlee.graphite.ir.v1.EdgeBatch
+import io.johnsonlee.graphite.ir.v1.FactCoverage
+import io.johnsonlee.graphite.ir.v1.FactFamily
+import io.johnsonlee.graphite.ir.v1.FactInventory
 import io.johnsonlee.graphite.ir.v1.Frontend
 import io.johnsonlee.graphite.ir.v1.Header
 import io.johnsonlee.graphite.ir.v1.LocalVariable as IrLocalVariable
@@ -249,9 +255,36 @@ class IrReaderTest {
     fun `a stream must start with a header of the known version and name a language`() {
         assertEquals("IR stream is empty", failure(ByteArray(0)))
         assertTrue(failure(IrStream().header().bytes(withHeaderFirst = false)).contains("does not start with a header"))
-        assertTrue(failure(IrStream().header(version = 2).bytes()).contains("schema version 2 is not 1"))
+        assertTrue(failure(IrStream().header(version = 3).bytes()).contains("schema version 3 is not 1 or 2"))
         assertTrue(failure(IrStream().header().header().bytes()).contains("two headers"))
         assertTrue(failure(IrStream().header(language = "").bytes()).contains("names no language"))
+    }
+
+    @Test
+    fun `version two preserves a class literal and the exact call-site ordinal and origin`() {
+        fun stream(version: Int): ByteArray {
+            val ir = IrStream().header(version = version)
+            val literal = ir.str("Lsample/Payload;")
+            val caller = ir.method("sample.Caller", "run")
+            val callee = ir.method("sample.Payload", "use")
+            ir.node(0) { setClassConstant(io.johnsonlee.graphite.ir.v1.ClassConstant.newBuilder().setValue(literal)) }
+            ir.node(1) { setCallSite(CallSite.newBuilder().setCaller(caller).setCallee(callee).setOrdinal(0)) }
+            ir.node(2) {
+                setCallSite(CallSite.newBuilder().setCaller(caller).setCallee(callee).setOrdinal(-1).setOrigin(1).addArguments(0))
+            }
+            return ir.bytes()
+        }
+
+        val (graph, _) = read(stream(IR_EXTENDED_SCHEMA_VERSION))
+        assertEquals(ClassConstant(NodeId(1), "Lsample/Payload;"), graph.node(NodeId(1)))
+        val original = graph.node(NodeId(2)) as CallSiteNode
+        val derived = graph.node(NodeId(3)) as CallSiteNode
+        assertEquals(0, original.ordinal)
+        assertNull(original.origin)
+        assertEquals(-1, derived.ordinal)
+        assertEquals(NodeId(2), derived.origin)
+        assertEquals(listOf(NodeId(1)), derived.arguments)
+        assertTrue(failure(stream(IR_SCHEMA_VERSION)).contains("require schema version 2"))
     }
 
     @Test
@@ -385,6 +418,48 @@ class IrReaderTest {
                         .addRelations(TypeRelationEntry.newBuilder().setSubtype(relation.type("A")).setSupertype(relation.type("B"))))
                 .build())
         assertTrue(failure(relation.bytes()).contains("type relation has no kind"))
+    }
+
+    @Test
+    fun `relation-only IR preserves kinds nested type arguments and multiplicity`() {
+        val legacy = read(relationStream().bytes()).first
+        val family = FactInventories.storedFamilies(legacy).single()
+        assertEquals(IR_TYPE_RELATION_IDENTITY, family.identity)
+        assertEquals(FactCoverage.FACT_COVERAGE_UNKNOWN, family.coverage)
+        val expectedParent = listOf("app.Base", listOf(listOf("app.Nested", listOf(listOf("app.T", emptyList<Any>())))))
+        val rows = FactInventories.rows(family, "g")
+        assertEquals(listOf("EXTENDS", "IMPLEMENTS", "EXTENDS"), rows.map { it["kind"] })
+        assertTrue(rows.all { it["supertype"] == expectedParent })
+        assertEquals(listOf(TypeDescriptor("app.Base", listOf(TypeDescriptor("app.Nested", listOf(TypeDescriptor("app.T")))))),
+            legacy.supertypes(TypeDescriptor("app.Child")).toList())
+
+        val delegated = object : FullGraphBuilder by DefaultGraph.Builder() {}
+        val delegatedGraph = IrReader(delegated).read(relationStream().bytes().inputStream()).first
+        assertEquals(legacy.supertypes(TypeDescriptor("app.Child")).toList(),
+            delegatedGraph.supertypes(TypeDescriptor("app.Child")).toList())
+        assertTrue(FactInventories.storedFamilies(delegatedGraph).isEmpty())
+
+        val other = FactFamily.newBuilder()
+            .setIdentity(IR_TYPE_RELATION_IDENTITY.toBuilder().setName("another-family"))
+            .addRoles(IR_TYPE_RELATION_ROLES.first())
+            .build()
+        fun withFamilies(relationFacts: FactFamily) = relationStream(IR_EXTENDED_SCHEMA_VERSION).chunk(
+            Chunk.newBuilder().setFacts(FactInventory.newBuilder().setContractVersion(FACT_CONTRACT_VERSION)
+                .addFamilies(other).addFamilies(relationFacts)).build()).bytes()
+        assertEquals(listOf(other, family), FactInventories.storedFamilies(read(withFamilies(family)).first))
+        assertTrue(failure(withFamilies(family.toBuilder().clearRecords().build())).contains("contradict"))
+    }
+
+    private fun relationStream(version: Int = IR_SCHEMA_VERSION): IrStream = IrStream().header(version = version).also { ir ->
+        val relation = TypeRelationEntry.newBuilder()
+            .setSubtype(ir.type("app.Child"))
+            .setSupertype(ir.type("app.Base", ir.type("app.Nested", ir.type("app.T"))))
+            .setRelation(io.johnsonlee.graphite.ir.v1.TypeRelation.EXTENDS)
+            .build()
+        ir.chunk(Chunk.newBuilder().setTypeRelations(TypeRelationBatch.newBuilder()
+            .addRelations(relation)
+            .addRelations(relation.toBuilder().setRelation(io.johnsonlee.graphite.ir.v1.TypeRelation.IMPLEMENTS))
+            .addRelations(relation)).build())
     }
 
     @Test

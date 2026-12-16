@@ -8,6 +8,7 @@ import io.johnsonlee.graphite.core.TypeDescriptor
 import java.io.DataInput
 import java.io.DataOutputStream
 import java.io.EOFException
+import java.io.InputStream
 
 /** Collect all unique strings from metadata. */
 internal fun collectGraphMetadataStrings(metadata: GraphMetadata, dest: MutableSet<String>) {
@@ -68,7 +69,8 @@ internal fun collectGraphMetadataStrings(metadata: GraphMetadata, dest: MutableS
 }
 
 internal fun writeGraphMetadata(metadata: GraphMetadata, dos: DataOutputStream, strings: StringTable) {
-    NodeSerializer.writeHeader(dos, NodeSerializer.MAGIC_METADATA)
+    // Format 4 only for a metadata that holds a fact inventory: without one the file is what it always was.
+    dos.writeInt(NodeSerializer.MAGIC_METADATA or metadataFormat(metadata.factInventory))
     // Methods
     dos.writeInt(metadata.methods.size)
     for ((_, md) in metadata.methods) {
@@ -142,6 +144,8 @@ internal fun writeGraphMetadata(metadata: GraphMetadata, dos: DataOutputStream, 
         dos.writeInt(bs.falseBranchNodeIds.size)
         for (id in bs.falseBranchNodeIds) dos.writeInt(id)
     }
+
+    writeFactInventory(dos, metadata.factInventory)
 }
 
 /**
@@ -200,6 +204,7 @@ internal fun readGraphMetadataOptionalSections(dis: DataInput, strings: StringTa
             }
     }
     return metadata.copy(branchDefinitionDigest = digest, syntheticIdentities = identities, callSiteOrdinalDigest = ordinalBinding)
+        .also { it.factInventory = metadata.factInventory }
 }
 
 private fun readTrailerDigest(dis: DataInput): ByteArray? =
@@ -348,7 +353,61 @@ internal fun readGraphMetadata(dis: DataInput, strings: StringTable): GraphMetad
             BranchScopeData(condId, method, comparison, trueIds, falseIds)
         }
 
-    return GraphMetadata(methods, supertypes, subtypes, enumValues, classOrigins, artifactDependencies, memberAnnotations, branchScopes)
+    // A format-4 metadata holds its inventory here. It is not an optional section: a length that is no length, or bytes
+    // that end early, fail the load instead of reading as "no inventory".
+    val factInventory =
+        if (formatVersion >= NodeSerializer.FACT_INVENTORY_METADATA_VERSION) readFactInventory(dis) else null
+
+    return GraphMetadata(
+        methods,
+        supertypes,
+        subtypes,
+        enumValues,
+        classOrigins,
+        artifactDependencies,
+        memberAnnotations,
+        branchScopes).also { it.factInventory = factInventory }
+}
+
+/**
+ * The inventory's bytes. A format-4 metadata holds one and it is not empty. Its declared length is held to what the stream
+ * still has before anything is allocated, so a length the file does not bear out is an integrity failure and never an array
+ * of that size; there is no other limit on an inventory. Bytes that end early are an integrity failure too, never "no
+ * inventory".
+ */
+private fun readFactInventory(dis: DataInput): ByteArray {
+    // The loaders read the metadata from a file stream, whose remaining extent is known.
+    val stream =
+        dis as? InputStream ?: throw GraphIntegrityException("graph.metadata: a fact inventory is read from a stream of known extent")
+    val bytes =
+        try {
+            val length = dis.readInt()
+            if (length < 1 || length > stream.available()) null else ByteArray(length).also(dis::readFully)
+        } catch (_: EOFException) {
+            null
+        }
+    return bytes
+        ?: throw GraphIntegrityException(
+            "graph.metadata: format ${NodeSerializer.FACT_INVENTORY_METADATA_VERSION} without a whole fact inventory: " +
+                "it is empty, cut short or longer than the file")
+}
+
+/** The format a metadata is written as: 4 only when it holds a fact inventory, which is then not empty. */
+private fun metadataFormat(inventory: ByteArray?): Int {
+    // A graph either holds an inventory or holds none: an empty one is neither, and is refused here as it is on load.
+    require(inventory == null || inventory.isNotEmpty()) { "An empty fact inventory cannot be saved" }
+    return if (inventory == null) NodeSerializer.FORMAT_VERSION else NodeSerializer.FACT_INVENTORY_METADATA_VERSION
+}
+
+/**
+ * The fact inventory, last of the fixed sections: the optional sections follow it, and the ordinal binding stays the file's
+ * tail. The bytes are written as the graph carries them; nothing here reads them.
+ */
+private fun writeFactInventory(dos: DataOutputStream, inventory: ByteArray?) {
+    if (inventory != null) {
+        dos.writeInt(inventory.size)
+        dos.write(inventory)
+    }
 }
 
 internal fun readGraphMetadataMethodCount(dis: DataInput): Int {

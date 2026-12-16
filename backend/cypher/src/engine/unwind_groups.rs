@@ -215,7 +215,7 @@ impl<'a> PairPlan<'a> {
                             Some(expr) => ev.eval(expr, &row)?,
                             None => star_input(agg, &row),
                         };
-                        acc.agg_states[at].push(value, 1);
+                        acc.agg_states.push(at, value, 1);
                     }
                     merge_provenance(&mut acc.first_row, &row);
                 }

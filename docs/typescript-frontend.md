@@ -185,12 +185,22 @@ Default expressions not reached by a resolved call remain visible as possible
 argument flow for external entry points and callbacks; no source invocation is
 invented for them.
 
-For resolved calls, `CallSite.arguments` records effective values after the
-parameter prologue, rather than the original JavaScript argument list. This is
-dataflow normalization, not an executable source rewrite: `f()` and `f(1)` can
-enter `function f(x = 1)` with the same parameter value but different
-`arguments.length`. Original argument arity and the special `arguments` object's
-runtime behavior are not modeled.
+For resolved calls, `CallSite.arguments` continues to record the effective
+values after the parameter prologue. The `javascript:call-arguments@1` fact
+family records the call reference and the ordered argument observations.
+`explicit_arguments` holds the supplied value nodes in order when arity is
+known, including expansions of literal array spreads. An empty list records
+zero supplied arguments. An absent field signals an unknown arity, such as an
+unresolved spread. `effective_arguments` is present for a resolved declaration
+and holds its existing parameter flow. For `function f(x = 1)`, both `f()`
+and `f(undefined)` can produce the same effective value, with zero and one
+explicit arguments respectively. The special `arguments` object's runtime
+behavior remains outside this analysis.
+
+The frontend sends these facts in the existing JSON interchange with version
+2. The importer uses the shared fact inventory definition and persists the
+same inventory format as Graph IR imports. With no observations the frontend
+continues to write version 1.
 
 A reassigned formal parameter has a separate mutable binding. Property stores
 and loads share a location for a resolved receiver binding and key, including

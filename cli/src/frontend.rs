@@ -156,8 +156,9 @@ impl Frontend {
 /// The frontends this CLI knows, in `frontend list` order.
 pub const LANGS: [Lang; 3] = [Lang::Jvm, Lang::Js, Lang::Apple];
 
-/// The IR schema versions this CLI's `import` reads (`ir/graphite_ir.proto`).
-pub const IR_SCHEMAS: [u64; 1] = [1];
+/// The IR schema versions this CLI's `import` reads (`ir/graphite_ir.proto`): 1, and 2, the
+/// version of a stream that carries a fact inventory, a class constant or a call site's ordinal.
+pub const IR_SCHEMAS: [u64; 2] = [1, 2];
 
 pub fn locate(env: &Env, lang: Lang) -> Option<Frontend> {
     match lang {
@@ -1148,8 +1149,11 @@ mod tests {
         assert!(d["version"].is_null());
 
         assert!(ir_schema_supported(&own).is_ok());
-        let err = ir_schema_supported(&json!({"ir_schema": [2]})).unwrap_err();
-        assert!(err.contains("writes IR schema [2]"), "{err}");
+        // A frontend that writes version 1 or 2, as the Apple frontend does, is read.
+        assert!(ir_schema_supported(&json!({"ir_schema": [1, 2]})).is_ok());
+        assert!(ir_schema_supported(&json!({"ir_schema": [2]})).is_ok());
+        let err = ir_schema_supported(&json!({"ir_schema": [3]})).unwrap_err();
+        assert!(err.contains("writes IR schema [3]"), "{err}");
         assert!(ir_schema_supported(&json!({})).is_err());
     }
 
