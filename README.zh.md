@@ -272,7 +272,7 @@ graphite serve --graph myapp:myapp.graphite
 
 目录中存在 `Package.swift` 时优先按 Swift 包处理；否则选择唯一的直接子目录 `.xcworkspace`，没有工作区时再选择唯一的 `.xcodeproj`。有多个候选时须显式指定。Xcode 项目只有一个共享 scheme 时自动选择，否则须提供 `--scheme`。构建会启用编译器索引并关闭代码签名。CLI 自动完成 Apple 前端的 Graph IR 生成和 JVM 导入；显式复用索引的方式见 [iOS 应用建图指南](docs/ios-app-build.md)。
 
-图包含类型、继承／协议关系、方法签名、属性、枚举、调用点，以及支持的 Swift 字面量参数。Objective-C 的类型、方法、属性和跨语言调用也会进入图。对于支持的 Swift 函数体，直接作为调用参数使用的、词法绑定明确的形参会产生 `ASSIGN` 和 `PARAMETER_PASS` 边；显式返回直接调用且双方签名确认有返回值时，会产生 `RETURN_VALUE` 边。局部变量赋值、字段流、完整的跨过程传播和 Objective-C 表达式字面量仍不支持。类型补全使用轻量源码解析器，不是完整预处理器；依赖宏或分散在条件分支中的签名仍可能未知。
+图包含类型、继承／协议关系、方法签名、属性、枚举、调用点，以及支持的 Swift 字面量参数。若类型方法与实例方法的所属类型、名称、参数类型和返回类型都相同，图中会为类型方法添加 `static ` 前缀，例如 `static ping(_:)`。其他方法名保持不变。Objective-C 的类型、方法、属性和跨语言调用也会进入图。对于支持的 Swift 函数体，直接作为调用参数使用的、词法绑定明确的形参会产生 `ASSIGN` 和 `PARAMETER_PASS` 边；显式返回直接调用且双方签名确认有返回值时，会产生 `RETURN_VALUE` 边。局部变量赋值、字段流、完整的跨过程传播和 Objective-C 表达式字面量仍不支持。类型补全使用轻量源码解析器，不是完整预处理器；依赖宏或分散在条件分支中的签名仍可能未知。
 
 可通过 `--resource-bundle` 显式选择已构建的 `.app`／`.appex`，提取支持的 `Info.plist` 和本地化 `.strings` 值。不支持的值会产生部分图状态，不会推断资源到代码的查找边。详情见 [资源清单及限制](docs/ios-app-build.md#inventory-a-selected-built-applications-resources)和 [Apple 前端验证报告](docs/apple-frontend-validation.md)。
 
