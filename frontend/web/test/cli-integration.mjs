@@ -198,6 +198,20 @@ try {
     ['unknown','<dynamic>',true,true],
   ]);
 
+  {
+    const bindings = path.join(dir, 'bindings.js'), saved = path.join(dir, 'bindings.graphite');
+    fs.writeFileSync(bindings, 'function f({x=source()}) { consume(x); } f({}); const {y=fallback()}={}; send(y);');
+    run(['build', '--lang', 'js', bindings, '-o', saved]);
+    run(['verify', saved]);
+    const flow = run(['query', saved,
+      "MATCH (a:CallSite)-[:DATAFLOW]->(:LocalVariable)-[:DATAFLOW]->(b:CallSite) RETURN a.callee_name AS source, b.callee_name AS sink, dispatchGap(a) AS gap ORDER BY source",
+      '--format', 'json']);
+    assert.deepEqual(JSON.parse(flow.stdout).rows, [
+      { source: 'fallback', sink: 'send', gap: 'DISPATCH_UNRESOLVED' },
+      { source: 'source', sink: 'consume', gap: 'DISPATCH_UNRESOLVED' },
+    ]);
+  }
+
   const short = path.join(dir, 'shorthand'), shorthand = path.join(dir, 'shorthand.graphite');
   fs.mkdirSync(short);
   fs.writeFileSync(path.join(short, 'lib.mjs'), 'export const exported = "imported";');

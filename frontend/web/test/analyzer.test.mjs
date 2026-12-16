@@ -287,6 +287,55 @@ function flowsTo(g, from, to) {
   return false;
 }
 
+test('destructuring defaults keep object, array and nested initializer calls in their lexical scopes', t => {
+  const g = analyze(fixture(t, { 'bindings.js': [
+    'function f({x = source()}, [a = arraySource()]) { sinkX(x); sinkA(a); }',
+    'f({}, []);',
+    'const {y = fallback()} = {}; sinkY(y);',
+    'const [b = arrayFallback()] = [undefined]; sinkB(b);',
+    'function outer({nested: [z = inner()] = group()}) { sinkZ(z); }',
+    'outer({});',
+    'const [{key: alias = renamed()} = obj()] = []; sinkAlias(alias);',
+  ].join('\n') }));
+  const sites = calls(g);
+  const expected = [
+    ['source', 'sinkX', 'f', 1], ['arraySource', 'sinkA', 'f', 1],
+    ['fallback', 'sinkY', '<module>', 3], ['arrayFallback', 'sinkB', '<module>', 4],
+    ['inner', 'sinkZ', 'outer', 5], ['group', 'sinkZ', 'outer', 5],
+    ['renamed', 'sinkAlias', '<module>', 7], ['obj', 'sinkAlias', '<module>', 7],
+  ];
+  const names = [...new Set(expected.flatMap(([init, sink]) => [init, sink]))];
+  assert.deepEqual(sites.map(c => c.callee.name).sort(), [...names, 'f', 'outer'].sort());
+  const site = name => sites.find(c => c.callee.name === name);
+  assert.deepEqual(g.completeness.callSiteGaps.map(gap => [g.nodes[gap.id].callee.name, gap.gap]).sort(),
+    names.map(name => [name, 'DISPATCH_UNRESOLVED']).sort());
+  for (const [init, sink, caller, line] of expected) {
+    const call = site(init);
+    assert.equal(call.caller.name, caller);
+    assert.equal(call.line, line);
+    assert.ok(flowsTo(g, call.id, site(sink).arguments[0]), init);
+    assert.ok(flowsTo(g, call.id, site(sink).id), sink);
+  }
+  assert.ok(flowsTo(g, formal(g, 'f', 0).id, site('sinkX').id));
+  assert.ok(flowsTo(g, formal(g, 'f', 1).id, site('sinkA').id));
+  assert.ok(!flowsTo(g, site('source').id, site('sinkA').id));
+});
+
+test('destructuring defaults resolve later declarations and preserve caller inputs', t => {
+  const g = analyze(fixture(t, { 'bindings.js': [
+    'function f({x = later()}) { sink(x); }',
+    'f({ x: "supplied" }); f({});',
+    'function later() { return "fallback"; }',
+  ].join('\n') }));
+  const [later] = calls(g).filter(c => c.callee.name === 'later');
+  assert.equal(calls(g).filter(c => c.callee.name === 'later').length, 1);
+  assert.ok(!g.completeness.callSiteGaps.some(gap => gap.id === later.id));
+  const sink = calls(g).find(c => c.callee.name === 'sink');
+  assert.ok(flowsTo(g, later.id, sink.id));
+  assert.ok(flowsTo(g, g.nodes.find(n => n.value === 'supplied').id, sink.id));
+  assert.ok(edge(g, g.nodes.find(n => n.kind === 'Return' && n.method.name === 'later').id, later.id, 'RETURN_VALUE'));
+});
+
 test('an explicitly written property and its alias retain supplied and default alternatives', async t => {
   const root = fixture(t, { 'main.mjs': `
 function pick(a=42) { return a; }

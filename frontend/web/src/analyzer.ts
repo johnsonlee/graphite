@@ -209,6 +209,7 @@ class Analyzer {
   private constants = new Map<string, number>();
   private properties = new Map<string, number>();
   private readSlots = new Map<number, number>();
+  private bindingTargets = new Map<ts.BindingElement, number>();
   private fieldBindings = new Map<number, number>();
   private instanceReceivers = new WeakMap<ts.Node, number>();
   private otherReceivers = new WeakMap<ts.Node, number>();
@@ -501,6 +502,8 @@ class Analyzer {
         const local = ts.isIdentifier(element.name) ? this.local(element.name, context) :
           this.node('LocalVariable', { name: element.name.getText(), varType: this.type(element), method: context.method });
         this.edge(source, local, 'ASSIGN');
+        // The aggregate and the fallback are both possible sources of this element.
+        if (element.initializer) this.bindingTargets.set(element, local);
         this.bind(element.name, local, context);
       }
     }
@@ -1007,6 +1010,9 @@ class Analyzer {
           else this.bind(declaration.name, iterable, context);
         });
       } else this.assign(n.initializer, iterable, context, undefined, kind);
+    } else if (ts.isBindingElement(n) && n.initializer) {
+      const target = this.bindingTargets.get(n);
+      if (target !== undefined) this.edge(this.value(n.initializer, context), target, 'ASSIGN');
     } else if (ts.isVariableDeclaration(n) && n.initializer) {
       const value = this.value(n.initializer, context);
       if (ts.isIdentifier(n.name)) this.edge(value, this.local(n.name, context), 'ASSIGN');
@@ -1034,6 +1040,11 @@ class Analyzer {
       visitTree(source, context, (n, parent) => this.register(n, parent));
     }
     for (const context of this.functions) {
+      // Parameter patterns live outside the body. Resolve their initializers only
+      // after registration so calls to later declarations see the correct target.
+      for (const parameter of context.declaration?.parameters ?? []) {
+        if (!ts.isIdentifier(parameter.name)) this.walk(parameter.name, context);
+      }
       if (ts.isExpression(context.body)) {
         if (context.returned !== undefined) this.edge(this.value(context.body, context), context.returned, 'RETURN_VALUE');
       }
