@@ -73,3 +73,61 @@ fn maintenance_work_counter_never_wraps_and_zero_budget_accepts_no_work() {
         u64::MAX
     );
 }
+
+const ITEMS: u64 = 4096;
+const COUNT: &str = "UNWIND $xs AS x RETURN count(*) AS total";
+
+fn prebound_list() -> Executor {
+    Executor::new(Vec::new(), false).with_params(
+        [(
+            "xs".into(),
+            Value::list(vec![Value::Int(7); ITEMS as usize]),
+        )]
+        .into(),
+    )
+}
+
+#[test]
+fn generic_unwind_charges_expansion_and_ungrouped_count_separately() {
+    // The first limit runs out while expanding. The second covers all of
+    // expansion and setup, but cannot also count the entire batch.
+    for budget in [ITEMS / 2, ITEMS + ITEMS / 2] {
+        let token = CancelToken::child_with_limits(CancelToken::new(), 60_000, budget);
+        let ex = prebound_list().with_cancel(token);
+        assert_eq!(
+            ex.execute(COUNT, None).unwrap_err(),
+            CypherError::BudgetExceeded(budget)
+        );
+    }
+}
+
+#[test]
+fn generic_unwind_polls_inside_both_loops_without_a_work_limit() {
+    // Trigger after each phase has begun, away from the 1024-tick poll boundary.
+    for trigger in [256, ITEMS + 256] {
+        let mut ex = prebound_list();
+        ex.cancel_at_tick = Some(trigger);
+        assert_eq!(ex.execute(COUNT, None).unwrap_err(), CypherError::Cancelled);
+        let ticks = ex.poll.load(Ordering::Relaxed);
+        assert!(
+            (trigger + 1..=trigger + 1024).contains(&ticks),
+            "{trigger}: {ticks}"
+        );
+    }
+}
+
+#[test]
+fn generic_unwind_counts_every_element_with_sufficient_or_unlimited_work() {
+    for token in [
+        CancelToken::new(),
+        CancelToken::child_with_limits(CancelToken::new(), 60_000, 3 * ITEMS),
+    ] {
+        let result = prebound_list()
+            .with_cancel(token)
+            .execute(COUNT, None)
+            .unwrap();
+        assert_eq!(result.columns, ["total"]);
+        assert_eq!(result.rows.len(), 1);
+        assert_eq!(result.rows[0]["total"].as_f64(), Some(ITEMS as f64));
+    }
+}
