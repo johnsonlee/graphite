@@ -74,7 +74,7 @@ internal class ClassDeclarationsEmitter(private val context: SootUpAdapter) {
                 bodies.processMethod(method)
                 visited?.add(method)
                 if (extractAnnotationsEnabled && sootClass is JavaSootClass && method is JavaSootMethod) {
-                    metadata.extractAnnotations(method.annotations, sootClass.type.fullyQualifiedName, method.name)
+                    metadata.extractAnnotations(method.annotations, sootClass.type.fullyQualifiedName, method.name, method)
                 }
             }
 
