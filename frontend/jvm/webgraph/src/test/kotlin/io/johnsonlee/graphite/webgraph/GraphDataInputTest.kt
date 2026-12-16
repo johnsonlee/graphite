@@ -1,7 +1,7 @@
 package io.johnsonlee.graphite.webgraph
 
 import java.io.ByteArrayOutputStream
-import java.io.DataInput
+import java.io.EOFException
 import java.io.DataOutputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
@@ -14,14 +14,26 @@ import kotlin.test.assertTrue
 class GraphDataInputTest : GraphStoreTestFixture() {
 
     @Test
+    fun `readFully validates the destination before consuming any bytes`() {
+        val source = ByteBuffer.wrap(byteArrayOf(10, 20, 30))
+        val input = ByteBufferDataInput(source, 0)
+        assertEquals(10, input.readUnsignedByte())
+        val out = ByteArray(3)
+        for ((off, len) in listOf(-1 to 1, 0 to -1, 4 to 0, 2 to 2, 1 to Int.MAX_VALUE)) {
+            assertFailsWith<IndexOutOfBoundsException> { input.readFully(out, off, len) }
+        }
+        assertFailsWith<EOFException> { input.readFully(out) }
+        assertEquals(listOf(0, 0, 0), out.map { it.toInt() })
+        input.readFully(out, out.size, 0)
+        input.readFully(out, 1, 2)
+        assertEquals(listOf(0, 20, 30), out.map { it.toInt() })
+        assertEquals(0, source.position())
+    }
+
+    @Test
     fun `byte buffer data input reads primitives and counting output stream flush delegate correctly`() {
-        val byteBufferDataInputClass = Class.forName("io.johnsonlee.graphite.webgraph.ByteBufferDataInput")
-        val inputCtor =
-            byteBufferDataInputClass.getDeclaredConstructor(ByteBuffer::class.java, Int::class.javaPrimitiveType).apply {
-                isAccessible = true
-            }
         val source = ByteBuffer.wrap(byteArrayOf(0, 0, 0, 7, 1, 2, 3))
-        val input = inputCtor.newInstance(source, 0) as DataInput
+        val input = ByteBufferDataInput(source, 0)
 
         assertEquals(7, input.readInt())
         assertTrue(input.readBoolean())
@@ -29,14 +41,14 @@ class GraphDataInputTest : GraphStoreTestFixture() {
         val buffer = ByteArray(1)
         input.readFully(buffer)
         assertEquals(byteArrayOf(3).toList(), buffer.toList())
-        assertFailsWith<java.io.EOFException> { input.readByte() }
+        assertFailsWith<EOFException> { input.readByte() }
         assertEquals(0, source.position())
 
-        val offsetInput = inputCtor.newInstance(source, 4) as DataInput
+        val offsetInput = ByteBufferDataInput(source, 4)
         assertTrue(offsetInput.readBoolean())
         assertEquals(0, offsetInput.skipBytes(-1))
 
-        val skipInput = inputCtor.newInstance(ByteBuffer.wrap(byteArrayOf(1, 2, 3)), 0) as DataInput
+        val skipInput = ByteBufferDataInput(ByteBuffer.wrap(byteArrayOf(1, 2, 3)), 0)
         assertEquals(2, skipInput.skipBytes(2))
         assertEquals(3, skipInput.readUnsignedByte())
         assertEquals(0, skipInput.skipBytes(1))
@@ -48,7 +60,7 @@ class GraphDataInputTest : GraphStoreTestFixture() {
         primitives.putFloat(1.25f)
         primitives.putDouble(2.5)
         primitives.flip()
-        val primitiveInput = inputCtor.newInstance(primitives, 0) as DataInput
+        val primitiveInput = ByteBufferDataInput(primitives, 0)
         assertEquals(7, primitiveInput.readShort().toInt())
         assertEquals('g', primitiveInput.readChar())
         assertEquals(11L, primitiveInput.readLong())
@@ -57,7 +69,7 @@ class GraphDataInputTest : GraphStoreTestFixture() {
 
         val utfOut = ByteArrayOutputStream()
         DataOutputStream(utfOut).use { it.writeUTF("ok") }
-        val utfInput = inputCtor.newInstance(ByteBuffer.wrap(utfOut.toByteArray()), 0) as DataInput
+        val utfInput = ByteBufferDataInput(ByteBuffer.wrap(utfOut.toByteArray()), 0)
         assertEquals("ok", utfInput.readUTF())
         assertFailsWith<UnsupportedOperationException> { utfInput.readLine() }
 
@@ -70,13 +82,10 @@ class GraphDataInputTest : GraphStoreTestFixture() {
                     flushed += true
                 }
             }
-        val countingOutputStreamClass = Class.forName("io.johnsonlee.graphite.webgraph.CountingOutputStream")
-        val outputCtor = countingOutputStreamClass.getDeclaredConstructor(OutputStream::class.java).apply { isAccessible = true }
-        val output = outputCtor.newInstance(delegate) as OutputStream
+        val output = CountingOutputStream(delegate)
         output.write(byteArrayOf(1, 2, 3))
         output.flush()
-        val bytesWritten = countingOutputStreamClass.getDeclaredMethod("getBytesWritten").invoke(output) as Long
-        assertEquals(3L, bytesWritten)
+        assertEquals(3L, output.bytesWritten)
         assertEquals(listOf(true), flushed)
     }
 }

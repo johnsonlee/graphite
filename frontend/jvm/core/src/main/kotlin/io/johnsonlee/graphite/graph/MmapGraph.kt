@@ -11,12 +11,12 @@ import java.io.Closeable
 import java.io.DataInput
 import java.io.DataInputStream
 import java.io.EOFException
-import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
+import java.util.Objects
 
 private const val BYTE_MASK = 0xFF
 private const val USHORT_MASK = 0xFFFF
@@ -248,17 +248,6 @@ internal constructor(
         fun createMappedLongOffsetIndex(path: Path, entries: Int): WritableLongOffsetIndex = WritableLongOffsetIndex.create(path, entries)
     }
 
-    internal class ByteBufferInputStream(private val buf: ByteBuffer) : InputStream() {
-        override fun read(): Int = if (buf.hasRemaining()) buf.get().toInt() and BYTE_MASK else -1
-
-        override fun read(b: ByteArray, off: Int, len: Int): Int {
-            if (!buf.hasRemaining()) return -1
-            val n = minOf(len, buf.remaining())
-            buf.get(b, off, n)
-            return n
-        }
-    }
-
     private class ByteBufferDataInput(private val buf: ByteBuffer, var position: Int) : DataInput {
         fun hasRemaining(): Boolean = position < buf.limit()
 
@@ -267,6 +256,7 @@ internal constructor(
         }
 
         override fun readFully(bytes: ByteArray, off: Int, len: Int) {
+            Objects.checkFromIndexSize(off, len, bytes.size)
             requireRemaining(len)
             for (index in 0 until len) {
                 bytes[off + index] = buf.get(position + index)

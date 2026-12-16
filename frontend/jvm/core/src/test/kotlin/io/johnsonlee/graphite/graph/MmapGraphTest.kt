@@ -611,99 +611,34 @@ class MmapGraphTest {
         assertIs<CallEdge>(callEdges[0])
     }
 
-    // ========================================================================
-    // ByteBufferInputStream tests
-    // ========================================================================
-
     @Test
-    fun `ByteBufferInputStream read returns bytes as unsigned int`() {
-        val data = byteArrayOf(0x00, 0x7F, 0xFF.toByte(), 0x80.toByte())
-        val buf = ByteBuffer.wrap(data)
-        val stream = MmapGraph.ByteBufferInputStream(buf)
-
-        assertEquals(0x00, stream.read())
-        assertEquals(0x7F, stream.read())
-        assertEquals(0xFF, stream.read())
-        assertEquals(0x80, stream.read())
+    fun `readFully validates the destination before consuming any bytes`() {
+        val source = ByteBuffer.wrap(byteArrayOf(10, 20, 30))
+        val input = newByteBufferDataInput(source)
+        assertEquals(10, input.readUnsignedByte())
+        val out = ByteArray(3)
+        for ((off, len) in listOf(-1 to 1, 0 to -1, 4 to 0, 2 to 2, 1 to Int.MAX_VALUE)) {
+            assertFailsWith<IndexOutOfBoundsException> { input.readFully(out, off, len) }
+        }
+        assertFailsWith<EOFException> { input.readFully(out) }
+        assertEquals(listOf(0, 0, 0), out.map { it.toInt() })
+        input.readFully(out, out.size, 0)
+        input.readFully(out, 1, 2)
+        assertEquals(listOf(0, 20, 30), out.map { it.toInt() })
+        assertEquals(0, source.position())
     }
 
     @Test
-    fun `ByteBufferInputStream read returns -1 when buffer is exhausted`() {
-        val buf = ByteBuffer.wrap(byteArrayOf(42))
-        val stream = MmapGraph.ByteBufferInputStream(buf)
+    fun `mapped input reads unsigned bytes and rejects reads past the end`() {
+        val input = newByteBufferDataInput(ByteBuffer.wrap(byteArrayOf(0, 127, -1, -128)))
+        assertEquals(listOf(0, 127, 255, 128), List(4) { input.readUnsignedByte() })
+        assertFailsWith<EOFException> { input.readByte() }
+        assertFailsWith<EOFException> { input.readFully(ByteArray(1)) }
 
-        assertEquals(42, stream.read())
-        assertEquals(-1, stream.read())
-        assertEquals(-1, stream.read())  // repeated calls still return -1
-    }
-
-    @Test
-    fun `ByteBufferInputStream read returns -1 for empty buffer`() {
-        val buf = ByteBuffer.wrap(byteArrayOf())
-        val stream = MmapGraph.ByteBufferInputStream(buf)
-
-        assertEquals(-1, stream.read())
-    }
-
-    @Test
-    fun `ByteBufferInputStream bulk read fills array`() {
-        val data = byteArrayOf(1, 2, 3, 4, 5)
-        val buf = ByteBuffer.wrap(data)
-        val stream = MmapGraph.ByteBufferInputStream(buf)
-
-        val out = ByteArray(5)
-        val n = stream.read(out, 0, 5)
-        assertEquals(5, n)
-        assertTrue(data.contentEquals(out))
-    }
-
-    @Test
-    fun `ByteBufferInputStream bulk read with offset`() {
-        val data = byteArrayOf(10, 20, 30)
-        val buf = ByteBuffer.wrap(data)
-        val stream = MmapGraph.ByteBufferInputStream(buf)
-
-        val out = ByteArray(5)
-        val n = stream.read(out, 1, 3)
-        assertEquals(3, n)
-        assertEquals(0, out[0])
-        assertEquals(10, out[1])
-        assertEquals(20, out[2])
-        assertEquals(30, out[3])
-        assertEquals(0, out[4])
-    }
-
-    @Test
-    fun `ByteBufferInputStream bulk read returns fewer bytes when buffer has less than requested`() {
-        val data = byteArrayOf(1, 2, 3)
-        val buf = ByteBuffer.wrap(data)
-        val stream = MmapGraph.ByteBufferInputStream(buf)
-
-        val out = ByteArray(10)
-        val n = stream.read(out, 0, 10)
-        assertEquals(3, n)
-        assertEquals(1, out[0])
-        assertEquals(2, out[1])
-        assertEquals(3, out[2])
-    }
-
-    @Test
-    fun `ByteBufferInputStream bulk read returns -1 when buffer is exhausted`() {
-        val buf = ByteBuffer.wrap(byteArrayOf(1))
-        val stream = MmapGraph.ByteBufferInputStream(buf)
-
-        val out = ByteArray(5)
-        assertEquals(1, stream.read(out, 0, 5))  // reads the 1 byte
-        assertEquals(-1, stream.read(out, 0, 5))  // buffer exhausted
-    }
-
-    @Test
-    fun `ByteBufferInputStream bulk read returns -1 for empty buffer`() {
-        val buf = ByteBuffer.wrap(byteArrayOf())
-        val stream = MmapGraph.ByteBufferInputStream(buf)
-
-        val out = ByteArray(5)
-        assertEquals(-1, stream.read(out, 0, 5))
+        val empty = newByteBufferDataInput(ByteBuffer.allocate(0))
+        empty.readFully(ByteArray(0))
+        assertFailsWith<EOFException> { empty.readUnsignedByte() }
+        assertFailsWith<EOFException> { empty.readFully(ByteArray(1)) }
     }
 
     @Test
