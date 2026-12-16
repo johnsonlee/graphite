@@ -45,10 +45,15 @@ CARGO_DIRS = {
     "cli/": "graphite-cli",
     "tck/": "graphite-tck",
     "benchmark/src/": "graphite-benchmark",
+    "benchmark/tests/": "graphite-benchmark",
+    "benchmark/jvm/": "graphite-benchmark",
+    "benchmark/Cargo.toml": "graphite-benchmark",
+    "benchmark/complex_aggregation_queries.json": "graphite-benchmark",
+    "ir/graphite_facts.proto": "graphite-storage",
 }
 GRADLE_DEPENDENTS = {
     "core": ["ir", "sootup", "cypher", "webgraph", "query", "explore"],
-    "ir": ["query"],
+    "ir": ["cypher", "webgraph", "query"],
     "sootup": ["webgraph", "query", "explore"],
     "cypher": ["webgraph", "query", "explore"],
     "webgraph": ["query", "explore"],
@@ -88,7 +93,9 @@ def plan(paths, everything=False):
                 modules.add(module)
         if path.startswith("frontend/web/"):
             web = True
-        if path.startswith("benchmark/jvm/"):
+        if path.startswith("ir/") and path.endswith(".proto"):
+            modules.add("ir")
+        if path.startswith(("benchmark/jvm/", "backend/storage/fixtures/")):
             modules.add("webgraph")
     return closure(crates, CARGO_DEPENDENTS), closure(modules, GRADLE_DEPENDENTS), web
 

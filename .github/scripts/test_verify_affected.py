@@ -18,7 +18,7 @@ class AffectedPlanTest(unittest.TestCase):
         _, modules, _ = affected.plan(["frontend/jvm/cypher/src/main/kotlin/X.kt"])
         self.assertEqual({"cypher", "webgraph", "query", "explore"}, modules)
         _, modules, _ = affected.plan(["frontend/jvm/ir/src/main/kotlin/X.kt"])
-        self.assertEqual({"ir", "query", "explore"}, modules)
+        self.assertEqual({"ir", "cypher", "webgraph", "query", "explore"}, modules)
 
     def test_docs_need_nothing_and_build_files_need_everything(self):
         self.assertEqual((set(), set(), False), affected.plan(["docs/webgraph-storage.md", "README.md"]))
@@ -32,6 +32,23 @@ class AffectedPlanTest(unittest.TestCase):
         crates, modules, _ = affected.plan(["backend/storage/schema/node-records.txt"])
         self.assertIn("graphite-storage", crates)
         self.assertEqual(set(affected.GRADLE_DEPENDENTS), modules)
+
+    def test_proto_and_graph_fixtures_reach_their_consumers(self):
+        storage = affected.plan(["backend/storage/src/facts.rs"])[0]
+        readers = {"ir", "cypher", "webgraph", "query", "explore"}
+        self.assertEqual((storage, readers, False), affected.plan(["ir/graphite_facts.proto"]))
+        self.assertEqual((set(), readers, False), affected.plan(["ir/graphite_ir.proto"]))
+        self.assertEqual((storage, {"webgraph", "query", "explore"}, False),
+                         affected.plan(["backend/storage/fixtures/importer-graph/graph.metadata"]))
+
+    def test_benchmark_inputs_outside_src_also_rebuild_the_controller(self):
+        for path in ("benchmark/Cargo.toml", "benchmark/tests/phase_resources.rs",
+                     "benchmark/complex_aggregation_queries.json"):
+            with self.subTest(path=path):
+                self.assertEqual(({"graphite-benchmark"}, set(), False), affected.plan([path]))
+        self.assertEqual(({"graphite-benchmark"}, {"webgraph", "query", "explore"}, False),
+                         affected.plan(["benchmark/jvm/fork-resource-launcher.sh"]))
+        self.assertEqual((set(), set(), False), affected.plan(["benchmark/README.md"]))
 
     def test_all_checks_everything_even_with_no_changed_paths(self):
         crates, modules, web = affected.plan([], everything=True)
