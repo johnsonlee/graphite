@@ -7,6 +7,7 @@ import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.ControlFlowKind
 import io.johnsonlee.graphite.core.DataFlowEdge
 import io.johnsonlee.graphite.core.DataFlowKind
+import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.core.LocalVariable
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.core.ResourceEdge
@@ -14,6 +15,8 @@ import io.johnsonlee.graphite.core.ResourceRelation
 import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.core.TypeEdge
 import io.johnsonlee.graphite.core.TypeRelation
+import java.io.DataOutputStream
+import java.nio.ByteBuffer
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -42,54 +45,57 @@ internal class MmapCodecCompatibilityTest : MmapGraphBuilderTestSupport() {
             MmapGraphBuilder.deserializeNode(bytes, listOf(method)))
     }
 
+    private fun readEdge(from: Int, to: Int, payload: DataOutputStream.() -> Unit): Edge {
+        val record = bytes {
+            writeInt(from)
+            writeInt(to)
+            payload()
+        }
+        return MmapEdgeReader(ByteBuffer.wrap(record)).read(0L)
+    }
+
     @Test
-    fun `deserializeEdge supports every compact edge tag`() {
+    fun `MmapEdgeReader supports every compact edge tag`() {
         assertEquals(
             DataFlowEdge(NodeId(1), NodeId(2), DataFlowKind.RETURN_VALUE),
-            MmapGraphBuilder.deserializeEdge(
-                edgeInput(1, 2) {
-                    writeByte(MmapGraphBuilder.TAG_EDGE_DATAFLOW)
-                    writeByte(DataFlowKind.RETURN_VALUE.ordinal)
-                }))
+            readEdge(1, 2) {
+                writeByte(MmapGraphBuilder.TAG_EDGE_DATAFLOW)
+                writeByte(DataFlowKind.RETURN_VALUE.ordinal)
+            })
         assertEquals(
             CallEdge(NodeId(3), NodeId(4), isVirtual = true, isDynamic = true),
-            MmapGraphBuilder.deserializeEdge(
-                edgeInput(3, 4) {
-                    writeByte(MmapGraphBuilder.TAG_EDGE_CALL)
-                    writeByte(3)
-                }))
+            readEdge(3, 4) {
+                writeByte(MmapGraphBuilder.TAG_EDGE_CALL)
+                writeByte(3)
+            })
         assertEquals(
             TypeEdge(NodeId(5), NodeId(6), TypeRelation.IMPLEMENTS),
-            MmapGraphBuilder.deserializeEdge(
-                edgeInput(5, 6) {
-                    writeByte(MmapGraphBuilder.TAG_EDGE_TYPE)
-                    writeByte(TypeRelation.IMPLEMENTS.ordinal)
-                }))
+            readEdge(5, 6) {
+                writeByte(MmapGraphBuilder.TAG_EDGE_TYPE)
+                writeByte(TypeRelation.IMPLEMENTS.ordinal)
+            })
         assertEquals(
             ControlFlowEdge(NodeId(7), NodeId(8), ControlFlowKind.SEQUENTIAL),
-            MmapGraphBuilder.deserializeEdge(
-                edgeInput(7, 8) {
-                    writeByte(MmapGraphBuilder.TAG_EDGE_CONTROL_FLOW)
-                    writeByte(ControlFlowKind.SEQUENTIAL.ordinal)
-                    writeByte(0)
-                }))
+            readEdge(7, 8) {
+                writeByte(MmapGraphBuilder.TAG_EDGE_CONTROL_FLOW)
+                writeByte(ControlFlowKind.SEQUENTIAL.ordinal)
+                writeByte(0)
+            })
         assertEquals(
             ControlFlowEdge(NodeId(9), NodeId(10), ControlFlowKind.BRANCH_TRUE, BranchComparison(ComparisonOp.GT, NodeId(11))),
-            MmapGraphBuilder.deserializeEdge(
-                edgeInput(9, 10) {
-                    writeByte(MmapGraphBuilder.TAG_EDGE_CONTROL_FLOW)
-                    writeByte(ControlFlowKind.BRANCH_TRUE.ordinal)
-                    writeByte(1)
-                    writeByte(ComparisonOp.GT.ordinal)
-                    writeInt(11)
-                }))
+            readEdge(9, 10) {
+                writeByte(MmapGraphBuilder.TAG_EDGE_CONTROL_FLOW)
+                writeByte(ControlFlowKind.BRANCH_TRUE.ordinal)
+                writeByte(1)
+                writeByte(ComparisonOp.GT.ordinal)
+                writeInt(11)
+            })
         assertEquals(
             ResourceEdge(NodeId(12), NodeId(13), ResourceRelation.LOADS),
-            MmapGraphBuilder.deserializeEdge(
-                edgeInput(12, 13) {
-                    writeByte(MmapGraphBuilder.TAG_EDGE_RESOURCE)
-                    writeByte(ResourceRelation.LOADS.ordinal)
-                }))
+            readEdge(12, 13) {
+                writeByte(MmapGraphBuilder.TAG_EDGE_RESOURCE)
+                writeByte(ResourceRelation.LOADS.ordinal)
+            })
     }
 
     @Test
@@ -108,6 +114,6 @@ internal class MmapCodecCompatibilityTest : MmapGraphBuilderTestSupport() {
                 },
                 emptyList())
         }
-        assertFailsWith<IllegalStateException> { MmapGraphBuilder.deserializeEdge(edgeInput(1, 2) { writeByte(99) }) }
+        assertFailsWith<IllegalStateException> { readEdge(1, 2) { writeByte(99) } }
     }
 }

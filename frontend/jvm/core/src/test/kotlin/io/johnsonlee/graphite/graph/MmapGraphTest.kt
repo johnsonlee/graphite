@@ -289,9 +289,13 @@ class MmapGraphTest {
         graph.forEachOutgoingTarget(from.value, targets::add)
         assertEquals(listOf(1, 2, 3, 4, 5), targets)
 
-        graph.forEachOutgoingEdge(-1) { error("negative node id should not be visited") }
+        for (invalid in listOf(-1, 999, Int.MAX_VALUE)) {
+            assertEquals(emptyList(), graph.outgoing(NodeId(invalid)).toList())
+            assertEquals(emptyList(), graph.incoming(NodeId(invalid)).toList())
+            graph.forEachOutgoingEdge(invalid) { error("unexpected edge for node $invalid") }
+            graph.forEachOutgoingTarget(invalid) { error("unexpected target for node $invalid") }
+        }
         graph.forEachOutgoingEdge(resourceTarget.value) { error("node with no outgoing edge should not be visited") }
-        graph.forEachOutgoingTarget(999) { error("out-of-range node id should not be visited") }
     }
 
     // ========================================================================

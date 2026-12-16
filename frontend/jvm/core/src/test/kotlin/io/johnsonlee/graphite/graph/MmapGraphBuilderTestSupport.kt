@@ -132,10 +132,4 @@ internal abstract class MmapGraphBuilderTestSupport {
         }
 
     protected fun dataInput(writer: DataOutputStream.() -> Unit): DataInputStream = DataInputStream(ByteArrayInputStream(bytes(writer)))
-
-    protected fun edgeInput(from: Int, to: Int, writePayload: DataOutputStream.() -> Unit): DataInputStream = dataInput {
-        writeInt(from)
-        writeInt(to)
-        writePayload()
-    }
 }
