@@ -1,9 +1,11 @@
 package io.johnsonlee.graphite.webgraph
 
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
-import java.util.UUID
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 
 /**
  * Writes a graph directory as a whole or not at all.
@@ -13,14 +15,14 @@ import java.util.UUID
  *   truncating them in place left it, and the saved graph, with no nodes;
  * - no file of an earlier graph survives beside the new one (a `backward.*` transpose or a sidecar this writer does not know), so the
  *   writer no longer keeps a list of files to delete;
- * - a failed or interrupted save leaves the earlier graph, not a mixture.
+ * - a writer that exits leaves either the earlier or the new graph at the published name.
  *
  * A target that cannot be renamed (a mount point, a volume root) is refused rather than emptied and refilled: replacing its files one by
  * one would delete the earlier graph before the new one is complete, and a directory left half way would have no manifest and read as a
  * legacy graph, unchecked. Such a target keeps its earlier graph and the save asks for a directory below it.
  *
- * An existing target is replaced only when it is empty or holds nothing but graph files, so a mistaken output path never deletes a
- * directory of anything else.
+ * Replacement requires directory exchange support on macOS or Linux. A name lookup observes one generation.
+ * Readers opening several files across an exchange still need to coordinate with the writer for a consistent snapshot.
  */
 internal object GraphDirectoryPublication {
     private val GRAPH_FILE_PREFIXES = listOf("graph.", "forward.", "backward.")
@@ -30,60 +32,62 @@ internal object GraphDirectoryPublication {
         val target = dir.toAbsolutePath().normalize()
         val name = requireNotNull(target.fileName) { "Cannot save a graph as the file system root: $dir" }.toString()
         val parent = checkNotNull(target.parent)
-        if (Files.exists(target)) requireReplaceable(target)
         Files.createDirectories(parent)
+        val previous = snapshot(target)
         val stage = Files.createTempDirectory(parent, ".$name.saving-")
+        var published = false
         try {
             val result = write(stage)
-            swap(stage, target, parent.resolve(".$name.replaced-${UUID.randomUUID()}"))
+            require(previous == snapshot(target)) { "Target changed during save: $target" }
+            if (previous == null) Files.move(stage, target, StandardCopyOption.ATOMIC_MOVE) else swap(stage, target)
+            published = true
+            if (previous != null) {
+                // The stage now names someone else's generation. Only unlink entries we actually displaced.
+                require(previous == snapshot(stage)) { "Displaced directory changed, preserved at $stage" }
+                for (entry in previous.keys.reversed()) Files.delete(stage.resolve(entry))
+            }
             return result
         } finally {
-            deleteRecursively(stage)
+            if (!published) {
+                Files.walk(stage).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
+            }
         }
     }
 
     internal fun isGraphFile(name: String): Boolean = name == CONTAINER_METADATA || GRAPH_FILE_PREFIXES.any(name::startsWith)
 
-    private fun requireReplaceable(target: Path) {
-        require(Files.isDirectory(target)) { "${GraphStore.NOT_A_DIRECTORY_PREFIX} $target" }
-        val foreign =
-            Files.list(target).use { paths -> paths.map { it.fileName.toString() }.filter { !isGraphFile(it) }.sorted().toList() }
-        require(foreign.isEmpty()) {
-            "Refusing to replace $target: it holds files that are not part of a graph (${foreign.take(MAX_LISTED).joinToString()})"
+    private data class Entry(val key: Any?, val size: Long, val modified: FileTime)
+
+    private fun snapshot(target: Path): Map<Path, Entry>? {
+        if (Files.notExists(target, NOFOLLOW_LINKS)) return null
+        require(Files.isDirectory(target, NOFOLLOW_LINKS)) { "${GraphStore.NOT_A_DIRECTORY_PREFIX} $target" }
+        val entries = linkedMapOf<Path, Entry>()
+        Files.walk(target, 2).use { paths ->
+            paths.forEach { path ->
+                val name = target.relativize(path)
+                val attributes = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+                val allowed = when {
+                    path == target || name.toString() == CONTAINER_METADATA -> attributes.isDirectory
+                    name.nameCount == 1 -> attributes.isRegularFile && isGraphFile(name.toString())
+                    else -> attributes.isRegularFile && name == Path.of(CONTAINER_METADATA, "graphite.manifest")
+                }
+                require(allowed) { "Refusing to replace $target: it holds files that are not part of a graph ($name)" }
+                entries[name] = Entry(attributes.fileKey(), attributes.size(), attributes.lastModifiedTime())
+            }
         }
+        return entries
     }
 
-    internal fun swap(stage: Path, target: Path, aside: Path, move: (Path, Path) -> Unit = ::atomicMove) {
-        if (!Files.exists(target)) {
-            move(stage, target)
-            return
-        }
-        // Two renames: the earlier graph steps aside, the new one takes its name. A failure between them restores the earlier graph.
+    internal fun swap(stage: Path, target: Path, exchange: (Path, Path) -> Unit = DirectoryExchange::exchange) {
+        // Exchange the two names in one filesystem operation. The old graph now occupies the
+        // staging name and is removed by publish. Never fall back to a pair of renames.
         try {
-            move(target, aside)
+            exchange(target, stage)
         } catch (refused: java.io.IOException) {
             throw java.io.IOException(
-                "Cannot replace $target as a whole: it cannot be renamed (${refused.message}), and replacing its files one by one could " +
-                    "lose the earlier graph. It is unchanged; save into a directory below it instead.",
+                "Cannot replace $target as a whole: atomic directory exchange failed (${refused.message}). " +
+                    "It is unchanged; save into a directory below it instead.",
                 refused)
         }
-        try {
-            move(stage, target)
-        } catch (failure: java.io.IOException) {
-            move(aside, target)
-            throw failure
-        }
-        // A process that still maps the earlier graph keeps its open files; only the names go.
-        deleteRecursively(aside)
     }
-
-    private fun atomicMove(source: Path, target: Path) {
-        Files.move(source, target, StandardCopyOption.ATOMIC_MOVE)
-    }
-
-    private fun deleteRecursively(path: Path) {
-        if (Files.exists(path)) path.toFile().deleteRecursively()
-    }
-
-    private const val MAX_LISTED = 5
 }
