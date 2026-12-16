@@ -29,6 +29,7 @@ internal class GraphDirectoryContents private constructor(private val entries: M
     }
 
     companion object {
+        const val FOLD_REPORT = "graph.folds.json"
         private const val META = "META-INF"
         private const val CONTAINER = "META-INF/graphite.manifest"
 
@@ -38,18 +39,18 @@ internal class GraphDirectoryContents private constructor(private val entries: M
             "graph.resources", GraphStore.BRANCH_DEFINITIONS_FILE, LABEL_PREFIX_FILE, "graph.strings.identity",
             "graph.types", "graph.declared-keys", "graph.declared-presence", "graph.completeness",
             GraphStore.CALL_SITE_ORDINALS_FILE, GraphStore.CALL_SITE_STRING_INDEX_FILE, CALL_SITE_STRING_CONTENT_IDENTITY_FILE,
-            "graph.folds.json", "graph.folds.plan.json", "backward.graph", "backward.offsets", "backward.properties"
+            FOLD_REPORT, "backward.graph", "backward.offsets", "backward.properties"
         )
 
         private val transpose = setOf("backward.graph", "backward.offsets", BACKWARD_PROPERTIES)
         private val derived = transpose + setOf(NODE_INDEX_FILE, GraphStore.CALL_SITE_STRING_INDEX_FILE)
 
-        fun inspect(dir: Path): GraphDirectoryContents {
+        fun inspect(dir: Path, reports: GraphStore.FoldReports? = null): GraphDirectoryContents {
             val entries = snapshot(dir)
             if (entries.size > 1) {
                 require(entries.keys.containsAll(GraphManifest.REQUIRED_FILES)) { "Incomplete graph in $dir" }
                 try {
-                    checkFormat(dir, entries)
+                    checkFormat(dir, entries, reports)
                 } catch (failure: IOException) {
                     throw IllegalArgumentException("Unreadable graph in $dir", failure)
                 } catch (failure: GraphIntegrityException) {
@@ -59,17 +60,18 @@ internal class GraphDirectoryContents private constructor(private val entries: M
             return GraphDirectoryContents(entries)
         }
 
-        private fun checkFormat(dir: Path, entries: Map<String, Stamp>) {
+        private fun checkFormat(dir: Path, entries: Map<String, Stamp>, reports: GraphStore.FoldReports?) {
             // Legacy directories have no seal. Check both versioned headers without loading or creating any index.
             require(readGraphNodeDataHeader(dir).second >= 0) { "Invalid node count in $dir" }
             DataInputStream(Files.newInputStream(dir.resolve(GraphStore.METADATA_FILE))).use {
                 NodeSerializer.readHeader(it, NodeSerializer.MAGIC_METADATA)
             }
-            if (GraphManifest.FILE_NAME in entries) {
-                checkSealed(dir, entries, requireNotNull(GraphManifest.read(dir)))
-            } else {
-                checkDerived(dir, entries.keys.intersect(derived), null)
+            val manifest = GraphManifest.read(dir)
+            if (FOLD_REPORT in entries && manifest?.entries?.containsKey(FOLD_REPORT) != true) {
+                // Older CLI builds wrote the report after sealing. Only the producing frontend knows its schema.
+                requireNotNull(reports) { "Unlisted fold report in $dir" }.validatePrevious(dir.resolve(FOLD_REPORT))
             }
+            if (manifest != null) checkSealed(dir, entries, manifest) else checkDerived(dir, entries.keys.intersect(derived), null)
             if (META in entries) {
                 val lines = Files.readAllLines(dir.resolve(CONTAINER))
                 require(lines.firstOrNull() == GraphManifest.HEADER) { "Invalid container manifest in $dir" }
@@ -83,11 +85,14 @@ internal class GraphDirectoryContents private constructor(private val entries: M
         }
 
         private fun checkSealed(dir: Path, entries: Map<String, Stamp>, manifest: GraphManifest.Manifest) {
-            val extras = entries.keys - manifest.entries.keys - setOf("", META, CONTAINER, GraphManifest.FILE_NAME)
+            val extras = entries.keys - manifest.entries.keys - setOf("", META, CONTAINER, GraphManifest.FILE_NAME, FOLD_REPORT)
             require(derived.containsAll(extras)) { "Unlisted graph files in $dir: $extras" }
             checkDerived(dir, extras, manifest.digest)
             for ((name, entry) in manifest.entries) {
                 require(name in files && name in entries) { "Missing or unknown graph file: $name" }
+                if (name == FOLD_REPORT) {
+                    require(GraphManifest.describe(dir.resolve(name)) == entry) { "Fold report changed in $dir" }
+                }
                 if (entries.getValue(name).size != entry.size) {
                     // Re-saving repairs a branch sidecar with trailing bytes. Require its own format header first.
                     require(name == GraphStore.BRANCH_DEFINITIONS_FILE) { "Unexpected size for $name" }

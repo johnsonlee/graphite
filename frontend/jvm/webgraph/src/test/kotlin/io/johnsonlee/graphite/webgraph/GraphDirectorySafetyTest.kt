@@ -424,6 +424,30 @@ class GraphDirectorySafetyTest : GraphStoreTestFixture() {
     }
 
     @Test
+    fun `only the producer can identify a report written after the graph was sealed`() = inTemp { root ->
+        val dir = root.resolve("g")
+        GraphStore.save(buildTestGraph(), dir)
+        val report = Files.writeString(dir.resolve("graph.folds.json"), "private")
+        assertFailsWith<IllegalArgumentException> { GraphStore.save(buildTestGraph(), dir) }
+        assertEquals("private", Files.readString(report))
+        Files.writeString(report, "previous report")
+        val reports = object : GraphStore.FoldReports {
+            override val current = "new report"
+            override fun validatePrevious(path: Path) = assertEquals("previous report", Files.readString(path))
+        }
+        GraphStore.saveBuild(buildTestGraph(), dir, reports)
+        assertEquals("new report", Files.readString(report))
+        assertTrue(GraphManifest.seals(dir, "graph.folds.json"))
+        assertTrue(GraphStore.verify(dir).isEmpty())
+        Files.writeString(report, "user notes")
+        assertFailsWith<IllegalArgumentException> { GraphStore.save(buildTestGraph(), dir) }
+        assertEquals("user notes", Files.readString(report))
+        Files.writeString(report, "new report")
+        GraphStore.save(buildTestGraph(), dir)
+        assertFalse(Files.exists(report))
+    }
+
+    @Test
     fun `a directory holding anything but a graph is never replaced`() = inTemp { root ->
         val dir = root.resolve("mine")
         Files.createDirectories(dir)

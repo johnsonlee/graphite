@@ -24,12 +24,12 @@ import java.util.UUID
  * directory of anything else.
  */
 internal object GraphDirectoryPublication {
-    fun <T> publish(dir: Path, write: (Path) -> T): T {
+    fun <T> publish(dir: Path, reports: GraphStore.FoldReports? = null, write: (Path) -> T): T {
         val target = dir.toAbsolutePath().normalize()
         val name = requireNotNull(target.fileName) { "Cannot save a graph as the file system root: $dir" }.toString()
         val parent = checkNotNull(target.parent)
-        val previous = if (Files.notExists(target, NOFOLLOW_LINKS)) null else GraphDirectoryContents.inspect(target)
         Files.createDirectories(parent)
+        val previous = if (Files.notExists(target, NOFOLLOW_LINKS)) null else GraphDirectoryContents.inspect(target, reports)
         val stage = Files.createTempDirectory(parent, ".$name.saving-")
         try {
             val result = write(stage)

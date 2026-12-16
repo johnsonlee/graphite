@@ -206,7 +206,7 @@ object GraphManifest {
         return "$body@$SEAL ${sha256Hex(body.toByteArray(Charsets.UTF_8))}\n"
     }
 
-    private fun describe(path: Path): Entry {
+    internal fun describe(path: Path): Entry {
         val digest = MessageDigest.getInstance("SHA-256")
         var size = 0L
         Files.newInputStream(path).use { input ->

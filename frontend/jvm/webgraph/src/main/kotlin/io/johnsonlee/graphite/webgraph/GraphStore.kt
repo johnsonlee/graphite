@@ -572,6 +572,19 @@ object GraphStore {
         saveSealed(graph, dir, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION, portable)
     }
 
+    /** The frontend owns the format of its fold reports, including older reports written outside the graph seal. */
+    interface FoldReports {
+        val current: String?
+        fun validatePrevious(path: Path)
+    }
+
+    /** Publish a CLI build and its optional fold report together. Reject unrecognized reports left by older builds. */
+    fun saveBuild(graph: Graph, dir: Path, reports: FoldReports) =
+        saveSealed(
+            graph, dir, compressionThreads = 2, prepareCallSiteStringIndex = true, CURRENT_DECLARED_TYPE_VERSION,
+            reports = reports
+        )
+
     /** Explicit compatibility fixture path; ordinary saves always choose the current representation. */
     internal fun saveLegacyDeclaredTypesV3(graph: Graph, dir: Path, compressionThreads: Int = 2) =
         saveSealed(graph, dir, compressionThreads, prepareCallSiteStringIndex = false, SHARED_DECLARED_TYPE_VERSION)
@@ -586,15 +599,17 @@ object GraphStore {
         compressionThreads: Int,
         prepareCallSiteStringIndex: Boolean,
         declaredTypeVersion: Int,
-        importHeader: String? = null
+        importHeader: String? = null,
+        reports: FoldReports? = null
     ) {
         val factInventory = checkedFactInventory(graph)
         // What this save was given, else what the graph carries from the directory it was loaded from: an imported graph saved
         // again still says what it was imported from. A graph that was not imported has nothing to say.
         val header = importHeader ?: (graph as? ImportSourceCarrier)?.importHeader
         val attributes = if (header == null) emptyMap() else mapOf(GraphManifest.IMPORT_HEADER to header)
-        GraphDirectoryPublication.publish(dir) { stage ->
+        GraphDirectoryPublication.publish(dir, reports) { stage ->
             saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, declaredTypeVersion, factInventory)
+            reports?.current?.let { Files.writeString(stage.resolve(GraphDirectoryContents.FOLD_REPORT), it) }
             GraphManifest.write(stage, attributes)
         }
     }
