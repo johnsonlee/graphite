@@ -2521,6 +2521,11 @@ async fn run_fanout(
             more |= r.more;
             total_value += r.rows.len() + usize::from(r.more);
             for c in &r.columns {
+                if c == "graphId" {
+                    return Ok(cypher_request_error(
+                        "Fanout reserves 'graphId' for the source graph. Use a different projection alias.",
+                    ));
+                }
                 if !columns.contains(c) {
                     columns.push(c.clone());
                 }
@@ -2538,7 +2543,6 @@ async fn run_fanout(
                             row.get(c).map(|v| materialize(v, &ex)).unwrap_or(J::Null),
                         );
                     }
-                    obj.insert("graphId".into(), J::String(l.id.clone()));
                     J::Object(obj)
                 })
                 .collect();
@@ -2822,6 +2826,51 @@ mod tests {
             .await
             .unwrap();
         (status, serde_json::from_slice(&bytes).unwrap_or(J::Null))
+    }
+
+    #[tokio::test]
+    async fn fanout_reserves_graph_id_only_for_provenance() {
+        use tower::ServiceExt;
+
+        let (app, state, dir) = service_fixture();
+        state.registry.load("h", &dir, None).unwrap();
+        for (query, include_rows) in [
+            ("RETURN 'business-value' AS graphId", true),
+            ("RETURN null AS `graphId`", false),
+            ("RETURN 1 AS graphId LIMIT 0", true),
+            ("RETURN 'business-value' AS businessId", true),
+        ] {
+            let request = axum::http::Request::post("/api/cypher/graphs")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({
+                    "graphs":["g","h"], "mode":"fanout", "includeGraphRows":include_rows, "query":query
+                }).to_string())).unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: J = serde_json::from_slice(&bytes).unwrap();
+            if query.contains("businessId") {
+                assert_eq!(status, StatusCode::OK, "{body}");
+                assert_eq!(body["columns"], json!(["graphId", "businessId"]));
+                let rows =
+                    ["g", "h"].map(|id| json!({"graphId":id, "businessId":"business-value"}));
+                assert_eq!(body["rows"], json!(rows));
+                for (i, row) in rows.iter().enumerate() {
+                    assert_eq!(body["graphs"][i]["rows"], json!([row]));
+                }
+            } else {
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+                assert_eq!(body["code"], "cypher_query_failed");
+                assert!(body["error"].as_str().unwrap().contains("graphId"));
+                assert!(body.get("rows").is_none() && body.get("graphs").is_none());
+            }
+        }
+        let (status, body) = get_json(&app, "/api/cypher?query=RETURN%207%20AS%20graphId").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["rows"][0]["graphId"], 7);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

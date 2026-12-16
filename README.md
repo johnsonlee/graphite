@@ -1411,6 +1411,9 @@ graphs in `$metadata.graphIds`. To preserve independent per-graph execution, exp
 send `"mode":"fanout"`; only this mode accepts `perGraphLimit` and
 `includeGraphRows`. In both modes, `limit` caps the total response row count.
 
+Fanout reserves `graphId` for the source graph in each row. A query that returns
+that column gets HTTP 400. Use a different alias such as `AS businessId`.
+
 The MCP tools follow the same rule: omitting `graph_id` queries all graphs;
 providing `graph_id` selects exactly one graph. The exceptions are `node`,
 `outgoing` and `incoming`, whose node IDs are local to a graph: they require
