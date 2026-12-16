@@ -1,6 +1,9 @@
 import importlib.util
 from pathlib import Path
+import subprocess
+import tempfile
 import unittest
+from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location("verify_affected", Path(__file__).with_name("verify-affected.py"))
 affected = importlib.util.module_from_spec(SPEC)
@@ -42,10 +45,11 @@ class AffectedPlanTest(unittest.TestCase):
                          affected.plan(["backend/storage/fixtures/importer-graph/graph.metadata"]))
 
     def test_benchmark_inputs_outside_src_also_rebuild_the_controller(self):
-        for path in ("benchmark/Cargo.toml", "benchmark/tests/phase_resources.rs",
-                     "benchmark/complex_aggregation_queries.json"):
+        for path in ("benchmark/Cargo.toml", "benchmark/tests/phase_resources.rs"):
             with self.subTest(path=path):
                 self.assertEqual(({"graphite-benchmark"}, set(), False), affected.plan([path]))
+        self.assertEqual(({"graphite-benchmark", "graphite-cypher", "graphite-explore", "graphite-cli", "graphite-tck"},
+                          set(), False), affected.plan(["benchmark/complex_aggregation_queries.json"]))
         self.assertEqual(({"graphite-benchmark"}, {"webgraph", "query", "explore"}, False),
                          affected.plan(["benchmark/jvm/fork-resource-launcher.sh"]))
         self.assertEqual((set(), set(), False), affected.plan(["benchmark/README.md"]))
@@ -57,6 +61,24 @@ class AffectedPlanTest(unittest.TestCase):
         self.assertTrue(web)
         self.assertEqual([name for name, _ in affected.commands(crates, modules, web)], ["rust", "jvm", "web"])
         self.assertEqual(affected.plan([]), (set(), set(), False))
+
+    def test_renames_and_untracked_paths_keep_both_consumers_and_exact_names(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(affected, "ROOT", Path(directory)):
+            def git(*args):
+                subprocess.run(["git", *args], cwd=directory, check=True)
+
+            git("init", "-q")
+            old = Path("backend/storage/src/old name.rs")
+            new = Path("cli/src/new name.rs")
+            extra = Path("frontend/web/src/naïve file.ts")
+            for path in (old, new, extra):
+                (affected.ROOT / path).parent.mkdir(parents=True)
+            (affected.ROOT / old).write_text("fn example() {}")
+            git("add", ".")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
+            git("mv", str(old), str(new))
+            (affected.ROOT / extra).touch()
+            self.assertEqual(sorted(map(str, (old, new, extra))), affected.changed_files("HEAD"))
 
     def test_groups_run_rust_jvm_and_web_side_by_side(self):
         groups = affected.commands({"graphite-cli"}, {"query"}, True)
