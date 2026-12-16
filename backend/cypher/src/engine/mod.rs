@@ -1,5 +1,15 @@
 //! Query executor over one or more persisted graphs.
 
+// Dispatch evidence belongs to untimed correctness tests only.
+#[cfg(test)]
+mod path_tests;
+macro_rules! record_path {
+    ($path:expr) => {
+        #[cfg(test)]
+        crate::engine::path_tests::hit($path);
+    };
+}
+
 pub mod fastpath;
 pub mod hop;
 mod id_candidate;

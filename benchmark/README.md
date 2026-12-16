@@ -116,6 +116,10 @@ Use a delegated cgroup v2 on a stable Linux host for a complete construction rep
 
 ## Local saved-graph query diagnostics
 
+See the [query path matrix](query-paths/README.md) for per-case dispatch evidence and
+the separate `--workload mixed` real64 pilot combining fanout, traversal and skew
+with five control queries. Regenerate it when changing a catalog or physical path.
+
 `local-query` is a separate development command for an existing trusted real64
 manifest. It does not rebuild frontend graphs or change `run`, the required
 73-case gate, or its policy. Start with `--mode smoke`: it executes one complete
