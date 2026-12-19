@@ -299,7 +299,8 @@ internal object LargeCorpusBaselines {
         classCount = 33_128,
         nodeCount = 3_900_545,
         sourceEdgeCount = 4_510_016,
-        persistedEdgeCount = 4_353_588,
+        persistedEdgeCount = 4_407_617,
+        legacyArcCount = 4_353_588,
         methodCount = 317_985,
         callSiteCount = 1_006_172,
         maxPipelineMillis = 120_000
@@ -313,7 +314,8 @@ internal object LargeCorpusBaselines {
         classCount = 38_999,
         nodeCount = 5_992_153,
         sourceEdgeCount = 6_597_267,
-        persistedEdgeCount = 6_376_682,
+        persistedEdgeCount = 6_457_747,
+        legacyArcCount = 6_376_682,
         methodCount = 452_507,
         callSiteCount = 1_443_886,
         maxPipelineMillis = 180_000
@@ -327,7 +329,8 @@ internal object LargeCorpusBaselines {
         classCount = 24_941,
         nodeCount = 3_291_664,
         sourceEdgeCount = 3_906_617,
-        persistedEdgeCount = 3_785_858,
+        persistedEdgeCount = 3_840_026,
+        legacyArcCount = 3_785_858,
         methodCount = 264_628,
         callSiteCount = 922_876,
         maxPipelineMillis = 120_000

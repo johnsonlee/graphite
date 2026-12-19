@@ -437,7 +437,8 @@ internal class ForwardDataScratch {
         startOffset: Int,
         outputTargets: IntArray,
         outputLabels: ByteArray,
-        comparisonMap: MutableMap<Long, BranchComparison>
+        comparisonMap: MutableMap<Long, BranchComparison>,
+        parallel: ParallelEdges
     ): Int {
         if (edgeCount == 0) return 0
         Arrays.sort(edgeKeys, 0, edgeCount)
@@ -451,8 +452,13 @@ internal class ForwardDataScratch {
                 writeEdge(fromNode, groupTarget, chosenOrdinal, startOffset + emitted, outputTargets, outputLabels, comparisonMap)
                 emitted++
                 groupTarget = target
+                chosenOrdinal = ordinalFromSortKey(key)
+            } else {
+                val ordinal = ordinalFromSortKey(key)
+                if (edgeLabels[ordinal] != edgeLabels[chosenOrdinal] || edgeComparisons[ordinal] != edgeComparisons[chosenOrdinal]) {
+                    parallel.add(startOffset + emitted, edgeLabels[ordinal].toUByte().toInt(), edgeComparisons[ordinal])
+                }
             }
-            chosenOrdinal = ordinalFromSortKey(key)
         }
         writeEdge(fromNode, groupTarget, chosenOrdinal, startOffset + emitted, outputTargets, outputLabels, comparisonMap)
         return emitted + 1
@@ -644,7 +650,7 @@ object GraphStore {
         require(Files.isDirectory(dir)) { graphNotDirectoryMessage(dir) }
         val manifest = GraphManifest.checkSizes(dir)
         return when (mode) {
-            LoadMode.EAGER -> carrying(loadEagerGraph(dir), manifest)
+            LoadMode.EAGER -> carrying(loadEagerGraph(dir, manifest), manifest)
             LoadMode.MAPPED -> {
                 ensureGraphNodeIndex(dir)
                 loadMapped(dir)
@@ -652,7 +658,7 @@ object GraphStore {
             LoadMode.AUTO -> {
                 val (_, nodeCount) = readGraphNodeDataHeader(dir)
                 if (nodeCount < MAPPED_THRESHOLD) {
-                    carrying(loadEagerGraph(dir), manifest)
+                    carrying(loadEagerGraph(dir, manifest), manifest)
                 } else {
                     ensureGraphNodeIndex(dir)
                     loadMapped(dir)
@@ -688,7 +694,8 @@ object GraphStore {
             loadMappedGraph(
                 dir,
                 prepareCallSiteStringIndex = mappedCallSiteStringIndexPreparationEnabled(),
-                persistentCallSiteStringIndex = mappedCallSiteStringIndexPersistenceEnabled()),
+                persistentCallSiteStringIndex = mappedCallSiteStringIndexPersistenceEnabled(),
+                manifest = manifest),
             manifest)
     }
 
