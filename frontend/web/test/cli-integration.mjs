@@ -241,6 +241,28 @@ try {
   const flow = run(['query', entryGraph, "MATCH (s:StringConstant {value:'secret'})-[r:DATAFLOW]->(p:Parameter) WHERE r.kind='PARAMETER_PASS' RETURN p.method AS method, p.index AS i", '--format','json']);
   assert.deepEqual(JSON.parse(flow.stdout).rows, [{ method:'lib.js.save(any)', i:0 }]);
 
+  {
+    const defaults = path.join(dir, 'defaults.js'), saved = path.join(dir, 'defaults.graphite');
+    fs.writeFileSync(defaults, 'function f(flag,x,y=flag && (x="changed"),z=x) {} f(false,"initial");');
+    run(['build', '--lang', 'js', defaults, '-o', saved]);
+    run(['verify', saved]);
+    const flow = run(['query', saved,
+      "MATCH (s:StringConstant)-[r:DATAFLOW]->(p:Parameter) WHERE r.kind='PARAMETER_PASS' RETURN s.value AS value, p.index AS i ORDER BY i",
+      '--format', 'json']);
+    assert.deepEqual(JSON.parse(flow.stdout).rows, [{ value: 'initial', i: 1 }, { value: 'initial', i: 3 }]);
+  }
+
+  {
+    const source = path.join(dir, 'logical.js'), saved = path.join(dir, 'logical.graphite');
+    fs.writeFileSync(source, 'function f(flag,x,y=flag &&= (x="lost"),z=flag ||= (x="kept"),u=flag,v=x) {} f(false,"initial");');
+    run(['build', '--lang', 'js', source, '-o', saved]);
+    run(['verify', saved]);
+    const flow = run(['query', saved,
+      "MATCH (s:StringConstant)-[r:DATAFLOW]->(p:Parameter) WHERE r.kind='PARAMETER_PASS' RETURN s.value AS value, p.index AS i ORDER BY i",
+      '--format', 'json']);
+    assert.deepEqual(JSON.parse(flow.stdout).rows, [0,1,3,4,5].map(i => ({ value: 'kept', i })));
+  }
+
   const overflow = path.join(dir, 'overflow.mjs'), saved = path.join(dir, 'overflow.graphite');
   fs.writeFileSync(overflow, ['function take(x = -1e400) { return x; }','take(1e400);','take(-1e400);','take();'].join('\n'));
   run(['build', '--lang', 'js', overflow, '-o', saved]);

@@ -235,6 +235,7 @@ class Analyzer {
   private writeCache = new Map<ts.Symbol, UndefinedState | undefined>();
   private undefinedValues = new Set<number>();
   private argumentBindings = new Map<ts.Symbol, ArgumentValue>();
+  private skippedBranches = new Set<ts.Node>();
   private activeDefaults = new Set<ts.ParameterDeclaration>();
   private evaluatedDefaults = new Set<ts.ParameterDeclaration>();
   private normalizedGuards = new Set<ts.Node>();
@@ -794,12 +795,16 @@ class Analyzer {
     const write = symbol && this.writeEvidence(symbol);
     return write && write !== state ? 'maybe' : state;
   }
-  private possibleBindingEffects<T>(bindings: Map<ts.Symbol, ArgumentValue>, context: Context, n: ts.Node, evaluate: () => T): T {
+  private possibleBindingEffects<T>(bindings: Map<ts.Symbol, ArgumentValue>, context: Context, n: ts.Node, evaluate: () => T, otherwise?: () => void): T {
     const prior = this.argumentBindings;
     const branch = new Map(bindings);
     this.argumentBindings = branch;
     try {
       const result = evaluate();
+      // A ternary's other arm starts with the original bindings. Without an
+      // alternative, keep the original state as the path that skipped the write.
+      this.argumentBindings = bindings;
+      otherwise?.();
       for (const [symbol, possible] of branch) {
         const before = bindings.get(symbol);
         if (!before || before === possible) continue;
@@ -823,6 +828,8 @@ class Analyzer {
     }
     const savedValues = this.values;
     const savedBindings = this.argumentBindings;
+    const savedSkipped = this.skippedBranches;
+    this.skippedBranches = new Set();
     this.values = new Map();
     this.argumentBindings = bindings;
     this.activeDefaults.add(parameter);
@@ -834,6 +841,7 @@ class Analyzer {
       this.activeDefaults.delete(parameter);
       this.values = savedValues;
       this.argumentBindings = savedBindings;
+      this.skippedBranches = savedSkipped;
     }
   }
   private arguments(n: Invocation, caller: Context, target?: Context):
@@ -920,22 +928,72 @@ class Analyzer {
     });
     return { args, explicit };
   }
+  private condition(id: number, nullish = false): boolean | undefined {
+    const value = this.graph.nodes[id]!;
+    if (this.undefinedValues.has(id) || value.kind === 'NullConstant') return nullish;
+    switch (value.kind) {
+      case 'BooleanConstant': case 'IntConstant': case 'DoubleConstant': case 'StringConstant':
+        return !nullish && Boolean(value.value);
+      default: return undefined;
+    }
+  }
+  private conditionalValue(n: ts.ConditionalExpression, context: Context): number {
+    const test = this.value(n.condition, context);
+    const take = this.condition(test);
+    if (take !== undefined) {
+      this.skippedBranches.add(take ? n.whenFalse : n.whenTrue);
+      return this.value(take ? n.whenTrue : n.whenFalse, context);
+    }
+    const result = this.node('LocalVariable', { name: `@${this.position(n)}`, varType: this.type(n), method: context.method });
+    this.edge(test, result, 'ASSIGN');
+    this.possibleBindingEffects(this.argumentBindings, context, n,
+      () => this.edge(this.value(n.whenTrue, context), result, 'ASSIGN'),
+      () => this.edge(this.value(n.whenFalse, context), result, 'ASSIGN'));
+    return result;
+  }
+  private logicalAssignment(op: ts.SyntaxKind): boolean {
+    return op === ts.SyntaxKind.AmpersandAmpersandEqualsToken || op === ts.SyntaxKind.BarBarEqualsToken ||
+      op === ts.SyntaxKind.QuestionQuestionEqualsToken;
+  }
+  private logicalRight(node: ts.BinaryExpression, context: Context): number {
+    const right = this.value(node.right, context);
+    if (this.logicalAssignment(node.operatorToken.kind)) this.assign(node.left, right, context, node.right);
+    return right;
+  }
   // Minifiers produce long left-associated chains. Allocate ordinary result nodes
   // in preorder, then evaluate operands left to right, as for a shallow expression.
   private binaryValue(n: ts.BinaryExpression, context: Context): number {
-    const chain: { node: ts.BinaryExpression; result?: number }[] = [];
+    const chain: { node: ts.BinaryExpression; result?: number; conditional: boolean }[] = [];
     let left: ts.Expression = n;
     while (ts.isBinaryExpression(left) && left.operatorToken.kind !== ts.SyntaxKind.EqualsToken && !this.values.has(left)) {
-      const result = left.operatorToken.kind === ts.SyntaxKind.CommaToken ? undefined :
+      const op = left.operatorToken.kind;
+      const conditional = this.activeDefaults.size > 0 && (op === ts.SyntaxKind.AmpersandAmpersandToken ||
+        op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken || this.logicalAssignment(op));
+      const result = conditional || op === ts.SyntaxKind.CommaToken ? undefined :
         this.node('LocalVariable', { name: `@${this.position(left)}`, varType: this.type(left), method: context.method });
-      chain.push({ node: left, result });
+      chain.push({ node: left, result, conditional });
       left = left.left;
     }
     let id = this.value(left, context);
     for (let i = chain.length - 1; i >= 0; i--) {
-      const { node, result } = chain[i]!;
+      const { node, conditional } = chain[i]!;
+      let result = chain[i]!.result;
+      if (conditional) {
+        const op = node.operatorToken.kind;
+        const test = this.condition(id, op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.QuestionQuestionEqualsToken);
+        if (test !== undefined) {
+          const takeRight = op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.BarBarEqualsToken ? !test : test;
+          if (takeRight) id = this.logicalRight(node, context);
+          else this.skippedBranches.add(node.right);
+          this.values.set(node, id);
+          continue;
+        }
+        result = this.node('LocalVariable', { name: `@${this.position(node)}`, varType: this.type(node), method: context.method });
+      }
       if (result !== undefined) this.edge(id, result, 'ASSIGN');
-      const right = this.value(node.right, context);
+      const right = conditional
+        ? this.possibleBindingEffects(this.argumentBindings, context, node, () => this.logicalRight(node, context))
+        : this.value(node.right, context);
       if (result !== undefined) this.edge(right, result, 'ASSIGN');
       id = result ?? right;
       this.values.set(node, id);
@@ -960,6 +1018,7 @@ class Analyzer {
     else if (n.kind === ts.SyntaxKind.NullKeyword) id = this.constant('NullConstant');
     else if (ts.isIdentifier(n)) id = this.local(n, context);
     else if (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isTypeAssertionExpression(n) || ts.isNonNullExpression(n) || ts.isSatisfiesExpression(n)) id = this.value(n.expression, context);
+    else if (ts.isConditionalExpression(n) && this.activeDefaults.size) id = this.conditionalValue(n, context);
     else if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
       id = this.value(n.right, context);
       this.assign(n.left, id, context, n.right);
@@ -1028,6 +1087,8 @@ class Analyzer {
   }
 
   private walkNode(n: ts.Node, context: Context): Context | undefined {
+    // The follow-up walk must not replay effects in a skipped default branch.
+    if (this.skippedBranches.has(n)) return;
     if (this.normalizedGuards.has(n) || ts.isBinaryExpression(n) && this.patternDefaults.has(n) || ts.isExpression(n) && this.handledFallbacks.has(n)) return;
     if (isBody(n)) return; // Each body is analyzed exactly once in its own lexical scope.
     if (ts.isTypeNode(n) || ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) return;
@@ -1051,8 +1112,10 @@ class Analyzer {
     } else if (ts.isReturnStatement(n) && n.expression && context.returned !== undefined) {
       this.edge(this.value(n.expression, context), context.returned, 'RETURN_VALUE');
     } else if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
-      const assigned = this.value(n, context); // '=' already stored its RHS exactly once, including pattern defaults.
-      if (n.operatorToken.kind !== ts.SyntaxKind.EqualsToken) this.assign(n.left, assigned, context);
+      // Evaluation already performed simple writes and conditional writes in defaults.
+      const assigned = this.value(n, context);
+      if (n.operatorToken.kind !== ts.SyntaxKind.EqualsToken && !(this.activeDefaults.size && this.logicalAssignment(n.operatorToken.kind)))
+        this.assign(n.left, assigned, context);
     } else if (isInvocation(n)) this.value(n, context);
     return context;
   }
