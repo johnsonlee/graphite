@@ -213,6 +213,14 @@ The frontend sends these facts in the existing JSON interchange with version
 same inventory format as Graph IR imports. With no observations the frontend
 continues to write version 1.
 
+Object and array binding patterns in parameters and local declarations retain
+both the aggregate input and each element's possible default. Initializer calls
+belong to the enclosing function or module. Nested patterns carry that flow
+to their bound names even when the analyzer cannot determine which elements
+are present. In parameter patterns, a possible write to an earlier parameter
+flows into later defaults for that invocation. A shared initializer call keeps
+one site and joins its possible receivers and each argument slot separately.
+
 A reassigned formal parameter has a separate mutable binding. Property stores
 and loads share a location for a resolved receiver binding and key, including
 nested paths such as `obj.cfg.url`. Each load has its own value node.

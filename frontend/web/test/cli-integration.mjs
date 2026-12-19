@@ -213,6 +213,56 @@ try {
     ['unknown','<dynamic>',true,true],
   ]);
 
+  {
+    const bindings = path.join(dir, 'bindings.js'), saved = path.join(dir, 'bindings.graphite');
+    fs.writeFileSync(bindings, 'function f({x=source()}) { consume(x); } f({}); const {y=fallback()}={}; send(y);');
+    run(['build', '--lang', 'js', bindings, '-o', saved]);
+    run(['verify', saved]);
+    const flow = run(['query', saved,
+      "MATCH (a:CallSite)-[:DATAFLOW]->(:LocalVariable)-[:DATAFLOW]->(b:CallSite) RETURN a.callee_name AS source, b.callee_name AS sink, dispatchGap(a) AS gap ORDER BY source",
+      '--format', 'json']);
+    assert.deepEqual(JSON.parse(flow.stdout).rows, [
+      { source: 'fallback', sink: 'send', gap: 'DISPATCH_UNRESOLVED' },
+      { source: 'source', sink: 'consume', gap: 'DISPATCH_UNRESOLVED' },
+    ]);
+  }
+
+  {
+    const input = path.join(dir, 'catch.js'), saved = path.join(dir, 'catch.graphite');
+    fs.writeFileSync(input, [
+      'try { throw {}; } catch ({x = objectValue()}) { objectSink(x); }',
+      'try { throw []; } catch ([x = arrayValue()]) { arraySink(x); }',
+      'try { throw {}; } catch ({a: [x = nestedValue()] = group()}) { nestedSink(x); }',
+      'try { throw {}; } catch ({a: x = tag`prefix ${secret()}`}) { taggedSink(x); }',
+    ].join('\n'));
+    run(['build', '--lang', 'js', input, '-o', saved]);
+    run(['verify', saved]);
+    const flow = run(['query', saved,
+      "MATCH (a:CallSite)-[:DATAFLOW*1..4]->(b:CallSite) RETURN a.callee_name AS source, b.callee_name AS sink, dispatchGap(a) AS gap ORDER BY source, sink",
+      '--format', 'json']);
+    assert.deepEqual(JSON.parse(flow.stdout).rows, [
+      ['arrayValue', 'arraySink'], ['group', 'nestedSink'], ['nestedValue', 'nestedSink'],
+      ['objectValue', 'objectSink'], ['secret', 'tag'], ['secret', 'taggedSink'], ['tag', 'taggedSink'],
+    ].map(([source, sink]) => ({ source, sink, gap: 'DISPATCH_UNRESOLVED' })));
+  }
+
+  {
+    const input = path.join(dir, 'writes.mjs'), saved = path.join(dir, 'writes.graphite');
+    fs.writeFileSync(input, [
+      'function sourceO() { return "changedO"; } function sourceA() { return "changedA"; }',
+      'function sinkO(x) { return x; } function sinkA(x) { return x; }',
+      'function objectTest(a,{x=(a=sourceO())},y=a) { return sinkO(y); }',
+      'function arrayTest(a,[x=(a=sourceA())],y=a) { return sinkA(y); }',
+      'objectTest("initial",{}); objectTest("initial",{x:1}); arrayTest("initial",[]); arrayTest("initial",[2]);',
+    ].join('\n'));
+    run(['build', '--lang', 'js', input, '-o', saved]);
+    run(['verify', saved]);
+    const flow = run(['query', saved,
+      "MATCH (a:CallSite)-[:DATAFLOW*1..8]->(b:CallSite) WHERE a.callee_name STARTS WITH 'source' AND b.callee_name STARTS WITH 'sink' RETURN DISTINCT a.callee_name AS source, b.callee_name AS sink ORDER BY source",
+      '--format', 'json']);
+    assert.deepEqual(JSON.parse(flow.stdout).rows, [{source: 'sourceA', sink: 'sinkA'}, {source: 'sourceO', sink: 'sinkO'}]);
+  }
+
   const short = path.join(dir, 'shorthand'), shorthand = path.join(dir, 'shorthand.graphite');
   fs.mkdirSync(short);
   fs.writeFileSync(path.join(short, 'lib.mjs'), 'export const exported = "imported";');

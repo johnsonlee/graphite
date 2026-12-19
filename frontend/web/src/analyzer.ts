@@ -225,6 +225,7 @@ class Analyzer {
   private constants = new Map<string, number>();
   private properties = new Map<string, number>();
   private readSlots = new Map<number, number>();
+  private bindingTargets = new Map<ts.BindingElement, number>();
   private fieldBindings = new Map<number, number>();
   private instanceReceivers = new WeakMap<ts.Node, number>();
   private otherReceivers = new WeakMap<ts.Node, number>();
@@ -236,8 +237,11 @@ class Analyzer {
   private undefinedValues = new Set<number>();
   private argumentBindings = new Map<ts.Symbol, ArgumentValue>();
   private skippedBranches = new Set<ts.Node>();
-  private activeDefaults = new Set<ts.ParameterDeclaration>();
-  private evaluatedDefaults = new Set<ts.ParameterDeclaration>();
+  private patternSites = new Map<Invocation, CallArguments>();
+  private patternInputs = new Map<string, number>();
+  private inPatternDefault = false;
+  private activeDefaults = new Set<ts.ParameterDeclaration | ts.BindingElement>();
+  private evaluatedDefaults = new Set<ts.ParameterDeclaration | ts.BindingElement>();
   private normalizedGuards = new Set<ts.Node>();
   private normalizedAssignments = new Set<ts.Node>();
   private origins = new Set<string>();
@@ -518,6 +522,8 @@ class Analyzer {
         const local = ts.isIdentifier(element.name) ? this.local(element.name, context) :
           this.node('LocalVariable', { name: element.name.getText(), varType: this.type(element), method: context.method });
         this.edge(source, local, 'ASSIGN');
+        // The aggregate and the fallback are both possible sources of this element.
+        if (element.initializer) this.bindingTargets.set(element, local);
         this.bind(element.name, local, context);
       }
     }
@@ -819,7 +825,37 @@ class Analyzer {
       return result;
     } finally { this.argumentBindings = prior; }
   }
-  private defaultValue(parameter: ts.ParameterDeclaration, initializer: ts.Expression, target: Context, bindings: Map<ts.Symbol, ArgumentValue>): ArgumentValue {
+  // Keep one input per lexical slot. A later invocation can contribute a
+  // different receiver or argument, even when the call itself is shared.
+  private patternInput(site: number, slot: string, prior: number, next: number, context: Context): number {
+    if (prior === next) return prior;
+    const name = `@pattern-call:${site}:${slot}`;
+    let joined = this.patternInputs.get(name);
+    if (joined === undefined) {
+      joined = this.node('LocalVariable', { name, varType: 'unknown', method: context.method });
+      this.patternInputs.set(name, joined);
+      this.edge(prior, joined, 'ASSIGN');
+    }
+    this.edge(next, joined, 'ASSIGN');
+    return joined;
+  }
+  // A missing element can write an earlier parameter before the next default
+  // reads it. Keep the supplied path as well, independently for each call.
+  private patternEffects(name: ts.BindingPattern, context: Context, bindings: Map<ts.Symbol, ArgumentValue>, uncalled = false): void {
+    for (const element of name.elements) {
+      if (!ts.isBindingElement(element)) continue;
+      if (uncalled && element.propertyName && ts.isComputedPropertyName(element.propertyName))
+        this.walk(element.propertyName, context);
+      const init = element.initializer;
+      if (init && !(uncalled && this.evaluatedDefaults.has(element))) {
+        const value = this.possibleBindingEffects(bindings, context, init,
+          () => this.defaultValue(element, init, context, this.argumentBindings));
+        this.edge(value.id, this.bindingTargets.get(element)!, 'ASSIGN');
+      }
+      if (!ts.isIdentifier(element.name)) this.patternEffects(element.name, context, bindings, uncalled);
+    }
+  }
+  private defaultValue(parameter: ts.ParameterDeclaration | ts.BindingElement, initializer: ts.Expression, target: Context, bindings: Map<ts.Symbol, ArgumentValue>): ArgumentValue {
     this.evaluatedDefaults.add(parameter);
     if (this.activeDefaults.has(parameter)) {
       // Recursive default evaluation has no finite expansion. Keep its result unknown;
@@ -828,6 +864,8 @@ class Analyzer {
     }
     const savedValues = this.values;
     const savedBindings = this.argumentBindings;
+    const savedPattern = this.inPatternDefault;
+    this.inPatternDefault = ts.isBindingElement(parameter);
     const savedSkipped = this.skippedBranches;
     this.skippedBranches = new Set();
     this.values = new Map();
@@ -842,6 +880,7 @@ class Analyzer {
       this.values = savedValues;
       this.argumentBindings = savedBindings;
       this.skippedBranches = savedSkipped;
+      this.inPatternDefault = savedPattern;
     }
   }
   private arguments(n: Invocation, caller: Context, target?: Context):
@@ -887,7 +926,12 @@ class Analyzer {
     if (!target?.declaration) return { args, explicit };
     const bindings = new Map(this.argumentBindings);
     for (const [index, parameter] of target.declaration.parameters.entries()) {
-      if (parameter.dotDotDotToken && unknownSpread < 0) break;
+      if (parameter.dotDotDotToken && unknownSpread < 0) {
+        // A rest pattern can write earlier bindings even with no trailing
+        // arguments. Keep the actual tail intact, including its length.
+        if (!ts.isIdentifier(parameter.name)) this.patternEffects(parameter.name, target, bindings);
+        break;
+      }
       let actual = args[index];
       const uncertain = unknownSpread >= 0 && index >= unknownSpread;
       const initializer = target.defaults?.get(index);
@@ -918,7 +962,7 @@ class Analyzer {
       if (ts.isIdentifier(parameter.name)) {
         const symbol = this.symbol(parameter.name);
         if (symbol) bindings.set(symbol, { id: actual!, state });
-      }
+      } else this.patternEffects(parameter.name, target, bindings);
     }
     // A later default can assign an earlier parameter. These are the effective
     // explicit arguments entering the body after the parameter prologue runs.
@@ -1036,23 +1080,53 @@ class Analyzer {
         this.value(calleeOf(n), context);
       }
       const { args, explicit } = this.arguments(n, context, target.context);
-      id = this.node('CallSite', { caller: context.method, callee: target.method,
-        line: n.getSourceFile().getLineAndCharacterOfPosition(n.getStart()).line + 1,
-        ...(receiver === undefined ? {} : { receiver }), arguments: args });
-      const effective = target.context?.declaration ? args : undefined;
-      if (explicit !== undefined || effective !== undefined) {
-        this.graph.version = 2;
-        (this.graph.callArguments ??= []).push({ callSite: id, explicit, effective });
+      // The initializer has one lexical call site. Re-evaluate its argument
+      // effects per invocation without duplicating the site or dispatch gap.
+      const site = this.inPatternDefault ? this.patternSites.get(n) : undefined;
+      let siteArgs = args;
+      if (site) {
+        id = site.callSite;
+        const call = this.graph.nodes[id]!;
+        if (call.kind !== 'CallSite') throw new Error('Expected a pattern call site');
+        if (receiver !== undefined && call.receiver !== undefined)
+          call.receiver = this.patternInput(id, 'receiver', call.receiver, receiver, context);
+        // Resolved calls share this array with their effective argument record.
+        siteArgs = call.arguments;
+        args.forEach((arg, i) => {
+          siteArgs[i] = this.patternInput(id, `arg:${i}`, siteArgs[i]!, arg, context);
+        });
+        if (site.explicit && explicit) {
+          const written = site.explicit;
+          explicit.forEach((arg, i) => {
+            written[i] = this.patternInput(id, `explicit:${i}`, written[i]!, arg, context);
+          });
+        }
+      } else {
+        id = this.node('CallSite', { caller: context.method, callee: target.method,
+          line: n.getSourceFile().getLineAndCharacterOfPosition(n.getStart()).line + 1,
+          ...(receiver === undefined ? {} : { receiver }), arguments: args });
+        const effective = target.context?.declaration ? args : undefined;
+        const facts = { callSite: id, explicit, effective };
+        if (explicit !== undefined || effective !== undefined) {
+          this.graph.version = 2;
+          (this.graph.callArguments ??= []).push(facts);
+        }
+        this.edge(id, id, 'CALL', { isVirtual: receiver !== undefined, isDynamic: target.dynamic });
+        // A dynamic callee names no body: the graph holds nothing of what this call runs.
+        if (target.dynamic) this.graph.completeness.callSiteGaps.push({ id, gap: 'DISPATCH_UNRESOLVED' });
+        if (this.inPatternDefault) this.patternSites.set(n, facts);
       }
-      this.edge(id, id, 'CALL', { isVirtual: receiver !== undefined, isDynamic: target.dynamic });
-      // A dynamic callee names no body: the graph holds nothing of what this call runs.
-      if (target.dynamic) this.graph.completeness.callSiteGaps.push({ id, gap: 'DISPATCH_UNRESOLVED' });
       const rest = target.context?.restIndex;
       args.forEach((argument, index) => {
         this.edge(argument, id, 'PARAMETER_PASS');
         const parameterIndex = rest !== undefined && index >= rest ? rest : index;
         const parameter = target.context?.parameters[parameterIndex];
         if (parameter !== undefined) this.edge(argument, parameter, 'PARAMETER_PASS');
+        const joined = siteArgs[index]!;
+        if (joined !== argument) {
+          this.edge(joined, id, 'PARAMETER_PASS');
+          if (parameter !== undefined) this.edge(joined, parameter, 'PARAMETER_PASS');
+        }
       });
       if (target.context?.returned !== undefined) this.edge(target.context.returned, id, 'RETURN_VALUE');
     } else if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) {
@@ -1101,6 +1175,13 @@ class Analyzer {
           else this.bind(declaration.name, iterable, context);
         });
       } else this.assign(n.initializer, iterable, context, undefined, kind);
+    } else if (ts.isCatchClause(n) && n.variableDeclaration && !ts.isIdentifier(n.variableDeclaration.name)) {
+      // Bind the pattern before its default expressions are visited.
+      const pattern = n.variableDeclaration.name;
+      this.bind(pattern, this.local(pattern, context), context);
+    } else if (ts.isBindingElement(n) && n.initializer) {
+      const target = this.bindingTargets.get(n);
+      if (target !== undefined) this.edge(this.value(n.initializer, context), target, 'ASSIGN');
     } else if (ts.isVariableDeclaration(n) && n.initializer) {
       const value = this.value(n.initializer, context);
       if (ts.isIdentifier(n.name)) this.edge(value, this.local(n.name, context), 'ASSIGN');
@@ -1149,7 +1230,7 @@ class Analyzer {
         if (ts.isIdentifier(parameter.name)) {
           const symbol = this.symbol(parameter.name);
           if (symbol) bindings.set(symbol, { id: context.parameters[index]!, state: 'maybe' });
-        }
+        } else this.patternEffects(parameter.name, context, bindings, true);
       });
       context.declaration?.parameters.forEach((parameter, index) => {
         const symbol = ts.isIdentifier(parameter.name) ? this.symbol(parameter.name) : undefined;
