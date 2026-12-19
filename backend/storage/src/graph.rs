@@ -83,6 +83,8 @@ pub struct Edge {
     pub label: u8,
     /// Nodedata format version governing the label layout.
     pub v2: bool,
+    /// Distinct edge ordinal for this ordered pair. Zero for the primary arc.
+    pub parallel: u16,
 }
 
 impl Edge {
@@ -169,6 +171,85 @@ impl Edge {
     }
 }
 
+type ExtraComparisons = std::collections::HashMap<(u32, u32, u16), BranchComparison>;
+
+#[inline]
+pub fn parallel_index(targets: &[u32], index: usize) -> u16 {
+    if index == 0 || targets[index - 1] != targets[index] {
+        return 0;
+    }
+    (index - targets[..index].partition_point(|t| *t < targets[index])) as u16
+}
+
+fn expand_parallel(
+    csr: &mut Csr,
+    data: &[u8],
+    comparisons: &mut ExtraComparisons,
+) -> Result<(), GraphError> {
+    let bad = || GraphError::Integrity("invalid graph.parallel".into());
+    let mut input = Cursor::new(data);
+    let count = input.u32().map_err(|_| bad())? as usize;
+    if count == 0 || count > input.remaining() / 6 {
+        return Err(bad());
+    }
+    let old_len = csr.targets.len();
+    let len = csr_offset(old_len as u64 + count as u64)? as usize;
+    let mut previous = 0;
+    let mut extras = Vec::with_capacity(count);
+    let mut ordinal = 0u16;
+    for _ in 0..count {
+        let index = input.u32().map_err(|_| bad())? as usize;
+        if index >= old_len || index < previous {
+            return Err(bad());
+        }
+        ordinal = if index == previous {
+            ordinal.checked_add(1).ok_or_else(bad)?
+        } else {
+            1
+        };
+        previous = index;
+        let label = input.u8().map_err(|_| bad())?;
+        let op = input.u8().map_err(|_| bad())?;
+        if op != 255 {
+            if op > 5 || label & V3_EDGE_FAMILY_MASK != EDGE_FAMILY_CONTROL_FLOW {
+                return Err(bad());
+            }
+            let from = csr.offsets.partition_point(|&n| n <= index as u32) - 1;
+            let comparand = input.u32().map_err(|_| bad())?;
+            comparisons.insert(
+                (from as u32, csr.targets[index], ordinal),
+                BranchComparison {
+                    op: crate::metadata::ComparisonOp::from_ordinal(op.into()),
+                    comparand,
+                },
+            );
+        }
+        extras.push((index, label));
+    }
+    if input.remaining() != 0 {
+        return Err(bad());
+    }
+    csr.targets.resize(len, 0);
+    csr.labels.resize(len, 0);
+    let mut end = old_len;
+    for (k, (index, label)) in extras.iter().copied().enumerate().rev() {
+        let start = index + 1;
+        csr.targets.copy_within(start..end, start + k + 1);
+        csr.labels.copy_within(start..end, start + k + 1);
+        csr.targets[start + k] = csr.targets[index];
+        csr.labels[start + k] = label;
+        end = start;
+    }
+    let mut k = 0;
+    for offset in &mut csr.offsets {
+        while k < count && extras[k].0 < *offset as usize {
+            k += 1;
+        }
+        *offset += k as u32;
+    }
+    Ok(())
+}
+
 /// Compressed sparse row adjacency with parallel label bytes.
 pub struct Csr {
     pub offsets: Vec<u32>,
@@ -245,6 +326,7 @@ pub struct Graph {
     pub forward: Csr,
     pub backward: Csr,
     comparisons: Comparisons,
+    extra_comparisons: ExtraComparisons,
     pub metadata: Metadata,
     // Ordinary queries use the specialized graph records. Decode the extra facts only when
     // an operation selects a stored definition, then retain its checked result.
@@ -361,6 +443,21 @@ impl Graph {
         // The CSR owns its copied labels; release the source map before further loading.
         drop(labels);
         drop(bv);
+        let mut forward = forward;
+        let mut extra_comparisons = ExtraComparisons::new();
+        if let Some(entry) = manifest
+            .as_ref()
+            .and_then(|m| m.entries.get("graph.parallel"))
+        {
+            use sha2::Digest;
+            let bytes = src.require("graph.parallel").map_err(io)?;
+            if crate::manifest::hex(&sha2::Sha256::digest(&bytes[..])) != entry.sha256 {
+                return Err(GraphError::Integrity(
+                    "graph.parallel digest mismatch".into(),
+                ));
+            }
+            expand_parallel(&mut forward, &bytes, &mut extra_comparisons)?;
+        }
         let backward = build_backward_csr(&forward);
 
         let comparisons = match src.bytes("graph.comparisons").map_err(io)? {
@@ -434,6 +531,7 @@ impl Graph {
             forward,
             backward,
             comparisons,
+            extra_comparisons,
             metadata,
             facts: std::sync::OnceLock::new(),
             facts_initializer: parking_lot::Mutex::new(()),
@@ -1246,24 +1344,32 @@ impl Graph {
     pub fn outgoing(&self, id: NodeId) -> impl Iterator<Item = Edge> + '_ {
         let (t, l) = self.forward.neighbors(id as usize);
         let v2 = self.node_version < 3;
-        t.iter().zip(l.iter()).map(move |(&to, &label)| Edge {
-            from: id,
-            to,
-            label,
-            v2,
-        })
+        t.iter()
+            .zip(l.iter())
+            .enumerate()
+            .map(move |(i, (&to, &label))| Edge {
+                parallel: parallel_index(t, i),
+                from: id,
+                to,
+                label,
+                v2,
+            })
     }
 
     #[inline]
     pub fn incoming(&self, id: NodeId) -> impl Iterator<Item = Edge> + '_ {
         let (t, l) = self.backward.neighbors(id as usize);
         let v2 = self.node_version < 3;
-        t.iter().zip(l.iter()).map(move |(&from, &label)| Edge {
-            from,
-            to: id,
-            label,
-            v2,
-        })
+        t.iter()
+            .zip(l.iter())
+            .enumerate()
+            .map(move |(i, (&from, &label))| Edge {
+                parallel: parallel_index(t, i),
+                from,
+                to: id,
+                label,
+                v2,
+            })
     }
 
     #[inline]
@@ -1279,6 +1385,12 @@ impl Graph {
     pub fn comparison(&self, e: &Edge) -> Option<BranchComparison> {
         if e.family() != EdgeFamily::ControlFlow {
             return None;
+        }
+        if e.parallel != 0 {
+            return self
+                .extra_comparisons
+                .get(&(e.from, e.to, e.parallel))
+                .copied();
         }
         self.comparisons.find(e.from, e.to)
     }

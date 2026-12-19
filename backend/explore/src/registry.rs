@@ -57,6 +57,11 @@ impl GraphStats {
             call_sites: g.count_by_tag(graphite_storage::node::TAG_CALL_SITE_NODE) as i64,
         }
     }
+    /// Sum the same retained entries that the caller reports, even after a catalog change.
+    pub(crate) fn sum<'a>(graphs: impl Iterator<Item = &'a Arc<ServedGraph>>) -> Self {
+        graphs.fold(Self::default(), |acc, graph| acc.plus(graph.stats))
+    }
+
     pub fn plus(self, o: GraphStats) -> GraphStats {
         GraphStats {
             nodes: self.nodes + o.nodes,
@@ -308,10 +313,7 @@ impl GraphRegistry {
     }
 
     pub fn totals(&self) -> GraphStats {
-        self.graphs
-            .lock()
-            .values()
-            .fold(GraphStats::default(), |acc, s| acc.plus(s.stats))
+        GraphStats::sum(self.graphs.lock().values())
     }
 
     pub(crate) fn snapshot(&self) -> BTreeMap<String, Arc<ServedGraph>> {

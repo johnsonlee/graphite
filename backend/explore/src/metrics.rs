@@ -354,7 +354,7 @@ pub fn render(state: &AppState, fmt: &dyn Fn(f64) -> String) -> String {
     );
 
     let graphs = state.registry.list();
-    let totals = state.registry.totals();
+    let totals = crate::registry::GraphStats::sum(graphs.iter());
     gauge(
         "graphite_graphs_loaded",
         "Graphs currently served",

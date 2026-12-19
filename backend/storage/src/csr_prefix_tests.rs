@@ -289,3 +289,31 @@ fn a_node_offset_past_the_node_data_names_no_record() {
     assert!(Graph::load(&dir).unwrap().node(1).is_some());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn parallel_records_follow_original_arc_indices_across_empty_rows_and_transpose() {
+    let mut csr = Csr {
+        offsets: vec![0, 2, 2, 3, 3],
+        targets: vec![1, 3, 3],
+        labels: vec![8, 0, 11],
+    };
+    let mut comparisons = ExtraComparisons::new();
+    let extra = [
+        0, 0, 0, 3, 0, 0, 0, 0, 0, 255, 0, 0, 0, 2, 11, 1, 0, 0, 0, 1, 0, 0, 0, 2, 11, 255,
+    ];
+    for n in 0..extra.len() {
+        assert!(expand_parallel(&mut csr, &extra[..n], &mut ExtraComparisons::new()).is_err());
+    }
+    expand_parallel(&mut csr, &extra, &mut comparisons).unwrap();
+    assert_eq!(csr.offsets, [0, 3, 3, 6, 6]);
+    assert_eq!(csr.targets, [1, 1, 3, 3, 3, 3]);
+    assert_eq!(csr.labels, [8, 0, 0, 11, 11, 11]);
+    let back = build_backward_csr(&csr);
+    assert_eq!(back.targets, [0, 0, 0, 2, 2, 2]);
+    let (targets, _) = back.neighbors(3);
+    assert_eq!(parallel_index(targets, 2), 1);
+    assert_eq!(parallel_index(targets, 3), 2);
+    assert_eq!(comparisons.len(), 1);
+    let c = comparisons[&(2, 3, 1)];
+    assert_eq!((c.op.name(), c.comparand), ("NE", 1));
+}
