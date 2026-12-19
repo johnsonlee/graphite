@@ -321,6 +321,122 @@ test('destructuring defaults keep object, array and nested initializer calls in 
   assert.ok(!flowsTo(g, site('source').id, site('sinkA').id));
 });
 
+test('destructuring defaults can write earlier parameters before later defaults without mixing calls', async t => {
+  const root = fixture(t, { 'main.mjs': `
+function sourceO() { return "changedO"; }
+function sourceA() { return "changedA"; }
+function sinkO(value) { return value; }
+function sinkA(value) { return value; }
+function objectTest(flag,a,{alias:x=(flag && (a=sourceO()))},y=a) { return sinkO(y); }
+function arrayTest(flag,a,[{x=(flag ? (a=sourceA()) : 0)}={}],y=a) { return sinkA(y); }
+export const observed = [objectTest(true,"o1",{}),objectTest(true,"o2",{alias:1}),objectTest(false,"o3",{}),
+  arrayTest(true,"a1",[]),arrayTest(true,"a2",[{x:2}]),arrayTest(false,"a3",[])];
+` });
+  const { observed } = await import(pathToFileURL(path.join(root, 'main.mjs')).href);
+  assert.deepEqual(observed, ['changedO','o2','o3','changedA','a2','a3']);
+  const g = analyze(root);
+  const sites = name => calls(g).filter(c => c.callee.name === name);
+  for (const [name, suffix] of [['objectTest','O'], ['arrayTest','A']]) {
+    const sources = sites('source' + suffix);
+    assert.equal(sources.length, 1);
+    const src = sources[0].id;
+    assert.ok(flowsTo(g, src, sites('sink' + suffix)[0].id));
+    assert.ok(!flowsTo(g, src, sites(suffix === 'A' ? 'sinkO' : 'sinkA')[0].id));
+    const records = sites(name).map(c => g.callArguments.find(r => r.callSite === c.id));
+    assert.equal(records.length, 3);
+    records.forEach(({ explicit, effective }, index) => {
+      assert.equal(g.nodes[explicit[1]].value, suffix.toLowerCase() + (index + 1));
+      assert.equal(effective[1], effective[3]);
+      assert.equal(flowsTo(g, src, effective[1]), index !== 2);
+      assert.ok(!flowsTo(g, src, effective[0]));
+      for (const other of records)
+        assert.equal(flowsTo(g, other.explicit[1], effective[1]), other.explicit === explicit);
+      for (const slot of [1, 3]) assert.ok(edge(g, effective[slot], formal(g, name, slot).id, 'PARAMETER_PASS'));
+    });
+  }
+});
+
+test('destructuring defaults share lexical sites and join each input independently', t => {
+  const g = analyze(fixture(t, { 'sites.js': `
+function identity(value) { return value; }
+function f(a,{x=identity(a)}) { return x; }
+function g(r,a,[x=r.missing(a)]) { return x; }
+f("first",{}); f("second",{}); f("third",{});
+g("left","aa",[]); g("right","bb",[]);
+` }));
+  const literal = value => g.nodes.find(n => n.kind === 'StringConstant' && n.value === value).id;
+  for (const name of ['identity', 'missing']) {
+    const sites = calls(g).filter(c => c.callee.name === name);
+    assert.equal(sites.length, 1);
+    const [call] = sites;
+    const facts = g.callArguments.filter(f => f.callSite === call.id);
+    assert.equal(facts.length, 1);
+    const [{ explicit, effective }] = facts;
+    const resolved = name === 'identity';
+    assert.deepEqual(effective, resolved ? call.arguments : undefined);
+    assert.equal(g.completeness.callSiteGaps.filter(gap => gap.id === call.id).length, resolved ? 0 : 1);
+    for (const input of [call.arguments[0], explicit[0]]) {
+      for (const value of ['first','second','third','aa','bb','left','right']) {
+        const expected = resolved ? ['first','second','third'] : ['aa','bb'];
+        assert.equal(flowsTo(g, literal(value), input), expected.includes(value), name + ' ' + value);
+      }
+    }
+    assert.ok(edge(g, call.arguments[0], call.id, 'PARAMETER_PASS'));
+    if (resolved) assert.ok(edge(g, call.arguments[0], formal(g, name).id, 'PARAMETER_PASS'));
+    else for (const value of ['left','right','aa','bb'])
+      assert.equal(flowsTo(g, literal(value), call.receiver), ['left','right'].includes(value));
+  }
+});
+
+test('destructuring defaults in rest parameters update earlier slots without inventing arguments', async t => {
+  const root = fixture(t, { 'rest.mjs': `
+function source() { return "updated"; }
+function sink(x) { return x; }
+function f(a,...[x=(a=source())]) { return sink(a); }
+function plain(a,...xs) { return xs.length; }
+export const results = [f("initial"),f("other",1),plain("one"),plain("two",2,3)];
+` });
+  const { results } = await import(pathToFileURL(path.join(root, 'rest.mjs')).href);
+  assert.deepEqual(results, ['updated','other',0,2]);
+  const g = analyze(root);
+  const sites = name => calls(g).filter(c => c.callee.name === name);
+  assert.equal(sites('source').length, 1);
+  const src = sites('source')[0].id;
+  const records = name => sites(name).map(call => g.callArguments.find(r => r.callSite === call.id));
+  const [first, second] = records('f');
+  assert.deepEqual(first.explicit.map(id => g.nodes[id].value), ['initial']);
+  assert.deepEqual(second.explicit.map(id => g.nodes[id].value), ['other', 1]);
+  assert.equal(first.effective.length, 1);
+  assert.equal(second.effective.length, 2);
+  assert.equal(second.effective[1], second.explicit[1]);
+  assert.ok(flowsTo(g, src, first.effective[0]));
+  assert.ok(flowsTo(g, src, sites('sink')[0].id));
+  assert.ok(flowsTo(g, second.explicit[0], second.effective[0]));
+  assert.ok(!flowsTo(g, first.explicit[0], second.effective[0]));
+  assert.deepEqual(records('plain').map(r => r.effective.map(id => g.nodes[id].value)), [['one'], ['two',2,3]]);
+  for (const r of records('plain')) assert.deepEqual(r.effective, r.explicit);
+});
+
+test('catch destructuring defaults feed only their own bindings', t => {
+  const g = analyze(fixture(t, { 'catch.js': [
+    'try { throw {}; } catch ({x = objectValue()}) { objectSink(x); }',
+    'try { throw []; } catch ([x = arrayValue()]) { arraySink(x); }',
+    'try { throw {}; } catch ({a: [x = nestedValue()] = group()}) { nestedSink(x); }',
+    'try { throw {}; } catch ({a: x = tag`prefix ${secret()}`}) { taggedSink(x); }',
+  ].join('\n') }));
+  const sites = calls(g);
+  const sinks = ['objectSink', 'arraySink', 'nestedSink', 'taggedSink'];
+  for (const [name, target] of [['objectValue', 0], ['arrayValue', 1], ['nestedValue', 2],
+    ['group', 2], ['tag', 3], ['secret', 3]]) {
+    const source = sites.filter(c => c.callee.name === name);
+    assert.equal(source.length, 1, name);
+    for (const [i, sink] of sinks.entries()) {
+      const call = sites.find(c => c.callee.name === sink);
+      assert.equal(flowsTo(g, source[0].id, call.arguments[0]), i === target, name + ' -> ' + sink);
+    }
+  }
+});
+
 test('destructuring defaults resolve later declarations and preserve caller inputs', t => {
   const g = analyze(fixture(t, { 'bindings.js': [
     'function f({x = later()}) { sink(x); }',
@@ -388,6 +504,91 @@ export const results=[outer(1),outer(undefined),nested(8),nested(undefined)];
     assert.ok(edge(g, actual, replaced.id, 'PARAMETER_PASS'));
     assert.ok(edge(g, actual, formal(g, 'replaced', slot).id, 'PARAMETER_PASS'));
   }
+});
+
+test('conditional writes inside defaults respect known branches on every invocation', async t => {
+  const root = fixture(t, { 'known.mjs': `
+function and(flag,x,y=flag && (x="changed"),z=x) { return [flag,x,y,z]; }
+function or(flag,x,y=flag || (x="changed"),z=x) { return [flag,x,y,z]; }
+function choose(flag,x,y=flag ? (x="yes") : (x="no"),z=x) { return [flag,x,y,z]; }
+function coalesce(flag,x,y=flag ?? (x="changed"),z=x) { return [flag,x,y,z]; }
+function skip(flag,x,y=flag && (x=dead()),z=x) { return [flag,x,y,z]; }
+export const results = [and(false,"initial"),and(true,"initial"),or(true,"initial"),or(false,"initial"),
+  choose(true,"initial"),choose(false,"initial"),coalesce(0,"initial"),coalesce(null,"initial"),skip(false,"initial")];
+` });
+  const { results } = await import(pathToFileURL(path.join(root, 'known.mjs')).href);
+  const g = analyze(root);
+  const sites = calls(g);
+  assert.deepEqual(sites.map(c => c.callee.name), ['and','and','or','or','choose','choose','coalesce','coalesce','skip']);
+  const value = id => g.nodes[id].kind === 'NullConstant' ? null : g.nodes[id].value;
+  sites.forEach((call, index) => {
+    const record = g.callArguments.find(r => r.callSite === call.id);
+    assert.deepEqual(record.explicit.map(value), [results[index][0], 'initial']);
+    assert.deepEqual(record.effective.map(value), results[index]);
+    assert.deepEqual(call.arguments, record.effective);
+    for (const slot of [1, 3]) assert.ok(edge(g, call.arguments[slot], formal(g, call.callee.name, slot).id, 'PARAMETER_PASS'));
+  });
+});
+
+test('logical assignments in defaults write only on the selected path and never replay', async t => {
+  const root = fixture(t, { 'logic.mjs': `
+function and(flag,x,y=flag &&= (x="changed"),z=x,u=flag) { return [flag,x,y,z,u]; }
+function or(flag,x,y=flag ||= (x="changed"),z=x,u=flag) { return [flag,x,y,z,u]; }
+function coalesce(flag,x,y=flag ??= (x="changed"),z=x,u=flag) { return [flag,x,y,z,u]; }
+function skip(flag,x,y=flag &&= dead(),z=x,u=flag) { return [flag,x,y,z,u]; }
+function later(flag,x,y=(flag ||= x, flag="last"),z=x,u=flag) { return [flag,x,y,z,u]; }
+export const results = [and(false,"initial"),and(true,"initial"),or(true,"initial"),or(false,"initial"),
+  coalesce(0,"initial"),coalesce(null,"initial"),skip(false,"initial"),later(false,"initial")];
+` });
+  const { results } = await import(pathToFileURL(path.join(root, 'logic.mjs')).href);
+  const g = analyze(root);
+  const sites = calls(g);
+  assert.deepEqual(sites.map(c => c.callee.name), ['and','and','or','or','coalesce','coalesce','skip','later']);
+  const value = id => g.nodes[id].kind === 'NullConstant' ? null : g.nodes[id].value;
+  sites.forEach((call, i) => {
+    const record = g.callArguments.find(r => r.callSite === call.id);
+    assert.deepEqual(record.explicit.map(value), [[false,true,true,false,0,null,false,false][i], 'initial']);
+    assert.deepEqual(record.effective.map(value), results[i]);
+    assert.deepEqual(call.arguments, record.effective);
+  });
+});
+
+test('logical assignments in defaults retain both possible bindings for unknown flags', t => {
+  const g = analyze(fixture(t, { 'logic.js': `
+function f(flag,x,y=flag ??= (x="changed"),z=x,u=flag) {}
+function run(flag) { f(flag,"initial"); }
+` }));
+  const site = calls(g).find(c => c.callee.name === 'f');
+  const { explicit, effective } = g.callArguments.find(r => r.callSite === site.id);
+  const changed = g.nodes.find(n => n.kind === 'StringConstant' && n.value === 'changed').id;
+  for (const slot of [0, 1, 2, 3, 4]) {
+    const prior = explicit[slot === 1 || slot === 3 ? 1 : 0];
+    assert.ok(flowsTo(g, prior, effective[slot]));
+    assert.ok(flowsTo(g, changed, effective[slot]));
+    assert.ok(edge(g, effective[slot], formal(g, 'f', slot).id, 'PARAMETER_PASS'));
+  }
+});
+
+test('conditional writes inside defaults join alternative bindings without leaking across arms', t => {
+  const g = analyze(fixture(t, { 'unknown.js': `
+function and(flag,x,y=flag && (x="changed"),z=x) {}
+function or(flag,x,y=flag || (x="changed"),z=x) {}
+function choose(flag,x,y=flag ? (x="yes") : (x="no"),z=x) {}
+function read(flag,x,y=flag ? (x="yes") : (x=copy(x)),z=x) {}
+function run(flag) { and(flag,"initial"); or(flag,"initial"); choose(flag,"initial"); read(flag,"initial"); }
+` }));
+  const literal = value => g.nodes.find(n => n.kind === 'StringConstant' && n.value === value).id;
+  const site = name => calls(g).find(c => c.callee.name === name);
+  for (const name of ['and','or','choose']) {
+    const call = site(name);
+    const record = g.callArguments.find(r => r.callSite === call.id);
+    assert.equal(record.explicit[1], literal('initial'));
+    assert.equal(record.effective[1], record.effective[3]);
+    const expected = name === 'choose' ? ['yes','no'] : ['initial','changed'];
+    for (const source of expected) assert.ok(flowsTo(g, literal(source), record.effective[1]), name);
+    if (name === 'choose') assert.ok(!flowsTo(g, literal('initial'), record.effective[1]));
+  }
+  assert.deepEqual(site('copy').arguments, [literal('initial')]);
 });
 
 test('argument snapshots, assignment results and pattern defaults retain earlier reads', async t => {
@@ -1021,6 +1222,57 @@ test('library namespace members and global functions keep distinct symbol owners
     ['external:typescript/lib.Intl','getCanonicalLocales'], ['external:typescript/lib.Intl.CollatorConstructor','constructor'],
     ['external:typescript/lib','parseInt'],
   ]);
+});
+
+test('tagged templates retain call targets, strings, substitutions, receivers and results', t => {
+  const g = analyze(fixture(t, { 'tags.js': [
+    'function tag(parts, value) { return value; }',
+    'const first = tag`before ${secret()} after`;',
+    'const obj = { render(parts, a, b) { return b; } };',
+    'obj.render`x${first}y${42}z`;',
+    'missing`dynamic`;',
+  ].join('\n') }));
+  const sites = calls(g);
+  assert.deepEqual(sites.map(c => [c.line, c.callee.name]), [[2, 'secret'], [2, 'tag'], [4, 'render'], [5, 'missing']]);
+  const [secret, tag, render, missing] = sites;
+  assert.equal(tag.receiver, undefined);
+  assert.equal(g.nodes[render.receiver].name, 'obj');
+  assert.equal(missing.callee.declaringClass, '<dynamic>');
+  assert.deepEqual(missing.callee.parameterTypes, ['TemplateStringsArray']);
+  assert.deepEqual(g.completeness.callSiteGaps, [secret, missing].map(c => ({ id: c.id, gap: 'DISPATCH_UNRESOLVED' })));
+  for (const [call, parts] of [[tag, ['before ', ' after']], [render, ['x', 'y', 'z']], [missing, ['dynamic']]]) {
+    const strings = g.nodes[call.arguments[0]];
+    assert.equal(strings.varType, 'TemplateStringsArray');
+    assert.deepEqual(g.edges.filter(e => e.to === strings.id).map(e => g.nodes[e.from].value), parts);
+    assert.equal(call.arguments.length, parts.length);
+    const invocation = g.edges.find(e => e.from === call.id && e.kind === 'CALL');
+    assert.equal(invocation.isVirtual, call === render);
+    assert.equal(invocation.isDynamic, call === missing);
+    call.arguments.forEach((id, index) => {
+      assert.ok(edge(g, id, call.id, 'PARAMETER_PASS'));
+      if (call !== missing) assert.ok(edge(g, id, formal(g, call.callee.name, index).id, 'PARAMETER_PASS'));
+    });
+  }
+  assert.equal(tag.arguments[1], secret.id);
+  assert.equal(g.nodes[render.arguments[2]].value, 42);
+  const returned = g.nodes.find(n => n.kind === 'Return' && n.method.name === 'tag');
+  assert.ok(edge(g, returned.id, tag.id, 'RETURN_VALUE'));
+  assert.ok(edge(g, tag.id, render.arguments[1], 'ASSIGN'));
+});
+
+test('tagged templates separate raw and cooked text from defaulted substitutions', t => {
+  const g = analyze(fixture(t, { 'defaults.js': [
+    'function tag(parts = null, value = 17) { return value; }',
+    'tag`a\\nb${undefined}`;',
+  ].join('\n') }));
+  const [call] = calls(g);
+  const observation = g.callArguments.find(record => record.callSite === call.id);
+  const [strings, value] = call.arguments;
+  assert.deepEqual(observation.effective, call.arguments);
+  assert.equal(observation.explicit[0], strings);
+  assert.notEqual(observation.explicit[1], value);
+  assert.equal(g.nodes[value].value, 17);
+  assert.deepEqual(g.edges.filter(e => e.to === strings).map(e => g.nodes[e.from].value), ['a\nb', 'a\\nb', '']);
 });
 
 test('unknown expression callees share a marker while preserving arguments, receivers and evaluation', t => {

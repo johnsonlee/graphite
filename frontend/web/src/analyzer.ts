@@ -157,6 +157,22 @@ ${formatDiagnostics(syntactic)}`);
   return result(ts.createProgram(valid, options, host));
 }
 
+type Invocation = ts.CallExpression | ts.NewExpression | ts.TaggedTemplateExpression;
+
+function isInvocation(n: ts.Node): n is Invocation {
+  return ts.isCallExpression(n) || ts.isNewExpression(n) || ts.isTaggedTemplateExpression(n);
+}
+
+function calleeOf(n: Invocation): ts.Expression {
+  return ts.isTaggedTemplateExpression(n) ? n.tag : n.expression;
+}
+
+function argumentsOf(n: Invocation): readonly ts.Expression[] {
+  if (!ts.isTaggedTemplateExpression(n)) return n.arguments ?? [];
+  const substitutions = ts.isTemplateExpression(n.template) ? n.template.templateSpans.map(span => span.expression) : [];
+  return [n.template, ...substitutions];
+}
+
 // Bundlers emit (0, module.fn)(...) to call fn without binding module as `this`.
 // Use the selected function for lookup and naming only; evaluate the original expression.
 function unparenthesized(value: ts.Expression): ts.Expression {
@@ -220,8 +236,12 @@ class Analyzer {
   private writeCache = new Map<ts.Symbol, UndefinedState | undefined>();
   private undefinedValues = new Set<number>();
   private argumentBindings = new Map<ts.Symbol, ArgumentValue>();
-  private activeDefaults = new Set<ts.ParameterDeclaration>();
-  private evaluatedDefaults = new Set<ts.ParameterDeclaration>();
+  private skippedBranches = new Set<ts.Node>();
+  private patternSites = new Map<Invocation, CallArguments>();
+  private patternInputs = new Map<string, number>();
+  private inPatternDefault = false;
+  private activeDefaults = new Set<ts.ParameterDeclaration | ts.BindingElement>();
+  private evaluatedDefaults = new Set<ts.ParameterDeclaration | ts.BindingElement>();
   private normalizedGuards = new Set<ts.Node>();
   private normalizedAssignments = new Set<ts.Node>();
   private origins = new Set<string>();
@@ -678,14 +698,14 @@ class Analyzer {
       expr = declaration.initializer;
     }
   }
-  private target(n: ts.CallExpression | ts.NewExpression): { method: Method; context?: Context; dynamic: boolean } {
+  private target(n: Invocation): { method: Method; context?: Context; dynamic: boolean } {
     let declaration = this.checker.getResolvedSignature(n)?.declaration;
-    const callee = calledExpression(n.expression);
+    const callee = calledExpression(calleeOf(n));
     const expr = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
     const symbol = this.symbol(expr);
     let allocation: ts.ClassLikeDeclaration | undefined;
     if (ts.isNewExpression(n)) allocation = this.allocationClass(n.expression);
-    else if (n.expression.kind === ts.SyntaxKind.SuperKeyword) {
+    else if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.SuperKeyword) {
       let owner: ts.Node | undefined = n.parent;
       while (owner && !ts.isClassLike(owner)) owner = owner.parent;
       const base = owner?.heritageClauses?.find(clause => clause.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
@@ -719,7 +739,9 @@ class Analyzer {
       name = callee.getText();
     return { method: {
       declaringClass: '<dynamic>', name,
-      parameterTypes: (n.arguments ?? []).map(a => this.type(a)), returnType: this.type(n),
+      parameterTypes: argumentsOf(n).map(a =>
+        ts.isTaggedTemplateExpression(n) && a === n.template ? 'TemplateStringsArray' : this.type(a)),
+      returnType: this.type(n),
     }, dynamic: true };
   }
   private referenceSymbol(n: ts.Expression): ts.Symbol | undefined {
@@ -779,12 +801,16 @@ class Analyzer {
     const write = symbol && this.writeEvidence(symbol);
     return write && write !== state ? 'maybe' : state;
   }
-  private possibleBindingEffects<T>(bindings: Map<ts.Symbol, ArgumentValue>, context: Context, n: ts.Node, evaluate: () => T): T {
+  private possibleBindingEffects<T>(bindings: Map<ts.Symbol, ArgumentValue>, context: Context, n: ts.Node, evaluate: () => T, otherwise?: () => void): T {
     const prior = this.argumentBindings;
     const branch = new Map(bindings);
     this.argumentBindings = branch;
     try {
       const result = evaluate();
+      // A ternary's other arm starts with the original bindings. Without an
+      // alternative, keep the original state as the path that skipped the write.
+      this.argumentBindings = bindings;
+      otherwise?.();
       for (const [symbol, possible] of branch) {
         const before = bindings.get(symbol);
         if (!before || before === possible) continue;
@@ -799,7 +825,37 @@ class Analyzer {
       return result;
     } finally { this.argumentBindings = prior; }
   }
-  private defaultValue(parameter: ts.ParameterDeclaration, initializer: ts.Expression, target: Context, bindings: Map<ts.Symbol, ArgumentValue>): ArgumentValue {
+  // Keep one input per lexical slot. A later invocation can contribute a
+  // different receiver or argument, even when the call itself is shared.
+  private patternInput(site: number, slot: string, prior: number, next: number, context: Context): number {
+    if (prior === next) return prior;
+    const name = `@pattern-call:${site}:${slot}`;
+    let joined = this.patternInputs.get(name);
+    if (joined === undefined) {
+      joined = this.node('LocalVariable', { name, varType: 'unknown', method: context.method });
+      this.patternInputs.set(name, joined);
+      this.edge(prior, joined, 'ASSIGN');
+    }
+    this.edge(next, joined, 'ASSIGN');
+    return joined;
+  }
+  // A missing element can write an earlier parameter before the next default
+  // reads it. Keep the supplied path as well, independently for each call.
+  private patternEffects(name: ts.BindingPattern, context: Context, bindings: Map<ts.Symbol, ArgumentValue>, uncalled = false): void {
+    for (const element of name.elements) {
+      if (!ts.isBindingElement(element)) continue;
+      if (uncalled && element.propertyName && ts.isComputedPropertyName(element.propertyName))
+        this.walk(element.propertyName, context);
+      const init = element.initializer;
+      if (init && !(uncalled && this.evaluatedDefaults.has(element))) {
+        const value = this.possibleBindingEffects(bindings, context, init,
+          () => this.defaultValue(element, init, context, this.argumentBindings));
+        this.edge(value.id, this.bindingTargets.get(element)!, 'ASSIGN');
+      }
+      if (!ts.isIdentifier(element.name)) this.patternEffects(element.name, context, bindings, uncalled);
+    }
+  }
+  private defaultValue(parameter: ts.ParameterDeclaration | ts.BindingElement, initializer: ts.Expression, target: Context, bindings: Map<ts.Symbol, ArgumentValue>): ArgumentValue {
     this.evaluatedDefaults.add(parameter);
     if (this.activeDefaults.has(parameter)) {
       // Recursive default evaluation has no finite expansion. Keep its result unknown;
@@ -808,6 +864,10 @@ class Analyzer {
     }
     const savedValues = this.values;
     const savedBindings = this.argumentBindings;
+    const savedPattern = this.inPatternDefault;
+    this.inPatternDefault = ts.isBindingElement(parameter);
+    const savedSkipped = this.skippedBranches;
+    this.skippedBranches = new Set();
     this.values = new Map();
     this.argumentBindings = bindings;
     this.activeDefaults.add(parameter);
@@ -819,11 +879,13 @@ class Analyzer {
       this.activeDefaults.delete(parameter);
       this.values = savedValues;
       this.argumentBindings = savedBindings;
+      this.skippedBranches = savedSkipped;
+      this.inPatternDefault = savedPattern;
     }
   }
-  private arguments(n: ts.CallExpression | ts.NewExpression, caller: Context, target?: Context):
+  private arguments(n: Invocation, caller: Context, target?: Context):
   { args: number[]; explicit?: number[] } {
-    const expressions = [...(n.arguments ?? [])];
+    const expressions = argumentsOf(n);
     // A fixed literal spread has a known arity; an unknown spread is kept as a
     // value dependency and is not mistaken for a single ordinary actual argument.
     const expanded: ts.Expression[] = [];
@@ -840,6 +902,21 @@ class Analyzer {
     // A later argument may write a binding read by an earlier argument.
     const states: UndefinedState[] = [];
     const args = expanded.map(a => {
+      if (ts.isTaggedTemplateExpression(n) && a === n.template) {
+        // The tag receives a strings array first. Substitutions flow only to their own slots.
+        const id = this.node('LocalVariable', {
+          name: `@template:${this.position(a)}`, varType: 'TemplateStringsArray', method: caller.method,
+        });
+        const parts = ts.isTemplateExpression(n.template)
+          ? [n.template.head, ...n.template.templateSpans.map(span => span.literal)] : [n.template];
+        for (const part of parts) {
+          this.edge(this.constant('StringConstant', part.text), id, 'ASSIGN');
+          if (part.rawText !== undefined && part.rawText !== part.text)
+            this.edge(this.constant('StringConstant', part.rawText), id, 'ASSIGN');
+        }
+        states.push('never');
+        return id;
+      }
       const id = this.value(a, caller);
       if (target?.declaration) states.push(this.undefinedState(a, id));
       return id;
@@ -849,7 +926,12 @@ class Analyzer {
     if (!target?.declaration) return { args, explicit };
     const bindings = new Map(this.argumentBindings);
     for (const [index, parameter] of target.declaration.parameters.entries()) {
-      if (parameter.dotDotDotToken && unknownSpread < 0) break;
+      if (parameter.dotDotDotToken && unknownSpread < 0) {
+        // A rest pattern can write earlier bindings even with no trailing
+        // arguments. Keep the actual tail intact, including its length.
+        if (!ts.isIdentifier(parameter.name)) this.patternEffects(parameter.name, target, bindings);
+        break;
+      }
       let actual = args[index];
       const uncertain = unknownSpread >= 0 && index >= unknownSpread;
       const initializer = target.defaults?.get(index);
@@ -880,7 +962,7 @@ class Analyzer {
       if (ts.isIdentifier(parameter.name)) {
         const symbol = this.symbol(parameter.name);
         if (symbol) bindings.set(symbol, { id: actual!, state });
-      }
+      } else this.patternEffects(parameter.name, target, bindings);
     }
     // A later default can assign an earlier parameter. These are the effective
     // explicit arguments entering the body after the parameter prologue runs.
@@ -890,22 +972,72 @@ class Analyzer {
     });
     return { args, explicit };
   }
+  private condition(id: number, nullish = false): boolean | undefined {
+    const value = this.graph.nodes[id]!;
+    if (this.undefinedValues.has(id) || value.kind === 'NullConstant') return nullish;
+    switch (value.kind) {
+      case 'BooleanConstant': case 'IntConstant': case 'DoubleConstant': case 'StringConstant':
+        return !nullish && Boolean(value.value);
+      default: return undefined;
+    }
+  }
+  private conditionalValue(n: ts.ConditionalExpression, context: Context): number {
+    const test = this.value(n.condition, context);
+    const take = this.condition(test);
+    if (take !== undefined) {
+      this.skippedBranches.add(take ? n.whenFalse : n.whenTrue);
+      return this.value(take ? n.whenTrue : n.whenFalse, context);
+    }
+    const result = this.node('LocalVariable', { name: `@${this.position(n)}`, varType: this.type(n), method: context.method });
+    this.edge(test, result, 'ASSIGN');
+    this.possibleBindingEffects(this.argumentBindings, context, n,
+      () => this.edge(this.value(n.whenTrue, context), result, 'ASSIGN'),
+      () => this.edge(this.value(n.whenFalse, context), result, 'ASSIGN'));
+    return result;
+  }
+  private logicalAssignment(op: ts.SyntaxKind): boolean {
+    return op === ts.SyntaxKind.AmpersandAmpersandEqualsToken || op === ts.SyntaxKind.BarBarEqualsToken ||
+      op === ts.SyntaxKind.QuestionQuestionEqualsToken;
+  }
+  private logicalRight(node: ts.BinaryExpression, context: Context): number {
+    const right = this.value(node.right, context);
+    if (this.logicalAssignment(node.operatorToken.kind)) this.assign(node.left, right, context, node.right);
+    return right;
+  }
   // Minifiers produce long left-associated chains. Allocate ordinary result nodes
   // in preorder, then evaluate operands left to right, as for a shallow expression.
   private binaryValue(n: ts.BinaryExpression, context: Context): number {
-    const chain: { node: ts.BinaryExpression; result?: number }[] = [];
+    const chain: { node: ts.BinaryExpression; result?: number; conditional: boolean }[] = [];
     let left: ts.Expression = n;
     while (ts.isBinaryExpression(left) && left.operatorToken.kind !== ts.SyntaxKind.EqualsToken && !this.values.has(left)) {
-      const result = left.operatorToken.kind === ts.SyntaxKind.CommaToken ? undefined :
+      const op = left.operatorToken.kind;
+      const conditional = this.activeDefaults.size > 0 && (op === ts.SyntaxKind.AmpersandAmpersandToken ||
+        op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken || this.logicalAssignment(op));
+      const result = conditional || op === ts.SyntaxKind.CommaToken ? undefined :
         this.node('LocalVariable', { name: `@${this.position(left)}`, varType: this.type(left), method: context.method });
-      chain.push({ node: left, result });
+      chain.push({ node: left, result, conditional });
       left = left.left;
     }
     let id = this.value(left, context);
     for (let i = chain.length - 1; i >= 0; i--) {
-      const { node, result } = chain[i]!;
+      const { node, conditional } = chain[i]!;
+      let result = chain[i]!.result;
+      if (conditional) {
+        const op = node.operatorToken.kind;
+        const test = this.condition(id, op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.QuestionQuestionEqualsToken);
+        if (test !== undefined) {
+          const takeRight = op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.BarBarEqualsToken ? !test : test;
+          if (takeRight) id = this.logicalRight(node, context);
+          else this.skippedBranches.add(node.right);
+          this.values.set(node, id);
+          continue;
+        }
+        result = this.node('LocalVariable', { name: `@${this.position(node)}`, varType: this.type(node), method: context.method });
+      }
       if (result !== undefined) this.edge(id, result, 'ASSIGN');
-      const right = this.value(node.right, context);
+      const right = conditional
+        ? this.possibleBindingEffects(this.argumentBindings, context, node, () => this.logicalRight(node, context))
+        : this.value(node.right, context);
       if (result !== undefined) this.edge(right, result, 'ASSIGN');
       id = result ?? right;
       this.values.set(node, id);
@@ -930,40 +1062,71 @@ class Analyzer {
     else if (n.kind === ts.SyntaxKind.NullKeyword) id = this.constant('NullConstant');
     else if (ts.isIdentifier(n)) id = this.local(n, context);
     else if (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isTypeAssertionExpression(n) || ts.isNonNullExpression(n) || ts.isSatisfiesExpression(n)) id = this.value(n.expression, context);
+    else if (ts.isConditionalExpression(n) && this.activeDefaults.size) id = this.conditionalValue(n, context);
     else if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
       id = this.value(n.right, context);
       this.assign(n.left, id, context, n.right);
     } else if (ts.isBinaryExpression(n)) id = this.binaryValue(n, context);
-    else if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
+    else if (isInvocation(n)) {
       const target = this.target(n);
-      const reference = unparenthesized(n.expression);
+      const reference = unparenthesized(calleeOf(n));
       let receiver: number | undefined;
       if (ts.isPropertyAccessExpression(reference) || ts.isElementAccessExpression(reference)) {
         const object = this.value(reference.expression, context);
-        if (ts.isCallExpression(n)) receiver = object;
+        if (!ts.isNewExpression(n)) receiver = object;
         if (ts.isElementAccessExpression(reference)) this.value(reference.argumentExpression, context);
       } else if (!ts.isIdentifier(reference)) {
         // Evaluate the complete callee, including calls discarded by a comma expression.
-        this.value(n.expression, context);
+        this.value(calleeOf(n), context);
       }
       const { args, explicit } = this.arguments(n, context, target.context);
-      id = this.node('CallSite', { caller: context.method, callee: target.method,
-        line: n.getSourceFile().getLineAndCharacterOfPosition(n.getStart()).line + 1,
-        ...(receiver === undefined ? {} : { receiver }), arguments: args });
-      const effective = target.context?.declaration ? args : undefined;
-      if (explicit !== undefined || effective !== undefined) {
-        this.graph.version = 2;
-        (this.graph.callArguments ??= []).push({ callSite: id, explicit, effective });
+      // The initializer has one lexical call site. Re-evaluate its argument
+      // effects per invocation without duplicating the site or dispatch gap.
+      const site = this.inPatternDefault ? this.patternSites.get(n) : undefined;
+      let siteArgs = args;
+      if (site) {
+        id = site.callSite;
+        const call = this.graph.nodes[id]!;
+        if (call.kind !== 'CallSite') throw new Error('Expected a pattern call site');
+        if (receiver !== undefined && call.receiver !== undefined)
+          call.receiver = this.patternInput(id, 'receiver', call.receiver, receiver, context);
+        // Resolved calls share this array with their effective argument record.
+        siteArgs = call.arguments;
+        args.forEach((arg, i) => {
+          siteArgs[i] = this.patternInput(id, `arg:${i}`, siteArgs[i]!, arg, context);
+        });
+        if (site.explicit && explicit) {
+          const written = site.explicit;
+          explicit.forEach((arg, i) => {
+            written[i] = this.patternInput(id, `explicit:${i}`, written[i]!, arg, context);
+          });
+        }
+      } else {
+        id = this.node('CallSite', { caller: context.method, callee: target.method,
+          line: n.getSourceFile().getLineAndCharacterOfPosition(n.getStart()).line + 1,
+          ...(receiver === undefined ? {} : { receiver }), arguments: args });
+        const effective = target.context?.declaration ? args : undefined;
+        const facts = { callSite: id, explicit, effective };
+        if (explicit !== undefined || effective !== undefined) {
+          this.graph.version = 2;
+          (this.graph.callArguments ??= []).push(facts);
+        }
+        this.edge(id, id, 'CALL', { isVirtual: receiver !== undefined, isDynamic: target.dynamic });
+        // A dynamic callee names no body: the graph holds nothing of what this call runs.
+        if (target.dynamic) this.graph.completeness.callSiteGaps.push({ id, gap: 'DISPATCH_UNRESOLVED' });
+        if (this.inPatternDefault) this.patternSites.set(n, facts);
       }
-      this.edge(id, id, 'CALL', { isVirtual: receiver !== undefined, isDynamic: target.dynamic });
-      // A dynamic callee names no body: the graph holds nothing of what this call runs.
-      if (target.dynamic) this.graph.completeness.callSiteGaps.push({ id, gap: 'DISPATCH_UNRESOLVED' });
       const rest = target.context?.restIndex;
       args.forEach((argument, index) => {
         this.edge(argument, id, 'PARAMETER_PASS');
         const parameterIndex = rest !== undefined && index >= rest ? rest : index;
         const parameter = target.context?.parameters[parameterIndex];
         if (parameter !== undefined) this.edge(argument, parameter, 'PARAMETER_PASS');
+        const joined = siteArgs[index]!;
+        if (joined !== argument) {
+          this.edge(joined, id, 'PARAMETER_PASS');
+          if (parameter !== undefined) this.edge(joined, parameter, 'PARAMETER_PASS');
+        }
       });
       if (target.context?.returned !== undefined) this.edge(target.context.returned, id, 'RETURN_VALUE');
     } else if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) {
@@ -998,6 +1161,8 @@ class Analyzer {
   }
 
   private walkNode(n: ts.Node, context: Context): Context | undefined {
+    // The follow-up walk must not replay effects in a skipped default branch.
+    if (this.skippedBranches.has(n)) return;
     if (this.normalizedGuards.has(n) || ts.isBinaryExpression(n) && this.patternDefaults.has(n) || ts.isExpression(n) && this.handledFallbacks.has(n)) return;
     if (isBody(n)) return; // Each body is analyzed exactly once in its own lexical scope.
     if (ts.isTypeNode(n) || ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) return;
@@ -1010,6 +1175,10 @@ class Analyzer {
           else this.bind(declaration.name, iterable, context);
         });
       } else this.assign(n.initializer, iterable, context, undefined, kind);
+    } else if (ts.isCatchClause(n) && n.variableDeclaration && !ts.isIdentifier(n.variableDeclaration.name)) {
+      // Bind the pattern before its default expressions are visited.
+      const pattern = n.variableDeclaration.name;
+      this.bind(pattern, this.local(pattern, context), context);
     } else if (ts.isBindingElement(n) && n.initializer) {
       const target = this.bindingTargets.get(n);
       if (target !== undefined) this.edge(this.value(n.initializer, context), target, 'ASSIGN');
@@ -1024,9 +1193,11 @@ class Analyzer {
     } else if (ts.isReturnStatement(n) && n.expression && context.returned !== undefined) {
       this.edge(this.value(n.expression, context), context.returned, 'RETURN_VALUE');
     } else if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
-      const assigned = this.value(n, context); // '=' already stored its RHS exactly once, including pattern defaults.
-      if (n.operatorToken.kind !== ts.SyntaxKind.EqualsToken) this.assign(n.left, assigned, context);
-    } else if (ts.isCallExpression(n) || ts.isNewExpression(n)) this.value(n, context);
+      // Evaluation already performed simple writes and conditional writes in defaults.
+      const assigned = this.value(n, context);
+      if (n.operatorToken.kind !== ts.SyntaxKind.EqualsToken && !(this.activeDefaults.size && this.logicalAssignment(n.operatorToken.kind)))
+        this.assign(n.left, assigned, context);
+    } else if (isInvocation(n)) this.value(n, context);
     return context;
   }
   run(): SourceGraph {
@@ -1040,11 +1211,6 @@ class Analyzer {
       visitTree(source, context, (n, parent) => this.register(n, parent));
     }
     for (const context of this.functions) {
-      // Parameter patterns live outside the body. Resolve their initializers only
-      // after registration so calls to later declarations see the correct target.
-      for (const parameter of context.declaration?.parameters ?? []) {
-        if (!ts.isIdentifier(parameter.name)) this.walk(parameter.name, context);
-      }
       if (ts.isExpression(context.body)) {
         if (context.returned !== undefined) this.edge(this.value(context.body, context), context.returned, 'RETURN_VALUE');
       }
@@ -1064,7 +1230,7 @@ class Analyzer {
         if (ts.isIdentifier(parameter.name)) {
           const symbol = this.symbol(parameter.name);
           if (symbol) bindings.set(symbol, { id: context.parameters[index]!, state: 'maybe' });
-        }
+        } else this.patternEffects(parameter.name, context, bindings, true);
       });
       context.declaration?.parameters.forEach((parameter, index) => {
         const symbol = ts.isIdentifier(parameter.name) ? this.symbol(parameter.name) : undefined;

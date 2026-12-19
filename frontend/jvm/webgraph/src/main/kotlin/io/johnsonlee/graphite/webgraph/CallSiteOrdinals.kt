@@ -134,16 +134,25 @@ internal constructor(
          * and every block of entries on its first touch: a path, a size and a modification time are not a content identity, and nothing
          * short of the hash is.
          */
-        fun load(file: Path, binding: ByteArray?): CallSiteOrdinals {
-            if (binding == null || !Files.isRegularFile(file)) return EMPTY
+        fun load(file: Path, binding: ByteArray?): CallSiteOrdinals = bind(file, binding).value
+
+        /** Pin the file now, but defer index validation until the first CallSite is decoded. */
+        internal fun bind(file: Path, binding: ByteArray?): Lazy<CallSiteOrdinals> {
+            if (binding == null || !Files.isRegularFile(file)) return lazy { EMPTY }
             return try {
-                FileChannel.open(file, StandardOpenOption.READ).use { channel ->
-                    val mapped = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size())
+                val mapped = FileChannel.open(file, StandardOpenOption.READ).use { channel ->
+                    val size = channel.size()
+                    // A sidecar too large for one ByteBuffer must not prevent unrelated node reads.
+                    if (size > Int.MAX_VALUE) null else channel.map(FileChannel.MapMode.READ_ONLY, 0, size)
+                }
+                lazy {
+                    requireNotNull(mapped) { "Call-site ordinal sidecar exceeds the mapping limit: $file" }
                     callSiteOrdinalsOf(mapped, binding)
-                } ?: EMPTY.also { logger.warning("Ignoring $file: not the call-site ordinal sidecar graph.metadata binds") }
+                        ?: EMPTY.also { logger.warning("Ignoring $file: not the call-site ordinal sidecar graph.metadata binds") }
+                }
             } catch (e: IOException) {
                 logger.warning("Ignoring $file: ${e.message}")
-                EMPTY
+                lazy { EMPTY }
             }
         }
 

@@ -55,7 +55,7 @@ jobs:
       id: semver
       run: |
         bun test ./.github/scripts/release/version.test.ts ./.github/scripts/release/publication.test.ts
-        bun .github/scripts/release/version.ts "${RELEASE_TAG}" | tee -a "${GITHUB_OUTPUT}"
+        bun .github/scripts/release/version.ts "${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
     - name: Test release smoke validation and real-source preparation
       run: |
         python3 .github/scripts/test_verify_apple_release.py
