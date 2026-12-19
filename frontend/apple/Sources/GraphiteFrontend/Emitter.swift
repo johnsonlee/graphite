@@ -400,7 +400,36 @@ public final class Emitter {
         }
     }
 
+    /// Graph IR has no dispatch field on a method reference. Only qualify type
+    /// methods whose complete reference would alias an instance method.
+    private func distinguishTypeMethods() -> [String: String] {
+        let typeMethods = model.members.filter { $0.kind == .method && $0.isStatic }
+        let names = Set(typeMethods.map { $0.symbol.name })
+        func reference(_ member: MemberDecl) -> GraphiteIRMethodRef {
+            descriptor(
+                for: member.symbol, module: member.module, container: member.container,
+                at: member.position, declaredAt: member.declaration)
+        }
+        var instances = Set<MethodKey>()
+        for member in model.members
+        where member.kind == .method && !member.isStatic && names.contains(member.symbol.name) {
+            instances.insert(MethodKey(reference(member)))
+        }
+        guard !instances.isEmpty else { return [:] }
+        var renamed: [String: String] = [:]
+        for member in typeMethods {
+            var method = reference(member)
+            guard instances.contains(MethodKey(method)) else { continue }
+            let name = "static " + member.symbol.name
+            method.name = writer.intern(name)
+            descriptors[member.symbol.usr] = method
+            renamed[member.symbol.usr] = name
+        }
+        return renamed
+    }
+
     private func emitMembers() throws {
+        let renamed = distinguishTypeMethods()
         for member in model.members {
             let declaring: String
             let signature = signature(of: member.symbol, container: member.container, at: member.position, declaredAt: member.declaration)
@@ -411,7 +440,8 @@ public final class Emitter {
             } else {
                 declaring = member.module
             }
-            recordDeclaration(at: member.position, className: declaring, member: member.symbol.name)
+            let name = renamed[member.symbol.usr] ?? member.symbol.name
+            recordDeclaration(at: member.position, className: declaring, member: name)
             switch member.kind {
             case .method, .initializer, .deinitializer, .function:
                 let method = descriptor(for: member.symbol, module: member.module, container: member.container, at: member.position, declaredAt: member.declaration)

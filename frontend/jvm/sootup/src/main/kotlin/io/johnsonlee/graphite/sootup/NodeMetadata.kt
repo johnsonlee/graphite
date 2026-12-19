@@ -6,6 +6,7 @@ import io.johnsonlee.graphite.core.AnnotationNode
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.NodeId
 import sootup.core.model.SootClass
+import sootup.core.model.SootMethod
 import io.johnsonlee.graphite.sootup.SootUpAdapter.LocalKey
 import io.johnsonlee.graphite.sootup.SootUpAdapter.ParameterBinding
 
@@ -51,12 +52,17 @@ internal class NodeMetadata(private val context: SootUpAdapter) {
     private val config = context.config
     private val graphBuilder = context.graphBuilder
 
-    fun extractAnnotations(annotations: Iterable<*>, className: String, memberName: String) {
+    fun extractAnnotations(annotations: Iterable<*>, className: String, memberName: String, method: SootMethod? = null) {
         for (annot in annotations) {
             val fullName = getAnnotationFullName(annot)
             if (fullName.isEmpty()) continue
 
-            recordAnnotation(className, memberName, fullName, getAnnotationValues(annot))
+            val values = recordAnnotation(className, memberName, fullName, getAnnotationValues(annot))
+            // A second lookup key for the same fact. Keep the name-based API and a single AnnotationNode.
+            if (method != null) {
+                val descriptor = context.descriptors.toMethodDescriptor(method).descriptor
+                graphBuilder.addMemberAnnotation(className, memberName + descriptor, fullName, values)
+            }
         }
     }
 
@@ -64,8 +70,10 @@ internal class NodeMetadata(private val context: SootUpAdapter) {
      * Records the annotation [fullName] the bytecode carries on [memberName] of [className] (`<class>` for the class itself), as
      * member metadata and as an [AnnotationNode]. Values are normalized to what the graph persists.
      */
-    fun recordAnnotation(className: String, memberName: String, fullName: String, values: Map<String, Any?>) {
-        writeAnnotation(AnnotationKey(className, memberName, fullName), normalizeAnnotationValues(values))
+    fun recordAnnotation(className: String, memberName: String, fullName: String, values: Map<String, Any?>): Map<String, Any?> {
+        val normalized = normalizeAnnotationValues(values)
+        writeAnnotation(AnnotationKey(className, memberName, fullName), normalized)
+        return normalized
     }
 
     /**
