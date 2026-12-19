@@ -371,7 +371,8 @@ impl Executor {
                     if let Some(row) = seed {
                         self.run_segment_seeded(&seg, vec![row.clone()])?
                     } else {
-                        self.run_segment(&seg)?
+                        // UNION counts and deduplicates ordinary rows before HTTP serialization.
+                        self.run_segment(&seg, vec![Row::new()], self.compact && branches == 1)?
                     }
                 };
                 let beyond = keep.is_some_and(|n| trim_probe(&mut r, n));
@@ -442,6 +443,15 @@ impl Executor {
                     }
                     if acc.columns.is_empty() {
                         acc.columns = r.columns;
+                    } else if self.collect_union_columns
+                        && seed.is_none()
+                        && acc.columns != r.columns
+                    {
+                        for name in r.columns {
+                            if !acc.columns.contains(&name) {
+                                acc.columns.push(name);
+                            }
+                        }
                     }
                 }
             }
@@ -465,16 +475,8 @@ impl Executor {
         // Every branch got the window, so their union can exceed it: the page is the
         // combined result's first `max_rows` rows, and a row past them is the next page's.
         if let (Some(max), true) = (max_rows, branches > 1) {
-            let combined = res
-                .compact
-                .as_ref()
-                .map_or(res.rows.len(), |compact| compact.values.len());
-            if combined > max {
+            if res.rows.len() > max {
                 res.rows.truncate(max);
-                if let Some(compact) = res.compact.as_mut() {
-                    compact.values.truncate(max);
-                    compact.graph_ids.truncate(max);
-                }
                 more = true;
                 self.window_cut
                     .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -493,9 +495,7 @@ impl Executor {
     /// the probe see the limit a literal would give. An expression that does not evaluate
     /// to a count is left for the pipeline, which reports it as before.
     fn fold_constant_limit(&self, seg: &mut [Clause]) {
-        let Some(Clause::Limit(expr)) =
-            seg.iter_mut().rev().find(|c| matches!(c, Clause::Limit(_)))
-        else {
+        let Some(Clause::Limit(expr)) = seg.last_mut() else {
             return;
         };
         if matches!(expr, Expr::Literal(_)) || !reads_no_row(expr) {
@@ -507,14 +507,15 @@ impl Executor {
         }
     }
 
-    fn run_segment(&self, clauses: &[Clause]) -> CypherResult<QueryResult> {
-        self.run_segment_seeded(clauses, vec![Row::new()])
+    fn run_segment_seeded(&self, clauses: &[Clause], rows: Vec<Row>) -> CypherResult<QueryResult> {
+        self.run_segment(clauses, rows, false)
     }
 
-    fn run_segment_seeded(
+    fn run_segment(
         &self,
         clauses: &[Clause],
         mut rows: Vec<Row>,
+        compact: bool,
     ) -> CypherResult<QueryResult> {
         // Index-only shapes are answered before any row work begins.
         if rows.len() == 1
@@ -523,23 +524,28 @@ impl Executor {
             && !super::optimizations_disabled()
         {
             if let Some(result) = grouped_with::try_execute(self, clauses)? {
+                record_path!("grouped-with");
                 return Ok(result);
             }
             if let Some(r) = super::fastpath::count_star(self, clauses)? {
+                record_path!("count-index");
                 return Ok(r);
             }
             if let Some(r) = super::fastpath::grouped_call_site_property(self, clauses)? {
+                record_path!("callsite-groups");
                 return Ok(r);
             }
             // The dictionary fast path merges provenance and orders by value; a branch read
             // by first occurrence takes the scan.
             if !self.reads_first_occurrence() {
                 if let Some(r) = super::fastpath::distinct_string_property(self, clauses)? {
+                    record_path!("distinct-index");
                     return Ok(r);
                 }
             }
             if let Some(plan) = super::ordered_property::OrderedPropertyPlan::build(clauses) {
                 if let Some(result) = plan.run(self)? {
+                    record_path!("ordered-property");
                     return Ok(result);
                 }
             }
@@ -576,6 +582,7 @@ impl Executor {
                             columns = output.columns;
                             rows = output.rows;
                             i += output.consumed;
+                            record_path!("optional-groups");
                             continue;
                         }
                     }
@@ -590,6 +597,7 @@ impl Executor {
                         // unchanged over those rows.
                         if let Some((plan, consumed)) = PartitionPlan::build(self, &clauses[i..]) {
                             rows = plan.rows(self, &ev)?;
+                            record_path!("partition");
                             i += consumed;
                             continue;
                         }
@@ -599,11 +607,14 @@ impl Executor {
                             super::with_stream::WithStreamPlan::build(&clauses[i..], &rows)
                         {
                             if let Some(result) = plan.run(self, &matcher, &ev)? {
+                                record_path!("with-stream");
                                 return Ok(result);
                             }
                         }
                         if let Some(mut shape) = FusedShape::detect(&clauses[i..]) {
-                            let out = self.run_fused(&matcher, &ev, rows, patterns, &mut shape)?;
+                            let out =
+                                self.run_fused(&matcher, &ev, rows, patterns, &mut shape, compact)?;
+                            record_path!("fused-return");
                             return Ok(out);
                         }
                         // `MATCH [WHERE] WITH ...`: the same streaming scan, projection
@@ -639,9 +650,11 @@ impl Executor {
                                     columns = cols;
                                     rows = projected;
                                     i += consumed + 1;
+                                    record_path!("degree-histogram");
                                     continue;
                                 }
                             }
+                            record_path!("fused-with");
                             let (cols, projected) = self.run_fused_with(
                                 &matcher,
                                 &ev,
@@ -669,6 +682,7 @@ impl Executor {
                         }
                     }
                     let early_limit = compute_early_limit(&clauses[i..]);
+                    record_path!("eager-match");
                     rows = self.exec_match(
                         &matcher,
                         &ev,
@@ -696,6 +710,7 @@ impl Executor {
                         columns = cols;
                         rows = grouped;
                         i += 4;
+                        record_path!("pair-unwind");
                         continue;
                     }
                     let mut out = Vec::new();
@@ -703,6 +718,7 @@ impl Executor {
                         self.tick()?;
                         if let Value::List(l) = ev.eval(expr, &r)? {
                             for item in l.iter() {
+                                self.tick()?;
                                 let mut nr = r.clone();
                                 nr.insert(variable.clone(), item.clone());
                                 out.push(nr);
@@ -919,6 +935,7 @@ impl Executor {
         rows: Vec<Row>,
         patterns: &[Pattern],
         shape: &mut FusedShape,
+        compact: bool,
     ) -> CypherResult<QueryResult> {
         if has_unknown_label(patterns) {
             // No candidates: projection over zero rows.
@@ -966,7 +983,7 @@ impl Executor {
         // The compact path: no ordering, no DISTINCT, a single empty seed (so nothing
         // precedes the MATCH), a pushed-down scan, and a RETURN of the scanned node's
         // own properties. Everything a row would carry is then already in hand.
-        if !aggregated && self.compact && shape.order.is_none() && !shape.distinct {
+        if !aggregated && compact && shape.order.is_none() && !shape.distinct {
             if let (Some(plan), Some(items), [seed]) = (&scan, items, rows.as_slice()) {
                 if seed.is_empty() {
                     if let Some(keys) = simple_property_keys(items, plan.variable()) {
@@ -995,6 +1012,7 @@ impl Executor {
                             },
                         )?;
                         let skipped = skip.unwrap_or(0).max(0) as usize;
+                        record_path!("compact");
                         if skipped > 0 {
                             let n = skipped.min(values.len());
                             values.drain(..n);
@@ -1071,6 +1089,7 @@ impl Executor {
             if let Some(result) =
                 collect_prefix::try_execute(self, ev, &rows, patterns, shape, prefix_caps)?
             {
+                record_path!("collect-prefix");
                 return Ok(result);
             }
         }
@@ -1135,6 +1154,7 @@ impl Executor {
             if let Some(mut groups) =
                 two_hop_groups::TwoHopGroups::build(self, items, shape, patterns, &rows)
             {
+                record_path!("two-hop-groups");
                 for row in &rows {
                     self.stream_match(
                         matcher,
@@ -1152,6 +1172,7 @@ impl Executor {
             if let Some(mut groups) =
                 degree_groups::DegreeGroups::build(self, items, shape, patterns, &rows)
             {
+                record_path!("degree-groups");
                 for row in &rows {
                     self.stream_match(
                         matcher,
@@ -1168,6 +1189,7 @@ impl Executor {
             }
             let mut plan = AggPlan::new(items, shape.order.as_deref(), self.dialect)?;
             plan.prefix_caps = prefix_caps.to_vec();
+            record_path!("stream-aggregate");
             let columns = item_names(items);
             let mut groups: IndexMap<Vec<Key>, GroupAcc> = IndexMap::new();
             let mut consume = |row: Row| -> CypherResult<bool> {
@@ -1392,28 +1414,34 @@ impl Executor {
         // An exact id names the node outright: cheaper than any scan.
         if let Some(plan) = super::id_candidate::IdCandidatePlan::build(patterns, where_clause, row)
         {
+            record_path!("id-seek");
             return plan.run(self, matcher, patterns, &mut emit);
         }
         // Filter literal starting nodes before expanding their fixed or variable-length
         // paths.  The full WHERE remains in `emit`, after every variable is bound.
         if let Some(plan) = super::string_seed::StringSeedPlan::build(patterns, where_clause, row) {
+            record_path!("string-seed");
             return plan.run(self, ev, matcher, patterns, &mut emit);
         }
         if let Some(plan) = scan {
             if row.is_empty() {
+                record_path!("scan");
                 return plan.run(self, ev, row, where_clause, consume);
             }
         }
         if let Some(plan) = hop {
             if row.is_empty() {
+                record_path!("hop");
                 return plan.run(self, ev, matcher, patterns, where_clause, consume);
             }
         }
         if let Some(plan) =
             super::method_source_guard::MethodSourceGuard::build(self, patterns, where_clause, row)
         {
+            record_path!("method-guard");
             return plan.run(self, &mut emit);
         }
+        record_path!("matcher");
         matcher.match_patterns(row, patterns, &mut emit)
     }
 }
@@ -1929,18 +1957,19 @@ impl Drop for FirstOccurrence<'_> {
 
 fn inject_limit(seg: &mut Vec<Clause>, max: usize) -> bool {
     let lit = Clause::Limit(Expr::Literal(Literal::Int(max as i64)));
-    if let Some(pos) = seg.iter().rposition(|c| matches!(c, Clause::Limit(_))) {
-        match &seg[pos] {
-            Clause::Limit(Expr::Literal(Literal::Int(n))) => {
+    // Earlier LIMIT clauses belong to WITH and determine which rows reach RETURN.
+    if let Some(Clause::Limit(expr)) = seg.last_mut() {
+        match expr {
+            Expr::Literal(Literal::Int(n)) => {
                 if *n > max as i64 {
-                    seg[pos] = lit;
+                    *n = max as i64;
                     return true;
                 }
                 false
             }
             // A parameterised limit stays last and is never probed.
             _ => {
-                seg.insert(pos, lit);
+                seg.insert(seg.len() - 1, lit);
                 false
             }
         }
@@ -3006,6 +3035,7 @@ fn finalize_groups(
         return Ok(out);
     }
     for (_, acc) in groups {
+        ev.context().check_cancelled()?;
         out.push(output.row(ev, acc)?);
     }
     Ok(out)
@@ -3231,6 +3261,8 @@ fn project_filtered(
         let plan = AggPlan::new(items, order, ev.context().dialect())?;
         let mut groups: IndexMap<Vec<Key>, GroupAcc> = IndexMap::new();
         for row in rows {
+            // Ungrouped count(*) evaluates no expression that could poll for us.
+            ev.context().check_cancelled()?;
             accumulate_group(ev, &plan, &mut groups, row)?;
         }
         out = finalize_groups(ev, &plan, items, groups)?;

@@ -9,8 +9,8 @@
 //! - stdio (`graphite mcp`): one JSON-RPC message per line on stdin, one per line on
 //!   stdout, logs on stderr. This is what Claude Desktop, Cursor and the other local
 //!   clients speak. Requests are handled concurrently: stdin keeps being read while a
-//!   long Cypher call runs, so a `ping` or a cancellation sent meanwhile is answered at
-//!   once; only stdout writes are serialized, one message per line.
+//!   long Cypher call runs. A `ping` can complete and a cancellation can stop the
+//!   matching tool call. Only stdout writes are serialized, one message per line.
 //! - Streamable HTTP (`POST /mcp` on `graphite serve`): one JSON-RPC message per
 //!   request, the response as JSON. The server never opens a stream of its own, so
 //!   `GET /mcp` answers 405 as the protocol allows for that case. Every `/mcp` request
@@ -21,6 +21,8 @@
 //! the former `graphite-mcp` npm package, so an existing client configuration only
 //! changes its `command`.
 
+mod wire;
+use crate::guard::{json_integer, MAX_CYPHER_ROW_LIMIT};
 use crate::metrics::McpMetrics;
 use crate::serve::{
     open, report_c4_warmup, report_loaded, runtime, warn_if_debug_build, GraphArgs, VERSION,
@@ -32,6 +34,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
 use serde_json::{json, Map, Value};
+use std::collections::{hash_map::Entry, HashMap};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -108,10 +113,10 @@ pub fn tools() -> Vec<ToolDef> {
                     "all_graphs": {"type": "boolean", "default": false, "description": "Explicitly select all loaded graphs for /api/cypher/graphs"},
                     "graphs": {"type": "array", "items": {"type": "string"}, "description": "Explicit graph ids for /api/cypher/graphs"},
                     "mode": {"type": "string", "enum": ["cross-graph", "fanout"], "default": "cross-graph", "description": "One union query across graphs, or independent per-graph fan-out"},
-                    "limit": {"type": "number", "description": "Maximum total result rows for the request"},
+                    "limit": {"type": "integer", "minimum": 0, "maximum": MAX_CYPHER_ROW_LIMIT, "description": "Maximum total result rows for the request"},
                     "offset": {"type": "integer", "minimum": 0, "description": "Rows to skip: pass a response's nextOffset to fetch the next page (cross-graph mode)"},
                     "timeout_ms": {"type": "integer", "exclusiveMinimum": 0, "description": "Client timeout in milliseconds, capped by the server maximum (60 seconds by default)"},
-                    "per_graph_limit": {"type": "number", "description": "Optional maximum result rows per graph for multi-graph queries"},
+                    "per_graph_limit": {"type": "integer", "minimum": 0, "maximum": MAX_CYPHER_ROW_LIMIT, "description": "Optional maximum result rows per graph for multi-graph queries"},
                     "include_graph_rows": {"type": "boolean", "default": false, "description": "Include duplicate per-graph row arrays in multi-graph responses"}
                 }),
                 &["query"],
@@ -445,19 +450,14 @@ impl ToolArgs<'_> {
             .ok_or_else(|| format!("{key} is required"))
     }
 
-    /// An integer argument within `min..=max`, or `default` when absent. A fraction
-    /// or a value out of range is refused rather than silently replaced: the route
-    /// parses the parameter as an integer and would fall back to its default.
-    fn integer_in(&self, key: &str, min: i64, max: i64, default: i64) -> Result<String, String> {
+    fn integer_in(&self, key: &str, min: i64, max: i64) -> Result<Option<String>, String> {
         let value = match self.present(key) {
-            None => return Ok(default.to_string()),
-            Some(Value::Number(n)) => n
-                .as_i64()
-                .or_else(|| n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64)),
+            None => return Ok(None),
+            Some(Value::Number(n)) => json_integer(n),
             Some(_) => None,
         };
         match value {
-            Some(i) if (min..=max).contains(&i) => Ok(i.to_string()),
+            Some(i) if (min..=max).contains(&i) => Ok(Some(i.to_string())),
             _ => Err(format!("{key} must be an integer between {min} and {max}")),
         }
     }
@@ -651,7 +651,9 @@ pub fn plan(tool: &str, args: &Map<String, Value>) -> Result<ApiCall, String> {
         }
         "schema" => {
             let graph_id = a.string("graph_id")?;
-            let limit = a.integer_in("limit", 0, 1000, 50)?;
+            let limit = a
+                .integer_in("limit", 0, 1000)?
+                .unwrap_or_else(|| "50".into());
             Ok(ApiCall::get(graph_api_path(graph_id.as_deref(), "/schema")).param("limit", limit))
         }
         other => Err(format!("Tool {other} not found")),
@@ -671,10 +673,10 @@ fn plan_cypher(a: &ToolArgs) -> Result<ApiCall, String> {
         .map(|g| g.into_iter().filter(|s| !s.trim().is_empty()).collect());
     let has_selected = selected.as_ref().is_some_and(|g| !g.is_empty());
     let mode = a.one_of("mode", &["cross-graph", "fanout"], "cross-graph")?;
-    let limit = a.number("limit")?;
+    let limit = a.integer_in("limit", 0, MAX_CYPHER_ROW_LIMIT)?;
     let offset = a.number("offset")?;
     let timeout_ms = a.positive_integer("timeout_ms")?;
-    let per_graph_limit = a.number("per_graph_limit")?;
+    let per_graph_limit = a.integer_in("per_graph_limit", 0, MAX_CYPHER_ROW_LIMIT)?;
     let include_graph_rows = a.bool("include_graph_rows")?;
 
     if graph_id.is_some() && (all_graphs || has_selected) {
@@ -702,7 +704,7 @@ fn plan_cypher(a: &ToolArgs) -> Result<ApiCall, String> {
             call = call.param("dialect", dialect.clone());
         }
         if let Some(limit) = &limit {
-            call = call.param("limit", number_text(limit));
+            call = call.param("limit", limit.clone());
         }
         if let Some(offset) = &offset {
             call = call.param("offset", number_text(offset));
@@ -711,7 +713,7 @@ fn plan_cypher(a: &ToolArgs) -> Result<ApiCall, String> {
             call = call.param("timeoutMs", t.to_string());
         }
         if let Some(p) = &per_graph_limit {
-            call = call.param("perGraphLimit", number_text(p));
+            call = call.param("perGraphLimit", p.clone());
         }
         if include_graph_rows {
             call = call.param("includeGraphRows", "true".to_string());
@@ -747,6 +749,7 @@ fn plan_cypher(a: &ToolArgs) -> Result<ApiCall, String> {
 }
 
 /// The MCP server: JSON-RPC dispatch over an API router.
+#[derive(Clone)]
 pub struct McpServer {
     api: Router,
     /// Where requests and tool calls are recorded; `None` keeps the transport free of
@@ -983,17 +986,19 @@ impl McpServer {
             .activity
             .as_ref()
             .map(|state| crate::routes::InFlight::enter(state.clone()));
-        let message = match serde_json::from_str::<Value>(line) {
-            Ok(v) => v,
-            Err(e) => {
-                return Some(
-                    error_response(Value::Null, PARSE_ERROR, &format!("Parse error: {e}"))
-                        .to_string(),
-                )
-            }
-        };
-        self.handle(&message).await.map(|v| v.to_string())
+        match wire::parse(line) {
+            Ok(message) => Arc::new(StdioCalls::default())
+                .prepare_wire(Arc::new(self.clone()), message)
+                .await
+                .map(|r| serde_json::to_string(&r).expect("JSON response")),
+            Err(error) => Some(error.to_string()),
+        }
     }
+}
+
+fn parse_line(line: &str) -> Result<Value, Value> {
+    crate::row_limits::rpc(line.as_bytes())
+        .map_err(|e| error_response(Value::Null, PARSE_ERROR, &format!("Parse error: {e}")))
 }
 
 fn error_response(id: Value, code: i64, message: &str) -> Value {
@@ -1126,7 +1131,7 @@ async fn mcp_post(
     if let Some(unsupported) = unsupported_protocol_version(&headers) {
         return unsupported;
     }
-    let message = match serde_json::from_slice::<Value>(&body) {
+    let message = match crate::row_limits::rpc(&body) {
         Ok(v) => v,
         Err(e) => {
             return (
@@ -1220,17 +1225,111 @@ pub fn run_stdio(cli: GraphArgs) -> Result<(), String> {
     })
 }
 
+type StdioReply = Pin<Box<dyn Future<Output = Option<Value>> + Send>>;
+
+/// One registry per stdin stream. Prepare in wire order before spawning tasks:
+/// a cancellation can be buffered immediately after its request.
+#[derive(Default)]
+struct StdioCalls {
+    active: parking_lot::Mutex<HashMap<wire::Key, Arc<tokio::sync::Notify>>>,
+}
+
+impl StdioCalls {
+    fn prepare_wire(
+        self: &Arc<Self>,
+        server: Arc<McpServer>,
+        message: wire::Message,
+    ) -> Pin<Box<dyn Future<Output = Option<wire::Response>> + Send>> {
+        match message {
+            wire::Message::Batch(batch) => {
+                let replies: Vec<_> = batch
+                    .into_iter()
+                    .map(|item| self.prepare_wire(server.clone(), item))
+                    .collect();
+                Box::pin(async move {
+                    let mut responses = Vec::new();
+                    for reply in replies {
+                        if let Some(value) = reply.await {
+                            responses.push(value);
+                        }
+                    }
+                    (!responses.is_empty()).then_some(wire::Response::Batch(responses))
+                })
+            }
+            wire::Message::Single(value, token) => {
+                let reply = self.prepare(server, value, token.as_deref());
+                Box::pin(async move { reply.await.map(|v| wire::Response::new(v, token)) })
+            }
+        }
+    }
+
+    fn prepare(
+        self: &Arc<Self>,
+        server: Arc<McpServer>,
+        message: Value,
+        token: Option<&serde_json::value::RawValue>,
+    ) -> StdioReply {
+        if message.get("jsonrpc").and_then(Value::as_str) == Some("2.0") {
+            match (
+                message.get("method").and_then(Value::as_str),
+                message.get("id"),
+            ) {
+                (Some("notifications/cancelled"), None) => {
+                    if let Some(id) = message
+                        .pointer("/params/requestId")
+                        .and_then(|id| wire::Key::new(id, token))
+                    {
+                        if let Some(cancel) = self.active.lock().get(&id) {
+                            cancel.notify_one();
+                        }
+                    }
+                }
+                (Some("tools/call"), Some(id)) if id.is_number() || id.is_string() => {
+                    let key = wire::Key::new(id, token).expect("string or number");
+                    let id = id.clone();
+                    let cancel = Arc::new(tokio::sync::Notify::new());
+                    let mut calls = self.active.lock();
+                    let Entry::Vacant(slot) = calls.entry(key.clone()) else {
+                        return Box::pin(async move {
+                            Some(error_response(
+                                id,
+                                INVALID_REQUEST,
+                                "Duplicate active request id",
+                            ))
+                        });
+                    };
+                    slot.insert(cancel.clone());
+                    let pending = self.clone();
+                    return Box::pin(async move {
+                        // Drop the waiter, never abort a blocking worker or interrupt a stdout write.
+                        let response = tokio::select! {
+                            biased;
+                            _ = cancel.notified() => None,
+                            response = server.handle(&message) => response,
+                        };
+                        pending.active.lock().remove(&key);
+                        response
+                    });
+                }
+                _ => {}
+            }
+        }
+        Box::pin(async move { server.handle(&message).await })
+    }
+}
+
 /// The stdio transport over any line reader and writer: every non-empty line is a
 /// message handled on its own task, so reading never waits for a request to finish (a
 /// Cypher call may take a minute; a `ping` sent behind it must not). Responses are
 /// written as they complete, one per line, through one lock so lines never interleave.
-/// Returns once the reader is exhausted and every in-flight request has been answered.
+/// Returns once the reader is exhausted and every request has finished or been cancelled.
 pub async fn serve_lines<R, W>(server: Arc<McpServer>, reader: R, writer: W) -> Result<(), String>
 where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let writer = Arc::new(tokio::sync::Mutex::new(writer));
+    let calls = Arc::new(StdioCalls::default());
     let mut in_flight = tokio::task::JoinSet::new();
     let mut lines = tokio::io::BufReader::new(reader).lines();
     let read_error = loop {
@@ -1242,10 +1341,26 @@ where
         if line.trim().is_empty() {
             continue;
         }
-        let (server, writer) = (server.clone(), writer.clone());
+        let activity = server
+            .activity
+            .as_ref()
+            .map(|state| crate::routes::InFlight::enter(state.clone()));
+        let reply = wire::parse(&line).map(|message| calls.prepare_wire(server.clone(), message));
+        let writer = writer.clone();
         in_flight.spawn(async move {
-            match server.handle_text(&line).await {
-                Some(response) => write_line(&writer, &response).await,
+            let response = match reply {
+                Ok(reply) => reply.await,
+                Err(error) => Some(wire::Response::Plain(error)),
+            };
+            drop(activity);
+            match response {
+                Some(response) => {
+                    write_line(
+                        &writer,
+                        &serde_json::to_string(&response).expect("JSON response"),
+                    )
+                    .await
+                }
                 None => Ok(()),
             }
         });
@@ -1573,6 +1688,100 @@ mod tests {
             .contains("level must be one of"));
     }
 
+    #[tokio::test]
+    async fn cypher_row_limits_reject_rounded_fractions_in_http_and_stdio_batches() {
+        use axum::routing::post;
+        let api = Router::new().route(
+            "/api/cypher/graphs",
+            post(|uri: axum::http::Uri| async move { axum::Json(json!({"uri":uri.to_string()})) }),
+        );
+        let server = Arc::new(McpServer::new(api.clone()));
+        let app = with_mcp_route(api, OriginPolicy::default(), None, None);
+        for (key, param) in [("limit", "limit"), ("per_graph_limit", "perGraphLimit")] {
+            let literals = [
+                "1.99999999999999999",
+                "1.00000000000000001",
+                "5000.0000000000001",
+                "-1e-400",
+                "1e-400",
+                "20e-1",
+                "2.0",
+                "null",
+            ];
+            let calls: Vec<_> = literals.iter().enumerate().map(|(id,num)| {
+                json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"cypher","arguments":{
+                    "query":"RETURN 1","all_graphs":true,"mode":"fanout",(key):"NUM"}}}).to_string().replace("\"NUM\"",num)
+            }).collect();
+            let batch = format!("[{}]\n", calls.join(","));
+            let req = Request::post("/mcp")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(batch.clone()))
+                .unwrap();
+            let response = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let http: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap())
+                    .unwrap();
+            let mut stdio = Vec::new();
+            let (mut reader, writer) = tokio::io::duplex(65536);
+            serve_lines(server.clone(), batch.as_bytes(), writer)
+                .await
+                .unwrap();
+            tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut stdio)
+                .await
+                .unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&stdio).unwrap(), http);
+            assert_eq!(http.as_array().unwrap().len(), literals.len());
+            for (id, num) in literals.iter().enumerate() {
+                let reply = &http[id];
+                assert_eq!(reply["id"], id);
+                let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+                match *num {
+                    "20e-1" | "2.0" => assert!(text.contains(&format!("{param}=2")), "{reply}"),
+                    "null" => assert!(
+                        text.contains("/api/cypher/graphs") && !text.contains(param),
+                        "{reply}"
+                    ),
+                    _ => {
+                        assert_eq!(reply["result"]["isError"], true, "{reply}");
+                        assert!(text.contains(key) && text.contains("integer"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cypher_row_limits_are_bounded_in_the_schema_and_before_dispatch() {
+        for (key, param) in [("limit", "limit"), ("per_graph_limit", "perGraphLimit")] {
+            let plan_limit = |value| {
+                plan(
+                    "cypher",
+                    &args(&[
+                        ("query", json!("RETURN 1")),
+                        ("all_graphs", json!(true)),
+                        ("mode", json!("fanout")),
+                        (key, value),
+                    ]),
+                )
+            };
+            for bad in [json!(1.5), json!(-1), json!(5001), json!("2"), json!(true)] {
+                let error = plan_limit(bad).unwrap_err();
+                assert!(error.contains(key) && error.contains("integer"), "{error}");
+            }
+            for (value, text) in [(json!(0), "0"), (json!(2.0), "2"), (json!(5000), "5000")] {
+                assert_eq!(
+                    plan_limit(value).unwrap().uri(),
+                    format!("/api/cypher/graphs?{param}={text}")
+                );
+            }
+            let prop = &tools()[2].input_schema["properties"][key];
+            assert_eq!(prop["type"], "integer");
+            assert_eq!(prop["minimum"], 0);
+            assert_eq!(prop["maximum"], 5000);
+        }
+    }
+
     #[test]
     fn cypher_routes_by_graph_selection_and_validates_like_the_npm_package() {
         let single = plan(
@@ -1898,6 +2107,159 @@ mod tests {
         assert_eq!(lines[0]["result"], json!({}));
         assert_eq!(lines[1]["id"], 1);
         assert_eq!(lines[1]["result"]["content"][0]["text"], "[]");
+    }
+
+    #[tokio::test]
+    async fn stdio_cancellation_preserves_buffer_order_and_batch_siblings() {
+        let server = Arc::new(McpServer::new(Router::new()));
+        let call = json!({"jsonrpc":"2.0","method":"tools/call","id":7,"params":{"name":"graphs"}});
+        let cancel =
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}});
+        let ping = json!({"jsonrpc":"2.0","method":"ping","id":8});
+        let response = json!({"jsonrpc":"2.0","id":8,"result":{}});
+        for (line, expected) in [
+            (format!("{call}\n{cancel}\n{ping}\n"), response.clone()),
+            (format!("[{call},{ping}]\n{cancel}\n"), json!([response])),
+        ] {
+            let mut out = Vec::new();
+            let (mut client, writer) = tokio::io::duplex(8192);
+            serve_lines(server.clone(), line.as_bytes(), writer)
+                .await
+                .unwrap();
+            tokio::io::AsyncReadExt::read_to_end(&mut client, &mut out)
+                .await
+                .unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&out).unwrap(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn stdio_exact_ids_preserve_json_whitespace_and_parse_errors() {
+        let server = McpServer::new(Router::new());
+        let ping = r#"{"jsonrpc":"2.0","method":"ping","id":1}"#;
+        let large = ping.replace(":1}", ":1e400}");
+        for request in [ping.to_owned(), large.clone(), format!("[{large},{ping}]")] {
+            for invalid in [format!("\u{a0}{request}"), format!("{request}\u{2003}")] {
+                let error = parse_line(&invalid).unwrap_err();
+                assert_eq!(error["error"]["code"], PARSE_ERROR);
+                assert_eq!(
+                    server.handle_text(&invalid).await.unwrap(),
+                    error.to_string()
+                );
+            }
+            let padded = format!("\t{request}\t");
+            let response = server.handle_text(&padded).await.unwrap();
+            assert!(!response.contains("error"), "{response}");
+            assert_eq!(
+                response.matches(r#""result":{}"#).count(),
+                request.matches("ping").count()
+            );
+            assert_eq!(
+                response.contains(r#""id":1e400"#),
+                request.contains("1e400")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stdio_cancellation_and_duplicates_use_exact_wire_ids() {
+        let server = Arc::new(McpServer::new(Router::new()));
+        let call = |id: &str| {
+            format!(
+                r#"{{"jsonrpc":"2.0","method":"tools/call","params":{{"name":"unknown"}},"id":{id}}}"#
+            )
+        };
+        let ping = r#"{"jsonrpc":"2.0","method":"ping","id":"done"}"#;
+        for (a, b, same) in [
+            ("7", "7.0", true),
+            ("7", r#""7""#, false),
+            ("-0.0", "0", true),
+            ("7", "7.00000000000000001", false),
+            ("9007199254740993.0", "9007199254740992", false),
+            ("18446744073709551616", "18446744073709551617", false),
+            ("18446744073709551617", "184467440737095516170e-1", true),
+            ("1e-404", "2e-404", false),
+            ("-1.5", "-15e-1", true),
+            ("10e99999999999999999999", "1e100000000000000000000", true),
+            (
+                "0.1e-99999999999999999999",
+                "1e-100000000000000000000",
+                true,
+            ),
+        ] {
+            let cancel = format!(
+                r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":{b}}}}}"#
+            );
+            for duplicate in [false, true] {
+                let second = if duplicate { call(b) } else { cancel.clone() };
+                let line = format!("[{},{second},{ping}]\n", call(a));
+                let (mut client, writer) = tokio::io::duplex(8192);
+                serve_lines(server.clone(), line.as_bytes(), writer)
+                    .await
+                    .unwrap();
+                let mut out = String::new();
+                tokio::io::AsyncReadExt::read_to_string(&mut client, &mut out)
+                    .await
+                    .unwrap();
+                assert_eq!(server.handle_text(&line).await.as_deref(), Some(out.trim()));
+                let mut rows: Vec<HashMap<String, &serde_json::value::RawValue>> =
+                    serde_json::from_str(&out).unwrap();
+                assert_eq!(rows.pop().unwrap()["id"].get(), r#""done""#);
+                if duplicate {
+                    let reply = rows.pop().unwrap();
+                    assert_eq!(reply["id"].get(), b);
+                    let error: Value = serde_json::from_str(reply["error"].get()).unwrap();
+                    assert_eq!(
+                        error["code"],
+                        if same {
+                            INVALID_REQUEST
+                        } else {
+                            INVALID_PARAMS
+                        }
+                    );
+                }
+                assert_eq!(rows.len(), usize::from(duplicate || !same), "{line}: {out}");
+                if let Some(first) = rows.first() {
+                    assert_eq!(first["id"].get(), a);
+                    let error: Value = serde_json::from_str(first["error"].get()).unwrap();
+                    assert_eq!(error["code"], INVALID_PARAMS);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stdio_cancellation_cleans_up_ids_and_ignores_late_notifications() {
+        let server = Arc::new(McpServer::new(Router::new()));
+        let calls = Arc::new(StdioCalls::default());
+        let request =
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"unknown"}});
+        let cancel =
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}});
+        let original = calls.prepare(server.clone(), request.clone(), None);
+        let duplicate = calls
+            .prepare(server.clone(), request.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(duplicate["error"]["code"], INVALID_REQUEST);
+        assert!(calls
+            .prepare(server.clone(), cancel.clone(), None)
+            .await
+            .is_none());
+        assert!(original.await.is_none());
+        for _ in 0..2 {
+            assert!(calls.active.lock().is_empty());
+            assert!(calls
+                .prepare(server.clone(), cancel.clone(), None)
+                .await
+                .is_none());
+            let reply = calls
+                .prepare(server.clone(), request.clone(), None)
+                .await
+                .unwrap();
+            assert_eq!(reply["error"]["code"], INVALID_PARAMS);
+        }
+        assert!(calls.active.lock().is_empty());
     }
 
     #[test]

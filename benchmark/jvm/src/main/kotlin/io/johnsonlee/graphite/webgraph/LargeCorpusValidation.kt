@@ -2,7 +2,13 @@ package io.johnsonlee.graphite.webgraph
 
 import com.google.gson.JsonParser
 import io.johnsonlee.graphite.core.BranchScope
+import io.johnsonlee.graphite.core.CallEdge
 import io.johnsonlee.graphite.core.CallSiteNode
+import io.johnsonlee.graphite.core.ControlFlowEdge
+import io.johnsonlee.graphite.core.DataFlowEdge
+import io.johnsonlee.graphite.core.Edge
+import io.johnsonlee.graphite.core.ResourceEdge
+import io.johnsonlee.graphite.core.TypeEdge
 import io.johnsonlee.graphite.core.LocalDefinition
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.NodeId
@@ -107,7 +113,9 @@ data class CorpusBaseline(
     val persistedEdgeCount: Long,
     val methodCount: Long,
     val callSiteCount: Long,
-    val maxPipelineMillis: Long
+    val maxPipelineMillis: Long,
+    // A lossless product must still reproduce the historical number of distinct (from, to) pairs.
+    val legacyArcCount: Long? = null
 )
 
 /**
@@ -138,7 +146,21 @@ internal object LargeCorpusBaselines {
     // Add only independently reviewed exact product-identity/corpus expectations here.
     // An unapproved graph change must fail the historical counts; entries are keyed by the exact
     // product identity (v2) of the reviewed head.
+    const val LEGACY_PRODUCT = "29249fd7f37ee3018b818fd23b930c6b8485a0a37c06ec2febd987d93de3c89d"
+    const val LOSSLESS_PRODUCT = "fdfc827ce9ef4f6c470cb84093d5bbc99ef7e6f7cf1b2d9a262184b21aedf46c"
     private val approvedCounts = mapOf(
+        // Keep the exact pre-migration base pinned when the feature later changes the JUnit defaults.
+        (LEGACY_PRODUCT to "tika") to ApprovedCorpusCounts(3_900_545, 4_510_016, 4_353_588, 317_985, 1_006_172),
+        (LEGACY_PRODUCT to "hive") to ApprovedCorpusCounts(5_992_153, 6_597_267, 6_376_682, 452_507, 1_443_886),
+        (LEGACY_PRODUCT to "kotlin-compiler") to ApprovedCorpusCounts(3_291_664, 3_906_617, 3_785_858, 264_628, 922_876),
+        // #247. Source census on the pinned JARs, collapsing only identical relationships.
+        // Keep the old arc totals as a second, independent invariant for the approved product.
+        (LOSSLESS_PRODUCT to "tika") to
+            ApprovedCorpusCounts(3_900_545, 4_510_016, 4_407_617, 317_985, 1_006_172, legacyArcCount = 4_353_588),
+        (LOSSLESS_PRODUCT to "hive") to
+            ApprovedCorpusCounts(5_992_153, 6_597_267, 6_457_747, 452_507, 1_443_886, legacyArcCount = 6_376_682),
+        (LOSSLESS_PRODUCT to "kotlin-compiler") to
+            ApprovedCorpusCounts(3_291_664, 3_906_617, 3_840_026, 264_628, 922_876, legacyArcCount = 3_785_858),
         // PR #174 (head e6f122d, the code of 6d0104e rebased onto main 52df93e): declared-type member keys keep every array dimension, so methods whose
         // keys collided on the flattened rendering are distinct again (Tika +64, Hive +27), and methods
         // are keyed by their complete identity (signature plus return type), so a bridge is counted
@@ -277,7 +299,8 @@ internal object LargeCorpusBaselines {
         classCount = 33_128,
         nodeCount = 3_900_545,
         sourceEdgeCount = 4_510_016,
-        persistedEdgeCount = 4_353_588,
+        persistedEdgeCount = 4_407_617,
+        legacyArcCount = 4_353_588,
         methodCount = 317_985,
         callSiteCount = 1_006_172,
         maxPipelineMillis = 120_000
@@ -291,7 +314,8 @@ internal object LargeCorpusBaselines {
         classCount = 38_999,
         nodeCount = 5_992_153,
         sourceEdgeCount = 6_597_267,
-        persistedEdgeCount = 6_376_682,
+        persistedEdgeCount = 6_457_747,
+        legacyArcCount = 6_376_682,
         methodCount = 452_507,
         callSiteCount = 1_443_886,
         maxPipelineMillis = 180_000
@@ -305,7 +329,8 @@ internal object LargeCorpusBaselines {
         classCount = 24_941,
         nodeCount = 3_291_664,
         sourceEdgeCount = 3_906_617,
-        persistedEdgeCount = 3_785_858,
+        persistedEdgeCount = 3_840_026,
+        legacyArcCount = 3_785_858,
         methodCount = 264_628,
         callSiteCount = 922_876,
         maxPipelineMillis = 120_000
@@ -318,9 +343,13 @@ internal data class ApprovedCorpusCounts(
     val sourceEdges: Long,
     val persistedEdges: Long,
     val methods: Long,
-    val callSites: Long
+    val callSites: Long,
+    val legacyArcCount: Long? = null
 ) {
-    init { require(listOf(nodes, sourceEdges, persistedEdges, methods, callSites).all { it >= 0 }) }
+    init {
+        require(listOf(nodes, sourceEdges, persistedEdges, methods, callSites).all { it >= 0 })
+        if (legacyArcCount != null) require(legacyArcCount in 0 until persistedEdges && persistedEdges <= sourceEdges)
+    }
 }
 
 internal fun applyApprovedCounts(
@@ -336,7 +365,8 @@ internal fun applyApprovedCounts(
         sourceEdgeCount = counts.sourceEdges,
         persistedEdgeCount = counts.persistedEdges,
         methodCount = counts.methods,
-        callSiteCount = counts.callSites
+        callSiteCount = counts.callSites,
+        legacyArcCount = counts.legacyArcCount
     )
 }
 
@@ -501,6 +531,8 @@ internal class LargeCorpusValidation(private val baseline: CorpusBaseline) {
             sourceGraph = build.load()
             val buildMillis = elapsedMillis(buildStart)
 
+            // Capture truth before handing the graph to the writer. No product codec or on-disk flag selects the policy.
+            val edgeCounts = EdgeCounts.source(sourceGraph, baseline)
             val saveStart = phaseStart()
             val productionIndexPrepared = build.save(sourceGraph, output)
             val saveMillis = elapsedMillis(saveStart)
@@ -516,7 +548,6 @@ internal class LargeCorpusValidation(private val baseline: CorpusBaseline) {
             val nodes = sourceGraph.nodes(Node::class.java).count().toLong()
             val expectedIdentities = sourceGraph.syntheticIdentities()
             assertTrue(expectedIdentities.isNotEmpty(), "A large corpus has synthetic members for ${baseline.id}")
-            val edgeCounts = sourceEdgeCounts(sourceGraph)
             val methods = sourceGraph.methodCount() ?: sourceGraph.methods(MethodPattern()).count().toLong()
             val callSites = sourceGraph.nodes(CallSiteNode::class.java).count().toLong()
             val expectedPropertyRows = sourceGraph.query(PROPERTY_QUERY).rows
@@ -568,6 +599,7 @@ internal class LargeCorpusValidation(private val baseline: CorpusBaseline) {
                 mappedEdges,
                 "Mapped graph must preserve the source graph's persistable edge count for ${baseline.id}"
             )
+            edgeCounts.verify(queryGraph, baseline)
             // First branch-definition access on the mapped graph: reads and verifies the sidecar, materialises
             // every scope and table. Timed and reported separately; it is not part of the pipeline sum.
             val branchDefinitionsStart = phaseStart()
@@ -807,29 +839,6 @@ internal class LargeCorpusValidation(private val baseline: CorpusBaseline) {
 
     private fun elapsedMillis(start: Long): Long = if (correctnessOnly) 0L else (System.nanoTime() - start) / 1_000_000
 
-    private fun sourceEdgeCounts(graph: Graph): EdgeCounts {
-        var logical = 0L
-        var persisted = 0L
-        graph.nodes(Node::class.java).forEach { node ->
-            var firstTarget: Int? = null
-            var additionalTargets: MutableSet<Int>? = null
-            graph.outgoing(node.id).forEach { edge ->
-                logical++
-                val target = edge.to.value
-                if (firstTarget == null) {
-                    firstTarget = target
-                } else {
-                    val targets = additionalTargets ?: mutableSetOf(firstTarget!!).also {
-                        additionalTargets = it
-                    }
-                    targets += target
-                }
-            }
-            persisted += additionalTargets?.size ?: if (firstTarget == null) 0 else 1
-        }
-        return EdgeCounts(logical, persisted)
-    }
-
     private fun closeQuietly(graph: Graph?) {
         runCatching { (graph as? Closeable)?.close() }
     }
@@ -849,7 +858,83 @@ internal class LargeCorpusValidation(private val baseline: CorpusBaseline) {
     }
 }
 
-private data class EdgeCounts(val logical: Long, val persisted: Long)
+/** A bounded-memory source oracle. Readback is never deduplicated, even for the legacy product. */
+internal class EdgeCounts private constructor(
+    val logical: Long,
+    val persisted: Long,
+    private val fingerprint: String
+) {
+    fun verify(mapped: Graph, baseline: CorpusBaseline) {
+        val actual = scan(mapped, baseline, readback = true)
+        assertEquals(persisted, actual.logical, "Persisted relationship multiplicity for ${baseline.id}")
+        assertEquals(fingerprint, actual.fingerprint, "Persisted relationship payloads for ${baseline.id}")
+    }
+
+    companion object {
+        fun source(graph: Graph, baseline: CorpusBaseline): EdgeCounts {
+            val expected = scan(graph, baseline, readback = false)
+            assertEquals(baseline.sourceEdgeCount, expected.logical, "Source relationship count for ${baseline.id}")
+            assertEquals(baseline.persistedEdgeCount, expected.persisted, "Source-derived persisted count for ${baseline.id}")
+            return expected
+        }
+
+        private fun scan(graph: Graph, baseline: CorpusBaseline, readback: Boolean): EdgeCounts {
+            val ids = IntArray(Math.toIntExact(baseline.nodeCount))
+            var n = 0
+            graph.nodes(Node::class.java).forEach { ids[n++] = it.id.value }
+            assertEquals(ids.size, n, "Node count for edge validation")
+            ids.sort()
+            val digest = MessageDigest.getInstance("SHA-256")
+            val record = java.nio.ByteBuffer.allocate(6 * Int.SIZE_BYTES)
+            val row = ArrayList<Edge>()
+            var logical = 0L
+            var persisted = 0L
+            var arcs = 0L
+            for (id in ids) {
+                row.clear()
+                graph.outgoing(NodeId(id)).forEach { edge ->
+                    check(edge.from.value == id) { "Wrong adjacency owner for $edge" }
+                    row.add(edge)
+                }
+                logical += row.size
+                // Stable grouping preserves encounter order without retaining a high-fanout hash table across rows.
+                row.sortBy { it.to.value }
+                var seen: MutableSet<Edge>? = null
+                for ((i, edge) in row.withIndex()) {
+                    val first = i == 0 || row[i - 1].to != edge.to
+                    val last = i == row.lastIndex || row[i + 1].to != edge.to
+                    if (first) {
+                        arcs++
+                        seen = null
+                    }
+                    if (!readback) {
+                        if (baseline.legacyArcCount == null) {
+                            if (!last) continue
+                        } else if (!first || !last) {
+                            val group = seen ?: HashSet<Edge>().also { seen = it }
+                            if (!group.add(edge)) continue
+                        }
+                    }
+                    persisted++
+                    record.clear()
+                    record.putInt(edge.from.value).putInt(edge.to.value)
+                    when (edge) {
+                        is DataFlowEdge -> record.putInt(0).putInt(edge.kind.ordinal)
+                        is CallEdge -> record.putInt(1).putInt((if (edge.isVirtual) 1 else 0) + (if (edge.isDynamic) 2 else 0))
+                        is TypeEdge -> record.putInt(2).putInt(edge.kind.ordinal)
+                        is ControlFlowEdge -> record.putInt(3).putInt(edge.kind.ordinal)
+                        is ResourceEdge -> record.putInt(4).putInt(edge.kind.ordinal)
+                    }
+                    val comparison = (edge as? ControlFlowEdge)?.comparison
+                    record.putInt(comparison?.operator?.ordinal ?: -1).putInt(comparison?.comparandNodeId?.value ?: -1)
+                    digest.update(record.array())
+                }
+            }
+            assertEquals(baseline.legacyArcCount ?: baseline.persistedEdgeCount, arcs, "Unique adjacency pairs for ${baseline.id}")
+            return EdgeCounts(logical, persisted, java.util.HexFormat.of().formatHex(digest.digest()))
+        }
+    }
+}
 
 private class PeakHeapSampler : Closeable {
     private val running = AtomicBoolean(true)

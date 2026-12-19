@@ -1,5 +1,15 @@
 //! Query executor over one or more persisted graphs.
 
+// Dispatch evidence belongs to untimed correctness tests only.
+#[cfg(test)]
+mod path_tests;
+macro_rules! record_path {
+    ($path:expr) => {
+        #[cfg(test)]
+        crate::engine::path_tests::hit($path);
+    };
+}
+
 pub mod fastpath;
 pub mod hop;
 mod id_candidate;
@@ -213,6 +223,7 @@ pub struct Executor {
     /// Whether a result may come back as `QueryResult::compact` instead of rows. Off by
     /// default; only a consumer that reads the compact form asks for it.
     pub compact: bool,
+    collect_union_columns: bool,
     /// Probe one row past every trailing literal LIMIT; see `QueryResult::more`.
     pub probe: bool,
     /// Run aggregations once per partition of nodes their expressions cannot tell
@@ -222,6 +233,8 @@ pub struct Executor {
     /// on the same thread. Monotonic, so it never repeats the way an address can.
     epoch: u64,
     poll: AtomicU64,
+    #[cfg(test)]
+    cancel_at_tick: Option<u64>,
     /// Set when a segment's `max_rows` window, not the query's own LIMIT, cut its rows and
     /// the probe found a row past it; see `Executor::window_cut`.
     window_cut: std::sync::atomic::AtomicBool,
@@ -276,10 +289,13 @@ impl Executor {
             cancel: CancelToken::new(),
             scoped: false,
             compact: false,
+            collect_union_columns: false,
             probe: false,
             partition: true,
             epoch: EPOCH.fetch_add(1, Ordering::Relaxed),
             poll: AtomicU64::new(0),
+            #[cfg(test)]
+            cancel_at_tick: None,
             window_cut: std::sync::atomic::AtomicBool::new(false),
             first_occurrence_distinct: std::sync::atomic::AtomicBool::new(false),
             declared_failure: std::sync::Mutex::new(None),
@@ -397,6 +413,13 @@ impl Executor {
         self
     }
 
+    /// Collect output names from all top-level UNION branches for fanout, including
+    /// branches that produce no rows. Other callers retain the first branch's header.
+    pub fn with_union_columns(mut self) -> Self {
+        self.collect_union_columns = true;
+        self
+    }
+
     /// Allow the compact result form; see `QueryResult::compact`.
     pub fn with_compact(mut self) -> Self {
         self.compact = true;
@@ -466,6 +489,10 @@ impl Executor {
     pub fn tick(&self) -> CypherResult<()> {
         self.cancel.work_step()?;
         let c = self.poll.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        if self.cancel_at_tick == Some(c) {
+            self.cancel.cancel();
+        }
         if c & 1023 == 0 {
             self.cancel.check()
         } else {

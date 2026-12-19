@@ -19,6 +19,36 @@ import kotlin.test.assertTrue
 @Suppress("DEPRECATION")
 internal class ExploreRegistryQueryTest : ExploreCommandTestSupport() {
     @Test
+    fun `cypher row quotas reject malformed counts and honor body precedence`() {
+        val root = Files.createTempDirectory("explore-row-limits")
+        try {
+            saveConstantGraph(root, "service-a", 101)
+            val registry = GraphRegistry(root, GraphStore.LoadMode.MAPPED)
+            withRegistryApp(registry) { port ->
+                registry.load("service-a", Path.of("service-a"))
+                val query = "UNWIND [1,2,3] AS x RETURN x"
+                for (path in listOf("/api/cypher", "/api/graphs/service-a/cypher", "/api/cypher/graphs")) {
+                    val selection = if (path.endsWith("/graphs")) ""","allGraphs":true,"mode":"fanout"""" else ""
+                    val body = """{"query":"$query"$selection"""
+                    for (bad in listOf("-1", "1.5", "5001", "true", "\"2\"")) {
+                        assertEquals(400, post(port, path, """$body,"limit":$bad}""").first, "$path $bad")
+                    }
+                    assertEquals(400, post(port, "$path?limit=5001", "$body}").first)
+                    val (status, response) = post(port, "$path?limit=5001", """$body,"limit":1}""")
+                    assertEquals(200, status, response)
+                    val result: Map<String, Any?> = parseJson(response)
+                    assertEquals(1.0, result[API_FIELD_ROW_COUNT])
+                    assertEquals(1.0, ((result[API_FIELD_ROWS] as List<*>).single() as Map<*, *>)["x"])
+                }
+                val fanout = """{"query":"$query","allGraphs":true,"mode":"fanout","perGraphLimit":1.5}"""
+                assertEquals(400, post(port, "/api/cypher/graphs", fanout).first)
+            }
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun `registry cypher endpoint fans out across loaded graphs`() {
         val root = Files.createTempDirectory("explore-registry-fanout")
         try {

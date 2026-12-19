@@ -1266,7 +1266,7 @@ mod tests {
         fs::create_dir_all(&path).unwrap();
         path
     }
-    fn fixture() -> Manifest {
+    pub(super) fn fixture() -> Manifest {
         let graphs: Vec<_> = (0..64)
             .map(|n| Graph {
                 id: format!("g{n:02}"),

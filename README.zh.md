@@ -276,7 +276,7 @@ graphite serve --graph myapp:myapp.graphite
 
 Apple 前端以 Protobuf 分块流的形式写入 **Graph IR**（`ir/graphite_ir.proto`）。`graphite build` 调用 JVM 前端导入并保存图，然后删除临时 IR 文件。已有 IR 文件可用 `graphite import <ir> -o <graph>` 导入。
 
-图包含类型、继承／协议关系、方法签名、属性、枚举、调用点，以及支持的 Swift 字面量参数。Objective-C 的类型、方法、属性和跨语言调用也会进入图。对于支持的 Swift 函数体，直接作为调用参数使用的、词法绑定明确的形参会产生 `ASSIGN` 和 `PARAMETER_PASS` 边；显式返回直接调用且双方签名确认有返回值时，会产生 `RETURN_VALUE` 边。局部变量赋值、字段流、完整的跨过程传播和 Objective-C 表达式字面量仍不支持。类型补全使用轻量源码解析器，不是完整预处理器；依赖宏或分散在条件分支中的签名仍可能未知。
+图包含类型、继承／协议关系、方法签名、属性、枚举、调用点，以及支持的 Swift 字面量参数。若类型方法与实例方法的所属类型、名称、参数类型和返回类型都相同，图中会为类型方法添加 `static ` 前缀，例如 `static ping(_:)`。其他方法名保持不变。Objective-C 的类型、方法、属性和跨语言调用也会进入图。对于支持的 Swift 函数体，直接作为调用参数使用的、词法绑定明确的形参会产生 `ASSIGN` 和 `PARAMETER_PASS` 边；显式返回直接调用且双方签名确认有返回值时，会产生 `RETURN_VALUE` 边。局部变量赋值、字段流、完整的跨过程传播和 Objective-C 表达式字面量仍不支持。类型补全使用轻量源码解析器，不是完整预处理器；依赖宏或分散在条件分支中的签名仍可能未知。
 
 可通过 `--resource-bundle` 显式选择已构建的 `.app`／`.appex`，提取支持的 `Info.plist` 和本地化 `.strings` 值。不支持的值会产生部分图状态，不会推断资源到代码的查找边。详情见 [资源清单及限制](docs/ios-app-build.md#inventory-a-selected-built-applications-resources)和 [Apple 前端验证报告](docs/apple-frontend-validation.md)。
 
@@ -489,45 +489,48 @@ val graph = GraphStore.load(dir, GraphStore.LoadMode.MAPPED)  // always mmap
 
 ```kotlin
 graph.resources.list("**/*.xml").forEach { entry ->
-    println(entry.path)  // e.g., "config/application.yml"
+    println(entry.path)  // e.g., "config/application.xml"
 }
 ```
 
 ### 使用 Cypher 查询资源
 
-资源也会被索引到图中，因此可以通过 Cypher 查询，并与调用点交叉关联：
+**JVM。** JVM 前端索引资源文件并将它们关联到调用点，不会从文件内容生成
+`ResourceValue` 节点。例如，将 `application.properties` 打包到 JAR 根目录，
+通过 `ClassLoader.getResourceAsStream` 和 `Properties.load` 加载它。
+下面的查询可以找到随后与该文件关联的 `getProperty` 调用。
 
 ```cypher
-// Structured resource values
-MATCH (r:ResourceValue {key: "feature.mode"})
-RETURN r.path, r.value
-
-// Nested JSON / XML values
-MATCH (r:ResourceValue)
-WHERE r.key IN ["feature.enabled", "service.endpoint", "service.@enabled"]
-RETURN r.path, r.key, r.value
-
-// Which call sites read a specific key
-MATCH (r:ResourceValue {key: "feature.mode"})-[:RESOURCE_LOOKUP]->(cs:CallSiteNode)
-RETURN cs.caller_signature, cs.callee_signature
-
-// Resource files opened by code
-MATCH (f:ResourceFile)-[e:RESOURCE_OPEN|RESOURCE_LOAD|RESOURCE_BUNDLE_CANDIDATE]->(cs:CallSiteNode)
-RETURN f.path, e.kind, cs.caller_signature, cs.callee_signature
+MATCH (f:ResourceFile {path: "application.properties"})-[e:RESOURCE_LOOKUP]->(cs:CallSite)
+RETURN f.path AS path, type(e) AS relation, cs.callee_name AS method
 ```
 
-资源关系以专用边类型表示：
+这条边只标识关联的文件，无法确定读取了哪个键或其值。
+
+**Apple。** 用 [`--resource-bundle`](docs/ios-app-build.md#inventory-a-selected-built-applications-resources)
+指定已构建的 `.app` 或 `.appex`。Apple 前端会为支持的 `Info.plist` 条目和本地化
+`.strings` 条目生成 `ResourceValue` 节点。如果字符串表中包含 `"welcome" = "Hello";`，
+下面的查询会返回带有包标识符的路径和 `Hello`。
+
+```cypher
+MATCH (r:ResourceValue {key: "welcome"})
+RETURN r.path AS path, r.value AS value
+```
+
+资源清单不会推断代码中的查找关系。文件节点与值节点共享路径，当前模式中没有
+`RESOURCE_CONTAINS` 关系。
+
+JVM 前端可通过以下关系将 `ResourceFile` 关联到 `CallSite`。
 
 | 类型 | 含义 |
 |------|------|
-| `RESOURCE_CONTAINS` | `ResourceFile -> ResourceValue` |
-| `RESOURCE_OPEN` | 代码直接打开的资源文件 |
-| `RESOURCE_LOAD` | 由解析器或资源包加载的资源内容 |
-| `RESOURCE_BUNDLE_CANDIDATE` | `ResourceBundle.getBundle(...)` 的候选资源解析 |
-| `RESOURCE_LOOKUP` | 具体的键值查找（`getProperty`、`getString`、`getObject`） |
-| `RESOURCE_KEYS` | 键枚举（`getKeys`） |
+| `RESOURCE_OPEN` | 代码打开文件 |
+| `RESOURCE_LOAD` | 解析器或资源包加载文件 |
+| `RESOURCE_BUNDLE_CANDIDATE` | `ResourceBundle.getBundle(...)` 的候选文件 |
+| `RESOURCE_LOOKUP` | 与 `getProperty`、`getString` 或 `getObject` 关联的文件 |
+| `RESOURCE_KEYS` | 与 `getKeys` 关联的文件 |
 
-目前，资源路径索引覆盖：
+JVM 前端会为以下资源建立路径索引。
 
 - `.properties`
 - `.yml` / `.yaml`
@@ -592,6 +595,8 @@ JVM 声明中的泛型可通过 `Method.generic_return_type`、`Method.generic_p
 ```
 
 当 `value` 是查询的精确总行数时，`relation` 为 `eq`；当至少存在 `value` 行，但响应被 `LIMIT`、`limit` 参数（默认 1000，最大 5000）或分图执行时的 `perGraphLimit` 截断时，`relation` 为 `gte`。引擎通过在限制之外多匹配一行来判断，无须统计全部结果；因此，`LIMIT 0` 可以回答“是否存在任何结果行”。在 `/api/cypher/graphs` 中，每个图的结果也都有自己的 `total`。
+
+在 `fanout` 模式下，如果探测到额外的行，或总行数限制导致部分图未被查询，`truncated` 为 `true`。单个图的 `total.relation` 为 `gte` 表示探测到额外的行。`queriedGraphCount` 小于 `graphCount` 表示有图未被查询。若所有图的结果恰好达到上限且没有额外的行，`truncated` 为 `false`。
 
 全局发现查询应使用 `/api/cypher`。先枚举 `/api/graphs`，再逐一调用 `/api/graphs/{graphId}/cypher`，相当于在客户端分图执行，会重复产生 HTTP 和 Cypher 解析开销。
 
@@ -698,7 +703,7 @@ graphite unpack app.graphite saved-graph/ # for graphite.jar or the Kotlin API (
 
 所有写入方（JVM 保存、`graphite.jar build`/`import`、JSON 导入）最后都会写入 `graph.manifest`：先是 `@producer graphite-jvm 2.x.y`（或 `graphite-rust …`）与 `@storage-format 1`，再逐个文件列出 `sha256  size  name`，最后一行 `@seal <sha256>` 是之前所有行的 SHA-256。读取方遇到更新的存储格式时会按名称拒绝，而不是误读；被截断或改动过、或未列出图所需全部文件的清单也会被拒绝，而不会被当作一份文件更少的清单。
 
-- **保存要么完整、要么不发生。** `GraphStore.save` 先写入同级的暂存目录，再整体替换目标目录：`save(loadMapped(dir), dir)` 不再截断源图正在映射的文件，旧图遗留的文件（例如派生的 `backward.*`）不会残留在新图旁边，保存失败时保留原图。目标目录中若有图文件以外的内容，会拒绝替换；无法重命名的目标（例如挂载点）同样会被拒绝，因为逐个替换文件可能丢失原图，请改为保存到其下的子目录。
+- **JVM 图目录发布。** `GraphStore.save` 先在同级暂存目录中写入图和清单，保证 `save(loadMapped(dir), dir)` 不会截断源图映射的文件。替换已有目录需要 Linux 或 macOS 支持原子目录交换。如果系统或文件系统不支持此操作，请保存到新路径。写入进程意外退出后，原路径仍指向旧图或新图，旁边可能留有暂存目录。读取多个文件时，应协调读写操作，避免在交换前后分别打开不同版本的文件。
 - **能检测到什么、何时检测。** 默认情况下，两套读取器在解码前检查清单的 seal 与每个文件的大小，截断、复制不完整、被追加或被替换的文件会报 `corrupt graph: <文件>: N bytes, but graph.manifest lists M`。大小不变的损坏（例如翻转一位）默认**不会**被检测到：加载会成功；无法解码的损坏记录会让读取它的查询报错并指明图（进程不会崩溃），能解码的则可能给出错误答案。要检测这类损坏需要计算每个字节的哈希：`graphite verify <目录>`、在加载时校验的 `GRAPHITE_VERIFY_GRAPHS=1`（`query`、`serve`、`mcp`），以及会拒绝与清单不符目录的 `graphite pack`。没有清单的目录（清单出现之前写的，或清单被删除）照常加载，不做上述任何检查。
 
 ## 事实不存在与未被记录
@@ -825,6 +830,8 @@ repositories {
 stdio 客户端无需另外启动 `serve`。两者都接受图目录和 `.graphite` 文件，
 位置参数的 graph ID 默认由 basename 推导。
 
+在 stdio 会话中，发送 `notifications/cancelled`，并在 `params.requestId` 中指定原始请求 ID，即可取消本会话内正在执行的工具调用。数字 ID 与字符串 ID 不同。通知没有响应，未知或已完成的 ID 会被忽略。查询被取消后，直到工作线程结束执行才释放并发名额。
+
 `graphite` 可执行文件也是一个 [Model Context Protocol](https://modelcontextprotocol.io) 服务端。它提供原先由 `graphite-mcp` npm 包暴露的十三个工具（`graphs`、`cypher`、`node`、`outgoing`、`incoming`、`annotations`、`endpoints`、`resources`、`resource`、`subgraph`、`overview`、`c4`、`openapi`），以及新增的 `schema`，均在进程内通过与 REST API 相同的代码提供服务。
 `schema`（`GET /api/schema`、`GET /api/graphs/{id}/schema`）可在毫秒级描述图中的内容：各标签组合的节点数量和属性键、各关系类型的数量，以及最常见的 `(labels)-[type]->(labels)` 模式。智能体可以先读取这些信息再编写 Cypher，无需通过 `MATCH (n) RETURN labels(n), keys(n), count(*)` 之类的探测查询了解图结构。这些探测查询同样会按类型处理（参见 `backend/cypher/src/engine/partition.rs` 中的分区求值），但一次调用比多轮交互成本更低。
 HTTP 客户端使用 `POST /mcp`（Streamable HTTP）。
@@ -896,6 +903,8 @@ curl -X POST http://localhost:8080/api/cypher/graphs \
 ```
 
 默认模式为 `cross-graph`：模式匹配、连接、过滤和聚合会在所选图的并集上统一执行一次。每行都会在 `$metadata.graphIds` 中报告所有参与该行结果的图。若要保持各图独立执行，请显式传入 `"mode":"fanout"`；只有该模式接受 `perGraphLimit` 和 `includeGraphRows`。在两种模式下，`limit` 都限制响应的总行数。
+
+在 `fanout` 模式下，`graphId` 用于标识来源图。只要实际查询了图，任一分支显式输出 `graphId` 列都会返回 HTTP 400。请改用 `AS businessId` 等别名。若 `RETURN *` 展开后包含 `graphId`，即使 Cypher 指定了 `LIMIT 0`，也会返回 HTTP 400。对于 `UNWIND [] AS graphId RETURN *` 这样的空输入，通配符不会展开出任何列，服务返回 HTTP 200。若请求指定 `limit: 0`，或在未加载任何图时指定 `allGraphs: true`，则不会执行查询，服务返回 HTTP 200 和空行列表。
 
 MCP 工具遵循相同规则：省略 `graph_id` 时查询所有图；提供 `graph_id` 时仅选择一个图。例外是 `node`、`outgoing` 和 `incoming`：它们的节点 ID 仅在单个图内有效，因此必须提供 `graph_id`。`cypher` 工具还可以通过 `graphs: ["orders", "billing"]` 指定子集，或使用 `all_graphs: true`，并搭配 `mode: "cross-graph"` 或 `mode: "fanout"`。
 

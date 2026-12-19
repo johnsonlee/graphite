@@ -68,6 +68,15 @@ def main():
         run(["java", "-jar", jar, "build", os.path.join(work, "wiring.jar"), "-o", graph, "--include", "wiring.app"])
         mcp = Mcp([binary, "mcp", "--graph", f"wiring:{graph}"])
         try:
+            routes = mcp.tool("endpoints", {})["results"][0]["data"]["endpoints"]
+            triples = [(r["httpMethod"], r["path"], r["signature"]) for r in routes]
+            if triples != [
+                ("GET", "/by-id", "wiring.app.OrderController.lookup(int)"),
+                ("GET", "/by-name", "wiring.app.OrderController.lookup(java.lang.String)"),
+                ("GET", "/orders", "wiring.app.OrderController.handle(int)"),
+                ("GET", "/status", "wiring.app.OrderController.status()"),
+            ]:
+                raise SystemExit(f"Unexpected overloaded endpoints: {triples}")
             answers = {
                 "injections": mcp.tool("injections", {"graph_id": "wiring"}),
                 "ofReports": mcp.tool("injections", {"graph_id": "wiring", "class_name": "wiring.app.Reports"}),
