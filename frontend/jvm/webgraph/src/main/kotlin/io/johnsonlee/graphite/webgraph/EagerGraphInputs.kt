@@ -16,7 +16,8 @@ internal class EagerEdgeStorage(
     val backward: Lazy<ImmutableGraph>,
     val forwardLabels: ByteArray,
     val cumulativeOutdeg: IntArray,
-    val comparisonLookup: BranchComparisonLookup
+    val comparisonLookup: BranchComparisonLookup,
+    val parallel: ParallelEdges = ParallelEdges()
 )
 
 /** Metadata and resources, retaining the reader's original lazy sidecar boundaries. */
