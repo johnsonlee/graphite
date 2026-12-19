@@ -428,8 +428,8 @@ fn grouped(graph_id: &str, data: J) -> J {
 
 fn grouped_envelope(selected: usize, results: Vec<J>) -> J {
     json!({
-        "graphCount": results.len(),
-        "resultGraphCount": selected,
+        "graphCount": selected,
+        "resultGraphCount": results.len(),
         "results": results,
     })
 }
@@ -1454,23 +1454,29 @@ fn concurrency_limit_response(limit: ConcurrencyLimit) -> Response {
         .into_response()
 }
 
-async fn all_resources(State(s): St, Query(q): Query<Params>) -> Response {
-    let leases = s.registry.acquire_all();
+fn missing_resource_stores(leases: &[GraphLease]) -> Option<Response> {
     // Store availability is checked for every graph before any payload is produced.
     let mut unavailable = Vec::new();
-    for l in &leases {
+    for l in leases {
         if l.graph.resources.is_none() {
             unavailable.push(json!({ "graphId": l.id, "error": RESOURCE_STORE_MISSING }));
         }
     }
-    if !unavailable.is_empty() {
-        return json_response(
+    (!unavailable.is_empty()).then(|| {
+        json_response(
             StatusCode::CONFLICT,
             json!({
                 "error": "Persisted resources are unavailable for one or more graphs",
                 "results": unavailable,
             }),
-        );
+        )
+    })
+}
+
+async fn all_resources(State(s): St, Query(q): Query<Params>) -> Response {
+    let leases = s.registry.acquire_all();
+    if let Some(conflict) = missing_resource_stores(&leases) {
+        return conflict;
     }
     let total = bounded_limit(
         q.get("limit").map(|s| s.as_str()),
@@ -1565,14 +1571,18 @@ async fn all_resource_content(State(s): St, AxPath(path): AxPath<String>) -> Res
     if path.is_empty() {
         return text(StatusCode::NOT_FOUND, "Resource not found");
     }
+    if let Some(conflict) = missing_resource_stores(&leases) {
+        return conflict;
+    }
     let mut remaining: i64 = MAX_RESOURCE_BYTES as i64;
     let mut results = Vec::new();
     for l in &leases {
-        let store = match l.graph.resources.as_ref() {
-            Some(r) => r,
-            None => continue,
-        };
-        if let Some(r) = store.get(&path) {
+        if let Some(r) = l
+            .graph
+            .resources
+            .as_ref()
+            .and_then(|store| store.get(&path))
+        {
             if r.content.len() as i64 > remaining {
                 return text(
                     StatusCode::PAYLOAD_TOO_LARGE,
@@ -3006,6 +3016,88 @@ mod tests {
                 );
             }
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn resource_content_requires_every_store_before_returning_matches() {
+        let (app, state, dir) = service_fixture();
+        state.registry.load("h", &dir, None).unwrap();
+        let uri = "/api/resources/application.yml";
+        let conflict = |ids: &[&str]| {
+            json!({
+                "error": "Persisted resources are unavailable for one or more graphs",
+                "results": ids.iter().map(|id| json!({"graphId":id, "error":RESOURCE_STORE_MISSING})).collect::<Vec<_>>()
+            })
+        };
+        // Each reload captures the store as it exists then. Other leases retain their previous contents.
+        let add_store = |id: &str, path: &str| {
+            let mut bytes = (graphite_storage::io::MAGIC_RESOURCES | 1)
+                .to_be_bytes()
+                .to_vec();
+            bytes.extend(1i32.to_be_bytes());
+            for field in [path, "fixture", id] {
+                bytes.extend((field.len() as i32).to_be_bytes());
+                bytes.extend(field.as_bytes());
+            }
+            std::fs::write(dir.join("graph.resources"), bytes).unwrap();
+            graphite_storage::manifest::GraphManifest::write_dir(&dir).unwrap();
+            state.registry.load(id, &dir, None).unwrap();
+        };
+        assert_eq!(
+            get_json(&app, uri).await,
+            (StatusCode::CONFLICT, conflict(&["g", "h"]))
+        );
+        add_store("g", "application.yml");
+        for path in ["/api/resources", uri, "/api/resources/absent.yml"] {
+            assert_eq!(
+                get_json(&app, path).await,
+                (StatusCode::CONFLICT, conflict(&["h"])),
+                "{path}"
+            );
+        }
+        add_store("h", "config/only-one.yml");
+        assert_eq!(
+            get_json(&app, "/api/resources/config/only-one.yml").await,
+            (
+                StatusCode::OK,
+                json!({
+                    "graphCount":2, "resultGraphCount":1,
+                    "results":[{"graphId":"h","data":{"path":"config/only-one.yml",
+                        "content":"h","size":1,"source":"fixture","derived":false}}]
+                })
+            )
+        );
+        // Listing retains a group for every selected graph, even if its match set is empty.
+        let pattern = "config/only-one.yml";
+        assert_eq!(
+            get_json(&app, "/api/resources?pattern=config/only-one.yml&limit=2").await,
+            (
+                StatusCode::OK,
+                json!({
+                    "graphCount":2,"resultGraphCount":2,"results":[
+                        {"graphId":"g","data":{"pattern":pattern,"limit":1,"count":0,"resources":[]}},
+                        {"graphId":"h","data":{"pattern":pattern,"limit":1,"count":1,
+                            "resources":[{"path":pattern,"source":"fixture","derived":false}]}}
+                    ]
+                })
+            )
+        );
+        add_store("h", "application.yml");
+        assert_eq!(
+            get_json(&app, "/api/resources/absent.yml").await.0,
+            StatusCode::NOT_FOUND
+        );
+        let (status, body) = get_json(&app, uri).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["graphCount"], 2);
+        assert_eq!(body["resultGraphCount"], 2);
+        let expected = ["g", "h"].map(|id| {
+            json!({"graphId":id, "data":{
+                "path":"application.yml","content":id,"size":1,"source":"fixture","derived":false
+            }})
+        });
+        assert_eq!(body["results"], json!(expected));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
