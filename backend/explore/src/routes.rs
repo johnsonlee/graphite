@@ -3292,6 +3292,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn globstar_slash_filters_before_the_resource_limit() {
+        let (app, state, dir) = service_fixture();
+        let paths = [
+            "myconfig.yml",
+            "app/myconfig.yml",
+            "config.yml",
+            "app/config.yml",
+            "other/config.yml",
+        ];
+        let mut bytes = (graphite_storage::io::MAGIC_RESOURCES | 1)
+            .to_be_bytes()
+            .to_vec();
+        bytes.extend((paths.len() as i32).to_be_bytes());
+        for path in paths {
+            for field in [path, "fixture", ""] {
+                bytes.extend((field.len() as i32).to_be_bytes());
+                bytes.extend(field.as_bytes());
+            }
+        }
+        std::fs::write(dir.join("graph.resources"), bytes).unwrap();
+        graphite_storage::manifest::GraphManifest::write_dir(&dir).unwrap();
+        state.registry.load("g", &dir, None).unwrap();
+        let (status, body) = get_json(&app, "/api/resources?pattern=**%2Fconfig.yml&limit=2").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let result = &body["results"][0];
+        assert_eq!(result["graphId"], "g");
+        assert_eq!(
+            result["data"]["resources"],
+            json!([
+                {"path":"config.yml", "source":"fixture", "derived":false},
+                {"path":"app/config.yml", "source":"fixture", "derived":false}
+            ])
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_fact_request_times_out_while_another_reader_initializes_the_inventory() {
         use graphite_storage::facts::{wire::FactIdentity, FactReadStep};
         use std::sync::atomic::Ordering;

@@ -19,19 +19,15 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
             return t.is_empty();
         }
         if p[0] == b'*' {
-            if p.len() > 1 && p[1] == b'*' {
-                // `**` matches any run of characters, separators included.
-                let rest = if p.len() > 2 && p[2] == b'/' {
-                    &p[3..]
-                } else {
-                    &p[2..]
-                };
-                for i in 0..=t.len() {
-                    if go(rest, &t[i..]) {
-                        return true;
-                    }
-                }
-                return false;
+            if let Some(rest) = p.strip_prefix(b"**/") {
+                // Zero directories, or a prefix ending at a separator.
+                return go(rest, t)
+                    || t.iter()
+                        .enumerate()
+                        .any(|(i, &b)| b == b'/' && go(rest, &t[i + 1..]));
+            }
+            if let Some(rest) = p.strip_prefix(b"**") {
+                return (0..=t.len()).any(|i| go(rest, &t[i..]));
             }
             // `*` stops at a separator.
             for i in 0..=t.len() {
@@ -267,6 +263,20 @@ mod tests {
         assert!(glob_match("BOOT-INF/**", "BOOT-INF/classes/x.properties"));
         assert!(glob_match("META-INF/MANIFEST.MF", "META-INF/MANIFEST.MF"));
         assert!(!glob_match("BOOT-INF/**", "WEB-INF/classes/x"));
+    }
+
+    #[test]
+    fn globstar_slash_consumes_whole_directories() {
+        for path in ["config.yml", "app/config.yml", "app/web/config.yml"] {
+            assert!(glob_match("**/config.yml", path), "{path}");
+        }
+        for path in ["myconfig.yml", "app/myconfig.yml", "app/config.yml.bak"] {
+            assert!(!glob_match("**/config.yml", path), "{path}");
+        }
+        assert!(glob_match("app/**/config.yml", "app/config.yml"));
+        assert!(glob_match("app/**/config.yml", "app/one/two/config.yml"));
+        assert!(!glob_match("app/**/config.yml", "app/one/myconfig.yml"));
+        assert!(glob_match("**config.yml", "app/myconfig.yml"));
     }
 
     #[test]
