@@ -4,7 +4,6 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
-import java.util.UUID
 
 /**
  * Writes a graph directory as a whole or not at all.
@@ -14,14 +13,14 @@ import java.util.UUID
  *   truncating them in place left it, and the saved graph, with no nodes;
  * - no file of an earlier graph survives beside the new one (a `backward.*` transpose or a sidecar this writer does not know), so the
  *   writer no longer keeps a list of files to delete;
- * - a failed or interrupted save leaves the earlier graph, not a mixture.
+ * - a writer that exits leaves either the earlier or the new graph at the published name.
  *
  * A target that cannot be renamed (a mount point, a volume root) is refused rather than emptied and refilled: replacing its files one by
  * one would delete the earlier graph before the new one is complete, and a directory left half way would have no manifest and read as a
  * legacy graph, unchecked. Such a target keeps its earlier graph and the save asks for a directory below it.
  *
- * An existing target is replaced only when it is empty or holds nothing but graph files, so a mistaken output path never deletes a
- * directory of anything else.
+ * Replacement requires directory exchange support on macOS or Linux. A name lookup observes one generation.
+ * Readers opening several files across an exchange still need to coordinate with the writer for a consistent snapshot.
  */
 internal object GraphDirectoryPublication {
     fun <T> publish(dir: Path, reports: GraphStore.FoldReports? = null, write: (Path) -> T): T {
@@ -32,51 +31,35 @@ internal object GraphDirectoryPublication {
         val previous = if (Files.notExists(target, NOFOLLOW_LINKS)) null else GraphDirectoryContents.inspect(target, reports)
         val owned = GraphSaveStage(parent, name)
         val stage = owned.path
+        var published = false
         try {
             val result = write(stage)
             owned.requireOwned()
-            swap(stage, target, parent.resolve(".$name.replaced-${UUID.randomUUID()}"), previous = previous)
+            if (previous == null) {
+                require(Files.notExists(target, NOFOLLOW_LINKS)) { "Target appeared during save: $target" }
+                Files.move(stage, target, StandardCopyOption.ATOMIC_MOVE)
+            } else {
+                previous.requireUnchanged(target)
+                swap(stage, target)
+            }
+            published = true
+            previous?.removeFrom(stage)
             return result
         } finally {
-            owned.discardIfOwned()
+            if (!published) owned.discardIfOwned()
         }
     }
 
-    internal fun swap(
-        stage: Path,
-        target: Path,
-        aside: Path,
-        move: (Path, Path) -> Unit = ::atomicMove,
-        previous: GraphDirectoryContents? = GraphDirectoryContents.inspect(target)
-    ) {
-        if (previous == null) {
-            require(Files.notExists(target, NOFOLLOW_LINKS)) { "Target appeared during save: $target" }
-            move(stage, target)
-            return
-        }
-        previous.requireUnchanged(target)
-        // Two renames: the earlier graph steps aside, the new one takes its name. A failure between them restores the earlier graph.
+    internal fun swap(stage: Path, target: Path, exchange: (Path, Path) -> Unit = DirectoryExchange::exchange) {
+        // Exchange the two names in one filesystem operation. The old graph now occupies the
+        // staging name and is removed by publish. Never fall back to a pair of renames.
         try {
-            move(target, aside)
+            exchange(target, stage)
         } catch (refused: java.io.IOException) {
             throw java.io.IOException(
-                "Cannot replace $target as a whole: it cannot be renamed (${refused.message}), and replacing its files one by one could " +
-                    "lose the earlier graph. It is unchanged; save into a directory below it instead.",
+                "Cannot replace $target as a whole: atomic directory exchange failed (${refused.message}). " +
+                    "It is unchanged; save into a directory below it instead.",
                 refused)
         }
-        var published = false
-        try {
-            previous.requireUnchanged(aside)
-            move(stage, target)
-            published = true
-        } finally {
-            if (!published) move(aside, target)
-        }
-        // A process that still maps the earlier graph keeps its open files; only the names go.
-        previous.removeFrom(aside)
-    }
-
-    private fun atomicMove(source: Path, target: Path) {
-        Files.move(source, target, StandardCopyOption.ATOMIC_MOVE)
     }
 }

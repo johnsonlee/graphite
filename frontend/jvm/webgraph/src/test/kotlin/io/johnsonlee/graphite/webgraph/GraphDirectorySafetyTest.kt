@@ -480,13 +480,13 @@ class GraphDirectorySafetyTest : GraphStoreTestFixture() {
     }
 
     @Test
-    fun `a swap that cannot place the new graph restores the earlier one`() = inTemp { root ->
+    fun `a failed exchange leaves the earlier graph in place`() = inTemp { root ->
         val target = root.resolve("g")
         Files.createDirectories(target)
         GraphStore.save(buildTestGraph(), target)
         val earlier = GraphManifest.identity(target)
         val aside = root.resolve("aside")
-        assertFailsWith<java.io.IOException> { GraphDirectoryPublication.swap(root.resolve("missing-stage"), target, aside) }
+        assertFailsWith<java.io.IOException> { GraphDirectoryPublication.swap(root.resolve("missing-stage"), target) }
         assertEquals(earlier, GraphManifest.identity(target))
         assertTrue(GraphStore.verify(target).isEmpty())
         assertFalse(Files.exists(aside))
@@ -507,7 +507,7 @@ class GraphDirectorySafetyTest : GraphStoreTestFixture() {
             Files.move(source, destination)
         }
         val message = assertFailsWith<java.io.IOException> {
-            GraphDirectoryPublication.swap(stage, target, root.resolve("aside"), renameRefused)
+            GraphDirectoryPublication.swap(stage, target, renameRefused)
         }.message!!
         assertContains(message, "Cannot replace $target as a whole")
         assertContains(message, "Device or resource busy")
