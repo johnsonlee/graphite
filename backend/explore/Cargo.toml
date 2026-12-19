@@ -8,7 +8,7 @@ license.workspace = true
 graphite-storage = { path = "../storage" }
 graphite-cypher = { path = "../cypher" }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 indexmap.workspace = true
 tokio.workspace = true
 axum.workspace = true

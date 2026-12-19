@@ -104,37 +104,33 @@ jobs:
             return `| ${module} | ${icon} ${percent.toFixed(2)}% (${covered}/${total}) |`;
           });
 
+          const marker = '<!-- graphite-coverage:v1 -->';
+          const heading = '## :bar_chart: Test Coverage';
+          const { owner, repo } = context.repo;
+          const issue_number = context.issue.number;
+          const runPrefix = `${context.serverUrl}/${owner}/${repo}/actions/runs/`;
           const body = [
-            '## :bar_chart: Test Coverage',
+            marker,
+            heading,
             '',
             '| Module | Line Coverage |',
             '|--------|-------------|',
             ...rows,
             '',
-            `[View full logs](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})`
+            `[View full logs](${runPrefix}${context.runId})`
           ].join('\n');
 
-          // Update existing coverage comment or create new one
-          const { data: comments } = await github.rest.issues.listComments({
-            owner: context.repo.owner,
-            repo: context.repo.repo,
-            issue_number: context.issue.number
+          const comments = await github.paginate(github.rest.issues.listComments, {
+            owner, repo, issue_number, per_page: 100
           });
-          const existing = comments.find(c => c.body.includes(':bar_chart: Test Coverage'));
+          const owned = comments.filter(c => c.user?.login === 'github-actions[bot]' && c.user?.type === 'Bot');
+          // Migrate a previous coverage report only when it links to this repository's workflow.
+          const existing = owned.find(c => c.body?.startsWith(`${marker}\n`))
+            ?? owned.find(c => c.body?.startsWith(`${heading}\n`) && c.body.includes(`[View full logs](${runPrefix}`));
           if (existing) {
-            await github.rest.issues.updateComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              comment_id: existing.id,
-              body: body
-            });
+            await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
           } else {
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              body: body
-            });
+            await github.rest.issues.createComment({ owner, repo, issue_number, body });
           }
 
     - name: Preserve coverage diagnostics
