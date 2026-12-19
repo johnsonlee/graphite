@@ -563,14 +563,18 @@ pub fn instrumented(app: Router, state: Arc<AppState>) -> Router {
 // ---------------------------------------------------------------------------
 
 async fn list_graphs(State(s): St) -> Response {
-    let graphs: Vec<J> = s.registry.list().iter().map(|g| g.to_api_map()).collect();
-    ok_json(json!({
-        "data": s.registry.data_dir().display().to_string(),
-        "loadMode": s.registry.default_mode().name(),
+    ok_json(graph_listing(&s.registry, &s.registry.list()))
+}
+
+fn graph_listing(registry: &GraphRegistry, snapshot: &[Arc<ServedGraph>]) -> J {
+    let graphs: Vec<J> = snapshot.iter().map(|g| g.to_api_map()).collect();
+    json!({
+        "data": registry.data_dir().display().to_string(),
+        "loadMode": registry.default_mode().name(),
         "count": graphs.len(),
-        "totals": s.registry.totals().to_api_map(),
+        "totals": GraphStats::sum(snapshot.iter()).to_api_map(),
         "graphs": graphs,
-    }))
+    })
 }
 
 /// The optional files a graph may hold, as the facts a client can rely on: a client asks
@@ -2821,6 +2825,42 @@ mod tests {
         graphite_storage::interchange::import_json(graph.to_string().as_bytes(), &dir).unwrap();
         state.registry.load("g", &dir, None).unwrap();
         (app, state, dir)
+    }
+
+    #[tokio::test]
+    async fn graph_listing_keeps_snapshot_totals_across_unload_and_replacement() {
+        let (app, state, dir) = service_fixture();
+        let registry = &state.registry;
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../storage/fixtures/importer-graph");
+        registry.load("h", &fixture, None).unwrap();
+        let (status, before) = get_json(&app, "/api/graphs").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(before["count"], 2);
+        // Pause between taking the list and rendering it, without relying on thread timing.
+        let snapshot = registry.list();
+        registry.unload("g").unwrap();
+        registry.load("h", &dir, None).unwrap();
+        let retained = graph_listing(registry, &snapshot);
+        let (_, current) = get_json(&app, "/api/graphs").await;
+        assert_eq!(current["count"], 1);
+        assert_eq!(current["graphs"][0]["id"], "h");
+        assert_eq!(
+            current["totals"],
+            json!({"nodes":8, "edges":0, "methods":0, "callSites":0})
+        );
+        for key in ["nodes", "edges", "methods", "callSites"] {
+            let sum: i64 = retained["graphs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry[key].as_i64().unwrap())
+                .sum();
+            assert!(sum > 0, "{key}");
+            assert_eq!(retained["totals"][key], sum, "{key}");
+        }
+        assert_eq!(retained, before);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     async fn get_json(app: &Router, uri: &str) -> (StatusCode, J) {
