@@ -2509,7 +2509,6 @@ async fn run_fanout(
     let graph_count = leases.len();
     let outcome = crate::query_job::run(permit, move |permit| {
         let mut remaining = limit;
-        let mut truncated = false;
         // Whether any graph had rows past its limit, or a graph was not queried at all.
         let mut more = false;
         let mut total_value = 0usize;
@@ -2519,7 +2518,6 @@ async fn run_fanout(
         let mut queried = 0usize;
         for l in leases {
             if remaining <= 0 {
-                truncated = true;
                 more = true;
                 break;
             }
@@ -2559,7 +2557,6 @@ async fn run_fanout(
                 })
                 .collect();
             remaining -= rows.len() as i64;
-            truncated = truncated || remaining <= 0;
             let mut entry = Map::new();
             entry.insert("graphId".into(), J::String(l.id.clone()));
             entry.insert("columns".into(), json!(r.columns));
@@ -2579,7 +2576,7 @@ async fn run_fanout(
             "queriedGraphCount": queried,
             "perGraphLimit": per_graph,
             "limit": limit,
-            "truncated": truncated,
+            "truncated": more,
             "total": json!({
                 "value": total_value,
                 "relation": if more { "gte" } else { "eq" },
@@ -3313,6 +3310,45 @@ mod tests {
         assert_eq!(body["rowCount"], 1);
         assert_eq!(body["rows"][0]["coverage"], "COMPLETE");
         assert_eq!(body["rows"][0]["records"], 2);
+    }
+
+    #[tokio::test]
+    async fn fanout_truncation_tracks_probes_and_unqueried_graphs() {
+        let (app, state, dir) = service_fixture();
+        state.registry.load("h", &dir, None).unwrap();
+        let two = "UNWIND%20%5B1,2%5D%20AS%20x%20RETURN%20x";
+        let one = "RETURN%201%20AS%20x";
+        let exact = |value: usize| json!({"value": value, "relation":"eq"});
+        let lower = |value: usize| json!({"value": value, "relation":"gte"});
+        let mut flags = Vec::new();
+        for (query, limit, queried, per_total, total) in [
+            (two, 10, 2, lower(2), lower(4)),
+            (one, 2, 2, exact(1), exact(2)),
+            (one, 1, 1, exact(1), lower(1)),
+            (one, 0, 0, J::Null, lower(0)),
+        ] {
+            let uri = format!("/api/cypher/graphs?allGraphs=true&mode=fanout&perGraphLimit=1&limit={limit}&query={query}");
+            let (status, body) = get_json(&app, &uri).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["graphCount"], 2);
+            assert_eq!(body["queriedGraphCount"], queried);
+            assert_eq!(body["total"], total);
+            let groups = body["graphs"].as_array().unwrap();
+            assert_eq!(groups.len(), queried);
+            let expected: Vec<_> = ["g", "h"]
+                .into_iter()
+                .take(queried)
+                .map(|id| json!({"graphId":id, "x":1}))
+                .collect();
+            assert_eq!(body["rows"], json!(expected));
+            for (group, row) in groups.iter().zip(expected) {
+                assert_eq!(group["graphId"], row["graphId"]);
+                assert_eq!(group["total"], per_total);
+            }
+            flags.push(body["truncated"].as_bool().unwrap());
+        }
+        assert_eq!(flags, [true, false, true, true]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]

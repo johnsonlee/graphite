@@ -883,6 +883,11 @@ engine learns this by matching one row past the limit, so nothing is counted;
 `LIMIT 0` therefore answers "does any row exist". On `/api/cypher/graphs` every
 per-graph entry carries its own `total` as well.
 
+In fanout mode, `truncated` is true when a probe finds another row or the global
+limit leaves graphs unqueried. A graph's `total.relation` of `gte` identifies a
+positive probe. If `queriedGraphCount` is below `graphCount`, some graphs were
+skipped. An exact fit across all graphs returns `truncated: false`.
+
 A global discovery query belongs on `/api/cypher`. Enumerating `/api/graphs`
 and then calling `/api/graphs/{graphId}/cypher` for each entry performs
 client-side fan-out and repeats HTTP and Cypher parsing overhead.

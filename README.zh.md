@@ -589,6 +589,8 @@ JVM 声明中的泛型可通过 `Method.generic_return_type`、`Method.generic_p
 
 当 `value` 是查询的精确总行数时，`relation` 为 `eq`；当至少存在 `value` 行，但响应被 `LIMIT`、`limit` 参数（默认 1000，最大 5000）或分图执行时的 `perGraphLimit` 截断时，`relation` 为 `gte`。引擎通过在限制之外多匹配一行来判断，无须统计全部结果；因此，`LIMIT 0` 可以回答“是否存在任何结果行”。在 `/api/cypher/graphs` 中，每个图的结果也都有自己的 `total`。
 
+在 `fanout` 模式下，如果探测到额外的行，或总行数限制导致部分图未被查询，`truncated` 为 `true`。单个图的 `total.relation` 为 `gte` 表示探测到额外的行。`queriedGraphCount` 小于 `graphCount` 表示有图未被查询。若所有图的结果恰好达到上限且没有额外的行，`truncated` 为 `false`。
+
 全局发现查询应使用 `/api/cypher`。先枚举 `/api/graphs`，再逐一调用 `/api/graphs/{graphId}/cypher`，相当于在客户端分图执行，会重复产生 HTTP 和 Cypher 解析开销。
 
 Cypher 端点默认最多允许四个查询同时执行，并将请求超时上限设为 60 秒。可通过 `--max-concurrent-cypher` 和 `--cypher-max-timeout-ms` 配置这些限制。客户端可以在查询字符串或 JSON 请求体中指定更短的正数 `timeoutMs`；实际超时时间取客户端值与服务器上限中的较小值。超时会自动取消并中断相应查询，返回 HTTP 504，`code` 为 `cypher_query_timeout`。因并发限制而拒绝的请求返回 HTTP 429，`code` 为 `cypher_concurrency_limit`。
