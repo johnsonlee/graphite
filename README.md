@@ -456,7 +456,10 @@ prints them), stored and computed properties as fields, enum cases, attributes a
 annotations, and every call site with its caller and callee; literal arguments (strings,
 numbers, booleans, `nil`) are `Constant` nodes flowing into the call with
 `PARAMETER_PASS`, other arguments keep their position as `LocalVariable` nodes named by
-their source text. Declarations exposed to Objective-C (`@objc` members, UIKit delegate
+their source text. When a type method and an instance method have identical
+owners, names, parameter types and return types, the type method gets a `static `
+prefix in the graph (for example, `static ping(_:)`). Other names stay unchanged.
+Declarations exposed to Objective-C (`@objc` members, UIKit delegate
 and action methods, `NSObject` subclasses' overrides) are keyed by Clang USRs that
 `swift-demangle` cannot read; their declaring type comes from the USR and their parameter
 and return types from the source, qualified where the name is known (`Bool` → `Swift.Bool`,
@@ -883,6 +886,11 @@ engine learns this by matching one row past the limit, so nothing is counted;
 `LIMIT 0` therefore answers "does any row exist". On `/api/cypher/graphs` every
 per-graph entry carries its own `total` as well.
 
+In fanout mode, `truncated` is true when a probe finds another row or the global
+limit leaves graphs unqueried. A graph's `total.relation` of `gte` identifies a
+positive probe. If `queriedGraphCount` is below `graphCount`, some graphs were
+skipped. An exact fit across all graphs returns `truncated: false`.
+
 A global discovery query belongs on `/api/cypher`. Enumerating `/api/graphs`
 and then calling `/api/graphs/{graphId}/cypher` for each entry performs
 client-side fan-out and repeats HTTP and Cypher parsing overhead.
@@ -1085,13 +1093,13 @@ every line before it. A reader that meets a later storage format refuses it by n
 of misreading it, and a manifest that is cut short or edited, or that does not list every
 file a graph needs, is refused rather than taken as the inventory of fewer files.
 
-- **Saving is all or nothing.** `GraphStore.save` writes into a sibling staging directory
-  and only then takes the target's place, so `save(loadMapped(dir), dir)` no longer
-  truncates the files the source graph maps, no file of an earlier graph (such as a
-  derived `backward.*` transpose) survives beside a new one, and a failed save leaves the
-  earlier graph. A target holding anything but graph files is refused, never replaced, and so
-  is a target that cannot be renamed (a mount point): replacing its files one by one could
-  lose the earlier graph, so the save asks for a directory below it.
+- **JVM directory publication.** `GraphStore.save` writes and seals a sibling staging
+  directory. This keeps mapped source files intact during `save(loadMapped(dir), dir)`.
+  Replacing an existing directory requires atomic directory exchange on Linux or macOS.
+  If the system or filesystem lacks that operation, save to a fresh path. An interrupted
+  writer leaves the old or new graph at the published name and may leave a staging
+  directory beside it. Coordinate saves with readers that open multiple files, since
+  separate opens can span an exchange.
 - **What is detected, and when.** By default both readers check the manifest's seal and
   every listed file's size before decoding anything, so a truncated, partially copied,
   extended or replaced file fails the load with
@@ -1300,6 +1308,11 @@ Both commands load the graphs themselves. Configure a client for either stdio or
 HTTP; a stdio client does not need a separate `serve` process. Both accept graph
 directories and `.graphite` files, and default the positional graph's ID to its basename.
 
+On stdio, send `notifications/cancelled` with the original `params.requestId`
+to cancel an active tool call in that session. Numeric and string IDs are
+distinct. The notification gets no reply. A cancelled query holds its slot
+until the worker exits. Unknown and completed IDs are ignored.
+
 The `graphite` binary is a [Model Context Protocol](https://modelcontextprotocol.io)
 server: the thirteen tools the `graphite-mcp` npm package used to expose (`graphs`,
 `cypher`, `node`, `outgoing`, `incoming`, `annotations`, `endpoints`, `resources`,
@@ -1410,6 +1423,14 @@ operate once over the selected graph union. Every row reports all contributing
 graphs in `$metadata.graphIds`. To preserve independent per-graph execution, explicitly
 send `"mode":"fanout"`; only this mode accepts `perGraphLimit` and
 `includeGraphRows`. In both modes, `limit` caps the total response row count.
+
+Fanout reserves `graphId` for the source graph. If a query runs on any graph,
+an explicit `graphId` output column in any branch returns HTTP 400. Use an alias
+such as `AS businessId`. The same rule applies when `RETURN *` expands to include
+`graphId`, even with Cypher `LIMIT 0`. An empty input such as
+`UNWIND [] AS graphId RETURN *` expands to no columns and returns HTTP 200.
+A request with `limit: 0` or `allGraphs: true` on an empty registry executes
+no graphs and returns HTTP 200 with no rows.
 
 The MCP tools follow the same rule: omitting `graph_id` queries all graphs;
 providing `graph_id` selects exactly one graph. The exceptions are `node`,

@@ -179,6 +179,16 @@ impl AppState {
             .await
             .map_err(failed);
         }
+        // A lease may already be retired when it first claims a slot. Prune
+        // even if the request is dropped while the blocking job holds its ticket.
+        struct PruneOnDrop<'a>(&'a AppState);
+        impl Drop for PruneOnDrop<'_> {
+            fn drop(&mut self) {
+                self.0.prune_c4();
+            }
+        }
+        let _cleanup = PruneOnDrop(self);
+
         // The inference first. The cache elects exactly one builder per generation
         // (see `crate::c4::cache::C4Cache::claim`), and only that caller takes a build
         // permit: a warm graph answers at once, and a request for a graph whose build
@@ -218,18 +228,13 @@ impl AppState {
         // built again here, whatever happened to the cache entry meanwhile.
         let state = self.clone();
         let level = level.to_string();
-        let model = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             state.c4.model(generation, &level, &inference, |inference| {
                 inference.assemble(&level)
             })
         })
         .await
-        .map_err(failed)?;
-        // This request may have leased a generation that was replaced or unloaded
-        // while it waited (for a permit, or for a build): it still answers from the
-        // snapshot it holds, but the cache keeps only what the registry serves.
-        self.prune_c4();
-        Ok(model)
+        .map_err(failed)
     }
 
     /// The time since `started` on the clock idleness is read from.
@@ -372,8 +377,10 @@ impl AppState {
 
     /// Drop C4 state for generations the registry no longer serves.
     pub(crate) fn prune_c4(&self) {
-        let live: Vec<u64> = self.registry.catalog_version().into_values().collect();
-        self.c4.retain(&live);
+        self.c4.prune(|| {
+            self.registry
+                .read_catalog(|graphs| graphs.values().map(|graph| graph.generation).collect())
+        });
     }
 }
 
@@ -428,8 +435,8 @@ fn grouped(graph_id: &str, data: J) -> J {
 
 fn grouped_envelope(selected: usize, results: Vec<J>) -> J {
     json!({
-        "graphCount": results.len(),
-        "resultGraphCount": selected,
+        "graphCount": selected,
+        "resultGraphCount": results.len(),
         "results": results,
     })
 }
@@ -563,14 +570,18 @@ pub fn instrumented(app: Router, state: Arc<AppState>) -> Router {
 // ---------------------------------------------------------------------------
 
 async fn list_graphs(State(s): St) -> Response {
-    let graphs: Vec<J> = s.registry.list().iter().map(|g| g.to_api_map()).collect();
-    ok_json(json!({
-        "data": s.registry.data_dir().display().to_string(),
-        "loadMode": s.registry.default_mode().name(),
+    ok_json(graph_listing(&s.registry, &s.registry.list()))
+}
+
+fn graph_listing(registry: &GraphRegistry, snapshot: &[Arc<ServedGraph>]) -> J {
+    let graphs: Vec<J> = snapshot.iter().map(|g| g.to_api_map()).collect();
+    json!({
+        "data": registry.data_dir().display().to_string(),
+        "loadMode": registry.default_mode().name(),
         "count": graphs.len(),
-        "totals": s.registry.totals().to_api_map(),
+        "totals": GraphStats::sum(snapshot.iter()).to_api_map(),
         "graphs": graphs,
-    }))
+    })
 }
 
 /// The optional files a graph may hold, as the facts a client can rely on: a client asks
@@ -1477,23 +1488,29 @@ fn concurrency_limit_response(limit: ConcurrencyLimit) -> Response {
         .into_response()
 }
 
-async fn all_resources(State(s): St, Query(q): Query<Params>) -> Response {
-    let leases = s.registry.acquire_all();
+fn missing_resource_stores(leases: &[GraphLease]) -> Option<Response> {
     // Store availability is checked for every graph before any payload is produced.
     let mut unavailable = Vec::new();
-    for l in &leases {
+    for l in leases {
         if l.graph.resources.is_none() {
             unavailable.push(json!({ "graphId": l.id, "error": RESOURCE_STORE_MISSING }));
         }
     }
-    if !unavailable.is_empty() {
-        return json_response(
+    (!unavailable.is_empty()).then(|| {
+        json_response(
             StatusCode::CONFLICT,
             json!({
                 "error": "Persisted resources are unavailable for one or more graphs",
                 "results": unavailable,
             }),
-        );
+        )
+    })
+}
+
+async fn all_resources(State(s): St, Query(q): Query<Params>) -> Response {
+    let leases = s.registry.acquire_all();
+    if let Some(conflict) = missing_resource_stores(&leases) {
+        return conflict;
     }
     let total = bounded_limit(
         q.get("limit").map(|s| s.as_str()),
@@ -1588,14 +1605,18 @@ async fn all_resource_content(State(s): St, AxPath(path): AxPath<String>) -> Res
     if path.is_empty() {
         return text(StatusCode::NOT_FOUND, "Resource not found");
     }
+    if let Some(conflict) = missing_resource_stores(&leases) {
+        return conflict;
+    }
     let mut remaining: i64 = MAX_RESOURCE_BYTES as i64;
     let mut results = Vec::new();
     for l in &leases {
-        let store = match l.graph.resources.as_ref() {
-            Some(r) => r,
-            None => continue,
-        };
-        if let Some(r) = store.get(&path) {
+        if let Some(r) = l
+            .graph
+            .resources
+            .as_ref()
+            .and_then(|store| store.get(&path))
+        {
             if r.content.len() as i64 > remaining {
                 return text(
                     StatusCode::PAYLOAD_TOO_LARGE,
@@ -1802,11 +1823,8 @@ async fn all_c4(State(s): St, Query(q): Query<Params>, headers: HeaderMap) -> Re
 struct BodyFields(Option<Map<String, J>>);
 
 impl BodyFields {
-    fn parse(text: &str) -> Self {
-        match serde_json::from_str::<J>(text) {
-            Ok(J::Object(fields)) => Self(Some(fields)),
-            _ => Self(None),
-        }
+    fn parse(text: &str) -> serde_json::Result<Self> {
+        crate::row_limits::http(text).map(Self)
     }
 
     /// A request that has no body to read: only the query string speaks.
@@ -1897,7 +1915,7 @@ fn cypher_error_response(e: &CypherError, timeout_millis: u64) -> Response {
 /// `materialize`, which is where the shape is defined and where correctness lives.
 ///
 /// The bytes must stay identical, so the emission order is the emission order below:
-/// every column in `columns` order, then `$metadata` when cross-graph.
+/// visible values in projection order, then `$metadata` when cross-graph.
 struct ResultBody<'a> {
     result: &'a QueryResult,
     ex: &'a Executor,
@@ -1906,7 +1924,6 @@ struct ResultBody<'a> {
 
 struct RowBody<'a> {
     row: &'a graphite_cypher::engine::Row,
-    columns: &'a [String],
     ex: &'a Executor,
 }
 
@@ -1936,14 +1953,21 @@ impl serde::Serialize for RowBody<'_> {
         use serde::ser::SerializeMap;
         let cross = self.ex.cross;
         let mut m = ser.serialize_map(None)?;
-        for c in self.columns {
-            // A projected value that is null has no key at all in the Kotlin server's
-            // rows; the column list still names it.
-            let value = self.row.get(c);
-            if value.is_none_or(|v| matches!(v, graphite_cypher::value::Value::Null)) {
+        // Graphite UNION keeps the first branch's header. Each projected IndexMap
+        // carries its own aliases, including any introduced by later branches.
+        for (name, value) in self.row {
+            if graphite_cypher::engine::pipeline::is_internal_key(name)
+                || matches!(value, graphite_cypher::value::Value::Null)
+            {
                 continue;
             }
-            m.serialize_entry(c, &ValueBody { value, ex: self.ex })?;
+            m.serialize_entry(
+                name,
+                &ValueBody {
+                    value: Some(value),
+                    ex: self.ex,
+                },
+            )?;
         }
         if cross {
             m.serialize_entry(
@@ -2021,11 +2045,7 @@ impl serde::Serialize for ResultBody<'_> {
                     .result
                     .rows
                     .iter()
-                    .map(|row| RowBody {
-                        row,
-                        columns: &self.result.columns,
-                        ex: self.ex,
-                    })
+                    .map(|row| RowBody { row, ex: self.ex })
                     .collect();
                 m.serialize_entry("rows", &rows)?;
                 self.result.rows.len()
@@ -2063,7 +2083,10 @@ async fn cypher_one(
     Query(q): Query<Params>,
     body: String,
 ) -> Response {
-    let body = BodyFields::parse(&body);
+    let body = match BodyFields::parse(&body) {
+        Ok(body) => body,
+        Err(_) => return cypher_request_error("Invalid JSON field in Cypher request"),
+    };
     let dialect = match read_dialect(&body, &q) {
         Ok(d) => d,
         Err(r) => return r,
@@ -2081,7 +2104,10 @@ async fn cypher_one(
         Ok(t) => t,
         Err(r) => return r,
     };
-    let limit = bounded_row_limit(q.get("limit").map(|s| s.as_str()));
+    let limit = match read_row_limit(&body, &q, "limit", DEFAULT_CYPHER_ROW_LIMIT) {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
     let offset = match read_offset(&body, &q) {
         Ok(o) => o,
         Err(r) => return r,
@@ -2101,7 +2127,10 @@ async fn cypher_one(
 }
 
 async fn cypher_all(State(s): St, Query(q): Query<Params>, body: String) -> Response {
-    let body = BodyFields::parse(&body);
+    let body = match BodyFields::parse(&body) {
+        Ok(body) => body,
+        Err(_) => return cypher_request_error("Invalid JSON field in Cypher request"),
+    };
     let dialect = match read_dialect(&body, &q) {
         Ok(d) => d,
         Err(r) => return r,
@@ -2116,7 +2145,10 @@ async fn cypher_all(State(s): St, Query(q): Query<Params>, body: String) -> Resp
     };
     let sources = s.registry.acquire_all_sources();
     let count = sources.len();
-    let limit = bounded_row_limit(q.get("limit").map(|s| s.as_str()));
+    let limit = match read_row_limit(&body, &q, "limit", DEFAULT_CYPHER_ROW_LIMIT) {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
     let offset = match read_offset(&body, &q) {
         Ok(o) => o,
         Err(r) => return r,
@@ -2136,7 +2168,10 @@ async fn cypher_all(State(s): St, Query(q): Query<Params>, body: String) -> Resp
 }
 
 async fn cypher_graphs(State(s): St, Query(q): Query<Params>, body: String) -> Response {
-    let body = BodyFields::parse(&body);
+    let body = match BodyFields::parse(&body) {
+        Ok(body) => body,
+        Err(_) => return cypher_request_error("Invalid JSON field in Cypher request"),
+    };
     let dialect = match read_dialect(&body, &q) {
         Ok(d) => d,
         Err(r) => return r,
@@ -2215,12 +2250,10 @@ async fn cypher_graphs(State(s): St, Query(q): Query<Params>, body: String) -> R
         Ok(t) => t,
         Err(r) => return r,
     };
-    let limit = bounded_row_limit(
-        obj.and_then(|o| o.get("limit"))
-            .map(|v| v.to_string())
-            .as_deref()
-            .or(q.get("limit").map(|s| s.as_str())),
-    );
+    let limit = match read_row_limit(&body, &q, "limit", DEFAULT_CYPHER_ROW_LIMIT) {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
     let graph_ids: Vec<String> = leases.iter().map(|l| l.id.clone()).collect();
     if !fanout {
         if obj.and_then(|o| o.get("perGraphLimit")).is_some() || q.contains_key("perGraphLimit") {
@@ -2259,12 +2292,15 @@ async fn cypher_graphs(State(s): St, Query(q): Query<Params>, body: String) -> R
     if obj.and_then(|o| o.get("offset")).is_some() || q.contains_key("offset") {
         return cypher_request_error("offset is only valid in cross-graph mode");
     }
-    let per_graph = obj
-        .and_then(|o| o.get("perGraphLimit"))
-        .and_then(|v| v.as_i64())
-        .or_else(|| q.get("perGraphLimit").and_then(|s| s.parse().ok()))
-        .unwrap_or_else(|| default_per_graph_limit(leases.len(), limit))
-        .clamp(0, MAX_CYPHER_ROW_LIMIT);
+    let per_graph = match read_row_limit(
+        &body,
+        &q,
+        "perGraphLimit",
+        default_per_graph_limit(leases.len(), limit),
+    ) {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
     let include_rows = obj
         .and_then(|o| o.get("includeGraphRows"))
         .map(json_truthy)
@@ -2447,6 +2483,26 @@ fn drop_leading_rows(result: &mut graphite_cypher::engine::QueryResult, offset: 
     result.rows.drain(..n);
 }
 
+/// Only omitted limits use the quota. Invalid counts must never expand a request.
+#[allow(clippy::result_large_err)]
+fn read_row_limit(body: &BodyFields, q: &Params, key: &str, default: i64) -> Result<i64, Response> {
+    let value = match body.get(key) {
+        Some(J::Number(n)) => json_integer(n),
+        Some(J::Null) | None => match q.get(key) {
+            None => return Ok(default),
+            Some(s) => s.parse().ok(),
+        },
+        Some(_) => None,
+    };
+    value
+        .filter(|n| (0..=MAX_CYPHER_ROW_LIMIT).contains(n))
+        .ok_or_else(|| {
+            cypher_request_error(&format!(
+                "{key} must be an integer between 0 and {MAX_CYPHER_ROW_LIMIT}"
+            ))
+        })
+}
+
 /// `offset`: the number of leading rows a page skips, from the JSON body or the query
 /// string; absent means the first page.
 #[allow(clippy::result_large_err)]
@@ -2520,7 +2576,6 @@ async fn run_fanout(
     let graph_count = leases.len();
     let outcome = crate::query_job::run(permit, move |permit| {
         let mut remaining = limit;
-        let mut truncated = false;
         // Whether any graph had rows past its limit, or a graph was not queried at all.
         let mut more = false;
         let mut total_value = 0usize;
@@ -2530,13 +2585,13 @@ async fn run_fanout(
         let mut queried = 0usize;
         for l in leases {
             if remaining <= 0 {
-                truncated = true;
                 more = true;
                 break;
             }
             let ex = Executor::single(l.id.as_str(), l.graph.clone())
                 .with_dialect(dialect)
                 .with_cancel(permit.cancel.clone())
+                .with_union_columns()
                 .with_probe();
             let take = per_graph.min(remaining).max(0) as usize;
             let r = ex.execute(&query, Some(take))?;
@@ -2544,6 +2599,11 @@ async fn run_fanout(
             more |= r.more;
             total_value += r.rows.len() + usize::from(r.more);
             for c in &r.columns {
+                if c == "graphId" {
+                    return Ok(cypher_request_error(
+                        "Fanout reserves 'graphId' for the source graph. Use a different projection alias.",
+                    ));
+                }
                 if !columns.contains(c) {
                     columns.push(c.clone());
                 }
@@ -2556,17 +2616,14 @@ async fn run_fanout(
                     let mut obj = Map::new();
                     obj.insert("graphId".into(), J::String(l.id.clone()));
                     for c in &r.columns {
-                        obj.insert(
-                            c.clone(),
-                            row.get(c).map(|v| materialize(v, &ex)).unwrap_or(J::Null),
-                        );
+                        if let Some(value) = row.get(c) {
+                            obj.insert(c.clone(), materialize(value, &ex));
+                        }
                     }
-                    obj.insert("graphId".into(), J::String(l.id.clone()));
                     J::Object(obj)
                 })
                 .collect();
             remaining -= rows.len() as i64;
-            truncated = truncated || remaining <= 0;
             let mut entry = Map::new();
             entry.insert("graphId".into(), J::String(l.id.clone()));
             entry.insert("columns".into(), json!(r.columns));
@@ -2586,7 +2643,7 @@ async fn run_fanout(
             "queriedGraphCount": queried,
             "perGraphLimit": per_graph,
             "limit": limit,
-            "truncated": truncated,
+            "truncated": more,
             "total": json!({
                 "value": total_value,
                 "relation": if more { "gte" } else { "eq" },
@@ -2833,6 +2890,42 @@ mod tests {
         (app, state, dir)
     }
 
+    #[tokio::test]
+    async fn graph_listing_keeps_snapshot_totals_across_unload_and_replacement() {
+        let (app, state, dir) = service_fixture();
+        let registry = &state.registry;
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../storage/fixtures/importer-graph");
+        registry.load("h", &fixture, None).unwrap();
+        let (status, before) = get_json(&app, "/api/graphs").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(before["count"], 2);
+        // Pause between taking the list and rendering it, without relying on thread timing.
+        let snapshot = registry.list();
+        registry.unload("g").unwrap();
+        registry.load("h", &dir, None).unwrap();
+        let retained = graph_listing(registry, &snapshot);
+        let (_, current) = get_json(&app, "/api/graphs").await;
+        assert_eq!(current["count"], 1);
+        assert_eq!(current["graphs"][0]["id"], "h");
+        assert_eq!(
+            current["totals"],
+            json!({"nodes":8, "edges":0, "methods":0, "callSites":0})
+        );
+        for key in ["nodes", "edges", "methods", "callSites"] {
+            let sum: i64 = retained["graphs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry[key].as_i64().unwrap())
+                .sum();
+            assert!(sum > 0, "{key}");
+            assert_eq!(retained["totals"][key], sum, "{key}");
+        }
+        assert_eq!(retained, before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     async fn get_json(app: &Router, uri: &str) -> (StatusCode, J) {
         use tower::ServiceExt;
         let response = app
@@ -2845,6 +2938,457 @@ mod tests {
             .await
             .unwrap();
         (status, serde_json::from_slice(&bytes).unwrap_or(J::Null))
+    }
+
+    async fn union_page(
+        app: &Router,
+        query: &str,
+        dialect: &str,
+        limit: usize,
+        offset: usize,
+    ) -> (StatusCode, J) {
+        use tower::ServiceExt;
+        let request =
+            axum::http::Request::post(format!("/api/cypher?limit={limit}&offset={offset}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"query":query,"dialect":dialect}).to_string(),
+                ))
+                .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn assert_union_pages(
+        app: &Router,
+        query: &str,
+        dialect: &str,
+        column: &str,
+        expected: [J; 2],
+    ) {
+        let mut joined = Vec::new();
+        for (limit, offset) in [(10, 0), (1, 0), (1, 1)] {
+            let (status, body) = union_page(app, query, dialect, limit, offset).await;
+            assert_eq!(status, StatusCode::OK, "{query} {body}");
+            assert_eq!(body["columns"], json!([column]));
+            let rows = body["rows"].as_array().unwrap();
+            assert_eq!(body["rowCount"], rows.len());
+            if limit == 10 {
+                assert_eq!(rows, &expected, "{query}");
+            } else {
+                assert_eq!(
+                    rows,
+                    &expected[offset..offset + 1],
+                    "{query} offset {offset}"
+                );
+                joined.extend_from_slice(rows);
+            }
+            assert_eq!(
+                body["nextOffset"],
+                if offset + limit < 2 {
+                    json!(1)
+                } else {
+                    J::Null
+                }
+            );
+        }
+        assert_eq!(joined, expected);
+    }
+
+    #[tokio::test]
+    async fn union_pages_keep_dynamic_aliases_without_null_or_internal_keys() {
+        let (app, state, dir) = service_fixture();
+        state.registry.load("h", &dir, None).unwrap();
+        for op in ["UNION ALL", "UNION"] {
+            let query = format!("MATCH (n:StringConstant) WHERE n.graphId='g' RETURN n.graphId AS a LIMIT 1 {op} MATCH (n:StringConstant) WHERE n.graphId='h' RETURN n.graphId AS b LIMIT 1");
+            let (status, body) = union_page(&app, &query, "opencypher-m23", 10, 0).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(body["error"]
+                .as_str()
+                .unwrap()
+                .contains("same column names"));
+            assert_union_pages(
+                &app,
+                &query,
+                "graphite",
+                "a",
+                [
+                    json!({"a":"g","$metadata":{"graphIds":["g"]}}),
+                    json!({"b":"h","$metadata":{"graphIds":["h"]}}),
+                ],
+            )
+            .await;
+        }
+        assert_union_pages(
+            &app,
+            "RETURN 1 AS a UNION ALL RETURN 2 AS b, null AS missing",
+            "graphite",
+            "a",
+            [
+                json!({"a":1,"$metadata":{"graphIds":[]}}),
+                json!({"b":2,"$metadata":{"graphIds":[]}}),
+            ],
+        )
+        .await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn union_pages_never_clamp_an_intermediate_with_limit() {
+        let (app, state, dir) = service_fixture();
+        state.registry.load("h", &dir, None).unwrap();
+        for dialect in ["graphite", "opencypher-m23"] {
+            for trailing in ["", " LIMIT 1"] {
+                let query = format!("UNWIND [1,2] AS i WITH i LIMIT 2 WITH i WHERE i=2 RETURN 'first' AS v{trailing} UNION ALL MATCH (n:StringConstant) WHERE n.graphId='h' RETURN n.graphId AS v LIMIT 1");
+                assert_union_pages(
+                    &app,
+                    &query,
+                    dialect,
+                    "v",
+                    [
+                        json!({"v":"first","$metadata":{"graphIds":[]}}),
+                        json!({"v":"h","$metadata":{"graphIds":["h"]}}),
+                    ],
+                )
+                .await;
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn compact_union_preserves_rows_provenance_and_pages() {
+        use tower::ServiceExt;
+
+        let (app, state, dir) = service_fixture();
+        state.registry.load("h", &dir, None).unwrap();
+        let branch = |id: &str, order: &str| {
+            format!("MATCH (n:StringConstant) WHERE n.graphId = '{id}' RETURN n.graphId AS graphId {order} LIMIT 2")
+        };
+        let g = branch("g", "");
+        let h = branch("h", "");
+        let compact = Executor::new(state.registry.acquire_all_sources(), true).with_compact();
+        for q in [&g, &h] {
+            assert!(compact.execute(q, Some(10)).unwrap().compact.is_some());
+        }
+        let ordinary = Executor::new(state.registry.acquire_all_sources(), true).with_probe();
+        let row = |id: &str| json!({"graphId":id, "$metadata":{"graphIds":[id]}});
+        let rows = [row("g"), row("g"), row("h"), row("h")];
+        for (query, expected) in [
+            (format!("{g} UNION ALL {h}"), rows.to_vec()),
+            (
+                format!("{g} UNION ALL {}", branch("h", "ORDER BY graphId")),
+                rows.to_vec(),
+            ),
+            (
+                format!("{} UNION ALL {h}", branch("g", "ORDER BY graphId")),
+                rows.to_vec(),
+            ),
+            (format!("{g} UNION {h}"), vec![row("g"), row("h")]),
+        ] {
+            let result = ordinary.execute(&query, Some(10)).unwrap();
+            let reference: J = serde_json::from_str(&result_body(&result, &ordinary, &[])).unwrap();
+            assert_eq!(reference["rows"], json!(expected), "{query}");
+            for (offset, limit) in [(0, 10), (0, 1), (1, 2), (3, 1)] {
+                let request =
+                    axum::http::Request::post(format!("/api/cypher?limit={limit}&offset={offset}"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(json!({"query":query}).to_string()))
+                        .unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK, "{query}");
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let body: J = serde_json::from_slice(&bytes).unwrap();
+                let end = expected.len().min(offset + limit);
+                let page = &expected[offset.min(end)..end];
+                assert_eq!(body["rows"], json!(page), "{query} offset {offset}");
+                assert_eq!(body["columns"], reference["columns"]);
+                assert_eq!(body["rowCount"], page.len());
+                let window = ordinary.execute(&query, Some(offset + limit)).unwrap();
+                assert_eq!(body["total"], total_json(end, window.more));
+                assert_eq!(body["graphCount"], 2);
+                assert_eq!(
+                    body["nextOffset"].as_u64(),
+                    (end < expected.len()).then_some(end as u64),
+                    "{query} {body}"
+                );
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn resource_content_requires_every_store_before_returning_matches() {
+        let (app, state, dir) = service_fixture();
+        state.registry.load("h", &dir, None).unwrap();
+        let uri = "/api/resources/application.yml";
+        let conflict = |ids: &[&str]| {
+            json!({
+                "error": "Persisted resources are unavailable for one or more graphs",
+                "results": ids.iter().map(|id| json!({"graphId":id, "error":RESOURCE_STORE_MISSING})).collect::<Vec<_>>()
+            })
+        };
+        // Each reload captures the store as it exists then. Other leases retain their previous contents.
+        let add_store = |id: &str, path: &str| {
+            let mut bytes = (graphite_storage::io::MAGIC_RESOURCES | 1)
+                .to_be_bytes()
+                .to_vec();
+            bytes.extend(1i32.to_be_bytes());
+            for field in [path, "fixture", id] {
+                bytes.extend((field.len() as i32).to_be_bytes());
+                bytes.extend(field.as_bytes());
+            }
+            std::fs::write(dir.join("graph.resources"), bytes).unwrap();
+            graphite_storage::manifest::GraphManifest::write_dir(&dir).unwrap();
+            state.registry.load(id, &dir, None).unwrap();
+        };
+        assert_eq!(
+            get_json(&app, uri).await,
+            (StatusCode::CONFLICT, conflict(&["g", "h"]))
+        );
+        add_store("g", "application.yml");
+        for path in ["/api/resources", uri, "/api/resources/absent.yml"] {
+            assert_eq!(
+                get_json(&app, path).await,
+                (StatusCode::CONFLICT, conflict(&["h"])),
+                "{path}"
+            );
+        }
+        add_store("h", "config/only-one.yml");
+        assert_eq!(
+            get_json(&app, "/api/resources/config/only-one.yml").await,
+            (
+                StatusCode::OK,
+                json!({
+                    "graphCount":2, "resultGraphCount":1,
+                    "results":[{"graphId":"h","data":{"path":"config/only-one.yml",
+                        "content":"h","size":1,"source":"fixture","derived":false}}]
+                })
+            )
+        );
+        // Listing retains a group for every selected graph, even if its match set is empty.
+        let pattern = "config/only-one.yml";
+        assert_eq!(
+            get_json(&app, "/api/resources?pattern=config/only-one.yml&limit=2").await,
+            (
+                StatusCode::OK,
+                json!({
+                    "graphCount":2,"resultGraphCount":2,"results":[
+                        {"graphId":"g","data":{"pattern":pattern,"limit":1,"count":0,"resources":[]}},
+                        {"graphId":"h","data":{"pattern":pattern,"limit":1,"count":1,
+                            "resources":[{"path":pattern,"source":"fixture","derived":false}]}}
+                    ]
+                })
+            )
+        );
+        add_store("h", "application.yml");
+        assert_eq!(
+            get_json(&app, "/api/resources/absent.yml").await.0,
+            StatusCode::NOT_FOUND
+        );
+        let (status, body) = get_json(&app, uri).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["graphCount"], 2);
+        assert_eq!(body["resultGraphCount"], 2);
+        let expected = ["g", "h"].map(|id| {
+            json!({"graphId":id, "data":{
+                "path":"application.yml","content":id,"size":1,"source":"fixture","derived":false
+            }})
+        });
+        assert_eq!(body["results"], json!(expected));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    async fn fanout_response(app: &Router, body: J) -> (StatusCode, J) {
+        use tower::ServiceExt;
+        let request = axum::http::Request::post("/api/cypher/graphs")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn fanout_checks_every_union_projection_even_without_values() {
+        let (app, state, dir) = service_fixture();
+        state.registry.load("h", &dir, None).unwrap();
+        for grouped in [false, true] {
+            for query in [
+                "RETURN 1 AS a UNION ALL RETURN 2 AS graphId",
+                "RETURN 1 AS a UNION RETURN null AS graphId",
+                "RETURN 1 AS a LIMIT 0 UNION ALL RETURN 2 AS graphId",
+                "RETURN 1 AS a UNION ALL RETURN 2 AS graphId LIMIT 0",
+                "RETURN 1 AS a UNION ALL RETURN 2 AS graphId UNION ALL RETURN 3 AS a",
+            ] {
+                for dialect in ["graphite", "opencypher-m23"] {
+                    let (status, body) = fanout_response(
+                        &app,
+                        json!({"graphs":["g","h"],"mode":"fanout",
+                        "query":query,"dialect":dialect,"includeGraphRows":grouped}),
+                    )
+                    .await;
+                    assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+                    let reason = if dialect == "graphite" {
+                        "graphId"
+                    } else {
+                        "same column names"
+                    };
+                    assert!(body["error"].as_str().unwrap().contains(reason), "{body}");
+                    assert!(body.get("rows").is_none() && body.get("graphs").is_none());
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fanout_keeps_safe_branch_aliases_and_renamed_bindings() {
+        let (app, state, dir) = service_fixture();
+        state.registry.load("h", &dir, None).unwrap();
+        for grouped in [false, true] {
+            for op in ["UNION", "UNION ALL"] {
+                let query =
+                    format!("RETURN 1 AS a {op} WITH 2 AS graphId RETURN graphId AS businessId");
+                let (status, body) = fanout_response(
+                    &app,
+                    json!({"graphs":["g","h"],"mode":"fanout",
+                    "query":query,"includeGraphRows":grouped}),
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                assert_eq!(body["columns"], json!(["graphId", "a", "businessId"]));
+                let mut rows = Vec::new();
+                for (i, id) in ["g", "h"].iter().enumerate() {
+                    let page = [
+                        json!({"graphId":id,"a":1}),
+                        json!({"graphId":id,"businessId":2}),
+                    ];
+                    assert_eq!(body["graphs"][i]["columns"], json!(["a", "businessId"]));
+                    if grouped {
+                        assert_eq!(body["graphs"][i]["rows"], json!(page));
+                    } else {
+                        assert!(body["graphs"][i].get("rows").is_none());
+                    }
+                    rows.extend(page);
+                }
+                assert_eq!(body["rows"], json!(rows));
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fanout_with_no_executed_graphs_returns_no_user_rows() {
+        let (app, _state, dir) = service_fixture();
+        let (empty, _) = metrics_app();
+        for (router, limit, count) in [(&app, 0, 1), (&empty, 10, 0)] {
+            let (status, body) = fanout_response(
+                router,
+                json!({"allGraphs":true,"mode":"fanout",
+                "limit":limit,"query":"RETURN 1 AS graphId","includeGraphRows":true}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["graphCount"], count);
+            assert_eq!(body["queriedGraphCount"], 0);
+            assert_eq!(body["rowCount"], 0);
+            assert_eq!(body["rows"], json!([]));
+            assert_eq!(body["graphs"], json!([]));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fanout_reserves_graph_id_only_for_provenance() {
+        use tower::ServiceExt;
+
+        let (app, state, dir) = service_fixture();
+        state.registry.load("h", &dir, None).unwrap();
+        for (query, include_rows) in [
+            ("RETURN 'business-value' AS graphId", true),
+            ("RETURN null AS `graphId`", false),
+            ("RETURN 1 AS graphId LIMIT 0", true),
+            ("RETURN 'business-value' AS businessId", true),
+        ] {
+            let request = axum::http::Request::post("/api/cypher/graphs")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({
+                    "graphs":["g","h"], "mode":"fanout", "includeGraphRows":include_rows, "query":query
+                }).to_string())).unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: J = serde_json::from_slice(&bytes).unwrap();
+            if query.contains("businessId") {
+                assert_eq!(status, StatusCode::OK, "{body}");
+                assert_eq!(body["columns"], json!(["graphId", "businessId"]));
+                let rows =
+                    ["g", "h"].map(|id| json!({"graphId":id, "businessId":"business-value"}));
+                assert_eq!(body["rows"], json!(rows));
+                for (i, row) in rows.iter().enumerate() {
+                    assert_eq!(body["graphs"][i]["rows"], json!([row]));
+                }
+            } else {
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+                assert_eq!(body["code"], "cypher_query_failed");
+                assert!(body["error"].as_str().unwrap().contains("graphId"));
+                assert!(body.get("rows").is_none() && body.get("graphs").is_none());
+            }
+        }
+        let (status, body) = get_json(&app, "/api/cypher?query=RETURN%207%20AS%20graphId").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["rows"][0]["graphId"], 7);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn globstar_slash_filters_before_the_resource_limit() {
+        let (app, state, dir) = service_fixture();
+        let paths = [
+            "myconfig.yml",
+            "app/myconfig.yml",
+            "config.yml",
+            "app/config.yml",
+            "other/config.yml",
+        ];
+        let mut bytes = (graphite_storage::io::MAGIC_RESOURCES | 1)
+            .to_be_bytes()
+            .to_vec();
+        bytes.extend((paths.len() as i32).to_be_bytes());
+        for path in paths {
+            for field in [path, "fixture", ""] {
+                bytes.extend((field.len() as i32).to_be_bytes());
+                bytes.extend(field.as_bytes());
+            }
+        }
+        std::fs::write(dir.join("graph.resources"), bytes).unwrap();
+        graphite_storage::manifest::GraphManifest::write_dir(&dir).unwrap();
+        state.registry.load("g", &dir, None).unwrap();
+        let (status, body) = get_json(&app, "/api/resources?pattern=**%2Fconfig.yml&limit=2").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let result = &body["results"][0];
+        assert_eq!(result["graphId"], "g");
+        assert_eq!(
+            result["data"]["resources"],
+            json!([
+                {"path":"config.yml", "source":"fixture", "derived":false},
+                {"path":"app/config.yml", "source":"fixture", "derived":false}
+            ])
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
@@ -2906,6 +3450,45 @@ mod tests {
         assert_eq!(body["rowCount"], 1);
         assert_eq!(body["rows"][0]["coverage"], "COMPLETE");
         assert_eq!(body["rows"][0]["records"], 2);
+    }
+
+    #[tokio::test]
+    async fn fanout_truncation_tracks_probes_and_unqueried_graphs() {
+        let (app, state, dir) = service_fixture();
+        state.registry.load("h", &dir, None).unwrap();
+        let two = "UNWIND%20%5B1,2%5D%20AS%20x%20RETURN%20x";
+        let one = "RETURN%201%20AS%20x";
+        let exact = |value: usize| json!({"value": value, "relation":"eq"});
+        let lower = |value: usize| json!({"value": value, "relation":"gte"});
+        let mut flags = Vec::new();
+        for (query, limit, queried, per_total, total) in [
+            (two, 10, 2, lower(2), lower(4)),
+            (one, 2, 2, exact(1), exact(2)),
+            (one, 1, 1, exact(1), lower(1)),
+            (one, 0, 0, J::Null, lower(0)),
+        ] {
+            let uri = format!("/api/cypher/graphs?allGraphs=true&mode=fanout&perGraphLimit=1&limit={limit}&query={query}");
+            let (status, body) = get_json(&app, &uri).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["graphCount"], 2);
+            assert_eq!(body["queriedGraphCount"], queried);
+            assert_eq!(body["total"], total);
+            let groups = body["graphs"].as_array().unwrap();
+            assert_eq!(groups.len(), queried);
+            let expected: Vec<_> = ["g", "h"]
+                .into_iter()
+                .take(queried)
+                .map(|id| json!({"graphId":id, "x":1}))
+                .collect();
+            assert_eq!(body["rows"], json!(expected));
+            for (group, row) in groups.iter().zip(expected) {
+                assert_eq!(group["graphId"], row["graphId"]);
+                assert_eq!(group["total"], per_total);
+            }
+            flags.push(body["truncated"].as_bool().unwrap());
+        }
+        assert_eq!(flags, [true, false, true, true]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3410,7 +3993,7 @@ mod tests {
             body["cypher"]["pagination"]["maxLimit"],
             MAX_CYPHER_ROW_LIMIT
         );
-        assert_eq!(body["storageFormat"], 1);
+        assert_eq!(body["storageFormat"], 2);
         let graph = &body["graphs"][0];
         assert_eq!(graph["id"], "g");
         assert_eq!(graph["sealed"], true);
@@ -3630,12 +4213,12 @@ mod tests {
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
         }
         for dialect in [json!(false), json!(null), json!(42)] {
-            let body = BodyFields::parse(&json!({"dialect":dialect}).to_string());
+            let body = BodyFields::parse(&json!({"dialect":dialect}).to_string()).unwrap();
             assert!(read_dialect(&body, &Params::new()).is_err());
         }
         assert_eq!(
             read_dialect(
-                &BodyFields::parse("{}"),
+                &BodyFields::parse("{}").unwrap(),
                 &Params::from([("dialect".into(), "opencypher-m23".into())])
             )
             .unwrap(),
@@ -3643,7 +4226,7 @@ mod tests {
         );
         assert_eq!(
             read_dialect(
-                &BodyFields::parse("{\"dialect\":\"graphite\"}"),
+                &BodyFields::parse("{\"dialect\":\"graphite\"}").unwrap(),
                 &Params::from([("dialect".into(), "opencypher-m23".into())])
             )
             .unwrap(),
@@ -4417,6 +5000,93 @@ mod tests {
         assert_eq!(state.c4_builds.available_permits(), 1);
     }
 
+    #[test]
+    fn dropped_c4_request_cannot_retain_a_retired_build() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (_app, state, dir) = service_fixture();
+            let old = state.registry.acquire("g").unwrap().unwrap();
+            let replacement = state.registry.load("g", &dir, None).unwrap();
+            state.prune_c4();
+            assert_ne!(old.generation, replacement.generation);
+            let current = state.registry.acquire("g").unwrap().unwrap();
+            state.c4_model(&current, "context").await.unwrap();
+            assert!(state.c4.is_warm(replacement.generation));
+
+            let permits = state.c4_builds.available_permits();
+            let (held, waiting) = tokio::sync::oneshot::channel();
+            let (resume, signal) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                held.send(()).unwrap();
+                let _ = signal.recv();
+            });
+            waiting.await.unwrap();
+            // The old request first polls after replacement and the first prune.
+            tokio::select! {
+                biased;
+                _ = state.c4_model(&old, "context") => panic!("pool was occupied"),
+                _ = std::future::ready(()) => {}
+            }
+            assert_eq!(state.c4_builds.available_permits(), permits - 1);
+            resume.send(()).unwrap();
+            blocker.await.unwrap();
+            tokio::task::spawn_blocking(|| {}).await.unwrap();
+            assert_eq!(state.c4_builds.available_permits(), permits);
+            assert!(state.c4.is_warm(replacement.generation));
+            std::fs::remove_dir_all(dir).unwrap();
+            assert!(
+                !state.c4.is_warm(old.generation),
+                "retired inference still cached"
+            );
+        });
+    }
+
+    #[test]
+    fn stale_c4_prune_preserves_the_replacement_builder() {
+        use crate::c4::cache::Claim;
+        use std::sync::Barrier;
+
+        let (_, state, dir) = service_fixture();
+        let old = state.registry.acquire("g").unwrap().unwrap();
+        state
+            .c4
+            .inference(old.generation, || crate::c4::Inference::of(&old.graph));
+        let snapshot = Barrier::new(2);
+        let resume = Barrier::new(2);
+        std::thread::scope(|scope| {
+            let prune = scope.spawn(|| {
+                state.c4.prune(|| {
+                    let live = state.registry.catalog_version().into_values().collect();
+                    snapshot.wait();
+                    resume.wait();
+                    live
+                })
+            });
+            snapshot.wait();
+            let new = state.registry.load("g", &dir, None).unwrap();
+            let first = state.c4.claim(new.generation);
+            resume.wait();
+            prune.join().unwrap();
+            let Claim::Build(ticket) = first else {
+                panic!("first caller builds")
+            };
+            let Claim::Wait(waiter) = state.c4.claim(new.generation) else {
+                panic!("second caller must share the replacement build");
+            };
+            let lease = state.registry.acquire("g").unwrap().unwrap();
+            let built = ticket.build(|| crate::c4::Inference::of(&lease.graph));
+            assert!(Arc::ptr_eq(&built, &waiter.wait().unwrap()));
+            state.prune_c4();
+            assert!(!state.c4.is_warm(old.generation));
+            assert!(state.c4.is_warm(new.generation));
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Against a real graph (`GRAPHITE_INDEX_FIXTURE`): a request that leased a
     /// generation, then waited while that graph was replaced, answers from its own
     /// snapshot but leaves nothing for the retired generation in the cache.
@@ -4652,6 +5322,88 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn cypher_row_limits_reject_malformed_parameters_before_execution() {
+        use tower::ServiceExt;
+        let (app, state, dir) = service_fixture();
+        let query = "UNWIND%20%5B1,2,3%5D%20AS%20x%20RETURN%20x";
+        let before = state.guard.metrics.snapshot();
+        for route in ["/api/cypher", "/api/graphs/g/cypher", "/api/cypher/graphs"] {
+            for value in ["1.5", "-1", "5001", "bad", ""] {
+                let uri = format!("{route}?query={query}&allGraphs=true&limit={value}");
+                let (status, body) = get_json(&app, &uri).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+                assert!(body["error"].as_str().unwrap().contains("limit"));
+            }
+        }
+        let fanout = format!("/api/cypher/graphs?query={query}&allGraphs=true&mode=fanout");
+        let (status, body) = get_json(&app, &format!("{fanout}&perGraphLimit=1.5")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body["error"].as_str().unwrap().contains("perGraphLimit"));
+        for key in ["limit", "perGraphLimit"] {
+            for value in [json!(1.5), json!(false), json!(5001)] {
+                let request = axum::http::Request::post(&fanout)
+                    .body(Body::from(json!({(key):value}).to_string()))
+                    .unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            }
+        }
+        for key in ["limit", "perGraphLimit"] {
+            for value in [
+                "1.99999999999999999",
+                "1.00000000000000001",
+                "5000.0000000000001",
+                "-1e-400",
+                "1e-400",
+                "1e400",
+            ] {
+                let request = axum::http::Request::post(&fanout)
+                    .body(Body::from(format!(r#"{{"{key}":{value}}}"#)))
+                    .unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{key}={value}");
+            }
+            for sibling in ["offset", "timeoutMs", "note"] {
+                let request = axum::http::Request::post(&fanout)
+                    .body(Body::from(format!(r#"{{"{key}":1.5,"{sibling}":1e400}}"#)))
+                    .unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(
+                    response.status(),
+                    StatusCode::BAD_REQUEST,
+                    "{key} + {sibling}"
+                );
+            }
+        }
+        assert_eq!(state.guard.metrics.snapshot(), before);
+        for (params, rows) in [
+            ("", 3),
+            ("&limit=0", 0),
+            ("&limit=1", 1),
+            ("&perGraphLimit=2", 2),
+        ] {
+            let (status, body) = get_json(&app, &format!("{fanout}{params}")).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["rowCount"], rows);
+            let expected: Vec<_> = (1..=rows).map(|x| json!({"graphId":"g","x":x})).collect();
+            assert_eq!(body["rows"], json!(expected));
+        }
+        for key in ["limit", "perGraphLimit"] {
+            let request = axum::http::Request::post(format!("{fanout}&{key}=3"))
+                .body(Body::from(json!({(key):2.0}).to_string()))
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 65536)
+                .await
+                .unwrap();
+            assert_eq!(serde_json::from_slice::<J>(&bytes).unwrap()["rowCount"], 2);
+        }
+        assert_ne!(state.guard.metrics.snapshot(), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn per_graph_limit_rounds_up() {
         assert_eq!(default_per_graph_limit(21, 1000), 48);
@@ -4663,7 +5415,7 @@ mod tests {
     fn query_is_read_from_body_then_query_string() {
         let mut q = Params::new();
         q.insert("query".into(), "RETURN 2".into());
-        let read = |body: &str, q: &Params| read_query(&BodyFields::parse(body), q);
+        let read = |body: &str, q: &Params| read_query(&BodyFields::parse(body).unwrap(), q);
         assert_eq!(read(r#"{"query":"RETURN 1"}"#, &q).unwrap(), "RETURN 1");
         assert_eq!(read("", &q).unwrap(), "RETURN 2");
         assert_eq!(read("not json", &q).unwrap(), "RETURN 2");
@@ -4683,13 +5435,14 @@ mod tests {
         ]);
         let body = BodyFields::parse(
             r#"{"query":"RETURN 1","timeoutMs":25,"offset":"3","dialect":"graphite"}"#,
-        );
+        )
+        .unwrap();
         assert_eq!(read_query(&body, &q).unwrap(), "RETURN 1");
         assert_eq!(read_timeout(&body, &q).ok().unwrap(), Some(25));
         assert_eq!(read_offset(&body, &q).ok().unwrap(), 3);
         assert_eq!(read_dialect(&body, &q).unwrap(), CypherDialect::Graphite);
         for fieldless in ["", "   ", "not json", "[1]", "\"text\"", "null", "{}"] {
-            let body = BodyFields::parse(fieldless);
+            let body = BodyFields::parse(fieldless).unwrap();
             assert_eq!(read_query(&body, &q).unwrap(), "RETURN 2", "{fieldless:?}");
             assert_eq!(read_timeout(&body, &q).ok().unwrap(), Some(40));
             assert_eq!(read_offset(&body, &q).ok().unwrap(), 7);
@@ -4699,10 +5452,11 @@ mod tests {
             );
         }
         // A null field is an absent one for the two that say so; a field of another type is refused.
-        let nulls = BodyFields::parse(r#"{"timeoutMs":null,"offset":null}"#);
+        let nulls = BodyFields::parse(r#"{"timeoutMs":null,"offset":null}"#).unwrap();
         assert_eq!(read_timeout(&nulls, &q).ok().unwrap(), Some(40));
         assert_eq!(read_offset(&nulls, &q).ok().unwrap(), 7);
-        let wrong = BodyFields::parse(r#"{"timeoutMs":[1],"offset":{},"dialect":1,"query":2}"#);
+        let wrong =
+            BodyFields::parse(r#"{"timeoutMs":[1],"offset":{},"dialect":1,"query":2}"#).unwrap();
         assert!(read_timeout(&wrong, &q).is_err());
         assert!(read_offset(&wrong, &q).is_err());
         assert!(read_dialect(&wrong, &q).is_err());
@@ -4716,7 +5470,7 @@ mod tests {
     #[test]
     fn timeout_must_be_a_positive_integer() {
         let q = Params::new();
-        let read = |body: &str| read_timeout(&BodyFields::parse(body), &q).ok();
+        let read = |body: &str| read_timeout(&BodyFields::parse(body).unwrap(), &q).ok();
         assert_eq!(read(""), Some(None));
         assert_eq!(read(r#"{"timeoutMs":25}"#), Some(Some(25)));
         assert_eq!(read(r#"{"timeoutMs":0}"#), None);

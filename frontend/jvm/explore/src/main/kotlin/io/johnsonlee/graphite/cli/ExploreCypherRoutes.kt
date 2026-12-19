@@ -14,7 +14,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 
 internal fun ExploreRoutes.executeSingleGraphCypher(ctx: Context, provider: GraphProvider, query: String) {
-    val limit = boundedLimit(ctx, DEFAULT_CYPHER_ROW_LIMIT, MAX_CYPHER_ROW_LIMIT)
+    val limit = requestRowLimit(ctx) ?: return
     executeCypherAsync(
         ctx = ctx,
         acquire = { listOf(provider.acquire(ctx) ?: throw GraphNotLoadedException()) },
@@ -117,7 +117,7 @@ internal fun ExploreRoutes.unwrapCompletionFailure(failure: Throwable?): Throwab
 
 internal fun ExploreRoutes.queryAllGraphs(ctx: Context, acquire: (Context) -> List<GraphLease>) {
     val query = parseCypherQuery(ctx) ?: return
-    val limit = boundedLimit(ctx, DEFAULT_CYPHER_ROW_LIMIT, MAX_CYPHER_ROW_LIMIT)
+    val limit = requestRowLimit(ctx) ?: return
     executeCypherAsync(
         ctx = ctx,
         acquire = { acquire(ctx) },

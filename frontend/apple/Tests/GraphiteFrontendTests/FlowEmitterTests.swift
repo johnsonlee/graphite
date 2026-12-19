@@ -60,6 +60,11 @@ final class FlowEmitterTests: XCTestCase {
         public func scoped(_ key: String) -> String {
             return [key].map { element in sink(element, other: key) }.joined()
         }
+        public func consume(_ value: Int64) {}
+        public func boundaries() {
+            consume(-9_223_372_036_854_775_808)
+            consume(-0x8000000000000000)
+        }
         public func never(_ key: String) -> Never {
             return fatalError(key)
         }
@@ -71,6 +76,19 @@ final class FlowEmitterTests: XCTestCase {
         let graph = try DecodedIR(url: out)
         let calls = graph.nodes.values.compactMap { node -> (UInt32, GraphiteIRCallSite)? in
             if case .callSite(let site)? = node.kind { return (node.id, site) }; return nil
+        }
+        let boundaries = calls.filter { graph.str($0.1.callee.name) == "consume(_:)" }
+        XCTAssertEqual(boundaries.count, 2)
+        for (site, call) in boundaries {
+            XCTAssertEqual(call.arguments.count, 1)
+            let argument = try XCTUnwrap(call.arguments.first)
+            guard case .longConstant(let constant)? = graph.nodes[argument]?.kind else {
+                XCTFail("Int64.min must be a long constant")
+                continue
+            }
+            XCTAssertEqual(constant.value, Int64.min)
+            let edges = graph.edges.filter { $0.from == argument && $0.to == site }
+            XCTAssertEqual(edges.map(\.dataFlow.kind), [.parameterPass])
         }
         let (siteID, wrap) = try XCTUnwrap(calls.first { graph.str($0.1.caller.name) == "wrap(_:)" })
         XCTAssertEqual(wrap.arguments.count, 2)

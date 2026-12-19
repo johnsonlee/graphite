@@ -139,6 +139,12 @@ Changing the selected root changes path prefixes. Import aliases resolve through
 the TypeScript checker where the emitted code retains resolvable imports.
 Literal arguments appear as constant nodes and flow into call sites.
 
+Tagged templates are calls. Argument zero is a per-site `TemplateStringsArray`
+value with data flow from the literal segments, including raw spellings when
+they differ from the decoded text. This records dependencies without modeling
+individual array indices. Substitutions follow in source order, starting at
+argument one. Member tags retain their receiver.
+
 When the checker cannot resolve a call, the frontend retains an identifier,
 a property name or a literal element key. Other callee expressions such as
 `(t.default || t)(x)` use `<call>` as their method name. The containing
@@ -177,6 +183,11 @@ type on a mutable binding cannot erase a later supplied value. For example,
 The graph does not claim a precise execution order for all writes. Nested
 defaults use the actual binding for that call; if a default might write an
 earlier parameter, both its previous value and the possible write are retained.
+Within a selected default, a known constant or `undefined` condition selects
+the reachable branch of `&&`, `||`, `??` or a ternary. Logical assignments
+(`&&=`, `||=`, `??=`) write the selected right side only when evaluated.
+Unknown conditions join
+the possible parameter values after evaluating each path independently.
 An opaque `void` return type alone does not prove a runtime value is `undefined`.
 The analyzer also recognizes the
 exact leading default-parameter guard emitted by TypeScript for ES5; arbitrary
@@ -201,6 +212,14 @@ The frontend sends these facts in the existing JSON interchange with version
 2. The importer uses the shared fact inventory definition and persists the
 same inventory format as Graph IR imports. With no observations the frontend
 continues to write version 1.
+
+Object and array binding patterns in parameters and local declarations retain
+both the aggregate input and each element's possible default. Initializer calls
+belong to the enclosing function or module. Nested patterns carry that flow
+to their bound names even when the analyzer cannot determine which elements
+are present. In parameter patterns, a possible write to an earlier parameter
+flows into later defaults for that invocation. A shared initializer call keeps
+one site and joins its possible receivers and each argument slot separately.
 
 A reassigned formal parameter has a separate mutable binding. Property stores
 and loads share a location for a resolved receiver binding and key, including
