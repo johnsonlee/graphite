@@ -133,7 +133,7 @@ object GraphManifest {
         return body
     }
 
-    private fun entry(line: String, origin: String): Pair<String, Entry> {
+    internal fun entry(line: String, origin: String): Pair<String, Entry> {
         val parts = line.split(ENTRY_SEPARATOR, limit = ENTRY_FIELDS)
         val sha = parts[0].takeIf { it.length == SHA256_HEX_LENGTH && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
         val size = parts.getOrNull(1)?.toLongOrNull()
@@ -209,13 +209,13 @@ object GraphManifest {
         return "$body@$SEAL ${sha256Hex(body.toByteArray(Charsets.UTF_8))}\n"
     }
 
-    private fun describe(path: Path): Entry {
+    internal fun describe(path: Path, limit: Long = Long.MAX_VALUE): Entry {
         val digest = MessageDigest.getInstance("SHA-256")
         var size = 0L
         Files.newInputStream(path).use { input ->
             val buffer = ByteArray(READ_BUFFER_BYTES)
-            while (true) {
-                val read = input.read(buffer)
+            while (size < limit) {
+                val read = input.read(buffer, 0, minOf(limit - size, buffer.size.toLong()).toInt())
                 if (read < 0) break
                 digest.update(buffer, 0, read)
                 size += read

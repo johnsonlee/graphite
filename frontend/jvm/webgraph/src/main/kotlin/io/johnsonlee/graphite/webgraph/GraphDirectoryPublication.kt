@@ -1,6 +1,7 @@
 package io.johnsonlee.graphite.webgraph
 
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.UUID
@@ -23,41 +24,37 @@ import java.util.UUID
  * directory of anything else.
  */
 internal object GraphDirectoryPublication {
-    private val GRAPH_FILE_PREFIXES = listOf("graph.", "forward.", "backward.")
-    private const val CONTAINER_METADATA = "META-INF"
-
-    fun <T> publish(dir: Path, write: (Path) -> T): T {
-        val target = dir.toAbsolutePath().normalize()
+    fun <T> publish(dir: Path, reports: GraphStore.FoldReports? = null, write: (Path) -> T): T {
+        val target = graphSaveTarget(dir)
         val name = requireNotNull(target.fileName) { "Cannot save a graph as the file system root: $dir" }.toString()
         val parent = checkNotNull(target.parent)
-        if (Files.exists(target)) requireReplaceable(target)
         Files.createDirectories(parent)
-        val stage = Files.createTempDirectory(parent, ".$name.saving-")
+        val previous = if (Files.notExists(target, NOFOLLOW_LINKS)) null else GraphDirectoryContents.inspect(target, reports)
+        val owned = GraphSaveStage(parent, name)
+        val stage = owned.path
         try {
             val result = write(stage)
-            swap(stage, target, parent.resolve(".$name.replaced-${UUID.randomUUID()}"))
+            owned.requireOwned()
+            swap(stage, target, parent.resolve(".$name.replaced-${UUID.randomUUID()}"), previous = previous)
             return result
         } finally {
-            deleteRecursively(stage)
+            owned.discardIfOwned()
         }
     }
 
-    internal fun isGraphFile(name: String): Boolean = name == CONTAINER_METADATA || GRAPH_FILE_PREFIXES.any(name::startsWith)
-
-    private fun requireReplaceable(target: Path) {
-        require(Files.isDirectory(target)) { "${GraphStore.NOT_A_DIRECTORY_PREFIX} $target" }
-        val foreign =
-            Files.list(target).use { paths -> paths.map { it.fileName.toString() }.filter { !isGraphFile(it) }.sorted().toList() }
-        require(foreign.isEmpty()) {
-            "Refusing to replace $target: it holds files that are not part of a graph (${foreign.take(MAX_LISTED).joinToString()})"
-        }
-    }
-
-    internal fun swap(stage: Path, target: Path, aside: Path, move: (Path, Path) -> Unit = ::atomicMove) {
-        if (!Files.exists(target)) {
+    internal fun swap(
+        stage: Path,
+        target: Path,
+        aside: Path,
+        move: (Path, Path) -> Unit = ::atomicMove,
+        previous: GraphDirectoryContents? = GraphDirectoryContents.inspect(target)
+    ) {
+        if (previous == null) {
+            require(Files.notExists(target, NOFOLLOW_LINKS)) { "Target appeared during save: $target" }
             move(stage, target)
             return
         }
+        previous.requireUnchanged(target)
         // Two renames: the earlier graph steps aside, the new one takes its name. A failure between them restores the earlier graph.
         try {
             move(target, aside)
@@ -67,23 +64,19 @@ internal object GraphDirectoryPublication {
                     "lose the earlier graph. It is unchanged; save into a directory below it instead.",
                 refused)
         }
+        var published = false
         try {
+            previous.requireUnchanged(aside)
             move(stage, target)
-        } catch (failure: java.io.IOException) {
-            move(aside, target)
-            throw failure
+            published = true
+        } finally {
+            if (!published) move(aside, target)
         }
         // A process that still maps the earlier graph keeps its open files; only the names go.
-        deleteRecursively(aside)
+        previous.removeFrom(aside)
     }
 
     private fun atomicMove(source: Path, target: Path) {
         Files.move(source, target, StandardCopyOption.ATOMIC_MOVE)
     }
-
-    private fun deleteRecursively(path: Path) {
-        if (Files.exists(path)) path.toFile().deleteRecursively()
-    }
-
-    private const val MAX_LISTED = 5
 }

@@ -269,6 +269,185 @@ class GraphDirectorySafetyTest : GraphStoreTestFixture() {
     }
 
     @Test
+    fun `graph-like names never authorize deleting unrelated contents`() {
+        val unrelated = listOf("graph.csv", "graph.backup/keep.txt", "META-INF/application.xml")
+        for (name in unrelated + listOf("graph.labels", "graph.metadata", "forward.properties")) {
+            inTemp { root ->
+                val dir = root.resolve("mine")
+                val sentinel = dir.resolve(name)
+                Files.createDirectories(sentinel.parent)
+                Files.writeString(sentinel, "preserve $name")
+                val failure = runCatching { GraphStore.save(buildTestGraph(), dir) }.exceptionOrNull()
+                assertTrue(Files.exists(sentinel), "$name was removed")
+                assertEquals("preserve $name", Files.readString(sentinel))
+                assertTrue(failure is IllegalArgumentException, "expected refusal for $name, got $failure")
+            }
+        }
+    }
+
+    @Test
+    fun `unrelated files alongside a graph survive a refused save`() = inTemp { root ->
+        val dir = root.resolve("mine")
+        GraphStore.save(buildTestGraph(), dir)
+        val original = GraphManifest.identity(dir)
+        val sentinel = dir.resolve("backward.notes")
+        Files.writeString(sentinel, "preserve")
+        assertFailsWith<IllegalArgumentException> { GraphStore.save(chain(listOf(7)), dir) }
+        assertEquals("preserve", Files.readString(sentinel))
+        assertEquals(original, GraphManifest.identity(dir))
+        assertTrue(GraphStore.verify(dir).isEmpty())
+    }
+
+    @Test
+    fun `a target created or changed during staging keeps its new contents`() {
+        for (existing in listOf(false, true)) {
+            inTemp { root ->
+                val dir = root.resolve("mine")
+                if (existing) GraphStore.save(buildTestGraph(), dir)
+                val sentinel = dir.resolve("META-INF/application.xml")
+                assertFailsWith<IllegalArgumentException> {
+                    GraphDirectoryPublication.publish(dir) {
+                        Files.createDirectories(sentinel.parent)
+                        Files.writeString(sentinel, "late")
+                    }
+                }
+                assertEquals("late", Files.readString(sentinel))
+                assertEquals(setOf("mine"), dirFiles(root))
+                if (existing) assertTrue(GraphStore.verify(dir).isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun `links in a graph and links to a graph are never replaced`() = inTemp { root ->
+        val dir = root.resolve("mine")
+        GraphStore.save(buildTestGraph(), dir)
+        val alias = Files.createSymbolicLink(root.resolve("alias"), dir)
+        try {
+            assertFailsWith<IllegalArgumentException> { GraphStore.save(buildTestGraph(), alias) }
+            assertEquals(dir, Files.readSymbolicLink(alias))
+        } finally {
+            Files.deleteIfExists(alias)
+        }
+        val sentinel = Files.writeString(root.resolve("outside"), "keep")
+        val link = Files.createSymbolicLink(dir.resolve("backward.graph"), sentinel)
+        assertFailsWith<IllegalArgumentException> { GraphStore.save(buildTestGraph(), dir) }
+        assertEquals(sentinel, Files.readSymbolicLink(link))
+        assertEquals("keep", Files.readString(sentinel))
+    }
+
+    @Test
+    fun `empty and legacy graph directories can be replaced`() = inTemp { root ->
+        val dir = Files.createDirectory(root.resolve("mine"))
+        GraphStore.save(buildTestGraph(), dir, prepareCallSiteStringIndex = true)
+        assertTrue(Files.isRegularFile(dir.resolve("graph.callsite-string-index")))
+        Files.delete(dir.resolve(GraphManifest.FILE_NAME))
+        val next = chain(listOf(7))
+        GraphStore.save(next, dir)
+        assertEquals(incomingSignature(next), incomingSignature(GraphStore.load(dir)))
+        assertTrue(GraphStore.verify(dir).isEmpty())
+    }
+
+    @Test
+    fun `an unpacked container accepts only its manifest`() = inTemp { root ->
+        val dir = root.resolve("mine")
+        GraphStore.save(buildTestGraph(), dir)
+        val meta = Files.createDirectory(dir.resolve("META-INF"))
+        val manifest = meta.resolve("graphite.manifest")
+        Files.writeString(manifest, "personal notes")
+        assertFailsWith<IllegalArgumentException> { GraphStore.save(buildTestGraph(), dir) }
+        assertEquals("personal notes", Files.readString(manifest))
+
+        val lines = Files.readAllLines(dir.resolve(GraphManifest.FILE_NAME)).filterNot { it.startsWith("@") }
+        Files.write(manifest, lines)
+        val sentinel = Files.writeString(meta.resolve("application.xml"), "preserve")
+        assertFailsWith<IllegalArgumentException> { GraphStore.save(buildTestGraph(), dir) }
+        assertEquals("preserve", Files.readString(sentinel))
+        Files.delete(sentinel)
+        GraphStore.save(chain(listOf(9)), dir)
+        assertFalse(Files.exists(meta))
+        assertTrue(GraphStore.verify(dir).isEmpty())
+    }
+
+    @Test
+    fun `a graph cannot claim an unrelated file by its optional sidecar name`() = inTemp { root ->
+        val dir = root.resolve("mine")
+        GraphStore.save(buildTestGraph(), dir)
+        for (legacy in listOf(false, true)) {
+            if (legacy) Files.delete(dir.resolve(GraphManifest.FILE_NAME))
+            for (name in listOf("backward.graph", "graph.callsite-string-index", PARALLEL_FILE)) {
+                val sentinel = Files.createFile(dir.resolve(name))
+                Files.writeString(sentinel, "preserve")
+                assertFailsWith<IllegalArgumentException> { GraphStore.save(buildTestGraph(), dir) }
+                assertEquals("preserve", Files.readString(sentinel))
+                Files.delete(sentinel)
+            }
+        }
+    }
+
+    @Test
+    fun `incomplete or malformed graph evidence cannot authorize replacement`() {
+        for (name in listOf("graph.manifest", "graph.nodedata", "graph.labels", "graph.branchdefs")) {
+            inTemp { root ->
+                val dir = root.resolve("mine")
+                GraphStore.save(buildTestGraph(), dir)
+                val sentinel = Files.writeString(dir.resolve(name), "x")
+                assertFailsWith<IllegalArgumentException> { GraphStore.save(buildTestGraph(), dir) }
+                assertEquals("x", Files.readString(sentinel))
+            }
+        }
+    }
+
+    @Test
+    fun `a node index derived after sealing still belongs to the graph`() = inTemp { root ->
+        val dir = root.resolve("mine")
+        GraphStore.save(buildTestGraph(), dir)
+        Files.delete(dir.resolve("graph.nodeindex"))
+        GraphManifest.write(dir)
+        GraphStore.ensureNodeIndex(dir)
+        assertTrue(Files.isRegularFile(dir.resolve("graph.nodeindex")))
+        val next = chain(listOf(4, 5))
+        GraphStore.save(next, dir)
+        assertEquals(incomingSignature(next), incomingSignature(GraphStore.load(dir)))
+    }
+
+    @Test
+    fun `a changed graph file during staging prevents publication`() = inTemp { root ->
+        val dir = root.resolve("mine")
+        GraphStore.save(buildTestGraph(), dir)
+        val labels = dir.resolve("graph.labels")
+        assertFailsWith<IllegalArgumentException> {
+            GraphDirectoryPublication.publish(dir) { Files.writeString(labels, "changed during save") }
+        }
+        assertEquals("changed during save", Files.readString(labels))
+        assertEquals(setOf("mine"), dirFiles(root))
+    }
+
+    @Test
+    fun `only the producer can identify a report written after the graph was sealed`() = inTemp { root ->
+        val dir = root.resolve("g")
+        GraphStore.save(buildTestGraph(), dir)
+        val report = Files.writeString(dir.resolve("graph.folds.json"), "private")
+        assertFailsWith<IllegalArgumentException> { GraphStore.save(buildTestGraph(), dir) }
+        assertEquals("private", Files.readString(report))
+        Files.writeString(report, "previous report")
+        val reports = object : GraphStore.FoldReports {
+            override val current = "new report"
+            override fun validatePrevious(path: Path) = assertEquals("previous report", Files.readString(path))
+        }
+        GraphStore.saveBuild(buildTestGraph(), dir, reports)
+        assertEquals("new report", Files.readString(report))
+        assertTrue(GraphManifest.seals(dir, "graph.folds.json"))
+        assertTrue(GraphStore.verify(dir).isEmpty())
+        Files.writeString(report, "user notes")
+        assertFailsWith<IllegalArgumentException> { GraphStore.save(buildTestGraph(), dir) }
+        assertEquals("user notes", Files.readString(report))
+        Files.writeString(report, "new report")
+        GraphStore.save(buildTestGraph(), dir)
+        assertFalse(Files.exists(report))
+    }
+
+    @Test
     fun `a directory holding anything but a graph is never replaced`() = inTemp { root ->
         val dir = root.resolve("mine")
         Files.createDirectories(dir)
@@ -283,11 +462,6 @@ class GraphDirectorySafetyTest : GraphStoreTestFixture() {
         assertContains(assertFailsWith<IllegalArgumentException> { GraphStore.save(buildTestGraph(), file) }.message!!, "Not a directory")
         assertContains(
             assertFailsWith<IllegalArgumentException> { GraphStore.save(buildTestGraph(), root.root) }.message!!, "file system root")
-
-        // An unpacked container directory and leftovers of a graph are graph files.
-        assertTrue(GraphDirectoryPublication.isGraphFile("META-INF"))
-        assertTrue(GraphDirectoryPublication.isGraphFile("backward.graph"))
-        assertFalse(GraphDirectoryPublication.isGraphFile("README"))
     }
 
     @Test
@@ -309,10 +483,12 @@ class GraphDirectorySafetyTest : GraphStoreTestFixture() {
     fun `a swap that cannot place the new graph restores the earlier one`() = inTemp { root ->
         val target = root.resolve("g")
         Files.createDirectories(target)
-        Files.writeString(target.resolve("graph.marker"), "earlier")
+        GraphStore.save(buildTestGraph(), target)
+        val earlier = GraphManifest.identity(target)
         val aside = root.resolve("aside")
         assertFailsWith<java.io.IOException> { GraphDirectoryPublication.swap(root.resolve("missing-stage"), target, aside) }
-        assertEquals("earlier", Files.readString(target.resolve("graph.marker")))
+        assertEquals(earlier, GraphManifest.identity(target))
+        assertTrue(GraphStore.verify(target).isEmpty())
         assertFalse(Files.exists(aside))
     }
 
