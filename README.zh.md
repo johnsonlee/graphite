@@ -139,6 +139,8 @@ graphite query /tmp/project.graphite \
   --format json
 ```
 
+构建 JavaScript 产物图时，Web 分析器会写入临时文件 `graph.json`，再由 Rust 导入器校验 JSON 并保存图。详见[各前端的建图流程](docs/universal-schema-logical-model.zh.md)。
+
 分析不会运行目标项目的脚本或安装其依赖。图中的名称和行号对应编译后的代码，不会还原源码类型、React 生命周期或 Next.js 路由语义。默认参数、特殊 UTF-16 字符串的查询表示，以及 MIT 开源 Next/React CRUD 应用和额外公开 Taskboard 应用的端到端验证步骤，详见 [JavaScript 产物前端文档](docs/typescript-frontend.md)。`graphite frontend install ts` 和 `graphite frontend install es` 安装同一个可执行文件，其中包含 Bun 运行时、TypeScript 解析器及其标准库声明。
 
 **Apple 前端已支持 Swift 包和 Xcode 项目／工作区**，包括 Swift 与 Objective-C 混合应用。它读取编译器索引和源码声明，通过 Graph IR 导入程序图，随后使用相同的原生查询和服务命令。Swift 包可使用兼容的 Swift 工具链在 macOS 或 Linux 上构建；Xcode 项目和 iOS 应用需要 macOS 及应用要求的 Xcode 工具链。用法见下方的 [Apple 前端](#apple-前端swift-与-objective-c)及 [iOS 应用建图指南](docs/ios-app-build.md)。
@@ -270,7 +272,9 @@ graphite query myapp.graphite "MATCH (m:Method) RETURN m.class, m.name LIMIT 20"
 graphite serve --graph myapp:myapp.graphite
 ```
 
-目录中存在 `Package.swift` 时优先按 Swift 包处理；否则选择唯一的直接子目录 `.xcworkspace`，没有工作区时再选择唯一的 `.xcodeproj`。有多个候选时须显式指定。Xcode 项目只有一个共享 scheme 时自动选择，否则须提供 `--scheme`。构建会启用编译器索引并关闭代码签名。CLI 自动完成 Apple 前端的 Graph IR 生成和 JVM 导入；显式复用索引的方式见 [iOS 应用建图指南](docs/ios-app-build.md)。
+目录中存在 `Package.swift` 时优先按 Swift 包处理；否则选择唯一的直接子目录 `.xcworkspace`，没有工作区时再选择唯一的 `.xcodeproj`。有多个候选时须显式指定。Xcode 项目只有一个共享 scheme 时自动选择，否则须提供 `--scheme`。构建会启用编译器索引并关闭代码签名。显式复用索引的方式见 [iOS 应用建图指南](docs/ios-app-build.md)。
+
+Apple 前端以 Protobuf 分块流的形式写入 **Graph IR**（`ir/graphite_ir.proto`）。`graphite build` 调用 JVM 前端导入并保存图，然后删除临时 IR 文件。已有 IR 文件可用 `graphite import <ir> -o <graph>` 导入。
 
 图包含类型、继承／协议关系、方法签名、属性、枚举、调用点，以及支持的 Swift 字面量参数。Objective-C 的类型、方法、属性和跨语言调用也会进入图。对于支持的 Swift 函数体，直接作为调用参数使用的、词法绑定明确的形参会产生 `ASSIGN` 和 `PARAMETER_PASS` 边；显式返回直接调用且双方签名确认有返回值时，会产生 `RETURN_VALUE` 边。局部变量赋值、字段流、完整的跨过程传播和 Objective-C 表达式字面量仍不支持。类型补全使用轻量源码解析器，不是完整预处理器；依赖宏或分散在条件分支中的签名仍可能未知。
 
@@ -642,9 +646,9 @@ Graphite 由按语言划分的*前端*、一个 Rust *后端*和一个 Rust *CLI
 
 ```
 graphite/
-├── ir/                     # graphite_ir.proto: the Graph IR other frontends write
+├── ir/                     # graphite_ir.proto: Protobuf Graph IR for Apple builds and explicit imports
 ├── frontend/
-│   ├── web/                # JavaScript artifact frontend (standalone release binary)
+│   ├── web/                # JavaScript artifact frontend (graph.json → Rust importer)
 │   ├── jvm/                # JVM frontend (Kotlin, Gradle projects keep their short names)
 │   │   ├── core/           # Graph interface, nodes, edges, analysis
 │   │   ├── ir/             # Graph IR reader (protobuf bindings + DefaultGraph builder)
