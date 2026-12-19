@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 
 type Step = { name?: string; id?: string; if?: string; run?: string; env?: Record<string, string>; 'continue-on-error'?: boolean };
 type Job = { needs: string | string[]; if?: string; permissions?: Record<string, string>; steps: Step[]; 'continue-on-error'?: boolean };
@@ -13,6 +13,32 @@ const workflow = runtime.Bun.YAML.parse(readFileSync(new URL('../../workflows/pu
 const github = workflow.jobs['github-packages'];
 const local = github.steps.find(step => step.name === 'Rehearse GitHub Packages in a local file repository')!;
 const remote = github.steps.find(step => step.name === 'Publish Maven artifacts to GitHub Packages')!;
+
+test('release tag step propagates parser failure and appends both outputs under bash -e', () => {
+  const step = workflow.jobs.validate.steps.find(step => step.id === 'semver')!;
+  // Skip the bun test invocation in this step so this test cannot run itself recursively.
+  const command = step.run!.split('\n').find(line => line.startsWith('bun .github/scripts/release/version.ts '));
+  assert.ok(command);
+  const directory = mkdtempSync(path.join(tmpdir(), 'graphite-release-tag-'));
+  try {
+    const output = path.join(directory, 'workflow output');
+    for (const [tag, status, expected] of [
+      ['v3.0.0', 0, 'version=3.0.0\nprerelease=false\n'],
+      ['v3.0.0-rc.1', 0, 'version=3.0.0-rc.1\nprerelease=true\n'],
+      ['v3.0', 1, ''],
+    ] as const) {
+      writeFileSync(output, 'existing=value\n');
+      const result: SpawnSyncReturns<string> = spawnSync('bash', ['-e', '-c', command], {
+        cwd: new URL('../../../', import.meta.url),
+        env: { PATH: process.env.PATH, RELEASE_TAG: tag, GITHUB_OUTPUT: output }, encoding: 'utf8',
+      });
+      assert.equal(result.status, status, tag + ': ' + result.stderr);
+      assert.equal(readFileSync(output, 'utf8'), 'existing=value\n' + expected);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test('GitHub Packages is independent and only real publication receives its token', () => {
   assert.equal(github.needs, 'validate');
