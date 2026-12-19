@@ -979,6 +979,7 @@ impl PartitionPlan {
                 types,
                 direction,
             } => {
+                record_path!("edge-slots");
                 let swept: Vec<CypherResult<Vec<EdgeSlot>>> = ex
                     .sources
                     .par_iter()
@@ -1245,6 +1246,7 @@ impl PartitionPlan {
                             &columns[*tag as usize],
                             &mut polled,
                         )? {
+                            record_path!("scalar-columns");
                             // Only distinct local string IDs enter the general partition map.
                             parts[si].extend(
                                 counts
@@ -1263,12 +1265,14 @@ impl PartitionPlan {
                             &columns[*tag as usize],
                             &mut polled,
                         )? {
+                            record_path!("pair-columns");
                             // Each pair has a nonempty key and cannot merge across sources.
                             // Keep its insertion order without rehashing into the general map.
                             paired.push((si, counts));
                             continue;
                         }
                     }
+                    record_path!("type-walk");
                     // The walk the matcher makes over the same types, a type
                     // enumerated whole standing in with its first node only: the
                     // nodes after it change nothing the walk would meet first.
