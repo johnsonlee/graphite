@@ -20,12 +20,35 @@ internal class ExploreResourceArchitectureApiTest : ExploreCommandTestSupport() 
         val methods = listOf("java.lang.String", "int").map {
             MethodDescriptor(type, "handle", listOf(TypeDescriptor(it)), TypeDescriptor("void"))
         }
+        val mapping = "org.springframework.web.bind.annotation.GetMapping"
         val builder = DefaultGraph.Builder()
         methods.forEach(builder::addMethod)
-        builder.addMemberAnnotation(
-            type.className, "handle", "org.springframework.web.bind.annotation.GetMapping", mapOf("path" to "/same"))
-        assertEquals(methods.map { it.signature }.sorted(), EndpointExtractor().extract(builder.build()).map { it["signature"] })
+        builder.addMemberAnnotation(type.className, "handle", mapping, mapOf("path" to "/same"))
+        assertTrue(EndpointExtractor().extract(builder.build()).isEmpty(), "A legacy name cannot identify the overload")
+        val exact = DefaultGraph.Builder()
+        methods.forEach { method ->
+            exact.addMethod(method)
+            exact.addMemberAnnotation(type.className, method.name + method.descriptor, mapping, mapOf("path" to "/same"))
+        }
+        assertEquals(methods.map { it.signature }.sorted(), EndpointExtractor().extract(exact.build()).map { it["signature"] })
     }
+
+    @Test
+    fun `an unannotated overload cannot inherit the legacy route`() {
+        val type = TypeDescriptor("example.Controller")
+        val mapping = "org.springframework.web.bind.annotation.GetMapping"
+        val graph = DefaultGraph.Builder().apply {
+            addMethod(MethodDescriptor(type, "handle", listOf(TypeDescriptor("int")), TypeDescriptor("void")))
+            addMethod(MethodDescriptor(type, "handle", listOf(TypeDescriptor("java.lang.String")), TypeDescriptor("void")))
+            addMemberAnnotation(type.className, "handle", mapping, mapOf("path" to "/orders"))
+            addMemberAnnotation(type.className, "handle(I)V", mapping, mapOf("path" to "/orders"))
+        }.build()
+        val route = EndpointExtractor().extract(graph).single()
+        assertEquals("GET", route["httpMethod"])
+        assertEquals("/orders", route["path"])
+        assertEquals("example.Controller.handle(int)", route["signature"])
+    }
+
     @Test
     fun `GET swagger json aliases the OpenAPI document`() {
         val (openapiCode, openapiBody) = get("/openapi.json")

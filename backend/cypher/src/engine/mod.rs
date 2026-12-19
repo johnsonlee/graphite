@@ -213,6 +213,7 @@ pub struct Executor {
     /// Whether a result may come back as `QueryResult::compact` instead of rows. Off by
     /// default; only a consumer that reads the compact form asks for it.
     pub compact: bool,
+    collect_union_columns: bool,
     /// Probe one row past every trailing literal LIMIT; see `QueryResult::more`.
     pub probe: bool,
     /// Run aggregations once per partition of nodes their expressions cannot tell
@@ -278,6 +279,7 @@ impl Executor {
             cancel: CancelToken::new(),
             scoped: false,
             compact: false,
+            collect_union_columns: false,
             probe: false,
             partition: true,
             epoch: EPOCH.fetch_add(1, Ordering::Relaxed),
@@ -398,6 +400,13 @@ impl Executor {
 
     pub fn with_cancel(mut self, cancel: Arc<CancelToken>) -> Self {
         self.cancel = cancel;
+        self
+    }
+
+    /// Collect output names from all top-level UNION branches for fanout, including
+    /// branches that produce no rows. Other callers retain the first branch's header.
+    pub fn with_union_columns(mut self) -> Self {
+        self.collect_union_columns = true;
         self
     }
 
