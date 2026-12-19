@@ -58,7 +58,7 @@ internal fun loadEagerGraph(dir: Path, manifest: GraphManifest.Manifest?): Graph
         else DataInputStream(BufferedInputStream(comparisons.toFile().inputStream())).use { dis -> NodeSerializer.readComparisons(dis) }
     val comparisonLookup = MapBranchComparisonLookup(comparisonMap)
 
-    val callSiteOrdinals = loadPersistedCallSiteOrdinals(dir)
+    val callSiteOrdinals = bindCallSiteOrdinals(dir).value
     val nodesById = mutableMapOf<Int, Node>()
     DataInputStream(BufferedInputStream(dir.resolve(GraphStore.NODE_DATA_FILE).toFile().inputStream())).use { dis ->
         NodeSerializer.readHeader(dis, NodeSerializer.MAGIC_NODEDATA)
@@ -161,7 +161,7 @@ internal fun loadMappedGraph(
                     classOverview,
                     lazy { PersistedResourceStore.load(dir) },
                     branchDefinitions,
-                    lazy { loadPersistedCallSiteOrdinals(dir) },
+                    bindCallSiteOrdinals(dir),
                     MappedGraphDeclarations(
                         // Query-only state: preserve the lazy reads, bindings and validation.
                         lazy { DeclaredTypeStore.load(dir, stringTable) },
@@ -184,12 +184,9 @@ internal fun loadMappedGraph(
     return graph
 }
 
-/**
- * The ordinal sidecar of the graph in [dir], bound by the digest `graph.metadata` ends with: read from the metadata's tail, not by
- * parsing it, so a mapped graph pays nothing for the metadata on the first call site it decodes.
- */
-internal fun loadPersistedCallSiteOrdinals(dir: Path): CallSiteOrdinals =
-    CallSiteOrdinals.load(
+/** Capture both the binding and the mapping before a later save can replace the directory. */
+private fun bindCallSiteOrdinals(dir: Path): Lazy<CallSiteOrdinals> =
+    CallSiteOrdinals.bind(
         dir.resolve(GraphStore.CALL_SITE_ORDINALS_FILE),
         readCallSiteOrdinalBinding(dir.resolve(GraphStore.METADATA_FILE)))
 
