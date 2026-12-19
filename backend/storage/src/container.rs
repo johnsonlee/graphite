@@ -46,10 +46,11 @@ pub use crate::schema_generated::REQUIRED_ENTRIES;
 /// must tell a graph directory from anything else ask [`is_known_graph_file`]; a new
 /// persisted file is added here once, and a sealed directory also names its files in
 /// `graph.manifest`.
-pub const OPTIONAL_ENTRIES: [&str; 20] = [
+pub const OPTIONAL_ENTRIES: [&str; 21] = [
     "graph.manifest",
     "graph.nodeindex",
     "graph.comparisons",
+    "graph.parallel",
     "graph.classoverview",
     "graph.resources",
     "graph.branchdefs",
