@@ -143,13 +143,20 @@ pub fn extract_endpoints(g: &Graph) -> Vec<Map<String, J>> {
     if mapping_ids.is_empty() {
         return out;
     }
-    // Keys ("class#member") whose annotations include a mapping annotation.
-    let annotated: std::collections::HashSet<StrId> = g
+    // Group only mapping candidates. Older graphs stored class#name, which cannot
+    // identify an overload. New graphs also carry class#name followed by the JVM descriptor.
+    let mut annotated: std::collections::HashMap<&str, Vec<_>> = g
         .metadata
         .member_annotations
         .iter()
         .filter(|(_, anns)| anns.iter().any(|(fqn, _)| mapping_ids.contains(fqn)))
-        .map(|(key, _)| *key)
+        .map(|(key, _)| {
+            let key = g.str(*key);
+            (
+                key.split_once('(').map_or(key, |(base, _)| base),
+                Vec::new(),
+            )
+        })
         .collect();
     if annotated.is_empty() {
         return out;
@@ -162,23 +169,41 @@ pub fn extract_endpoints(g: &Graph) -> Vec<Map<String, J>> {
         key_buf.push_str(class_name);
         key_buf.push('#');
         key_buf.push_str(method_name);
-        // Skip the lookup entirely unless this member carries a mapping annotation.
-        match g.strings().index_of(&key_buf) {
-            Some(i) if annotated.contains(&(i as StrId)) => {}
-            _ => continue,
+        if let Some(methods) = annotated.get_mut(key_buf.as_str()) {
+            methods.push(m);
         }
-        let class_name = class_name.to_string();
-        let method_name = method_name.to_string();
-        let class_annotations = g.member_annotations(&class_name, "<class>");
+    }
+    let candidates = annotated
+        .values()
+        .flat_map(|methods| methods.iter().map(|&m| (m, methods.len() == 1)));
+    for (m, unique) in candidates {
+        let class_name = g.str(m.declaring_class);
+        let method_name = g.str(m.name);
+        let exact = format!("{method_name}{}", m.descriptor(g.strings()));
+        let exact = g.member_annotations(class_name, &exact);
+        // Extensions can also contribute name-only annotations to an unambiguous method.
+        let legacy = if unique {
+            g.member_annotations(class_name, method_name)
+        } else {
+            &[]
+        };
+        let member: Vec<_> = exact
+            .iter()
+            .chain(
+                legacy
+                    .iter()
+                    .filter(|(name, _)| !exact.iter().any(|(id, _)| id == name)),
+            )
+            .collect();
+        if member.is_empty() {
+            continue;
+        }
+        let class_annotations = g.member_annotations(class_name, "<class>");
         let class_bases: Vec<String> = class_annotations
             .iter()
             .find(|(fqn, _)| g.str(*fqn) == MAPPING_ANNOTATIONS[0])
             .map(|(_, attrs)| extract_paths(g, attrs))
             .unwrap_or_default();
-        let member = g.member_annotations(&class_name, &method_name);
-        if member.is_empty() {
-            continue;
-        }
         let mut all_names: Vec<String> =
             member.iter().map(|(f, _)| g.str(*f).to_string()).collect();
         all_names.sort();
