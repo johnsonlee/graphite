@@ -78,7 +78,7 @@ internal class OpenApiSpecBuilder {
                                 listOf(
                                     pathParameter(API_FIELD_GRAPH_ID, TYPE_STRING, TEXT_UNIQUE_GRAPH_ID),
                                     queryParameter(API_PARAM_QUERY, TYPE_STRING, true, TEXT_CYPHER_QUERY_TEXT),
-                                    queryParameter(API_PARAM_LIMIT, TYPE_INTEGER, false, TEXT_SERVER_SIDE_MAXIMUM_RESULT_ROWS),
+                                    rowLimitParameter(API_PARAM_LIMIT, TEXT_SERVER_SIDE_MAXIMUM_RESULT_ROWS),
                                     cypherTimeoutParameter()),
                             responses =
                                 mapOf(
@@ -94,7 +94,7 @@ internal class OpenApiSpecBuilder {
                             parameters =
                                 listOf(
                                     pathParameter(API_FIELD_GRAPH_ID, TYPE_STRING, TEXT_UNIQUE_GRAPH_ID),
-                                    queryParameter(API_PARAM_LIMIT, TYPE_INTEGER, false, TEXT_SERVER_SIDE_MAXIMUM_RESULT_ROWS),
+                                    rowLimitParameter(API_PARAM_LIMIT, TEXT_SERVER_SIDE_MAXIMUM_RESULT_ROWS),
                                     cypherTimeoutParameter()),
                             requestBody = cypherRequestBody(),
                             responses =
@@ -123,11 +123,9 @@ internal class OpenApiSpecBuilder {
                                         "Query all loaded graphs; mutually exclusive with graph"),
                                     queryParameter(API_PARAM_GRAPH, TYPE_STRING, false, "Graph id selection; repeat or comma-separate"),
                                     queryParameter(API_PARAM_MODE, TYPE_STRING, false, "cross-graph (default) or fanout"),
-                                    queryParameter(
-                                        API_PARAM_LIMIT, TYPE_INTEGER, false, TEXT_MAXIMUM_TOTAL_RESULT_ROWS_ACROSS_QUERIED_GRAPHS),
+                                    rowLimitParameter(API_PARAM_LIMIT, TEXT_MAXIMUM_TOTAL_RESULT_ROWS_ACROSS_QUERIED_GRAPHS),
                                     cypherTimeoutParameter(),
-                                    queryParameter(
-                                        API_PARAM_PER_GRAPH_LIMIT, TYPE_INTEGER, false, TEXT_OPTIONAL_MAXIMUM_RESULT_ROWS_PER_GRAPH),
+                                    rowLimitParameter(API_PARAM_PER_GRAPH_LIMIT, TEXT_OPTIONAL_MAXIMUM_RESULT_ROWS_PER_GRAPH),
                                     queryParameter(
                                         API_PARAM_INCLUDE_GRAPH_ROWS,
                                         TYPE_BOOLEAN,
@@ -146,11 +144,9 @@ internal class OpenApiSpecBuilder {
                             "Execute one cross-graph query or explicit fanout over selected graphs",
                             parameters =
                                 listOf(
-                                    queryParameter(
-                                        API_PARAM_LIMIT, TYPE_INTEGER, false, TEXT_MAXIMUM_TOTAL_RESULT_ROWS_ACROSS_QUERIED_GRAPHS),
+                                    rowLimitParameter(API_PARAM_LIMIT, TEXT_MAXIMUM_TOTAL_RESULT_ROWS_ACROSS_QUERIED_GRAPHS),
                                     cypherTimeoutParameter(),
-                                    queryParameter(
-                                        API_PARAM_PER_GRAPH_LIMIT, TYPE_INTEGER, false, TEXT_OPTIONAL_MAXIMUM_RESULT_ROWS_PER_GRAPH),
+                                    rowLimitParameter(API_PARAM_PER_GRAPH_LIMIT, TEXT_OPTIONAL_MAXIMUM_RESULT_ROWS_PER_GRAPH),
                                     queryParameter(
                                         API_PARAM_INCLUDE_GRAPH_ROWS,
                                         TYPE_BOOLEAN,
@@ -291,7 +287,7 @@ internal class OpenApiSpecBuilder {
                             parameters =
                                 listOf(
                                     queryParameter(API_PARAM_QUERY, TYPE_STRING, true, TEXT_CYPHER_QUERY_TEXT),
-                                    queryParameter(API_PARAM_LIMIT, TYPE_INTEGER, false, TEXT_SERVER_SIDE_MAXIMUM_RESULT_ROWS),
+                                    rowLimitParameter(API_PARAM_LIMIT, TEXT_SERVER_SIDE_MAXIMUM_RESULT_ROWS),
                                     cypherTimeoutParameter()),
                             responses =
                                 mapOf(
@@ -305,7 +301,7 @@ internal class OpenApiSpecBuilder {
                             "Execute one query over the union of all loaded graphs",
                             parameters =
                                 listOf(
-                                    queryParameter(API_PARAM_LIMIT, TYPE_INTEGER, false, TEXT_SERVER_SIDE_MAXIMUM_RESULT_ROWS),
+                                    rowLimitParameter(API_PARAM_LIMIT, TEXT_SERVER_SIDE_MAXIMUM_RESULT_ROWS),
                                     cypherTimeoutParameter()),
                             requestBody = cypherRequestBody(),
                             responses =
@@ -374,6 +370,7 @@ internal class OpenApiSpecBuilder {
         objectRequestBody(
             mapOf(
                 API_PARAM_QUERY to mapOf(API_FIELD_TYPE to TYPE_STRING, FIELD_DESCRIPTION to TEXT_CYPHER_QUERY_TEXT),
+                API_PARAM_LIMIT to rowLimitSchema() + (FIELD_DESCRIPTION to TEXT_SERVER_SIDE_MAXIMUM_RESULT_ROWS),
                 API_PARAM_TIMEOUT_MILLIS to
                     mapOf(API_FIELD_TYPE to TYPE_INTEGER, FIELD_DESCRIPTION to CYPHER_TIMEOUT_DESCRIPTION, TEXT_MINIMUM to 1)),
             listOf(API_PARAM_QUERY))
@@ -400,9 +397,9 @@ internal class OpenApiSpecBuilder {
                     mapOf(API_FIELD_TYPE to TYPE_BOOLEAN, FIELD_DESCRIPTION to "Query all loaded graphs; mutually exclusive with graphs"),
                 API_PARAM_MODE to mapOf(API_FIELD_TYPE to TYPE_STRING, FIELD_DESCRIPTION to "cross-graph (default) or fanout"),
                 API_PARAM_LIMIT to
-                    mapOf(API_FIELD_TYPE to TYPE_INTEGER, FIELD_DESCRIPTION to TEXT_MAXIMUM_TOTAL_RESULT_ROWS_ACROSS_QUERIED_GRAPHS),
+                    rowLimitSchema() + (FIELD_DESCRIPTION to TEXT_MAXIMUM_TOTAL_RESULT_ROWS_ACROSS_QUERIED_GRAPHS),
                 API_PARAM_PER_GRAPH_LIMIT to
-                    mapOf(API_FIELD_TYPE to TYPE_INTEGER, FIELD_DESCRIPTION to TEXT_OPTIONAL_MAXIMUM_RESULT_ROWS_PER_GRAPH),
+                    rowLimitSchema() + (FIELD_DESCRIPTION to TEXT_OPTIONAL_MAXIMUM_RESULT_ROWS_PER_GRAPH),
                 API_PARAM_INCLUDE_GRAPH_ROWS to
                     mapOf(
                         API_FIELD_TYPE to TYPE_BOOLEAN,
@@ -417,7 +414,14 @@ internal class OpenApiSpecBuilder {
             "content" to
                 mapOf(
                     "application/json" to
-                        mapOf("schema" to mapOf(API_FIELD_TYPE to TYPE_OBJECT, "properties" to properties, FIELD_REQUIRED to required))))
+                        mapOf(
+                            FIELD_SCHEMA to mapOf(API_FIELD_TYPE to TYPE_OBJECT, "properties" to properties, FIELD_REQUIRED to required))))
+
+    private fun rowLimitParameter(name: String, description: String): Map<String, Any?> =
+        queryParameter(name, TYPE_INTEGER, false, description) + (FIELD_SCHEMA to rowLimitSchema())
+
+    private fun rowLimitSchema(): Map<String, Any?> =
+        mapOf(API_FIELD_TYPE to TYPE_INTEGER, TEXT_MINIMUM to 0, "maximum" to MAX_CYPHER_ROW_LIMIT)
 
     private fun cypherTimeoutParameter(): Map<String, Any?> =
         queryParameter(API_PARAM_TIMEOUT_MILLIS, TYPE_INTEGER, false, CYPHER_TIMEOUT_DESCRIPTION, minimum = 1)
@@ -446,7 +450,7 @@ internal class OpenApiSpecBuilder {
             API_FIELD_NAME to name,
             FIELD_REQUIRED to required,
             FIELD_DESCRIPTION to description,
-            "schema" to
+            FIELD_SCHEMA to
                 if (minimum == null) {
                     mapOf(API_FIELD_TYPE to type)
                 } else {
@@ -456,6 +460,7 @@ internal class OpenApiSpecBuilder {
     private fun response(description: String): Map<String, Any?> = mapOf(FIELD_DESCRIPTION to description)
 
     companion object {
+        private const val FIELD_SCHEMA = "schema"
         private const val TEXT_UNIQUE_GRAPH_ID = "Unique graph id"
         private const val TEXT_GRAPH_NOT_LOADED = "Graph not loaded"
         private const val TEXT_CYPHER_QUERY_TEXT = "Cypher query text"

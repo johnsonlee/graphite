@@ -58,6 +58,21 @@ try {
     assert.deepEqual(rows('MATCH (c:CallSite) WHERE analysisStatus(c) IS NULL RETURN count(*) AS unknown'), [{ unknown: 0 }]);
   }
 
+  {
+    const tags = path.join(dir, 'tags.js'), saved = path.join(dir, 'tags.graphite');
+    fs.writeFileSync(tags, 'function tag(parts, x) { return x; }\nsink(tag`prefix ${42}`);\nmissing`dynamic`;');
+    run(['build', '--lang', 'js', tags, '-o', saved]);
+    run(['verify', saved]);
+    const rows = query => JSON.parse(run(['query', saved, query, '--format', 'json']).stdout).rows;
+    assert.deepEqual(rows('MATCH (c:CallSite) RETURN c.callee_name AS name, c.line AS line, dispatchGap(c) AS gap ORDER BY name'), [
+      { name: 'missing', line: 3, gap: 'DISPATCH_UNRESOLVED' },
+      { name: 'sink', line: 2, gap: 'DISPATCH_UNRESOLVED' },
+      { name: 'tag', line: 2 },
+    ]);
+    assert.deepEqual(rows("MATCH (v:IntConstant)-[r:DATAFLOW]->(p:Parameter) WHERE r.kind='PARAMETER_PASS' RETURN v.value AS value, p.index AS i"),
+      [{ value: 42, i: 1 }]);
+  }
+
   // A bare output selects an archive and leaves an existing sibling directory alone.
   // Compare actual values and both published files after failed rebuilds.
   const rebuildInput = path.join(dir, 'rebuild.js');
@@ -235,6 +250,17 @@ try {
       "MATCH (s:StringConstant)-[r:DATAFLOW]->(p:Parameter) WHERE r.kind='PARAMETER_PASS' RETURN s.value AS value, p.index AS i ORDER BY i",
       '--format', 'json']);
     assert.deepEqual(JSON.parse(flow.stdout).rows, [{ value: 'initial', i: 1 }, { value: 'initial', i: 3 }]);
+  }
+
+  {
+    const source = path.join(dir, 'logical.js'), saved = path.join(dir, 'logical.graphite');
+    fs.writeFileSync(source, 'function f(flag,x,y=flag &&= (x="lost"),z=flag ||= (x="kept"),u=flag,v=x) {} f(false,"initial");');
+    run(['build', '--lang', 'js', source, '-o', saved]);
+    run(['verify', saved]);
+    const flow = run(['query', saved,
+      "MATCH (s:StringConstant)-[r:DATAFLOW]->(p:Parameter) WHERE r.kind='PARAMETER_PASS' RETURN s.value AS value, p.index AS i ORDER BY i",
+      '--format', 'json']);
+    assert.deepEqual(JSON.parse(flow.stdout).rows, [0,1,3,4,5].map(i => ({ value: 'kept', i })));
   }
 
   const overflow = path.join(dir, 'overflow.mjs'), saved = path.join(dir, 'overflow.graphite');

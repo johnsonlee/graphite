@@ -210,7 +210,9 @@
             "required": false,
             "description": "Server-side maximum result rows",
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5000
             }
           },
           {
@@ -286,7 +288,9 @@
             "required": false,
             "description": "Server-side maximum result rows",
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5000
             }
           },
           {
@@ -346,6 +350,12 @@
                       "opencypher-m23"
                     ],
                     "default": "graphite"
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 5000,
+                    "description": "Server-side maximum result rows"
                   }
                 },
                 "required": [
@@ -423,7 +433,9 @@
             "required": false,
             "description": "Maximum total result rows across queried graphs",
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5000
             }
           },
           {
@@ -452,7 +464,9 @@
             "required": false,
             "description": "Optional maximum result rows per graph",
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5000
             }
           },
           {
@@ -508,7 +522,9 @@
             "required": false,
             "description": "Maximum total result rows across queried graphs",
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5000
             }
           },
           {
@@ -537,7 +553,9 @@
             "required": false,
             "description": "Optional maximum result rows per graph",
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5000
             }
           },
           {
@@ -591,10 +609,14 @@
                   },
                   "limit": {
                     "type": "integer",
+                    "minimum": 0,
+                    "maximum": 5000,
                     "description": "Maximum total result rows across queried graphs"
                   },
                   "perGraphLimit": {
                     "type": "integer",
+                    "minimum": 0,
+                    "maximum": 5000,
                     "description": "Optional maximum result rows per graph"
                   },
                   "includeGraphRows": {
@@ -913,7 +935,9 @@
             "required": false,
             "description": "Server-side maximum result rows",
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5000
             }
           },
           {
@@ -977,7 +1001,9 @@
             "required": false,
             "description": "Server-side maximum result rows",
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5000
             }
           },
           {
@@ -1037,6 +1063,12 @@
                       "opencypher-m23"
                     ],
                     "default": "graphite"
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 5000,
+                    "description": "Server-side maximum result rows"
                   }
                 },
                 "required": [

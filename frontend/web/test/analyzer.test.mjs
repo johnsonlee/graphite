@@ -365,6 +365,45 @@ export const results = [and(false,"initial"),and(true,"initial"),or(true,"initia
   });
 });
 
+test('logical assignments in defaults write only on the selected path and never replay', async t => {
+  const root = fixture(t, { 'logic.mjs': `
+function and(flag,x,y=flag &&= (x="changed"),z=x,u=flag) { return [flag,x,y,z,u]; }
+function or(flag,x,y=flag ||= (x="changed"),z=x,u=flag) { return [flag,x,y,z,u]; }
+function coalesce(flag,x,y=flag ??= (x="changed"),z=x,u=flag) { return [flag,x,y,z,u]; }
+function skip(flag,x,y=flag &&= dead(),z=x,u=flag) { return [flag,x,y,z,u]; }
+function later(flag,x,y=(flag ||= x, flag="last"),z=x,u=flag) { return [flag,x,y,z,u]; }
+export const results = [and(false,"initial"),and(true,"initial"),or(true,"initial"),or(false,"initial"),
+  coalesce(0,"initial"),coalesce(null,"initial"),skip(false,"initial"),later(false,"initial")];
+` });
+  const { results } = await import(pathToFileURL(path.join(root, 'logic.mjs')).href);
+  const g = analyze(root);
+  const sites = calls(g);
+  assert.deepEqual(sites.map(c => c.callee.name), ['and','and','or','or','coalesce','coalesce','skip','later']);
+  const value = id => g.nodes[id].kind === 'NullConstant' ? null : g.nodes[id].value;
+  sites.forEach((call, i) => {
+    const record = g.callArguments.find(r => r.callSite === call.id);
+    assert.deepEqual(record.explicit.map(value), [[false,true,true,false,0,null,false,false][i], 'initial']);
+    assert.deepEqual(record.effective.map(value), results[i]);
+    assert.deepEqual(call.arguments, record.effective);
+  });
+});
+
+test('logical assignments in defaults retain both possible bindings for unknown flags', t => {
+  const g = analyze(fixture(t, { 'logic.js': `
+function f(flag,x,y=flag ??= (x="changed"),z=x,u=flag) {}
+function run(flag) { f(flag,"initial"); }
+` }));
+  const site = calls(g).find(c => c.callee.name === 'f');
+  const { explicit, effective } = g.callArguments.find(r => r.callSite === site.id);
+  const changed = g.nodes.find(n => n.kind === 'StringConstant' && n.value === 'changed').id;
+  for (const slot of [0, 1, 2, 3, 4]) {
+    const prior = explicit[slot === 1 || slot === 3 ? 1 : 0];
+    assert.ok(flowsTo(g, prior, effective[slot]));
+    assert.ok(flowsTo(g, changed, effective[slot]));
+    assert.ok(edge(g, effective[slot], formal(g, 'f', slot).id, 'PARAMETER_PASS'));
+  }
+});
+
 test('conditional writes inside defaults join alternative bindings without leaking across arms', t => {
   const g = analyze(fixture(t, { 'unknown.js': `
 function and(flag,x,y=flag && (x="changed"),z=x) {}
@@ -1018,6 +1057,57 @@ test('library namespace members and global functions keep distinct symbol owners
     ['external:typescript/lib.Intl','getCanonicalLocales'], ['external:typescript/lib.Intl.CollatorConstructor','constructor'],
     ['external:typescript/lib','parseInt'],
   ]);
+});
+
+test('tagged templates retain call targets, strings, substitutions, receivers and results', t => {
+  const g = analyze(fixture(t, { 'tags.js': [
+    'function tag(parts, value) { return value; }',
+    'const first = tag`before ${secret()} after`;',
+    'const obj = { render(parts, a, b) { return b; } };',
+    'obj.render`x${first}y${42}z`;',
+    'missing`dynamic`;',
+  ].join('\n') }));
+  const sites = calls(g);
+  assert.deepEqual(sites.map(c => [c.line, c.callee.name]), [[2, 'secret'], [2, 'tag'], [4, 'render'], [5, 'missing']]);
+  const [secret, tag, render, missing] = sites;
+  assert.equal(tag.receiver, undefined);
+  assert.equal(g.nodes[render.receiver].name, 'obj');
+  assert.equal(missing.callee.declaringClass, '<dynamic>');
+  assert.deepEqual(missing.callee.parameterTypes, ['TemplateStringsArray']);
+  assert.deepEqual(g.completeness.callSiteGaps, [secret, missing].map(c => ({ id: c.id, gap: 'DISPATCH_UNRESOLVED' })));
+  for (const [call, parts] of [[tag, ['before ', ' after']], [render, ['x', 'y', 'z']], [missing, ['dynamic']]]) {
+    const strings = g.nodes[call.arguments[0]];
+    assert.equal(strings.varType, 'TemplateStringsArray');
+    assert.deepEqual(g.edges.filter(e => e.to === strings.id).map(e => g.nodes[e.from].value), parts);
+    assert.equal(call.arguments.length, parts.length);
+    const invocation = g.edges.find(e => e.from === call.id && e.kind === 'CALL');
+    assert.equal(invocation.isVirtual, call === render);
+    assert.equal(invocation.isDynamic, call === missing);
+    call.arguments.forEach((id, index) => {
+      assert.ok(edge(g, id, call.id, 'PARAMETER_PASS'));
+      if (call !== missing) assert.ok(edge(g, id, formal(g, call.callee.name, index).id, 'PARAMETER_PASS'));
+    });
+  }
+  assert.equal(tag.arguments[1], secret.id);
+  assert.equal(g.nodes[render.arguments[2]].value, 42);
+  const returned = g.nodes.find(n => n.kind === 'Return' && n.method.name === 'tag');
+  assert.ok(edge(g, returned.id, tag.id, 'RETURN_VALUE'));
+  assert.ok(edge(g, tag.id, render.arguments[1], 'ASSIGN'));
+});
+
+test('tagged templates separate raw and cooked text from defaulted substitutions', t => {
+  const g = analyze(fixture(t, { 'defaults.js': [
+    'function tag(parts = null, value = 17) { return value; }',
+    'tag`a\\nb${undefined}`;',
+  ].join('\n') }));
+  const [call] = calls(g);
+  const observation = g.callArguments.find(record => record.callSite === call.id);
+  const [strings, value] = call.arguments;
+  assert.deepEqual(observation.effective, call.arguments);
+  assert.equal(observation.explicit[0], strings);
+  assert.notEqual(observation.explicit[1], value);
+  assert.equal(g.nodes[value].value, 17);
+  assert.deepEqual(g.edges.filter(e => e.to === strings).map(e => g.nodes[e.from].value), ['a\nb', 'a\\nb', '']);
 });
 
 test('unknown expression callees share a marker while preserving arguments, receivers and evaluation', t => {

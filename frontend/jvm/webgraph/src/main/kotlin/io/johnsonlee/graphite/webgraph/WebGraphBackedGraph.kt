@@ -41,6 +41,7 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
     private val forwardLabels = edges.forwardLabels
     private val cumulativeOutdeg = edges.cumulativeOutdeg
     private val comparisonLookup = edges.comparisonLookup
+    private val parallel = edges.parallel
     private val metadata = sidecars.metadata
     private val classOverviewProvider = sidecars.classOverviewProvider
     override val resources = sidecars.resources
@@ -81,7 +82,7 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
         nodesByType[type]?.size?.toLong()
             ?: nodesByType.entries.asSequence().filter { type.isAssignableFrom(it.key) }.sumOf { it.value.size.toLong() }
 
-    override fun edgeCount(): Long = forwardLabels.size.toLong()
+    override fun edgeCount(): Long = forwardLabels.size.toLong() + parallel.size
 
     override fun outgoing(id: NodeId): Sequence<Edge> {
         val nodeIdx = id.value
@@ -89,11 +90,11 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
         val succs = forward.successorArray(nodeIdx)
         val outdeg = forward.outdegree(nodeIdx)
         val labelStart = cumulativeOutdeg[nodeIdx]
-        return (0 until outdeg).asSequence().map { i ->
+        return (0 until outdeg).asSequence().flatMap { i ->
             val to = succs[i]
             val label = forwardLabels[labelStart + i].toInt() and BYTE_MASK
             val comparison = comparisonForEdge(label, nodeIdx, to, nodeDataVersion, comparisonLookup)
-            NodeSerializer.decodeEdge(label, NodeId(nodeIdx), NodeId(to), comparison, nodeDataVersion)
+            parallel.expand(labelStart + i, NodeSerializer.decodeEdge(label, NodeId(nodeIdx), NodeId(to), comparison, nodeDataVersion))
         }
     }
 
@@ -103,19 +104,18 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
         if (nodeIdx >= backwardGraph.numNodes()) return emptySequence()
         val preds = backwardGraph.successorArray(nodeIdx)
         val indeg = backwardGraph.outdegree(nodeIdx)
-        return (0 until indeg).asSequence().map { i ->
+        return (0 until indeg).asSequence().flatMap { i ->
             val from = preds[i]
-            val label = lookupForwardLabel(from, nodeIdx)
+            val index = forwardIndex(from, nodeIdx)
+            val label = forwardLabels[index].toInt() and BYTE_MASK
             val comparison = comparisonForEdge(label, from, nodeIdx, nodeDataVersion, comparisonLookup)
-            NodeSerializer.decodeEdge(label, NodeId(from), NodeId(nodeIdx), comparison, nodeDataVersion)
+            parallel.expand(index, NodeSerializer.decodeEdge(label, NodeId(from), NodeId(nodeIdx), comparison, nodeDataVersion))
         }
     }
 
-    private fun lookupForwardLabel(from: Int, to: Int): Int {
-        val succs = forward.successorArray(from)
-        val outdeg = forward.outdegree(from)
-        val pos = java.util.Arrays.binarySearch(succs, 0, outdeg, to)
-        return if (pos >= 0) forwardLabels[cumulativeOutdeg[from] + pos].toInt() and BYTE_MASK else 0
+    private fun forwardIndex(from: Int, to: Int): Int {
+        val pos = java.util.Arrays.binarySearch(forward.successorArray(from), 0, forward.outdegree(from), to)
+        return if (pos >= 0) cumulativeOutdeg[from] + pos else -1
     }
 
     @Suppress("UNCHECKED_CAST")

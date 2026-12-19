@@ -90,7 +90,7 @@ internal object ClassOverviewStore {
     const val FILE_NAME = "graph.classoverview"
     const val MAX_PERSISTED_CLASSES = 1_000
 
-    private const val MAGIC_CLASS_OVERVIEW = 0x47524F00 // "GRO"
+    internal const val MAGIC_CLASS_OVERVIEW = 0x47524F00 // "GRO"
 
     fun boundLimit(limit: Int): Int = limit.coerceIn(0, MAX_PERSISTED_CLASSES)
 

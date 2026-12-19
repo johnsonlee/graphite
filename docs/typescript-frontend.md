@@ -139,6 +139,12 @@ Changing the selected root changes path prefixes. Import aliases resolve through
 the TypeScript checker where the emitted code retains resolvable imports.
 Literal arguments appear as constant nodes and flow into call sites.
 
+Tagged templates are calls. Argument zero is a per-site `TemplateStringsArray`
+value with data flow from the literal segments, including raw spellings when
+they differ from the decoded text. This records dependencies without modeling
+individual array indices. Substitutions follow in source order, starting at
+argument one. Member tags retain their receiver.
+
 When the checker cannot resolve a call, the frontend retains an identifier,
 a property name or a literal element key. Other callee expressions such as
 `(t.default || t)(x)` use `<call>` as their method name. The containing
@@ -178,7 +184,9 @@ The graph does not claim a precise execution order for all writes. Nested
 defaults use the actual binding for that call; if a default might write an
 earlier parameter, both its previous value and the possible write are retained.
 Within a selected default, a known constant or `undefined` condition selects
-the reachable branch of `&&`, `||`, `??` or a ternary. Unknown conditions join
+the reachable branch of `&&`, `||`, `??` or a ternary. Logical assignments
+(`&&=`, `||=`, `??=`) write the selected right side only when evaluated.
+Unknown conditions join
 the possible parameter values after evaluating each path independently.
 An opaque `void` return type alone does not prove a runtime value is `undefined`.
 The analyzer also recognizes the

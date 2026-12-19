@@ -2,6 +2,7 @@ package io.johnsonlee.graphite.webgraph
 
 import java.nio.ByteBuffer
 import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.logging.Handler
 import java.util.logging.Level
@@ -15,6 +16,22 @@ import kotlin.test.assertTrue
 
 /** The sidecar's lookup finds every id it holds across block boundaries and none it does not. */
 class CallSiteOrdinalsTest {
+
+    @Test
+    fun `oversized sidecar still fails only on ordinal access`() {
+        val dir = Files.createTempDirectory("oversized-ordinals")
+        try {
+            val file = dir.resolve("graph.callsite-ordinals")
+            Files.newByteChannel(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, StandardOpenOption.SPARSE).use {
+                it.position(Int.MAX_VALUE.toLong())
+                it.write(ByteBuffer.wrap(byteArrayOf(0)))
+            }
+            val bound = CallSiteOrdinals.bind(file, ByteArray(NodeSerializer.DIGEST_BYTES))
+            assertFailsWith<IllegalArgumentException> { bound.value }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
 
     @Test
     fun `every recorded id resolves across blocks and unknown ids do not`() {
@@ -148,7 +165,9 @@ class CallSiteOrdinalsTest {
             Files.write(file, byteArrayOf(1, 2, 3))
             assertEquals(0, CallSiteOrdinals.load(file, null).size)
             assertTrue(records.isEmpty(), "Missing, valid and unbound files must not warn")
-            val rejected = CallSiteOrdinals.load(file, encoded.digest)
+            val bound = CallSiteOrdinals.bind(file, encoded.digest)
+            assertTrue(records.isEmpty(), "Mapping must not validate the index before first use")
+            val rejected = bound.value
             assertEquals(0, rejected.size)
             assertNull(rejected[7])
             val warning = records.single()

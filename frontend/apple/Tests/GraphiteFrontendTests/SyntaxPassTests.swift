@@ -36,6 +36,21 @@ final class SyntaxPassTests: XCTestCase {
         XCTAssertEqual(call(7, 1)?.arguments.count, 1)
     }
 
+    func testSignedIntegerBoundaries() throws {
+        for (prefix, radix) in [("", 10), ("0x", 16), ("0o", 8), ("0b", 2)] {
+            let magnitude = Int64.min.magnitude
+            let low = prefix + String(magnitude, radix: radix)
+            let high = prefix + String(magnitude - 1, radix: radix)
+            let overflow = prefix + String(magnitude + 1, radix: radix)
+            let source = "f(-\(low), -\(high), \(high), \(low), -\(overflow), -2)"
+            let facts = SyntaxFacts.parse(source: source, path: "/src/Main.swift")
+            let call = try XCTUnwrap(facts.calls.values.first)
+            XCTAssertEqual(call.literals.map(\.index), [0, 1, 2, 5], source)
+            let expected: [Literal] = [.int(.min), .int(Int64.min + 1), .int(.max), .int(-2)]
+            XCTAssertEqual(call.literals.map(\.value), expected, source)
+        }
+    }
+
     func testStringLiteralsCarryTheirRuntimeValue() throws {
         let source = ###"""
         f("a\nb", "\u{41}\t\"q\"\\\0\r", "caf\u{E9} \u{1F600}")
