@@ -30,6 +30,7 @@ impl PropertyRelationship {
                 from: self.from,
                 to: self.to,
                 label: 0,
+                parallel: 0,
                 v2: false,
             },
             property_id: Some(

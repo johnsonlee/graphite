@@ -111,12 +111,13 @@ internal fun saveGraphFiles(
 
     // 3. Build forward adjacency + labels + comparisons
     val numNodes = maxNodeId + 1
+    val parallel = ParallelEdges()
     val comparisonMap = mutableMapOf<Long, BranchComparison>()
     val (forwardAdj, labelArray) =
         if (graph is MmapGraph) {
-            buildForwardGraphData(graph, numNodes, comparisonMap)
+            buildForwardGraphData(graph, numNodes, comparisonMap, parallel)
         } else {
-            buildForwardGraphData(graph, numNodes, comparisonMap)
+            buildForwardGraphData(graph, numNodes, comparisonMap, parallel)
         }
 
     // 4. Store BVGraph (forward only)
@@ -133,6 +134,7 @@ internal fun saveGraphFiles(
     stripPropertiesComments(dir.resolve("${GraphStore.FORWARD_GRAPH}.properties"))
 
     // 5. Store labels + comparisons
+    parallel.write(dir)
     BinIO.storeBytes(labelArray, dir.resolve(GraphStore.LABELS_FILE).toString())
     BinIO.storeInts(forwardAdj.offsets, dir.resolve(LABEL_PREFIX_FILE).toString())
     DataOutputStream(BufferedOutputStream(dir.resolve(GraphStore.COMPARISONS_FILE).toFile().outputStream())).use { dos ->

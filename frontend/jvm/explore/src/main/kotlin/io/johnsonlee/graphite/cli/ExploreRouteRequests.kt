@@ -84,14 +84,8 @@ internal fun ExploreRoutes.parseMultiGraphCypherRequest(ctx: Context): MultiGrap
     val allGraphs = parseBoolean(firstJsonString(json, API_PARAM_ALL_GRAPHS) ?: firstQueryParam(ctx, API_PARAM_ALL_GRAPHS))
     require(allGraphs.xor(graphIds.isNotEmpty())) { "Specify exactly one of 'allGraphs=true' or a non-empty 'graphs' list" }
     val mode = MultiGraphQueryMode.parse(firstJsonString(json, API_PARAM_MODE) ?: firstQueryParam(ctx, API_PARAM_MODE))
-    val perGraphLimit =
-        optionalBoundedLimit(
-            firstJsonString(json, API_PARAM_PER_GRAPH_LIMIT, API_FIELD_PER_GRAPH_LIMIT)
-                ?: firstQueryParam(ctx, API_PARAM_PER_GRAPH_LIMIT, API_FIELD_PER_GRAPH_LIMIT),
-            MAX_CYPHER_ROW_LIMIT)
-    val limit =
-        boundedLimit(
-            firstJsonString(json, API_PARAM_LIMIT) ?: firstQueryParam(ctx, API_PARAM_LIMIT), DEFAULT_CYPHER_ROW_LIMIT, MAX_CYPHER_ROW_LIMIT)
+    val perGraphLimit = cypherRowLimit(ctx, json, API_PARAM_PER_GRAPH_LIMIT)
+    val limit = cypherRowLimit(ctx, json, API_PARAM_LIMIT) ?: DEFAULT_CYPHER_ROW_LIMIT
     val includeGraphRows =
         parseBoolean(firstJsonString(json, API_PARAM_INCLUDE_GRAPH_ROWS) ?: firstQueryParam(ctx, API_PARAM_INCLUDE_GRAPH_ROWS))
     return MultiGraphCypherRequest(query.trim(), graphIds, allGraphs, mode, perGraphLimit, limit, includeGraphRows)
@@ -137,7 +131,30 @@ internal fun ExploreRoutes.boundedLimit(ctx: io.javalin.http.Context, default: I
 
 internal fun ExploreRoutes.boundedLimit(raw: String?, default: Int, max: Int): Int = (raw?.toIntOrNull() ?: default).coerceIn(0, max)
 
-internal fun ExploreRoutes.optionalBoundedLimit(raw: String?, max: Int): Int? = raw?.toIntOrNull()?.coerceIn(0, max)
+@Suppress("TooGenericExceptionCaught")
+internal fun ExploreRoutes.requestRowLimit(ctx: Context): Int? =
+    try {
+        val json = ctx.body().takeIf { it.isNotBlank() }?.let { JsonParser.parseString(it).asJsonObject }
+        cypherRowLimit(ctx, json, API_PARAM_LIMIT) ?: DEFAULT_CYPHER_ROW_LIMIT
+    } catch (error: RuntimeException) {
+        respondCypherError(ctx, error)
+        null
+    }
+
+private fun cypherRowLimit(ctx: Context, json: JsonObject?, name: String): Int? {
+    val value = json?.get(name)?.takeUnless { it.isJsonNull }
+    val limit =
+        if (value == null) {
+            val raw = ctx.queryParam(name) ?: return null
+            raw.toIntOrNull()
+        } else if (value.isJsonPrimitive && value.asJsonPrimitive.isNumber) {
+            runCatching { value.asBigDecimal.intValueExact() }.getOrNull()
+        } else {
+            null
+        }
+    require(limit != null && limit in 0..MAX_CYPHER_ROW_LIMIT) { "$name must be an integer between 0 and $MAX_CYPHER_ROW_LIMIT" }
+    return limit
+}
 
 internal fun ExploreRoutes.boundedDepth(raw: String?): Int = (raw?.toIntOrNull() ?: DEFAULT_SUBGRAPH_DEPTH).coerceAtMost(MAX_SUBGRAPH_DEPTH)
 
