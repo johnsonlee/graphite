@@ -157,6 +157,22 @@ ${formatDiagnostics(syntactic)}`);
   return result(ts.createProgram(valid, options, host));
 }
 
+type Invocation = ts.CallExpression | ts.NewExpression | ts.TaggedTemplateExpression;
+
+function isInvocation(n: ts.Node): n is Invocation {
+  return ts.isCallExpression(n) || ts.isNewExpression(n) || ts.isTaggedTemplateExpression(n);
+}
+
+function calleeOf(n: Invocation): ts.Expression {
+  return ts.isTaggedTemplateExpression(n) ? n.tag : n.expression;
+}
+
+function argumentsOf(n: Invocation): readonly ts.Expression[] {
+  if (!ts.isTaggedTemplateExpression(n)) return n.arguments ?? [];
+  const substitutions = ts.isTemplateExpression(n.template) ? n.template.templateSpans.map(span => span.expression) : [];
+  return [n.template, ...substitutions];
+}
+
 // Bundlers emit (0, module.fn)(...) to call fn without binding module as `this`.
 // Use the selected function for lookup and naming only; evaluate the original expression.
 function unparenthesized(value: ts.Expression): ts.Expression {
@@ -675,14 +691,14 @@ class Analyzer {
       expr = declaration.initializer;
     }
   }
-  private target(n: ts.CallExpression | ts.NewExpression): { method: Method; context?: Context; dynamic: boolean } {
+  private target(n: Invocation): { method: Method; context?: Context; dynamic: boolean } {
     let declaration = this.checker.getResolvedSignature(n)?.declaration;
-    const callee = calledExpression(n.expression);
+    const callee = calledExpression(calleeOf(n));
     const expr = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
     const symbol = this.symbol(expr);
     let allocation: ts.ClassLikeDeclaration | undefined;
     if (ts.isNewExpression(n)) allocation = this.allocationClass(n.expression);
-    else if (n.expression.kind === ts.SyntaxKind.SuperKeyword) {
+    else if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.SuperKeyword) {
       let owner: ts.Node | undefined = n.parent;
       while (owner && !ts.isClassLike(owner)) owner = owner.parent;
       const base = owner?.heritageClauses?.find(clause => clause.token === ts.SyntaxKind.ExtendsKeyword)?.types[0];
@@ -716,7 +732,9 @@ class Analyzer {
       name = callee.getText();
     return { method: {
       declaringClass: '<dynamic>', name,
-      parameterTypes: (n.arguments ?? []).map(a => this.type(a)), returnType: this.type(n),
+      parameterTypes: argumentsOf(n).map(a =>
+        ts.isTaggedTemplateExpression(n) && a === n.template ? 'TemplateStringsArray' : this.type(a)),
+      returnType: this.type(n),
     }, dynamic: true };
   }
   private referenceSymbol(n: ts.Expression): ts.Symbol | undefined {
@@ -818,9 +836,9 @@ class Analyzer {
       this.argumentBindings = savedBindings;
     }
   }
-  private arguments(n: ts.CallExpression | ts.NewExpression, caller: Context, target?: Context):
+  private arguments(n: Invocation, caller: Context, target?: Context):
   { args: number[]; explicit?: number[] } {
-    const expressions = [...(n.arguments ?? [])];
+    const expressions = argumentsOf(n);
     // A fixed literal spread has a known arity; an unknown spread is kept as a
     // value dependency and is not mistaken for a single ordinary actual argument.
     const expanded: ts.Expression[] = [];
@@ -837,6 +855,21 @@ class Analyzer {
     // A later argument may write a binding read by an earlier argument.
     const states: UndefinedState[] = [];
     const args = expanded.map(a => {
+      if (ts.isTaggedTemplateExpression(n) && a === n.template) {
+        // The tag receives a strings array first. Substitutions flow only to their own slots.
+        const id = this.node('LocalVariable', {
+          name: `@template:${this.position(a)}`, varType: 'TemplateStringsArray', method: caller.method,
+        });
+        const parts = ts.isTemplateExpression(n.template)
+          ? [n.template.head, ...n.template.templateSpans.map(span => span.literal)] : [n.template];
+        for (const part of parts) {
+          this.edge(this.constant('StringConstant', part.text), id, 'ASSIGN');
+          if (part.rawText !== undefined && part.rawText !== part.text)
+            this.edge(this.constant('StringConstant', part.rawText), id, 'ASSIGN');
+        }
+        states.push('never');
+        return id;
+      }
       const id = this.value(a, caller);
       if (target?.declaration) states.push(this.undefinedState(a, id));
       return id;
@@ -931,17 +964,17 @@ class Analyzer {
       id = this.value(n.right, context);
       this.assign(n.left, id, context, n.right);
     } else if (ts.isBinaryExpression(n)) id = this.binaryValue(n, context);
-    else if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
+    else if (isInvocation(n)) {
       const target = this.target(n);
-      const reference = unparenthesized(n.expression);
+      const reference = unparenthesized(calleeOf(n));
       let receiver: number | undefined;
       if (ts.isPropertyAccessExpression(reference) || ts.isElementAccessExpression(reference)) {
         const object = this.value(reference.expression, context);
-        if (ts.isCallExpression(n)) receiver = object;
+        if (!ts.isNewExpression(n)) receiver = object;
         if (ts.isElementAccessExpression(reference)) this.value(reference.argumentExpression, context);
       } else if (!ts.isIdentifier(reference)) {
         // Evaluate the complete callee, including calls discarded by a comma expression.
-        this.value(n.expression, context);
+        this.value(calleeOf(n), context);
       }
       const { args, explicit } = this.arguments(n, context, target.context);
       id = this.node('CallSite', { caller: context.method, callee: target.method,
@@ -1020,7 +1053,7 @@ class Analyzer {
     } else if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
       const assigned = this.value(n, context); // '=' already stored its RHS exactly once, including pattern defaults.
       if (n.operatorToken.kind !== ts.SyntaxKind.EqualsToken) this.assign(n.left, assigned, context);
-    } else if (ts.isCallExpression(n) || ts.isNewExpression(n)) this.value(n, context);
+    } else if (isInvocation(n)) this.value(n, context);
     return context;
   }
   run(): SourceGraph {
