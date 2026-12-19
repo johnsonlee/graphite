@@ -694,7 +694,7 @@ graphite unpack app.graphite saved-graph/ # for graphite.jar or the Kotlin API (
 
 所有写入方（JVM 保存、`graphite.jar build`/`import`、JSON 导入）最后都会写入 `graph.manifest`：先是 `@producer graphite-jvm 2.x.y`（或 `graphite-rust …`）与 `@storage-format 1`，再逐个文件列出 `sha256  size  name`，最后一行 `@seal <sha256>` 是之前所有行的 SHA-256。读取方遇到更新的存储格式时会按名称拒绝，而不是误读；被截断或改动过、或未列出图所需全部文件的清单也会被拒绝，而不会被当作一份文件更少的清单。
 
-- **保存要么完整、要么不发生。** `GraphStore.save` 先写入同级的暂存目录，再整体替换目标目录：`save(loadMapped(dir), dir)` 不再截断源图正在映射的文件，旧图遗留的文件（例如派生的 `backward.*`）不会残留在新图旁边，保存失败时保留原图。目标目录中若有图文件以外的内容，会拒绝替换；无法重命名的目标（例如挂载点）同样会被拒绝，因为逐个替换文件可能丢失原图，请改为保存到其下的子目录。
+- **JVM 图目录发布。** `GraphStore.save` 先在同级暂存目录中写入图和清单，保证 `save(loadMapped(dir), dir)` 不会截断源图映射的文件。替换已有目录需要 Linux 或 macOS 支持原子目录交换。如果系统或文件系统不支持此操作，请保存到新路径。写入进程意外退出后，原路径仍指向旧图或新图，旁边可能留有暂存目录。读取多个文件时，应协调读写操作，避免在交换前后分别打开不同版本的文件。
 - **能检测到什么、何时检测。** 默认情况下，两套读取器在解码前检查清单的 seal 与每个文件的大小，截断、复制不完整、被追加或被替换的文件会报 `corrupt graph: <文件>: N bytes, but graph.manifest lists M`。大小不变的损坏（例如翻转一位）默认**不会**被检测到：加载会成功；无法解码的损坏记录会让读取它的查询报错并指明图（进程不会崩溃），能解码的则可能给出错误答案。要检测这类损坏需要计算每个字节的哈希：`graphite verify <目录>`、在加载时校验的 `GRAPHITE_VERIFY_GRAPHS=1`（`query`、`serve`、`mcp`），以及会拒绝与清单不符目录的 `graphite pack`。没有清单的目录（清单出现之前写的，或清单被删除）照常加载，不做上述任何检查。
 
 ## 事实不存在与未被记录
@@ -893,7 +893,7 @@ curl -X POST http://localhost:8080/api/cypher/graphs \
 
 默认模式为 `cross-graph`：模式匹配、连接、过滤和聚合会在所选图的并集上统一执行一次。每行都会在 `$metadata.graphIds` 中报告所有参与该行结果的图。若要保持各图独立执行，请显式传入 `"mode":"fanout"`；只有该模式接受 `perGraphLimit` 和 `includeGraphRows`。在两种模式下，`limit` 都限制响应的总行数。
 
-在 `fanout` 模式下，每行的 `graphId` 用于标识来源图。若查询返回同名列，服务会返回 HTTP 400。请改用其他别名，例如 `AS businessId`。
+在 `fanout` 模式下，`graphId` 用于标识来源图。只要实际查询了图，任一分支显式输出 `graphId` 列都会返回 HTTP 400。请改用 `AS businessId` 等别名。若 `RETURN *` 展开后包含 `graphId`，即使 Cypher 指定了 `LIMIT 0`，也会返回 HTTP 400。对于 `UNWIND [] AS graphId RETURN *` 这样的空输入，通配符不会展开出任何列，服务返回 HTTP 200。若请求指定 `limit: 0`，或在未加载任何图时指定 `allGraphs: true`，则不会执行查询，服务返回 HTTP 200 和空行列表。
 
 MCP 工具遵循相同规则：省略 `graph_id` 时查询所有图；提供 `graph_id` 时仅选择一个图。例外是 `node`、`outgoing` 和 `incoming`：它们的节点 ID 仅在单个图内有效，因此必须提供 `graph_id`。`cypher` 工具还可以通过 `graphs: ["orders", "billing"]` 指定子集，或使用 `all_graphs: true`，并搭配 `mode: "cross-graph"` 或 `mode: "fanout"`。
 

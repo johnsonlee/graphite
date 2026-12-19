@@ -68,6 +68,26 @@ internal object PersistedResourceStore {
         }
     }
 
+    /** Validate framing without allocating buffers sized by untrusted lengths. */
+    internal fun validate(dir: Path) {
+        DataInputStream(Files.newInputStream(dir.resolve(FILE_NAME)).buffered()).use { input ->
+            readHeader(input)
+            val count = input.readInt()
+            require(count >= 0)
+            repeat(count) {
+                // Path, source and content are each length-prefixed.
+                repeat(RESOURCE_FIELDS) {
+                    val size = input.readInt()
+                    require(size >= 0)
+                    input.skipNBytes(size.toLong())
+                }
+            }
+            require(input.read() == -1)
+        }
+    }
+
+    private const val RESOURCE_FIELDS = 3
+
     fun load(dir: Path): ResourceAccessor {
         val file = dir.resolve(FILE_NAME)
         if (!Files.exists(file)) return MissingPersistedResourceAccessor
