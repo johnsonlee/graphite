@@ -35,7 +35,7 @@ internal fun <T> joinGraphLoad(future: CompletableFuture<T>): T =
     }
 
 /** Load all nodes eagerly into JVM heap. Best for graphs < 1M nodes. */
-internal fun loadEagerGraph(dir: Path): Graph {
+internal fun loadEagerGraph(dir: Path, manifest: GraphManifest.Manifest?): Graph {
     val (nodeDataVersion, nodeCount) = readGraphNodeDataHeader(dir)
     val forwardFuture = CompletableFuture.supplyAsync { BVGraph.load(dir.resolve(GraphStore.FORWARD_GRAPH).toString()) }
     val stringTableFuture = CompletableFuture.supplyAsync { StringTable.load(dir, DeclaredTypeStore.needsSerializedStrings(dir)) }
@@ -76,7 +76,8 @@ internal fun loadEagerGraph(dir: Path): Graph {
 
     return WebGraphBackedGraph(
         EagerNodeStorage(nodesById, nodeDataVersion),
-        EagerEdgeStorage(forward, backward, labelBytes, cumulativeOutdeg, comparisonLookup),
+        EagerEdgeStorage(
+            forward, backward, labelBytes, cumulativeOutdeg, comparisonLookup, ParallelEdges.load(dir, labelBytes.size, manifest)),
         EagerGraphSidecars(
             metadata,
             classOverview,
@@ -95,7 +96,8 @@ internal fun loadMappedGraph(
     dir: Path,
     prepareCallSiteStringIndex: Boolean,
     persistentCallSiteStringIndex: Boolean,
-    closedMappings: ClosedGraphMappings = ClosedGraphMappings.process
+    closedMappings: ClosedGraphMappings = ClosedGraphMappings.process,
+    manifest: GraphManifest.Manifest? = GraphManifest.read(dir)
 ): Graph {
     require(Files.isDirectory(dir)) { graphNotDirectoryMessage(dir) }
 
@@ -148,7 +150,9 @@ internal fun loadMappedGraph(
     val graph =
         MappedWebGraphBackedGraph(
             nodes = MappedNodeStorage(mappedBuffer, nodeDataVersion, stringTable, nodeIndex.nodeOffsets, nodeIndex.nodeTypeIndex),
-            edges = MappedEdgeStorage(forward, backward, labelBytes, cumulativeOutdeg, labelBytes.size.toLong(), comparisonLookup),
+            edges = MappedEdgeStorage(
+                forward, backward, labelBytes, cumulativeOutdeg, labelBytes.size.toLong(), comparisonLookup,
+                ParallelEdges.load(dir, labelBytes.size, manifest)),
             sidecars =
                 MappedGraphSidecars(
                     metadataFile.toFile(),

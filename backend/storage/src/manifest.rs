@@ -29,7 +29,7 @@ pub const SEAL: &str = "seal";
 /// One list with the container's: `backend/storage/schema/graph-files.txt` defines it.
 pub const REQUIRED_FILES: [&str; 9] = crate::container::REQUIRED_ENTRIES;
 /// The storage format this reader understands; a later one is refused by name.
-pub const CURRENT_STORAGE_FORMAT: u32 = 1;
+pub const CURRENT_STORAGE_FORMAT: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -97,7 +97,7 @@ impl GraphManifest {
                     .map_err(|_| format!("{FILE_NAME}: storage format {v:?}"))
             })
             .transpose()?
-            .unwrap_or(CURRENT_STORAGE_FORMAT);
+            .unwrap_or(1);
         if format > CURRENT_STORAGE_FORMAT {
             return Err(format!(
                 "storage format {format} was written by {}; this reader supports format {CURRENT_STORAGE_FORMAT}",
@@ -106,6 +106,9 @@ impl GraphManifest {
                     .map(String::as_str)
                     .unwrap_or("an unknown producer")
             ));
+        }
+        if (format == 2) != entries.contains_key("graph.parallel") {
+            return Err("graph.parallel and storage format disagree".into());
         }
         let missing: Vec<&str> = REQUIRED_FILES
             .iter()
@@ -175,7 +178,12 @@ impl GraphManifest {
             (PRODUCER.to_string(), producer()),
             (
                 STORAGE_FORMAT.to_string(),
-                CURRENT_STORAGE_FORMAT.to_string(),
+                if entries.contains_key("graph.parallel") {
+                    "2"
+                } else {
+                    "1"
+                }
+                .to_string(),
             ),
         ]);
         let text = GraphManifest::render(&attributes, &entries);
@@ -274,7 +282,7 @@ fn unseal(text: &str) -> Result<&str, String> {
     Ok(body)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -427,12 +435,12 @@ mod tests {
     #[test]
     fn a_newer_storage_format_is_refused_by_producer_name() {
         let text = sealed(&format!(
-            "{HEADER}\n@producer graphite-jvm 9.0.0\n@storage-format 2\n"
+            "{HEADER}\n@producer graphite-jvm 9.0.0\n@storage-format 3\n"
         ));
         let err = GraphManifest::parse(text.as_bytes()).unwrap_err();
         assert_eq!(
             err,
-            "storage format 2 was written by graphite-jvm 9.0.0; this reader supports format 1"
+            "storage format 3 was written by graphite-jvm 9.0.0; this reader supports format 2"
         );
     }
 
