@@ -25,20 +25,20 @@ import java.util.UUID
  */
 internal object GraphDirectoryPublication {
     fun <T> publish(dir: Path, reports: GraphStore.FoldReports? = null, write: (Path) -> T): T {
-        val target = dir.toAbsolutePath().normalize()
+        val target = graphSaveTarget(dir)
         val name = requireNotNull(target.fileName) { "Cannot save a graph as the file system root: $dir" }.toString()
         val parent = checkNotNull(target.parent)
         Files.createDirectories(parent)
         val previous = if (Files.notExists(target, NOFOLLOW_LINKS)) null else GraphDirectoryContents.inspect(target, reports)
-        val stage = Files.createTempDirectory(parent, ".$name.saving-")
+        val owned = GraphSaveStage(parent, name)
+        val stage = owned.path
         try {
             val result = write(stage)
+            owned.requireOwned()
             swap(stage, target, parent.resolve(".$name.replaced-${UUID.randomUUID()}"), previous = previous)
             return result
         } finally {
-            if (Files.exists(stage, NOFOLLOW_LINKS)) {
-                Files.walk(stage).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
-            }
+            owned.discardIfOwned()
         }
     }
 

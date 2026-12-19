@@ -276,6 +276,11 @@ internal fun compressAndLoadTransientBackwardGraph(backward: ImmutableGraph): Im
 }
 
 internal fun storeAndLoadBackwardGraph(dir: Path, backward: ImmutableGraph): ImmutableGraph {
+    storeBackwardGraph(dir, backward)
+    return BVGraph.load(dir.resolve(BACKWARD_GRAPH).toString())
+}
+
+internal fun storeBackwardGraph(dir: Path, backward: ImmutableGraph) {
     BVGraph.store(
         backward,
         dir.resolve(BACKWARD_GRAPH).toString(),
@@ -286,7 +291,6 @@ internal fun storeAndLoadBackwardGraph(dir: Path, backward: ImmutableGraph): Imm
         0,
         BACKWARD_COMPRESSION_THREADS)
     stripPropertiesComments(dir.resolve(BACKWARD_PROPERTIES))
-    return BVGraph.load(dir.resolve(BACKWARD_GRAPH).toString())
 }
 
 /**

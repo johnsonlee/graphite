@@ -98,10 +98,8 @@ internal class GraphDirectoryContents private constructor(private val entries: M
             checkDerived(dir, extras, manifest.digest)
             for ((name, entry) in manifest.entries) {
                 require(name in files && name in entries) { "Missing or unknown graph file: $name" }
-                if (name !in GraphManifest.REQUIRED_FILES) {
-                    val limit = if (name == GraphStore.BRANCH_DEFINITIONS_FILE) entry.size else Long.MAX_VALUE
-                    require(GraphManifest.describe(dir.resolve(name), limit) == entry) { "Changed $name in $dir" }
-                }
+                val limit = if (name == GraphStore.BRANCH_DEFINITIONS_FILE) entry.size else Long.MAX_VALUE
+                require(GraphManifest.describe(dir.resolve(name), limit) == entry) { "Changed $name in $dir" }
                 if (entries.getValue(name).size != entry.size) {
                     // Re-saving repairs a branch sidecar with trailing bytes. Require its own format header first.
                     require(name == GraphStore.BRANCH_DEFINITIONS_FILE) { "Unexpected size for $name" }
@@ -114,23 +112,15 @@ internal class GraphDirectoryContents private constructor(private val entries: M
 
         private fun checkDerived(dir: Path, extras: Set<String>, digest: String?) {
             if (extras.any { it in transpose }) {
-                require(extras.containsAll(transpose) && backwardGraphIdentity(dir) == digest) {
-                    "Unrecognized transpose in $dir"
-                }
+                require(extras.containsAll(transpose)) { "Incomplete transpose in $dir" }
+                checkTransposeOwnership(dir, digest)
             }
             if (NODE_INDEX_FILE in extras) {
                 DataInputStream(Files.newInputStream(dir.resolve(NODE_INDEX_FILE))).use {
                     checkNodeIndex(dir, it)
                 }
             }
-            if (GraphStore.CALL_SITE_STRING_INDEX_FILE in extras) {
-                require(Files.size(dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)) > CALL_SITE_STRING_INDEX_HEADER_BYTES)
-                DataInputStream(Files.newInputStream(dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE))).use {
-                    require(it.readInt() == CALL_SITE_STRING_INDEX_MAGIC && it.readInt() == CALL_SITE_STRING_INDEX_VERSION) {
-                        "Unrecognized CallSite index in $dir"
-                    }
-                }
-            }
+            if (GraphStore.CALL_SITE_STRING_INDEX_FILE in extras) checkDerivedIndex(dir)
         }
 
         private fun snapshot(dir: Path): Map<String, Stamp> {

@@ -13,6 +13,10 @@ private val headers = mapOf(
 
 /** Unsealed directories cannot establish ownership from an optional file name alone. */
 internal fun checkLegacySidecars(dir: Path, names: Set<String>) {
+    require(ForwardProperties.read(dir, "graphclass") == it.unimi.dsi.webgraph.BVGraph::class.java.name)
+    val nodes = requireNotNull(ForwardProperties.read(dir, "nodes")).toInt()
+    require(nodes >= 0 && Files.size(dir.resolve(NODE_OFFSETS_FILE)) == NODE_OFFSET_DATA_START + nodes.toLong() * Long.SIZE_BYTES)
+    require(ForwardProperties.read(dir, "arcs")?.toLong() == Files.size(dir.resolve(GraphStore.LABELS_FILE)))
     val identities = setOf(StringTable.CONTENT_IDENTITY_FILE_NAME, CALL_SITE_STRING_CONTENT_IDENTITY_FILE)
     if (names.any { it in identities }) checkLegacyIdentities(dir)
     for (name in names - identities) {
