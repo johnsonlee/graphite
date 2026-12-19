@@ -456,7 +456,10 @@ prints them), stored and computed properties as fields, enum cases, attributes a
 annotations, and every call site with its caller and callee; literal arguments (strings,
 numbers, booleans, `nil`) are `Constant` nodes flowing into the call with
 `PARAMETER_PASS`, other arguments keep their position as `LocalVariable` nodes named by
-their source text. Declarations exposed to Objective-C (`@objc` members, UIKit delegate
+their source text. When a type method and an instance method have identical
+owners, names, parameter types and return types, the type method gets a `static `
+prefix in the graph (for example, `static ping(_:)`). Other names stay unchanged.
+Declarations exposed to Objective-C (`@objc` members, UIKit delegate
 and action methods, `NSObject` subclasses' overrides) are keyed by Clang USRs that
 `swift-demangle` cannot read; their declaring type comes from the USR and their parameter
 and return types from the source, qualified where the name is known (`Bool` → `Swift.Bool`,
