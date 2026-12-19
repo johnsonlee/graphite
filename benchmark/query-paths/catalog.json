@@ -1,0 +1,613 @@
+{
+  "version": 1,
+  "suites": {
+    "complex": [
+      "bi-caller-dependency-rollup",
+      "bi-global-target-support",
+      "bi-two-hop-dataflow",
+      "bi-dataflow-degree-histogram",
+      "bi-dataflow-optional-sinks",
+      "bi-dependency-co-use"
+    ],
+    "complex-dense-distinct": [
+      "bi-caller-dependency-rollup",
+      "bi-global-target-support",
+      "bi-two-hop-dataflow",
+      "bi-dataflow-degree-histogram",
+      "bi-dataflow-optional-sinks",
+      "bi-dependency-co-use-dense-distinct"
+    ],
+    "complex-wide-distinct": [
+      "bi-caller-dependency-rollup",
+      "bi-global-target-support",
+      "bi-two-hop-dataflow",
+      "bi-dataflow-degree-histogram",
+      "bi-dataflow-optional-sinks",
+      "bi-dependency-co-use-wide-distinct"
+    ],
+    "mixed": [
+      "mixed-fanout",
+      "shape-count-all",
+      "mixed-deep",
+      "dense/global-wide-four-properties",
+      "mixed-skew",
+      "zero/global-wide-four-properties",
+      "localized-late/global-wide-four-properties",
+      "targeted/global-wide-four-properties"
+    ],
+    "regression": [
+      "zero/global-wide-four-properties",
+      "zero/global-wide-class-pair",
+      "zero/global-wide-name-pair",
+      "zero/global-wide-caller-class",
+      "zero/global-wide-callee-class",
+      "zero/global-wide-provenance",
+      "zero/global-wide-aliased",
+      "zero/global-wide-parameterized-as-literal",
+      "zero/global-wide-wrapped-case-insensitive",
+      "zero/global-wide-wrapped-case-insensitive-distinct",
+      "targeted/global-wide-four-properties",
+      "targeted/global-wide-class-pair",
+      "targeted/global-wide-name-pair",
+      "targeted/global-wide-caller-class",
+      "targeted/global-wide-callee-class",
+      "targeted/global-wide-provenance",
+      "targeted/global-wide-aliased",
+      "targeted/global-wide-parameterized-as-literal",
+      "targeted/global-wide-wrapped-case-insensitive",
+      "targeted/global-wide-wrapped-case-insensitive-distinct",
+      "dense/global-wide-four-properties",
+      "dense/global-wide-class-pair",
+      "dense/global-wide-name-pair",
+      "dense/global-wide-caller-class",
+      "dense/global-wide-callee-class",
+      "dense/global-wide-provenance",
+      "dense/global-wide-aliased",
+      "dense/global-wide-parameterized-as-literal",
+      "dense/global-wide-wrapped-case-insensitive",
+      "dense/global-wide-wrapped-case-insensitive-distinct",
+      "localized-early/global-wide-four-properties",
+      "localized-middle/global-wide-four-properties",
+      "localized-late/global-wide-four-properties",
+      "broad-all-64/global-wide-four-properties",
+      "schema-label-histogram",
+      "schema-key-histogram",
+      "schema-relationship-histogram",
+      "shape-wide-contains",
+      "shape-label-scan-callsite",
+      "shape-label-scan-method",
+      "shape-label-scan-constant",
+      "shape-label-scan-field",
+      "shape-all-nodes",
+      "shape-equality",
+      "shape-inequality",
+      "shape-id-lookup",
+      "shape-in-list",
+      "shape-null-check",
+      "shape-regex",
+      "shape-one-hop",
+      "shape-one-hop-typed",
+      "shape-two-hop",
+      "shape-incoming",
+      "shape-var-length",
+      "shape-path",
+      "shape-traverse-filtered",
+      "shape-count-all",
+      "shape-count-label",
+      "shape-group-count",
+      "shape-distinct",
+      "shape-collect",
+      "shape-count-traversal",
+      "shape-order-by",
+      "shape-order-by-desc",
+      "shape-skip",
+      "shape-function-calls",
+      "shape-case-expr",
+      "shape-coalesce",
+      "shape-labels-fn",
+      "shape-with-filter",
+      "shape-with-aggregate",
+      "shape-cartesian",
+      "shape-union"
+    ]
+  },
+  "cases": {
+    "bi-caller-dependency-rollup": {
+      "query": "MATCH (n:CallSite) WITH n.graphId AS graph, n.caller_class AS caller, n.callee_class AS target, count(*) AS calls RETURN graph, caller, sum(calls) AS calls, count(*) AS targets ORDER BY calls DESC, graph, caller LIMIT 100",
+      "sha256": "1a9bb9aa2d925adce57df8131584d4efc8ba94ccdb2b232f2e7c7845c1a4bed4",
+      "selectivity": "complex-local"
+    },
+    "bi-dataflow-degree-histogram": {
+      "query": "MATCH (a:CallSite)-[:DATAFLOW]->(b) WITH a.graphId AS graph, a AS source, count(*) AS degree RETURN graph, degree, count(*) AS sources ORDER BY graph, degree LIMIT 100",
+      "sha256": "28fa6c54b5f2753fba5c6d2557c7b272110ea4788c3217ea1b00b722261b7cd6",
+      "selectivity": "complex-local"
+    },
+    "bi-dataflow-optional-sinks": {
+      "query": "MATCH (a:CallSite) OPTIONAL MATCH (a)-[:DATAFLOW]->(b) WITH a.graphId AS graph, a AS source, count(b) AS degree RETURN graph, count(*) AS sources, sum(degree) AS edges, sum(CASE WHEN degree = 0 THEN 1 ELSE 0 END) AS sinks ORDER BY graph LIMIT 100",
+      "sha256": "9de5d312149c971aa3db851bf56af18232713be9173d5ff2394126a8d641a7ab",
+      "selectivity": "complex-local"
+    },
+    "bi-dependency-co-use": {
+      "query": "MATCH (n:CallSite) WITH n.graphId AS graph, n.caller_class AS caller, collect(DISTINCT n.callee_class) AS targets UNWIND targets AS left_target UNWIND targets AS right_target WITH graph, caller, left_target, right_target WHERE left_target < right_target RETURN left_target, right_target, count(*) AS caller_graph_pairs, count(DISTINCT graph) AS graphs ORDER BY caller_graph_pairs DESC, left_target, right_target LIMIT 100",
+      "sha256": "36a1532bfe41b0f18e8dcf9eeba96ff7418e8dee39cde2ed2cefb42d75154266",
+      "selectivity": "complex-local"
+    },
+    "bi-dependency-co-use-dense-distinct": {
+      "query": "MATCH (n:CallSite) WITH n.graphId AS graph, n.caller_class AS caller, collect(DISTINCT n.callee_class) AS targets WITH graph + ':' + toString(size(caller) % 4) AS graph, caller, targets UNWIND targets AS left_target UNWIND targets AS right_target WITH graph, caller, left_target, right_target WHERE left_target < right_target RETURN left_target, right_target, count(*) AS caller_graph_pairs, count(DISTINCT graph) AS graphs ORDER BY caller_graph_pairs DESC, left_target, right_target LIMIT 100",
+      "sha256": "f82d42d60f027751e50c8c79c8b979dddac96fb4ee54a0fd0d7cd692f700a11f",
+      "selectivity": "complex-local"
+    },
+    "bi-dependency-co-use-wide-distinct": {
+      "query": "MATCH (n:CallSite) WITH n.graphId AS graph, n.caller_class AS caller, collect(DISTINCT n.callee_class) AS targets UNWIND targets AS left_target UNWIND targets AS right_target WITH graph, caller, left_target, right_target WHERE left_target < right_target RETURN left_target, right_target, count(*) AS caller_graph_pairs, count(DISTINCT caller) AS callers ORDER BY caller_graph_pairs DESC, left_target, right_target LIMIT 100",
+      "sha256": "5a36f647cc6e84fcc4521437e49eb50390c118e21ef94cc6b5abc54b95e81667",
+      "selectivity": "complex-local"
+    },
+    "bi-global-target-support": {
+      "query": "MATCH (n:CallSite) WITH n.graphId AS graph, n.caller_class AS caller, n.callee_class AS target, count(*) AS calls RETURN target, count(DISTINCT graph) AS graphs, count(*) AS caller_graph_pairs, sum(calls) AS calls ORDER BY calls DESC, target LIMIT 100",
+      "sha256": "192087fc7f97a4a22b2324a16d9722c50d207784d7d3962a1279218e832424d6",
+      "selectivity": "complex-local"
+    },
+    "bi-two-hop-dataflow": {
+      "query": "MATCH (a:CallSite)-[:DATAFLOW]->(b)-[:DATAFLOW]->(c) RETURN a.graphId AS graph, count(*) AS paths, count(DISTINCT a) AS starts, count(DISTINCT c) AS destinations ORDER BY paths DESC, graph LIMIT 100",
+      "sha256": "bbe89d995147a486af06c0436f3428d85fc2199483f6fce4ed187d9c1d327a07",
+      "selectivity": "complex-local"
+    },
+    "broad-all-64/global-wide-four-properties": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'get' OR n.caller_name CONTAINS 'get' OR n.callee_class CONTAINS 'get' OR n.callee_name CONTAINS 'get'\nRETURN n.caller_class, n.caller_name, n.callee_class, n.callee_name\nLIMIT 200",
+      "sha256": "7a41ab8af71576ca9e872e408a216229430c490a2a75a8d98aa238d7112ebe49",
+      "selectivity": "broad-all-64"
+    },
+    "dense/global-wide-aliased": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'get' OR n.caller_name CONTAINS 'get' OR n.callee_class CONTAINS 'get' OR n.callee_name CONTAINS 'get'\nRETURN n.caller_class AS caller, n.caller_name AS callerMethod, n.callee_class AS callee, n.callee_name AS calleeMethod\nLIMIT 200",
+      "sha256": "9ff0b9a62177ec4599cbfae0b60af87ffe23b5a894ad37a46bfa5328f86a69d4",
+      "selectivity": "dense"
+    },
+    "dense/global-wide-callee-class": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'get' OR n.caller_name CONTAINS 'get' OR n.callee_class CONTAINS 'get' OR n.callee_name CONTAINS 'get'\nRETURN n.callee_class\nLIMIT 200",
+      "sha256": "a90ae1b807d6addb89e11ec96205e07ae4a9f910673a6daf7059c1b533cd043e",
+      "selectivity": "dense"
+    },
+    "dense/global-wide-caller-class": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'get' OR n.caller_name CONTAINS 'get' OR n.callee_class CONTAINS 'get' OR n.callee_name CONTAINS 'get'\nRETURN n.caller_class\nLIMIT 200",
+      "sha256": "7c55514c67383c0e4170b6961553036bc893f2ba150a6fad504c6e6cea8c8234",
+      "selectivity": "dense"
+    },
+    "dense/global-wide-class-pair": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'get' OR n.caller_name CONTAINS 'get' OR n.callee_class CONTAINS 'get' OR n.callee_name CONTAINS 'get'\nRETURN n.caller_class, n.callee_class\nLIMIT 200",
+      "sha256": "df6505ac9046688c21d330141017178d1a6bf86671867ea2238e2a0b989570ea",
+      "selectivity": "dense"
+    },
+    "dense/global-wide-four-properties": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'get' OR n.caller_name CONTAINS 'get' OR n.callee_class CONTAINS 'get' OR n.callee_name CONTAINS 'get'\nRETURN n.caller_class, n.caller_name, n.callee_class, n.callee_name\nLIMIT 200",
+      "sha256": "7a41ab8af71576ca9e872e408a216229430c490a2a75a8d98aa238d7112ebe49",
+      "selectivity": "dense"
+    },
+    "dense/global-wide-name-pair": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'get' OR n.caller_name CONTAINS 'get' OR n.callee_class CONTAINS 'get' OR n.callee_name CONTAINS 'get'\nRETURN n.caller_name, n.callee_name\nLIMIT 200",
+      "sha256": "9bee68d1375446a2a3a49ea8ce5cb524602c143950717720b13c8ed711818c8d",
+      "selectivity": "dense"
+    },
+    "dense/global-wide-parameterized-as-literal": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'get' OR n.caller_name CONTAINS 'get' OR n.callee_class CONTAINS 'get' OR n.callee_name CONTAINS 'get'\nRETURN n.caller_class, n.caller_name, n.callee_class, n.callee_name\nLIMIT 200",
+      "sha256": "7a41ab8af71576ca9e872e408a216229430c490a2a75a8d98aa238d7112ebe49",
+      "selectivity": "dense"
+    },
+    "dense/global-wide-provenance": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'get' OR n.caller_name CONTAINS 'get' OR n.callee_class CONTAINS 'get' OR n.callee_name CONTAINS 'get'\nRETURN n.graphId, n.caller_class, n.caller_name, n.callee_class, n.callee_name\nLIMIT 200",
+      "sha256": "e7c1d4089cb756636e9b73ec2ac891d60e3dce26e237f4f2985a943e347c5826",
+      "selectivity": "dense"
+    },
+    "dense/global-wide-wrapped-case-insensitive": {
+      "query": "MATCH (n)\nWHERE toLower(coalesce(n.caller_class, '')) CONTAINS 'get' OR toLower(coalesce(n.caller_name, '')) CONTAINS 'get' OR toLower(coalesce(n.callee_class, '')) CONTAINS 'get' OR toLower(coalesce(n.callee_name, '')) CONTAINS 'get'\nRETURN n.caller_class, n.caller_name, n.callee_class, n.callee_name\nLIMIT 200",
+      "sha256": "c694284650250788593ed94a73dd8330c1ceef5c2bb1f782fad6e368db527c00",
+      "selectivity": "dense"
+    },
+    "dense/global-wide-wrapped-case-insensitive-distinct": {
+      "query": "MATCH (n)\nWHERE toLower(coalesce(n.caller_class, '')) CONTAINS 'get' OR toLower(coalesce(n.caller_name, '')) CONTAINS 'get' OR toLower(coalesce(n.callee_class, '')) CONTAINS 'get' OR toLower(coalesce(n.callee_name, '')) CONTAINS 'get'\nRETURN DISTINCT n.caller_class, n.caller_name, n.callee_class, n.callee_name\nLIMIT 200",
+      "sha256": "f12c63bd0251fe4ade8df81bd787fdf0eace1ca13c9a36483086c0d9689a1e26",
+      "selectivity": "dense"
+    },
+    "localized-early/global-wide-four-properties": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'com.android.internal.app.IAppOpsService$Stub$Proxy' OR n.caller_name CONTAINS 'com.android.internal.app.IAppOpsService$Stub$Proxy' OR n.callee_class CONTAINS 'com.android.internal.app.IAppOpsService$Stub$Proxy' OR n.callee_name CONTAINS 'com.android.internal.app.IAppOpsService$Stub$Proxy'\nRETURN n.caller_class, n.caller_name, n.callee_class, n.callee_name\nLIMIT 200",
+      "sha256": "607aa55d80fa9ccb9f13e5b9107f14f6cba16e7f863c862cd5d53f1c23059f8e",
+      "selectivity": "localized-early"
+    },
+    "localized-late/global-wide-four-properties": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'org.jetbrains.kotlin.backend.jvm.lower.JvmMultiFieldValueClassLoweringKt$extractVariablesSettersToOuterPossibleBlock$1' OR n.caller_name CONTAINS 'org.jetbrains.kotlin.backend.jvm.lower.JvmMultiFieldValueClassLoweringKt$extractVariablesSettersToOuterPossibleBlock$1' OR n.callee_class CONTAINS 'org.jetbrains.kotlin.backend.jvm.lower.JvmMultiFieldValueClassLoweringKt$extractVariablesSettersToOuterPossibleBlock$1' OR n.callee_name CONTAINS 'org.jetbrains.kotlin.backend.jvm.lower.JvmMultiFieldValueClassLoweringKt$extractVariablesSettersToOuterPossibleBlock$1'\nRETURN n.caller_class, n.caller_name, n.callee_class, n.callee_name\nLIMIT 200",
+      "sha256": "3f2bfcd26d97a468911e9a5e37cf43b027c3baf23e58b93140db62bc18ee70b8",
+      "selectivity": "localized-late"
+    },
+    "localized-middle/global-wide-four-properties": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'org.openxmlformats.schemas.spreadsheetml.x2006.main.impl.CTPivotTableDefinitionImpl' OR n.caller_name CONTAINS 'org.openxmlformats.schemas.spreadsheetml.x2006.main.impl.CTPivotTableDefinitionImpl' OR n.callee_class CONTAINS 'org.openxmlformats.schemas.spreadsheetml.x2006.main.impl.CTPivotTableDefinitionImpl' OR n.callee_name CONTAINS 'org.openxmlformats.schemas.spreadsheetml.x2006.main.impl.CTPivotTableDefinitionImpl'\nRETURN n.caller_class, n.caller_name, n.callee_class, n.callee_name\nLIMIT 200",
+      "sha256": "4302637c07bc770cb08aadcff9c2d05b3312f014291a4ecac2ef15301220944a",
+      "selectivity": "localized-middle"
+    },
+    "mixed-deep": {
+      "query": "MATCH (s:StringConstant)-[:DATAFLOW*3..5]->(n) WHERE s.value CONTAINS 'http' RETURN s.graphId AS graph, count(*) AS paths ORDER BY graph LIMIT 100",
+      "sha256": "0f5f99d53f2fd821d144e0d7b9ef16146cdcb983af1ad66e8a3de7b5bfab78b1",
+      "selectivity": "mixed"
+    },
+    "mixed-fanout": {
+      "query": "MATCH (a:StringConstant)-[:DATAFLOW]->(b) WITH a.graphId AS graph, a AS source, count(*) AS degree RETURN graph, max(degree) AS fanout ORDER BY graph LIMIT 100",
+      "sha256": "37bc6230e466880c4d6eedf5a956fe08460d0ce2f7003d536c4a8d971ede6a87",
+      "selectivity": "mixed"
+    },
+    "mixed-skew": {
+      "query": "MATCH (n:CallSite) RETURN n.callee_class AS target, count(*) AS calls ORDER BY calls DESC, target LIMIT 20",
+      "sha256": "7204bd180da0dd721ba17468ee408fb6a23d1a02b84a031797930651c35f5b23",
+      "selectivity": "mixed"
+    },
+    "schema-key-histogram": {
+      "query": "MATCH (n) UNWIND keys(n) AS k RETURN k, count(*) AS c ORDER BY c DESC LIMIT 50",
+      "sha256": "aac00c0011b00c13fd5ec9bebd1bc6a52f94e6eaa823668d19e35af9f25c3c8c",
+      "selectivity": "catalog"
+    },
+    "schema-label-histogram": {
+      "query": "MATCH (n) RETURN labels(n) AS labels, count(*) AS c ORDER BY c DESC LIMIT 40",
+      "sha256": "07ae98d5ad31558407b0da905e76bbc696f89e229c91584711536fa38708de25",
+      "selectivity": "catalog"
+    },
+    "schema-relationship-histogram": {
+      "query": "MATCH (a)-[r]->(b) RETURN labels(a) AS a, type(r) AS t, labels(b) AS b, count(*) AS c ORDER BY c DESC LIMIT 40",
+      "sha256": "f3363bdea15a4ac2e7e892cd232e97aba7d1bd755f8bd6373bf06cbce776e46a",
+      "selectivity": "catalog"
+    },
+    "shape-all-nodes": {
+      "query": "MATCH (n) RETURN n LIMIT 200",
+      "sha256": "ffa35341b8af522a820f76eed006980e6ac94406ccd21811dbd9ee635b6677b1",
+      "selectivity": "catalog"
+    },
+    "shape-cartesian": {
+      "query": "MATCH (a:Method), (b:Method) RETURN a.id, b.id LIMIT 50",
+      "sha256": "c4e256ff0ca5177f28608ede80ddceb5090cd36052a228756ee7b3e3c124009d",
+      "selectivity": "catalog"
+    },
+    "shape-case-expr": {
+      "query": "MATCH (n:CallSite) RETURN CASE WHEN n.callee_name = 'valueOf' THEN 1 ELSE 0 END AS f LIMIT 200",
+      "sha256": "a239e4bd5ce026f72684b26c46cb4c9e101cc800ef31fe48a5fab4b1cb73509a",
+      "selectivity": "catalog"
+    },
+    "shape-coalesce": {
+      "query": "MATCH (n:CallSite) RETURN coalesce(n.line, -1) AS l LIMIT 200",
+      "sha256": "059f17f974f39b2c1bc00f1fe3782592e0b67f83a2b38f29a25b366ef431022e",
+      "selectivity": "catalog"
+    },
+    "shape-collect": {
+      "query": "MATCH (n:CallSite) WITH collect(n.callee_name) AS names RETURN names[0..10] AS names",
+      "sha256": "920a011a3f0fd70b86c8e96978ec8828fd67b07c4b21f46b1ae0dce3adac6261",
+      "selectivity": "catalog"
+    },
+    "shape-count-all": {
+      "query": "MATCH (n) RETURN count(*)",
+      "sha256": "586fa3f5cb7871402ce88be4dc31639cdd552857589b6a998c8be6002b7d0db5",
+      "selectivity": "catalog"
+    },
+    "shape-count-label": {
+      "query": "MATCH (n:CallSite) RETURN count(*)",
+      "sha256": "c610b36404891c86d63224dcdc151687ef70f50828493c03013ffe046c487ddc",
+      "selectivity": "catalog"
+    },
+    "shape-count-traversal": {
+      "query": "MATCH (a)-[r]->(b) RETURN count(*)",
+      "sha256": "0c0eb528ce456f3b8a996edfec5f51ada004216adf66e0261d67696a81ec6801",
+      "selectivity": "catalog"
+    },
+    "shape-distinct": {
+      "query": "MATCH (n:CallSite) RETURN DISTINCT n.callee_class LIMIT 200",
+      "sha256": "d61e543f7fc136a73d16b035c114634cea576eb2e81cb676de247132f16562ea",
+      "selectivity": "catalog"
+    },
+    "shape-equality": {
+      "query": "MATCH (n:CallSite) WHERE n.callee_name = 'valueOf' RETURN n.caller_class LIMIT 200",
+      "sha256": "c43182394f50246b2e9c89319e8f166065491b976966d716f9b2b7c879bff260",
+      "selectivity": "catalog"
+    },
+    "shape-function-calls": {
+      "query": "MATCH (n:CallSite) RETURN toUpper(n.callee_name), size(n.caller_class) LIMIT 200",
+      "sha256": "7cc12fdd157088ab19b33a3d6b3c735b0e990668e9eb535388edf239f0885fcc",
+      "selectivity": "catalog"
+    },
+    "shape-group-count": {
+      "query": "MATCH (n:CallSite) RETURN n.callee_class, count(*) AS c ORDER BY c DESC LIMIT 20",
+      "sha256": "7f71983908cab00265b8280df5a69a87e94aa2a7fa926d2798c99bcb25fea9a8",
+      "selectivity": "catalog"
+    },
+    "shape-id-lookup": {
+      "query": "MATCH (n) WHERE id(n) = 4101 RETURN n",
+      "sha256": "169f3d9eab075cdc2f38aecaa86a06cc37422b307cd16ad20247ec1a86a870a7",
+      "selectivity": "catalog"
+    },
+    "shape-in-list": {
+      "query": "MATCH (n:CallSite) WHERE n.callee_name IN ['valueOf', 'toString'] RETURN n.caller_class LIMIT 200",
+      "sha256": "ee43ec33151492de0a432600d1b22750f534e6a2940f235a15840b5887a57e80",
+      "selectivity": "catalog"
+    },
+    "shape-incoming": {
+      "query": "MATCH (a)<-[r]-(b) RETURN a.id, b.id LIMIT 200",
+      "sha256": "7fa551be7b95270423109861b0cb77b358417bc9cd734eaaf13006d64604a40d",
+      "selectivity": "catalog"
+    },
+    "shape-inequality": {
+      "query": "MATCH (n:CallSite) WHERE n.callee_name <> 'valueOf' RETURN n.caller_class LIMIT 200",
+      "sha256": "220a040b7e8b1d70fb8f38185f0fd7bfa838ae906f8d945af4ba3398630c684d",
+      "selectivity": "catalog"
+    },
+    "shape-label-scan-callsite": {
+      "query": "MATCH (n:CallSite) RETURN n.caller_class, n.callee_name LIMIT 200",
+      "sha256": "ef3fc90c8f8245ade483b1319504b7e05761870e686ec771fc8ca4a32ee8b22b",
+      "selectivity": "catalog"
+    },
+    "shape-label-scan-constant": {
+      "query": "MATCH (n:Constant) RETURN n.value LIMIT 200",
+      "sha256": "36eb396d87edf3494167d7a2b05232be8a9109fa8c7cb3f6445974175bb91328",
+      "selectivity": "catalog"
+    },
+    "shape-label-scan-field": {
+      "query": "MATCH (n:FieldNode) RETURN n.name LIMIT 200",
+      "sha256": "61c28d12706cfe366212c4d65b2c50e528732a060951d740f0bd3eb9cae9f550",
+      "selectivity": "catalog"
+    },
+    "shape-label-scan-method": {
+      "query": "MATCH (n:Method) RETURN n.signature LIMIT 200",
+      "sha256": "a4ab145c29a44c9c73521f428689997a587818dcf860d28614d2483aeb853895",
+      "selectivity": "catalog"
+    },
+    "shape-labels-fn": {
+      "query": "MATCH (n) RETURN labels(n) LIMIT 200",
+      "sha256": "958b0c85ff86238ef3cbba0891181b49bc9b6782936597d4e746d02d87d11917",
+      "selectivity": "catalog"
+    },
+    "shape-null-check": {
+      "query": "MATCH (n:CallSite) WHERE n.line IS NULL RETURN n.caller_class LIMIT 200",
+      "sha256": "7600ed77337a5ce0060e5030848b905cdd6a0d7970b25942cca4592fc0c66300",
+      "selectivity": "catalog"
+    },
+    "shape-one-hop": {
+      "query": "MATCH (a:CallSite)-[r]->(b) RETURN a.caller_class, b.id LIMIT 200",
+      "sha256": "fe48eaa25cafe412b60316026609aa73a6035358ba4fa88cb578f55c86ceda5b",
+      "selectivity": "catalog"
+    },
+    "shape-one-hop-typed": {
+      "query": "MATCH (a)-[r:DATAFLOW]->(b) RETURN a.id, b.id LIMIT 200",
+      "sha256": "bf6f5042d8cf8a082930407b2eb4ec09b8d5008ddbb9a0ed6df5444317fb4a1f",
+      "selectivity": "catalog"
+    },
+    "shape-order-by": {
+      "query": "MATCH (n:CallSite) RETURN n.caller_class ORDER BY n.caller_class LIMIT 200",
+      "sha256": "88cb04da13ed7fcb5a8eb263eda499cad1bedb7808f5cf3eef0d6826e0e29744",
+      "selectivity": "catalog"
+    },
+    "shape-order-by-desc": {
+      "query": "MATCH (n:CallSite) RETURN n.callee_name ORDER BY n.callee_name DESC LIMIT 200",
+      "sha256": "5027d879d533d800096e2d9fbaeecb7a409f5a8744a27401dc97f82cb2f17ad0",
+      "selectivity": "catalog"
+    },
+    "shape-path": {
+      "query": "MATCH p = (a)-[r]->(b) RETURN p LIMIT 50",
+      "sha256": "3f07a6904220fc88bcaad6d93152d16f3c10a6f6bf7ad7f1f718f3ca03e93ddb",
+      "selectivity": "catalog"
+    },
+    "shape-regex": {
+      "query": "MATCH (n:CallSite) WHERE n.callee_name =~ '.*alue.*' RETURN n.callee_name LIMIT 200",
+      "sha256": "dbb2006f6ec42c960f06b6bf16cad9d7a4f2f93c0b21153799485e12e35fea95",
+      "selectivity": "catalog"
+    },
+    "shape-skip": {
+      "query": "MATCH (n:CallSite) RETURN n.caller_class SKIP 1000 LIMIT 200",
+      "sha256": "2a7f57057d9f6182cd0b65fc3ced3f7a4bb1952cffcc074bae52f551c4abc680",
+      "selectivity": "catalog"
+    },
+    "shape-traverse-filtered": {
+      "query": "MATCH (a:CallSite)-[r]->(b) WHERE a.callee_name = 'valueOf' RETURN b.id LIMIT 200",
+      "sha256": "115eee701b50832840734f1d17e85159c34e2915ffa3c9af247908157496598d",
+      "selectivity": "catalog"
+    },
+    "shape-two-hop": {
+      "query": "MATCH (a)-[]->(b)-[]->(c) RETURN a.id, c.id LIMIT 200",
+      "sha256": "2fc55556115e8aa917aa4638706649cb645453c06d0c17f0ac39350b60202d23",
+      "selectivity": "catalog"
+    },
+    "shape-union": {
+      "query": "MATCH (n:CallSite) RETURN n.id LIMIT 100 UNION MATCH (n:Method) RETURN n.id LIMIT 100",
+      "sha256": "a61e7b84e438e36530b5357b395bb8144e49a95aa0dc50e1f0e1b66844d441f8",
+      "selectivity": "catalog"
+    },
+    "shape-var-length": {
+      "query": "MATCH (a)-[*1..2]->(b) RETURN a.id, b.id LIMIT 200",
+      "sha256": "bbca77bd13a3c89dd634a3c4818730ffc1d4a1203bcfce37bfcbec4764dae24c",
+      "selectivity": "catalog"
+    },
+    "shape-wide-contains": {
+      "query": "MATCH (n) WHERE n.caller_class CONTAINS 'Activity' RETURN n.caller_class LIMIT 200",
+      "sha256": "93876fd68d6103ec49088d957d5b2ed4e16967ff5d6a31754ea673d0034c6bb3",
+      "selectivity": "catalog"
+    },
+    "shape-with-aggregate": {
+      "query": "MATCH (n:CallSite) WITH n.callee_class AS c, count(*) AS k WHERE k > 5 RETURN c, k LIMIT 50",
+      "sha256": "be7b22e552251ee59d665d048dc80bab6a3beb13634f31a375dffc0ba04b1d32",
+      "selectivity": "catalog"
+    },
+    "shape-with-filter": {
+      "query": "MATCH (n:CallSite) WITH n.callee_class AS c WHERE c IS NOT NULL RETURN c LIMIT 200",
+      "sha256": "1100d048a0d279d87643fd15810de59ad71187854262f28e9a14571dbe7ac26d",
+      "selectivity": "catalog"
+    },
+    "targeted/global-wide-aliased": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.caller_name CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.callee_class CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.callee_name CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask'\nRETURN n.caller_class AS caller, n.caller_name AS callerMethod, n.callee_class AS callee, n.callee_name AS calleeMethod\nLIMIT 200",
+      "sha256": "83c20a970dcd7896eaeec945b36451899075a7914eb1295e221497fe05698ba4",
+      "selectivity": "targeted"
+    },
+    "targeted/global-wide-callee-class": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.caller_name CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.callee_class CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.callee_name CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask'\nRETURN n.callee_class\nLIMIT 200",
+      "sha256": "8f4498c2adbdaa8f5440eb9f24a26394eaab17a0b1a188989fa725df13a98992",
+      "selectivity": "targeted"
+    },
+    "targeted/global-wide-caller-class": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.caller_name CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.callee_class CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.callee_name CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask'\nRETURN n.caller_class\nLIMIT 200",
+      "sha256": "c9c91490c15858149b5a58b5e4f43f8eca87968afa840986db99014b7944a920",
+      "selectivity": "targeted"
+    },
+    "targeted/global-wide-class-pair": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.caller_name CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.callee_class CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.callee_name CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask'\nRETURN n.caller_class, n.callee_class\nLIMIT 200",
+      "sha256": "c33e6c0c08430e24c4ca2964a5190f8a37d4ff0b4f78f22bf00dbf5b094b7fbf",
+      "selectivity": "targeted"
+    },
+    "targeted/global-wide-four-properties": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.caller_name CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.callee_class CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.callee_name CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask'\nRETURN n.caller_class, n.caller_name, n.callee_class, n.callee_name\nLIMIT 200",
+      "sha256": "7aeaa1dfea2f54c6e04ce314d525f66a1c982efa3a0b8a0fd58d03b0a7cc7701",
+      "selectivity": "targeted"
+    },
+    "targeted/global-wide-name-pair": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.caller_name CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.callee_class CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.callee_name CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask'\nRETURN n.caller_name, n.callee_name\nLIMIT 200",
+      "sha256": "de8626633e1fd4dcf762378eb1253e970a0b1bff702af5b2ae7a9953399376da",
+      "selectivity": "targeted"
+    },
+    "targeted/global-wide-parameterized-as-literal": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.caller_name CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.callee_class CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.callee_name CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask'\nRETURN n.caller_class, n.caller_name, n.callee_class, n.callee_name\nLIMIT 200",
+      "sha256": "7aeaa1dfea2f54c6e04ce314d525f66a1c982efa3a0b8a0fd58d03b0a7cc7701",
+      "selectivity": "targeted"
+    },
+    "targeted/global-wide-provenance": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.caller_name CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.callee_class CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask' OR n.callee_name CONTAINS 'android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask'\nRETURN n.graphId, n.caller_class, n.caller_name, n.callee_class, n.callee_name\nLIMIT 200",
+      "sha256": "5aa97e0c6166666786be117e31790a1e30409d75bf87399287b3fc20327297dd",
+      "selectivity": "targeted"
+    },
+    "targeted/global-wide-wrapped-case-insensitive": {
+      "query": "MATCH (n)\nWHERE toLower(coalesce(n.caller_class, '')) CONTAINS 'android.media.internal.guava_common.util.concurrent.trustedlistenablefuturetask$trustedfutureinterruptibleasynctask' OR toLower(coalesce(n.caller_name, '')) CONTAINS 'android.media.internal.guava_common.util.concurrent.trustedlistenablefuturetask$trustedfutureinterruptibleasynctask' OR toLower(coalesce(n.callee_class, '')) CONTAINS 'android.media.internal.guava_common.util.concurrent.trustedlistenablefuturetask$trustedfutureinterruptibleasynctask' OR toLower(coalesce(n.callee_name, '')) CONTAINS 'android.media.internal.guava_common.util.concurrent.trustedlistenablefuturetask$trustedfutureinterruptibleasynctask'\nRETURN n.caller_class, n.caller_name, n.callee_class, n.callee_name\nLIMIT 200",
+      "sha256": "edebb9d7124e6cada82afac83073ef8b0764f2bea86916e9837fb873e9183414",
+      "selectivity": "targeted"
+    },
+    "targeted/global-wide-wrapped-case-insensitive-distinct": {
+      "query": "MATCH (n)\nWHERE toLower(coalesce(n.caller_class, '')) CONTAINS 'android.media.internal.guava_common.util.concurrent.trustedlistenablefuturetask$trustedfutureinterruptibleasynctask' OR toLower(coalesce(n.caller_name, '')) CONTAINS 'android.media.internal.guava_common.util.concurrent.trustedlistenablefuturetask$trustedfutureinterruptibleasynctask' OR toLower(coalesce(n.callee_class, '')) CONTAINS 'android.media.internal.guava_common.util.concurrent.trustedlistenablefuturetask$trustedfutureinterruptibleasynctask' OR toLower(coalesce(n.callee_name, '')) CONTAINS 'android.media.internal.guava_common.util.concurrent.trustedlistenablefuturetask$trustedfutureinterruptibleasynctask'\nRETURN DISTINCT n.caller_class, n.caller_name, n.callee_class, n.callee_name\nLIMIT 200",
+      "sha256": "bf01a2a49ca94096b77ce775ef11826c1b6e40d1360c7111204c39f01469287d",
+      "selectivity": "targeted"
+    },
+    "zero/global-wide-aliased": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.caller_name CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.callee_class CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.callee_name CONTAINS '__graphite_fixture64_absent_fixture-android-00__'\nRETURN n.caller_class AS caller, n.caller_name AS callerMethod, n.callee_class AS callee, n.callee_name AS calleeMethod\nLIMIT 200",
+      "sha256": "527ad441f0549171fd87e2bf859b2308597c9f288c18261665c6448c6f6c7628",
+      "selectivity": "zero"
+    },
+    "zero/global-wide-callee-class": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.caller_name CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.callee_class CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.callee_name CONTAINS '__graphite_fixture64_absent_fixture-android-00__'\nRETURN n.callee_class\nLIMIT 200",
+      "sha256": "b412eba1d5bd22e7213dd5763f16b4d2a40a8e62fda5d895b81abe306a385936",
+      "selectivity": "zero"
+    },
+    "zero/global-wide-caller-class": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.caller_name CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.callee_class CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.callee_name CONTAINS '__graphite_fixture64_absent_fixture-android-00__'\nRETURN n.caller_class\nLIMIT 200",
+      "sha256": "5f32ffe3fb97dcd13a79848547ff658647011e8b030e2e5c1e6452867d48f11b",
+      "selectivity": "zero"
+    },
+    "zero/global-wide-class-pair": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.caller_name CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.callee_class CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.callee_name CONTAINS '__graphite_fixture64_absent_fixture-android-00__'\nRETURN n.caller_class, n.callee_class\nLIMIT 200",
+      "sha256": "ef4c26381ee3ca2c22c7292db0841cfee24107e8f077b9566947de7f3685390c",
+      "selectivity": "zero"
+    },
+    "zero/global-wide-four-properties": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.caller_name CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.callee_class CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.callee_name CONTAINS '__graphite_fixture64_absent_fixture-android-00__'\nRETURN n.caller_class, n.caller_name, n.callee_class, n.callee_name\nLIMIT 200",
+      "sha256": "a62e2ed9c84ac8e4278f26ab2f448757fb73f353c4eaf4995dd89b823eafd5e8",
+      "selectivity": "zero"
+    },
+    "zero/global-wide-name-pair": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.caller_name CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.callee_class CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.callee_name CONTAINS '__graphite_fixture64_absent_fixture-android-00__'\nRETURN n.caller_name, n.callee_name\nLIMIT 200",
+      "sha256": "4a48b6deb2b4ef6c0dd39f795e2a6aa5c460decd41deaeb1ce50d0af8e435e10",
+      "selectivity": "zero"
+    },
+    "zero/global-wide-parameterized-as-literal": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.caller_name CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.callee_class CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.callee_name CONTAINS '__graphite_fixture64_absent_fixture-android-00__'\nRETURN n.caller_class, n.caller_name, n.callee_class, n.callee_name\nLIMIT 200",
+      "sha256": "a62e2ed9c84ac8e4278f26ab2f448757fb73f353c4eaf4995dd89b823eafd5e8",
+      "selectivity": "zero"
+    },
+    "zero/global-wide-provenance": {
+      "query": "MATCH (n)\nWHERE n.caller_class CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.caller_name CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.callee_class CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR n.callee_name CONTAINS '__graphite_fixture64_absent_fixture-android-00__'\nRETURN n.graphId, n.caller_class, n.caller_name, n.callee_class, n.callee_name\nLIMIT 200",
+      "sha256": "3053f76c30ef6b34fce6665a2ab104bad26223f9133374648cbb041a0d146c95",
+      "selectivity": "zero"
+    },
+    "zero/global-wide-wrapped-case-insensitive": {
+      "query": "MATCH (n)\nWHERE toLower(coalesce(n.caller_class, '')) CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR toLower(coalesce(n.caller_name, '')) CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR toLower(coalesce(n.callee_class, '')) CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR toLower(coalesce(n.callee_name, '')) CONTAINS '__graphite_fixture64_absent_fixture-android-00__'\nRETURN n.caller_class, n.caller_name, n.callee_class, n.callee_name\nLIMIT 200",
+      "sha256": "2e7f93cc0c6eec576d9d944ee20c919cb84b2808b8ba325548774313454391aa",
+      "selectivity": "zero"
+    },
+    "zero/global-wide-wrapped-case-insensitive-distinct": {
+      "query": "MATCH (n)\nWHERE toLower(coalesce(n.caller_class, '')) CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR toLower(coalesce(n.caller_name, '')) CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR toLower(coalesce(n.callee_class, '')) CONTAINS '__graphite_fixture64_absent_fixture-android-00__' OR toLower(coalesce(n.callee_name, '')) CONTAINS '__graphite_fixture64_absent_fixture-android-00__'\nRETURN DISTINCT n.caller_class, n.caller_name, n.callee_class, n.callee_name\nLIMIT 200",
+      "sha256": "622509a701664d150f7b13727b708ba964e18fa724881aac7c843e82bde147d7",
+      "selectivity": "zero"
+    }
+  },
+  "terms": [
+    "__graphite_fixture64_absent_fixture-android-00__",
+    "android.media.internal.guava_common.util.concurrent.TrustedListenableFutureTask$TrustedFutureInterruptibleAsyncTask",
+    "get"
+  ],
+  "distributionTerms": [
+    "com.android.internal.app.IAppOpsService$Stub$Proxy",
+    "org.openxmlformats.schemas.spreadsheetml.x2006.main.impl.CTPivotTableDefinitionImpl",
+    "org.jetbrains.kotlin.backend.jvm.lower.JvmMultiFieldValueClassLoweringKt$extractVariablesSettersToOuterPossibleBlock$1",
+    "get"
+  ],
+  "graphs": {
+    "fixture-android-00": "5e876a1e6fce42e2c63e259009d0b45c001610a0446b4f5eedd7d4823d6cc378",
+    "fixture-android-01": "0e18a676e342e874479f1081da01fac9c4234fda7f6e1f560180f79c42313afb",
+    "fixture-android-02": "3955a61b812e13492f5412175494d2aa62b8340b8afde6d26d5f1260445bf926",
+    "fixture-android-03": "0a9f3d923bd775ed9d311a4be2911c5684984cbdbe58776a4b10ae078927e79a",
+    "fixture-android-04": "936da58e18c8c674c1cecc7a42ac20aba318db05c60d7a5e7937bab5f26f46af",
+    "fixture-android-05": "22dd133f4090fa98a490f74b334be27ccd370efc472cc52afb8cf464eda4e3ff",
+    "fixture-android-06": "3c6b909409c45a9342e100c0ee80a1802c4b5a1f95a73654b7510b45f4985cdf",
+    "fixture-android-07": "d4c71a7d6d403333dcc539a6cc8ad4ed1598d97b0ec7b22f872ccc0e502b0b49",
+    "fixture-android-08": "a5ded853e80c3758c15d3fbb1ba7fad542c9e2b7095d4e5a9bd57124327b00b7",
+    "fixture-android-09": "ca813a124e8b2618a126c81f3e11e21729234fcde5ad27360ce9dc714dab1311",
+    "fixture-android-10": "e5f5d70a51fb4f42caf5b23e49b8d9fb56eca931ff60841b47da784afa2988c1",
+    "fixture-android-11": "268550306d7a4b00cfd4823077c244e563044da05568e25490301f2534e475cb",
+    "fixture-android-12": "af8b98b95b051078a4816b91422a364ea8adf9a01991547d2cb429f2b5f49c84",
+    "fixture-android-13": "1b581beb9d2e8a3e3926e5e99f4327e9809218cdccc613630ffc510f22670eab",
+    "fixture-android-14": "91eeda5a72e750be475a291e8973d581356d6922623f2797ab9976510ab93f82",
+    "fixture-android-15": "607c74b526ec1770a803f267851528c7c93a3cdfcb7585a6db2082e9f717f5f8",
+    "fixture-hive-00": "85f9eb6ab0b971c365d75abcb2727709547b33f9bc642f70493c262c2f1f0a5a",
+    "fixture-hive-01": "c714cdbfb95d48216d28cbebe1791766ded14dc0b954fa3e2f13fa73222f349d",
+    "fixture-hive-02": "4fb82471ab5e8cf34a95fb7d934224919a33629e933f4be9118ae45d52d5f32a",
+    "fixture-hive-03": "342992f84d5c5cbc0cc68cff6c752ed0f4bceceac277f00f3897f117d72adf0b",
+    "fixture-hive-04": "0b4e5c0e6661b0de5ac4da7ee99671222c13abd279bd021e439a7ada29eebcc6",
+    "fixture-hive-05": "32438a3fbb6e4222571e79f580857b5a94e4682e23df1ee68a5bf0596867577e",
+    "fixture-hive-06": "fca18bd3e88eea6d797da5063aefa443d96c2f5c45147440396e6d3f73fa1916",
+    "fixture-hive-07": "7094edc8cfe449a9d6df5bced85694baa475bbc68e6c06a6945c65194f59ee9e",
+    "fixture-hive-08": "8311d617af12b9ce06012b5df41a06f83180804b5bd93ed66d0a8a6991cadc1b",
+    "fixture-hive-09": "c68284730521f5a7734d754aea86cc0e61318782786ebdd430fb9c98d6d0ae9b",
+    "fixture-hive-10": "51e415b4d3b66b80a1661da278e6593afa14bf7421efe46260b8359184b8b02e",
+    "fixture-hive-11": "47afcf6db22795cd26a40c39d96b68a899eb41a4fb294a0b792f46602cdbc8e5",
+    "fixture-hive-12": "a99164c543f58251c267eedae765c07cfd671976080ba7c931dda6ef9805c0c9",
+    "fixture-hive-13": "ce0241e889ee45f270710b3172235787e00c788ec7a620dbee8a04ba7c358298",
+    "fixture-hive-14": "dc8904c7ef2c0698af65751d98088cf47047b66edc862258af9586f8d593a398",
+    "fixture-hive-15": "9401d9fde2efb7a66d83f69ee23a8b72a4cfad8d30ab11d9cabb18e1c62626dd",
+    "fixture-kotlin-compiler-00": "ecbe22cba85a3083cd45ff33269ca0ea1fdd5870820679e604fcefd97f166139",
+    "fixture-kotlin-compiler-01": "258ffe3c0b43bf2a5fab081ed802b4f8bf437281977107162a3dc076a3c14c73",
+    "fixture-kotlin-compiler-02": "03521fd841141eca782faaebafabdfdba3b4be69c93d52275de5aba33ee18d8b",
+    "fixture-kotlin-compiler-03": "8f0e0b7ced243507477ddfe787172ee80813f1d75456cb24cf2d6f61103fea28",
+    "fixture-kotlin-compiler-04": "9ed55c66b3f2fe7fff3a853a92e13f0f18784adc5ee010bf115f817366dd8730",
+    "fixture-kotlin-compiler-05": "e602584e8a9f53e93335bf163712b0b9f1fdcb9ce33a098aa96ea2e96df24a4e",
+    "fixture-kotlin-compiler-06": "fe9bfc5fec2fb7dc3034a2465d596a97d4d8cc5a50444e19763be956152100ad",
+    "fixture-kotlin-compiler-07": "988c9f561ebdfcac06d629f8cd9c11081c4f8d5f80f73d8265b58527e32001ec",
+    "fixture-kotlin-compiler-08": "41470af77e1667b1727dad8d50ef9f872302cd7992330b8ab3a2a24d79cc6fcd",
+    "fixture-kotlin-compiler-09": "4b1f0e3352025fe020f4bb5553eaaca254f2c307be88358f3a4e0951a014b185",
+    "fixture-kotlin-compiler-10": "02c6d9860ecc7fe85e95111af4a3b372a10439321894eff8705565a625ad6ac6",
+    "fixture-kotlin-compiler-11": "b89698cf4551b64e9bb18f50b363fce3193fda5699d56a7b152cc065d7b59b0d",
+    "fixture-kotlin-compiler-12": "3ed7538bfe8f80a756f73a1a4e79e55485560b18b6c4915245e14470b6c1e57d",
+    "fixture-kotlin-compiler-13": "840243dbabb5f55a54def64ccb5cc76e521ffb2a42cf41a55f020b71527c24eb",
+    "fixture-kotlin-compiler-14": "0fcaf6463846d40aa78c6c3e30aacc8e68bd80abda3ceebc1d3dd9c65e716659",
+    "fixture-kotlin-compiler-15": "639bc199c851f80084af2838df8f93d42bf6551a5bda2cdb9d0fe67ce6fab6b0",
+    "fixture-tika-00": "8d5ce608c7c092478b313229218c0fa2d3d6c8b31382697a004411fe8ea0001f",
+    "fixture-tika-01": "3abf5bb02307144d881f57173151c6fb2691f02fc3e6b7c2d7c838d458c39b2f",
+    "fixture-tika-02": "3d01f75466efd7703c1422b64fb3551e775e9044a55cb9de8e3eacd27dbae3eb",
+    "fixture-tika-03": "995106a2276deef6f24b331aaf47e51049b08f272d9ee3b41e534100c85f66f0",
+    "fixture-tika-04": "65b56818deeaa8e333d777efbe10fbd47139cacdcb0cb9b7410eb78747e770d6",
+    "fixture-tika-05": "3bb5a44b2dca9db8105b8bd5dda559fe605572da55e75dfdbb78e19acbb959d9",
+    "fixture-tika-06": "3e3f79c7327e7e8bf1e3fde2678bb7bbb8eb9403e402e3db9ed2c073ccd1cdfe",
+    "fixture-tika-07": "cc3a811ffe3142d4b1cce796ff0361bb45b35406311875e8101bf969c5aa08b5",
+    "fixture-tika-08": "73b5e750bb0881c30e9a2dfda5bf7c62cc0e96c4fc2768f0e3569aa128d79c5a",
+    "fixture-tika-09": "78cd65cbf3a3d64301da75711eb28e5f382d4b9afd6f5f80d21904f79800d634",
+    "fixture-tika-10": "c008811b8e02a537155371a6d1b0389c7cc839fc0245b8d147686d5f9d6f341c",
+    "fixture-tika-11": "e952ea93955b965e912f06c7d1d333427f402a4f7044c91a56d9adf7ffa98378",
+    "fixture-tika-12": "c62ab5753377aeda51a43462d9fb405cbb0c6ee1c64e9f7f0a394f1bc00df26e",
+    "fixture-tika-13": "8c1862fe11eb2356cfcd2ef583a14ecd6f8b30449d687068d7d0804bcbee6ebf",
+    "fixture-tika-14": "dc76e0574fe96546300a88df1d9cf0aeffef2ccd2fc6fe330cbde939e44aa350",
+    "fixture-tika-15": "893d63d4c3c6cb6c76884c6c02ce632c7aa0e0bac8035c879ad2d898f5a44948"
+  }
+}

@@ -778,6 +778,7 @@ impl ScanPlan {
         if !self.can_batch_callsite_sources(ex, &all_sources)? {
             // Types other than CallSite are swept per graph, in source order, with the
             // CallSite plan for that graph built on the spot when it has one.
+            record_path!("source-scan");
             return self.run_by_source(ex, row, &all_sources, emit);
         }
         let sources: Vec<SourceIdx> = all_sources
@@ -785,6 +786,11 @@ impl ScanPlan {
             .copied()
             .filter(|s| may_match(ex.graph(*s), cs_tree.expect("CallSite plan")))
             .collect();
+        record_path!(match sources.len() {
+            0 => "bitmap-empty",
+            1 => "bitmap-single",
+            _ => "bitmap-multiple",
+        });
         // Planned in batches, in parallel within each: see `batch_schedule`.
         for batch in batch_schedule(&sources) {
             ex.cancel.check()?;

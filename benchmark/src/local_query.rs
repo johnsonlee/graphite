@@ -1,8 +1,14 @@
-//! Local six-case diagnostic protocol. Does not change trusted real64 CI policy.
+//! Local query diagnostic protocol. Does not change trusted real64 CI policy.
 use super::*;
 use clap::{Args, ValueEnum};
 use serde::Serialize;
 use std::io::Write;
+
+#[cfg(test)]
+#[path = "local_query/coverage.rs"]
+mod coverage;
+#[path = "local_query/mixed.rs"]
+mod mixed;
 
 #[path = "local_query/resources.rs"]
 mod resources;
@@ -39,8 +45,20 @@ pub enum Workload {
     /// Four caller-length buckets per graph exercise the bounded dense tier.
     ComplexDenseDistinct,
     Regression,
+    /// Real64 fanout, skew and deeper traversal interleaved with simple controls.
+    Mixed,
 }
 impl Workload {
+    fn queries(self, manifest: &Manifest) -> Result<Vec<Case>> {
+        match self {
+            Self::Complex => cases(),
+            Self::ComplexWideDistinct => wide_distinct_cases(),
+            Self::ComplexDenseDistinct => dense_distinct_cases(),
+            Self::Regression => catalog(manifest),
+            Self::Mixed => mixed::cases(manifest),
+        }
+    }
+
     fn pressure(self, mode: Mode) -> usize {
         if matches!(mode, Mode::Smoke) {
             0
@@ -67,7 +85,7 @@ pub struct LocalQueryArgs {
     pub mode: Mode,
     #[arg(long, value_enum, default_value = "ab")]
     pub order: Order,
-    /// Fixed analytical queries (including a wide distinct variant) or 73 regression cases.
+    /// Fixed analytical, mixed or 73-case regression workload.
     #[arg(long, value_enum, default_value = "complex")]
     pub workload: Workload,
 }
@@ -475,6 +493,10 @@ fn arm(
                 started,
             )?;
             data["oracle"] = json!(oracle);
+            if matches!(workload, Workload::Mixed) {
+                mixed::validate(cases, &oracle)?;
+                data["mixedStorageOracle"] = json!(true);
+            }
             if matches!(workload, Workload::ComplexDenseDistinct) {
                 data["denseTierEvidence"] = dense_tier_evidence(cases, &oracle)?;
             }
@@ -623,23 +645,25 @@ pub fn run(args: &LocalQueryArgs) -> Result<bool> {
         "availableParallelism":std::thread::available_parallelism().ok().map(|n|n.get()),
         "backgroundLoad":"uncontrolled; record external observations separately; controller does not stop other processes"},
         "performanceAcceptance":false,"complete":false,"arms":{},"errors":[],
-        "protocol":{"graphs":64,"cases":if matches!(args.workload,Workload::Regression){73}else{6},"concurrency":4,"firstUsePerCase":1,"warmupPerCase":if matches!(args.mode,Mode::Smoke){0}else{2},
+        "protocol":{"graphs":64,"cases":match args.workload {Workload::Regression => CASE_COUNT, Workload::Mixed => 8, _ => 6},"concurrency":4,"firstUsePerCase":1,"warmupPerCase":if matches!(args.mode,Mode::Smoke){0}else{2},
         "pressurePerCase":args.workload.pressure(args.mode),"isolatedPerCase":if matches!(args.workload,Workload::Regression){40}else{0},"isolatedThresholdMs":100,"serverTimeoutMs":60000,"clientTimeoutMs":70000,"percentiles":"nearest rank per case; preserve all failures",
         "cache":"filesystem cache uncontrolled; fixture hashing precedes runs; load-only process precedes query process except smoke",
         "boundary":"complete HTTP response; closed-loop workers validate before next request; not saturation",
         "resources":"server CPU user+system; exact kernel RSS is process lifetime including loading, never subtracted",
         "correctness":"own first-use repeat oracle and matched full typed responses; not an independent real-data semantic oracle",
         "acceptance":"local diagnostic only; official 73-case CI and production acceptance unchanged"}});
+    if matches!(args.workload, Workload::Mixed) {
+        report["protocol"]["correctness"] = json!("Full typed repeat and paired comparisons plus independent stored-edge and CallSite checks for fanout, deep traversal and skew");
+    }
     write_json(&args.output.join("protocol.json"), &report)?;
     let result = (|| -> Result<()> {
         let manifest = read_manifest(&args.manifest)?;
         let sources = source_inputs(&args.manifest, &manifest.graphs)?;
-        let cases = match args.workload {
-            Workload::Complex => cases()?,
-            Workload::ComplexWideDistinct => wide_distinct_cases()?,
-            Workload::ComplexDenseDistinct => dense_distinct_cases()?,
-            Workload::Regression => catalog(&manifest)?,
-        };
+        let cases = args.workload.queries(&manifest)?;
+        ensure!(
+            report["protocol"]["cases"] == cases.len(),
+            "Protocol case count changed"
+        );
         report["sourceInputs"] = sources;
         report["manifestSha256"] = json!(file_sha(&args.manifest)?);
         report["catalogSha256"] = json!(sha(&serde_json::to_vec(
@@ -703,13 +727,7 @@ pub fn run(args: &LocalQueryArgs) -> Result<bool> {
     }
     if report.get("timings").is_none() {
         if let Ok(manifest) = read_manifest(&args.manifest) {
-            let catalog = match args.workload {
-                Workload::Complex => cases(),
-                Workload::ComplexWideDistinct => wide_distinct_cases(),
-                Workload::ComplexDenseDistinct => dense_distinct_cases(),
-                Workload::Regression => catalog(&manifest),
-            };
-            if let Ok(cases) = catalog {
+            if let Ok(cases) = args.workload.queries(&manifest) {
                 report["timings"] = json!(summarize(
                     &cases,
                     &report["arms"],
