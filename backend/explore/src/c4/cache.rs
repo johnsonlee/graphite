@@ -19,7 +19,7 @@
 
 use parking_lot::{Condvar, Mutex};
 use serde_json::Value as J;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 enum State<T> {
@@ -239,6 +239,19 @@ impl<T> C4Cache<T> {
             .lock()
             .get(&generation)
             .is_some_and(|e| matches!(&*e.state.lock(), State::Building))
+    }
+
+    /// Only prune entries observed before reading the catalog. A replacement can
+    /// be published and claimed after that read, even while this prune is running.
+    pub(crate) fn prune(&self, live: impl FnOnce() -> HashSet<u64>) {
+        let candidates = self.entries.lock().clone();
+        let live = live();
+        self.entries.lock().retain(|generation, entry| {
+            live.contains(generation)
+                || candidates
+                    .get(generation)
+                    .is_none_or(|old| !Arc::ptr_eq(old, entry))
+        });
     }
 
     /// Keep only the generations in `live`, dropping the rest.

@@ -162,6 +162,16 @@ fn trails(g: &Graph, id: u32, used: &mut Vec<graphite_storage::Edge>) -> u64 {
 #[test]
 #[ignore = "requires verified real64 graphs"]
 fn query_path_mixed_oracle() {
+    check_storage_oracle("oracle.json");
+}
+
+#[test]
+#[ignore = "requires the legacy pilot graphs"]
+fn legacy_mixed_storage_oracle() {
+    check_storage_oracle("pilot/oracle.json");
+}
+
+fn check_storage_oracle(pin: &str) {
     use graphite_storage::node::{NodeKind, TAG_CALL_SITE_NODE, TAG_STRING_CONSTANT};
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -217,8 +227,7 @@ fn query_path_mixed_oracle() {
             .write_all(&serde_json::to_vec_pretty(&expected).unwrap())
             .unwrap();
     } else {
-        let pinned: Json =
-            serde_json::from_slice(&fs::read(dir.join("oracle.json")).unwrap()).unwrap();
+        let pinned: Json = serde_json::from_slice(&fs::read(dir.join(pin)).unwrap()).unwrap();
         assert_eq!(expected, pinned);
     }
 }

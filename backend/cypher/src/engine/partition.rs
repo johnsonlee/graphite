@@ -1058,6 +1058,10 @@ impl PartitionPlan {
                             from,
                             to,
                             label,
+                            parallel: graphite_storage::graph::parallel_index(
+                                targets,
+                                pos as usize,
+                            ),
                             v2,
                         };
                         // The three bindings share one graph: its provenance is
@@ -1814,6 +1818,7 @@ fn sweep_edges(
                         from: id,
                         to: other,
                         label,
+                        parallel: 0,
                         v2,
                     };
                     *ok = if rel_type_matches(types, &probe) {

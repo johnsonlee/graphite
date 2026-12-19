@@ -236,3 +236,113 @@ async fn http_query_panic_returns_500_and_following_query_still_serves_real_resu
     assert_eq!(active(&guard), 0);
     assert_eq!(completed(&guard, Outcome::Success), 1);
 }
+
+#[tokio::test]
+async fn stdio_cancellation_targets_one_worker_and_keeps_its_permit_until_exit() {
+    use crate::mcp::{serve_lines, McpServer};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let guard = Arc::new(CypherGuard::new(2, 60_000));
+    let (entered, mut workers) = tokio::sync::mpsc::unbounded_channel();
+    let api = Router::new().route(
+        "/api/cypher",
+        axum::routing::post({
+            let guard = guard.clone();
+            move || {
+                let permit = acquire(&guard);
+                let entered = entered.clone();
+                async move {
+                    let _ = query_job::run(permit, move |permit| {
+                        let (release, released) = mpsc::channel();
+                        entered.send((permit.cancel.clone(), release)).unwrap();
+                        released.recv_timeout(DEADLOCK_BOUND).unwrap();
+                        permit.cancel.check()
+                    })
+                    .await;
+                    axum::Json(json!({"rows":[]}))
+                }
+            }
+        }),
+    );
+    let server = Arc::new(McpServer::new(api));
+    let (mut client, input) = tokio::io::duplex(8192);
+    let (output, replies) = tokio::io::duplex(8192);
+    let session = tokio::spawn(serve_lines(server.clone(), input, output));
+    let request = |id: Value| {
+        format!(
+            "{}\n",
+            json!({
+                "jsonrpc":"2.0", "id":id, "method":"tools/call",
+                "params":{"name":"cypher","arguments":{"query":"RETURN 1"}}
+            })
+        )
+    };
+    let cancel = |id: Value| {
+        format!(
+            "{}\n",
+            json!({
+                "jsonrpc":"2.0", "method":"notifications/cancelled", "params":{"requestId":id}
+            })
+        )
+    };
+    client
+        .write_all(request(json!(7)).as_bytes())
+        .await
+        .unwrap();
+    let (first, release_first) = tokio::time::timeout(DEADLOCK_BOUND, workers.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    client
+        .write_all(request(json!("7")).as_bytes())
+        .await
+        .unwrap();
+    let (second, release_second) = tokio::time::timeout(DEADLOCK_BOUND, workers.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    // A different session with the same server must never control this session.
+    serve_lines(server, cancel(json!("7")).as_bytes(), tokio::io::sink())
+        .await
+        .unwrap();
+    client
+        .write_all(cancel(json!(99)).as_bytes())
+        .await
+        .unwrap();
+    client.write_all(cancel(json!(7)).as_bytes()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !first.is_cancelled() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the targeted query must observe cancellation before release");
+    assert!(!second.is_cancelled());
+    assert_eq!(active(&guard), 2);
+    assert!(guard.try_acquire(None).is_err());
+    release_first.send(()).unwrap();
+    let replacement = reacquire(&guard).await;
+    assert_eq!(completed(&guard, Outcome::Cancelled), 1);
+    assert!(!second.is_cancelled());
+    release_second.send(()).unwrap();
+    let mut replies = BufReader::new(replies).lines();
+    let line = tokio::time::timeout(DEADLOCK_BOUND, replies.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["id"], "7");
+    assert!(reply["result"]["content"].is_array());
+    assert_eq!(completed(&guard, Outcome::Success), 1);
+    client
+        .write_all(cancel(json!("7")).as_bytes())
+        .await
+        .unwrap();
+    client.shutdown().await.unwrap();
+    session.await.unwrap().unwrap();
+    assert!(replies.next_line().await.unwrap().is_none());
+    drop(replacement);
+    assert_eq!(active(&guard), 0);
+}
