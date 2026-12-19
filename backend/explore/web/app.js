@@ -756,25 +756,25 @@ async function runCypher() {
 
         // Collect node IDs from results
         var nodeRefs = [];
+        function collectNodes(value) {
+            if (Array.isArray(value)) {
+                value.forEach(collectNodes);
+            } else if (value && value.graphId && value.id !== undefined) {
+                nodeRefs.push({ graphId: value.graphId, id: value.id });
+            } else if (value && value.graphId && Array.isArray(value.nodes) && Array.isArray(value.relationships)) {
+                // Cross-graph paths carry separate node and relationship arrays.
+                value.nodes.forEach(collectNodes);
+            }
+        }
         data.rows.forEach(function(row) {
             var graphIds = row.$metadata && row.$metadata.graphIds;
             data.columns.forEach(function(col) {
                 var val = row[col];
-                // Object with .id (node reference)
-                if (typeof val === 'object' && val !== null && val.id !== undefined && val.graphId) {
-                    nodeRefs.push({ graphId: val.graphId, id: val.id });
-                }
                 // A scalar local id is resolvable only when row provenance names one graph.
-                else if (col.endsWith('.id') && typeof val === 'number' && graphIds && graphIds.length === 1) {
+                if (col.endsWith('.id') && typeof val === 'number' && graphIds && graphIds.length === 1) {
                     nodeRefs.push({ graphId: graphIds[0], id: val });
-                }
-                // Path variable (list of nodes/edges)
-                else if (Array.isArray(val)) {
-                    val.forEach(function(item) {
-                        if (typeof item === 'object' && item !== null && item.id !== undefined && item.graphId) {
-                            nodeRefs.push({ graphId: item.graphId, id: item.id });
-                        }
-                    });
+                } else {
+                    collectNodes(val);
                 }
             });
         });
