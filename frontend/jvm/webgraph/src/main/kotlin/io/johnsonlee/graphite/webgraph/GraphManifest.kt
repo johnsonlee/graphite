@@ -55,7 +55,7 @@ object GraphManifest {
     val REQUIRED_FILES: List<String> = REQUIRED_GRAPH_FILES
 
     /** The storage format this reader understands. A manifest naming a later one was written by a newer producer and is refused. */
-    const val CURRENT_STORAGE_FORMAT = 1
+    const val CURRENT_STORAGE_FORMAT = 2
 
     private const val ENTRY_SEPARATOR = "  "
     private const val ENTRY_FIELDS = 3
@@ -82,7 +82,7 @@ object GraphManifest {
     fun write(dir: Path, attributes: Map<String, String> = emptyMap()): Manifest {
         val names = Files.list(dir).use { paths -> paths.filter(Files::isRegularFile).map { it.fileName.toString() }.toList() }
         val entries = names.filter { it != FILE_NAME }.sorted().associateWith { name -> describe(dir.resolve(name)) }
-        val all = linkedMapOf(PRODUCER to producer, STORAGE_FORMAT to CURRENT_STORAGE_FORMAT.toString())
+        val all = linkedMapOf(PRODUCER to producer, STORAGE_FORMAT to if (PARALLEL_FILE in entries) "2" else "1")
         all.putAll(attributes)
         val text = render(all, entries)
         val bytes = text.toByteArray(Charsets.UTF_8)
@@ -112,7 +112,7 @@ object GraphManifest {
                 entries[name] = entry
             }
         }
-        checkFormat(attributes, origin)
+        checkFormat(attributes, origin, entries.containsKey(PARALLEL_FILE))
         val missing = REQUIRED_FILES.filterNot(entries::containsKey)
         if (missing.isNotEmpty()) {
             throw GraphIntegrityException("$origin: does not list ${missing.joinToString()}; it is not the inventory of a complete graph")
@@ -143,12 +143,15 @@ object GraphManifest {
     }
 
     /** A manifest naming a later storage format was written by a newer producer: refused by name rather than misread. */
-    private fun checkFormat(attributes: Map<String, String>, origin: String) {
+    private fun checkFormat(attributes: Map<String, String>, origin: String, hasParallel: Boolean) {
         val format = attributes[STORAGE_FORMAT]?.toIntOrNull() ?: CURRENT_STORAGE_FORMAT
         if (format > CURRENT_STORAGE_FORMAT) {
             throw GraphIntegrityException(
                 "$origin: storage format $format was written by ${attributes[PRODUCER] ?: "an unknown producer"}; " +
                     "this reader supports format $CURRENT_STORAGE_FORMAT")
+        }
+        if ((attributes[STORAGE_FORMAT] == "2") != hasParallel) {
+            throw GraphIntegrityException("$origin: storage format and $PARALLEL_FILE disagree")
         }
     }
 
@@ -206,13 +209,13 @@ object GraphManifest {
         return "$body@$SEAL ${sha256Hex(body.toByteArray(Charsets.UTF_8))}\n"
     }
 
-    internal fun describe(path: Path): Entry {
+    internal fun describe(path: Path, limit: Long = Long.MAX_VALUE): Entry {
         val digest = MessageDigest.getInstance("SHA-256")
         var size = 0L
         Files.newInputStream(path).use { input ->
             val buffer = ByteArray(READ_BUFFER_BYTES)
-            while (true) {
-                val read = input.read(buffer)
+            while (size < limit) {
+                val read = input.read(buffer, 0, minOf(limit - size, buffer.size.toLong()).toInt())
                 if (read < 0) break
                 digest.update(buffer, 0, read)
                 size += read

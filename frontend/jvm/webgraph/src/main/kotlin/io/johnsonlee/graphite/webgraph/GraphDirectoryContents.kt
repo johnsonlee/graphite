@@ -39,7 +39,7 @@ internal class GraphDirectoryContents private constructor(private val entries: M
             "graph.resources", GraphStore.BRANCH_DEFINITIONS_FILE, LABEL_PREFIX_FILE, "graph.strings.identity",
             "graph.types", "graph.declared-keys", "graph.declared-presence", "graph.completeness",
             GraphStore.CALL_SITE_ORDINALS_FILE, GraphStore.CALL_SITE_STRING_INDEX_FILE, CALL_SITE_STRING_CONTENT_IDENTITY_FILE,
-            FOLD_REPORT, "backward.graph", "backward.offsets", "backward.properties"
+            FOLD_REPORT, PARALLEL_FILE, "backward.graph", "backward.offsets", "backward.properties"
         )
 
         private val transpose = setOf("backward.graph", "backward.offsets", BACKWARD_PROPERTIES)
@@ -67,11 +67,19 @@ internal class GraphDirectoryContents private constructor(private val entries: M
                 NodeSerializer.readHeader(it, NodeSerializer.MAGIC_METADATA)
             }
             val manifest = GraphManifest.read(dir)
+            require(PARALLEL_FILE !in entries || manifest?.attributes?.get(GraphManifest.STORAGE_FORMAT) == "2") {
+                "Unowned $PARALLEL_FILE"
+            }
             if (FOLD_REPORT in entries && manifest?.entries?.containsKey(FOLD_REPORT) != true) {
                 // Older CLI builds wrote the report after sealing. Only the producing frontend knows its schema.
                 requireNotNull(reports) { "Unlisted fold report in $dir" }.validatePrevious(dir.resolve(FOLD_REPORT))
             }
-            if (manifest != null) checkSealed(dir, entries, manifest) else checkDerived(dir, entries.keys.intersect(derived), null)
+            if (manifest != null) {
+                checkSealed(dir, entries, manifest)
+            } else {
+                checkDerived(dir, entries.keys.intersect(derived), null)
+                checkLegacySidecars(dir, entries.keys - derived - GraphManifest.REQUIRED_FILES - setOf("", META, CONTAINER, FOLD_REPORT))
+            }
             if (META in entries) {
                 val lines = Files.readAllLines(dir.resolve(CONTAINER))
                 require(lines.firstOrNull() == GraphManifest.HEADER) { "Invalid container manifest in $dir" }
@@ -90,8 +98,9 @@ internal class GraphDirectoryContents private constructor(private val entries: M
             checkDerived(dir, extras, manifest.digest)
             for ((name, entry) in manifest.entries) {
                 require(name in files && name in entries) { "Missing or unknown graph file: $name" }
-                if (name == FOLD_REPORT) {
-                    require(GraphManifest.describe(dir.resolve(name)) == entry) { "Fold report changed in $dir" }
+                if (name !in GraphManifest.REQUIRED_FILES) {
+                    val limit = if (name == GraphStore.BRANCH_DEFINITIONS_FILE) entry.size else Long.MAX_VALUE
+                    require(GraphManifest.describe(dir.resolve(name), limit) == entry) { "Changed $name in $dir" }
                 }
                 if (entries.getValue(name).size != entry.size) {
                     // Re-saving repairs a branch sidecar with trailing bytes. Require its own format header first.
@@ -111,10 +120,11 @@ internal class GraphDirectoryContents private constructor(private val entries: M
             }
             if (NODE_INDEX_FILE in extras) {
                 DataInputStream(Files.newInputStream(dir.resolve(NODE_INDEX_FILE))).use {
-                    NodeSerializer.readHeader(it, NodeSerializer.MAGIC_NODEINDEX)
+                    checkNodeIndex(dir, it)
                 }
             }
             if (GraphStore.CALL_SITE_STRING_INDEX_FILE in extras) {
+                require(Files.size(dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE)) > CALL_SITE_STRING_INDEX_HEADER_BYTES)
                 DataInputStream(Files.newInputStream(dir.resolve(GraphStore.CALL_SITE_STRING_INDEX_FILE))).use {
                     require(it.readInt() == CALL_SITE_STRING_INDEX_MAGIC && it.readInt() == CALL_SITE_STRING_INDEX_VERSION) {
                         "Unrecognized CallSite index in $dir"

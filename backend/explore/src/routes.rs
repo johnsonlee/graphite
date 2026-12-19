@@ -3387,7 +3387,7 @@ mod tests {
             body["cypher"]["pagination"]["maxLimit"],
             MAX_CYPHER_ROW_LIMIT
         );
-        assert_eq!(body["storageFormat"], 1);
+        assert_eq!(body["storageFormat"], 2);
         let graph = &body["graphs"][0];
         assert_eq!(graph["id"], "g");
         assert_eq!(graph["sealed"], true);
