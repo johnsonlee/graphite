@@ -705,6 +705,7 @@ impl Executor {
                         self.tick()?;
                         if let Value::List(l) = ev.eval(expr, &r)? {
                             for item in l.iter() {
+                                self.tick()?;
                                 let mut nr = r.clone();
                                 nr.insert(variable.clone(), item.clone());
                                 out.push(nr);
@@ -3010,6 +3011,7 @@ fn finalize_groups(
         return Ok(out);
     }
     for (_, acc) in groups {
+        ev.context().check_cancelled()?;
         out.push(output.row(ev, acc)?);
     }
     Ok(out)
@@ -3235,6 +3237,8 @@ fn project_filtered(
         let plan = AggPlan::new(items, order, ev.context().dialect())?;
         let mut groups: IndexMap<Vec<Key>, GroupAcc> = IndexMap::new();
         for row in rows {
+            // Ungrouped count(*) evaluates no expression that could poll for us.
+            ev.context().check_cancelled()?;
             accumulate_group(ev, &plan, &mut groups, row)?;
         }
         out = finalize_groups(ev, &plan, items, groups)?;

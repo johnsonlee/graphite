@@ -223,6 +223,8 @@ pub struct Executor {
     /// on the same thread. Monotonic, so it never repeats the way an address can.
     epoch: u64,
     poll: AtomicU64,
+    #[cfg(test)]
+    cancel_at_tick: Option<u64>,
     /// Set when a segment's `max_rows` window, not the query's own LIMIT, cut its rows and
     /// the probe found a row past it; see `Executor::window_cut`.
     window_cut: std::sync::atomic::AtomicBool,
@@ -282,6 +284,8 @@ impl Executor {
             partition: true,
             epoch: EPOCH.fetch_add(1, Ordering::Relaxed),
             poll: AtomicU64::new(0),
+            #[cfg(test)]
+            cancel_at_tick: None,
             window_cut: std::sync::atomic::AtomicBool::new(false),
             first_occurrence_distinct: std::sync::atomic::AtomicBool::new(false),
             declared_failure: std::sync::Mutex::new(None),
@@ -475,6 +479,10 @@ impl Executor {
     pub fn tick(&self) -> CypherResult<()> {
         self.cancel.work_step()?;
         let c = self.poll.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        if self.cancel_at_tick == Some(c) {
+            self.cancel.cancel();
+        }
         if c & 1023 == 0 {
             self.cancel.check()
         } else {
