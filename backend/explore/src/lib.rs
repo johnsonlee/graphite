@@ -11,6 +11,7 @@ pub mod openapi;
 mod query_job;
 pub mod registry;
 pub mod routes;
+mod row_limits;
 pub mod serve;
 pub mod topology;
 pub mod wiring;

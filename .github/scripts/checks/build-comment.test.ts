@@ -8,6 +8,7 @@ const runUrl = 'https://github.com/johnsonlee/graphite/actions/runs/200';
 type Comment = { id: number; body: string; user: { login: string; type: string } };
 type Write = { operation: 'create' | 'update'; body: string; comment_id?: number; issue_number?: number };
 type Options = {
+  coverage?: boolean;
   comments?: Comment[][];
   status?: string;
   attempt?: string;
@@ -26,10 +27,11 @@ function marked(run = 199, attempt = 1): string {
   return `${marker}\n<!-- graphite-build-run:${run}:${attempt}:${head} -->\n## :x: Build Failed`;
 }
 
-function workflowScript(): string {
+function workflowScript(coverage = false): string {
   const workflow = readFileSync(new URL('../../workflows/build.yml', import.meta.url), 'utf8');
-  const step = workflow.split('    - name: Update build status comment on PR\n')[1];
-  assert.ok(step, 'The sticky build-status step must exist');
+  const name = coverage ? 'Comment coverage on PR' : 'Update build status comment on PR';
+  const step = workflow.split(`    - name: ${name}\n`)[1];
+  assert.ok(step, `Missing workflow step: ${name}`);
   const script = step.split('        script: |\n')[1];
   assert.ok(script, 'The step must have an inline github-script body');
   const lines = script.split('\n');
@@ -47,7 +49,10 @@ async function run(options: Options = {}) {
   const infos: string[] = [];
   let paginationCalls = 0;
   let pullReads = 0;
-  const listComments = () => { throw new Error('Must paginate comments rather than read only the first page'); };
+  const listComments = () => {
+    if (options.coverage) return { data: options.comments?.[0] ?? [] };
+    throw new Error('Must paginate comments rather than read only the first page');
+  };
   const github = {
     rest: {
       pulls: {
@@ -95,6 +100,10 @@ async function run(options: Options = {}) {
   const core = { info: (value: string) => infos.push(value), warning: (value: string) => infos.push(value) };
   const require = (name: string) => {
     assert.equal(name, 'fs');
+    if (options.coverage) return {
+      existsSync: (file: string) => file === 'coverage-summary.json',
+      readFileSync: () => JSON.stringify({ modules: [{ module: 'core', covered: 9, total: 10, percent: 90, passed: false }] }),
+    };
     return { readFileSync: (file: string, encoding: string) => {
       assert.equal(file, 'build-output.txt');
       assert.equal(encoding, 'utf8');
@@ -104,7 +113,7 @@ async function run(options: Options = {}) {
   };
   const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as
     new (...args: string[]) => (...args: unknown[]) => Promise<unknown>;
-  await new AsyncFunction('github', 'context', 'core', 'require', 'process', workflowScript())(
+  await new AsyncFunction('github', 'context', 'core', 'require', 'process', workflowScript(options.coverage))(
     github, context, core, require,
     { env: { CI_JOB_STATUS: options.status ?? 'failure', GITHUB_RUN_ATTEMPT: options.attempt ?? '1' } },
   );
@@ -246,4 +255,40 @@ test('legacy log text cannot impersonate newer structured run metadata', async (
   assert.equal(result.writes[0].comment_id, 12);
   assert.ok(result.writes[0].body.startsWith(`${marker}\n<!-- graphite-build-run:200:1:${head} -->\n`));
   assert.ok(result.writes[0].body.includes('CI failed'));
+});
+
+const coverageMarker = '<!-- graphite-coverage:v1 -->';
+const coverageHeading = '## :bar_chart: Test Coverage';
+const oldReport = `${coverageHeading}\n\n| Module | Line Coverage |\n|--------|-------------|\n\n[View full logs](${runUrl})`;
+
+test('coverage leaves reviewers, other bots and quoted reports alone', async () => {
+  const result = await run({ coverage: true, comments: [[
+    comment(1, `> ${coverageHeading}`, 'reviewer', 'User'),
+    comment(2, oldReport, 'other-bot[bot]'),
+    comment(3, `${coverageMarker}\n${oldReport}`, 'github-actions[bot]', 'User'),
+    comment(4, `${marker}\n    ${oldReport}`),
+    comment(5, oldReport.replace(runUrl, 'https://github.com/elsewhere/project/actions/runs/1')),
+  ]] });
+  assert.deepEqual(result.writes.map(w => [w.operation, w.issue_number]), [['create', 179]]);
+  assert.ok(result.writes[0].body.startsWith(`${coverageMarker}\n${coverageHeading}\n`));
+  assert.ok(result.writes[0].body.includes('| core | :red_circle: 90.00% (9/10) |'));
+});
+
+test('coverage migrates a second-page legacy report and reuses its ID on repeat runs', async () => {
+  const first = Array.from({ length: 100 }, (_, id) => comment(id, 'unrelated', 'reviewer', 'User'));
+  let report = comment(123, oldReport);
+  for (let i = 0; i < 2; i++) {
+    const result = await run({ coverage: true, comments: [first, [report]] });
+    assert.deepEqual(result.writes.map(w => [w.operation, w.comment_id]), [['update', 123]]);
+    assert.equal(result.paginationCalls, 1);
+    assert.ok(result.writes[0].body.startsWith(`${coverageMarker}\n${coverageHeading}\n`));
+    report = comment(123, result.writes[0].body);
+  }
+});
+
+test('coverage prefers the marked report to legacy duplicates and unrelated bot comments', async () => {
+  const result = await run({ coverage: true, comments: [[
+    comment(42, oldReport), comment(51, `${coverageMarker}\n${oldReport}`), comment(52, `${coverageMarker}\n${oldReport}`),
+  ]] });
+  assert.deepEqual(result.writes.map(w => w.comment_id), [51]);
 });
