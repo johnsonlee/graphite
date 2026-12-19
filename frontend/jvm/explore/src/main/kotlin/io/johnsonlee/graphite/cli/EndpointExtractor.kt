@@ -15,11 +15,20 @@ internal class EndpointExtractor {
             "org.springframework.web.bind.annotation.PatchMapping"
         )
 
-        return graph.methods(MethodPattern())
-            .flatMap { method ->
+        // A legacy name-only entry is evidence for a method only when it names one descriptor.
+        val mapped = graph.memberAnnotationIndex()?.filterValues { annotations ->
+            annotations.keys.any { it in mappingAnnotations }
+        }?.keys?.mapTo(hashSetOf()) { it.substringBefore('(') }
+        val methods = graph.methods(MethodPattern())
+            .filter { mapped == null || "${it.declaringClass.className}#${it.name}" in mapped }
+            .groupBy { it.declaringClass.className to it.name }
+        return methods.values.asSequence()
+            .flatMap { overloads -> overloads.asSequence().map { it to (overloads.size == 1) } }
+            .flatMap { (method, unique) ->
                 val className = method.declaringClass.className
                 val classAnnotations = graph.memberAnnotations(className, "<class>")
-                val memberAnnotations = graph.memberAnnotations(className, method.name)
+                val exact = graph.memberAnnotations(className, method.name + method.descriptor)
+                val memberAnnotations = if (unique) graph.memberAnnotations(className, method.name) + exact else exact
                 val classBasePaths = extractPaths(classAnnotations["org.springframework.web.bind.annotation.RequestMapping"])
                 val mappingEntries = memberAnnotations
                     .filterKeys { it in mappingAnnotations }

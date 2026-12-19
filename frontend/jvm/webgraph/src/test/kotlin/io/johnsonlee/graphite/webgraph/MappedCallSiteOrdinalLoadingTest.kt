@@ -31,6 +31,27 @@ class MappedCallSiteOrdinalLoadingTest {
     private val nodes: List<Node> = listOf(integer, text, ordinary, derived, unknown)
 
     @Test
+    fun `first CallSite read uses the ordinal generation opened by each reader`() {
+        for ((before, after) in listOf(3 to 8, null to 8, 3 to null)) {
+            withStored(listOf(integer, call(7, before))) { dir ->
+                (GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph).use { original ->
+                    val replacement = DefaultGraph.Builder().apply {
+                        addNode(integer)
+                        addNode(call(7, after))
+                    }.build()
+                    GraphStore.save(replacement, dir)
+                    (GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph).use { current ->
+                        assertFalse(original.isCallSiteOrdinalsInitialized())
+                        assertFalse(current.isCallSiteOrdinalsInitialized())
+                        assertEquals(before, (original.node(ordinary.id) as CallSiteNode).ordinal)
+                        assertEquals(after, (current.node(ordinary.id) as CallSiteNode).ordinal)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun `non CallSite reads typed scans and queries do not initialize ordinal sidecar`() = withStored(nodes) { dir ->
         assertTrue(Files.exists(dir.resolve(GraphStore.CALL_SITE_ORDINALS_FILE)))
         (GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph).use { mapped ->

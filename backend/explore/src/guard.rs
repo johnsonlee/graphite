@@ -233,6 +233,12 @@ impl CypherGuard {
     }
 }
 
+/// JSON Schema integers include numbers such as 2.0.
+pub(crate) fn json_integer(n: &serde_json::Number) -> Option<i64> {
+    n.as_i64()
+        .or_else(|| n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64))
+}
+
 /// Clamp a row limit into `0..=MAX_CYPHER_ROW_LIMIT`.
 pub fn bounded_row_limit(raw: Option<&str>) -> i64 {
     bounded_limit(raw, DEFAULT_CYPHER_ROW_LIMIT, MAX_CYPHER_ROW_LIMIT)

@@ -178,8 +178,12 @@ private final class FactVisitor: SyntaxVisitor {
             return .null
         }
         if let prefixed = expression.as(PrefixOperatorExprSyntax.self), prefixed.operator.text == "-" {
+            // The magnitude of Int64.min cannot be parsed as a positive Int64.
+            if let integer = prefixed.expression.as(IntegerLiteralExprSyntax.self) {
+                return parseInteger(integer.literal.text, negative: true).map(Literal.int)
+            }
             switch literal(of: prefixed.expression) {
-            case .int(let value)?: return .int(-value)
+            case .int(let value)? where value != .min: return .int(-value)
             case .double(let value)?: return .double(-value)
             default: return nil
             }
@@ -233,12 +237,13 @@ private final class FactVisitor: SyntaxVisitor {
         return result
     }
 
-    static func parseInteger(_ text: String) -> Int64? {
+    static func parseInteger(_ text: String, negative: Bool = false) -> Int64? {
+        let sign = negative ? "-" : ""
         let digits = text.replacingOccurrences(of: "_", with: "")
-        if digits.hasPrefix("0x") { return Int64(digits.dropFirst(2), radix: 16) }
-        if digits.hasPrefix("0o") { return Int64(digits.dropFirst(2), radix: 8) }
-        if digits.hasPrefix("0b") { return Int64(digits.dropFirst(2), radix: 2) }
-        return Int64(digits)
+        if digits.hasPrefix("0x") { return Int64(sign + digits.dropFirst(2), radix: 16) }
+        if digits.hasPrefix("0o") { return Int64(sign + digits.dropFirst(2), radix: 8) }
+        if digits.hasPrefix("0b") { return Int64(sign + digits.dropFirst(2), radix: 2) }
+        return Int64(sign + digits)
     }
 
     // MARK: Attributes

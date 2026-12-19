@@ -155,10 +155,7 @@ class BuildCommand : Callable<Int> {
                     "see the warnings above for the nearest calls and fix the rule or drop it")
         } else {
             System.err.println("Saving to: $output")
-            GraphStore.save(graph, output, prepareCallSiteStringIndex = true)
-            // A report describes this build only; remove one left by an earlier build without rules.
-            val reportFile = output.resolve(FoldConfig.REPORT_FILE)
-            if (report != null) Files.writeString(reportFile, FoldConfig.render(report)) else Files.deleteIfExists(reportFile)
+            GraphStore.saveBuild(graph, output, FoldConfig.Reports(report))
             System.err.println("Done.")
             0
         }
