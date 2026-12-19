@@ -30,6 +30,10 @@ struct Rule<'a> {
     reason: &'a str,
 }
 
+// #247. The reviewed policy tree and that tree plus the lossless persistence change.
+const LEGACY_247: &str = "29249fd7f37ee3018b818fd23b930c6b8485a0a37c06ec2febd987d93de3c89d";
+const LOSSLESS_247: &str = "fdfc827ce9ef4f6c470cb84093d5bbc99ef7e6f7cf1b2d9a262184b21aedf46c";
+
 // No wildcards, external policy file, environment setting or CLI override.
 // Land reviewed literal entries in the trusted base first, then rerun the
 // feature comparison. Product identities exclude only the exact trusted policy
@@ -529,6 +533,36 @@ const RULES: &[Rule<'static>] = &[
         base_response_sha256: "8931dd2e91cc80779b6aaf0ab3fc8d9b800d51e55e5a585eb2a20b7a56e7a870",
         head_response_sha256: "448d1bad5acc64dfd5859735c6914ab3b3062a66fb7eba453b1b831e3d3647e7",
         reason: "PR #229: each build numbers its nodes from 1; the same 200 nodes of the same two graphs, fixture-android-00's ids unchanged and every fixture-android-01 id 360266 lower, the id range fixture-android-00 used of the base's shared counter",
+    },
+    Rule {
+        base_product_identity: LEGACY_247,
+        head_product_identity: LOSSLESS_247,
+        case_id: "schema-relationship-histogram",
+        base_query_sha256: "f3363bdea15a4ac2e7e892cd232e97aba7d1bd755f8bd6373bf06cbce776e46a",
+        head_query_sha256: "f3363bdea15a4ac2e7e892cd232e97aba7d1bd755f8bd6373bf06cbce776e46a",
+        base_response_sha256: "b989ecf27a50d74f82af0b16739dbdc613823db7a7ddb2f9dc7fe7f3df4c1557",
+        head_response_sha256: "96ba85df51fb2fd8dd40b5ea4778467b1e476d158a5d377898d9d4202102d9c3",
+        reason: "#247. The top 40 relationship groups reflect all distinct source edges across the same 64 shards, including 30,275 more LocalVariable to CallSiteNode DATAFLOW relationships",
+    },
+    Rule {
+        base_product_identity: LEGACY_247,
+        head_product_identity: LOSSLESS_247,
+        case_id: "shape-incoming",
+        base_query_sha256: "7fa551be7b95270423109861b0cb77b358417bc9cd734eaaf13006d64604a40d",
+        head_query_sha256: "7fa551be7b95270423109861b0cb77b358417bc9cd734eaaf13006d64604a40d",
+        base_response_sha256: "98b0c96c63849091b5dd0f2399d3a931bfa05fbbe787629041c42e90eb8b22f1",
+        head_response_sha256: "318ce11b29486b4e84365b1a409d102b7b7d5b94e8b29204ebe27c05999c0d13",
+        reason: "#247. The incoming prefix gains second relationships for 172 to 191, 237 to 239 and 252 to 286 in fixture-android-00, displacing the last three rows",
+    },
+    Rule {
+        base_product_identity: LEGACY_247,
+        head_product_identity: LOSSLESS_247,
+        case_id: "shape-count-traversal",
+        base_query_sha256: "0c0eb528ce456f3b8a996edfec5f51ada004216adf66e0261d67696a81ec6801",
+        head_query_sha256: "0c0eb528ce456f3b8a996edfec5f51ada004216adf66e0261d67696a81ec6801",
+        base_response_sha256: "1fd1901075bd8b865cbbb9da03147a619373f9ade33c574c301cf03f239878a7",
+        head_response_sha256: "0a21df043162dfaf0aeaa5cf5077ddc244e91aced300139063a718221f11f6e8",
+        reason: "#247. The 64 source graphs have 21,081,153 endpoint pairs and 21,346,705 distinct relationships",
     },
 ];
 
@@ -1435,7 +1469,7 @@ mod pr229_approval {
         ),
     ];
 
-    fn observations() -> Vec<Observation> {
+    pub(super) fn observations() -> Vec<Observation> {
         PR229_OBSERVATIONS
             .iter()
             .map(|&(case, base_query, head_query, base, head)| Observation {
@@ -1588,6 +1622,77 @@ mod pr229_approval {
                     "{case}: No compiled-in transition approves this directed source and case difference"
                 )]
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod parallel_edge_approval {
+    use super::*;
+
+    // All 73 base queries and complete typed responses match the #229 head fixture.
+    fn observations() -> Vec<Observation> {
+        let mut cases = super::pr229_approval::observations();
+        for case in &mut cases {
+            case.base_query_sha256.clone_from(&case.head_query_sha256);
+            case.base_response_sha256
+                .clone_from(&case.head_response_sha256);
+            case.head_response_sha256 = match case.case_id.as_str() {
+                "schema-relationship-histogram" => {
+                    "96ba85df51fb2fd8dd40b5ea4778467b1e476d158a5d377898d9d4202102d9c3"
+                }
+                "shape-incoming" => {
+                    "318ce11b29486b4e84365b1a409d102b7b7d5b94e8b29204ebe27c05999c0d13"
+                }
+                "shape-count-traversal" => {
+                    "0a21df043162dfaf0aeaa5cf5077ddc244e91aced300139063a718221f11f6e8"
+                }
+                _ => continue,
+            }
+            .into();
+        }
+        cases
+    }
+
+    #[test]
+    fn only_three_exact_differences_in_the_reviewed_direction() {
+        let cases = observations();
+        let result = evaluate(LEGACY_247, LOSSLESS_247, &cases);
+        assert_eq!(result["approved"], true, "{result}");
+        let rows = result["cases"].as_array().unwrap();
+        assert_eq!(rows.len(), 73);
+        assert_eq!(rows.iter().filter(|r| r["exact"] == true).count(), 70);
+        for (base, head) in [
+            (LOSSLESS_247, LEGACY_247),
+            (LEGACY_247, LEGACY_247),
+            (LOSSLESS_247, LOSSLESS_247),
+        ] {
+            assert_eq!(evaluate(base, head, &cases)["approved"], false);
+        }
+    }
+
+    #[test]
+    fn reject_missing_reverted_or_mutated_transitions_and_unrelated_changes() {
+        let denied = |cases: &[Observation]| {
+            assert_eq!(evaluate(LEGACY_247, LOSSLESS_247, cases)["approved"], false)
+        };
+        for i in [36, 52, 61] {
+            let mut cases = observations();
+            let mut saved = cases.remove(i);
+            denied(&cases);
+            saved
+                .head_response_sha256
+                .clone_from(&saved.base_response_sha256);
+            cases.push(saved);
+            denied(&cases);
+            let mut changed = observations();
+            changed[i].head_query_sha256 = "a".repeat(64);
+            denied(&changed);
+        }
+        for i in 0..73 {
+            let mut changed = observations();
+            changed[i].head_response_sha256 = "f".repeat(64);
+            denied(&changed);
         }
     }
 }
