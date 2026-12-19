@@ -485,45 +485,48 @@ val graph = GraphStore.load(dir, GraphStore.LoadMode.MAPPED)  // always mmap
 
 ```kotlin
 graph.resources.list("**/*.xml").forEach { entry ->
-    println(entry.path)  // e.g., "config/application.yml"
+    println(entry.path)  // e.g., "config/application.xml"
 }
 ```
 
 ### 使用 Cypher 查询资源
 
-资源也会被索引到图中，因此可以通过 Cypher 查询，并与调用点交叉关联：
+**JVM。** JVM 前端索引资源文件并将它们关联到调用点，不会从文件内容生成
+`ResourceValue` 节点。例如，将 `application.properties` 打包到 JAR 根目录，
+通过 `ClassLoader.getResourceAsStream` 和 `Properties.load` 加载它。
+下面的查询可以找到随后与该文件关联的 `getProperty` 调用。
 
 ```cypher
-// Structured resource values
-MATCH (r:ResourceValue {key: "feature.mode"})
-RETURN r.path, r.value
-
-// Nested JSON / XML values
-MATCH (r:ResourceValue)
-WHERE r.key IN ["feature.enabled", "service.endpoint", "service.@enabled"]
-RETURN r.path, r.key, r.value
-
-// Which call sites read a specific key
-MATCH (r:ResourceValue {key: "feature.mode"})-[:RESOURCE_LOOKUP]->(cs:CallSiteNode)
-RETURN cs.caller_signature, cs.callee_signature
-
-// Resource files opened by code
-MATCH (f:ResourceFile)-[e:RESOURCE_OPEN|RESOURCE_LOAD|RESOURCE_BUNDLE_CANDIDATE]->(cs:CallSiteNode)
-RETURN f.path, e.kind, cs.caller_signature, cs.callee_signature
+MATCH (f:ResourceFile {path: "application.properties"})-[e:RESOURCE_LOOKUP]->(cs:CallSite)
+RETURN f.path AS path, type(e) AS relation, cs.callee_name AS method
 ```
 
-资源关系以专用边类型表示：
+这条边只标识关联的文件，无法确定读取了哪个键或其值。
+
+**Apple。** 用 [`--resource-bundle`](docs/ios-app-build.md#inventory-a-selected-built-applications-resources)
+指定已构建的 `.app` 或 `.appex`。Apple 前端会为支持的 `Info.plist` 条目和本地化
+`.strings` 条目生成 `ResourceValue` 节点。如果字符串表中包含 `"welcome" = "Hello";`，
+下面的查询会返回带有包标识符的路径和 `Hello`。
+
+```cypher
+MATCH (r:ResourceValue {key: "welcome"})
+RETURN r.path AS path, r.value AS value
+```
+
+资源清单不会推断代码中的查找关系。文件节点与值节点共享路径，当前模式中没有
+`RESOURCE_CONTAINS` 关系。
+
+JVM 前端可通过以下关系将 `ResourceFile` 关联到 `CallSite`。
 
 | 类型 | 含义 |
 |------|------|
-| `RESOURCE_CONTAINS` | `ResourceFile -> ResourceValue` |
-| `RESOURCE_OPEN` | 代码直接打开的资源文件 |
-| `RESOURCE_LOAD` | 由解析器或资源包加载的资源内容 |
-| `RESOURCE_BUNDLE_CANDIDATE` | `ResourceBundle.getBundle(...)` 的候选资源解析 |
-| `RESOURCE_LOOKUP` | 具体的键值查找（`getProperty`、`getString`、`getObject`） |
-| `RESOURCE_KEYS` | 键枚举（`getKeys`） |
+| `RESOURCE_OPEN` | 代码打开文件 |
+| `RESOURCE_LOAD` | 解析器或资源包加载文件 |
+| `RESOURCE_BUNDLE_CANDIDATE` | `ResourceBundle.getBundle(...)` 的候选文件 |
+| `RESOURCE_LOOKUP` | 与 `getProperty`、`getString` 或 `getObject` 关联的文件 |
+| `RESOURCE_KEYS` | 与 `getKeys` 关联的文件 |
 
-目前，资源路径索引覆盖：
+JVM 前端会为以下资源建立路径索引。
 
 - `.properties`
 - `.yml` / `.yaml`

@@ -758,46 +758,50 @@ val graph = GraphStore.load(dir, GraphStore.LoadMode.MAPPED)  // always mmap
 
 ```kotlin
 graph.resources.list("**/*.xml").forEach { entry ->
-    println(entry.path)  // e.g., "config/application.yml"
+    println(entry.path)  // e.g., "config/application.xml"
 }
 ```
 
 ### Query Resources With Cypher
 
-Resources are also indexed into the graph, so you can query them with Cypher and
-cross-reference them with call sites:
+**JVM.** The JVM frontend indexes resource files and links them to call sites.
+It does not turn file contents into `ResourceValue` nodes. For example, package
+`application.properties` at the root of a JAR and load it with
+`ClassLoader.getResourceAsStream` and `Properties.load`. To find a subsequent
+`getProperty` call linked to that file, run this query.
 
 ```cypher
-// Structured resource values
-MATCH (r:ResourceValue {key: "feature.mode"})
-RETURN r.path, r.value
-
-// Nested JSON / XML values
-MATCH (r:ResourceValue)
-WHERE r.key IN ["feature.enabled", "service.endpoint", "service.@enabled"]
-RETURN r.path, r.key, r.value
-
-// Which call sites read a specific key
-MATCH (r:ResourceValue {key: "feature.mode"})-[:RESOURCE_LOOKUP]->(cs:CallSiteNode)
-RETURN cs.caller_signature, cs.callee_signature
-
-// Resource files opened by code
-MATCH (f:ResourceFile)-[e:RESOURCE_OPEN|RESOURCE_LOAD|RESOURCE_BUNDLE_CANDIDATE]->(cs:CallSiteNode)
-RETURN f.path, e.kind, cs.caller_signature, cs.callee_signature
+MATCH (f:ResourceFile {path: "application.properties"})-[e:RESOURCE_LOOKUP]->(cs:CallSite)
+RETURN f.path AS path, type(e) AS relation, cs.callee_name AS method
 ```
 
-Resource relationships are exposed as dedicated edge types:
+The link identifies the file. It cannot tell you which key was read or its value.
+
+**Apple.** Pass a built `.app` or `.appex` to [`--resource-bundle`](docs/ios-app-build.md#inventory-a-selected-built-applications-resources).
+The Apple frontend emits `ResourceValue` nodes for supported `Info.plist` entries
+and localized `.strings` entries. For a table containing `"welcome" = "Hello";`,
+the query below returns the bundle-qualified path and `Hello`.
+
+```cypher
+MATCH (r:ResourceValue {key: "welcome"})
+RETURN r.path AS path, r.value AS value
+```
+
+The inventory does not infer code lookups. File and value nodes share a path.
+The current schema has no `RESOURCE_CONTAINS` relationship.
+
+The JVM frontend can link a `ResourceFile` to a `CallSite` with these relationships.
 
 | Type | Meaning |
 |------|---------|
-| `RESOURCE_CONTAINS` | `ResourceFile -> ResourceValue` |
-| `RESOURCE_OPEN` | Resource file opened directly by code |
-| `RESOURCE_LOAD` | Resource content loaded by parsers/bundles |
-| `RESOURCE_BUNDLE_CANDIDATE` | `ResourceBundle.getBundle(...)` candidate resolution |
-| `RESOURCE_LOOKUP` | Concrete key/value lookup (`getProperty`, `getString`, `getObject`) |
-| `RESOURCE_KEYS` | Key enumeration (`getKeys`) |
+| `RESOURCE_OPEN` | Code opens the file |
+| `RESOURCE_LOAD` | A parser or bundle loads the file |
+| `RESOURCE_BUNDLE_CANDIDATE` | Candidate for `ResourceBundle.getBundle(...)` |
+| `RESOURCE_LOOKUP` | File associated with `getProperty`, `getString` or `getObject` |
+| `RESOURCE_KEYS` | File associated with `getKeys` |
 
-Resource path indexing currently covers:
+The JVM frontend indexes paths for these resources.
+
 - `.properties`
 - `.yml` / `.yaml`
 - Java properties XML (`Properties.loadFromXML`)
