@@ -1411,6 +1411,14 @@ graphs in `$metadata.graphIds`. To preserve independent per-graph execution, exp
 send `"mode":"fanout"`; only this mode accepts `perGraphLimit` and
 `includeGraphRows`. In both modes, `limit` caps the total response row count.
 
+Fanout reserves `graphId` for the source graph. If a query runs on any graph,
+an explicit `graphId` output column in any branch returns HTTP 400. Use an alias
+such as `AS businessId`. The same rule applies when `RETURN *` expands to include
+`graphId`, even with Cypher `LIMIT 0`. An empty input such as
+`UNWIND [] AS graphId RETURN *` expands to no columns and returns HTTP 200.
+A request with `limit: 0` or `allGraphs: true` on an empty registry executes
+no graphs and returns HTTP 200 with no rows.
+
 The MCP tools follow the same rule: omitting `graph_id` queries all graphs;
 providing `graph_id` selects exactly one graph. The exceptions are `node`,
 `outgoing` and `incoming`, whose node IDs are local to a graph: they require

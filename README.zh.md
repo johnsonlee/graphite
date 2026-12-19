@@ -893,6 +893,8 @@ curl -X POST http://localhost:8080/api/cypher/graphs \
 
 默认模式为 `cross-graph`：模式匹配、连接、过滤和聚合会在所选图的并集上统一执行一次。每行都会在 `$metadata.graphIds` 中报告所有参与该行结果的图。若要保持各图独立执行，请显式传入 `"mode":"fanout"`；只有该模式接受 `perGraphLimit` 和 `includeGraphRows`。在两种模式下，`limit` 都限制响应的总行数。
 
+在 `fanout` 模式下，`graphId` 用于标识来源图。只要实际查询了图，任一分支显式输出 `graphId` 列都会返回 HTTP 400。请改用 `AS businessId` 等别名。若 `RETURN *` 展开后包含 `graphId`，即使 Cypher 指定了 `LIMIT 0`，也会返回 HTTP 400。对于 `UNWIND [] AS graphId RETURN *` 这样的空输入，通配符不会展开出任何列，服务返回 HTTP 200。若请求指定 `limit: 0`，或在未加载任何图时指定 `allGraphs: true`，则不会执行查询，服务返回 HTTP 200 和空行列表。
+
 MCP 工具遵循相同规则：省略 `graph_id` 时查询所有图；提供 `graph_id` 时仅选择一个图。例外是 `node`、`outgoing` 和 `incoming`：它们的节点 ID 仅在单个图内有效，因此必须提供 `graph_id`。`cypher` 工具还可以通过 `graphs: ["orders", "billing"]` 指定子集，或使用 `all_graphs: true`，并搭配 `mode: "cross-graph"` 或 `mode: "fanout"`。
 
 LLM 可以使用 openapi、graphs、cypher、resources、resource、endpoints、c4 和 annotations 等工具。节点、调用点和方法的发现通过 `cypher` 工具完成。

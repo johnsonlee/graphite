@@ -443,6 +443,15 @@ impl Executor {
                     }
                     if acc.columns.is_empty() {
                         acc.columns = r.columns;
+                    } else if self.collect_union_columns
+                        && seed.is_none()
+                        && acc.columns != r.columns
+                    {
+                        for name in r.columns {
+                            if !acc.columns.contains(&name) {
+                                acc.columns.push(name);
+                            }
+                        }
                     }
                 }
             }

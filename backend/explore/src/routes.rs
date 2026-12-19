@@ -2526,6 +2526,7 @@ async fn run_fanout(
             let ex = Executor::single(l.id.as_str(), l.graph.clone())
                 .with_dialect(dialect)
                 .with_cancel(permit.cancel.clone())
+                .with_union_columns()
                 .with_probe();
             let take = per_graph.min(remaining).max(0) as usize;
             let r = ex.execute(&query, Some(take))?;
@@ -2533,6 +2534,11 @@ async fn run_fanout(
             more |= r.more;
             total_value += r.rows.len() + usize::from(r.more);
             for c in &r.columns {
+                if c == "graphId" {
+                    return Ok(cypher_request_error(
+                        "Fanout reserves 'graphId' for the source graph. Use a different projection alias.",
+                    ));
+                }
                 if !columns.contains(c) {
                     columns.push(c.clone());
                 }
@@ -2545,12 +2551,10 @@ async fn run_fanout(
                     let mut obj = Map::new();
                     obj.insert("graphId".into(), J::String(l.id.clone()));
                     for c in &r.columns {
-                        obj.insert(
-                            c.clone(),
-                            row.get(c).map(|v| materialize(v, &ex)).unwrap_or(J::Null),
-                        );
+                        if let Some(value) = row.get(c) {
+                            obj.insert(c.clone(), materialize(value, &ex));
+                        }
                     }
-                    obj.insert("graphId".into(), J::String(l.id.clone()));
                     J::Object(obj)
                 })
                 .collect();
@@ -3098,6 +3102,155 @@ mod tests {
             }})
         });
         assert_eq!(body["results"], json!(expected));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    async fn fanout_response(app: &Router, body: J) -> (StatusCode, J) {
+        use tower::ServiceExt;
+        let request = axum::http::Request::post("/api/cypher/graphs")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn fanout_checks_every_union_projection_even_without_values() {
+        let (app, state, dir) = service_fixture();
+        state.registry.load("h", &dir, None).unwrap();
+        for grouped in [false, true] {
+            for query in [
+                "RETURN 1 AS a UNION ALL RETURN 2 AS graphId",
+                "RETURN 1 AS a UNION RETURN null AS graphId",
+                "RETURN 1 AS a LIMIT 0 UNION ALL RETURN 2 AS graphId",
+                "RETURN 1 AS a UNION ALL RETURN 2 AS graphId LIMIT 0",
+                "RETURN 1 AS a UNION ALL RETURN 2 AS graphId UNION ALL RETURN 3 AS a",
+            ] {
+                for dialect in ["graphite", "opencypher-m23"] {
+                    let (status, body) = fanout_response(
+                        &app,
+                        json!({"graphs":["g","h"],"mode":"fanout",
+                        "query":query,"dialect":dialect,"includeGraphRows":grouped}),
+                    )
+                    .await;
+                    assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+                    let reason = if dialect == "graphite" {
+                        "graphId"
+                    } else {
+                        "same column names"
+                    };
+                    assert!(body["error"].as_str().unwrap().contains(reason), "{body}");
+                    assert!(body.get("rows").is_none() && body.get("graphs").is_none());
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fanout_keeps_safe_branch_aliases_and_renamed_bindings() {
+        let (app, state, dir) = service_fixture();
+        state.registry.load("h", &dir, None).unwrap();
+        for grouped in [false, true] {
+            for op in ["UNION", "UNION ALL"] {
+                let query =
+                    format!("RETURN 1 AS a {op} WITH 2 AS graphId RETURN graphId AS businessId");
+                let (status, body) = fanout_response(
+                    &app,
+                    json!({"graphs":["g","h"],"mode":"fanout",
+                    "query":query,"includeGraphRows":grouped}),
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                assert_eq!(body["columns"], json!(["graphId", "a", "businessId"]));
+                let mut rows = Vec::new();
+                for (i, id) in ["g", "h"].iter().enumerate() {
+                    let page = [
+                        json!({"graphId":id,"a":1}),
+                        json!({"graphId":id,"businessId":2}),
+                    ];
+                    assert_eq!(body["graphs"][i]["columns"], json!(["a", "businessId"]));
+                    if grouped {
+                        assert_eq!(body["graphs"][i]["rows"], json!(page));
+                    } else {
+                        assert!(body["graphs"][i].get("rows").is_none());
+                    }
+                    rows.extend(page);
+                }
+                assert_eq!(body["rows"], json!(rows));
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fanout_with_no_executed_graphs_returns_no_user_rows() {
+        let (app, _state, dir) = service_fixture();
+        let (empty, _) = metrics_app();
+        for (router, limit, count) in [(&app, 0, 1), (&empty, 10, 0)] {
+            let (status, body) = fanout_response(
+                router,
+                json!({"allGraphs":true,"mode":"fanout",
+                "limit":limit,"query":"RETURN 1 AS graphId","includeGraphRows":true}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["graphCount"], count);
+            assert_eq!(body["queriedGraphCount"], 0);
+            assert_eq!(body["rowCount"], 0);
+            assert_eq!(body["rows"], json!([]));
+            assert_eq!(body["graphs"], json!([]));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fanout_reserves_graph_id_only_for_provenance() {
+        use tower::ServiceExt;
+
+        let (app, state, dir) = service_fixture();
+        state.registry.load("h", &dir, None).unwrap();
+        for (query, include_rows) in [
+            ("RETURN 'business-value' AS graphId", true),
+            ("RETURN null AS `graphId`", false),
+            ("RETURN 1 AS graphId LIMIT 0", true),
+            ("RETURN 'business-value' AS businessId", true),
+        ] {
+            let request = axum::http::Request::post("/api/cypher/graphs")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({
+                    "graphs":["g","h"], "mode":"fanout", "includeGraphRows":include_rows, "query":query
+                }).to_string())).unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: J = serde_json::from_slice(&bytes).unwrap();
+            if query.contains("businessId") {
+                assert_eq!(status, StatusCode::OK, "{body}");
+                assert_eq!(body["columns"], json!(["graphId", "businessId"]));
+                let rows =
+                    ["g", "h"].map(|id| json!({"graphId":id, "businessId":"business-value"}));
+                assert_eq!(body["rows"], json!(rows));
+                for (i, row) in rows.iter().enumerate() {
+                    assert_eq!(body["graphs"][i]["rows"], json!([row]));
+                }
+            } else {
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+                assert_eq!(body["code"], "cypher_query_failed");
+                assert!(body["error"].as_str().unwrap().contains("graphId"));
+                assert!(body.get("rows").is_none() && body.get("graphs").is_none());
+            }
+        }
+        let (status, body) = get_json(&app, "/api/cypher?query=RETURN%207%20AS%20graphId").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["rows"][0]["graphId"], 7);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
