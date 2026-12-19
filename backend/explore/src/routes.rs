@@ -1793,11 +1793,8 @@ async fn all_c4(State(s): St, Query(q): Query<Params>, headers: HeaderMap) -> Re
 struct BodyFields(Option<Map<String, J>>);
 
 impl BodyFields {
-    fn parse(text: &str) -> Self {
-        match serde_json::from_str::<J>(text) {
-            Ok(J::Object(fields)) => Self(Some(fields)),
-            _ => Self(None),
-        }
+    fn parse(text: &str) -> serde_json::Result<Self> {
+        crate::row_limits::http(text).map(Self)
     }
 
     /// A request that has no body to read: only the query string speaks.
@@ -2056,7 +2053,10 @@ async fn cypher_one(
     Query(q): Query<Params>,
     body: String,
 ) -> Response {
-    let body = BodyFields::parse(&body);
+    let body = match BodyFields::parse(&body) {
+        Ok(body) => body,
+        Err(_) => return cypher_request_error("Invalid JSON field in Cypher request"),
+    };
     let dialect = match read_dialect(&body, &q) {
         Ok(d) => d,
         Err(r) => return r,
@@ -2074,7 +2074,10 @@ async fn cypher_one(
         Ok(t) => t,
         Err(r) => return r,
     };
-    let limit = bounded_row_limit(q.get("limit").map(|s| s.as_str()));
+    let limit = match read_row_limit(&body, &q, "limit", DEFAULT_CYPHER_ROW_LIMIT) {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
     let offset = match read_offset(&body, &q) {
         Ok(o) => o,
         Err(r) => return r,
@@ -2094,7 +2097,10 @@ async fn cypher_one(
 }
 
 async fn cypher_all(State(s): St, Query(q): Query<Params>, body: String) -> Response {
-    let body = BodyFields::parse(&body);
+    let body = match BodyFields::parse(&body) {
+        Ok(body) => body,
+        Err(_) => return cypher_request_error("Invalid JSON field in Cypher request"),
+    };
     let dialect = match read_dialect(&body, &q) {
         Ok(d) => d,
         Err(r) => return r,
@@ -2109,7 +2115,10 @@ async fn cypher_all(State(s): St, Query(q): Query<Params>, body: String) -> Resp
     };
     let sources = s.registry.acquire_all_sources();
     let count = sources.len();
-    let limit = bounded_row_limit(q.get("limit").map(|s| s.as_str()));
+    let limit = match read_row_limit(&body, &q, "limit", DEFAULT_CYPHER_ROW_LIMIT) {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
     let offset = match read_offset(&body, &q) {
         Ok(o) => o,
         Err(r) => return r,
@@ -2129,7 +2138,10 @@ async fn cypher_all(State(s): St, Query(q): Query<Params>, body: String) -> Resp
 }
 
 async fn cypher_graphs(State(s): St, Query(q): Query<Params>, body: String) -> Response {
-    let body = BodyFields::parse(&body);
+    let body = match BodyFields::parse(&body) {
+        Ok(body) => body,
+        Err(_) => return cypher_request_error("Invalid JSON field in Cypher request"),
+    };
     let dialect = match read_dialect(&body, &q) {
         Ok(d) => d,
         Err(r) => return r,
@@ -2208,12 +2220,10 @@ async fn cypher_graphs(State(s): St, Query(q): Query<Params>, body: String) -> R
         Ok(t) => t,
         Err(r) => return r,
     };
-    let limit = bounded_row_limit(
-        obj.and_then(|o| o.get("limit"))
-            .map(|v| v.to_string())
-            .as_deref()
-            .or(q.get("limit").map(|s| s.as_str())),
-    );
+    let limit = match read_row_limit(&body, &q, "limit", DEFAULT_CYPHER_ROW_LIMIT) {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
     let graph_ids: Vec<String> = leases.iter().map(|l| l.id.clone()).collect();
     if !fanout {
         if obj.and_then(|o| o.get("perGraphLimit")).is_some() || q.contains_key("perGraphLimit") {
@@ -2252,12 +2262,15 @@ async fn cypher_graphs(State(s): St, Query(q): Query<Params>, body: String) -> R
     if obj.and_then(|o| o.get("offset")).is_some() || q.contains_key("offset") {
         return cypher_request_error("offset is only valid in cross-graph mode");
     }
-    let per_graph = obj
-        .and_then(|o| o.get("perGraphLimit"))
-        .and_then(|v| v.as_i64())
-        .or_else(|| q.get("perGraphLimit").and_then(|s| s.parse().ok()))
-        .unwrap_or_else(|| default_per_graph_limit(leases.len(), limit))
-        .clamp(0, MAX_CYPHER_ROW_LIMIT);
+    let per_graph = match read_row_limit(
+        &body,
+        &q,
+        "perGraphLimit",
+        default_per_graph_limit(leases.len(), limit),
+    ) {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
     let include_rows = obj
         .and_then(|o| o.get("includeGraphRows"))
         .map(json_truthy)
@@ -2438,6 +2451,26 @@ fn drop_leading_rows(result: &mut graphite_cypher::engine::QueryResult, offset: 
     }
     let n = offset.min(result.rows.len());
     result.rows.drain(..n);
+}
+
+/// Only omitted limits use the quota. Invalid counts must never expand a request.
+#[allow(clippy::result_large_err)]
+fn read_row_limit(body: &BodyFields, q: &Params, key: &str, default: i64) -> Result<i64, Response> {
+    let value = match body.get(key) {
+        Some(J::Number(n)) => json_integer(n),
+        Some(J::Null) | None => match q.get(key) {
+            None => return Ok(default),
+            Some(s) => s.parse().ok(),
+        },
+        Some(_) => None,
+    };
+    value
+        .filter(|n| (0..=MAX_CYPHER_ROW_LIMIT).contains(n))
+        .ok_or_else(|| {
+            cypher_request_error(&format!(
+                "{key} must be an integer between 0 and {MAX_CYPHER_ROW_LIMIT}"
+            ))
+        })
 }
 
 /// `offset`: the number of leading rows a page skips, from the JSON body or the query
@@ -4074,12 +4107,12 @@ mod tests {
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
         }
         for dialect in [json!(false), json!(null), json!(42)] {
-            let body = BodyFields::parse(&json!({"dialect":dialect}).to_string());
+            let body = BodyFields::parse(&json!({"dialect":dialect}).to_string()).unwrap();
             assert!(read_dialect(&body, &Params::new()).is_err());
         }
         assert_eq!(
             read_dialect(
-                &BodyFields::parse("{}"),
+                &BodyFields::parse("{}").unwrap(),
                 &Params::from([("dialect".into(), "opencypher-m23".into())])
             )
             .unwrap(),
@@ -4087,7 +4120,7 @@ mod tests {
         );
         assert_eq!(
             read_dialect(
-                &BodyFields::parse("{\"dialect\":\"graphite\"}"),
+                &BodyFields::parse("{\"dialect\":\"graphite\"}").unwrap(),
                 &Params::from([("dialect".into(), "opencypher-m23".into())])
             )
             .unwrap(),
@@ -5096,6 +5129,88 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn cypher_row_limits_reject_malformed_parameters_before_execution() {
+        use tower::ServiceExt;
+        let (app, state, dir) = service_fixture();
+        let query = "UNWIND%20%5B1,2,3%5D%20AS%20x%20RETURN%20x";
+        let before = state.guard.metrics.snapshot();
+        for route in ["/api/cypher", "/api/graphs/g/cypher", "/api/cypher/graphs"] {
+            for value in ["1.5", "-1", "5001", "bad", ""] {
+                let uri = format!("{route}?query={query}&allGraphs=true&limit={value}");
+                let (status, body) = get_json(&app, &uri).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+                assert!(body["error"].as_str().unwrap().contains("limit"));
+            }
+        }
+        let fanout = format!("/api/cypher/graphs?query={query}&allGraphs=true&mode=fanout");
+        let (status, body) = get_json(&app, &format!("{fanout}&perGraphLimit=1.5")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body["error"].as_str().unwrap().contains("perGraphLimit"));
+        for key in ["limit", "perGraphLimit"] {
+            for value in [json!(1.5), json!(false), json!(5001)] {
+                let request = axum::http::Request::post(&fanout)
+                    .body(Body::from(json!({(key):value}).to_string()))
+                    .unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            }
+        }
+        for key in ["limit", "perGraphLimit"] {
+            for value in [
+                "1.99999999999999999",
+                "1.00000000000000001",
+                "5000.0000000000001",
+                "-1e-400",
+                "1e-400",
+                "1e400",
+            ] {
+                let request = axum::http::Request::post(&fanout)
+                    .body(Body::from(format!(r#"{{"{key}":{value}}}"#)))
+                    .unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{key}={value}");
+            }
+            for sibling in ["offset", "timeoutMs", "note"] {
+                let request = axum::http::Request::post(&fanout)
+                    .body(Body::from(format!(r#"{{"{key}":1.5,"{sibling}":1e400}}"#)))
+                    .unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(
+                    response.status(),
+                    StatusCode::BAD_REQUEST,
+                    "{key} + {sibling}"
+                );
+            }
+        }
+        assert_eq!(state.guard.metrics.snapshot(), before);
+        for (params, rows) in [
+            ("", 3),
+            ("&limit=0", 0),
+            ("&limit=1", 1),
+            ("&perGraphLimit=2", 2),
+        ] {
+            let (status, body) = get_json(&app, &format!("{fanout}{params}")).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["rowCount"], rows);
+            let expected: Vec<_> = (1..=rows).map(|x| json!({"graphId":"g","x":x})).collect();
+            assert_eq!(body["rows"], json!(expected));
+        }
+        for key in ["limit", "perGraphLimit"] {
+            let request = axum::http::Request::post(format!("{fanout}&{key}=3"))
+                .body(Body::from(json!({(key):2.0}).to_string()))
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 65536)
+                .await
+                .unwrap();
+            assert_eq!(serde_json::from_slice::<J>(&bytes).unwrap()["rowCount"], 2);
+        }
+        assert_ne!(state.guard.metrics.snapshot(), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn per_graph_limit_rounds_up() {
         assert_eq!(default_per_graph_limit(21, 1000), 48);
@@ -5107,7 +5222,7 @@ mod tests {
     fn query_is_read_from_body_then_query_string() {
         let mut q = Params::new();
         q.insert("query".into(), "RETURN 2".into());
-        let read = |body: &str, q: &Params| read_query(&BodyFields::parse(body), q);
+        let read = |body: &str, q: &Params| read_query(&BodyFields::parse(body).unwrap(), q);
         assert_eq!(read(r#"{"query":"RETURN 1"}"#, &q).unwrap(), "RETURN 1");
         assert_eq!(read("", &q).unwrap(), "RETURN 2");
         assert_eq!(read("not json", &q).unwrap(), "RETURN 2");
@@ -5127,13 +5242,14 @@ mod tests {
         ]);
         let body = BodyFields::parse(
             r#"{"query":"RETURN 1","timeoutMs":25,"offset":"3","dialect":"graphite"}"#,
-        );
+        )
+        .unwrap();
         assert_eq!(read_query(&body, &q).unwrap(), "RETURN 1");
         assert_eq!(read_timeout(&body, &q).ok().unwrap(), Some(25));
         assert_eq!(read_offset(&body, &q).ok().unwrap(), 3);
         assert_eq!(read_dialect(&body, &q).unwrap(), CypherDialect::Graphite);
         for fieldless in ["", "   ", "not json", "[1]", "\"text\"", "null", "{}"] {
-            let body = BodyFields::parse(fieldless);
+            let body = BodyFields::parse(fieldless).unwrap();
             assert_eq!(read_query(&body, &q).unwrap(), "RETURN 2", "{fieldless:?}");
             assert_eq!(read_timeout(&body, &q).ok().unwrap(), Some(40));
             assert_eq!(read_offset(&body, &q).ok().unwrap(), 7);
@@ -5143,10 +5259,11 @@ mod tests {
             );
         }
         // A null field is an absent one for the two that say so; a field of another type is refused.
-        let nulls = BodyFields::parse(r#"{"timeoutMs":null,"offset":null}"#);
+        let nulls = BodyFields::parse(r#"{"timeoutMs":null,"offset":null}"#).unwrap();
         assert_eq!(read_timeout(&nulls, &q).ok().unwrap(), Some(40));
         assert_eq!(read_offset(&nulls, &q).ok().unwrap(), 7);
-        let wrong = BodyFields::parse(r#"{"timeoutMs":[1],"offset":{},"dialect":1,"query":2}"#);
+        let wrong =
+            BodyFields::parse(r#"{"timeoutMs":[1],"offset":{},"dialect":1,"query":2}"#).unwrap();
         assert!(read_timeout(&wrong, &q).is_err());
         assert!(read_offset(&wrong, &q).is_err());
         assert!(read_dialect(&wrong, &q).is_err());
@@ -5160,7 +5277,7 @@ mod tests {
     #[test]
     fn timeout_must_be_a_positive_integer() {
         let q = Params::new();
-        let read = |body: &str| read_timeout(&BodyFields::parse(body), &q).ok();
+        let read = |body: &str| read_timeout(&BodyFields::parse(body).unwrap(), &q).ok();
         assert_eq!(read(""), Some(None));
         assert_eq!(read(r#"{"timeoutMs":25}"#), Some(Some(25)));
         assert_eq!(read(r#"{"timeoutMs":0}"#), None);
