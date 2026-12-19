@@ -16,11 +16,11 @@ internal fun MappedGraphContext.outgoing(id: NodeId): Sequence<Edge> {
     val succs = forward.successorArray(nodeIdx)
     val outdeg = forward.outdegree(nodeIdx)
     val labelStart = cumulativeOutdeg[nodeIdx]
-    return (0 until outdeg).asSequence().map { i ->
+    return (0 until outdeg).asSequence().flatMap { i ->
         val to = succs[i]
         val label = forwardLabels[labelStart + i].toInt() and BYTE_MASK
         val comparison = comparisonForEdge(label, nodeIdx, to, nodeDataVersion, comparisonLookup)
-        NodeSerializer.decodeEdge(label, NodeId(nodeIdx), NodeId(to), comparison, nodeDataVersion)
+        parallel.expand(labelStart + i, NodeSerializer.decodeEdge(label, NodeId(nodeIdx), NodeId(to), comparison, nodeDataVersion))
     }
 }
 
@@ -30,23 +30,23 @@ internal fun MappedGraphContext.incoming(id: NodeId): Sequence<Edge> {
     if (nodeIdx >= backwardGraph.numNodes()) return emptySequence()
     val preds = backwardGraph.successorArray(nodeIdx)
     val indeg = backwardGraph.outdegree(nodeIdx)
-    return (0 until indeg).asSequence().map { i ->
+    return (0 until indeg).asSequence().flatMap { i ->
         val from = preds[i]
-        val label = lookupForwardLabel(from, nodeIdx)
+        val index = forwardIndex(from, nodeIdx)
+        val label = forwardLabels[index].toInt() and BYTE_MASK
         val comparison = comparisonForEdge(label, from, nodeIdx, nodeDataVersion, comparisonLookup)
-        NodeSerializer.decodeEdge(label, NodeId(from), NodeId(nodeIdx), comparison, nodeDataVersion)
+        parallel.expand(index, NodeSerializer.decodeEdge(label, NodeId(from), NodeId(nodeIdx), comparison, nodeDataVersion))
     }
 }
 
 internal fun MappedGraphContext.lookupForwardLabel(from: Int, to: Int): Int {
-    val succs = forward.successorArray(from)
-    val outdeg = forward.outdegree(from)
-    val pos = java.util.Arrays.binarySearch(succs, 0, outdeg, to)
-    return if (pos >= 0) {
-        forwardLabels[cumulativeOutdeg[from] + pos].toInt() and BYTE_MASK
-    } else {
-        0
-    }
+    val index = forwardIndex(from, to)
+    return if (index >= 0) forwardLabels[index].toInt() and BYTE_MASK else 0
+}
+
+private fun MappedGraphContext.forwardIndex(from: Int, to: Int): Int {
+    val pos = java.util.Arrays.binarySearch(forward.successorArray(from), 0, forward.outdegree(from), to)
+    return if (pos >= 0) cumulativeOutdeg[from] + pos else -1
 }
 
 @Suppress("UNCHECKED_CAST")
