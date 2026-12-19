@@ -347,6 +347,12 @@ pub(super) fn try_execute(
     #[cfg(test)]
     HITS.with(|hits| hits.set(hits.get() + 1));
     let mut extra = ExtraMasks::new(prepared.distinct_count, prepared.provenance_names.len());
+    record_path!(match &extra.storage {
+        MaskStorage::Dense(_) if extra.distinct_words + extra.provenance_words == 0 =>
+            "inline-mask",
+        MaskStorage::Dense(_) => "dense-mask",
+        MaskStorage::Sparse(_) => "sparse-mask",
+    });
     let groups = if extra.distinct_words == 0 && extra.provenance_words == 0 {
         accumulate::<false>(ex, &prepared, &mut extra)?
     } else {

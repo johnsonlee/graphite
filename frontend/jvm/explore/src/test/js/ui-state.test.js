@@ -189,6 +189,30 @@ function topologyHarness({ dagreAvailable = true, width = 1100 } = {}) {
     vm.runInContext(source.slice(0, source.lastIndexOf('// Init')), context);
     vm.runInContext('cy = testCanvas;', context);
     return {
+        async query(columns, rows) {
+            const requests = [];
+            const renders = [];
+            const classes = { add() {}, remove() {}, contains: () => false };
+            controls.set('canvas-state', { classList: classes });
+            controls.set('cypher-input', { value: 'MATCH p=(a)-[r]->(b) RETURN p' });
+            controls.set('cypher-run', { classList: classes, querySelector: () => ({}) });
+            controls.set('cypher-result', { setAttribute() {}, removeAttribute() {} });
+            context.fetchJson = async url => {
+                if (url === '/api/cypher') return { columns, rows };
+                const target = new URL(url, 'http://localhost');
+                const id = Number(target.searchParams.get('center'));
+                requests.push([target.pathname, id]);
+                return { nodes: [{ id }], edges: [] };
+            };
+            context.renderGraph = (data, focus) => {
+                renders.push({ focus, nodes: Array.from(data.nodes, node => node.elementId) });
+            };
+            await context.runCypher();
+            // runCypher dispatches the canvas action without awaiting it.
+            await new Promise(resolve => setImmediate(resolve));
+            assert.doesNotMatch(controls.get('cypher-result').innerHTML, /cypher-error/);
+            return { requests, renders };
+        },
         render(data) {
             context.renderGraph(data, null, 'topology');
             assert.equal(ran, true, 'the chosen layout must actually run');
@@ -207,6 +231,30 @@ function topologyFixture(ids, relations = []) {
         }))
     };
 }
+
+test('path-only Cypher results load distinct graph-qualified nodes and update the canvas once', async () => {
+    const path = graphId => ({
+        graphId, length: 1,
+        nodes: [{ graphId, id: 0 }, { graphId, id: 7 }],
+        relationships: [{ graphId, from: 0, to: 7, type: 'Call' }]
+    });
+    const result = await topologyHarness().query(['p'], [{ p: path('a') }, { p: path('b') }, { p: path('a') }]);
+    assert.deepEqual(result.requests, [
+        ['/api/graphs/a/subgraph', 0], ['/api/graphs/a/subgraph', 7],
+        ['/api/graphs/b/subgraph', 0], ['/api/graphs/b/subgraph', 7]
+    ]);
+    assert.deepEqual(result.renders, [{ focus: 'a:0', nodes: ['a:0', 'a:7', 'b:0', 'b:7'] }]);
+});
+
+test('flat Cypher lists, direct nodes and scalar ids retain provenance without treating maps as paths', async () => {
+    const a = { graphId: 'a', id: 1 };
+    const b = { graphId: 'b', id: 1 };
+    const result = await topologyHarness().query(['n', 'items', 'n.id', 'map'], [{
+        n: a, items: [a, { graphId: 'a', from: 1, to: 2 }, b, null], 'n.id': 3,
+        $metadata: { graphIds: ['b'] }, map: { nodes: [{ graphId: 'a', id: 9 }] }
+    }]);
+    assert.deepEqual(result.renders, [{ focus: 'a:1', nodes: ['a:1', 'b:1', 'b:3'] }]);
+});
 
 test('topology uses a responsive grid when no drawable relations remain', () => {
     for (const relations of [[], [['a', 'missing']]]) {

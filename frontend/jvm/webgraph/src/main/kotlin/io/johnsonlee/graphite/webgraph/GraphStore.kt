@@ -276,6 +276,11 @@ internal fun compressAndLoadTransientBackwardGraph(backward: ImmutableGraph): Im
 }
 
 internal fun storeAndLoadBackwardGraph(dir: Path, backward: ImmutableGraph): ImmutableGraph {
+    storeBackwardGraph(dir, backward)
+    return BVGraph.load(dir.resolve(BACKWARD_GRAPH).toString())
+}
+
+internal fun storeBackwardGraph(dir: Path, backward: ImmutableGraph) {
     BVGraph.store(
         backward,
         dir.resolve(BACKWARD_GRAPH).toString(),
@@ -286,7 +291,6 @@ internal fun storeAndLoadBackwardGraph(dir: Path, backward: ImmutableGraph): Imm
         0,
         BACKWARD_COMPRESSION_THREADS)
     stripPropertiesComments(dir.resolve(BACKWARD_PROPERTIES))
-    return BVGraph.load(dir.resolve(BACKWARD_GRAPH).toString())
 }
 
 /**
@@ -437,7 +441,8 @@ internal class ForwardDataScratch {
         startOffset: Int,
         outputTargets: IntArray,
         outputLabels: ByteArray,
-        comparisonMap: MutableMap<Long, BranchComparison>
+        comparisonMap: MutableMap<Long, BranchComparison>,
+        parallel: ParallelEdges
     ): Int {
         if (edgeCount == 0) return 0
         Arrays.sort(edgeKeys, 0, edgeCount)
@@ -451,8 +456,13 @@ internal class ForwardDataScratch {
                 writeEdge(fromNode, groupTarget, chosenOrdinal, startOffset + emitted, outputTargets, outputLabels, comparisonMap)
                 emitted++
                 groupTarget = target
+                chosenOrdinal = ordinalFromSortKey(key)
+            } else {
+                val ordinal = ordinalFromSortKey(key)
+                if (edgeLabels[ordinal] != edgeLabels[chosenOrdinal] || edgeComparisons[ordinal] != edgeComparisons[chosenOrdinal]) {
+                    parallel.add(startOffset + emitted, edgeLabels[ordinal].toUByte().toInt(), edgeComparisons[ordinal])
+                }
             }
-            chosenOrdinal = ordinalFromSortKey(key)
         }
         writeEdge(fromNode, groupTarget, chosenOrdinal, startOffset + emitted, outputTargets, outputLabels, comparisonMap)
         return emitted + 1
@@ -572,6 +582,19 @@ object GraphStore {
         saveSealed(graph, dir, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION, portable)
     }
 
+    /** The frontend owns the format of its fold reports, including older reports written outside the graph seal. */
+    interface FoldReports {
+        val current: String?
+        fun validatePrevious(path: Path)
+    }
+
+    /** Publish a CLI build and its optional fold report together. Reject unrecognized reports left by older builds. */
+    fun saveBuild(graph: Graph, dir: Path, reports: FoldReports) =
+        saveSealed(
+            graph, dir, compressionThreads = 2, prepareCallSiteStringIndex = true, CURRENT_DECLARED_TYPE_VERSION,
+            reports = reports
+        )
+
     /** Explicit compatibility fixture path; ordinary saves always choose the current representation. */
     internal fun saveLegacyDeclaredTypesV3(graph: Graph, dir: Path, compressionThreads: Int = 2) =
         saveSealed(graph, dir, compressionThreads, prepareCallSiteStringIndex = false, SHARED_DECLARED_TYPE_VERSION)
@@ -586,15 +609,17 @@ object GraphStore {
         compressionThreads: Int,
         prepareCallSiteStringIndex: Boolean,
         declaredTypeVersion: Int,
-        importHeader: String? = null
+        importHeader: String? = null,
+        reports: FoldReports? = null
     ) {
         val factInventory = checkedFactInventory(graph)
         // What this save was given, else what the graph carries from the directory it was loaded from: an imported graph saved
         // again still says what it was imported from. A graph that was not imported has nothing to say.
         val header = importHeader ?: (graph as? ImportSourceCarrier)?.importHeader
         val attributes = if (header == null) emptyMap() else mapOf(GraphManifest.IMPORT_HEADER to header)
-        GraphDirectoryPublication.publish(dir) { stage ->
+        GraphDirectoryPublication.publish(dir, reports) { stage ->
             saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, declaredTypeVersion, factInventory)
+            reports?.current?.let { Files.writeString(stage.resolve(GraphDirectoryContents.FOLD_REPORT), it) }
             GraphManifest.write(stage, attributes)
         }
     }
@@ -644,7 +669,7 @@ object GraphStore {
         require(Files.isDirectory(dir)) { graphNotDirectoryMessage(dir) }
         val manifest = GraphManifest.checkSizes(dir)
         return when (mode) {
-            LoadMode.EAGER -> carrying(loadEagerGraph(dir), manifest)
+            LoadMode.EAGER -> carrying(loadEagerGraph(dir, manifest), manifest)
             LoadMode.MAPPED -> {
                 ensureGraphNodeIndex(dir)
                 loadMapped(dir)
@@ -652,7 +677,7 @@ object GraphStore {
             LoadMode.AUTO -> {
                 val (_, nodeCount) = readGraphNodeDataHeader(dir)
                 if (nodeCount < MAPPED_THRESHOLD) {
-                    carrying(loadEagerGraph(dir), manifest)
+                    carrying(loadEagerGraph(dir, manifest), manifest)
                 } else {
                     ensureGraphNodeIndex(dir)
                     loadMapped(dir)
@@ -688,7 +713,8 @@ object GraphStore {
             loadMappedGraph(
                 dir,
                 prepareCallSiteStringIndex = mappedCallSiteStringIndexPreparationEnabled(),
-                persistentCallSiteStringIndex = mappedCallSiteStringIndexPersistenceEnabled()),
+                persistentCallSiteStringIndex = mappedCallSiteStringIndexPersistenceEnabled(),
+                manifest = manifest),
             manifest)
     }
 

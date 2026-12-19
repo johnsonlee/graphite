@@ -26,6 +26,39 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn cypher_row_limits_match_the_request_guard() {
+        let doc = build_openapi("1");
+        for path in [
+            "/api/cypher",
+            "/api/graphs/{graphId}/cypher",
+            "/api/cypher/graphs",
+        ] {
+            let route = &doc["paths"][path];
+            for key in ["limit", "perGraphLimit"] {
+                if key == "perGraphLimit" && path != "/api/cypher/graphs" {
+                    continue;
+                }
+                let body = &route["post"]["requestBody"]["content"]["application/json"]["schema"]
+                    ["properties"][key];
+                for method in ["get", "post"] {
+                    let param = route[method]["parameters"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|p| p["name"] == key)
+                        .unwrap();
+                    assert_eq!(param["in"], "query");
+                    for schema in [&param["schema"], body] {
+                        assert_eq!(schema["type"], "integer");
+                        assert_eq!(schema["minimum"], 0);
+                        assert_eq!(schema["maximum"], crate::guard::MAX_CYPHER_ROW_LIMIT);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_placeholder_is_always_replaced() {
         assert!(TEMPLATE.contains(VERSION_PLACEHOLDER));
         let doc = build_openapi("1.2.3");

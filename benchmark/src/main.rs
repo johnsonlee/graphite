@@ -17,7 +17,7 @@ struct Cli {
 enum Commands {
     /// Build both revisions, run the fixed workload, and render its report.
     Run(pipeline::RunArgs),
-    /// Diagnose the fixed six-case real64 workload using existing graphs (never CI acceptance).
+    /// Diagnose a fixed real64 workload using existing graphs (never CI acceptance).
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     LocalQuery(graphite_benchmark::native::local_query::LocalQueryArgs),
     /// Re-render retained evidence, including after an interrupted run.

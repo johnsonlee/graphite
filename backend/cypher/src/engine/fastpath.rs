@@ -225,6 +225,7 @@ fn grouped_call_site_property_impl(
             if let Some(result) =
                 bounded_call_site_groups(ex, field, &columns, limit, None, descending_by_count)?
             {
+                record_path!("bounded-groups");
                 return Ok(Some(result));
             }
         }
@@ -372,6 +373,7 @@ pub fn distinct_string_property(
     clauses: &[Clause],
 ) -> CypherResult<Option<QueryResult>> {
     if let Some(result) = bounded_distinct::try_execute(ex, clauses)? {
+        record_path!("bounded-distinct");
         return Ok(Some(result));
     }
     distinct_string_property_with_ids(ex, clauses, indexed_distinct_string_ids)

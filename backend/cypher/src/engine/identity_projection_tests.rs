@@ -68,6 +68,7 @@ fn identity_projection_transfers_owned_rows_and_all_typed_values_in_order() {
                 from: 2,
                 to: 4,
                 label: 1,
+                parallel: 0,
                 v2: true,
             },
         }),

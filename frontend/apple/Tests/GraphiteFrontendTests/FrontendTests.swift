@@ -108,6 +108,59 @@ final class SwiftPMFrontendRegressionTests: XCTestCase {
         }
     }
 
+    func testStaticAndInstanceMethodsKeepDistinctIdentities() throws {
+        try package([
+            "Package.swift": """
+            // swift-tools-version:5.10
+            import PackageDescription
+            let package = Package(name: "Demo", targets: [.target(name: "Demo")])
+            """,
+            "Sources/Demo/C.swift": """
+            func plusOne(_ x: Int) -> Int { x + 1 }
+            func plusTwo(_ x: Int) -> Int { x + 2 }
+            public struct C {
+                @discardableResult public static func ping(_ x: Int) -> Int { return plusOne(x) }
+                public func ping(_ x: Int) -> Int { return plusTwo(x) }
+                public static func ping(_ x: String) -> String { x }
+                public func both() -> Int { C.ping(1) + self.ping(2) }
+            }
+            """,
+        ]) { root in
+            var options = BuildOptions()
+            options.package = root.path
+            let output = root.appendingPathComponent("demo.graphite-ir")
+            _ = try Frontend(options: options).build(to: output)
+            let graph = try DecodedIR(url: output)
+            let overloads = graph.methods.filter { graph.str($0.name).hasSuffix("ping(_:)") }
+            XCTAssertTrue(overloads.map(graph.signature).contains("Demo.C.ping(_:)(Swift.String) -> Swift.String"))
+            let methods = overloads.filter { graph.type($0.returnType) == "Swift.Int" }
+            let attribute = graph.nodes.values.first { $0.annotation.name == "discardableResult" }
+            XCTAssertEqual(attribute?.annotation.memberName, "static ping(_:)")
+            XCTAssertEqual(methods.count, 2)
+            XCTAssertEqual(
+                Set(methods.map(graph.signature)),
+                [
+                    "Demo.C.static ping(_:)(Swift.Int) -> Swift.Int",
+                    "Demo.C.ping(_:)(Swift.Int) -> Swift.Int",
+                ])
+            let calls = graph.nodes.values.filter { graph.str($0.callSite.caller.name) == "both()" }
+            var targets = Set<String>()
+            let expected = [("1", "static ping(_:)", "plusOne(_:)"), ("2", "ping(_:)", "plusTwo(_:)")]
+            for (argument, name, helper) in expected {
+                let node = try XCTUnwrap(calls.first { $0.callSite.arguments.map(graph.literal) == [argument] })
+                let method = try XCTUnwrap(methods.first { graph.str($0.name) == name })
+                XCTAssertEqual(node.callSite.callee, method)
+                let body = try XCTUnwrap(graph.callSites.first { graph.str($0.callee.name) == helper })
+                XCTAssertEqual(body.caller, method)
+                XCTAssertTrue(graph.nodes.values.contains { $0.parameter.method == method })
+                let fact = try XCTUnwrap(graph.callOccurrences.first { $0["call_site"] == .nodeValue(node.id) })
+                guard case .stringValue(let usr)? = fact["callee_usr"] else { return XCTFail("missing callee USR") }
+                targets.insert(usr)
+            }
+            XCTAssertEqual(targets.count, 2)
+        }
+    }
+
     /// The index identifies a call by its symbols' USRs and a UTF-8 position; the graph's call
     /// site keeps descriptors and the line. Both are in the stream: the call sites as they
     /// always were, and what the index said of each one beside them.

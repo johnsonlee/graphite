@@ -7,6 +7,7 @@ import io.johnsonlee.graphite.graph.nodes
 import io.johnsonlee.graphite.input.LoaderConfig
 import io.johnsonlee.graphite.input.ConstantFold
 import io.johnsonlee.graphite.input.DependencyBodyScope
+import io.johnsonlee.graphite.webgraph.GraphManifest
 import io.johnsonlee.graphite.webgraph.GraphStore
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
@@ -118,6 +119,30 @@ class BuildFoldCommandTest {
             setOf("sample.gate.App.run()", "sample.gate.App.keyed()"),
             fold["sites"].asJsonArray.map { it.asJsonObject["caller"].asString }.toSet()
         )
+    }
+
+    @Test
+    fun `rebuilding accepts an old report but preserves a rules file under the report name`() {
+        compileFixture()
+        val rules = root.resolve("rules.json")
+        val match = """{"CallSite":{"callee_class":"sample.gate.Flags","callee_name":"on"}}"""
+        Files.writeString(rules, """{"version":1,"folds":[{"match":$match,"value":false}]}""")
+        assertEquals(0, run("--fold", rules.toString()).third)
+        val report = output.resolve(FoldConfig.REPORT_FILE)
+        assertTrue(FoldConfig.REPORT_FILE in GraphManifest.read(output)!!.entries)
+        val previous = Files.readString(report)
+        // Reproduce the previous CLI layout with a real generated report outside the seal.
+        Files.delete(report)
+        GraphManifest.write(output)
+        Files.writeString(report, Files.readString(rules))
+        val original = GraphManifest.read(output)!!.digest
+        assertEquals(1, run().third)
+        assertEquals(Files.readString(rules), Files.readString(report))
+        assertEquals(original, GraphManifest.read(output)!!.digest)
+        Files.writeString(report, previous)
+        assertEquals(0, run().third)
+        assertFalse(Files.exists(report))
+        assertTrue(GraphStore.verify(output).isEmpty())
     }
 
     @Test
