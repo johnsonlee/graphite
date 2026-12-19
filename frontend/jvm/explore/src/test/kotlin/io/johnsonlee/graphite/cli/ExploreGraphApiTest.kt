@@ -430,6 +430,7 @@ internal class ExploreGraphApiTest : ExploreCommandTestSupport() {
             @Suppress("UNCHECKED_CAST") val operations = paths.getValue(path) as Map<String, Map<String, Any?>>
             operations.forEach { (method, operation) ->
                 @Suppress("UNCHECKED_CAST") val parameters = operation.getValue("parameters") as List<Map<String, Any?>>
+                assertRowLimitParameters(path, method, operation, parameters)
                 val timeout = parameters.single { it[API_FIELD_NAME] == API_PARAM_TIMEOUT_MILLIS }
                 @Suppress("UNCHECKED_CAST") val schema = timeout.getValue("schema") as Map<String, Any?>
                 assertEquals("integer", schema[API_FIELD_TYPE], "$method $path timeout schema type")
@@ -441,6 +442,33 @@ internal class ExploreGraphApiTest : ExploreCommandTestSupport() {
         assertTrue(responses.containsKey("504"))
         assertTrue(responses.containsKey("503"))
         assertFalse(responses.getValue("429").toString().contains("work budget"))
+    }
+
+    private fun assertRowLimitParameters(
+        path: String,
+        method: String,
+        operation: Map<String, Any?>,
+        parameters: List<Map<String, Any?>>
+    ) {
+        val limits = if (path.endsWith("/graphs")) listOf("limit", "perGraphLimit") else listOf("limit")
+        for (key in limits) {
+            val parameter = parameters.single { it[API_FIELD_NAME] == key }
+            assertRowLimitSchema(parameter["schema"])
+            if (method == "post") {
+                var field: Any? = operation["requestBody"]
+                for (part in listOf("content", "application/json", "schema", "properties", key)) {
+                    field = (field as Map<*, *>)[part]
+                }
+                assertRowLimitSchema(field)
+            }
+        }
+    }
+
+    private fun assertRowLimitSchema(value: Any?) {
+        val schema = value as Map<*, *>
+        assertEquals("integer", schema[API_FIELD_TYPE])
+        assertEquals(0.0, schema["minimum"])
+        assertEquals(5_000.0, schema["maximum"])
     }
 
     @Test

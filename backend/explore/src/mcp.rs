@@ -981,7 +981,7 @@ impl McpServer {
             .activity
             .as_ref()
             .map(|state| crate::routes::InFlight::enter(state.clone()));
-        let message = match serde_json::from_str::<Value>(line) {
+        let message = match crate::row_limits::rpc(line.as_bytes()) {
             Ok(v) => v,
             Err(e) => {
                 return Some(
@@ -1124,7 +1124,7 @@ async fn mcp_post(
     if let Some(unsupported) = unsupported_protocol_version(&headers) {
         return unsupported;
     }
-    let message = match serde_json::from_slice::<Value>(&body) {
+    let message = match crate::row_limits::rpc(&body) {
         Ok(v) => v,
         Err(e) => {
             return (
@@ -1569,6 +1569,69 @@ mod tests {
         assert!(plan("c4", &args(&[("level", json!("floor"))]))
             .unwrap_err()
             .contains("level must be one of"));
+    }
+
+    #[tokio::test]
+    async fn cypher_row_limits_reject_rounded_fractions_in_http_and_stdio_batches() {
+        use axum::routing::post;
+        let api = Router::new().route(
+            "/api/cypher/graphs",
+            post(|uri: axum::http::Uri| async move { axum::Json(json!({"uri":uri.to_string()})) }),
+        );
+        let server = Arc::new(McpServer::new(api.clone()));
+        let app = with_mcp_route(api, OriginPolicy::default(), None, None);
+        for (key, param) in [("limit", "limit"), ("per_graph_limit", "perGraphLimit")] {
+            let literals = [
+                "1.99999999999999999",
+                "1.00000000000000001",
+                "5000.0000000000001",
+                "-1e-400",
+                "1e-400",
+                "20e-1",
+                "2.0",
+                "null",
+            ];
+            let calls: Vec<_> = literals.iter().enumerate().map(|(id,num)| {
+                json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"cypher","arguments":{
+                    "query":"RETURN 1","all_graphs":true,"mode":"fanout",(key):"NUM"}}}).to_string().replace("\"NUM\"",num)
+            }).collect();
+            let batch = format!("[{}]\n", calls.join(","));
+            let req = Request::post("/mcp")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(batch.clone()))
+                .unwrap();
+            let response = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let http: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap())
+                    .unwrap();
+            let mut stdio = Vec::new();
+            let (mut reader, writer) = tokio::io::duplex(65536);
+            serve_lines(server.clone(), batch.as_bytes(), writer)
+                .await
+                .unwrap();
+            tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut stdio)
+                .await
+                .unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&stdio).unwrap(), http);
+            assert_eq!(http.as_array().unwrap().len(), literals.len());
+            for (id, num) in literals.iter().enumerate() {
+                let reply = &http[id];
+                assert_eq!(reply["id"], id);
+                let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+                match *num {
+                    "20e-1" | "2.0" => assert!(text.contains(&format!("{param}=2")), "{reply}"),
+                    "null" => assert!(
+                        text.contains("/api/cypher/graphs") && !text.contains(param),
+                        "{reply}"
+                    ),
+                    _ => {
+                        assert_eq!(reply["result"]["isError"], true, "{reply}");
+                        assert!(text.contains(key) && text.contains("integer"));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

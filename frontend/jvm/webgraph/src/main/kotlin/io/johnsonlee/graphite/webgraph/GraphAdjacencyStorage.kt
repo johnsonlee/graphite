@@ -16,7 +16,8 @@ import java.util.Arrays
 internal fun buildForwardGraphData(
     graph: Graph,
     numNodes: Int,
-    comparisonMap: MutableMap<Long, BranchComparison>
+    comparisonMap: MutableMap<Long, BranchComparison>,
+    parallel: ParallelEdges
 ): Pair<GraphStore.PrecomputedAdjacency, ByteArray> {
     val scratch = ForwardDataScratch()
     val outdeg = IntArray(numNodes)
@@ -43,7 +44,7 @@ internal fun buildForwardGraphData(
         for (edge in graph.outgoing(NodeId(node))) {
             scratch.addEdge(edge)
         }
-        val written = scratch.emitSortedEdges(node, offsets[node], targets, labels, comparisonMap)
+        val written = scratch.emitSortedEdges(node, offsets[node], targets, labels, comparisonMap, parallel)
         check(written == outdeg[node]) { "Forward adjacency mismatch for node $node: wrote $written edges, expected ${outdeg[node]}" }
     }
 
@@ -53,7 +54,8 @@ internal fun buildForwardGraphData(
 internal fun buildForwardGraphData(
     graph: MmapGraph,
     numNodes: Int,
-    comparisonMap: MutableMap<Long, BranchComparison>
+    comparisonMap: MutableMap<Long, BranchComparison>,
+    parallel: ParallelEdges
 ): Pair<GraphStore.PrecomputedAdjacency, ByteArray> {
     val scratch = ForwardDataScratch()
     val outdeg = IntArray(numNodes)
@@ -76,7 +78,7 @@ internal fun buildForwardGraphData(
     for (node in 0 until numNodes) {
         scratch.resetEdges()
         graph.forEachOutgoingEdge(node) { edge -> scratch.addEdge(edge) }
-        val written = scratch.emitSortedEdges(node, offsets[node], targets, labels, comparisonMap)
+        val written = scratch.emitSortedEdges(node, offsets[node], targets, labels, comparisonMap, parallel)
         check(written == outdeg[node]) { "Forward adjacency mismatch for node $node: wrote $written edges, expected ${outdeg[node]}" }
     }
 
