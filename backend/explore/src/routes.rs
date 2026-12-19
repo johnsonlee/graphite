@@ -179,6 +179,16 @@ impl AppState {
             .await
             .map_err(failed);
         }
+        // A lease may already be retired when it first claims a slot. Prune
+        // even if the request is dropped while the blocking job holds its ticket.
+        struct PruneOnDrop<'a>(&'a AppState);
+        impl Drop for PruneOnDrop<'_> {
+            fn drop(&mut self) {
+                self.0.prune_c4();
+            }
+        }
+        let _cleanup = PruneOnDrop(self);
+
         // The inference first. The cache elects exactly one builder per generation
         // (see `crate::c4::cache::C4Cache::claim`), and only that caller takes a build
         // permit: a warm graph answers at once, and a request for a graph whose build
@@ -218,18 +228,13 @@ impl AppState {
         // built again here, whatever happened to the cache entry meanwhile.
         let state = self.clone();
         let level = level.to_string();
-        let model = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             state.c4.model(generation, &level, &inference, |inference| {
                 inference.assemble(&level)
             })
         })
         .await
-        .map_err(failed)?;
-        // This request may have leased a generation that was replaced or unloaded
-        // while it waited (for a permit, or for a build): it still answers from the
-        // snapshot it holds, but the cache keeps only what the registry serves.
-        self.prune_c4();
-        Ok(model)
+        .map_err(failed)
     }
 
     /// The time since `started` on the clock idleness is read from.
@@ -372,8 +377,10 @@ impl AppState {
 
     /// Drop C4 state for generations the registry no longer serves.
     pub(crate) fn prune_c4(&self) {
-        let live: Vec<u64> = self.registry.catalog_version().into_values().collect();
-        self.c4.retain(&live);
+        self.c4.prune(|| {
+            self.registry
+                .read_catalog(|graphs| graphs.values().map(|graph| graph.generation).collect())
+        });
     }
 }
 
@@ -4892,6 +4899,93 @@ mod tests {
         }
         assert!(state.c4.is_warm(a.generation) && state.c4.is_warm(b.generation));
         assert_eq!(state.c4_builds.available_permits(), 1);
+    }
+
+    #[test]
+    fn dropped_c4_request_cannot_retain_a_retired_build() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (_app, state, dir) = service_fixture();
+            let old = state.registry.acquire("g").unwrap().unwrap();
+            let replacement = state.registry.load("g", &dir, None).unwrap();
+            state.prune_c4();
+            assert_ne!(old.generation, replacement.generation);
+            let current = state.registry.acquire("g").unwrap().unwrap();
+            state.c4_model(&current, "context").await.unwrap();
+            assert!(state.c4.is_warm(replacement.generation));
+
+            let permits = state.c4_builds.available_permits();
+            let (held, waiting) = tokio::sync::oneshot::channel();
+            let (resume, signal) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                held.send(()).unwrap();
+                let _ = signal.recv();
+            });
+            waiting.await.unwrap();
+            // The old request first polls after replacement and the first prune.
+            tokio::select! {
+                biased;
+                _ = state.c4_model(&old, "context") => panic!("pool was occupied"),
+                _ = std::future::ready(()) => {}
+            }
+            assert_eq!(state.c4_builds.available_permits(), permits - 1);
+            resume.send(()).unwrap();
+            blocker.await.unwrap();
+            tokio::task::spawn_blocking(|| {}).await.unwrap();
+            assert_eq!(state.c4_builds.available_permits(), permits);
+            assert!(state.c4.is_warm(replacement.generation));
+            std::fs::remove_dir_all(dir).unwrap();
+            assert!(
+                !state.c4.is_warm(old.generation),
+                "retired inference still cached"
+            );
+        });
+    }
+
+    #[test]
+    fn stale_c4_prune_preserves_the_replacement_builder() {
+        use crate::c4::cache::Claim;
+        use std::sync::Barrier;
+
+        let (_, state, dir) = service_fixture();
+        let old = state.registry.acquire("g").unwrap().unwrap();
+        state
+            .c4
+            .inference(old.generation, || crate::c4::Inference::of(&old.graph));
+        let snapshot = Barrier::new(2);
+        let resume = Barrier::new(2);
+        std::thread::scope(|scope| {
+            let prune = scope.spawn(|| {
+                state.c4.prune(|| {
+                    let live = state.registry.catalog_version().into_values().collect();
+                    snapshot.wait();
+                    resume.wait();
+                    live
+                })
+            });
+            snapshot.wait();
+            let new = state.registry.load("g", &dir, None).unwrap();
+            let first = state.c4.claim(new.generation);
+            resume.wait();
+            prune.join().unwrap();
+            let Claim::Build(ticket) = first else {
+                panic!("first caller builds")
+            };
+            let Claim::Wait(waiter) = state.c4.claim(new.generation) else {
+                panic!("second caller must share the replacement build");
+            };
+            let lease = state.registry.acquire("g").unwrap().unwrap();
+            let built = ticket.build(|| crate::c4::Inference::of(&lease.graph));
+            assert!(Arc::ptr_eq(&built, &waiter.wait().unwrap()));
+            state.prune_c4();
+            assert!(!state.c4.is_warm(old.generation));
+            assert!(state.c4.is_warm(new.generation));
+        });
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Against a real graph (`GRAPHITE_INDEX_FIXTURE`): a request that leased a
