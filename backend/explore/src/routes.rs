@@ -1123,11 +1123,15 @@ async fn graph_endpoints(
         DEFAULT_ENDPOINT_LIMIT,
         MAX_ENDPOINT_LIMIT,
     );
-    ok_json(endpoints_payload(
-        &l,
-        limit,
-        q.get("class").map(|s| s.as_str()),
-    ))
+    run_view(
+        &s,
+        vec![l],
+        q.get("class").cloned(),
+        vec![limit],
+        true,
+        View::Endpoints,
+    )
+    .await
 }
 
 async fn all_endpoints(State(s): St, Query(q): Query<Params>) -> Response {
@@ -1138,22 +1142,29 @@ async fn all_endpoints(State(s): St, Query(q): Query<Params>) -> Response {
         MAX_ENDPOINT_LIMIT,
     );
     let limits = distributed_limits(leases.len(), total);
-    let class = q.get("class").map(|s| s.as_str());
-    let results: Vec<J> = leases
-        .iter()
-        .zip(limits)
-        .map(|(l, lim)| grouped(&l.id, endpoints_payload(l, lim, class)))
-        .collect();
-    ok_json(grouped_envelope(leases.len(), results))
+    run_view(
+        &s,
+        leases,
+        q.get("class").cloned(),
+        limits,
+        false,
+        View::Endpoints,
+    )
+    .await
 }
 
-/// Annotated members, methods, fields, bean supertypes and injection points one wiring
-/// request may examine, across every graph it reads. The view passes over a graph's methods
-/// and field nodes, so its output limit does not bound its work; this does, next to the
-/// guard's deadline and cancellation.
+#[derive(Clone, Copy)]
+enum View {
+    Endpoints,
+    Injections,
+}
+
+/// Shared across all graphs in a request. The output limit alone cannot bound
+/// the number of annotated members, methods or combinations examined.
 const MAX_WIRING_VISITS: usize = 10_000_000;
 
 struct WiringBudget<'a> {
+    view: View,
     cancel: &'a graphite_cypher::engine::CancelToken,
     visits: usize,
     max: usize,
@@ -1163,9 +1174,13 @@ impl WiringBudget<'_> {
     fn visit(&mut self) -> graphite_cypher::CypherResult<()> {
         self.visits += 1;
         if self.visits > self.max {
+            let (name, route) = match self.view {
+                View::Endpoints => ("endpoint", "endpoints"),
+                View::Injections => ("wiring", "injections"),
+            };
             return Err(graphite_cypher::CypherError::Runtime(format!(
-                "The wiring view examined {} members without completing; ask for one graph \
-                 (/api/graphs/{{graphId}}/injections)",
+                "The {name} view examined {} members without completing; ask for one graph \
+                 (/api/graphs/{{graphId}}/{route})",
                 self.max
             )));
         }
@@ -1173,15 +1188,16 @@ impl WiringBudget<'_> {
     }
 }
 
-/// Runs the wiring view as a query runs: one of the guard's permits or 429, off the async
+/// Runs the framework view as a query runs: one of the guard's permits or 429, off the async
 /// executor, under the permit's deadline and cancellation, and within a visit budget shared
 /// by every graph of the request.
-async fn run_wiring(
+async fn run_view(
     s: &AppState,
     leases: Vec<GraphLease>,
     class: Option<String>,
     limits: Vec<i64>,
     single: bool,
+    view: View,
 ) -> Response {
     let permit = match s.guard.try_acquire(None) {
         Ok(p) => p,
@@ -1203,18 +1219,27 @@ async fn run_wiring(
             cancel
         };
         let mut budget = WiringBudget {
+            view,
             cancel: &cancel,
             visits: 0,
             max,
         };
         let mut payloads = Vec::with_capacity(leases.len());
         for (lease, limit) in leases.iter().zip(limits) {
-            let payload = crate::wiring::payload(
-                &lease.graph,
-                class.as_deref(),
-                limit.max(0) as usize,
-                &mut || budget.visit(),
-            )?;
+            cancel.check()?;
+            let limit = limit.max(0) as usize;
+            let mut visit = || budget.visit();
+            let payload = match view {
+                View::Injections => crate::wiring::payload(&lease.graph, class.as_deref(), limit, &mut visit)?,
+                View::Endpoints => {
+                    let endpoints = if limit == 0 {
+                        Vec::new()
+                    } else {
+                        crate::endpoints::page(&lease.graph, class.as_deref(), limit, &mut visit)?
+                    };
+                    json!({"framework": "spring-web", "count": endpoints.len(), "endpoints": endpoints})
+                }
+            };
             payloads.push((lease.id.clone(), payload));
         }
         let body = if single {
@@ -1247,7 +1272,15 @@ async fn graph_injections(
         DEFAULT_ENDPOINT_LIMIT,
         MAX_ENDPOINT_LIMIT,
     );
-    run_wiring(&s, vec![l], q.get("class").cloned(), vec![limit], true).await
+    run_view(
+        &s,
+        vec![l],
+        q.get("class").cloned(),
+        vec![limit],
+        true,
+        View::Injections,
+    )
+    .await
 }
 
 /// `GET /api/injections`: the same, for every loaded graph, grouped by graph. Beans of one
@@ -1260,25 +1293,15 @@ async fn all_injections(State(s): St, Query(q): Query<Params>) -> Response {
         MAX_ENDPOINT_LIMIT,
     );
     let limits = distributed_limits(leases.len(), total);
-    run_wiring(&s, leases, q.get("class").cloned(), limits, false).await
-}
-
-fn endpoints_payload(l: &GraphLease, limit: i64, class: Option<&str>) -> J {
-    let all = crate::endpoints::extract_endpoints(&l.graph);
-    let filtered: Vec<J> = all
-        .into_iter()
-        .filter(|e| match class {
-            Some(c) => e.get("class").and_then(|v| v.as_str()) == Some(c),
-            None => true,
-        })
-        .take(limit.max(0) as usize)
-        .map(J::Object)
-        .collect();
-    json!({
-        "framework": "spring-web",
-        "count": filtered.len(),
-        "endpoints": filtered,
-    })
+    run_view(
+        &s,
+        leases,
+        q.get("class").cloned(),
+        limits,
+        false,
+        View::Injections,
+    )
+    .await
 }
 
 async fn graph_resources(
@@ -4016,6 +4039,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[tokio::test]
+    async fn endpoint_jobs_skip_zero_quotas_and_preserve_groups() {
+        let (app, state, dir) = service_fixture();
+        state.registry.load("h", &dir, None).unwrap();
+        let held: Vec<_> = (0..2)
+            .map(|_| state.guard.try_acquire(None).ok().unwrap())
+            .collect();
+        for uri in ["/api/endpoints?limit=1", "/api/graphs/g/endpoints"] {
+            assert_eq!(get_json(&app, uri).await.0, StatusCode::TOO_MANY_REQUESTS);
+        }
+        drop(held);
+
+        // Each empty graph costs exactly one visit on entry to the extractor.
+        // A second extraction would exhaust the request budget.
+        for limit in 0..=2 {
+            let mut state = AppState::new(
+                state.registry.clone(),
+                state.guard.clone(),
+                "test".into(),
+                false,
+            );
+            state.wiring_visit_budget = limit;
+            let app = router(Arc::new(state));
+            let (status, body) = get_json(&app, &format!("/api/endpoints?limit={limit}")).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["graphCount"], 2);
+            assert_eq!(body["resultGraphCount"], 2);
+            for (i, id) in ["g", "h"].iter().enumerate() {
+                assert_eq!(body["results"][i]["graphId"], *id);
+                assert_eq!(
+                    body["results"][i]["data"],
+                    json!({"framework":"spring-web","count":0,"endpoints":[]})
+                );
+            }
+            if limit < 2 {
+                assert_eq!(
+                    get_json(&app, "/api/endpoints?limit=2").await.0,
+                    StatusCode::BAD_REQUEST
+                );
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn endpoint_jobs_leave_the_runtime_free_and_observe_cancellation() {
+        let runtime = std::thread::current().id();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(std::sync::Barrier::new(2));
+        let (app, dir) = wide_hierarchy_app(1, |state| {
+            let entered = entered.clone();
+            let resume = resume.clone();
+            state.hierarchy_before_walk = Some(Arc::new(move |cancel, _| {
+                assert_ne!(std::thread::current().id(), runtime);
+                entered.notify_one();
+                resume.wait();
+                cancel.cancel();
+            }));
+        });
+        let mut request = tokio::spawn({
+            let app = app.clone();
+            async move { get_json(&app, "/api/endpoints").await }
+        });
+        tokio::select! {
+            _ = entered.notified() => (),
+            _ = &mut request => panic!("endpoint walk did not use the guarded job"),
+        }
+        let status = get_json(&app, "/api/capabilities").await.0;
+        resume.wait();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(request.await.unwrap().0, StatusCode::SERVICE_UNAVAILABLE);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The wiring view runs as a query runs (review of #229: both routes answered 200 with
     /// every permit held, on the async executor, with no budget and no cancellation).
     #[tokio::test(flavor = "multi_thread")]
@@ -4058,6 +4155,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let cancel = graphite_cypher::engine::CancelToken::new();
         let mut budget = WiringBudget {
+            view: View::Injections,
             cancel: &cancel,
             visits: MAX_WIRING_VISITS - 1,
             max: MAX_WIRING_VISITS,
@@ -4069,6 +4167,7 @@ mod tests {
         let cancelled = graphite_cypher::engine::CancelToken::new();
         cancelled.cancel();
         let mut budget = WiringBudget {
+            view: View::Injections,
             cancel: &cancelled,
             visits: 0,
             max: MAX_WIRING_VISITS,
