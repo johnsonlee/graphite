@@ -35,7 +35,8 @@ internal class MappedGraphContext(
     internal val backward = edges.backward
     internal val forwardLabels = edges.forwardLabels
     internal val cumulativeOutdeg = edges.cumulativeOutdeg
-    internal val edgeCount = edges.edgeCount
+    internal val parallel = edges.parallel
+    internal val edgeCount = edges.edgeCount + parallel.size
     internal val comparisonLookup = edges.comparisonLookup
     internal val metadataFile = sidecars.metadataFile
     internal val metadata = sidecars.metadata

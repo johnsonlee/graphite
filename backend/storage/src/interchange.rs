@@ -1607,6 +1607,7 @@ mod tests {
                     from: 2,
                     to: 1,
                     label: edge_label(&input).unwrap(),
+                    parallel: 0,
                     v2: false,
                 };
                 assert_eq!(edge.family(), family);
@@ -1626,6 +1627,7 @@ mod tests {
                     from: 2,
                     to: 2,
                     label: edge_label(&input).unwrap(),
+                    parallel: 0,
                     v2: false,
                 };
                 assert_eq!(edge.family(), EdgeFamily::Call);
