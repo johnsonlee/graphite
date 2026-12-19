@@ -99,6 +99,19 @@ class AnalysisCompletenessPersistenceTest {
         }
 
     @Test
+    fun `a sealed graph does not own equal length replacement resources or evidence`() {
+        for (name in listOf("graph.resources", AnalysisCompletenessStore.FILE_NAME)) {
+            val dir = directory("sealed-optional")
+            GraphStore.save(graph(), dir)
+            val path = dir.resolve(name)
+            val bytes = ByteArray(Files.size(path).toInt()) { 42 }
+            Files.write(path, bytes)
+            assertFailsWith<IllegalArgumentException> { GraphStore.save(graph(), dir) }
+            assertTrue(bytes.contentEquals(Files.readAllBytes(path)))
+        }
+    }
+
+    @Test
     fun `declaration-only enums and completeness survive both builders and load modes together`() {
         val declarations = mapOf(
             "app.State#EMPTY" to emptyList(),
