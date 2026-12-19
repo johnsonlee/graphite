@@ -510,7 +510,15 @@ pub fn extract<E>(g: &Graph, step: &mut dyn FnMut() -> Result<(), E>) -> Result<
         let (class, name) = (g.str(method.declaring_class), g.str(method.name));
         let at = (class.to_string(), name.to_string());
         let member = g.member_annotations(class, name);
-        if let Some(annotation) = factories.get(&at) {
+        let factory = factories.get(&at);
+        let injection = injected.get(&at).copied();
+        // The writer also indexes annotations by descriptor. Charge each entry above,
+        // but never search fields for a method alias, even when a factory wins by name.
+        if factory.is_some() || injection.is_some() {
+            let alias = format!("{name}{}", method.descriptor(g.strings()));
+            injected.remove(&(at.0.clone(), alias));
+        }
+        if let Some(annotation) = factory {
             let (bean_name, aliases) =
                 bean_names(declared_names(g, member, None), || name.to_string());
             wiring.beans.push(Bean {
@@ -532,7 +540,7 @@ pub fn extract<E>(g: &Graph, step: &mut dyn FnMut() -> Result<(), E>) -> Result<
                 member,
                 Some(*annotation),
             );
-        } else if let Some(annotation) = injected.get(&at) {
+        } else if let Some(annotation) = injection {
             let kind = if name == CONSTRUCTOR {
                 PointKind::Constructor
             } else {
@@ -544,7 +552,7 @@ pub fn extract<E>(g: &Graph, step: &mut dyn FnMut() -> Result<(), E>) -> Result<
                 method,
                 kind,
                 member,
-                Some(*annotation),
+                Some(annotation),
             );
         }
         if name == CONSTRUCTOR && bean_class_ids.contains(&method.declaring_class) {
@@ -754,6 +762,111 @@ pub fn payload<E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn descriptor_alias_does_not_turn_a_setter_into_a_field_scan() {
+        check_descriptor_budget(false);
+    }
+
+    #[test]
+    fn a_factory_overload_does_not_leave_an_injected_alias_for_field_lookup() {
+        check_descriptor_budget(true);
+    }
+
+    fn check_descriptor_budget(factory: bool) {
+        const BEAN: &str = "org.springframework.context.annotation.Bean";
+        const CLASS: &str = "regression.Client";
+        const AUTOWIRED: &str = "org.springframework.beans.factory.annotation.Autowired";
+        let setter = format!("{CLASS}#setService");
+        let descriptor = format!("{setter}(Ljava/lang/Runnable;)V");
+        let field = format!("{CLASS}#injected");
+        let factory_key = format!("{setter}(Ljava/lang/String;)Ljava/lang/String;");
+        let mut nodes: Vec<_> = [AUTOWIRED, BEAN, &setter, &descriptor, &field, &factory_key]
+            .iter()
+            .enumerate()
+            .map(|(id, value)| json!({"id":id,"kind":"StringConstant","value":value}))
+            .collect();
+        for index in 0..=64 {
+            let name = if index == 64 {
+                "injected".to_string()
+            } else {
+                format!("value{index}")
+            };
+            nodes.push(
+                json!({"id":nodes.len(),"kind":"Field","declaringClass":CLASS,
+                "name":name,"fieldType":"java.lang.Runnable","isStatic":false}),
+            );
+        }
+        let mut methods = vec![json!({"declaringClass":CLASS,"name":"setService",
+            "parameterTypes":["java.lang.Runnable"],"returnType":"void"})];
+        if factory {
+            methods.push(json!({"declaringClass":CLASS,"name":"setService",
+                "parameterTypes":["java.lang.String"],"returnType":"java.lang.String"}));
+        }
+        let fixture = json!({"version":1,"methods":methods,"nodes":nodes,"edges":[]});
+        let dir = std::env::temp_dir().join(format!("wiring-{}", uuid::Uuid::new_v4()));
+        graphite_storage::interchange::import_json(fixture.to_string().as_bytes(), &dir).unwrap();
+        let mut g = Graph::load(&dir).unwrap();
+        let annotate = |g: &mut Graph, key: &str, annotation: &str| {
+            let id = g.strings().index_of(key).unwrap() as StrId;
+            let annotation = g.strings().index_of(annotation).unwrap() as StrId;
+            g.metadata
+                .member_annotation_index
+                .insert(id, g.metadata.member_annotations.len());
+            g.metadata
+                .member_annotations
+                .push((id, vec![(annotation, Vec::new())]));
+        };
+        let run = |g: &Graph, budget: usize| {
+            let mut visits = 0;
+            let result = payload(g, None, 500, &mut || {
+                visits += 1;
+                if visits > budget {
+                    Err("exhausted")
+                } else {
+                    Ok(())
+                }
+            });
+            (result, visits)
+        };
+        annotate(&mut g, &setter, AUTOWIRED);
+        if factory {
+            let bean = g.strings().index_of(BEAN).unwrap() as StrId;
+            g.metadata.member_annotations[0].1.push((bean, Vec::new()));
+        }
+        let (legacy, visits) = run(&g, 24);
+        let legacy = legacy.unwrap();
+        if factory {
+            assert_eq!(legacy["injectionCount"], 2);
+            assert_eq!(legacy["injections"][0]["kind"], "factory-parameter");
+            assert_eq!(legacy["injections"][1]["kind"], "factory-parameter");
+            annotate(&mut g, &factory_key, BEAN);
+            annotate(&mut g, &descriptor, AUTOWIRED);
+            assert_eq!(run(&g, 24), (Ok(legacy), visits + 2));
+            std::fs::remove_dir_all(dir).unwrap();
+            return;
+        }
+        assert_eq!(legacy["injectionCount"], 1);
+        let method = &legacy["injections"][0];
+        assert_eq!(method["member"], "setService");
+        assert_eq!(method["kind"], "method");
+        assert_eq!(method["type"], "java.lang.Runnable");
+        annotate(&mut g, &descriptor, AUTOWIRED);
+        let (indexed, charged) = run(&g, 24);
+        assert_eq!(indexed.unwrap(), legacy);
+        // Charge the extra metadata entry, but no unrelated fields.
+        assert_eq!(charged, visits + 1);
+        assert_eq!(run(&g, visits).0, Err("exhausted"));
+        annotate(&mut g, &field, AUTOWIRED);
+        assert_eq!(run(&g, 24), (Err("exhausted"), 25));
+        let both = run(&g, usize::MAX).0.unwrap();
+        assert_eq!(both["injectionCount"], 2);
+        assert_eq!(both["injections"][0]["member"], "injected");
+        assert_eq!(both["injections"][0]["kind"], "field");
+        assert_eq!(both["injections"][0]["type"], "java.lang.Runnable");
+        assert_eq!(&both["injections"][1], method);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn bean(name: &str, bean_type: &str, preferred: bool) -> Bean {
         Bean {

@@ -23,7 +23,8 @@ internal class MappedEdgeStorage(
     val forwardLabels: ByteArray,
     val cumulativeOutdeg: IntArray,
     val edgeCount: Long,
-    val comparisonLookup: BranchComparisonLookup
+    val comparisonLookup: BranchComparisonLookup,
+    val parallel: ParallelEdges = ParallelEdges()
 )
 
 internal class MappedGraphDeclarations(

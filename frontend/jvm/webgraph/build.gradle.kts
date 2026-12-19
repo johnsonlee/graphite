@@ -94,6 +94,7 @@ dependencies {
     // The fact inventory's contract and its check (ir/graphite_facts.proto): a save validates an inventory before sealing it.
     implementation(project(":ir"))
     implementation(libs.webgraph)
+    implementation("net.java.dev.jna:jna:5.17.0")
     testImplementation(project(":cypher"))
     testImplementation(project(":sootup"))
     testImplementation(testFixtures(project(":sootup")))
