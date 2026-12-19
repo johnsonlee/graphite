@@ -486,9 +486,7 @@ impl Executor {
     /// the probe see the limit a literal would give. An expression that does not evaluate
     /// to a count is left for the pipeline, which reports it as before.
     fn fold_constant_limit(&self, seg: &mut [Clause]) {
-        let Some(Clause::Limit(expr)) =
-            seg.iter_mut().rev().find(|c| matches!(c, Clause::Limit(_)))
-        else {
+        let Some(Clause::Limit(expr)) = seg.last_mut() else {
             return;
         };
         if matches!(expr, Expr::Literal(_)) || !reads_no_row(expr) {
@@ -1925,18 +1923,19 @@ impl Drop for FirstOccurrence<'_> {
 
 fn inject_limit(seg: &mut Vec<Clause>, max: usize) -> bool {
     let lit = Clause::Limit(Expr::Literal(Literal::Int(max as i64)));
-    if let Some(pos) = seg.iter().rposition(|c| matches!(c, Clause::Limit(_))) {
-        match &seg[pos] {
-            Clause::Limit(Expr::Literal(Literal::Int(n))) => {
+    // Earlier LIMIT clauses belong to WITH and determine which rows reach RETURN.
+    if let Some(Clause::Limit(expr)) = seg.last_mut() {
+        match expr {
+            Expr::Literal(Literal::Int(n)) => {
                 if *n > max as i64 {
-                    seg[pos] = lit;
+                    *n = max as i64;
                     return true;
                 }
                 false
             }
             // A parameterised limit stays last and is never probed.
             _ => {
-                seg.insert(pos, lit);
+                seg.insert(seg.len() - 1, lit);
                 false
             }
         }

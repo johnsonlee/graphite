@@ -1874,7 +1874,7 @@ fn cypher_error_response(e: &CypherError, timeout_millis: u64) -> Response {
 /// `materialize`, which is where the shape is defined and where correctness lives.
 ///
 /// The bytes must stay identical, so the emission order is the emission order below:
-/// every column in `columns` order, then `$metadata` when cross-graph.
+/// visible values in projection order, then `$metadata` when cross-graph.
 struct ResultBody<'a> {
     result: &'a QueryResult,
     ex: &'a Executor,
@@ -1883,7 +1883,6 @@ struct ResultBody<'a> {
 
 struct RowBody<'a> {
     row: &'a graphite_cypher::engine::Row,
-    columns: &'a [String],
     ex: &'a Executor,
 }
 
@@ -1913,14 +1912,21 @@ impl serde::Serialize for RowBody<'_> {
         use serde::ser::SerializeMap;
         let cross = self.ex.cross;
         let mut m = ser.serialize_map(None)?;
-        for c in self.columns {
-            // A projected value that is null has no key at all in the Kotlin server's
-            // rows; the column list still names it.
-            let value = self.row.get(c);
-            if value.is_none_or(|v| matches!(v, graphite_cypher::value::Value::Null)) {
+        // Graphite UNION keeps the first branch's header. Each projected IndexMap
+        // carries its own aliases, including any introduced by later branches.
+        for (name, value) in self.row {
+            if graphite_cypher::engine::pipeline::is_internal_key(name)
+                || matches!(value, graphite_cypher::value::Value::Null)
+            {
                 continue;
             }
-            m.serialize_entry(c, &ValueBody { value, ex: self.ex })?;
+            m.serialize_entry(
+                name,
+                &ValueBody {
+                    value: Some(value),
+                    ex: self.ex,
+                },
+            )?;
         }
         if cross {
             m.serialize_entry(
@@ -1998,11 +2004,7 @@ impl serde::Serialize for ResultBody<'_> {
                     .result
                     .rows
                     .iter()
-                    .map(|row| RowBody {
-                        row,
-                        columns: &self.result.columns,
-                        ex: self.ex,
-                    })
+                    .map(|row| RowBody { row, ex: self.ex })
                     .collect();
                 m.serialize_entry("rows", &rows)?;
                 self.result.rows.len()
@@ -2824,6 +2826,126 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap_or(J::Null))
     }
 
+    async fn union_page(
+        app: &Router,
+        query: &str,
+        dialect: &str,
+        limit: usize,
+        offset: usize,
+    ) -> (StatusCode, J) {
+        use tower::ServiceExt;
+        let request =
+            axum::http::Request::post(format!("/api/cypher?limit={limit}&offset={offset}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"query":query,"dialect":dialect}).to_string(),
+                ))
+                .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn assert_union_pages(
+        app: &Router,
+        query: &str,
+        dialect: &str,
+        column: &str,
+        expected: [J; 2],
+    ) {
+        let mut joined = Vec::new();
+        for (limit, offset) in [(10, 0), (1, 0), (1, 1)] {
+            let (status, body) = union_page(app, query, dialect, limit, offset).await;
+            assert_eq!(status, StatusCode::OK, "{query} {body}");
+            assert_eq!(body["columns"], json!([column]));
+            let rows = body["rows"].as_array().unwrap();
+            assert_eq!(body["rowCount"], rows.len());
+            if limit == 10 {
+                assert_eq!(rows, &expected, "{query}");
+            } else {
+                assert_eq!(
+                    rows,
+                    &expected[offset..offset + 1],
+                    "{query} offset {offset}"
+                );
+                joined.extend_from_slice(rows);
+            }
+            assert_eq!(
+                body["nextOffset"],
+                if offset + limit < 2 {
+                    json!(1)
+                } else {
+                    J::Null
+                }
+            );
+        }
+        assert_eq!(joined, expected);
+    }
+
+    #[tokio::test]
+    async fn union_pages_keep_dynamic_aliases_without_null_or_internal_keys() {
+        let (app, state, dir) = service_fixture();
+        state.registry.load("h", &dir, None).unwrap();
+        for op in ["UNION ALL", "UNION"] {
+            let query = format!("MATCH (n:StringConstant) WHERE n.graphId='g' RETURN n.graphId AS a LIMIT 1 {op} MATCH (n:StringConstant) WHERE n.graphId='h' RETURN n.graphId AS b LIMIT 1");
+            let (status, body) = union_page(&app, &query, "opencypher-m23", 10, 0).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(body["error"]
+                .as_str()
+                .unwrap()
+                .contains("same column names"));
+            assert_union_pages(
+                &app,
+                &query,
+                "graphite",
+                "a",
+                [
+                    json!({"a":"g","$metadata":{"graphIds":["g"]}}),
+                    json!({"b":"h","$metadata":{"graphIds":["h"]}}),
+                ],
+            )
+            .await;
+        }
+        assert_union_pages(
+            &app,
+            "RETURN 1 AS a UNION ALL RETURN 2 AS b, null AS missing",
+            "graphite",
+            "a",
+            [
+                json!({"a":1,"$metadata":{"graphIds":[]}}),
+                json!({"b":2,"$metadata":{"graphIds":[]}}),
+            ],
+        )
+        .await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn union_pages_never_clamp_an_intermediate_with_limit() {
+        let (app, state, dir) = service_fixture();
+        state.registry.load("h", &dir, None).unwrap();
+        for dialect in ["graphite", "opencypher-m23"] {
+            for trailing in ["", " LIMIT 1"] {
+                let query = format!("UNWIND [1,2] AS i WITH i LIMIT 2 WITH i WHERE i=2 RETURN 'first' AS v{trailing} UNION ALL MATCH (n:StringConstant) WHERE n.graphId='h' RETURN n.graphId AS v LIMIT 1");
+                assert_union_pages(
+                    &app,
+                    &query,
+                    dialect,
+                    "v",
+                    [
+                        json!({"v":"first","$metadata":{"graphIds":[]}}),
+                        json!({"v":"h","$metadata":{"graphIds":["h"]}}),
+                    ],
+                )
+                .await;
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn compact_union_preserves_rows_provenance_and_pages() {
         use tower::ServiceExt;
@@ -3450,7 +3572,7 @@ mod tests {
             body["cypher"]["pagination"]["maxLimit"],
             MAX_CYPHER_ROW_LIMIT
         );
-        assert_eq!(body["storageFormat"], 1);
+        assert_eq!(body["storageFormat"], 2);
         let graph = &body["graphs"][0];
         assert_eq!(graph["id"], "g");
         assert_eq!(graph["sealed"], true);
