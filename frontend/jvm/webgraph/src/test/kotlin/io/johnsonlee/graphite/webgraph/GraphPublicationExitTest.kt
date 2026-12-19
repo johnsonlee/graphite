@@ -15,6 +15,28 @@ import kotlin.test.assertTrue
 
 class GraphPublicationExitTest {
     @Test
+    fun `a new file in the displaced generation prevents cleanup after exchange`() {
+        val root = Files.createTempDirectory("graph-exchange-displaced")
+        try {
+            val target = root.resolve("published")
+            val stage = root.resolve("stage")
+            save(target, 11)
+            save(stage, 42)
+            val previous = GraphDirectoryContents.inspect(target)
+            val oldSeal = Files.readString(target.resolve(GraphManifest.FILE_NAME))
+            val newSeal = Files.readString(stage.resolve(GraphManifest.FILE_NAME))
+            GraphDirectoryPublication.swap(stage, target)
+            val sentinel = Files.writeString(stage.resolve("notes.txt"), "private")
+            assertFailsWith<IllegalArgumentException> { previous.removeFrom(stage) }
+            assertEquals("private", Files.readString(sentinel))
+            assertGeneration(stage, 11, oldSeal)
+            assertGeneration(target, 42, newSeal)
+        } finally {
+            Files.walk(root).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
+        }
+    }
+
+    @Test
     fun `a reader sees a complete generation before and after abrupt writer exit`() {
         for (after in listOf(false, true)) {
             val root = Files.createTempDirectory("graph-publication-exit")
@@ -131,7 +153,14 @@ class GraphPublicationExitTest {
             val target = root.resolve("output")
             save(target, 11)
             val meta = Files.createDirectory(target.resolve("META-INF"))
-            Files.copy(target.resolve("graph.manifest"), meta.resolve("graphite.manifest"))
+            val manifest = target.resolve(GraphManifest.FILE_NAME)
+            val container = Files.copy(manifest, meta.resolve("graphite.manifest"))
+            assertFailsWith<IllegalArgumentException> { save(target, 42) }
+            assertEquals(Files.readString(manifest), Files.readString(container))
+            assertEquals(IntConstant(NodeId(1), 11), GraphStore.load(target).node(NodeId(1)))
+            val lines = Files.readAllLines(manifest).filterNot { it.startsWith("@") }
+            val entry = GraphManifest.describe(manifest)
+            Files.write(container, lines + "${entry.sha256}  ${entry.size}  ${GraphManifest.FILE_NAME}")
             save(target, 42)
             assertTrue(Files.notExists(meta))
             assertEquals(IntConstant(NodeId(1), 42), GraphStore.load(target).node(NodeId(1)))

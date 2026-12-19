@@ -4,8 +4,6 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
-import java.nio.file.attribute.BasicFileAttributes
-import java.nio.file.attribute.FileTime
 
 /**
  * Writes a graph directory as a whole or not at all.
@@ -25,57 +23,31 @@ import java.nio.file.attribute.FileTime
  * Readers opening several files across an exchange still need to coordinate with the writer for a consistent snapshot.
  */
 internal object GraphDirectoryPublication {
-    private val GRAPH_FILE_PREFIXES = listOf("graph.", "forward.", "backward.")
-    private const val CONTAINER_METADATA = "META-INF"
-
-    fun <T> publish(dir: Path, write: (Path) -> T): T {
-        val target = dir.toAbsolutePath().normalize()
+    fun <T> publish(dir: Path, reports: GraphStore.FoldReports? = null, write: (Path) -> T): T {
+        val target = graphSaveTarget(dir)
         val name = requireNotNull(target.fileName) { "Cannot save a graph as the file system root: $dir" }.toString()
         val parent = checkNotNull(target.parent)
         Files.createDirectories(parent)
-        val previous = snapshot(target)
-        val stage = Files.createTempDirectory(parent, ".$name.saving-")
+        val previous = if (Files.notExists(target, NOFOLLOW_LINKS)) null else GraphDirectoryContents.inspect(target, reports)
+        val owned = GraphSaveStage(parent, name)
+        val stage = owned.path
         var published = false
         try {
             val result = write(stage)
-            require(previous == snapshot(target)) { "Target changed during save: $target" }
-            if (previous == null) Files.move(stage, target, StandardCopyOption.ATOMIC_MOVE) else swap(stage, target)
-            published = true
-            if (previous != null) {
-                // The stage now names someone else's generation. Only unlink entries we actually displaced.
-                require(previous == snapshot(stage)) { "Displaced directory changed, preserved at $stage" }
-                for (entry in previous.keys.reversed()) Files.delete(stage.resolve(entry))
+            owned.requireOwned()
+            if (previous == null) {
+                require(Files.notExists(target, NOFOLLOW_LINKS)) { "Target appeared during save: $target" }
+                Files.move(stage, target, StandardCopyOption.ATOMIC_MOVE)
+            } else {
+                previous.requireUnchanged(target)
+                swap(stage, target)
             }
+            published = true
+            previous?.removeFrom(stage)
             return result
         } finally {
-            if (!published) {
-                Files.walk(stage).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
-            }
+            if (!published) owned.discardIfOwned()
         }
-    }
-
-    internal fun isGraphFile(name: String): Boolean = name == CONTAINER_METADATA || GRAPH_FILE_PREFIXES.any(name::startsWith)
-
-    private data class Entry(val key: Any?, val size: Long, val modified: FileTime)
-
-    private fun snapshot(target: Path): Map<Path, Entry>? {
-        if (Files.notExists(target, NOFOLLOW_LINKS)) return null
-        require(Files.isDirectory(target, NOFOLLOW_LINKS)) { "${GraphStore.NOT_A_DIRECTORY_PREFIX} $target" }
-        val entries = linkedMapOf<Path, Entry>()
-        Files.walk(target, 2).use { paths ->
-            paths.forEach { path ->
-                val name = target.relativize(path)
-                val attributes = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
-                val allowed = when {
-                    path == target || name.toString() == CONTAINER_METADATA -> attributes.isDirectory
-                    name.nameCount == 1 -> attributes.isRegularFile && isGraphFile(name.toString())
-                    else -> attributes.isRegularFile && name == Path.of(CONTAINER_METADATA, "graphite.manifest")
-                }
-                require(allowed) { "Refusing to replace $target: it holds files that are not part of a graph ($name)" }
-                entries[name] = Entry(attributes.fileKey(), attributes.size(), attributes.lastModifiedTime())
-            }
-        }
-        return entries
     }
 
     internal fun swap(stage: Path, target: Path, exchange: (Path, Path) -> Unit = DirectoryExchange::exchange) {
