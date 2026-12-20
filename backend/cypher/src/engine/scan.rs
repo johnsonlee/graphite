@@ -788,9 +788,12 @@ impl ScanPlan {
             _ => "bitmap-multiple",
         });
         // Planned in batches, in parallel within each: see `batch_schedule`.
+        let inline = inline_equality(tree);
         for batch in batch_schedule(&sources) {
             ex.cancel.check()?;
-            let plans: Vec<SourcePlan> = if batch.len() > 1 {
+            let plans: Vec<SourcePlan> = if batch.len() > 1
+                && !(inline && batch.iter().all(|&s| usable_index(ex.graph(s)).is_some()))
+            {
                 batch
                     .par_iter()
                     .map(|s| self.prepare_callsite_source(ex, *s, tree))
@@ -4289,6 +4292,17 @@ fn collect_property_sets(
     }
 }
 
+// A plain indexed equality seeks at most one dictionary key. Keep these
+// short plans off the shared pool when a concurrent edge sweep occupies it.
+// Preserve the batch boundaries, cancellation checks and source-local plans.
+fn inline_equality(tree: &PredTree) -> bool {
+    matches!(tree, PredTree::Leaf(p)
+        if p.shape == LeafShape::Text
+            && p.op == PushOp::Equals
+            && p.transform == Transform::None
+            && CALL_SITE_PROPS.contains(&p.prop()))
+}
+
 // The first bitmap lookup scans the graph's entire posting list. Sample one
 // source per chunk to avoid a second pass or a pool hand-off for warm scans.
 // A racing initializer can change the scheduling decision, never the predicate.
@@ -4452,6 +4466,60 @@ mod tests {
             let absent = leaf("callee_class", PushOp::Contains, "ZZZAbsentWord");
             assert!(prefilter_sources(&ex, &sources, &absent, leaves).is_empty());
         });
+    }
+
+    #[test]
+    fn only_direct_indexed_text_equality_plans_inline() {
+        let Some(dir) = std::env::var_os("GRAPHITE_INDEX_FIXTURE") else {
+            return;
+        };
+        let graph = std::sync::Arc::new(Graph::load(std::path::Path::new(&dir)).unwrap());
+        let input = ["z", "b", "a", "b"].map(|id| super::super::Source {
+            id: id.into(),
+            graph: graph.clone(),
+        });
+        let ex = Executor::new(input.to_vec(), true);
+        for prop in CALL_SITE_PROPS {
+            assert!(inline_equality(&leaf(prop, PushOp::Equals, "name")));
+            assert!(!inline_equality(&leaf(prop, PushOp::StartsWith, "name")));
+            assert!(!inline_equality(&leaf(prop, PushOp::Contains, "name")));
+        }
+        assert!(!inline_equality(&leaf(
+            "caller_signature",
+            PushOp::Equals,
+            "name"
+        )));
+        let mut transformed = leaf("callee_name", PushOp::Equals, "name");
+        if let PredTree::Leaf(p) = &mut transformed {
+            p.transform = Transform::Lowercase;
+        }
+        assert!(!inline_equality(&transformed));
+        let name = graph
+            .call_site_index()
+            .unwrap()
+            .property_values(3, false)
+            .unwrap()
+            .map(|(sid, _)| graph.str(sid))
+            .find(|name| name.len() >= 3 && name.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .unwrap();
+        let query = format!(
+            "MATCH (n:CallSite) WHERE n.callee_name = '{name}' RETURN n.graphId AS g, id(n) AS i"
+        );
+        let full = ex.execute(&query, None).unwrap();
+        assert!(!full.rows.is_empty());
+        let direct = ex
+            .execute(&query.replace("callee_name =", "callee_name + '' ="), None)
+            .unwrap();
+        assert_eq!(
+            ordered_test_rows(&full.rows),
+            ordered_test_rows(&direct.rows)
+        );
+        let bound = full.rows.len() / 4 + 1;
+        let limited = ex.execute(&format!("{query} LIMIT {bound}"), None).unwrap();
+        assert_eq!(
+            ordered_test_rows(&limited.rows),
+            ordered_test_rows(&direct.rows[..bound])
+        );
     }
 
     fn kind(p: &Pruned) -> &'static str {
