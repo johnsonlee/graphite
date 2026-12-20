@@ -3504,14 +3504,14 @@ fn resolve_column_leaf(
     if let Some(hit) = column.cached(&key) {
         return hit;
     }
-    // A literal CONTAINS needs no normalization or candidate verification.
-    // Avoid materializing the complete trigram index on a fresh graph.
+    // A literal CONTAINS can verify candidates directly against raw bytes.
+    // Avoid building the normalized index on a fresh graph.
     if p.op == PushOp::Contains
         && p.transform == Transform::None
         && p.literal.is_ascii()
         && p.trigrams.as_ref().as_ref().is_some_and(|t| !t.is_empty())
     {
-        if let Some(ids) = column.unindexed_contains(graph.strings(), &p.literal) {
+        if let Some(ids) = column.literal_contains(graph.strings(), &p.literal) {
             let ids = std::sync::Arc::new(ids);
             column.remember(key, ids.clone());
             return ids;

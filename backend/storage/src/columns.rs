@@ -17,7 +17,7 @@ use crate::io::read_i32_at;
 use crate::node::NODE_HEADER_BYTES;
 use crate::strings::StringTable;
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// A string-valued property that sits at a fixed offset in every record of its tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +53,7 @@ pub struct StringColumn {
     node_ids: Vec<u32>,
     string_ids: Vec<u32>,
     unique: Vec<u32>,
+    literal_index: Mutex<LiteralState>,
     trigrams: OnceLock<Option<HashMap<i32, Vec<u32>>>>,
     /// `(op, transform, literal)` to the sorted string ids that matched, bounded.
     cache: Mutex<MatchCache>,
@@ -64,6 +65,105 @@ pub type MatchKey = (u8, u8, String);
 struct MatchCache {
     entries: Vec<(MatchKey, std::sync::Arc<Vec<u32>>)>,
     ids: usize,
+}
+
+enum LiteralState {
+    Cold,
+    Ready(Option<Arc<LiteralIndex>>),
+    Normalized,
+}
+
+/// A byte trigram selects a sorted run of possible string IDs. Buckets may
+/// collide, so only a full literal match can emit an ID. A flat array avoids
+/// allocating a posting list for every distinct trigram in a new column.
+struct LiteralIndex {
+    ends: Vec<u32>,
+    ids: Vec<u32>,
+}
+
+impl LiteralIndex {
+    const BUCKETS: usize = 1 << 14;
+
+    fn bucket(bytes: &[u8]) -> usize {
+        let value = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0]);
+        (value.wrapping_mul(0x9e37_79b9) >> (32 - Self::BUCKETS.ilog2())) as usize
+    }
+
+    fn build<'a>(unique: &[u32], text: impl Fn(u32) -> &'a str, cap: usize) -> Option<Self> {
+        // For small columns a direct scan costs less than a bucket table.
+        if unique.len() < 256 {
+            return None;
+        }
+        Self::build_buckets(unique, text, cap)
+    }
+
+    fn build_buckets<'a>(
+        unique: &[u32],
+        text: impl Fn(u32) -> &'a str,
+        cap: usize,
+    ) -> Option<Self> {
+        let mut ends = vec![0u32; Self::BUCKETS];
+        let mut total = 0;
+        for &sid in unique {
+            let bytes = text(sid).as_bytes();
+            total += bytes.len().saturating_sub(2);
+            if total > cap {
+                return None;
+            }
+            for triple in bytes.windows(3) {
+                ends[Self::bucket(triple)] += 1;
+            }
+        }
+        if total == 0 {
+            return None;
+        }
+        let mut offset = 0;
+        for cursor in &mut ends {
+            let count = *cursor;
+            *cursor = offset;
+            offset += count;
+        }
+        let mut ids = vec![0; total];
+        for &sid in unique {
+            for triple in text(sid).as_bytes().windows(3) {
+                let cursor = &mut ends[Self::bucket(triple)];
+                ids[*cursor as usize] = sid;
+                *cursor += 1;
+            }
+        }
+        Some(Self { ends, ids })
+    }
+
+    fn candidates(&self, literal: &str) -> Option<&[u32]> {
+        literal
+            .as_bytes()
+            .windows(3)
+            .map(|t| {
+                let i = Self::bucket(t);
+                let start = if i == 0 { 0 } else { self.ends[i - 1] };
+                &self.ids[start as usize..self.ends[i] as usize]
+            })
+            .min_by_key(|run| run.len())
+    }
+
+    fn matches<'a>(&self, text: impl Fn(u32) -> &'a str, literal: &str, all: &[u32]) -> Vec<u32> {
+        let finder = memchr::memmem::Finder::new(literal.as_bytes());
+        let mut last = None;
+        self.candidates(literal)
+            .unwrap_or(all)
+            .iter()
+            .copied()
+            .filter(|&id| {
+                // The same trigram can occur many times in one value. Sorted
+                // string IDs make all occurrences adjacent, even for collisions.
+                if last == Some(id) {
+                    return false;
+                }
+                last = Some(id);
+                finder.find(text(id).as_bytes()).is_some()
+            })
+            .collect()
+    }
 }
 
 impl StringColumn {
@@ -91,6 +191,7 @@ impl StringColumn {
             node_ids,
             string_ids,
             unique,
+            literal_index: Mutex::new(LiteralState::Cold),
             trigrams: OnceLock::new(),
             cache: Mutex::new(MatchCache {
                 entries: Vec::new(),
@@ -122,18 +223,31 @@ impl StringColumn {
         &self.unique
     }
 
-    /// Resolve a literal substring without building postings for every other
-    /// substring. If an index already exists, let the caller use it instead.
-    pub fn unindexed_contains(&self, strings: &StringTable, literal: &str) -> Option<Vec<u32>> {
-        if self.trigrams.get().is_some() {
-            return None;
+    /// Resolve literal substrings using a compact byte index. Reuse a
+    /// previously built normalized index through the ordinary candidate path.
+    pub fn literal_contains(&self, strings: &StringTable, literal: &str) -> Option<Vec<u32>> {
+        let text = |id| strings.get(id as usize);
+        let index = {
+            let mut state = self.literal_index.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(*state, LiteralState::Cold) {
+                *state = LiteralState::Ready(
+                    LiteralIndex::build(&self.unique, text, MAX_TRIGRAM_POSTINGS).map(Arc::new),
+                );
+            }
+            let LiteralState::Ready(index) = &*state else {
+                return None;
+            };
+            index.clone()
+        };
+        if let Some(index) = index {
+            return Some(index.matches(text, literal, &self.unique));
         }
         let finder = memchr::memmem::Finder::new(literal.as_bytes());
         Some(
             self.unique
                 .iter()
                 .copied()
-                .filter(|&id| finder.find(strings.get(id as usize).as_bytes()).is_some())
+                .filter(|&id| finder.find(text(id).as_bytes()).is_some())
                 .collect(),
         )
     }
@@ -160,6 +274,10 @@ impl StringColumn {
 
     fn trigram_index(&self, strings: &StringTable) -> &Option<HashMap<i32, Vec<u32>>> {
         self.trigrams.get_or_init(|| {
+            // Drop the column's raw postings before building the normalized
+            // index. In-flight readers may finish on their own snapshots.
+            *self.literal_index.lock().unwrap_or_else(|e| e.into_inner()) =
+                LiteralState::Normalized;
             let mut index: HashMap<i32, Vec<u32>> = HashMap::new();
             let mut postings = 0usize;
             let mut seen: Vec<i32> = Vec::new();
@@ -256,7 +374,89 @@ mod tests {
     }
 
     #[test]
-    fn cold_substrings_scan_only_column_values_and_leave_no_postings() {
+    fn tiny_and_overflowing_columns_skip_literal_postings() {
+        assert!(LiteralIndex::build(&[], |_| "", 0).is_none());
+        assert!(LiteralIndex::build(&[0], |_| "abc", 1).is_none());
+        let ids = (0..256).collect::<Vec<_>>();
+        assert!(LiteralIndex::build(&ids, |_| "", 0).is_none());
+        assert!(LiteralIndex::build(&ids, |_| "abc", 255).is_none());
+        assert_eq!(LiteralIndex::build(&ids, |_| "abc", 256).unwrap().ids, ids);
+    }
+
+    #[test]
+    fn normalized_lookup_releases_raw_storage_and_preserves_concurrent_results() {
+        let strings = StringTable::from_serialized(include_bytes!(
+            "../fixtures/importer-graph/graph.strings"
+        ))
+        .unwrap();
+        let (data, ids, offsets) = records(&[3, 2, 3, 0]);
+        let col = StringColumn::build(&data, &ids, &|id| offsets.get(id as usize).copied(), 0);
+        let index = Arc::new(
+            LiteralIndex::build_buckets(
+                &col.unique,
+                |id| strings.get(id as usize),
+                MAX_TRIGRAM_POSTINGS,
+            )
+            .unwrap(),
+        );
+        let weak = Arc::downgrade(&index);
+        *col.literal_index.lock().unwrap() = LiteralState::Ready(Some(index));
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for i in 0..4 {
+                let (col, strings, barrier) = (&col, &strings, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    if i % 2 == 0 {
+                        assert!(col.trigram_index(strings).is_some());
+                    } else if let Some(found) = col.literal_contains(strings, strings.get(3)) {
+                        assert!(found.contains(&3));
+                    }
+                });
+            }
+        });
+        assert!(weak.upgrade().is_none());
+        assert!(col.literal_contains(&strings, "abc").is_none());
+    }
+
+    #[test]
+    fn literal_buckets_preserve_complete_ordered_matches_across_collisions_and_repeats() {
+        let strings = [
+            "",
+            "aaaa",
+            "aaaaaa",
+            "Abca",
+            "🦀abc🦀",
+            "abc",
+            "ABC",
+            "xyxyxy",
+        ];
+        let ids = [0, 1, 2, 3, 4, 5, 6, 7];
+        let text = |i: u32| strings[i as usize];
+        let total = strings
+            .iter()
+            .map(|s| s.len().saturating_sub(2))
+            .sum::<usize>();
+        assert!(LiteralIndex::build_buckets(&ids, text, total - 1).is_none());
+        let index = LiteralIndex::build_buckets(&ids, text, total).unwrap();
+        for literal in ["", "aa", "aaa", "aaaa", "abc", "ABC", "xyx", "🦀", "absent"] {
+            let expected = ids
+                .iter()
+                .copied()
+                .filter(|&id| text(id).contains(literal))
+                .collect::<Vec<_>>();
+            let actual = index.matches(text, literal, &ids);
+            assert_eq!(actual, expected, "{literal}");
+        }
+        let collision = LiteralIndex {
+            ends: vec![1; LiteralIndex::BUCKETS],
+            ids: vec![0],
+        };
+        assert!(collision.matches(text, "\0\0\0", &ids).is_empty());
+    }
+
+    #[test]
+    fn literal_substrings_use_only_column_values_without_normalized_postings() {
         let strings = StringTable::from_serialized(include_bytes!(
             "../fixtures/importer-graph/graph.strings"
         ))
@@ -268,11 +468,11 @@ mod tests {
                 .into_iter()
                 .filter(|&i| strings.get(i as usize).contains(literal))
                 .collect::<Vec<_>>();
-            assert_eq!(col.unindexed_contains(&strings, literal), Some(expected));
+            assert_eq!(col.literal_contains(&strings, literal), Some(expected));
             assert!(col.trigrams.get().is_none());
         }
         col.trigram_index(&strings);
-        assert!(col.unindexed_contains(&strings, "needle").is_none());
+        assert!(col.literal_contains(&strings, "needle").is_none());
     }
 
     #[test]

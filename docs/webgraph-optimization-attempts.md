@@ -27217,3 +27217,63 @@ and 82.443→24.981 ms, but after cycling beyond the 32-entry cache,
 The changing-term CPU and latency regressions require further work
 before publication. Peak RSS during live updates also needs cumulative
 verification. Construction and save are unchanged and unmeasured here.
+
+### Attempt363 — bound the cost of changing substring terms (2026-12-21)
+
+**Hypothesis.** Repeatedly scanning every distinct string after cache
+eviction erased the CPU benefit of avoiding normalized postings. On
+`50814984` (I, CLI c7ea193a), try a flat byte-trigram table for plain
+literal searches (C, source delta 9b4d9e30, CLI 5343c6aa). Select the
+shortest bucket and check the complete original bytes once per ID.
+Collisions can only add verification work. Skip small columns, cap at
+four million offsets and scan exactly on overflow. A normalized lookup
+retires raw storage before constructing its index. Concurrent readers
+can briefly retain the previous allocation.
+
+**Checks.** Both real64 capacity checks and all 81 typed smoke cases
+passed. Four clients also checked simultaneous transformed and plain
+predicates against independent stored counts, both cold and after raw
+lookup (32 responses). All 160 changing-term probes passed. Replacement
+preserved the registry on malformed and absent input and recovered
+through both versions. Focused tests cover collisions, repeats, tiny
+and capped inputs, storage release and concurrent normalization.
+
+**Changing terms.** Same real64 shards, settings, ICCI order, warm files,
+fresh processes, client counts, endpoints and ranks as Attempt362.
+Replayed all 3,200 complete responses against direct stored counts.
+All 40 term medians fell in both pairs. The median of their individual
+changes was −1.223 / −1.279 ms. Every later-cycle mean fell. First-term
+http p95 rose 26.113→26.907 and 22.769→28.500 ms. Java rose
+5.519→13.072 ms in the first pair. All other p95 comparisons fell.
+Window wall fell 1191.71→947.29 and 1205.39→950.65 ms, CPU
+7.230→4.003 and 7.117→4.081 s. Process peak rose 1967→2003 and
+1969→2007 MiB. Lifetime CPU fell 10.958→7.752 and 10.847→7.826 s.
+
+**Live screen.** Same four 16-ID replacement batches, 64-graph scope,
+eight cases and ranks 24/46 per case as Attempt362. All 256 PUTs and
+1,536 typed responses passed the version checks.
+
+| Metric | First I → C | Reverse I → C |
+|---|---|---|
+| Deep p50 / p95 ms | 8.226 / 11.855 → 8.326 / 11.589 | 13.288 / 18.195 → 13.156 / 18.323 |
+| Fanout p50 / p95 ms | 495.699 / 517.728 → 510.680 / 537.850 | 868.243 / 916.883 → 790.748 / 884.719 |
+| Skew p50 / p95 ms | 448.839 / 464.373 → 457.278 / 504.386 | 758.905 / 821.684 → 701.369 / 800.538 |
+| Count all p50 / p95 ms | 0.652 / 0.888 → 0.563 / 0.786 | 0.756 / 1.116 → 0.692 / 0.996 |
+| Dense four properties p50 / p95 ms | 2.304 / 8.849 → 1.504 / 4.095 | 3.774 / 7.461 → 2.496 / 5.832 |
+| Zero four properties p50 / p95 ms | 0.754 / 5.917 → 0.766 / 6.479 | 0.846 / 5.943 → 2.074 / 6.469 |
+| Localized-Late four properties p50 / p95 ms | 0.905 / 1.245 → 0.857 / 1.380 | 1.138 / 1.512 → 1.108 / 1.703 |
+| Targeted four properties p50 / p95 ms | 0.763 / 1.436 → 0.744 / 1.437 | 1.002 / 2.004 → 0.984 / 2.008 |
+| Batch sum ms | 9698.884 → 9734.427 | 17711.651 → 15823.586 |
+| Batch-window CPU s | 49.734 → 49.978 | 90.922 → 81.263 |
+| Joint wall ms | 11628.803 → 12172.988 | 20019.143 → 18427.923 |
+| Joint CPU s | 57.352 → 58.915 | 99.646 → 90.657 |
+| Lifetime CPU s | 62.164 → 63.808 | 105.840 → 95.826 |
+| Process peak RSS MiB | 5851.422 → 5787.797 | 5811.703 → 5787.516 |
+
+**Decision.** Retain the changing-term CPU and latency benefit. Both
+orders stayed under the incremental CPU and peak RSS limits. The second
+block was markedly slower on both versions, so these two pairs cannot
+resolve small differences. The batch counters include overlapping reads.
+The live heavy cases moved in opposite directions across orders. Neither
+overall recovery against main nor stable live RSS is established. Test
+retained row costs next. Construction and save were unchanged and unmeasured.
