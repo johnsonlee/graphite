@@ -468,3 +468,34 @@ fn cached_certificate_cancellation_and_timeout_precede_zero_limit() {
         }
     }
 }
+
+#[test]
+fn regrouping_repeated_sources_preserves_exact_work_and_winner_provenance() {
+    let Some(graph) = fixture() else { return };
+    let index = graph
+        .validated_ordered_call_site(2, || Ok::<_, ()>(()))
+        .unwrap()
+        .unwrap();
+    let distinct = index.property_values(2, false).unwrap().count() as u64;
+    let input = sources(&graph, &["z", "a", "z"]);
+    let n = input.len() as u64;
+    for bound in [0, 20] {
+        let winners = distinct.min(bound as u64);
+        // One tick per local and global key, then pop and emit every winner.
+        let ticks = distinct * (n + 1) + 2 * winners;
+        // Entry/exit, four checks per warm source, periodic polls and each
+        // winner's complete provenance pass (including repeated graph IDs).
+        let budget = ticks + 2 + 4 * n + ticks.div_ceil(1024) + winners * n;
+        let run = |limit| {
+            let token = CancelToken::child_with_limits(CancelToken::new(), 60_000, limit);
+            let ex = Executor::new(input.clone(), true).with_cancel(token);
+            bounded_call_site_groups(&ex, 2, &columns(), bound, None, true)
+        };
+        assert_eq!(
+            run(budget - 1).unwrap_err(),
+            CypherError::BudgetExceeded(budget - 1)
+        );
+        let expected = raw(&Executor::new(input.clone(), true), 2, bound, true);
+        same(&run(budget).unwrap().unwrap(), &expected);
+    }
+}
