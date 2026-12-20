@@ -27338,3 +27338,65 @@ concurrent requests and does not isolate update cost. Skew p50 and
 dense p95 rose twice. Investigate the changed overlap and compare
 update-only and combined workloads against main before acceptance.
 Construction and save were unchanged and unmeasured.
+
+### Attempt365 — retain scalar partition counts through emission (2026-12-21)
+
+**Hypothesis.** In Attempt364, the mean number of overlapping skew
+clients during a skew request rose from 1.14/0.99 to 1.91/1.97.
+The fourth update batch included 1.36/1.52→2.44/1.86 skew client
+seconds. These observations establish changed concurrency, without
+isolating server work. The skew case traversed partition and scalar
+columns. Its descending count and secondary target order exclude the
+bounded grouping path. An independent walk of each real64 graph set
+found 5,051,914 CallSites and 372,571 distinct source-local callee
+class keys. All 64 ordered indexes per set certified. Scalar emission
+still allocated a vector per key and hashed every key a second time.
+
+**Change.** On `13bc0017` (I, CLI 27391422), reuse the scalar column's
+ordered count map alongside the pair map from Attempts345 and 350
+(C, source delta 35e16b69, CLI f2eac993). A nonempty key cannot merge
+across sources during partitioning. Retain the first node and weight,
+share provenance within a source until mutation, and emit in source
+order only after all scans. Keep ticks and the ordinary aggregate,
+sort and probe. No change to index admission.
+
+**Checks.** The new sharing assertion failed on I. Checked local ID
+isolation, detached provenance, weights, order, aggregate results,
+generic budget equivalence, malformed offsets and cancellation. All
+740 module tests, 84 dispatches, legacy and lossless storage oracles,
+both capacity checks and 81 smoke responses passed. A stale smoke
+output path stopped at exclusive creation before running a workload.
+The corrected check used a fresh directory. Both replacement directions
+passed refusal, concurrent reads and recovery.
+
+**Live screen.** Same four 16-ID replacement batches, 64-graph scope,
+eight cases and ranks 24/46 per case as Attempt362. All 256 PUTs and
+1,536 typed responses passed the version checks.
+
+| Metric | First I → C | Reverse I → C |
+|---|---|---|
+| Deep p50 / p95 ms | 8.257 / 11.400 → 8.498 / 11.710 | 8.598 / 11.987 → 8.515 / 21.215 |
+| Fanout p50 / p95 ms | 352.389 / 365.763 → 350.911 / 359.597 | 374.787 / 391.984 → 348.910 / 357.938 |
+| Skew p50 / p95 ms | 437.488 / 452.246 → 418.762 / 431.968 | 508.057 / 533.960 → 432.337 / 456.857 |
+| Count all p50 / p95 ms | 0.473 / 0.801 → 0.551 / 1.474 | 0.574 / 0.950 → 0.504 / 0.724 |
+| Dense four properties p50 / p95 ms | 1.639 / 5.927 → 1.506 / 5.301 | 2.664 / 4.878 → 2.302 / 4.549 |
+| Zero four properties p50 / p95 ms | 0.710 / 4.360 → 0.826 / 4.171 | 0.800 / 4.697 → 0.940 / 4.267 |
+| Localized-Late four properties p50 / p95 ms | 0.794 / 1.038 → 0.765 / 1.107 | 0.879 / 1.262 → 0.884 / 1.160 |
+| Targeted four properties p50 / p95 ms | 0.705 / 1.276 → 0.656 / 1.124 | 0.869 / 1.660 → 0.702 / 1.527 |
+| Batch sum ms | 9797.325 → 9650.170 | 10172.978 → 9676.317 |
+| Batch-window CPU s | 49.953 → 48.963 | 51.971 → 49.307 |
+| Joint wall ms | 9798.225 → 9651.070 | 10981.011 → 9767.361 |
+| Joint CPU s | 49.954 → 48.964 | 54.871 → 49.491 |
+| Lifetime CPU s | 54.622 → 53.570 | 59.820 → 54.189 |
+| Process peak RSS MiB | 4730.156 → 4523.766 | 4796.359 → 4528.141 |
+
+**Decision.** Keep the reduced scalar allocation, skew latency and
+peak RSS for cumulative verification. All 192 deep reads passed the
+ordered prefix replay. Deep p95 increased by 0.310 and 9.228 ms. The
+last control overlapped increased background Python and metadata CPU.
+Treat the second pair as potentially confounded. In the first pair
+skew p50 and p95 fell 18.726 and 20.277 ms and peak fell 206 MiB.
+Joint, lifetime and batch CPU fell in both orders. These joint windows
+do not isolate update costs. Recheck the deep tail, skew and all other
+peers against main with isolated updates and static controls before
+concluding. Construction and save were unchanged and unmeasured.

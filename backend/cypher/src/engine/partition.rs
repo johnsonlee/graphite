@@ -1180,7 +1180,11 @@ impl PartitionPlan {
             (0..TAG_COUNT as u8).map(tag_columns).collect();
         // Per source: (first id, weight) per partition, keyed by (tag, column ids).
         let mut parts: Vec<Parts> = (0..ex.sources.len()).map(|_| IndexMap::new()).collect();
-        let mut paired = Vec::new();
+        enum LocalGroups {
+            Scalar(IndexMap<StrId, (u32, i64)>),
+            Pair(PairColumnGroups),
+        }
+        let mut local = Vec::new();
         let note = |source: usize, tag: u8, id: u32, parts: &mut Vec<Parts>| -> CypherResult<()> {
             let graph: &Graph = &ex.sources[source].graph;
             let masked = |mask: u8| -> CypherResult<Vec<StrId>> {
@@ -1251,12 +1255,9 @@ impl PartitionPlan {
                             &mut polled,
                         )? {
                             record_path!("scalar-columns");
-                            // Only distinct local string IDs enter the general partition map.
-                            parts[si].extend(
-                                counts
-                                    .into_iter()
-                                    .map(|(sid, part)| ((*tag, vec![sid], KeySet::Fixed), part)),
-                            );
+                            // A scalar key is nonempty, so it never joins
+                            // across sources. Keep the original ordered map.
+                            local.push((si, LocalGroups::Scalar(counts)));
                             continue;
                         }
                     }
@@ -1272,7 +1273,7 @@ impl PartitionPlan {
                             record_path!("pair-columns");
                             // Each pair has a nonempty key and cannot merge across sources.
                             // Keep its insertion order without rehashing into the general map.
-                            paired.push((si, counts));
+                            local.push((si, LocalGroups::Pair(counts)));
                             continue;
                         }
                     }
@@ -1352,13 +1353,13 @@ impl PartitionPlan {
         // A whole type, or a key set, met again in a later graph: the row it joined,
         // or `None` when the WHERE dropped it.
         let mut shared: HashMap<(u8, KeySet), Option<usize>> = HashMap::new();
-        let mut paired = paired.into_iter().peekable();
+        let mut local = local.into_iter().peekable();
         for (si, per_source) in parts.into_iter().enumerate() {
             let source = si as SourceIdx;
-            let pairs = paired.next_if(|(index, _)| *index == si);
-            // Every pair represents only this source. Share its singleton
+            let groups = local.next_if(|(index, _)| *index == si);
+            // Every local key represents only this source. Share its singleton
             // list until a later aggregation adds another id via Arc::make_mut.
-            let share_ids = ex.cross && pairs.is_some();
+            let share_ids = ex.cross && groups.is_some();
             let mut singleton = None;
             let mut partition_row = |id, weight| {
                 let mut row = Row::with_capacity(3);
@@ -1377,13 +1378,18 @@ impl PartitionPlan {
                 }
                 row
             };
-            // Pair scans have no WHERE and cover the entire source. Emit only
+            // Scalar and pair scans have no WHERE and cover the entire source. Emit only
             // after all scans so cancellation and scan errors keep their order.
-            if let Some((_, counts)) = pairs {
+            if let Some((_, counts)) = groups {
                 debug_assert!(per_source.is_empty() && self.where_clause.is_none());
-                for (id, weight) in counts.into_values() {
+                let emit = |(id, weight)| -> CypherResult<()> {
                     ex.tick()?;
                     out.push(partition_row(id, weight));
+                    Ok(())
+                };
+                match counts {
+                    LocalGroups::Scalar(counts) => counts.into_values().try_for_each(emit)?,
+                    LocalGroups::Pair(counts) => counts.into_values().try_for_each(emit)?,
                 }
                 continue;
             }
@@ -3147,47 +3153,88 @@ mod tests {
             .is_none());
             assert_eq!(polled, 7);
         }
+        // A scalar ID is local to its source, just like a pair. Keep the
+        // first physical representative and detach only a modified row.
+        let scalar =
+            "MATCH (n:LocalVariable) RETURN n.name AS c, count(*) AS k ORDER BY k DESC, c LIMIT 20";
+        let scalar_clauses = crate::parser::parse(scalar).unwrap();
+        let (scalar_plan, _) = PartitionPlan::build(&ex, &scalar_clauses).unwrap();
+        let mut scalar_rows = scalar_plan
+            .rows(&ex, &Evaluator::new(&ex, &ex.params))
+            .unwrap();
+        assert_eq!(scalar_rows.len(), 4);
+        for (source, pair) in scalar_rows.as_chunks::<2>().0.iter().enumerate() {
+            for (row, (id, weight)) in pair.iter().zip([(0, 3), (1, 1)]) {
+                assert!(
+                    matches!(row.get("n"), Some(Value::Node(node)) if node.id == id && node.source as usize == source)
+                );
+                assert_eq!(row_weight(row), weight);
+                assert_eq!(
+                    QueryResult::graph_ids(row),
+                    [ex.sources[source].id.as_ref()]
+                );
+            }
+            assert!(Arc::ptr_eq(provenance(&pair[0]), provenance(&pair[1])));
+        }
+        assert!(!Arc::ptr_eq(
+            provenance(&scalar_rows[0]),
+            provenance(&scalar_rows[2])
+        ));
+        add_provenance_id(&mut scalar_rows[0], "b".into());
+        assert_eq!(QueryResult::graph_ids(&scalar_rows[0]), ["a", "b"]);
+        assert_eq!(QueryResult::graph_ids(&scalar_rows[1]), ["a"]);
+        let result = ex.execute(scalar, None).unwrap();
+        assert_eq!(result.columns, ["c", "k"]);
+        assert_eq!(result.rows.len(), 2);
+        for (row, (name, n)) in result.rows.iter().zip([("z", 6), ("a", 2)]) {
+            assert_eq!(row["c"].as_str(), Some(name));
+            assert!(matches!(row["k"], Value::Int(k) if k == n));
+            assert_eq!(QueryResult::graph_ids(row), ["a", "b"]);
+        }
         // This fixture has no optional declared types; including that absent
         // key partition forces the pre-existing generic tuple sweep.
         // Compare identical partition rows and work charges, not the
         // unpartitioned executor's intentionally different per-node boundary.
-        for limit in [1, 3, 100] {
-            let parent = || {
-                crate::engine::CancelToken::child_with_limits(
-                    crate::engine::CancelToken::new(),
-                    60_000,
-                    limit,
-                )
-            };
-            let left_parent = parent();
-            let right_parent = parent();
-            let fast = executor(&graph, &["a", "b"]).with_cancel(left_parent.clone());
-            let slow = executor(&graph, &["a", "b"]).with_cancel(right_parent.clone());
-            let (mut generic, _) = PartitionPlan::build(&slow, &clauses).unwrap();
-            let Strategy::Columns(mask) = strategy else {
-                panic!("expected raw columns")
-            };
-            for strategies in &mut generic.strategies {
-                strategies[TAG_LOCAL_VARIABLE as usize] = Strategy::DeclaredKeys(mask);
+        for (plan, clauses) in [(&plan, &clauses), (&scalar_plan, &scalar_clauses)] {
+            let strategy = plan.strategies[0][TAG_LOCAL_VARIABLE as usize];
+            for limit in [1, 3, 100] {
+                let parent = || {
+                    crate::engine::CancelToken::child_with_limits(
+                        crate::engine::CancelToken::new(),
+                        60_000,
+                        limit,
+                    )
+                };
+                let left_parent = parent();
+                let right_parent = parent();
+                let fast = executor(&graph, &["a", "b"]).with_cancel(left_parent.clone());
+                let slow = executor(&graph, &["a", "b"]).with_cancel(right_parent.clone());
+                let (mut generic, _) = PartitionPlan::build(&slow, clauses).unwrap();
+                let Strategy::Columns(mask) = strategy else {
+                    panic!("expected raw columns")
+                };
+                for strategies in &mut generic.strategies {
+                    strategies[TAG_LOCAL_VARIABLE as usize] = Strategy::DeclaredKeys(mask);
+                }
+                let actual = plan.rows(&fast, &Evaluator::new(&fast, &fast.params));
+                let expected = generic.rows(&slow, &Evaluator::new(&slow, &slow.params));
+                assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
+                assert_eq!(
+                    left_parent
+                        .work
+                        .as_ref()
+                        .unwrap()
+                        .consumed
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                    right_parent
+                        .work
+                        .as_ref()
+                        .unwrap()
+                        .consumed
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                );
+                assert_eq!(actual.is_ok(), limit == 100);
             }
-            let actual = plan.rows(&fast, &Evaluator::new(&fast, &fast.params));
-            let expected = generic.rows(&slow, &Evaluator::new(&slow, &slow.params));
-            assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
-            assert_eq!(
-                left_parent
-                    .work
-                    .as_ref()
-                    .unwrap()
-                    .consumed
-                    .load(std::sync::atomic::Ordering::Relaxed),
-                right_parent
-                    .work
-                    .as_ref()
-                    .unwrap()
-                    .consumed
-                    .load(std::sync::atomic::Ordering::Relaxed)
-            );
-            assert_eq!(actual.is_ok(), limit == 100);
         }
         let cancelled = crate::engine::CancelToken::new();
         cancelled.cancel();
