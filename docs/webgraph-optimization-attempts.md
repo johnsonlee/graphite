@@ -26926,3 +26926,37 @@ are uncertain. The largest paired increases were 1.23% load CPU, 0.25%
 load RSS, 2.03% pressure CPU, 1.55% query lifetime CPU and 0.93% query
 RSS, each below 5%. No deferred work or changed limits. No claim of
 uniform recovery, build speedup or final performance acceptance.
+
+### Attempt359 — reuse a directory digest buffer (2026-12-20)
+
+**Hypothesis.** Replacing one zeroed MiB per file with one buffer per
+directory might reduce real loading costs. Allocation volume alone
+does not establish physical memory traffic. I is `6645cd7d`, P remains
+`696bdd70`. Trial storage diff SHA-256
+`3aed404ddaf9c32699f56adc1e7e0f0b7fe26f2a4e4060fbd75c93fd39b54d2b`,
+release `8cf7f411`. Fresh hash state and all reads retained. Packing
+still allocates separately per entry. All 209 storage tests passed,
+including stale buffer, short final read, missing file and mutation
+checks. Formatting, strict Clippy, both capacity suites and 81 smoke
+cases passed.
+
+**Diagnostic.** Same two sealed sets, settings and controller as
+Attempt358. Pilot with lossless PIC CIP and legacy ICP PCI, C denotes
+the trial. Four clients, 64 graphs per request, 20 pressure samples
+per case (ranks 10/19) and 40 isolated for eligible legacy cases.
+Equal means of two pairs, no acceptance inference. All 28,698 full
+responses and receipts verified. No new construction measurement.
+
+| Workload / base | Ready ms | Load CPU s | Load peak MiB | Pressure wall ms | Query CPU s | Query peak MiB |
+|---|---|---|---|---|---|---|
+| Legacy I | 15507.63 → 15603.20 (+95.57) | 16.676 → 16.764 | 3801.93 → 3803.52 | 1134.71 → 1141.27 | 47.685 → 47.804 | 5005.02 → 5005.46 |
+| Legacy P | 15673.60 → 15603.20 (−70.39) | 16.769 → 16.764 | 3803.79 → 3803.52 | 1257.63 → 1141.27 | 47.879 → 47.804 | 5005.13 → 5005.46 |
+| Lossless I | 2728.27 → 2725.59 (−2.67) | 3.703 → 3.724 | 1181.23 → 1179.63 | 5007.49 → 5019.89 | 26.859 → 26.884 | 4490.56 → 4476.48 |
+| Lossless P | 2721.90 → 2725.59 (+3.69) | 3.688 → 3.724 | 1180.73 → 1179.63 | 4920.27 → 5019.89 | 26.747 → 26.884 | 4514.26 → 4476.48 |
+
+**Decision.** Revert. Both legacy pairs loaded slower versus I
+(+160.72/+30.42 ms). Lossless directions split. Loading CPU rose
+in all four incremental pairs. Resource increases stayed under 5%
+individually. Deep p50/p95 moved from 7.475/10.907 to 7.364/12.735 ms
+versus I and from 7.774/10.337 versus P. Fanout and skew p50 and
+p95 means rose against both. No supported incremental readiness gain.
