@@ -27147,3 +27147,73 @@ deep, fanout and skew p95 means fell versus I but rose versus P.
 Legacy launch through first use rose 122.282 ms versus I. Each CPU
 and peak RSS increase stayed below 5%. No construction change. Keep
 Attempt360 unchanged, with no repeat runs to change the signs.
+
+### Attempt362 — resolve cold literal substrings without complete postings (2026-12-21)
+
+**Hypothesis and attribution.** Live directory replacements can overlap
+query planning after listen. On real64, unlike a static first pass, a
+fresh column can enter circulation repeatedly. In separate instrumented
+main `696bdd70` and draft `f8c782a5` processes (PCCP), executor IDs
+propagated into each Rayon source task. Deep queries at rank 46 of 48
+built 3/7/6/2 trigram indexes and observed 4/3/2/5 other initializers
+already active before observing those owners finish. This establishes
+contention, without proving OS parking. Weak generation references
+showed at most nine retired live graphs and none at the final samples.
+At the highest sampled C RSS, 6207.5 MiB, internal pages were 4973 MiB,
+external pages 1234.5 MiB and jemalloc live allocations 3668 MiB.
+The corresponding P sample had 4564.6/1217.1/3962.2 MiB. Only two
+versus six graphs were retired, with about 86 versus 84 MiB of total
+estimated trigram capacity. The peaks overlapped four heavy queries.
+Timing and CPU drifted substantially in the second block. These
+instrumented observations motivate separate allocation work.
+
+**Change.** On the draft, resolve plain ASCII CONTAINS directly over
+the column's sorted distinct strings when there is no trigram index.
+Retain exact matches in the existing bounded cache. Concurrent duplicate
+publications occupy one entry. Transforms, regex and existing indexes
+keep their normal verification. A duplicate-publication test reproduced
+eviction of an unrelated entry before the fix.
+
+**Screen.** Draft I (CLI SHA-256 prefix 71bdd3e6) and local C
+(c7ea193a, source delta 18b5531a), ICCI on AC, warm files, fresh MAPPED
+servers, 64 lossless shards of Android, Hive, Kotlin compiler and Tika,
+four clients, 60 s server/70 s client. Four serial batches per arm each
+replaced 16 IDs (05/07/10/15 per family), alternating sealed legacy
+and lossless. Every query targeted all 64. Each client rotated the eight
+mixed cases twelve times. Nearest ranks 24/46 per case include full HTTP
+consumption. All 1,536 responses matched complete typed snapshot oracles
+and all 256 PUTs passed. Both capacity and 81 smoke cases passed. Missing
+and malformed replacements preserved registry and fingerprints. Valid
+replacement and recovery changed tika-15 from 660 to 580 trails and back.
+
+| Metric | First I → C | Reverse I → C |
+|---|---|---|
+| Deep p50 ms | 14.955 → 8.242 | 16.112 → 8.172 |
+| Deep p95 ms | 39.743 → 13.207 | 30.070 → 10.534 |
+| Fanout p50 / p95 ms | 496.415 / 728.720 → 512.500 / 715.518 | 494.728 / 519.687 → 494.532 / 525.339 |
+| Skew p50 / p95 ms | 448.115 / 611.522 → 472.390 / 670.666 | 442.315 / 465.666 → 442.073 / 456.931 |
+| Batch sum ms | 10030.300 → 10649.725 | 9714.585 → 9685.520 |
+| Joint wall ms | 12439.777 → 13331.799 | 11721.177 → 11501.726 |
+| Joint CPU s | 60.847 → 64.388 | 57.337 → 57.047 |
+| Process peak RSS MiB | 5827.828 → 5611.938 | 6262.641 → 5970.859 |
+
+**Limits.** First joint CPU +5.82% and batch-window CPU +6.32%
+exceeded 5%. These include all overlapping server work. Lifetime CPU
+rose 4.90% and fell 0.24%. Lightweight p95 signs varied, including
+dense +2.113/−2.876 ms and zero −3.096/+4.631 ms. Spotlight was
+busy before the series. Neither two orders nor startup gains establish
+acceptance.
+
+**Changing terms.** On separate fresh lossless real64 servers four
+synchronized clients cycled 40 distinct literal counts five times each
+(ICCI, ranks 10/19 of 20 per term). All 3,200 typed responses agreed
+with direct stored-record counts. First term p95 fell 69.091→25.357
+and 82.443→24.981 ms, but after cycling beyond the 32-entry cache,
+40/38 terms had higher p50 and 38/37 higher p95. Phase wall rose
+1001.59→1190.08 and 1025.53→1191.74 ms. CPU rose 4.658→7.210 and
+4.666→7.251 seconds. Peak RSS fell 2043→1964 and 2047→1968 MiB.
+
+**Decision.** Retain the verified cold-path increment for composition.
+The changing-term CPU and latency regressions require further work
+before publication. Peak RSS during live updates also needs cumulative
+verification. Construction and save are unchanged and unmeasured here.

@@ -122,6 +122,22 @@ impl StringColumn {
         &self.unique
     }
 
+    /// Resolve a literal substring without building postings for every other
+    /// substring. If an index already exists, let the caller use it instead.
+    pub fn unindexed_contains(&self, strings: &StringTable, literal: &str) -> Option<Vec<u32>> {
+        if self.trigrams.get().is_some() {
+            return None;
+        }
+        let finder = memchr::memmem::Finder::new(literal.as_bytes());
+        Some(
+            self.unique
+                .iter()
+                .copied()
+                .filter(|&id| finder.find(strings.get(id as usize).as_bytes()).is_some())
+                .collect(),
+        )
+    }
+
     /// Distinct string ids among `unique` whose lowercase form holds every one of the
     /// given trigrams, or `None` when the column has no trigram index. A superset of
     /// the strings containing the term, to be verified by the caller.
@@ -189,7 +205,9 @@ impl StringColumn {
     /// Remember a resolution; the oldest entries go when the bound is reached.
     pub fn remember(&self, key: MatchKey, ids: std::sync::Arc<Vec<u32>>) {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if ids.len() > MAX_MATCH_CACHE_IDS {
+        // Concurrent cold readers may resolve the same term before either
+        // publishes it. Charge that result against the cache bounds once.
+        if ids.len() > MAX_MATCH_CACHE_IDS || cache.entries.iter().any(|(k, _)| *k == key) {
             return;
         }
         cache.ids += ids.len();
@@ -235,6 +253,43 @@ mod tests {
             raw_string_field(TAG_CLASS_CONSTANT, "value"),
             Some(RAW_STRING_FIELDS.len() - 1)
         );
+    }
+
+    #[test]
+    fn cold_substrings_scan_only_column_values_and_leave_no_postings() {
+        let strings = StringTable::from_serialized(include_bytes!(
+            "../fixtures/importer-graph/graph.strings"
+        ))
+        .unwrap();
+        let (data, ids, offsets) = records(&[3, 2, 3, 0]);
+        let col = StringColumn::build(&data, &ids, &|id| offsets.get(id as usize).copied(), 0);
+        for literal in [strings.get(3), strings.get(1), "", "absent-needle", "类型"] {
+            let expected = [0, 2, 3]
+                .into_iter()
+                .filter(|&i| strings.get(i as usize).contains(literal))
+                .collect::<Vec<_>>();
+            assert_eq!(col.unindexed_contains(&strings, literal), Some(expected));
+            assert!(col.trigrams.get().is_none());
+        }
+        col.trigram_index(&strings);
+        assert!(col.unindexed_contains(&strings, "needle").is_none());
+    }
+
+    #[test]
+    fn concurrent_resolutions_of_one_term_do_not_evict_another_term() {
+        let (data, ids, offsets) = records(&[2, 1, 2, 0]);
+        let col = StringColumn::build(&data, &ids, &|id| offsets.get(id as usize).copied(), 0);
+        let first = (1, 0, "first".to_owned());
+        let other = (1, 0, "other".to_owned());
+        col.remember(first.clone(), std::sync::Arc::new(vec![0, 2]));
+        // Simulate readers that all missed before any of them published the result.
+        for _ in 0..MAX_MATCH_CACHE_ENTRIES {
+            col.remember(other.clone(), std::sync::Arc::new(vec![1]));
+        }
+        assert_eq!(col.cached(&first).as_deref(), Some(&vec![0, 2]));
+        assert_eq!(col.cached(&other).as_deref(), Some(&vec![1]));
+        let cache = col.cache.lock().unwrap();
+        assert_eq!((cache.entries.len(), cache.ids), (2, 3));
     }
 
     #[test]
