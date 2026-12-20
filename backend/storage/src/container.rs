@@ -643,14 +643,59 @@ pub fn fingerprint_of(path: &Path) -> Result<String, ContainerError> {
             .fingerprint()
             .unwrap_or_else(|| container.file_sha256()));
     }
-    let mut manifest = Manifest::default();
-    for (name, file) in walk(path)? {
-        if name == MANIFEST_NAME {
-            continue;
-        }
-        manifest.entries.insert(name, digest_file(&file, None)?);
-    }
+    let manifest = directory_manifest(walk(path)?)?;
     Ok(hex(&Sha256::digest(manifest.render().as_bytes())))
+}
+
+fn directory_manifest(mut files: Vec<(String, PathBuf)>) -> Result<Manifest, ContainerError> {
+    files.retain(|(name, _)| name != MANIFEST_NAME);
+    let mut manifest = Manifest::default();
+    if files.len() < 2 || rayon::current_num_threads() == 1 {
+        for (name, path) in files {
+            manifest.entries.insert(name, digest_file(&path, None)?);
+        }
+        return Ok(manifest);
+    }
+
+    // Use the same pool as Graph::load, with at most two files and two
+    // digest buffers active. Stop starting later files after an error, but
+    // let the other lane finish earlier entries so the first error wins.
+    let stop = std::sync::atomic::AtomicUsize::new(files.len());
+    let (even, odd) = rayon::join(
+        || digest_lane(&files, 0, &stop),
+        || digest_lane(&files, 1, &stop),
+    );
+    // Preserve walk order even for duplicate lossy archive names.
+    let mut lanes = [even, odd];
+    for (index, (name, _)) in files.into_iter().enumerate() {
+        let entry = lanes[index % 2]
+            .next()
+            .expect("both lanes include all entries through the first error")?;
+        manifest.entries.insert(name, entry);
+    }
+    Ok(manifest)
+}
+
+fn digest_lane(
+    files: &[(String, PathBuf)],
+    start: usize,
+    stop: &std::sync::atomic::AtomicUsize,
+) -> std::vec::IntoIter<Result<ManifestEntry, ContainerError>> {
+    use std::sync::atomic::Ordering;
+    let mut entries = Vec::new();
+    for index in (start..files.len()).step_by(2) {
+        if index >= stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let entry = digest_file(&files[index].1, None);
+        if entry.is_err() {
+            stop.fetch_min(index, Ordering::Relaxed);
+            entries.push(entry);
+            break;
+        }
+        entries.push(entry);
+    }
+    entries.into_iter()
 }
 
 /// Every regular file under `dir`, as (archive name, path), sorted by name.
@@ -1353,6 +1398,57 @@ mod tests {
             Err(ContainerError::Format(..))
         ));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn directory_digests_preserve_walk_order_across_lanes() {
+        let dir = tempdir("digest-order");
+        let first = dir.join("a");
+        let last = dir.join("b");
+        std::fs::write(&first, vec![77; (1 << 20) + 17]).unwrap();
+        std::fs::write(&last, b"abc").unwrap();
+        let missing = dir.join("missing");
+        let other = dir.join("other");
+        // Force each failure order independently of the pool scheduler.
+        let files = [
+            ("a".into(), missing.clone()),
+            ("b".into(), other.clone()),
+            ("c".into(), last.clone()),
+        ];
+        let stop = std::sync::atomic::AtomicUsize::new(files.len());
+        assert_eq!(digest_lane(&files, 0, &stop).len(), 1);
+        assert_eq!(digest_lane(&files, 1, &stop).len(), 0);
+        let stop = std::sync::atomic::AtomicUsize::new(files.len());
+        assert_eq!(digest_lane(&files, 1, &stop).len(), 1);
+        assert_eq!(digest_lane(&files, 0, &stop).len(), 1);
+        assert_eq!(stop.into_inner(), 0);
+        for workers in [1, 2] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                // Different filesystem names can have the same lossy archive name.
+                let manifest = directory_manifest(vec![
+                    ("same".into(), first.clone()),
+                    (MANIFEST_NAME.into(), missing.clone()),
+                    ("same".into(), last.clone()),
+                ]).unwrap();
+                assert_eq!(manifest.entries.len(), 1);
+                assert_eq!(manifest.entries["same"].size, 3);
+                assert_eq!(manifest.entries["same"].sha256, hex(&Sha256::digest(b"abc")));
+                // The second lane fails on its first file. The first lane also fails,
+                // but on a later entry in the walk.
+                let result = directory_manifest(vec![
+                    ("a".into(), first.clone()),
+                    ("b".into(), missing.clone()),
+                    ("c".into(), other.clone()),
+                ]);
+                assert!(matches!(result, Err(ContainerError::Io(name, err))
+                    if name == missing.display().to_string() && err.kind() == std::io::ErrorKind::NotFound));
+            });
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

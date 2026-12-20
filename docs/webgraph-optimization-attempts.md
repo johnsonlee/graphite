@@ -26960,3 +26960,110 @@ in all four incremental pairs. Resource increases stayed under 5%
 individually. Deep p50/p95 moved from 7.475/10.907 to 7.364/12.735 ms
 versus I and from 7.774/10.337 versus P. Fanout and skew p50 and
 p95 means rose against both. No supported incremental readiness gain.
+
+### Attempt360 — hash directory files in two bounded lanes (2026-12-20)
+
+**Hypothesis.** Directory files have independent SHA-256 inputs.
+Alternate sorted files between two lanes in the same Rayon pool as
+graph loading. Consume results in walk order, preserving the first error
+and the last value for duplicate names. At most two open input files
+and two MiB of digest scratch per fingerprint. One worker uses the
+serial loop. A failed lane lowers a shared cutoff so the other lane can
+finish earlier entries and any in-flight file without starting the entire
+remaining list. No graph lock spans the join. No cached hashes, deferred
+reads, parallel ZIP writing or changes to verification.
+
+**Identity and correctness.** I is `6645cd7d`. Attempt359 contributed
+only its record. P, V, settings and both sealed four-JAR sets are the
+same as Attempt358. The first smoke build `e8252432` lacked the shared
+error cutoff and was replaced before timing. C is I plus the storage
+diff (`git diff 6645cd7d HEAD -- backend/storage`) with SHA-256
+`cc778ce382ce921210c5864849afcda04b03fccd825fb2db51024b68e2712c84`.
+Matched locked ARM64 macOS release SHA-256
+`71bdd3e63b74099b546cd23ce1dc71bd0905fc65219471f44c2b350a92fea028`.
+All 209 storage and 14 registry/update tests passed, including both
+failure orders, one and two workers, duplicate names, short final reads
+and same-length mutations. Both capacity suites, 128 production
+fingerprints, 81 full smoke responses, 84 dispatches and both independent
+storage oracles matched. Formatting and strict Clippy passed.
+
+**Pilot.** Attempt359's protocol, all 28,698 responses verified.
+Legacy readiness fell 1,795.703 ms versus I and 1,844.497 ms versus P.
+Lossless readiness fell 344.126 and 388.392 ms respectively. All pairs
+improved through first use. Legacy pressure wall rose 98.039 ms versus P.
+Mixed skew p95 rose 6.210 ms versus I and 5.279 ms versus P. Deep p95
+rose 0.302 and 2.508 ms respectively. CPU and peak RSS stayed within
+the separate 5% limits. These two-pair observations remain diagnostic.
+
+**Full comparison.** Same fixed orders, per-case nearest ranks, equal
+block means and paired intervals as Attempt358. All 34 arms on AC
+power, no thermal warning. Independent replay verified all 88,416
+responses, including 37,760 pressure and 46,720 isolated samples.
+Registry readiness includes every declared table and full validation.
+No adjustment for polling or controller waits.
+
+| Workload / base | Ready ms (95% interval for change) | Load CPU s | Load peak MiB | Launch through first pass ms |
+|---|---|---|---|---|
+| regression I | 15459.785 → 13787.613 (-1672.172) [-1723.192, -1621.151] | 16.569 → 16.665 (+0.095) | 3804.18 → 3802.85 (-1.33) | 15808.171 → 14139.522 (-1668.649) |
+| regression P | 15624.258 → 13787.613 (-1836.644) [-2054.489, -1618.800] | 16.744 → 16.665 (-0.079) | 3803.46 → 3802.85 (-0.61) | 15984.901 → 14139.522 (-1845.379) |
+| regression V | 15756.226 → 13787.613 (-1968.613) [-2140.493, -1796.733] | 16.783 → 16.665 (-0.119) | 3799.59 → 3802.85 (+3.26) | 16001.011 → 14139.522 (-1861.488) |
+| mixed I | 2754.860 → 2410.122 (-344.737) [-397.120, -292.354] | 3.726 → 3.699 (-0.027) | 1178.45 → 1174.23 (-4.22) | 3301.708 → 2955.001 (-346.707) |
+| mixed P | 2797.313 → 2410.122 (-387.191) [-448.799, -325.582] | 3.712 → 3.699 (-0.013) | 1179.06 → 1174.23 (-4.83) | 3283.493 → 2955.001 (-328.491) |
+
+| Workload / base | Pressure wall ms | Pressure CPU s | Query process CPU s | Query peak MiB |
+|---|---|---|---|---|
+| regression I | 1103.145 → 1158.622 (+55.477) | 10.142 → 10.074 (-0.068) | 48.454 → 48.313 (-0.142) | 5009.273 → 5002.762 (-6.512) |
+| regression P | 1202.273 → 1158.622 (-43.651) | 10.398 → 10.074 (-0.324) | 48.792 → 48.313 (-0.480) | 5001.055 → 5002.762 (+1.707) |
+| regression V | 1313.236 → 1158.622 (-154.614) | 10.599 → 10.074 (-0.524) | 49.263 → 48.313 (-0.950) | 4999.562 → 5002.762 (+3.199) |
+| mixed I | 25874.813 → 25084.803 (-790.010) | 103.478 → 100.309 (-3.169) | 110.916 → 107.717 (-3.199) | 4578.352 → 4583.510 (+5.159) |
+| mixed P | 25377.048 → 25084.803 (-292.245) | 101.322 → 100.309 (-1.013) | 108.722 → 107.717 (-1.005) | 4595.180 → 4583.510 (-11.669) |
+
+| Mixed / base | p50 ms | Change interval | p95 ms | Change interval |
+|---|---|---|---|---|
+| mixed-fanout I | 537.750 → 521.631 (-16.119) | [-35.240, 3.002] | 561.196 → 537.308 (-23.888) | [-53.639, 5.863] |
+| mixed-deep I | 8.390 → 7.627 (-0.763) | [-1.316, -0.209] | 14.290 → 12.138 (-2.152) | [-7.023, 2.719] |
+| mixed-skew I | 466.721 → 454.509 (-12.211) | [-26.589, 2.166] | 493.501 → 474.641 (-18.859) | [-41.910, 4.191] |
+| mixed-fanout P | 527.413 → 521.631 (-5.781) | [-24.072, 12.509] | 542.075 → 537.308 (-4.766) | [-30.577, 21.045] |
+| mixed-deep P | 8.292 → 7.627 (-0.665) | [-1.154, -0.176] | 12.812 → 12.138 (-0.675) | [-4.715, 3.365] |
+| mixed-skew P | 458.414 → 454.509 (-3.905) | [-17.231, 9.422] | 476.804 → 474.641 (-2.163) | [-17.974, 13.648] |
+
+Legacy query observations with a positive lower interval bound follow.
+First use is one request per case per arm, separate from repeated requests.
+
+| Base | Stage | Case | Metric | ms | Change interval |
+|---|---|---|---|---|---|
+| I | pressure | targeted/global-wide-callee-class | p95 | 0.5483 → 0.6258 (+0.0775) | [0.0325, 0.1225] |
+| I | pressure | shape-coalesce | p95 | 1.3135 → 1.4343 (+0.1208) | [0.0208, 0.2208] |
+| I | isolated | shape-with-filter | p95 | 0.3188 → 0.3429 (+0.0241) | [0.0009, 0.0474] |
+| I | first-use | schema-relationship-histogram | ms | 13.2238 → 13.7719 (+0.5481) | [0.0962, 1.0000] |
+| P | pressure | targeted/global-wide-four-properties | p95 | 0.7094 → 0.9112 (+0.2018) | [0.0192, 0.3843] |
+| P | pressure | targeted/global-wide-callee-class | p95 | 0.5810 → 0.6258 (+0.0448) | [0.0318, 0.0579] |
+| P | pressure | shape-wide-contains | p95 | 2.1311 → 2.5869 (+0.4558) | [0.0964, 0.8153] |
+| P | first-use | shape-var-length | ms | 0.3253 → 0.3895 (+0.0642) | [0.0391, 0.0893] |
+| V | first-use | shape-count-all | ms | 0.1891 → 0.2458 (+0.0567) | [0.0080, 0.1055] |
+| V | first-use | shape-order-by | ms | 107.8760 → 110.3116 (+2.4356) | [0.9524, 3.9188] |
+| V | first-use | shape-collect | ms | 124.1151 → 125.8955 (+1.7805) | [0.4141, 3.1468] |
+
+**Decision.** Retain. Every paired launch reached readiness sooner and
+remained faster through first use. Legacy load CPU rose 0.095 s versus
+I. Maximum paired increases across all controls were 0.65% load CPU,
+0.21% load peak RSS, 2.79% pressure CPU, 2.67% query lifetime CPU
+and 0.97% query peak RSS, each within its own limit. No construction
+or save performance claim.
+
+The mixed deep, fanout and skew pressure p50 and p95 means all fell
+versus I and P. Only deep p50 had wholly negative intervals against
+both. The lossless first pass after readiness took 5.517 ms longer
+than P (interval +2.231 to +8.802 ms), including fanout +5.451 ms,
+and 0.011 ms less than I. Legacy pressure wall rose 55.477 ms in
+the mean versus I, with all four pairs higher. The client span fell
+13.205 ms and waiting outside it rose 68.682 ms. All three intervals
+include zero.
+
+Versus P, six legacy pressure p50 and 29 p95 means rose. The three
+wholly adverse p95 intervals above share the multiple-bitmap compact
+return path. All three means also rose in the pilot. Only callee class
+had an adverse interval versus both I and P. None of these three had
+an adverse isolated p95 interval versus P or I. No claim of uniform
+query recovery. Keep these observations separate from the loading
+benefit.
