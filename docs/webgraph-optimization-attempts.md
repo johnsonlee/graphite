@@ -26763,3 +26763,166 @@ within its separate limit. These observations do not establish a query
 speedup or isolate a cause for the tail changes. No graph construction
 claim. Two archives matched P byte for byte. Independent checks
 verified their manifests, CRCs and the SHA-256 in each sidecar.
+
+#### Attempt357 follow-up on `b7e9cab2`
+
+A 25-arm diagnostic retained 20,600 responses. Local tests overlapped
+the first parent arm, so the diagnostic was excluded from acceptance.
+In one executable toggling only CRC, skipping CRC reduced loading in
+five of five blocks and deep p50 in four. Against a second copy of P,
+the draft increased deep p50 in all five. The 32 Cypher and Explorer
+object files matched before linking. The evidence does not isolate CRC
+as the cause of a query regression.
+
+Independent replay verified 92,670 complete responses in 30 fresh
+process pairs (load-only and query). Same sealed inputs and controller
+as above. Legacy orders VPC CPV PVC CVP VCP PCV, lossless mixed PC CP
+CP PC PC CP. Both here and below, each query targets all 64 graphs.
+Four closed-loop clients consume the entire HTTP response. Validate
+before the next request. One first pass, two warmups, then 20 pressure
+samples per legacy case and 100 per mixed case, plus 40 isolated samples
+per fast legacy case. Nearest ranks per case per arm, equal-weight
+means over blocks, paired differences and descriptive two-sided 95%
+Student t intervals across blocks. No pooling across cases, selection
+of winners or retries. Crossing zero leaves the direction uncertain.
+CPU is user plus system. Query process CPU and kernel peak RSS include
+startup. Dedicated readiness includes all validation and declared tables.
+
+| Workload / base | Ready ms (95% interval for change) | Load CPU s | Load peak MiB | Launch through first pass ms |
+|---|---|---|---|---|
+| regression P | 15638.824 → 15464.019 (-174.805) [-271.549, -78.062] | 16.717 → 16.577 (-0.139) | 3803.86 → 3804.29 (+0.43) | 16064.721 → 15874.839 (-189.882) |
+| regression V | 15727.464 → 15464.019 (-263.445) [-423.913, -102.976] | 16.640 → 16.577 (-0.063) | 3799.02 → 3804.29 (+5.27) | 15981.057 → 15874.839 (-106.218) |
+| mixed P | 2793.370 → 2721.738 (-71.631) [-117.633, -25.630] | 3.707 → 3.701 (-0.006) | 1180.95 → 1178.16 (-2.79) | 3325.753 → 3271.011 (-54.742) |
+
+| Workload / base | Pressure wall ms | Pressure CPU s | Query process CPU s | Query peak MiB |
+|---|---|---|---|---|
+| regression P | 1144.950 → 1186.880 (+41.929) | 9.835 → 9.708 (-0.128) | 47.882 → 47.474 (-0.409) | 5001.727 → 5004.180 (+2.453) |
+| regression V | 1246.634 → 1186.880 (-59.755) | 9.898 → 9.708 (-0.190) | 48.036 → 47.474 (-0.563) | 5000.099 → 5004.180 (+4.081) |
+| mixed P | 24303.514 → 24278.878 (-24.636) | 97.191 → 97.136 (-0.055) | 104.591 → 104.538 (-0.053) | 4595.435 → 4593.031 (-2.404) |
+
+| Mixed / base | p50 ms | Change interval | p95 ms | Change interval |
+|---|---|---|---|---|
+| mixed-fanout P | 504.861 → 504.792 (-0.069) | [-2.144, 2.006] | 515.359 → 515.200 (-0.159) | [-5.663, 5.345] |
+| mixed-deep P | 7.885 → 8.006 (+0.120) | [0.013, 0.227] | 12.369 → 13.759 (+1.390) | [-3.570, 6.351] |
+| mixed-skew P | 439.461 → 439.044 (-0.417) | [-2.646, 1.812] | 454.075 → 454.793 (+0.717) | [-1.380, 2.814] |
+
+Legacy query observations with a positive lower interval bound follow.
+First use is one request per case per arm, separate from repeated requests.
+
+| Base | Stage | Case | Metric | ms | Change interval |
+|---|---|---|---|---|---|
+| P | isolated | dense/global-wide-provenance | p50 | 0.9225 → 0.9346 (+0.0121) | [0.0001, 0.0241] |
+| P | isolated | dense/global-wide-aliased | p50 | 0.9114 → 0.9367 (+0.0254) | [0.0105, 0.0403] |
+| P | isolated | localized-early/global-wide-four-properties | p95 | 0.3311 → 0.3490 (+0.0179) | [0.0053, 0.0305] |
+| P | isolated | shape-order-by | p50 | 0.3105 → 0.3265 (+0.0160) | [0.0013, 0.0307] |
+| V | pressure | targeted/global-wide-parameterized-as-literal | p95 | 0.5513 → 0.6380 (+0.0867) | [0.0024, 0.1710] |
+| V | isolated | dense/global-wide-wrapped-case-insensitive | p95 | 1.2140 → 1.2948 (+0.0807) | [0.0082, 0.1532] |
+| V | first-use | shape-order-by | ms | 107.9826 → 110.0679 (+2.0854) | [0.8245, 3.3463] |
+| V | first-use | shape-order-by-desc | ms | 172.5855 → 176.4153 (+3.8298) | [1.3148, 6.3449] |
+
+All 18 dedicated pairs improved. Peak RSS and CPU increases stayed
+under 1% separately. Legacy pressure wall versus P rose 41.929 ms,
+including 37.526 ms more controller waiting. Mixed wall fell 24.636 ms.
+Deep p50 rose in all six blocks (7.8854 → 8.0056 ms). Keep the
+loading improvement. Query acceptance remains open.
+
+### Attempt358 — transfer terminal seeded matches without cloning (2026-12-20)
+
+**Hypothesis.** After matching a seed, the single-pattern case passed
+an owned row by reference into the terminal recursion just to clone it.
+Transfer it directly to the consumer, as the ordinary matcher already
+does. Keep the continuation for comma-separated patterns. The mixed
+deep query traverses 8,368 trails using a string seed. Its 58 grouped
+rows are unchanged. No change to graph construction or loading.
+
+**Revision and verification.** I is Attempt357 `b7e9cab2`. Trial is I plus
+`git diff b7e9cab2 HEAD -- backend/cypher` with SHA-256
+`812d694f34e5605d80bb215e960b377f6da010ca698ed4416f327a38816c8327`.
+Matched release SHA-256
+`9e31f4fdbb170bf664c434bc28fa93ae5ea6a96d7ad7729e17b6489c68b03302`.
+Same V, P, macOS ARM64 toolchain, flags, controller and sealed four-JAR
+sets as Attempt357. The ownership regression observed two path owners
+on I and one on trial. Both ID and string seeds cover single and multiple
+patterns, provenance, order, early stop and errors. All 732 module and
+integration tests passed, plus three separate real64 tests including
+84 dispatches and independent 8,094 legacy and 8,368 lossless trails.
+Both capacity suites, all 128 fingerprints, 81 typed smoke responses,
+formatting and strict Clippy passed.
+
+**Matched results.** Same boundaries and estimator as the follow-up.
+Six mixed blocks PIC CIP ICP PCI CPI IPC and four legacy blocks VPIC
+PCVI CIPV IVCP, where C denotes this trial. Independent replay verified
+88,416 bodies and receipts including 37,760 pressure and 46,720 isolated
+samples. No missing results or failed arms.
+
+| Workload / base | Ready ms (95% interval for change) | Load CPU s | Load peak MiB | Launch through first pass ms |
+|---|---|---|---|---|
+| regression I | 15559.967 → 15516.709 (-43.257) [-287.628, 201.113] | 16.636 → 16.602 (-0.035) | 3802.61 → 3803.48 (+0.87) | 15934.912 → 15931.775 (-3.136) |
+| regression P | 15716.382 → 15516.709 (-199.673) [-442.436, 43.091] | 16.751 → 16.602 (-0.150) | 3802.70 → 3803.48 (+0.78) | 16130.663 → 15931.775 (-198.888) |
+| regression V | 15685.436 → 15516.709 (-168.727) [-415.012, 77.558] | 16.706 → 16.602 (-0.104) | 3799.93 → 3803.48 (+3.56) | 16042.069 → 15931.775 (-110.294) |
+| mixed I | 2778.938 → 2776.500 (-2.438) [-70.532, 65.656] | 3.714 → 3.728 (+0.014) | 1180.39 → 1179.65 (-0.75) | 3280.742 → 3307.763 (+27.020) |
+| mixed P | 2777.807 → 2776.500 (-1.307) [-70.939, 68.324] | 3.719 → 3.728 (+0.009) | 1180.95 → 1179.65 (-1.30) | 3364.061 → 3307.763 (-56.298) |
+
+| Workload / base | Pressure wall ms | Pressure CPU s | Query process CPU s | Query peak MiB |
+|---|---|---|---|---|
+| regression I | 1188.308 → 1233.325 (+45.017) | 10.168 → 10.000 (-0.168) | 48.589 → 48.242 (-0.346) | 5003.723 → 5000.637 (-3.086) |
+| regression P | 1288.604 → 1233.325 (-55.279) | 10.387 → 10.000 (-0.387) | 49.257 → 48.242 (-1.014) | 5002.359 → 5000.637 (-1.723) |
+| regression V | 1292.013 → 1233.325 (-58.688) | 10.591 → 10.000 (-0.591) | 49.298 → 48.242 (-1.056) | 5005.367 → 5000.637 (-4.730) |
+| mixed I | 26080.622 → 25326.171 (-754.451) | 104.338 → 101.096 (-3.242) | 111.754 → 108.509 (-3.244) | 4576.818 → 4575.760 (-1.057) |
+| mixed P | 25724.243 → 25326.171 (-398.072) | 102.846 → 101.096 (-1.750) | 110.323 → 108.509 (-1.814) | 4604.781 → 4575.760 (-29.021) |
+
+| Mixed / base | p50 ms | Change interval | p95 ms | Change interval |
+|---|---|---|---|---|
+| mixed-fanout I | 540.528 → 522.920 (-17.607) | [-40.016, 4.802] | 560.024 → 545.604 (-14.420) | [-40.825, 11.985] |
+| mixed-deep I | 8.567 → 7.746 (-0.821) | [-1.258, -0.384] | 12.765 → 12.068 (-0.697) | [-4.384, 2.991] |
+| mixed-skew I | 473.122 → 460.163 (-12.959) | [-29.888, 3.970] | 499.066 → 488.120 (-10.946) | [-35.225, 13.333] |
+| mixed-fanout P | 530.703 → 522.920 (-7.782) | [-24.293, 8.729] | 564.264 → 545.604 (-18.660) | [-65.282, 27.962] |
+| mixed-deep P | 8.278 → 7.746 (-0.531) | [-0.901, -0.162] | 12.184 → 12.068 (-0.117) | [-3.252, 3.018] |
+| mixed-skew P | 467.132 → 460.163 (-6.969) | [-22.445, 8.507] | 504.476 → 488.120 (-16.355) | [-57.466, 24.755] |
+
+Legacy query observations with a positive lower interval bound follow.
+First use is one request per case per arm, separate from repeated requests.
+
+| Base | Stage | Case | Metric | ms | Change interval |
+|---|---|---|---|---|---|
+| I | isolated | zero/global-wide-class-pair | p50 | 0.1643 → 0.1895 (+0.0252) | [0.0008, 0.0495] |
+| I | pressure | zero/global-wide-parameterized-as-literal | p95 | 0.2366 → 0.2649 (+0.0283) | [0.0214, 0.0353] |
+| I | isolated | targeted/global-wide-provenance | p50 | 0.4101 → 0.4321 (+0.0220) | [0.0087, 0.0353] |
+| I | isolated | shape-label-scan-callsite | p95 | 0.3283 → 0.3739 (+0.0456) | [0.0032, 0.0880] |
+| I | first-use | zero/global-wide-four-properties | ms | 59.9741 → 63.3030 (+3.3288) | [1.1868, 5.4708] |
+| I | first-use | zero/global-wide-class-pair | ms | 59.9568 → 63.3026 (+3.3458) | [1.2202, 5.4714] |
+| I | first-use | zero/global-wide-name-pair | ms | 59.9801 → 63.2951 (+3.3151) | [1.1852, 5.4449] |
+| I | first-use | zero/global-wide-caller-class | ms | 59.9679 → 63.2837 (+3.3158) | [1.1926, 5.4389] |
+| I | first-use | dense/global-wide-aliased | ms | 1.0726 → 1.3002 (+0.2276) | [0.0921, 0.3631] |
+| P | isolated | targeted/global-wide-class-pair | p95 | 0.4606 → 0.5139 (+0.0533) | [0.0041, 0.1024] |
+| P | isolated | targeted/global-wide-wrapped-case-insensitive | p95 | 0.4588 → 0.4965 (+0.0376) | [0.0147, 0.0605] |
+| P | isolated | shape-distinct | p95 | 3.7201 → 4.0653 (+0.3451) | [0.0954, 0.5949] |
+| P | isolated | shape-function-calls | p95 | 0.7901 → 0.8179 (+0.0278) | [0.0027, 0.0529] |
+| P | isolated | shape-union | p50 | 0.2383 → 0.2412 (+0.0029) | [0.0008, 0.0050] |
+| P | first-use | shape-inequality | ms | 0.8780 → 1.5506 (+0.6727) | [0.1737, 1.1717] |
+| V | pressure | shape-label-scan-method | p50 | 1.2890 → 1.4868 (+0.1978) | [0.0791, 0.3164] |
+| V | first-use | zero/global-wide-name-pair | ms | 59.1259 → 63.2951 (+4.1693) | [0.4831, 7.8554] |
+| V | first-use | zero/global-wide-class-pair | ms | 59.1343 → 63.3026 (+4.1683) | [0.4722, 7.8645] |
+| V | first-use | zero/global-wide-four-properties | ms | 59.1343 → 63.3030 (+4.1687) | [0.4704, 7.8670] |
+| V | first-use | zero/global-wide-caller-class | ms | 59.1259 → 63.2837 (+4.1578) | [0.4898, 7.8257] |
+
+**Decision.** Keep the targeted gain. Deep p50 improved in all six
+pairs against both I and P. Deep p95 means fell against both with
+uncertainty. No four-client query interval was wholly adverse versus P.
+One mixed p50 mean rose versus P (zero/global-wide-four-properties,
++0.0019 ms), as did 7 legacy p50 and 20 legacy p95 means. Five isolated
+intervals were adverse versus P, including shape-distinct p95. The
+distinct-index and bitmap routes do not execute the changed seed path.
+The smaller signs remain unresolved. No offset between cases.
+
+Legacy readiness beat P four times and V three times (one +0.209 ms).
+Lossless readiness versus P changed −11.736, +1.175, −107.561, +3.617,
++101.358 and +5.302 ms. The mean saving of 1.307 ms is weak evidence.
+The controller sleeps 100 ms between failed readiness probes. No
+adjustment was made. Versus I, legacy pressure wall rose 45.017 ms
+while client span fell 23.051 ms and controller waiting rose 68.068 ms.
+Mixed launch through first pass rose 27.020 ms versus I. These changes
+are uncertain. The largest paired increases were 1.23% load CPU, 0.25%
+load RSS, 2.03% pressure CPU, 1.55% query lifetime CPU and 0.93% query
+RSS, each below 5%. No deferred work or changed limits. No claim of
+uniform recovery, build speedup or final performance acceptance.
