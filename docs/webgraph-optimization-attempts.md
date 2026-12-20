@@ -26640,3 +26640,126 @@ passes the nonpositive wall rule. Only two repeats per order. Host
 pageouts rose 9,089 and swapouts 140 over the window. Preserve the
 prior failures above. Native Rust loading and query evidence stays
 attached to Attempt354. This change affects only JVM decoding.
+
+### Attempt357 — omit the ZIP checksum when fingerprinting a directory (2026-12-20)
+
+**Hypothesis.** A directory fingerprint is SHA-256 over the canonical
+manifest of names, lengths and SHA-256 digests. The loader also updated
+a ZIP CRC for every file. Only packing consumed that value. Skip that
+calculation on the fingerprint path. Keep the same walk, reads, errors,
+manifest, packing CRCs and verification. Both controls computed CRCs.
+This tests a way to reduce startup work without attributing the original
+regression to that work.
+
+**Scope and correctness.** V is v2.19.0 `70f908cf`, P is parent
+`696bdd705066b0f19ea8d982e89cbacd8a40693c` and C is P plus the storage
+diff with SHA-256
+`19ebf1281c79988f2c388ba01a4f9d675b723ce64659aefd97f248a5fbb387e8`
+(`git diff 696bdd70 HEAD -- backend/storage`). The first release build
+`561a6849` could not strip debug information and its Cargo profile
+differed. Excluded it before measurement. A separate Cargo probe
+identified `CARGO_PROFILE_RELEASE_STRIP=none` as matching both controls.
+Rust 1.100.1, ARM64 macOS, locked release. CLI, storage, crc32fast
+and sha2 compiler, profile, flags, features and target matched. C binary
+`78b81f1021bc34e41f1c3192dde9f0d1882f8a3109b3160e3ab694fddc70228a`.
+The rebuilt controller matched P's byte for byte (`4f62d1b8`).
+
+The independent manifest vectors cover an empty nested file, a partial
+final buffer and a same-length mutation. Both P and C passed. All 208
+storage tests passed on C, including directory/packed equality, CRC and
+corruption checks. Formatting and strict Clippy passed. Before scoring,
+the production metrics endpoint matched all 128 independent fingerprints
+and graph counts. Both real64 sets passed capacity and recovery and
+all 73 + 8 smoke cases. Every server read all 64 declared tables before
+listening. No work was moved to the first request.
+
+**Protocol.** Unchanged parent `local-query` controller. Android, Hive,
+Kotlin compiler and Tika, 16 shards each. Legacy v2.18.0 producer
+(1,472 files, 10,602,794,474 bytes, 21,081,153 edges) and separate
+lossless #247 set (1,600 files, 2,271,999,365 bytes, 21,346,705 edges).
+Each has 19,438,099 nodes. Fresh MAPPED servers after fixture hashing,
+AC power, 16 logical CPUs, 64 GiB, background activity uncontrolled.
+No cold-disk claim. Dedicated launch through validated full registry
+with 100 ms polling, CPU user + system and kernel peak RSS via wait4
+through controlled stop. A second fresh process serves the queries.
+The original historical V 15417.94 / 15489.48 ms versus P 15826.96 /
+15718.22 ms gap did not recur in the first block's controls.
+
+First block VPC then CPV, lossless PC then CP. One prespecified follow-up
+after observing a slower second launch versus V and mixed pressure tails
+put C at both ends, CPV then VPC and lossless CP then PC. Keep all orders
+separate. A comparison lists the order and control, then control → C and
+signed difference. The last column runs from query readiness through
+completion of the first pass.
+
+| Set, order, control | Dedicated ms | CPU s | Peak MiB | Query launch ms | First pass ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| regression VPC P | 15680.94 → 15490.90 (-190.04) | 16.815 → 16.620 (-0.195) | 3802.08 → 3803.78 (+1.70) | 15760.43 → 15588.48 (-171.95) | 386.22 → 388.36 (+2.14) |
+| regression VPC V | 15693.58 → 15490.90 (-202.68) | 16.736 → 16.620 (-0.116) | 3797.22 → 3803.78 (+6.56) | 15718.95 → 15588.48 (-130.47) | 383.42 → 388.36 (+4.94) |
+| regression CPV P | 16051.36 → 15621.52 (-429.84) | 17.192 → 16.668 (-0.523) | 3808.47 → 3805.30 (-3.17) | 16162.77 → 15970.00 (-192.77) | 397.46 → 386.35 (-11.11) |
+| regression CPV V | 16052.02 → 15621.52 (-430.50) | 17.107 → 16.668 (-0.438) | 3802.05 → 3805.30 (+3.25) | 15712.07 → 15970.00 (+257.93) | 409.18 → 386.35 (-22.83) |
+| mixed PC P | 3017.55 → 2821.96 (-195.59) | 3.878 → 3.754 (-0.124) | 1183.23 → 1181.88 (-1.36) | 2814.92 → 2761.25 (-53.68) | 540.42 → 546.74 (+6.33) |
+| mixed CP P | 2907.79 → 2840.32 (-67.47) | 3.869 → 3.800 (-0.068) | 1181.91 → 1179.59 (-2.31) | 2907.71 → 2719.36 (-188.35) | 563.00 → 547.45 (-15.54) |
+| regression CPV P | 15649.25 → 15304.30 (-344.95) | 16.695 → 16.465 (-0.231) | 3802.45 → 3801.34 (-1.11) | 15645.75 → 15436.36 (-209.39) | 382.27 → 381.66 (-0.61) |
+| regression CPV V | 15584.52 → 15304.30 (-280.22) | 16.667 → 16.465 (-0.202) | 3800.86 → 3801.34 (+0.48) | 15509.97 → 15436.36 (-73.61) | 382.06 → 381.66 (-0.40) |
+| regression VPC P | 15513.71 → 15314.75 (-198.96) | 16.633 → 16.446 (-0.188) | 3803.34 → 3802.06 (-1.28) | 15456.16 → 15332.59 (-123.57) | 378.02 → 371.12 (-6.91) |
+| regression VPC V | 15545.99 → 15314.75 (-231.24) | 16.611 → 16.446 (-0.165) | 3800.89 → 3802.06 (+1.17) | 15493.37 → 15332.59 (-160.78) | 384.79 → 371.12 (-13.68) |
+| mixed CP P | 2815.05 → 2745.86 (-69.19) | 3.712 → 3.710 (-0.002) | 1177.03 → 1183.97 (+6.94) | 2823.76 → 2798.56 (-25.20) | 543.20 → 538.43 (-4.77) |
+| mixed PC P | 2820.71 → 2710.20 (-110.50) | 3.709 → 3.701 (-0.008) | 1173.95 → 1180.53 (+6.58) | 2815.27 → 2729.57 (-85.70) | 534.64 → 543.46 (+8.81) |
+
+**Loading.** Across four paired orders, dedicated startup saved 286.16 ms
+versus V (sample SD of differences 101.41), 290.95 ms versus legacy P
+(SD 116.70) and 110.69 ms versus lossless P (SD 60.00). All 12 comparisons
+used less CPU. The largest RSS increase was 6.94 MiB (+0.59%). The
+second launch was faster in 11 of 12 comparisons. In the exception,
+CPV against V, launch through first pass took 16121.25 → 16356.35 ms
+(+235.10), with the post-ready interval 22.83 ms shorter. Follow-up
+second launches against V saved 73.61 and 160.78 ms. Four differences
+describe these runs only. The 100 ms probe interval limits resolution.
+
+**Queries.** Full HTTP bodies across 64 graphs, four closed-loop workers
+with validation gaps, server/client timeouts 60/70 s. One first use,
+two warmups, 20 pressure requests per case (100 in the mixed follow-up),
+40 isolated requests for regular cases with pressure median under
+100 ms. Nearest ranks 10/19, 50/95 and 20/38 respectively. Audited
+59,220 complete responses against the typed oracles, including receipts,
+graph IDs, metadata, order, schedule, file seals and resource records.
+No failures. The pressure runs do not establish saturation.
+
+Legacy group count versus P had paired pressure p50 changes of
++0.17/−1.52/+0.52/−0.31 ms and p95 −0.82/+1.76/+0.72/−1.63 ms.
+The first block's isolated WITH aggregate p95 rose 2.41/2.93 ms.
+The follow-up's equality pressure p95 reached 6.79 ms from 2.06 ms
+(+4.73) in CPV. Short tails varied across orders. The slower mixed
+paths below use lossless P → C, with the two sample counts kept separate.
+
+| Samples, order, case | Pressure p50 ms | Pressure p95 ms |
+| --- | ---: | ---: |
+| 20 PC mixed-fanout | 507.26 → 516.56 (+9.30) | 524.35 → 562.45 (+38.10) |
+| 20 PC mixed-skew | 449.45 → 457.95 (+8.50) | 468.57 → 517.56 (+48.99) |
+| 20 PC mixed-deep | 8.19 → 8.07 (-0.12) | 11.53 → 18.92 (+7.38) |
+| 20 CP mixed-fanout | 512.69 → 510.94 (-1.75) | 533.16 → 517.54 (-15.63) |
+| 20 CP mixed-skew | 457.68 → 448.96 (-8.71) | 471.90 → 471.56 (-0.34) |
+| 20 CP mixed-deep | 7.66 → 8.00 (+0.33) | 14.48 → 16.09 (+1.62) |
+| 100 CP mixed-fanout | 503.62 → 503.70 (+0.08) | 512.66 → 514.73 (+2.07) |
+| 100 CP mixed-skew | 437.23 → 438.84 (+1.61) | 453.08 → 454.41 (+1.32) |
+| 100 CP mixed-deep | 7.86 → 8.14 (+0.29) | 14.60 → 12.95 (-1.65) |
+| 100 PC mixed-fanout | 499.75 → 503.71 (+3.96) | 505.42 → 516.21 (+10.78) |
+| 100 PC mixed-skew | 437.84 → 438.37 (+0.53) | 450.87 → 452.11 (+1.24) |
+| 100 PC mixed-deep | 7.77 → 8.02 (+0.25) | 8.05 → 13.43 (+5.37) |
+
+**Decision.** Keep for loading. The change removes work completed before
+registration and touches no query code. The largest mixed pilot tail
+increases reversed with order. Both longer runs had higher fanout and
+skew tails. Mixed pressure wall rose 241.82/13.39 ms in the pilot and
+23.53/212.13 ms in the follow-up. Legacy pressure wall versus P changed
+−217.84/−207.92/+190.00/+5.32 ms, including progress-thread waits.
+The largest relative pressure CPU increase was 9.528 → 9.826 s
+(+0.298 s, +3.13%). The largest absolute increase was 96.466 → 96.896 s
+(+0.430 s, +0.45%). Query-process peak RSS including loading rose by
+at most 68.53 MiB (+1.50%). Query lifetime CPU rose at most 1.10%.
+Each resource stayed
+within its separate limit. These observations do not establish a query
+speedup or isolate a cause for the tail changes. No graph construction
+claim. Two archives matched P byte for byte. Independent checks
+verified their manifests, CRCs and the SHA-256 in each sidecar.

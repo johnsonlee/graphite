@@ -648,14 +648,7 @@ pub fn fingerprint_of(path: &Path) -> Result<String, ContainerError> {
         if name == MANIFEST_NAME {
             continue;
         }
-        let d = digest_file(&file)?;
-        manifest.entries.insert(
-            name,
-            ManifestEntry {
-                size: d.size,
-                sha256: d.sha256,
-            },
-        );
+        manifest.entries.insert(name, digest_file(&file, None)?);
     }
     Ok(hex(&Sha256::digest(manifest.render().as_bytes())))
 }
@@ -700,16 +693,14 @@ fn walk(dir: &Path) -> Result<Vec<(String, PathBuf)>, ContainerError> {
     Ok(out)
 }
 
-struct Digested {
-    crc32: u32,
-    sha256: String,
-    size: u64,
-}
-
-fn digest_file(path: &Path) -> Result<Digested, ContainerError> {
+// Both callers hash every byte for the manifest. Only the ZIP writer also
+// needs the CRC for the entry headers.
+fn digest_file(
+    path: &Path,
+    mut crc: Option<&mut crc32fast::Hasher>,
+) -> Result<ManifestEntry, ContainerError> {
     let shown = path.display().to_string();
     let mut file = File::open(path).map_err(|e| ContainerError::Io(shown.clone(), e))?;
-    let mut crc = crc32fast::Hasher::new();
     let mut sha = Sha256::new();
     let mut size = 0u64;
     let mut buf = vec![0u8; 1 << 20];
@@ -720,12 +711,13 @@ fn digest_file(path: &Path) -> Result<Digested, ContainerError> {
         if n == 0 {
             break;
         }
-        crc.update(&buf[..n]);
+        if let Some(crc) = &mut crc {
+            crc.update(&buf[..n]);
+        }
         sha.update(&buf[..n]);
         size += n as u64;
     }
-    Ok(Digested {
-        crc32: crc.finalize(),
+    Ok(ManifestEntry {
         sha256: hex(&sha.finalize()),
         size,
     })
@@ -970,19 +962,15 @@ fn pack_files_unchecked(
                 ));
             }
         }
-        let d = digest_file(&path)?;
-        manifest.entries.insert(
-            name.clone(),
-            ManifestEntry {
-                size: d.size,
-                sha256: d.sha256,
-            },
-        );
+        let mut crc = crc32fast::Hasher::new();
+        let entry = digest_file(&path, Some(&mut crc))?;
+        let size = entry.size;
+        manifest.entries.insert(name.clone(), entry);
         planned.push(Planned {
             name,
             source: Source::File(path),
-            crc32: d.crc32,
-            size: d.size,
+            crc32: crc.finalize(),
+            size,
         });
     }
     // A directory a writer sealed packs only as the files it sealed: the digests pack has
@@ -1365,6 +1353,30 @@ mod tests {
             Err(ContainerError::Format(..))
         ));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn directory_fingerprint_covers_sorted_names_sizes_and_every_byte() {
+        let dir = tempdir("fingerprint-known");
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        std::fs::write(dir.join("nested/empty"), []).unwrap();
+        std::fs::write(dir.join("a"), vec![77u8; (1 << 20) + 17]).unwrap();
+        // Independent hashlib SHA-256 of the canonical manifest, including the
+        // empty file and the final short block of a multi-buffer file.
+        for (contents, expected) in [
+            (
+                "abc",
+                "f400ab9b4d8f75b61457a67d098eee37782fec47ec0a2314b8546b0f5e8b3fe3",
+            ),
+            (
+                "abd",
+                "eb7a16a7f85514e83467718cacf01b83e7486ac9efbdedcc7ae90495e443ce68",
+            ),
+        ] {
+            std::fs::write(dir.join("z"), contents).unwrap();
+            assert_eq!(fingerprint_of(&dir).unwrap(), expected);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
