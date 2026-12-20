@@ -407,6 +407,11 @@ impl CallSiteStringIndex {
         })
     }
 
+    /// Scheduling hint only. A concurrent first reader may still be building the table.
+    pub fn trigram_table_is_ready(&self) -> bool {
+        self.trigram_filter.get().is_some()
+    }
+
     /// Built on first use from one pass over the trigram postings, which are sorted by
     /// trigram: each distinct trigram is one contiguous run, recorded once.
     fn trigram_table(&self) -> &TrigramTable {
