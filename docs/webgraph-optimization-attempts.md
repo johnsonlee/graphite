@@ -27067,3 +27067,83 @@ had an adverse interval versus both I and P. None of these three had
 an adverse isolated p95 interval versus P or I. No claim of uniform
 query recovery. Keep these observations separate from the loading
 benefit.
+
+#### Attempt360 follow-up on `1d31dffd`
+
+**Fixture boundaries.** The release trace passed all 84 records against
+the lossless snapshot. A separate untimed trace on the legacy inputs
+failed that snapshot's count assertion. All 84 query hashes and dispatch
+routes matched. Two row counts differed between fixtures. Legacy
+`schema-label-histogram` returned 12 rows versus 13 lossless and
+`shape-id-lookup` returned 1 versus 64. All 73 legacy counts agreed
+with the legacy smoke oracle and each of the 16 legacy arms. No expected
+file or comparison changed.
+
+**Query diagnosis.** Of the 26 legacy cases on the multiple-bitmap,
+compact, fused-return route, the number of higher pressure p95 means
+versus P was 10 in Attempt357's follow-up, 11 in Attempt358 and 14
+in Attempt360. The numbers with wholly adverse intervals were 0, 0
+and 3. Against the incremental control, Attempt360 had eight higher
+means and one wholly adverse interval on this route. Comparisons stay
+within each measurement window. The main binary's wide-contains p95
+itself moved from 3.081 to 2.689 to 2.131 ms across windows.
+
+The current pressure increases versus P were 0.202 ms for targeted
+four properties, 0.045 ms for targeted callee class and 0.456 ms for
+wide contains. The isolated p95 changes for the same cases were
+−0.027, −0.024 and +0.012 ms respectively. Pressure p95 is the 19th
+of 20 complete requests in each arm. In all four P and trial arms,
+that wide-contains observation overlapped a relationship histogram
+request on the client. The records cannot establish concurrent server
+execution or explain the difference.
+
+The planner in `engine/scan.rs` prefilters graphs and can use Rayon
+for batches of CallSite plans. Directory digest tasks join before
+registration, declared-table completion and listening. The seeded
+matcher is absent from these dispatches. Neither the source nor the
+receipts establish contention with fingerprinting. Retain the measured
+increases as unresolved. No inference of complete query recovery.
+
+### Attempt361 — reuse unprunable CallSite predicate syntax (2026-12-20)
+
+**Hypothesis.** Skip the per-source dictionary memo, predicate tree
+copy and leaf reconstruction when no leaf qualifies for a dictionary
+proof. Preserve each graph's plan and cancellation and work check.
+All 26 cases above had zero eligible terms. An untimed inspection
+verified tree shape, leaf order, literals and test identifiers.
+
+**Controls and correctness.** I is `1d31dffd`, P is `696bdd70`. C is
+I plus the rejected Cypher diff with SHA-256
+`bd70a4dc23fc2090cd0d474e07bce4832063cd1734df0e526751d923fce5e114`,
+release `fb15fa06`. Same locked macOS ARM64 settings, original P
+controller and sealed real64 legacy and lossless sets as Attempt360.
+All 72 scan and budget tests passed, including eligible and mixed
+predicates, parent cancellation and source work limits. Strict Clippy,
+formatting, 84 dispatches, both trail oracles, both capacity suites and
+81 full smoke cases passed. Independent replay verified all 28,698
+pilot responses and receipts.
+
+**Pilot.** Legacy ICP PCI then lossless PIC CIP, same per-case ranks,
+four clients and full consumption as Attempt359. The screen required
+at least one target with lower pressure p95 in both orders versus I
+and a lower mean versus P before taking the change further.
+
+| Target | p50 ms I → C | p95 ms I → C | p95 changes by order vs I | p95 ms P → C |
+|---|---|---|---|---|
+| Four properties | 0.512 → 0.518 | 0.663 → 1.403 | +0.214 / +1.266 | 1.198 → 1.403 |
+| Callee class | 0.453 → 0.444 | 0.568 → 0.820 | +0.296 / +0.207 | 0.542 → 0.820 |
+| Wide contains | 1.388 → 1.120 | 2.772 → 2.291 | −1.135 / +0.172 | 2.913 → 2.291 |
+
+| Workload / base | Ready ms | Load CPU s | Load peak MiB | Pressure wall ms | Query CPU s | Query peak MiB |
+|---|---|---|---|---|---|---|
+| Legacy I | 13704.04 → 13743.46 | 16.606 → 16.645 | 3801.00 → 3803.36 | 1156.76 → 1157.19 | 47.729 → 47.656 | 4999.43 → 5004.90 |
+| Legacy P | 15585.42 → 13743.46 | 16.698 → 16.645 | 3800.24 → 3803.36 | 1245.95 → 1157.19 | 47.835 → 47.656 | 5005.57 → 5004.90 |
+| Lossless I | 2376.40 → 2439.25 | 3.687 → 3.694 | 1173.99 → 1174.90 | 5026.39 → 5019.49 | 26.935 → 26.905 | 4460.24 → 4428.37 |
+| Lossless P | 2779.86 → 2439.25 | 3.701 → 3.694 | 1178.15 → 1174.90 | 5011.03 → 5019.49 | 26.946 → 26.905 | 4521.09 → 4428.37 |
+
+**Decision.** Revert. None of the three cases met the screen. Against
+I, mixed deep p50 rose 0.574 ms and fanout p50 rose 1.899 ms. Mixed
+deep, fanout and skew p95 means fell versus I but rose versus P.
+Legacy launch through first use rose 122.282 ms versus I. Each CPU
+and peak RSS increase stayed below 5%. No construction change. Keep
+Attempt360 unchanged, with no repeat runs to change the signs.
