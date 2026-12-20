@@ -1,4 +1,4 @@
-//! Compact first-stage degree counts; traversal and the histogram tail stay shared.
+//! Compact first-stage degree counts; traversal and the aggregate tail stay shared.
 //!
 //! For a physical source node, graphId is a deterministic source property, so the
 //! two grouping keys (graphId, node) have exactly the same partition as NodeRef.
@@ -29,6 +29,17 @@ impl<'a> DegreeGroups<'a> {
         shape: &FusedShape,
         patterns: &'a [Pattern],
         seeds: &[Row],
+    ) -> Option<Self> {
+        Self::for_projection(ex, items, shape, patterns, seeds, false)
+    }
+
+    fn for_projection(
+        ex: &Executor,
+        items: &'a [ReturnItem],
+        shape: &FusedShape,
+        patterns: &'a [Pattern],
+        seeds: &[Row],
+        maximum: bool,
     ) -> Option<Self> {
         #[cfg(test)]
         if DISABLED.with(|flag| flag.get()) {
@@ -61,7 +72,8 @@ impl<'a> DegreeGroups<'a> {
         };
         let variable = source.variable.as_deref()?;
         if pattern.path_variable.is_some()
-            || source.labels.as_slice() != ["CallSite"]
+            || !(source.labels.as_slice() == ["CallSite"]
+                || (maximum && source.labels.as_slice() == ["StringConstant"]))
             || !source.properties.is_empty()
             || !target.labels.is_empty()
             || !target.properties.is_empty()
@@ -131,25 +143,30 @@ impl<'a> DegreeGroups<'a> {
         Ok(true)
     }
 
-    fn histogram(
+    fn project(
         self,
         ex: &Executor,
         ev: &Evaluator,
         items: &[ReturnItem],
         order: Option<&[OrderItem]>,
     ) -> CypherResult<(Vec<String>, Vec<Row>)> {
+        // The maximum replaces the generic WITH and RETURN projections.
+        // Keep their per-row cancellation polls as well as the matcher checks.
+        let maximum = items.len() == 2;
         // Finish all counts and poll at the same positions as finish(), before
         // RETURN planning or evaluation. Only provenance survives consume().
         let mut finished = Vec::with_capacity(self.groups.len());
         for (index, (node, group)) in self.groups.into_iter().enumerate() {
-            if index & 1023 == 0 {
+            if maximum {
+                ev.context().check_cancelled()?;
+            } else if index & 1023 == 0 {
                 ex.cancel.check()?;
             }
             let count = group.count.finish();
             let ids = group.provenance.into_values().next();
             finished.push((group.graph, node, count, ids));
         }
-        project_node_counts(ex, ev, self.columns, finished, items, order)
+        project_node_counts(ex, ev, self.columns, finished, maximum, items, order)
     }
 
     pub(super) fn finish(self, ex: &Executor) -> CypherResult<(Vec<String>, Vec<Row>)> {
@@ -174,9 +191,9 @@ impl<'a> DegreeGroups<'a> {
     }
 }
 
-// Only an adjacent histogram may borrow degree rows. Every other tail
+// Only an adjacent histogram or maximum may borrow degree rows. Every other tail
 // still receives the materialized WITH, including DISTINCT and filters.
-pub(super) fn try_histogram(
+pub(super) fn try_projection(
     ex: &Executor,
     matcher: &Matcher,
     ev: &Evaluator,
@@ -192,18 +209,42 @@ pub(super) fn try_histogram(
     else {
         return Ok(None);
     };
-    let [graph, degree, count] = items.as_slice() else {
-        return Ok(None);
-    };
-    let (Expr::Variable(g), Expr::Variable(d), Expr::CountStar) =
-        (&graph.expr, &degree.expr, &count.expr)
-    else {
-        return Ok(None);
+    let (g, d, maximum) = match items.as_slice() {
+        [graph, degree, count] => {
+            let (Expr::Variable(g), Expr::Variable(d), Expr::CountStar) =
+                (&graph.expr, &degree.expr, &count.expr)
+            else {
+                return Ok(None);
+            };
+            (g, d, false)
+        }
+        [graph, maximum] => {
+            let (
+                Expr::Variable(g),
+                Expr::FunctionCall {
+                    name,
+                    distinct: false,
+                    args,
+                },
+            ) = (&graph.expr, &maximum.expr)
+            else {
+                return Ok(None);
+            };
+            let [Expr::Variable(d)] = args.as_slice() else {
+                return Ok(None);
+            };
+            if !name.eq_ignore_ascii_case("max") {
+                return Ok(None);
+            }
+            (g, d, true)
+        }
+        _ => return Ok(None),
     };
     let Some(input) = shape.items.as_deref() else {
         return Ok(None);
     };
-    let Some(mut groups) = DegreeGroups::build(ex, input, shape, patterns, seeds) else {
+    let Some(mut groups) = DegreeGroups::for_projection(ex, input, shape, patterns, seeds, maximum)
+    else {
         return Ok(None);
     };
     if g != &groups.columns[0] || d != &groups.columns[2] || has_unknown_label(patterns) {
@@ -227,9 +268,13 @@ pub(super) fn try_histogram(
         &hop,
         &mut |row| groups.consume(ev, row),
     )?;
-    groups
-        .histogram(ex, ev, items, next_order_by(rest))
-        .map(Some)
+    let result = groups.project(ex, ev, items, next_order_by(rest))?;
+    record_path!(if maximum {
+        "degree-maximum"
+    } else {
+        "degree-histogram"
+    });
+    Ok(Some(result))
 }
 
 #[cfg(test)]

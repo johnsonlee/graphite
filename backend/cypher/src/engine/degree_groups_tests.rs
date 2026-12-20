@@ -146,7 +146,7 @@ fn degree_finalization_retains_overflow_and_cancellation_boundaries() {
         panic!("return")
     };
     let histogram =
-        |ex: &Executor| make().histogram(ex, &Evaluator::new(ex, &ex.params), items, None);
+        |ex: &Executor| make().project(ex, &Evaluator::new(ex, &ex.params), items, None);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| histogram(&ex)));
     if cfg!(debug_assertions) {
         assert!(result.is_err());
@@ -173,6 +173,18 @@ fn native_multi_source_degree_histogram_matches_retained_streaming() {
         return;
     };
     let graph = Arc::new(graphite_storage::Graph::load(std::path::Path::new(&path)).unwrap());
+    let peak = graph
+        .ids_by_tag(graphite_storage::node::TAG_STRING_CONSTANT)
+        .iter()
+        .map(|&id| {
+            graph
+                .outgoing(id)
+                .filter(|edge| edge.family() == graphite_storage::EdgeFamily::DataFlow)
+                .count()
+        })
+        .max()
+        .unwrap();
+    assert!(peak > 0);
     for dialect in [CypherDialect::Graphite, CypherDialect::OpenCypherM23] {
         for cross in [false, true] {
             let sources = ["z", "a"]
@@ -184,6 +196,13 @@ fn native_multi_source_degree_histogram_matches_retained_streaming() {
                 .collect();
             let ex = Executor::new(sources, cross).with_dialect(dialect);
             for query in [
+                MAX_DEGREE.to_owned(),
+                MAX_DEGREE.replace("LIMIT 100", "LIMIT 0"),
+                MAX_DEGREE.replace("LIMIT 100", "SKIP 1 LIMIT 1"),
+                MAX_DEGREE.replace(
+                    "graph, max(degree) AS fanout ORDER BY graph",
+                    "graph AS g, MAX(degree) AS m ORDER BY m DESC, g",
+                ),
                 QUERY.to_owned(),
                 QUERY.replace(
                     "graph, degree, count(*) AS sources ORDER BY graph, degree LIMIT 100",
@@ -207,6 +226,18 @@ fn native_multi_source_degree_histogram_matches_retained_streaming() {
                 assert_eq!(actual.columns, expected.columns);
                 assert_eq!(format!("{:?}", actual.rows), format!("{:?}", expected.rows));
                 assert_eq!(actual.more, expected.more);
+                if query == MAX_DEGREE {
+                    assert_eq!(actual.rows.len(), if cross { 2 } else { 1 });
+                    for (row, expected_id) in actual.rows.iter().zip(["a", "z"]) {
+                        if cross {
+                            assert_eq!(row["graph"].as_str(), Some(expected_id));
+                            assert_eq!(QueryResult::graph_ids(row), [expected_id]);
+                        } else {
+                            assert!(matches!(row["graph"], Value::Null));
+                        }
+                        assert!(matches!(row["fanout"], Value::Int(n) if n == peak as i64));
+                    }
+                }
                 if query == QUERY {
                     assert!(
                         !actual.rows.is_empty(),
@@ -222,6 +253,47 @@ fn native_multi_source_degree_histogram_matches_retained_streaming() {
                         .all(|row| matches!(row["sources"], Value::Int(n) if n > 0)));
                 }
             }
+            let make = || {
+                Executor::new(
+                    ["z", "a"]
+                        .into_iter()
+                        .map(|id| Source {
+                            id: Arc::from(id),
+                            graph: graph.clone(),
+                        })
+                        .collect(),
+                    cross,
+                )
+                .with_dialect(dialect)
+            };
+            let page = || {
+                make()
+                    .with_compact()
+                    .with_probe()
+                    .execute(MAX_DEGREE, Some(1))
+                    .unwrap()
+            };
+            let actual = page();
+            assert_eq!(format!("{actual:?}"), format!("{:?}", original(page)));
+            assert_eq!(actual.more, cross);
+            let limited = || {
+                make()
+                    .with_cancel(CancelToken::child_with_limits(
+                        CancelToken::new(),
+                        60_000,
+                        1,
+                    ))
+                    .execute(MAX_DEGREE, None)
+            };
+            let before = HISTOGRAMS.with(|hits| hits.get());
+            assert_eq!(limited().unwrap_err(), CypherError::BudgetExceeded(1));
+            assert_eq!(HISTOGRAMS.with(|hits| hits.get()), before);
+            let mut interrupted = make();
+            interrupted.cancel_at_tick = Some(1);
+            assert!(matches!(
+                interrupted.execute(MAX_DEGREE, None),
+                Err(CypherError::Cancelled)
+            ));
             let cancel = CancelToken::new();
             cancel.cancel();
             assert!(matches!(
@@ -274,4 +346,75 @@ fn only_adjacent_degree_counts_borrow_rows() {
     }));
     guarded.execute(QUERY, None).unwrap();
     assert_eq!(HISTOGRAMS.with(|h| h.get()), before);
+}
+
+const MAX_DEGREE: &str = "MATCH (a:StringConstant)-[:DATAFLOW]->(b) WITH a.graphId AS graph, a AS source, count(*) AS degree RETURN graph, max(degree) AS fanout ORDER BY graph LIMIT 100";
+
+#[test]
+fn maximum_degree_guard_preserves_unsupported_shapes() {
+    let ex = Executor::new(vec![], true);
+    for (query, admitted) in [
+        (MAX_DEGREE.to_owned(), true),
+        (MAX_DEGREE.replace("StringConstant", "CallSite"), true),
+        (MAX_DEGREE.replace("StringConstant", "Field"), false),
+        (MAX_DEGREE.replace("max(", "MAX("), true),
+        (MAX_DEGREE.replace("max(degree)", "max(source)"), false),
+        (
+            MAX_DEGREE.replace("max(degree)", "max(DISTINCT degree)"),
+            false,
+        ),
+        (
+            MAX_DEGREE.replace("RETURN graph", "RETURN DISTINCT graph"),
+            false,
+        ),
+        (MAX_DEGREE.replace("RETURN graph", "RETURN source"), false),
+        (
+            MAX_DEGREE.replace("RETURN graph", "WHERE degree > 1 RETURN graph"),
+            false,
+        ),
+        (
+            MAX_DEGREE.replace("RETURN graph", "LIMIT 2 RETURN graph"),
+            false,
+        ),
+        (MAX_DEGREE.replace("count(*)", "count(b)"), false),
+        (MAX_DEGREE.replace("a.graphId", "b.graphId"), false),
+        (MAX_DEGREE.replace("a AS source", "b AS source"), false),
+        (MAX_DEGREE.replace("[:DATAFLOW]", "[r:DATAFLOW]"), false),
+        (MAX_DEGREE.replace("[:DATAFLOW]", "[:DATAFLOW*1..3]"), false),
+    ] {
+        let before = HISTOGRAMS.with(|h| h.get());
+        let actual = ex.execute(&query, None);
+        assert_eq!(HISTOGRAMS.with(|h| h.get()) > before, admitted, "{query}");
+        let expected = original(|| ex.execute(&query, None));
+        assert_eq!(format!("{actual:?}"), format!("{expected:?}"), "{query}");
+    }
+}
+
+#[test]
+fn maximum_degree_obeys_budget_and_cancellation() {
+    let ex = Executor::new(vec![], true).with_cancel(CancelToken::child_with_limits(
+        CancelToken::new(),
+        60_000,
+        1,
+    ));
+    let before = HISTOGRAMS.with(|h| h.get());
+    let actual = ex.execute(MAX_DEGREE, None);
+    assert_eq!(HISTOGRAMS.with(|h| h.get()), before);
+    let token = CancelToken::new();
+    token.cancel();
+    let cancelled = Executor::new(vec![], true).with_cancel(token);
+    assert!(matches!(
+        cancelled.execute(MAX_DEGREE, None),
+        Err(CypherError::Cancelled)
+    ));
+    let reference = original(|| {
+        Executor::new(vec![], true)
+            .with_cancel(CancelToken::child_with_limits(
+                CancelToken::new(),
+                60_000,
+                1,
+            ))
+            .execute(MAX_DEGREE, None)
+    });
+    assert_eq!(format!("{actual:?}"), format!("{reference:?}"));
 }

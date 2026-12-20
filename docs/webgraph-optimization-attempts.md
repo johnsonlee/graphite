@@ -27277,3 +27277,64 @@ resolve small differences. The batch counters include overlapping reads.
 The live heavy cases moved in opposite directions across orders. Neither
 overall recovery against main nor stable live RSS is established. Test
 retained row costs next. Construction and save were unchanged and unmeasured.
+
+### Attempt364 — borrow physical degree groups for maxima (2026-12-21)
+
+**Hypothesis.** Four overlapping heavy reads coincided with the sampled
+allocation and RSS peaks in the live traces from Attempt362. A direct
+storage walk over every graph in both sealed real64 sets found 448,567
+StringConstant sources with outgoing DATAFLOW edges out of 448,588,
+covering 781,913 edges per set. All 64 maxima matched both independent
+oracles. The generic fanout plan retained first rows, grouping keys and
+aggregate state per physical source and then materialized the WITH rows.
+
+**Change.** From `4f850a6b` (I, CLI 5343c6aa), reuse encounter-ordered
+physical counts for an adjacent graph and maximum projection over a
+single unfiltered hop from a StringConstant or CallSite (C, source
+delta e9c91d60, CLI 27391422). Pass finished counts and provenance to
+the ordinary aggregate plan through reusable rows. Preserve deferred
+overflow, per-row cancellation polls and the generic budget path.
+
+**Checks.** The guard test failed before the change. An initial new test
+expected two graph keys even outside cross-graph mode. Both paths gave
+one null key there. The corrected test checks that key, both IDs in
+cross-graph mode, independent maxima, pagination, errors and both
+dialects. Seven focused tests passed. The dispatch check caught exactly
+one change, mixed-fanout from fused-with, matcher and stream-aggregate
+to degree-maximum and matcher. All 84 hashes and row counts were
+unchanged. Refreshed the route and matrix after review. Both real64
+capacity checks and 81 smoke cases passed. Malformed and absent updates
+preserved the registry and subsequent valid replacement and recovery
+passed during reads.
+
+**Live screen.** Same four 16-ID replacement batches, 64-graph scope,
+eight cases and ranks 24/46 per case as Attempt362. All 256 PUTs and
+1,536 typed responses passed the version checks.
+
+| Metric | First I → C | Reverse I → C |
+|---|---|---|
+| Deep p50 / p95 ms | 9.044 / 26.825 → 8.925 / 12.781 | 8.092 / 16.239 → 8.128 / 11.377 |
+| Fanout p50 / p95 ms | 513.653 / 2133.519 → 403.530 / 441.385 | 496.577 / 523.528 → 358.515 / 371.003 |
+| Skew p50 / p95 ms | 481.381 / 1634.437 → 544.267 / 611.311 | 440.603 / 456.839 → 458.094 / 494.481 |
+| Count all p50 / p95 ms | 0.520 / 0.819 → 0.591 / 0.827 | 0.384 / 0.708 → 0.510 / 0.775 |
+| Dense four properties p50 / p95 ms | 1.562 / 3.972 → 1.920 / 4.638 | 1.417 / 2.333 → 2.271 / 5.255 |
+| Zero four properties p50 / p95 ms | 1.969 / 8.800 → 1.015 / 3.298 | 1.880 / 7.967 → 0.723 / 3.384 |
+| Localized-Late four properties p50 / p95 ms | 0.915 / 1.583 → 0.954 / 1.296 | 0.905 / 1.269 → 0.821 / 1.041 |
+| Targeted four properties p50 / p95 ms | 0.805 / 2.045 → 0.851 / 1.128 | 0.729 / 1.361 → 0.755 / 1.295 |
+| Batch sum ms | 14548.944 → 10607.391 | 9691.700 → 9745.713 |
+| Batch-window CPU s | 60.314 → 54.571 | 49.754 → 50.144 |
+| Joint wall ms | 16300.161 → 11875.870 | 11573.215 → 10267.955 |
+| Joint CPU s | 66.462 → 59.024 | 57.151 → 51.543 |
+| Lifetime CPU s | 71.985 → 64.117 | 61.995 → 56.388 |
+| Process peak RSS MiB | 5097.531 → 4707.719 | 5835.812 → 4707.203 |
+
+**Decision.** Retain the incremental peak RSS, joint CPU and fanout
+gains. Ordered prefixes held for all 192 deep reads. The first control
+had unusually long early batches. Spotlight and intermittent Python
+activity were observed, including during the first candidate. Treat
+these pairs as diagnostic only. The fourth batch in that pair rose
+from 4.349 to 5.075 CPU seconds (+16.69%). This window includes
+concurrent requests and does not isolate update cost. Skew p50 and
+dense p95 rose twice. Investigate the changed overlap and compare
+update-only and combined workloads against main before acceptance.
+Construction and save were unchanged and unmeasured.

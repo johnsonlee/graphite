@@ -87,6 +87,6 @@ R = regular, C = complex, W = wide distinct, D = dense distinct, M = mixed. Host
 | bi-dependency-co-use | C | `36a1532bfe` | MATCH WITH collect DISTINCT UNWIND UNWIND WITH WHERE RETURN count count DISTINCT ORDER BY LIMIT | inline-mask, pair-columns, pair-unwind, partition | 100 | — |
 | bi-dependency-co-use-wide-distinct | W | `5a36f647cc` | MATCH WITH collect DISTINCT UNWIND UNWIND WITH WHERE RETURN count count DISTINCT ORDER BY LIMIT | pair-columns, pair-unwind, partition, sparse-mask | 100 | — |
 | bi-dependency-co-use-dense-distinct | D | `f82d42d60f` | MATCH WITH collect DISTINCT WITH UNWIND UNWIND WITH WHERE RETURN count count DISTINCT ORDER BY LIMIT | dense-mask, pair-columns, pair-unwind, partition | 100 | — |
-| mixed-fanout | M | `37bc6230e4` | MATCH WITH count RETURN max ORDER BY LIMIT | fused-with, matcher, stream-aggregate | 64 | — |
+| mixed-fanout | M | `37bc6230e4` | MATCH WITH count RETURN max ORDER BY LIMIT | degree-maximum, matcher | 64 | — |
 | mixed-deep | M | `0f5f99d53f` | MATCH WHERE CONTAINS RETURN count ORDER BY LIMIT | fused-return, source-scan, stream-aggregate, string-seed | 58 | — |
 | mixed-skew | M | `7204bd180d` | MATCH RETURN count ORDER BY LIMIT | partition, scalar-columns | 20 | — |
