@@ -28166,3 +28166,78 @@ a lower p95. Mixed count-all remained higher on both percentiles.
 Retain the incremental equality benefit and the verified live
 deep, memory, loading and grouping improvements. Pressure results
 still vary by case. No universal recovery or resource exception.
+
+### Attempt369 — reject skipping repeated first-edge comparisons (2026-12-21)
+
+**Motivation.** In the Attempt368 four-client workload, inequality
+began within the relationship histogram client interval in 77/80
+requests on main and 80/80 on the candidate. Among these overlaps
+it began a median 13.119 and 8.799 ms into the interval respectively,
+with 1.740 and 5.716 ms remaining. All-nodes moved from 11.090 to
+6.048 ms into the interval. The timing shift first appeared in the
+Attempt367 incremental screen. In the separate Attempt367 diagnostic,
+one-hop-typed entered during server histogram execution in 1/20
+parent and 15/20 trial requests. For inequality the median measured
+execution rose 0.0908 → 0.1062 ms, while the client time outside
+the observed server phases rose 0.2425 → 0.6201 ms. No first-worker
+wait there. This does not identify who owned CPU or prove a cause.
+
+**Hypothesis.** Shortening the overlapping edge sweep could reduce
+contention. All 19,438,099 legacy IDs were strictly ascending within
+their type lists. Where the existing strict walk proof succeeds,
+a slot fixes the source tag and the first matching edge already
+wins by ID and position. Tried skipping later minimum comparisons.
+Kept the ranked fallback, order, count and cancellation checks.
+The stored nondecreasing flag alone would allow duplicates.
+
+**Checks and sampling.** All 30 partition tests passed before and
+after, including representative positions in both directions and
+a reversed rank. Both independent graph oracles, all 84 dispatches,
+capacity, valid and failed replacement, recovery, 81 smoke cases,
+format and strict lint passed. Trial diff SHA-256 prefix `76cfa38e`
+on `662c412b`, release `524933f3`. Same pinned controller, warm files,
+fresh mapped processes and unmodified heap settings as Attempt368.
+Parent, trial, trial, parent with all 64 sealed legacy graphs per
+query. All 18,396 complete typed responses verified. Per case ranks
+10/19 of 20 with four clients and 20/38 of 40 isolated. Means and
+both paired differences follow in ms, CPU seconds and peak MiB.
+Two pairs provide only a screen.
+
+| Metric | Parent | Trial | Δ parent first | Δ trial first |
+|---|---:|---:|---:|---:|
+| readyMs | 13772.674479 | 13812.568729 | 43.742667 | 36.045833 |
+| loadCpuS | 16.696134 | 16.702333 | 0.030155 | -0.017756 |
+| loadRSSMiB | 3805.257812 | 3799.906250 | -13.250000 | 2.546875 |
+| launchThroughFirstPassMs | 14105.650687 | 14217.342395 | 43.150709 | 180.232707 |
+| wallMs | 1039.785167 | 1053.553729 | 18.329083 | 9.208041 |
+| pressureCpuS | 9.067253 | 8.929242 | 0.191290 | -0.467312 |
+| queryLifetimeCpuS | 45.997357 | 45.773804 | 0.235265 | -0.682371 |
+| queryRSSMiB | 4999.460938 | 5009.351562 | -0.750000 | 20.531250 |
+| pressure schema-relationship-histogram p50 | 13.790479 | 13.973688 | -0.530375 | 0.896792 |
+| pressure schema-relationship-histogram p95 | 14.964333 | 14.565229 | -1.501833 | 0.703625 |
+| isolated schema-relationship-histogram p50 | 12.252104 | 11.974146 | -0.417333 | -0.138583 |
+| isolated schema-relationship-histogram p95 | 12.747416 | 12.869041 | 0.150292 | 0.092958 |
+| pressure shape-all-nodes p50 | 1.631395 | 1.584625 | 0.010125 | -0.103666 |
+| pressure shape-all-nodes p95 | 2.652083 | 2.483041 | 0.171291 | -0.509376 |
+| pressure shape-equality p50 | 1.040250 | 1.134104 | 0.145333 | 0.042376 |
+| pressure shape-equality p95 | 1.981959 | 1.900937 | -0.277959 | 0.115916 |
+| pressure shape-inequality p50 | 0.981125 | 0.935771 | -0.010167 | -0.080541 |
+| pressure shape-inequality p95 | 1.793125 | 1.649229 | -0.469500 | 0.181709 |
+| pressure shape-one-hop-typed p50 | 0.428063 | 0.430874 | -0.032876 | 0.038500 |
+| pressure shape-one-hop-typed p95 | 0.667667 | 0.648958 | -0.133834 | 0.096416 |
+| pressure shape-group-count p50 | 29.659709 | 30.048208 | 0.434166 | 0.342833 |
+| pressure shape-group-count p95 | 32.715458 | 31.778438 | -1.109791 | -0.764249 |
+| pressure shape-order-by p50 | 2.001167 | 2.036666 | 0.267166 | -0.196167 |
+| pressure shape-order-by p95 | 3.623458 | 3.229958 | -0.790042 | 0.003041 |
+| pressure shape-with-aggregate p50 | 30.429479 | 31.003063 | 0.554291 | 0.592875 |
+| pressure shape-with-aggregate p95 | 34.091229 | 34.910833 | 1.200583 | 0.438624 |
+
+**Decision.** No stability failures or resource cap breaches.
+Readiness and launch through first use were slower twice. CPU
+effects varied by order. The isolated histogram
+median fell but its p95 rose twice. The pressure histogram and
+inequality tails changed direction between orders. Equality p50
+and total pressure wall increased in both. The required improvement
+in the shared operation and its peers did not hold. Reject the code,
+retain Attempt368 and keep the outstanding pressure observations.
+No additional samples or inference of cumulative acceptance.
