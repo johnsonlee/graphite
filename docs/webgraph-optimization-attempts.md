@@ -28572,3 +28572,100 @@ versus 79/80. Order-by, ID lookup and inequality p95 changed by
 +1.441000, +1.152146 and +1.033677 ms under pressure against main.
 Isolated changes were −0.007156, +0.026302 and +0.013594 ms.
 These client records do not separate execution from scheduling.
+
+### Attempt371 — reuse strict type order for edge partitions (2026-12-21)
+
+**Evidence.** The Attempt370 four-client client intervals put ORDER BY
+alongside traversal count, grouping and DISTINCT in 80/80 requests,
+versus 53/80 on main. A separate instrumented pair (main and
+`3b6b5144`, same production controller and sealed legacy real64)
+validated 9,198 responses and linked 9,196 by exact text and time.
+Excluded two overlapping main WITH requests from individual attribution.
+Median active edge workers at entry for ID lookup and inequality changed
+from 0 and 1 to 14.5 and 16. For ORDER BY both were 16. The time
+outside the observed server phases at the respective client p95 ranks
+rose from 0.651 to 1.148, 0.627 to 1.317 and 1.641 to 3.024 ms.
+That includes HTTP, client scheduling and tracing. It cannot identify
+CPU ownership. Cold DISTINCT spent 171.797 ms acquiring proof guards
+and 5.306 ms of executing thread CPU, compared with 163.421 ms of
+thread CPU on main. These are diagnostic observations only.
+
+**Hypothesis.** Both competing edge queries reread 19,438,099 IDs
+to prove strict order. Keep the result of the loader's adjacent ID
+comparison for the retained list. Equal IDs still allow binary search
+but require ranked traversal. Preserve conservative search flags for
+repeated headers. No extra pass, skipped validation or change in
+concurrency, weights, work charges, ordering or fallback.
+
+**Checks.** Parent `3b6b5144`, source diff SHA-256 prefix `bb8430eb`,
+release `4c58933d`. All 37 focused tests passed including repeated
+headers, duplicate runs, inversions, reversed and ordinary real graphs
+against the generic pipeline in both directions. Both storage oracles,
+84 dispatches, capacity, successful and failed update, preservation,
+recovery, 81 smoke cases, fmt and strict Clippy passed.
+
+**Screen.** Same sealed four-JAR legacy 64 graphs, production controller,
+heap settings and boundaries as Attempt370. Warm files, fresh servers,
+parent then trial, trial then parent. All 18,396 complete typed responses
+verified, each request across all 64 graphs. First use then two warmups,
+four-client pressure ranks 10/19 of 20 and isolated ranks 20/38 of 40
+per case. Means and both paired differences below in ms, CPU seconds
+and kernel process peak MiB. Phase CPU uses process counters. After
+pressure includes isolation. Phase counters cannot attribute peak RSS.
+
+| Metric | Parent | Trial | Δ parent first | Δ trial first |
+|---|---:|---:|---:|---:|
+| readyMs | 13775.262791 | 13861.291688 | 67.766792 | 104.291000 |
+| loadCpuS | 16.660533 | 16.752121 | 0.124439 | 0.058736 |
+| loadRSSMiB | 3801.007812 | 3803.539062 | 1.609375 | 3.453125 |
+| launchThroughFirstPassMs | 14103.100188 | 14194.506625 | 152.855917 | 29.956958 |
+| first | 343.808730 | 346.233312 | 8.290750 | -3.441584 |
+| wallMs | 1050.060230 | 1031.043458 | -21.995001 | -16.038542 |
+| span | 953.631375 | 946.390666 | 9.906083 | -24.387500 |
+| pressureCpuS | 9.031545 | 8.903543 | -0.138408 | -0.117596 |
+| queryLifetimeCpuS | 45.846589 | 45.492790 | -0.308889 | -0.398708 |
+| queryRSSMiB | 4996.585938 | 5002.015625 | 19.531250 | -8.671875 |
+| First CPU | 1.102553 | 1.087934 | 0.002023 | -0.031262 |
+| Warmup CPU | 0.913956 | 0.921846 | -0.008869 | 0.024649 |
+| Pressure CPU | 9.031545 | 8.903543 | -0.138408 | -0.117597 |
+| After pressure CPU | 18.137223 | 17.787729 | -0.340433 | -0.358554 |
+| first-use shape-count-traversal ms | 13.498708 | 12.113958 | -0.545083 | -2.224417 |
+| pressure shape-count-traversal p50 | 13.637355 | 13.393708 | -0.025708 | -0.461584 |
+| pressure shape-count-traversal p95 | 14.327937 | 13.837875 | -0.527791 | -0.452333 |
+| isolated shape-count-traversal p50 | 12.015937 | 11.372125 | -0.414667 | -0.872958 |
+| isolated shape-count-traversal p95 | 12.632417 | 12.088396 | -0.105958 | -0.982084 |
+| first-use schema-relationship-histogram ms | 13.925500 | 13.122604 | -1.188875 | -0.416917 |
+| pressure schema-relationship-histogram p50 | 13.950958 | 13.628750 | -0.002333 | -0.642083 |
+| pressure schema-relationship-histogram p95 | 15.056625 | 14.395417 | -0.477624 | -0.844792 |
+| isolated schema-relationship-histogram p50 | 12.333729 | 11.986687 | 0.109875 | -0.803958 |
+| isolated schema-relationship-histogram p95 | 12.933188 | 12.821125 | 0.306041 | -0.530167 |
+| first-use shape-id-lookup ms | 0.900438 | 0.841771 | -0.714000 | 0.596667 |
+| pressure shape-id-lookup p50 | 1.112833 | 0.969937 | -0.147125 | -0.138666 |
+| pressure shape-id-lookup p95 | 1.927001 | 1.488145 | -0.617292 | -0.260418 |
+| isolated shape-id-lookup p50 | 0.198604 | 0.216812 | 0.038792 | -0.002376 |
+| isolated shape-id-lookup p95 | 0.220166 | 0.237292 | 0.050709 | -0.016458 |
+| first-use shape-inequality ms | 1.003605 | 0.687292 | -0.434083 | -0.198542 |
+| pressure shape-inequality p50 | 1.040479 | 1.033646 | 0.052041 | -0.065707 |
+| pressure shape-inequality p95 | 1.931312 | 1.637459 | -0.430292 | -0.157416 |
+| isolated shape-inequality p50 | 0.289438 | 0.286770 | 0.023375 | -0.028709 |
+| isolated shape-inequality p95 | 0.321855 | 0.307084 | 0.005291 | -0.034833 |
+| first-use shape-order-by ms | 109.314042 | 112.187750 | 4.348125 | 1.399292 |
+| pressure shape-order-by p50 | 2.134374 | 1.697874 | -0.235792 | -0.637208 |
+| pressure shape-order-by p95 | 3.129250 | 2.886188 | 0.108292 | -0.594416 |
+| isolated shape-order-by p50 | 0.344396 | 0.325438 | 0.004251 | -0.042166 |
+| isolated shape-order-by p95 | 0.463022 | 0.370542 | -0.050001 | -0.134959 |
+
+**Decision.** Retain for cumulative testing. Both orders reduced
+pressure p50 and p95 for both heavy edge queries, pressure CPU and
+ID and inequality p95. ORDER BY p95 was mixed. Loading and launch
+through first use slowed in both orders. Loading CPU rose too.
+Every measured CPU and peak RSS pair was within +5%. Across 73
+cases, pressure p50/p95 means increased for 25/29, isolated for
+30/30 and first use for 31. Largest pressure p95 increase was
+group-count (+2.504 ms). With only two pairs almost all intervals
+include zero. The adverse two-sided paired t intervals were pressure
+function-calls p50 (+0.330 ms), targeted caller-class p95 (+0.062),
+isolated localized-early four-properties, regex and one-hop-typed
+p50 (+0.007, +0.052, +0.031) and first-use targeted name-pair
+(+0.058). No inference of general recovery or causal attribution.
+Keep the loading cost visible for separate assessment.

@@ -990,25 +990,26 @@ impl PartitionPlan {
                         // first edge is its smallest (id, position); a graph written
                         // out of id order pays for the walk itself, and the sweep ranks
                         // each node by it instead.
-                        let walk: Option<(Vec<u32>, Vec<u32>)> =
-                            if tags_a.iter().all(|&t| ascending(s.graph.ids_by_tag(t))) {
-                                None
-                            } else {
-                                let mut rank = vec![u32::MAX; s.graph.node_capacity()];
-                                let ids: Vec<u32> = MergedWalk::new(
-                                    tags_a.iter().map(|&t| (t, s.graph.ids_by_tag(t))),
-                                )
-                                .map(|(_, id)| id)
-                                .collect();
-                                for (i, &id) in ids.iter().enumerate() {
-                                    // A type index may name ids the graph does not hold (a
-                                    // hand-made or damaged index): they rank nowhere.
-                                    if let Some(slot) = rank.get_mut(id as usize) {
-                                        *slot = i as u32;
-                                    }
+                        let walk: Option<(Vec<u32>, Vec<u32>)> = if tags_a
+                            .iter()
+                            .all(|&t| s.graph.ids_by_tag_strictly_increasing(t))
+                        {
+                            None
+                        } else {
+                            let mut rank = vec![u32::MAX; s.graph.node_capacity()];
+                            let ids: Vec<u32> =
+                                MergedWalk::new(tags_a.iter().map(|&t| (t, s.graph.ids_by_tag(t))))
+                                    .map(|(_, id)| id)
+                                    .collect();
+                            for (i, &id) in ids.iter().enumerate() {
+                                // A type index may name ids the graph does not hold (a
+                                // hand-made or damaged index): they rank nowhere.
+                                if let Some(slot) = rank.get_mut(id as usize) {
+                                    *slot = i as u32;
                                 }
-                                Some((rank, ids))
-                            };
+                            }
+                            Some((rank, ids))
+                        };
                         let mut slots = sweep_edges(
                             ex,
                             &s.graph,

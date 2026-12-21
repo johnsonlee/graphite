@@ -309,6 +309,12 @@ impl std::ops::Deref for NodeData {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct TypeOrder {
+    inversion: bool,
+    non_strict: bool,
+}
+
 pub struct Graph {
     pub dir: PathBuf,
     node_version: u8,
@@ -322,7 +328,7 @@ pub struct Graph {
     /// Whether each type list is in ascending id order, decided at load: a sorted list
     /// can be searched for an id; an unsorted one (a legacy or hand-made index) can
     /// only be walked.
-    type_index_sorted: Vec<bool>,
+    type_order: Vec<TypeOrder>,
     pub forward: Csr,
     pub backward: Csr,
     comparisons: Comparisons,
@@ -429,7 +435,7 @@ impl Graph {
             )));
         }
 
-        let (type_index, type_index_sorted) =
+        let (type_index, type_order) =
             load_type_index(&src.require("graph.typeindex").map_err(io)?)?;
 
         let labels = src.require("graph.labels").map_err(io)?;
@@ -528,7 +534,7 @@ impl Graph {
             node_offsets,
             node_capacity,
             type_index,
-            type_index_sorted,
+            type_order,
             forward,
             backward,
             comparisons,
@@ -1352,10 +1358,17 @@ impl Graph {
     /// Whether [`Graph::ids_by_tag`] for `tag` is in ascending order, so that the
     /// entries equal to an id are one contiguous run a binary search finds.
     pub fn ids_by_tag_sorted(&self, tag: u8) -> bool {
-        self.type_index_sorted
+        self.type_order
             .get(tag as usize)
-            .copied()
-            .unwrap_or(true)
+            .is_none_or(|order| !order.inversion)
+    }
+
+    /// The merged node walk can use ID order only for strictly increasing lists.
+    /// Unlike a binary search, this excludes adjacent equal IDs.
+    pub fn ids_by_tag_strictly_increasing(&self, tag: u8) -> bool {
+        self.type_order
+            .get(tag as usize)
+            .is_none_or(|order| !order.non_strict)
     }
 
     pub fn count_by_tag(&self, tag: u8) -> usize {
@@ -2051,7 +2064,7 @@ fn decode_declared_summary_node(data: &[u8], id: NodeId, tag: u8) -> Option<Node
     Some(Node { id, kind })
 }
 
-fn load_type_index(data: &[u8]) -> Result<(Vec<Vec<NodeId>>, Vec<bool>), GraphError> {
+fn load_type_index(data: &[u8]) -> Result<(Vec<Vec<NodeId>>, Vec<TypeOrder>), GraphError> {
     if data.len() < 8 {
         return Err(GraphError::BadHeader("graph.typeindex"));
     }
@@ -2059,7 +2072,7 @@ fn load_type_index(data: &[u8]) -> Result<(Vec<Vec<NodeId>>, Vec<bool>), GraphEr
         .ok_or(GraphError::BadHeader("graph.typeindex"))?;
     let entries = read_i32_at(data, 4).max(0) as usize;
     let mut out: Vec<Vec<NodeId>> = vec![Vec::new(); TAG_COUNT];
-    let mut sorted = vec![true; TAG_COUNT];
+    let mut order = vec![TypeOrder::default(); TAG_COUNT];
     for i in 0..entries {
         let p = 8 + i * 13;
         if p + 13 > data.len() {
@@ -2086,17 +2099,23 @@ fn load_type_index(data: &[u8]) -> Result<(Vec<Vec<NodeId>>, Vec<bool>), GraphEr
         }
         let mut ids = Vec::with_capacity(count);
         let mut previous = None;
+        // A repeated header replaces the list. Keep the historical conservative
+        // search flag, but prove strict order for exactly the IDs retained below.
+        order[tag].non_strict = false;
         for j in 0..count {
             let id = read_i32_at(data, off + j * 4) as u32;
-            if previous.is_some_and(|previous| previous > id) {
-                sorted[tag] = false;
+            if let Some(prev) = previous {
+                if prev >= id {
+                    order[tag].non_strict = true;
+                    order[tag].inversion |= prev > id;
+                }
             }
             previous = Some(id);
             ids.push(id);
         }
         out[tag] = ids;
     }
-    Ok((out, sorted))
+    Ok((out, order))
 }
 
 fn csr_offset(edges: u64) -> Result<u32, GraphError> {
