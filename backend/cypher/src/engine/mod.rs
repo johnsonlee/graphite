@@ -454,6 +454,15 @@ impl Executor {
         &self.sources[source as usize].graph
     }
 
+    fn ordered_call_site_index<'a>(
+        &self,
+        graph: &'a Graph,
+        property: usize,
+    ) -> CypherResult<Option<&'a graphite_storage::callsite_index::CallSiteStringIndex>> {
+        let _guard = graph.ordered_call_site_proof_guard(property, || self.cancel.check_wait())?;
+        graph.validated_ordered_call_site(property, || self.cancel.check())
+    }
+
     /// Decode a node with a one-entry cache: a projection reads several properties of
     /// the same node in a row, and decoding it once per property was most of the cost
     /// of a wide `RETURN`.

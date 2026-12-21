@@ -349,6 +349,7 @@ pub struct Graph {
     /// Per-property proof that ordered CSR postings exactly describe the matcher's
     /// node domain. First-use validation is query work; cancelled proofs are retriable.
     ordered_call_site_valid: [std::sync::OnceLock<bool>; 4],
+    ordered_call_site_initializers: [parking_lot::ReentrantMutex<()>; 4],
     /// `CallSite.ordinal` per call site, from the `graph.callsite-ordinals` sidecar; empty
     /// for a graph written before it existed.
     call_site_ordinals: crate::node::CallSiteOrdinals,
@@ -541,6 +542,7 @@ impl Graph {
             declared_keys,
             call_site_index,
             ordered_call_site_valid: std::array::from_fn(|_| std::sync::OnceLock::new()),
+            ordered_call_site_initializers: Default::default(),
             call_site_ordinals,
             property_names_in_dictionary: std::sync::OnceLock::new(),
             call_site_scalar_validity: std::sync::OnceLock::new(),
@@ -1021,6 +1023,31 @@ impl Graph {
     #[inline]
     pub fn call_site_index(&self) -> Option<&crate::callsite_index::CallSiteStringIndex> {
         self.call_site_index.as_ref()
+    }
+
+    /// Coordinate concurrent query proofs of one immutable property. Keep the
+    /// guard only for the call to `validated_ordered_call_site`, never across
+    /// graphs. Waiting checks cancellation without charging validation work.
+    /// A missing guard means no coordination is needed, not that the index is valid.
+    pub fn ordered_call_site_proof_guard<E>(
+        &self,
+        property: usize,
+        mut wait: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<impl Drop + '_>, E> {
+        let Some(slot) = self.ordered_call_site_valid.get(property) else {
+            return Ok(None);
+        };
+        if slot.get().is_some() || self.call_site_index.is_none() {
+            return Ok(None);
+        }
+        loop {
+            wait()?;
+            if let Some(guard) = self.ordered_call_site_initializers[property]
+                .try_lock_for(std::time::Duration::from_millis(1))
+            {
+                return Ok(Some(guard));
+            }
+        }
     }
 
     /// The index is safe for bounded ordered reads only when it exactly matches

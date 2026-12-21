@@ -499,3 +499,28 @@ fn regrouping_repeated_sources_preserves_exact_work_and_winner_provenance() {
         same(&run(budget).unwrap().unwrap(), &expected);
     }
 }
+
+#[test]
+fn blocked_ordered_proof_honors_deadline_without_spending_work() {
+    let Some(graph) = fixture() else { return };
+    let owner = graph
+        .ordered_call_site_proof_guard(2, || Ok::<_, ()>(()))
+        .unwrap()
+        .unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let parent = CancelToken::child_with_limits(CancelToken::new(), 60_000, 1);
+            let child = CancelToken::child_with_limits(parent.clone(), 10, 1);
+            let ex = Executor::new(sources(&graph, &["a", "b"]), true).with_cancel(child);
+            assert!(matches!(
+                ex.ordered_call_site_index(&graph, 2),
+                Err(CypherError::Timeout(10))
+            ));
+            parent.check().unwrap();
+            assert_eq!(parent.check(), Err(CypherError::BudgetExceeded(1)));
+        });
+    });
+    drop(owner);
+    let ex = Executor::new(sources(&graph, &["a", "b"]), true);
+    assert!(ex.ordered_call_site_index(&graph, 2).unwrap().is_some());
+}

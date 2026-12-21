@@ -54,10 +54,7 @@ pub(in crate::engine) fn bounded_call_site_groups(
     for source in &ex.sources {
         ex.cancel.check()?;
         if source.graph.count_by_tag(TAG_CALL_SITE_NODE) != 0
-            && source
-                .graph
-                .validated_ordered_call_site(field, || ex.cancel.check())?
-                .is_none()
+            && ex.ordered_call_site_index(&source.graph, field)?.is_none()
         {
             return Ok(None);
         }
