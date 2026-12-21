@@ -57,6 +57,31 @@ fn call_site_scalar_complete_framing_matches_all_versions_and_negative_counts() 
 }
 
 #[test]
+fn call_site_scalar_keeps_unsigned_fields_and_checks_each_variable_boundary() {
+    for counts in [[3, 0, 1], [0, 5, 0], [-1, 2, 4], [1, -1, -1]] {
+        let mut data = vec![0x55; 3];
+        data.extend(record(counts));
+        let caller = 3 + crate::node::NODE_HEADER_BYTES;
+        let callee = caller + 16 + counts[0].max(0) as usize * 4;
+        data[caller..caller + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+        data[callee + 4..callee + 8].copy_from_slice(&0x8000_0001u32.to_be_bytes());
+        let expected = fields(Node::read(&data, 3, 3).unwrap());
+        assert_eq!(expected.caller_class, u32::MAX);
+        assert_eq!(expected.callee_name, 0x8000_0001);
+        assert_eq!(read_call_site_scalar_strings(&data, 3), Some(expected));
+        for end in 3..data.len() {
+            assert_eq!(read_call_site_scalar_strings(&data[..end], 3), None);
+        }
+        let tail = callee + 16 + counts[1].max(0) as usize * 4;
+        for at in [caller, callee, tail] {
+            let mut bad = data.clone();
+            bad[at + 8..at + 12].copy_from_slice(&i32::MAX.to_be_bytes());
+            assert_eq!(read_call_site_scalar_strings(&bad, 3), None);
+        }
+    }
+}
+
+#[test]
 fn call_site_scalar_rejects_every_truncated_prefix_including_unselected_tail() {
     for counts in [[0, 0, 0], [2, 3, 4]] {
         let data = record(counts);
