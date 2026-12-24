@@ -370,12 +370,13 @@ impl GraphRegistry {
         {
             return Err("Graph catalog changed while preparing update; retry the request".into());
         }
+        let edges = state.edges.for_snapshot(next.values().map(|s| &s.graph));
         let result = publish()?;
         let retired = std::mem::replace(
             &mut *state,
             RegistryState {
                 graphs: next,
-                edges: Arc::default(),
+                edges: Arc::new(edges),
             },
         );
         drop(state);
@@ -564,6 +565,49 @@ mod tests {
         }
         assert_eq!(retained_ids[0], retained_ids[1]);
         assert!(!Arc::ptr_eq(&retained_ids[0], &retained_ids[1]));
+    }
+
+    #[test]
+    fn late_edge_sweep_cannot_repopulate_a_removed_and_reloaded_source() {
+        let Some((registry, path)) = fixture_registry() else {
+            return;
+        };
+        registry.load("a", &path, None).unwrap();
+        registry.load("b", &path, None).unwrap();
+        let (sources, edges) = registry.query_snapshot();
+        let removed = Arc::downgrade(&sources[0].graph);
+        let old = graphite_cypher::engine::Executor::new(sources, true).with_edge_partitions(edges);
+        let count = "MATCH (a)-[r]->(b) RETURN count(*) AS n";
+        let reverse = "MATCH (a)<-[r]-(b) RETURN count(*) AS n";
+        let expected = old.sources[0].graph.edge_count() as i64 * 2;
+        let check = |ex: &graphite_cypher::engine::Executor, query| {
+            let result = ex.execute(query, None).unwrap();
+            assert_eq!(result.rows.len(), 1);
+            assert!(matches!(result.rows[0]["n"], graphite_cypher::Value::Int(n) if n == expected));
+        };
+        check(&old, count);
+        let publish = |remove: &str, insert: &str| {
+            let now = registry.snapshot();
+            let mut next = now.clone();
+            next.remove(remove).unwrap();
+            next.insert(
+                insert.into(),
+                registry.prepare(insert, &path, None).unwrap(),
+            );
+            registry.commit_snapshot(&now, next, || Ok(())).unwrap();
+        };
+        publish("a", "c");
+        publish("c", "a");
+        let (sources, edges) = registry.query_snapshot();
+        assert!(!Arc::ptr_eq(&sources[0].graph, &old.sources[0].graph));
+        assert!(Arc::ptr_eq(&sources[1].graph, &old.sources[1].graph));
+        let current =
+            graphite_cypher::engine::Executor::new(sources, true).with_edge_partitions(edges);
+        check(&old, reverse);
+        drop(old);
+        assert!(removed.upgrade().is_none());
+        check(&current, count);
+        check(&current, reverse);
     }
 
     #[test]

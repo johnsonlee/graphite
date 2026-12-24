@@ -1050,10 +1050,10 @@ impl PartitionPlan {
                         }
                         if let Some(entry) = entry {
                             if entry.get().is_none() {
-                                let _ = entry.set(CompleteSweep {
+                                let _ = entry.set(Arc::new(CompleteSweep {
                                     graph: s.graph.clone(),
                                     slots: slots.clone(),
-                                });
+                                }));
                             }
                         }
                         Ok(slots)
@@ -1753,9 +1753,11 @@ fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 /// wait on each other or inherit another request's cancellation.
 #[derive(Default)]
 pub struct EdgePartitions {
-    outgoing: OnceLock<Box<[OnceLock<CompleteSweep>]>>,
-    incoming: OnceLock<Box<[OnceLock<CompleteSweep>]>>,
+    outgoing: OnceLock<Box<[SweepEntry]>>,
+    incoming: OnceLock<Box<[SweepEntry]>>,
 }
+
+type SweepEntry = OnceLock<Arc<CompleteSweep>>;
 
 struct CompleteSweep {
     graph: Arc<Graph>,
@@ -1769,7 +1771,34 @@ impl CompleteSweep {
 }
 
 impl EdgePartitions {
-    fn entries(&self, direction: Direction, sources: usize) -> &[OnceLock<CompleteSweep>] {
+    /// Carry completed work at the same source position into a new catalog.
+    /// Only clone handles to identical graph instances. A late publication
+    /// in the old snapshot cannot populate the new one.
+    pub fn for_snapshot<'a>(&self, graphs: impl Iterator<Item = &'a Arc<Graph>> + Clone) -> Self {
+        let retain = |old: &OnceLock<Box<[SweepEntry]>>| {
+            let Some(entries) = old.get() else {
+                return OnceLock::new();
+            };
+            let slots: Box<[SweepEntry]> = graphs
+                .clone()
+                .enumerate()
+                .map(|(i, graph)| {
+                    entries
+                        .get(i)
+                        .and_then(OnceLock::get)
+                        .filter(|s| Arc::ptr_eq(&s.graph, graph))
+                        .map_or_else(OnceLock::new, |s| OnceLock::from(s.clone()))
+                })
+                .collect();
+            OnceLock::from(slots)
+        };
+        Self {
+            outgoing: retain(&self.outgoing),
+            incoming: retain(&self.incoming),
+        }
+    }
+
+    fn entries(&self, direction: Direction, sources: usize) -> &[SweepEntry] {
         let index = match direction {
             Direction::Outgoing => &self.outgoing,
             Direction::Incoming => &self.incoming,
@@ -2727,6 +2756,52 @@ mod tests {
         drop(index);
         drop(graph);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn edge_partitions_keep_only_completed_sweeps_for_unchanged_graphs() {
+        let Some(graph) = fixture() else { return };
+        let other = fixture().unwrap();
+        let index = Arc::new(EdgePartitions::default());
+        let ex = executor(&graph, &["a", "b"]).with_edge_partitions(index.clone());
+        let queries = [
+            "MATCH (a)-[r]->(b) RETURN count(*) AS c",
+            "MATCH (a)<-[r]-(b) RETURN count(*) AS c",
+        ];
+        let empty = index.for_snapshot([&graph, &graph].into_iter());
+        for query in queries {
+            ex.execute(query, None).unwrap();
+        }
+        let next = Arc::new(index.for_snapshot([&graph, &other, &graph].into_iter()));
+        for dir in [Direction::Outgoing, Direction::Incoming] {
+            assert!(empty.entries(dir, 2).iter().all(|s| s.get().is_none()));
+            let entries = next.entries(dir, 3);
+            assert_eq!(entries.len(), 3);
+            assert!(Arc::ptr_eq(
+                entries[0].get().unwrap(),
+                index.entries(dir, 2)[0].get().unwrap()
+            ));
+            assert!(entries[1].get().is_none());
+            assert!(entries[2].get().is_none());
+        }
+        let shifted = next.for_snapshot([&other, &graph, &graph].into_iter());
+        let mut current = executor(&graph, &["a", "b", "c"]);
+        current.sources[1].graph = other;
+        for query in queries {
+            let baseline = render(&current.execute(query, None).unwrap());
+            let mut reused = executor(&graph, &["a", "b", "c"]).with_edge_partitions(next.clone());
+            reused.sources[1].graph = current.sources[1].graph.clone();
+            assert_eq!(render(&reused.execute(query, None).unwrap()), baseline);
+        }
+        for dir in [Direction::Outgoing, Direction::Incoming] {
+            assert!(next.entries(dir, 3).iter().all(|s| s.get().is_some()));
+            assert!(shifted.entries(dir, 3).iter().all(|s| s.get().is_none()));
+            let reordered =
+                next.for_snapshot([&current.sources[1].graph, &graph, &graph].into_iter());
+            let entries = reordered.entries(dir, 3);
+            assert!(entries[0].get().is_none() && entries[1].get().is_none());
+            assert!(entries[2].get().is_some());
+        }
     }
 
     #[test]
