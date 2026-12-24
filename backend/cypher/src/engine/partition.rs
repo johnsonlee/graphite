@@ -58,6 +58,7 @@ use graphite_storage::{Edge, Graph};
 use indexmap::IndexMap;
 use rayon::prelude::*;
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 /// Hidden row key carrying how many matches a row stands for. Absent means one.
 pub const INTERNAL_WEIGHT_KEY: &str = "\u{0}graphite.weight";
@@ -980,10 +981,32 @@ impl PartitionPlan {
                 direction,
             } => {
                 record_path!("edge-slots");
+                let all_tags = |tags: &[u8]| tags.iter().copied().eq(0..TAG_COUNT as u8);
+                let entries = ex
+                    .edge_partitions
+                    .as_ref()
+                    .filter(|_| types.is_empty() && all_tags(tags_a) && all_tags(tags_b))
+                    .map(|index| index.entries(*direction, ex.sources.len()))
+                    .unwrap_or_default();
                 let swept: Vec<CypherResult<Vec<EdgeSlot>>> = ex
                     .sources
                     .par_iter()
-                    .map(|s| {
+                    .enumerate()
+                    .map(|(i, s)| {
+                        let entry = entries.get(i);
+                        if let Some(slots) = entry
+                            .and_then(OnceLock::get)
+                            .and_then(|cached| cached.for_graph(&s.graph))
+                        {
+                            // The sweep polls once per 1024 visited source IDs, including
+                            // duplicates. Keep those checkpoints and their work charges.
+                            let visits: usize =
+                                tags_a.iter().map(|&tag| s.graph.count_by_tag(tag)).sum();
+                            for _ in 0..visits / 1024 {
+                                ex.cancel.check()?;
+                            }
+                            return Ok(slots.to_vec());
+                        }
                         // Edges in the order the matcher meets them: its walk over the
                         // pattern's first node, then each node's edges in position order.
                         // Ascending type lists make that walk id order, so a slot's
@@ -1023,6 +1046,14 @@ impl PartitionPlan {
                         if let Some((_, ids)) = &walk {
                             for slot in &mut slots {
                                 slot.first.0 = ids[slot.first.0 as usize];
+                            }
+                        }
+                        if let Some(entry) = entry {
+                            if entry.get().is_none() {
+                                let _ = entry.set(CompleteSweep {
+                                    graph: s.graph.clone(),
+                                    slots: slots.clone(),
+                                });
                             }
                         }
                         Ok(slots)
@@ -1716,8 +1747,41 @@ fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 // Edge partitions
 // ---------------------------------------------------------------------------
 
+/// At most one full edge partition per source and direction in a snapshot.
+/// The slots contain counts and representative positions, never query values.
+/// Concurrent first readers may race to publish a completed sweep. They never
+/// wait on each other or inherit another request's cancellation.
+#[derive(Default)]
+pub struct EdgePartitions {
+    outgoing: OnceLock<Box<[OnceLock<CompleteSweep>]>>,
+    incoming: OnceLock<Box<[OnceLock<CompleteSweep>]>>,
+}
+
+struct CompleteSweep {
+    graph: Arc<Graph>,
+    slots: Vec<EdgeSlot>,
+}
+
+impl CompleteSweep {
+    fn for_graph(&self, graph: &Arc<Graph>) -> Option<&[EdgeSlot]> {
+        Arc::ptr_eq(&self.graph, graph).then_some(&self.slots)
+    }
+}
+
+impl EdgePartitions {
+    fn entries(&self, direction: Direction, sources: usize) -> &[OnceLock<CompleteSweep>] {
+        let index = match direction {
+            Direction::Outgoing => &self.outgoing,
+            Direction::Incoming => &self.incoming,
+            Direction::Both => return &[],
+        };
+        index.get_or_init(|| (0..sources).map(|_| OnceLock::new()).collect())
+    }
+}
+
 /// A non-empty slot of a graph's edge table: its count and the earliest
 /// (node, position) that opened it.
+#[derive(Clone)]
 struct EdgeSlot {
     /// Its index in the (source tag, label, target tag) table.
     slot: usize,
@@ -2629,6 +2693,115 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn concurrent_edge_partitions_keep_rank_order_and_request_provenance() {
+        let Some((graph, directory)) = reversed_fixture() else {
+            return;
+        };
+        let index = Arc::new(EdgePartitions::default());
+        let query = "MATCH (a)-[r]->(b) RETURN labels(a), type(r), labels(b), count(*) AS c ORDER BY c DESC LIMIT 40";
+        let ids = [["a", "b"], ["c", "d"]];
+        let baseline =
+            ids.map(|pair| render(&executor(&graph, &pair).execute(query, None).unwrap()));
+        let gate = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for (pair, expected) in ids.iter().zip(&baseline) {
+                let ex = executor(&graph, pair).with_edge_partitions(index.clone());
+                let gate = &gate;
+                scope.spawn(move || {
+                    gate.wait();
+                    for _ in 0..2 {
+                        assert_eq!(&render(&ex.execute(query, None).unwrap()), expected);
+                    }
+                });
+            }
+        });
+        assert!(index
+            .outgoing
+            .get()
+            .unwrap()
+            .iter()
+            .all(|entry| entry.get().is_some()));
+        drop(index);
+        drop(graph);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn edge_partitions_reuse_only_complete_matching_sweeps() {
+        use crate::engine::CancelToken;
+        let Some(graph) = fixture() else { return };
+        let other = fixture().unwrap();
+        let index = Arc::new(EdgePartitions::default());
+        let run = |g: &Arc<Graph>, query: &str, budget| {
+            let token = CancelToken::child_with_limits(CancelToken::new(), 60_000, budget);
+            let q = executor(g, &["b", "a"])
+                .with_edge_partitions(index.clone())
+                .with_cancel(token.clone());
+            let result = q.execute(query, None);
+            let consumed = token
+                .work
+                .as_ref()
+                .unwrap()
+                .consumed
+                .load(std::sync::atomic::Ordering::Relaxed);
+            (result, consumed)
+        };
+        let count = "MATCH (a)-[r]->(b) RETURN count(*) AS c";
+        let hist = "MATCH (a)-[r]->(b) RETURN labels(a),type(r),labels(b),count(*) AS c ORDER BY c DESC LIMIT 40";
+        let (failed, _) = run(&graph, count, 0);
+        assert!(matches!(failed, Err(crate::CypherError::BudgetExceeded(0))));
+        let (cold, work) = run(&graph, count, u64::MAX);
+        let cold = cold.unwrap();
+        assert!(work > 1);
+        assert!(index
+            .outgoing
+            .get()
+            .unwrap()
+            .iter()
+            .all(|s| s.get().is_some()));
+        let (warm, charged) = run(&graph, count, u64::MAX);
+        assert_eq!(render(&cold), render(&warm.unwrap()));
+        assert_eq!(work, charged);
+        assert!(matches!(
+            run(&graph, count, work - 1).0,
+            Err(crate::CypherError::BudgetExceeded(_))
+        ));
+        for query in [
+            hist,
+            "MATCH (a)<-[r]-(b) RETURN type(r),count(*) AS c",
+            "MATCH (a)-[r:ASSIGN]->(b) RETURN count(*) AS c",
+            "MATCH (a:CallSite)-[r]->(b) RETURN count(*) AS c",
+        ] {
+            let expected = executor(&graph, &["b", "a"]).execute(query, None).unwrap();
+            assert_eq!(
+                render(&run(&graph, query, u64::MAX).0.unwrap()),
+                render(&expected),
+                "{query}"
+            );
+        }
+        assert!(index
+            .incoming
+            .get()
+            .unwrap()
+            .iter()
+            .all(|s| s.get().is_some()));
+        assert!(index.outgoing.get().unwrap()[0]
+            .get()
+            .unwrap()
+            .for_graph(&other)
+            .is_none());
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        let q = executor(&graph, &["b", "a"])
+            .with_edge_partitions(index)
+            .with_cancel(cancelled);
+        assert!(matches!(
+            q.execute(hist, None),
+            Err(crate::CypherError::Cancelled)
+        ));
     }
 
     #[test]
