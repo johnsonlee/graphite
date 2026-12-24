@@ -30153,3 +30153,130 @@ None reached the 4,000,000 cap. Retain the baseline fallback as a
 safety correction. The synthetic case is correctness only. The
 cumulative real64 comparison cannot establish latency, CPU or RSS
 for an over-cap workload. No such performance claim is made.
+
+
+### Attempt379 — admit physical sources for both adjacent degree projections (2026-12-25)
+
+**Reason.** Review of 88a70793 identified that a StringConstant
+histogram and a Field maximum both used generic grouping. The mapping
+from a physical node to its graph does not depend on its label. All
+three expanded admission and parity checks failed on the original
+guard. No extension to virtual methods is valid here because they
+bind method references instead of nodes.
+
+**Hypothesis.** Admit a single label that resolves to physical tags
+for either adjacent projection. Pass the polling policy directly
+from the checked projection. Preserve both per-row cancellation polls
+for all newly admitted cases and the original CallSite histogram
+cadence. Leave standalone WITH admission, work-limited ancestors,
+property graphs, unknown and multiple labels, filters, ordering,
+overflow and provenance on their existing paths.
+
+**Checks.** Parent 3ae8d854, patch 56394b09, release 8e8b63b5. Seven
+degree tests passed, including comparison with retained execution
+in two dialects and both cross-graph modes, pagination, work limits
+and interruption. All 84 dispatches, both storage oracles, 73 legacy
+and eight mixed responses matched. Checked valid replacement, failed
+publication, unchanged fingerprints and recovery.
+
+**Measurement.** Before timing, independently count outgoing DATAFLOW
+edges per node in all 64 lossless graphs using the 88a70793 storage
+reader. Compare every column, ordered row, count and graph ID on all
+three releases. Field and StringConstant respectively return 4,792
+and 2,926 histogram rows and 64 maxima each. Fresh mapped servers
+with warm files, one complete warm pass, four clients rotated over
+these four cases, 20 fully consumed responses per case per arm.
+Nearest ranks 10 and 19. Main, 88a70793, candidate then reverse.
+The comparison with 88a70793 includes both storage review changes.
+None of the 2,304 columns in the two real sets hits the posting cap.
+No performance attribution to the oversized fallback.
+
+| Case | Main p50 / p95 ms | 88a70793 p50 / p95 ms | Candidate p50 / p95 ms |
+| --- | --- | --- | --- |
+| Field maximum | 843.136 / 847.123 | 836.855 / 849.942 | 581.466 / 590.650 |
+| Field maximum reverse | 840.710 / 854.717 | 833.351 / 846.115 | 583.230 / 589.367 |
+| Field histogram | 866.676 / 885.603 | 863.830 / 872.051 | 610.038 / 615.485 |
+| Field histogram reverse | 867.377 / 881.360 | 857.456 / 871.826 | 610.138 / 617.598 |
+| StringConstant maximum | 486.189 / 494.961 | 344.059 / 351.933 | 342.303 / 348.287 |
+| StringConstant maximum reverse | 487.513 / 499.818 | 344.019 / 354.012 | 345.532 / 350.977 |
+| StringConstant histogram | 512.712 / 520.473 | 511.549 / 527.759 | 367.039 / 371.385 |
+| StringConstant histogram reverse | 512.668 / 518.716 | 510.021 / 528.641 | 368.847 / 375.820 |
+
+All 480 measured and 24 warm responses matched. Across the two
+orders the 80-request windows took 13.693/13.715 seconds on main,
+12.976/12.951 on 88a70793 and 9.579/9.625 on the candidate.
+Pressure CPU seconds were 54.319/54.362, 51.282/51.111 and
+37.864/38.018 respectively. Lifetime CPU also fell. Peak process
+RSS in MiB was 4550/4535, 4507/4529 and 3129/3105. The existing
+StringConstant maximum median rose by 1.513 ms in one order against
+88a70793. Two orders give limited information about variability.
+
+**Environment.** Separate R2 series. A display wake before timing
+changed the user wake counter to one. The kernel recorded no sleep
+or wake. Pin that boot, the complete counter tuple and the active
+display configuration, with no transitions allowed. Retain the
+120-second awake AC preflight and 15-second checks throughout.
+A power log encoding error stopped the first preflight before any
+timing. Read only display records as ASCII. Keep R1 separate.
+
+**Concurrent replacement.** Reuse the 18 live, 18 update-only and
+18 changing-term arms with main and f8c782a5 as independent controls.
+All 6,912 reads, 864 deep prefixes, 2,304 writes and 14,400 term
+responses passed. Mean per-arm deep p50/p95 in ms moved from
+14.827/30.893 and 13.701/35.206 to 8.462/11.585. Skew p95 fell
+from 477.960 and 476.176 to 445.931. Fanout p95 fell from 533.794
+and 534.537 to 363.862. Live elapsed seconds fell from 11.888 and
+11.901 to 9.671, CPU seconds from 58.35 and 58.30 to 48.48 and
+peak MiB from 6137 and 6065 to 4698. All three workloads averaged less
+CPU and peak RSS. Update-only peak RSS rose in four pairs, by up
+to 0.341%. Count-all p95 rose 0.110/0.117 ms.
+Localized late p95 rose 0.247 ms vs main.
+
+**Directed sweeps.** Separate six arms with both complete directed
+counts, 2,880 full queries and 384 writes. Deep p95 was 63.810/57.477
+on main, 34.783/47.792 on f8c782a5 and 10.521/14.220 ms on the
+candidate. All paired CPU and peak RSS comparisons fell, including
+CPU within overlapping write batches. Dense bitmap p50 rose from
+1.345/1.524 and 1.355/1.621 to 1.966/1.967 ms. Its p95 fell from
+6.569/16.560 and 7.228/9.012 to 2.804/3.277 ms. Only three of
+96 candidate dense calls overlapped a directed count. Two saw an
+update completion. Without the counts, dense p50 was 2.023 and
+1.669 versus 1.770 ms, with both paired intervals crossing zero.
+This bitmap query neither groups degrees nor requests ordered
+postings. No tested column hit the posting cap. Client overlap
+cannot identify scheduling costs. Keep the higher medians visible.
+
+**Static.** Same balanced orders, controller, seals, four clients
+and consumption rules as Attempt376. All 88,416 bodies in 34 runs
+verified. Legacy readiness in ms moved from 15,135.777 on main,
+15,253.549 on v2.19.0 and 13,341.994 on f8c782a5 to 11,282.681.
+Lossless readiness moved from 2,748.883 on main and 2,412.039 on
+f8c782a5 to 2,312.812. Launch through the complete first pass moved
+from 15,520.000 to 11,578.211 and 3,292.071 to 2,744.000 against
+main. First-use key histogram rose by 0.992 ms. Legacy and mixed
+pressure windows fell from 1,290.418 to 824.983 and 25,385.757 to
+20,918.209 ms. Pressure CPU seconds fell from 10.820 to 3.566 and
+101.823 to 83.703. Query peak RSS fell from 5011 to 4988 and
+4671 to 3373 MiB. All CPU and RSS comparisons met their separate
+5% limits including the 120 phase comparisons. Largest static peak
+increase was 0.405% during loading.
+
+Mixed pressure p50/p95 in ms moved from 8.269/9.869 to 7.306/7.754
+for deep, 528.803/547.794 to 367.596/376.375 for fanout and
+460.574/482.484 to 442.136/466.894 for skew against main. All six
+means also fell against f8c782a5. Count-all rose 0.041/0.042 ms
+against main, both paired intervals above zero. Dense p95 rose
+0.060 ms with the interval crossing zero. Legacy pressure had
+5 higher p50 and 3 higher p95 means of 73 against main, at most
+0.0154 and 0.0275 ms. The collect p95 interval excluded zero.
+Isolated had 36 and 33 higher, at most 0.0236 and 0.0492 ms,
+all intervals crossing zero. Against f8c782a5 the counts were
+6 and 0 under pressure, 33 and 36 isolated. Changing terms had
+three higher p95 means against main, at most 0.110 ms.
+
+**Decision.** Retain the broader physical grouping. The three newly
+covered degree queries gained in both orders, including full result
+consumption. Startup, live deep traversal and memory gains remain.
+Do not claim uniform latency recovery or infer a mechanism from
+short overlapping requests. Keep all raw arms and the two orders
+separate. No changes to benchmarks, work limits or CI.

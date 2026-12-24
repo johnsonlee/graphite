@@ -30,7 +30,16 @@ impl<'a> DegreeGroups<'a> {
         patterns: &'a [Pattern],
         seeds: &[Row],
     ) -> Option<Self> {
-        Self::for_projection(ex, items, shape, patterns, seeds, false)
+        // Keep standalone WITH admission unchanged. Only the checked adjacent
+        // projections below can borrow counts for other physical sources.
+        if !Self::compact_with(patterns) {
+            return None;
+        }
+        Self::for_projection(ex, items, shape, patterns, seeds)
+    }
+
+    fn compact_with(patterns: &[Pattern]) -> bool {
+        matches!(patterns, [pattern] if pattern.nodes.first().is_some_and(|node| node.labels.as_slice() == ["CallSite"]))
     }
 
     fn for_projection(
@@ -39,7 +48,6 @@ impl<'a> DegreeGroups<'a> {
         shape: &FusedShape,
         patterns: &'a [Pattern],
         seeds: &[Row],
-        maximum: bool,
     ) -> Option<Self> {
         #[cfg(test)]
         if DISABLED.with(|flag| flag.get()) {
@@ -72,8 +80,10 @@ impl<'a> DegreeGroups<'a> {
         };
         let variable = source.variable.as_deref()?;
         if pattern.path_variable.is_some()
-            || !(source.labels.as_slice() == ["CallSite"]
-                || (maximum && source.labels.as_slice() == ["StringConstant"]))
+            // A single physical label can span several tags. Virtual methods
+            // bind MethodRef rather than the NodeRef required by consume().
+            || source.labels.len() != 1
+            || !matches!(resolve_node_class(&source.labels), NodeClass::Tags(_))
             || !source.properties.is_empty()
             || !target.labels.is_empty()
             || !target.properties.is_empty()
@@ -149,15 +159,13 @@ impl<'a> DegreeGroups<'a> {
         ev: &Evaluator,
         items: &[ReturnItem],
         order: Option<&[OrderItem]>,
+        poll_each: bool,
     ) -> CypherResult<(Vec<String>, Vec<Row>)> {
-        // The maximum replaces the generic WITH and RETURN projections.
-        // Keep their per-row cancellation polls as well as the matcher checks.
-        let maximum = items.len() == 2;
         // Finish all counts and poll at the same positions as finish(), before
         // RETURN planning or evaluation. Only provenance survives consume().
         let mut finished = Vec::with_capacity(self.groups.len());
         for (index, (node, group)) in self.groups.into_iter().enumerate() {
-            if maximum {
+            if poll_each {
                 ev.context().check_cancelled()?;
             } else if index & 1023 == 0 {
                 ex.cancel.check()?;
@@ -166,7 +174,7 @@ impl<'a> DegreeGroups<'a> {
             let ids = group.provenance.into_values().next();
             finished.push((group.graph, node, count, ids));
         }
-        project_node_counts(ex, ev, self.columns, finished, maximum, items, order)
+        project_node_counts(ex, ev, self.columns, finished, poll_each, items, order)
     }
 
     pub(super) fn finish(self, ex: &Executor) -> CypherResult<(Vec<String>, Vec<Row>)> {
@@ -243,8 +251,7 @@ pub(super) fn try_projection(
     let Some(input) = shape.items.as_deref() else {
         return Ok(None);
     };
-    let Some(mut groups) = DegreeGroups::for_projection(ex, input, shape, patterns, seeds, maximum)
-    else {
+    let Some(mut groups) = DegreeGroups::for_projection(ex, input, shape, patterns, seeds) else {
         return Ok(None);
     };
     if g != &groups.columns[0] || d != &groups.columns[2] || has_unknown_label(patterns) {
@@ -268,7 +275,10 @@ pub(super) fn try_projection(
         &hop,
         &mut |row| groups.consume(ev, row),
     )?;
-    let result = groups.project(ex, ev, items, next_order_by(rest))?;
+    // Retain the original CallSite histogram polling cadence. All other
+    // projections replace generic grouping and must keep both per-row polls.
+    let poll_each = maximum || !DegreeGroups::compact_with(patterns);
+    let result = groups.project(ex, ev, items, next_order_by(rest), poll_each)?;
     record_path!(if maximum {
         "degree-maximum"
     } else {

@@ -146,7 +146,7 @@ fn degree_finalization_retains_overflow_and_cancellation_boundaries() {
         panic!("return")
     };
     let histogram =
-        |ex: &Executor| make().project(ex, &Evaluator::new(ex, &ex.params), items, None);
+        |ex: &Executor| make().project(ex, &Evaluator::new(ex, &ex.params), items, None, false);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| histogram(&ex)));
     if cfg!(debug_assertions) {
         assert!(result.is_err());
@@ -197,6 +197,13 @@ fn native_multi_source_degree_histogram_matches_retained_streaming() {
             let ex = Executor::new(sources, cross).with_dialect(dialect);
             for query in [
                 MAX_DEGREE.to_owned(),
+                MAX_DEGREE.replace("StringConstant", "Field"),
+                MAX_DEGREE.replace("StringConstant", "Constant"),
+                MAX_DEGREE.replace("StringConstant", "local"),
+                QUERY.replace("CallSite", "StringConstant"),
+                QUERY.replace("CallSite", "FieldNode"),
+                QUERY.replace("CallSite", "ConstantNode"),
+                QUERY.replace("CallSite", "Parameter"),
                 MAX_DEGREE.replace("LIMIT 100", "LIMIT 0"),
                 MAX_DEGREE.replace("LIMIT 100", "SKIP 1 LIMIT 1"),
                 MAX_DEGREE.replace(
@@ -266,34 +273,42 @@ fn native_multi_source_degree_histogram_matches_retained_streaming() {
                 )
                 .with_dialect(dialect)
             };
-            let page = || {
-                make()
-                    .with_compact()
-                    .with_probe()
-                    .execute(MAX_DEGREE, Some(1))
-                    .unwrap()
-            };
-            let actual = page();
-            assert_eq!(format!("{actual:?}"), format!("{:?}", original(page)));
-            assert_eq!(actual.more, cross);
-            let limited = || {
-                make()
-                    .with_cancel(CancelToken::child_with_limits(
-                        CancelToken::new(),
-                        60_000,
-                        1,
-                    ))
-                    .execute(MAX_DEGREE, None)
-            };
-            let before = HISTOGRAMS.with(|hits| hits.get());
-            assert_eq!(limited().unwrap_err(), CypherError::BudgetExceeded(1));
-            assert_eq!(HISTOGRAMS.with(|hits| hits.get()), before);
-            let mut interrupted = make();
-            interrupted.cancel_at_tick = Some(1);
-            assert!(matches!(
-                interrupted.execute(MAX_DEGREE, None),
-                Err(CypherError::Cancelled)
-            ));
+            for query in [
+                MAX_DEGREE.to_owned(),
+                MAX_DEGREE.replace("StringConstant", "Field"),
+                QUERY.replace("CallSite", "StringConstant"),
+            ] {
+                let page = || {
+                    make()
+                        .with_compact()
+                        .with_probe()
+                        .execute(&query, Some(1))
+                        .unwrap()
+                };
+                let actual = page();
+                assert_eq!(format!("{actual:?}"), format!("{:?}", original(page)));
+                if query == MAX_DEGREE {
+                    assert_eq!(actual.more, cross);
+                }
+                let limited = || {
+                    make()
+                        .with_cancel(CancelToken::child_with_limits(
+                            CancelToken::new(),
+                            60_000,
+                            1,
+                        ))
+                        .execute(&query, None)
+                };
+                let before = HISTOGRAMS.with(|hits| hits.get());
+                assert_eq!(limited().unwrap_err(), CypherError::BudgetExceeded(1));
+                assert_eq!(HISTOGRAMS.with(|hits| hits.get()), before);
+                let mut interrupted = make();
+                interrupted.cancel_at_tick = Some(1);
+                assert!(matches!(
+                    interrupted.execute(&query, None),
+                    Err(CypherError::Cancelled)
+                ));
+            }
             let cancel = CancelToken::new();
             cancel.cancel();
             assert!(matches!(
@@ -309,6 +324,12 @@ fn only_adjacent_degree_counts_borrow_rows() {
     let ex = Executor::new(vec![], true);
     for (query, admitted) in [
         (QUERY.to_owned(), true),
+        (QUERY.replace("CallSite", "StringConstant"), true),
+        (QUERY.replace("CallSite", "FieldNode"), true),
+        (QUERY.replace("CallSite", "Method"), false),
+        (QUERY.replace("CallSite", "UnknownNode"), false),
+        (QUERY.replace("CallSite", "Constant:StringConstant"), false),
+        (QUERY.replace(":CallSite", ""), false),
         (
             QUERY.replace("RETURN graph", "RETURN DISTINCT graph"),
             false,
@@ -356,7 +377,14 @@ fn maximum_degree_guard_preserves_unsupported_shapes() {
     for (query, admitted) in [
         (MAX_DEGREE.to_owned(), true),
         (MAX_DEGREE.replace("StringConstant", "CallSite"), true),
-        (MAX_DEGREE.replace("StringConstant", "Field"), false),
+        (MAX_DEGREE.replace("StringConstant", "Field"), true),
+        (MAX_DEGREE.replace("StringConstant", "Method"), false),
+        (MAX_DEGREE.replace("StringConstant", "UnknownNode"), false),
+        (
+            MAX_DEGREE.replace("StringConstant", "Constant:StringConstant"),
+            false,
+        ),
+        (MAX_DEGREE.replace(":StringConstant", ""), false),
         (MAX_DEGREE.replace("max(", "MAX("), true),
         (MAX_DEGREE.replace("max(degree)", "max(source)"), false),
         (
