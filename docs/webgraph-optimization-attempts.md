@@ -30132,3 +30132,24 @@ as a coordination correction, with no standalone performance claim.
 Measure the cumulative review revision on both pinned real64 sets
 under the Attempt376 protocol before submitting. Report changes
 to latency, CPU and peak RSS independently there.
+
+### Attempt378 — restore the resolver fallback above the raw posting cap (2026-12-25)
+
+**Review correction.** On 1e41b2a5 a declined literal byte index
+sent every new term through a serial scan, even on large columns.
+Keep that direct scan below 256 distinct values. Otherwise return
+control to the existing resolver. It can use normalized postings,
+or scan parallel chunks of 4,096 values starting at 8,192 distinct
+values when no index helps. No change to either posting cap.
+
+**Evidence and decision.** A column with 8,192 distinct 512-byte
+values requires 4,177,920 byte postings. The fallback test failed
+before patch 49090751 and passed for two uncached terms afterward.
+All 12 column and dictionary tests passed. A direct inventory of
+each of 18 raw string fields in all 64 graphs on each Attempt376
+fixture generation found 87 columns per set with at least 8,192
+distinct values. The largest raw posting demand per set was 559,326.
+None reached the 4,000,000 cap. Retain the baseline fallback as a
+safety correction. The synthetic case is correctness only. The
+cumulative real64 comparison cannot establish latency, CPU or RSS
+for an over-cap workload. No such performance claim is made.

@@ -82,6 +82,7 @@ struct LiteralIndex {
 }
 
 impl LiteralIndex {
+    const MIN_VALUES: usize = 256;
     const BUCKETS: usize = 1 << 14;
 
     fn bucket(bytes: &[u8]) -> usize {
@@ -91,7 +92,7 @@ impl LiteralIndex {
 
     fn build<'a>(unique: &[u32], text: impl Fn(u32) -> &'a str, cap: usize) -> Option<Self> {
         // For small columns a direct scan costs less than a bucket table.
-        if unique.len() < 256 {
+        if unique.len() < Self::MIN_VALUES {
             return None;
         }
         Self::build_buckets(unique, text, cap)
@@ -241,6 +242,12 @@ impl StringColumn {
         };
         if let Some(index) = index {
             return Some(index.matches(text, literal, &self.unique));
+        }
+        // Only tiny columns warrant a direct serial scan. If the byte index
+        // exceeded its cap, let the resolver try normalized postings and
+        // parallelize the distinct-value scan when those are unavailable.
+        if self.unique.len() >= LiteralIndex::MIN_VALUES {
+            return None;
         }
         let finder = memchr::memmem::Finder::new(literal.as_bytes());
         Some(
