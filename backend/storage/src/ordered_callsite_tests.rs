@@ -165,10 +165,7 @@ fn ordered_proof_waiters_cancel_without_work_and_retry_after_owner_exit() {
             .validated_ordered_call_site(2, || {
                 polls += 1;
                 if polls == 1 {
-                    assert!(graph
-                        .ordered_call_site_proof_guard(2, || Ok::<_, ()>(()))
-                        .unwrap()
-                        .is_some());
+                    assert!(graph.ordered_call_site_initializers[2].try_lock().is_none());
                 }
                 Ok::<_, ()>(())
             })
@@ -219,5 +216,38 @@ fn racing_ordered_proofs_only_validate_once_even_for_invalid_postings() {
         assert_eq!(calls[..3], [1, 1, 1]);
         assert!(calls[3] > 1);
         assert_eq!(graph.ordered_call_site_valid[2].get(), Some(&valid));
+    }
+}
+
+#[test]
+fn rayon_workers_finish_a_single_cold_ordered_proof_before_reusing_it() {
+    for threads in [1, 2] {
+        for valid in [true, false] {
+            let Some(mut graph) = fixture() else { return };
+            if !valid {
+                graph.type_index[TAG_CALL_SITE_NODE as usize].swap(0, 1);
+            }
+            let validate = || {
+                let _guard = graph
+                    .ordered_call_site_proof_guard(2, || Ok::<_, ()>(()))
+                    .unwrap();
+                let mut calls = 0;
+                let result = graph
+                    .validated_ordered_call_site(2, || {
+                        calls += 1;
+                        Ok::<_, ()>(())
+                    })
+                    .unwrap();
+                assert_eq!(result.is_some(), valid);
+                calls
+            };
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let (a, b) = pool.install(|| rayon::join(validate, validate));
+            assert_eq!(a.min(b), 1);
+            assert!(a.max(b) > 1);
+        }
     }
 }

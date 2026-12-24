@@ -30111,3 +30111,24 @@ Evidence in task load-real64/recovery373/series under 375edges,
 376, 376edges, 376edgesfull, 376live and 376final includes the
 locked plans, controls, typed bodies, ordered histories, per-case
 paired rows, CPU counters, activity, seals and replay results.
+
+### Attempt377 — make ordered proof ownership exclusive (2026-12-25)
+
+**Review correction.** On 88a70793 a poll could acquire the same
+property guard recursively. A Rayon worker can steal work at a join,
+but the guarded path contains no join, yield or parallel iterator.
+Dictionary order, ID checks, posting validation and scalar decoding
+run serially. The production poll checks cancellation, deadlines and
+work only. A plain per-property mutex expresses the actual exclusion
+requirement. Keep the retry and wait checks, including the absence of
+work charges while waiting. Document the no-reentry contract.
+
+**Checks and decision.** The bounded ownership test failed on the
+reentrant guard. Patch 2d963b36 passed all seven storage proof tests
+on the real Android fixture, including one and two Rayon workers
+with valid and invalid postings. The blocked-query deadline and
+parent-work test passed. These are correctness checks only. Retain
+as a coordination correction, with no standalone performance claim.
+Measure the cumulative review revision on both pinned real64 sets
+under the Attempt376 protocol before submitting. Report changes
+to latency, CPU and peak RSS independently there.

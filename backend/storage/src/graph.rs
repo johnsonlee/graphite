@@ -355,7 +355,7 @@ pub struct Graph {
     /// Per-property proof that ordered CSR postings exactly describe the matcher's
     /// node domain. First-use validation is query work; cancelled proofs are retriable.
     ordered_call_site_valid: [std::sync::OnceLock<bool>; 4],
-    ordered_call_site_initializers: [parking_lot::ReentrantMutex<()>; 4],
+    ordered_call_site_initializers: [parking_lot::Mutex<()>; 4],
     /// `CallSite.ordinal` per call site, from the `graph.callsite-ordinals` sidecar; empty
     /// for a graph written before it existed.
     call_site_ordinals: crate::node::CallSiteOrdinals,
@@ -1035,6 +1035,9 @@ impl Graph {
     /// guard only for the call to `validated_ordered_call_site`, never across
     /// graphs. Waiting checks cancellation without charging validation work.
     /// A missing guard means no coordination is needed, not that the index is valid.
+    /// Validation is serial even when called from a Rayon worker. While holding
+    /// this non-reentrant lock, polls must only check cancellation and work.
+    /// Do not yield to Rayon or start another proof from inside a poll.
     pub fn ordered_call_site_proof_guard<E>(
         &self,
         property: usize,
