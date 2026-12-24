@@ -4303,22 +4303,26 @@ fn inline_equality(tree: &PredTree) -> bool {
             && CALL_SITE_PROPS.contains(&p.prop()))
 }
 
-// The first bitmap lookup scans the graph's entire posting list. Sample one
-// source per chunk to avoid a second pass or a pool hand-off for warm scans.
-// A racing initializer can change the scheduling decision, never the predicate.
+// A replacement can leave a cold index anywhere in a chunk. Share the
+// first bitmap scans when independent chunks need them. A racing initializer
+// can change this scheduling decision, never the predicate or source order.
 const PREFILTER_LANES: usize = 4;
 
 fn parallel_prefilter(ex: &Executor, sources: &[SourceIdx], leaves: &[StringPredicate]) -> bool {
     sources.len() >= PREFILTER_LANES
-        && sources
-            .chunks(sources.len().div_ceil(PREFILTER_LANES))
-            .all(|chunk| {
-                usable_index(ex.graph(chunk[0])).is_some_and(|idx| !idx.trigram_table_is_ready())
-            })
         && leaves.iter().any(|p| {
             p.shape == LeafShape::Text
                 && p.trigrams.as_ref().as_ref().is_some_and(|t| !t.is_empty())
         })
+        && sources
+            .chunks(sources.len().div_ceil(PREFILTER_LANES))
+            .filter(|chunk| {
+                chunk.iter().any(|&source| {
+                    usable_index(ex.graph(source)).is_some_and(|idx| !idx.trigram_table_is_ready())
+                })
+            })
+            .nth(1)
+            .is_some()
         && rayon::current_num_threads() > 1
 }
 
@@ -4465,6 +4469,47 @@ mod tests {
             assert!(!parallel_prefilter(&ex, &sources, leaves));
             let absent = leaf("callee_class", PushOp::Contains, "ZZZAbsentWord");
             assert!(prefilter_sources(&ex, &sources, &absent, leaves).is_empty());
+        });
+    }
+
+    #[test]
+    fn cold_indexes_inside_warm_chunks_still_filter_in_source_order() {
+        let Some(dir) = std::env::var_os("GRAPHITE_INDEX_FIXTURE") else {
+            return;
+        };
+        let ex = Executor::new(
+            (0..8)
+                .map(|i| super::super::Source {
+                    id: format!("g{i}").into(),
+                    graph: Graph::load(std::path::Path::new(&dir)).unwrap().into(),
+                })
+                .collect(),
+            true,
+        );
+        let sources = [7, 1, 3, 0, 4, 6, 5, 2];
+        let tree = leaf("callee_class", PushOp::Contains, "java");
+        let PredTree::Leaf(p) = &tree else {
+            unreachable!()
+        };
+        let leaves = std::slice::from_ref(p);
+        // Each chunk starts with an old generation. Only later entries changed.
+        for chunk in sources.chunks(2) {
+            assert!(may_match(ex.graph(chunk[0]), &tree));
+        }
+        let pool = |n| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(n)
+                .build()
+                .unwrap()
+        };
+        assert!(!pool(1).install(|| parallel_prefilter(&ex, &sources, leaves)));
+        pool(4).install(|| {
+            assert!(parallel_prefilter(&ex, &sources, leaves));
+            assert!(!parallel_prefilter(&ex, &sources, &[]));
+            let one_cold_chunk = [7, 3, 7, 3, 4, 5, 1, 0];
+            assert!(!parallel_prefilter(&ex, &one_cold_chunk, leaves));
+            assert_eq!(prefilter_sources(&ex, &sources, &tree, leaves), sources);
+            assert!(!parallel_prefilter(&ex, &sources, leaves));
         });
     }
 

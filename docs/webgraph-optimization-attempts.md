@@ -28907,3 +28907,258 @@ Deep and fanout used none. Keep the mixed increment locally for
 its repeatable cold descending-order gain. The CPU miss, live
 subwindow and sleep confound remain open. No acceptance or
 compensation between workloads.
+
+### Attempt373 — find cold bitmap indexes inside warm source chunks (2026-12-25)
+
+**Hypothesis.** A replacement can make a later index in a chunk
+cold while leaving its first index warm. The old scheduling test
+missed this on every update in the rotating workload. In Attempt372
+all four chunks received updates since the last completed bitmap
+reader in six of six dense and four of six zero p95 samples.
+That does not identify the initializer. In an untimed replay of
+real 64-graph snapshots, six cold sources for dense and three for
+zero went through serial filtering. The trial used the existing
+four lanes when two or more chunks contained a cold usable index.
+A single cold chunk and warm lookups stayed serial. This affects
+scheduling only. Preserve the predicate, per-source initialization,
+ordered collection, subsequent LIMIT, work and cancellation checks.
+
+**Checks.** Parent `4dc48427`, production diff SHA-256 prefix
+`aca627e5`. The new scheduling test failed on the parent. The trial
+passed with one and four threads and nontrivial source order.
+All 65 scan tests, 84 dispatch checks and both storage oracles
+passed. The real-data probes checked the same 200 and zero rows.
+Pre-restart Clippy, fmt, two capacity checks, recovery and 81 typed
+smoke cases passed.
+
+**Incremental screen.** Releases `924eb887` and `37ae70cb`.
+ICCI, mapped lossless Android, Hive, Kotlin compiler and Tika,
+16 shards per JAR. Pre-read sealed files, fresh processes, four
+clients, all 64 graphs per request. All 1,536 full bodies including
+192 ordered deep snapshots and 256 publications verified. Nearest
+ranks 24 and 46 per case per 48 responses. Values in ms, CPU in
+seconds and kernel peak in MiB. Keep both orders separately.
+
+| Metric | Parent first | Trial second | Trial first | Parent second |
+|---|---:|---:|---:|---:|
+| mixed-fanout p50 | 371.459042 | 374.629750 | 371.282125 | 376.851417 |
+| mixed-fanout p95 | 387.222334 | 384.046833 | 377.244084 | 387.158708 |
+| shape-count-all p50 | 0.515458 | 0.450667 | 0.451167 | 0.542583 |
+| shape-count-all p95 | 0.745875 | 0.799667 | 0.778042 | 0.800084 |
+| mixed-deep p50 | 8.992417 | 8.739250 | 8.789708 | 8.429667 |
+| mixed-deep p95 | 12.787208 | 12.065459 | 12.149791 | 11.953750 |
+| dense p50 | 2.339291 | 2.273083 | 2.329458 | 2.347250 |
+| dense p95 | 8.053959 | 3.920583 | 3.976083 | 5.051542 |
+| mixed-skew p50 | 440.600750 | 449.281166 | 435.970417 | 448.686041 |
+| mixed-skew p95 | 460.824083 | 464.805291 | 451.021041 | 473.478334 |
+| zero p50 | 0.754750 | 0.781041 | 0.625666 | 1.246709 |
+| zero p95 | 4.179250 | 1.951917 | 2.679459 | 4.520250 |
+| localized-late p50 | 0.765083 | 0.837583 | 0.792625 | 0.825416 |
+| localized-late p95 | 1.044750 | 1.114166 | 1.039666 | 1.121792 |
+| targeted p50 | 0.681375 | 0.729625 | 0.687416 | 0.658333 |
+| targeted p95 | 1.223292 | 1.444125 | 1.358583 | 1.330542 |
+| ms | 10034.674417 | 10161.670917 | 9955.422459 | 10390.081791 |
+| cpu | 50.909149 | 51.409966 | 50.724174 | 51.907455 |
+| lifeCpu | 55.784448 | 56.412671 | 55.571216 | 56.860385 |
+| peakRSS | 4614.484375 | 4750.625000 | 4594.250000 | 4525.875000 |
+| batchesMs | 9903.265250 | 9883.461500 | 9930.662751 | 10143.088417 |
+| batchesCpu | 50.403977 | 50.372027 | 50.663628 | 51.407600 |
+| b1_cpu | 4.447210 | 4.467433 | 4.584640 | 4.608504 |
+
+Dense and zero p95 improved in both orders. The zero median,
+deep and skew were mixed. Targeted p50 and p95 increased twice.
+Live CPU changed +0.984% and −2.280%, peak +2.950% and +1.511%.
+One boundary RSS reading rose 7.032%. It was a snapshot. Retain
+the tail gain for cumulative checks, including the earlier misses.
+
+**Interruption and recovery.** An OS update interrupted the first
+cumulative series during arm 17. Preserve all 16 complete arms and
+the incomplete main arm. Replayed 6,528 complete bodies including
+816 deep snapshots and 1,079 acknowledged writes. The final batch
+and lifetime are incomplete. Exclude this entire series from matched
+timing and keep its observations separate.
+
+The temporary legacy fixture was lost. Neither available alternate
+was equivalent (135 and 70 of 1,472 files matched). Rebuilt from
+`d4dd8ee6` Fixture64GraphPreparation, JDK 17, 4 GiB and four pinned
+JARs. All 1,472 file hashes and 10,602,794,474 bytes match. Manifest
+and provenance match after root relocation. Lossless retained all
+1,600 hashes and 2,271,999,365 bytes. Fresh seals bind the paths
+and mtimes. Original V was `95bae2a6`. The default linker stopped at
+the Xcode license prompt. Standalone Command Line Tools use SDK
+14.4 versus the prior 14.5. Rebuilt all four server arms together
+on macOS 27.3, Rust 1.100.1, locked offline release, strip none,
+same target and flags. A cache hit lacked compile evidence for I.
+Refused that output and built I and C with separate targets. Checked
+the compiler profile and source identity of all four releases.
+The original controller `4f62d1b8` was recovered byte for byte.
+
+**Cumulative R1.** P main `696bdd70` binary `fa8c2d6d`, I
+`f8c782a5` binary `3951a5fa`, V v2.19.0 `70f908cf` binary
+`9c9df44d`, C trial `55bb51dc`. Seven capacity checks and all
+316 smoke cases matched archived full results. Both storage oracles,
+84 dispatches and 65 scan tests passed again. Checked successful
+replacement, invalid and absent inputs, unchanged fingerprints
+and catalog on failure, recovery, concurrent snapshots in both
+directions for P, I and C, and 160 changed-term requests on C.
+Use AC and uninterrupted wake, checked for two minutes before
+each series and throughout with kernel sleep and wake counters,
+root power state and continuous versus awake clocks.
+
+Live, update-only and changing terms used PIC, CIP, ICP, PCI, CPI
+and IPC separately. All 6,912 complete reads, 864 ordered deep
+snapshots, 2,304 updates and 14,400 changed-term responses passed.
+Same live screen schedule per arm. Changed terms used 40 literals
+and five cycles per client, ranks 10 and 19 of 20 per term.
+Each read queried all 64 graphs. Each update-only arm measured four
+16-graph batches with catalog checks. Concurrent batch CPU includes
+overlapping reads. It cannot identify write-only cost.
+
+Static used the same 64 graphs per request, mapped from pre-read
+files in fresh processes. Six mixed permutations as above, then
+legacy VPIC, PCVI, CIPV and IVCP without a cooldown. Both complete
+series were uninterrupted. All 88,416 responses passed. One first
+use and two warmups per case, then four clients. Nearest ranks
+50/95 of 100 per mixed case, 10/19 of 20 per legacy case. Legacy
+isolated ranks 20/38 of 40. Durations include body consumption.
+Controller validation gaps remain in the pressure window.
+These are client observations under load, without server-phase
+attribution or a saturation claim. No construction or save change
+or measurement. Native servers, 4 GiB JAR preparation, no heap change.
+
+Means across blocks and largest signed pair changes follow. Times
+in ms, CPU in seconds, process peak in MiB. Live b1 is the second
+write window. Query RSS covers the full process including loading.
+The first-use total starts at launch. C includes Attempts371–373.
+
+| Workload and metric | P | I | C | Δ P | Δ I | Max % vs P | Max % vs I |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| regression readyMs | 15264.481313 | 13426.371989 | 13706.650271 | -1557.831041 | 280.278282 | -9.506580 | 2.697436 |
+| regression loadCpuS | 16.395931 | 16.331299 | 16.593500 | 0.197569 | 0.262201 | 1.624777 | 1.879359 |
+| regression loadRSSMiB | 3802.972656 | 3803.664062 | 3802.339844 | -0.632812 | -1.324219 | 0.055074 | 0.132443 |
+| regression launchThroughFirstPassMs | 15604.535677 | 13819.194062 | 13986.722541 | -1617.813136 | 167.528479 | -9.680540 | 1.831172 |
+| regression wallMs | 1259.059438 | 1212.027177 | 1049.262583 | -209.796854 | -162.764594 | -15.578147 | -0.242084 |
+| regression pressureCpuS | 9.993113 | 9.989642 | 9.194908 | -0.798205 | -0.794734 | -7.182153 | -7.040450 |
+| regression queryLifetimeCpuS | 48.246627 | 48.172884 | 46.029395 | -2.217232 | -2.143489 | -4.423128 | -4.002077 |
+| regression queryRSSMiB | 5003.878906 | 5000.945312 | 4995.140625 | -8.738281 | -5.804688 | 0.036535 | 0.164774 |
+| regression first-use shape-distinct ms | 181.252156 | 178.811531 | 157.427000 | -23.825156 | -21.384531 | -7.088118 | -7.214372 |
+| regression first-use shape-group-count ms | 211.076500 | 209.468177 | 180.262073 | -30.814427 | -29.206104 | -9.437605 | -9.720138 |
+| regression first-use shape-with-aggregate ms | 85.766010 | 83.706135 | 60.641698 | -25.124312 | -23.064437 | -15.445255 | -15.331049 |
+| regression first-use shape-order-by ms | 102.386063 | 103.117312 | 96.857406 | -5.528657 | -6.259906 | -4.210347 | -5.812141 |
+| regression first-use shape-order-by-desc ms | 177.903323 | 182.805583 | 158.805115 | -19.098208 | -24.000468 | -9.530437 | -10.492427 |
+| regression pressure shape-inequality p50 | 0.496542 | 0.423364 | 0.823312 | 0.326771 | 0.399948 | 117.334912 | 129.899868 |
+| regression pressure shape-inequality p95 | 1.123511 | 0.858177 | 1.300584 | 0.177073 | 0.442407 | 36.041667 | 96.413031 |
+| regression isolated shape-inequality p50 | 0.276958 | 0.272938 | 0.271761 | -0.005197 | -0.001177 | 0.751080 | 1.402931 |
+| regression isolated shape-inequality p95 | 0.303459 | 0.313219 | 0.286687 | -0.016771 | -0.026531 | -3.952619 | -3.403180 |
+| regression pressure shape-id-lookup p50 | 0.532604 | 0.515979 | 1.019208 | 0.486604 | 0.503229 | 106.455412 | 116.182796 |
+| regression pressure shape-id-lookup p95 | 0.879094 | 0.821907 | 1.633885 | 0.754791 | 0.811979 | 141.197456 | 136.658477 |
+| regression isolated shape-id-lookup p50 | 0.197260 | 0.196198 | 0.194219 | -0.003042 | -0.001980 | 1.401294 | 1.774158 |
+| regression isolated shape-id-lookup p95 | 0.217260 | 0.210479 | 0.209469 | -0.007792 | -0.001011 | 5.475680 | 9.238302 |
+| regression pressure shape-order-by p50 | 1.268125 | 1.216156 | 1.780698 | 0.512573 | 0.564542 | 120.688550 | 86.987083 |
+| regression pressure shape-order-by p95 | 2.927625 | 2.708917 | 2.745677 | -0.181948 | 0.036760 | 15.283898 | 24.753457 |
+| regression isolated shape-order-by p50 | 0.299812 | 0.305760 | 0.316761 | 0.016948 | 0.011000 | 12.438536 | 6.485291 |
+| regression isolated shape-order-by p95 | 0.382229 | 0.374281 | 0.419708 | 0.037479 | 0.045427 | 32.992906 | 26.498566 |
+| regression pressure shape-count-traversal p50 | 13.936427 | 14.106479 | 13.399396 | -0.537031 | -0.707083 | -3.105916 | -3.237965 |
+| regression pressure shape-count-traversal p95 | 14.806792 | 14.663875 | 14.555146 | -0.251646 | -0.108729 | 3.781473 | 7.922131 |
+| regression isolated shape-count-traversal p50 | 12.073969 | 12.037844 | 11.545490 | -0.528479 | -0.492354 | -3.467405 | -3.604155 |
+| regression isolated shape-count-traversal p95 | 12.558823 | 12.561406 | 12.028386 | -0.530438 | -0.533020 | -2.166873 | -3.091028 |
+| regression pressure schema-relationship-histogram p50 | 14.220365 | 14.254937 | 13.822250 | -0.398115 | -0.432687 | -1.992374 | -2.012244 |
+| regression pressure schema-relationship-histogram p95 | 15.073010 | 15.002542 | 15.377386 | 0.304375 | 0.374844 | 8.859424 | 8.714869 |
+| regression isolated schema-relationship-histogram p50 | 12.473031 | 12.515032 | 11.984979 | -0.488052 | -0.530053 | -2.096746 | -3.093636 |
+| regression isolated schema-relationship-histogram p95 | 13.050125 | 13.257343 | 12.515271 | -0.534853 | -0.742072 | -3.807126 | -4.049929 |
+| mixed readyMs | 2707.848021 | 2403.472535 | 2390.456799 | -317.391222 | -13.015736 | -8.230221 | 1.084558 |
+| mixed loadCpuS | 3.673971 | 3.680245 | 3.680984 | 0.007013 | 0.000739 | 3.430711 | 0.321098 |
+| mixed loadRSSMiB | 1179.518229 | 1175.815104 | 1175.291667 | -4.226562 | -0.523438 | -0.090077 | 0.218918 |
+| mixed launchThroughFirstPassMs | 3289.495972 | 2951.880465 | 2800.189215 | -489.306757 | -151.691250 | -13.258230 | -3.814148 |
+| mixed wallMs | 23893.016111 | 23873.489694 | 20118.717639 | -3774.298472 | -3754.772055 | -15.466823 | -15.049131 |
+| mixed pressureCpuS | 95.772954 | 95.751220 | 80.873568 | -14.899386 | -14.877651 | -15.218617 | -15.248789 |
+| mixed queryLifetimeCpuS | 103.080461 | 103.066248 | 87.238961 | -15.841500 | -15.827287 | -15.067100 | -15.095141 |
+| mixed queryRSSMiB | 4650.369792 | 4663.122396 | 3379.729167 | -1270.640625 | -1283.393229 | -26.521763 | -26.524900 |
+| mixed pressure mixed-fanout p50 | 499.412833 | 499.207848 | 367.071375 | -132.341458 | -132.136472 | -26.300866 | -26.143907 |
+| mixed pressure mixed-fanout p95 | 506.758452 | 508.513041 | 372.593097 | -134.165355 | -135.919944 | -25.958071 | -25.875609 |
+| mixed pressure shape-count-all p50 | 0.373368 | 0.371153 | 0.417264 | 0.043896 | 0.046111 | 12.845455 | 13.660943 |
+| mixed pressure shape-count-all p95 | 0.448208 | 0.446937 | 0.502764 | 0.054556 | 0.055827 | 17.362551 | 19.019477 |
+| mixed pressure mixed-deep p50 | 7.851292 | 7.341951 | 7.244916 | -0.606376 | -0.097035 | -5.541886 | 1.264361 |
+| mixed pressure mixed-deep p95 | 9.476028 | 8.929201 | 7.615951 | -1.860076 | -1.313250 | -5.902721 | 1.860154 |
+| mixed pressure dense/global-wide-four-properties p50 | 1.171660 | 1.162271 | 1.214458 | 0.042799 | 0.052187 | 5.962926 | 6.010241 |
+| mixed pressure dense/global-wide-four-properties p95 | 1.357264 | 1.336688 | 1.422187 | 0.064923 | 0.085500 | 11.833643 | 14.435338 |
+| mixed pressure mixed-skew p50 | 428.634507 | 428.632646 | 412.474236 | -16.160271 | -16.158410 | -3.245241 | -2.992648 |
+| mixed pressure mixed-skew p95 | 443.872924 | 444.968174 | 433.655569 | -10.217354 | -11.312604 | -1.512406 | -1.563150 |
+| mixed pressure zero/global-wide-four-properties p50 | 0.444278 | 0.442882 | 0.389799 | -0.054479 | -0.053083 | -10.325219 | -9.548828 |
+| mixed pressure zero/global-wide-four-properties p95 | 0.524972 | 0.520569 | 0.485868 | -0.039104 | -0.034701 | 0.213141 | -3.737974 |
+| mixed pressure localized-late/global-wide-four-properties p50 | 0.762896 | 0.762146 | 0.709083 | -0.053813 | -0.053063 | -6.390553 | -6.018137 |
+| mixed pressure localized-late/global-wide-four-properties p95 | 0.868792 | 0.866715 | 0.832792 | -0.036000 | -0.033924 | -1.043039 | -0.185146 |
+| mixed pressure targeted/global-wide-four-properties p50 | 0.610035 | 0.602417 | 0.582202 | -0.027833 | -0.020215 | -2.525667 | -1.799752 |
+| mixed pressure targeted/global-wide-four-properties p95 | 0.724132 | 0.708090 | 0.693306 | -0.030827 | -0.014785 | -1.959437 | 0.827442 |
+| live ms | 11762.442534 | 11831.792306 | 9688.626750 | -2073.815785 | -2143.165556 | -15.407141 | -16.567007 |
+| live cpu | 57.942917 | 57.791481 | 49.422349 | -8.520568 | -8.369131 | -13.513303 | -12.985496 |
+| live lifeCpu | 63.048735 | 62.895835 | 54.017494 | -9.031241 | -8.878341 | -13.239982 | -12.751185 |
+| live peakRSS | 6054.510417 | 6075.307292 | 4653.033854 | -1401.476562 | -1422.273438 | -19.776434 | -21.116040 |
+| live mixed-fanout p50 | 497.893271 | 496.547098 | 360.888959 | -137.004312 | -135.658139 | -26.372860 | -26.070014 |
+| live mixed-fanout p95 | 533.232597 | 527.000319 | 374.597660 | -158.634937 | -152.402659 | -28.969139 | -27.285286 |
+| live shape-count-all p50 | 0.425521 | 0.421792 | 0.442500 | 0.016979 | 0.020708 | 17.416611 | 13.254747 |
+| live shape-count-all p95 | 0.618903 | 0.656097 | 0.729132 | 0.110229 | 0.073035 | 29.631326 | 23.088021 |
+| live mixed-deep p50 | 13.100118 | 14.015541 | 8.283757 | -4.816361 | -5.731784 | -29.487511 | -21.530249 |
+| live mixed-deep p95 | 29.482639 | 33.414507 | 10.829042 | -18.653597 | -22.585465 | -61.751024 | -61.724827 |
+| live dense/global-wide-four-properties p50 | 1.722910 | 1.904882 | 2.023896 | 0.300986 | 0.119014 | 49.181700 | 43.745825 |
+| live dense/global-wide-four-properties p95 | 5.912674 | 6.617722 | 2.743326 | -3.169348 | -3.874396 | -41.911724 | -47.371601 |
+| live mixed-skew p50 | 443.555229 | 444.593340 | 413.310965 | -30.244264 | -31.282375 | -4.830514 | -4.898757 |
+| live mixed-skew p95 | 462.300861 | 469.363055 | 428.677792 | -33.623069 | -40.685264 | -3.082420 | -4.252599 |
+| live zero/global-wide-four-properties p50 | 0.766965 | 0.589236 | 0.575007 | -0.191958 | -0.014229 | 15.063936 | 17.176980 |
+| live zero/global-wide-four-properties p95 | 3.966507 | 4.189931 | 1.829194 | -2.137313 | -2.360736 | -36.497849 | -35.072105 |
+| live localized-late/global-wide-four-properties p50 | 0.783736 | 0.778729 | 0.748500 | -0.035236 | -0.030229 | 0.276064 | 1.557021 |
+| live localized-late/global-wide-four-properties p95 | 1.021778 | 1.149056 | 1.055063 | 0.033285 | -0.093993 | 18.864810 | 25.640355 |
+| live targeted/global-wide-four-properties p50 | 0.647563 | 0.630208 | 0.611243 | -0.036319 | -0.018965 | -2.401578 | -0.434497 |
+| live targeted/global-wide-four-properties p95 | 1.198972 | 1.238854 | 1.212056 | 0.013084 | -0.026798 | 32.175344 | 4.099476 |
+| live b1_ms | 954.490299 | 851.820910 | 845.582326 | -108.907973 | -6.238584 | -10.877962 | -0.446228 |
+| live b1_cpu | 4.827548 | 4.393337 | 4.400585 | -0.426964 | 0.007248 | -8.072466 | 0.800260 |
+| only ms | 10106.361028 | 8998.681465 | 9134.412431 | -971.948597 | 135.730965 | -9.003810 | 1.938600 |
+| only cpu | 10.318335 | 10.303227 | 10.436311 | 0.117976 | 0.133084 | 1.866390 | 1.756481 |
+| only lifeCpu | 14.024519 | 13.987968 | 14.118466 | 0.093947 | 0.130498 | 1.358154 | 1.301411 |
+| only peakRSS | 2323.705729 | 2323.046875 | 2319.872396 | -3.833333 | -3.174479 | 0.294171 | 0.244797 |
+| only b1_ms | 896.207604 | 805.264250 | 802.040271 | -94.167333 | -3.223979 | -9.852045 | 0.452029 |
+| only b1_cpu | 0.930340 | 0.927832 | 0.924145 | -0.006195 | -0.003687 | 0.060721 | 0.396702 |
+| terms ms | 989.797979 | 992.720229 | 912.648000 | -77.149979 | -80.072230 | -7.014399 | -7.412682 |
+| terms cpu | 4.885275 | 4.900844 | 4.249133 | -0.636142 | -0.651711 | -12.030352 | -12.049464 |
+| terms lifeCpu | 8.591478 | 8.591382 | 7.933367 | -0.658111 | -0.658015 | -6.857889 | -6.775030 |
+| terms peakRSS | 2048.468750 | 2045.585938 | 2001.502604 | -46.966146 | -44.083333 | -2.065564 | -2.073148 |
+
+**Decision.** Retain the sparse scheduling change. Both targeted
+tails improved incrementally. Cumulative live deep p50, deep p95
+and process peak improved in every pair against both P and I.
+Descriptive paired 95% t intervals against P were −5.760 to −3.872
+ms, −19.788 to −17.519 ms and −1,623 to −1,180 MiB. All separate
+CPU and peak comparisons stayed within +5%, including post-mixed
+legacy pressure, first use and live b1 (largest +0.800% vs I).
+No offsetting the earlier misses. Update-only elapsed time fell
+971.949 ms against main but increased 135.731 ms against I.
+Legacy readiness improved versus V (15,267.237 → 13,706.650 ms),
+as did launch through first use (15,586.102 → 13,986.723 ms).
+Against I, readiness increased 280.278 ms [179.840, 380.717],
+load CPU rose 0.262 s and launch through first use increased
+167.528 ms [22.048, 313.009]. Lossless readiness improved vs P.
+The difference vs I (−13.016 ms) includes zero in its interval.
+
+**Open observations.** Against P, legacy pressure means increased
+for 45 of 73 medians and 47 tails. Descriptive intervals were
+wholly adverse for 17 and 10. The largest p95 increases were CallSite
+label scan 1.750 → 2.611 ms, null check 0.378 → 1.185 ms and ID
+lookup 0.879 → 1.634 ms. Isolated means rose for 42 medians and
+39 tails, four and three intervals wholly adverse. In mixed pressure
+count-all p50 and p95 and dense p50 increased with wholly adverse
+intervals. Dense p95 also rose (+0.065 ms). Live count-all p95
+rose 0.619 → 0.729 ms vs P. Live dense p50 rose 1.723 → 2.024 ms
+with an interval crossing zero. Five changing-term p95 means rose
+vs P and six vs I, none with a wholly adverse interval. One median
+rose vs I and none vs P. Intervals are descriptive with no multiple
+comparison adjustment. Preserve every pair. The resource results
+and faster heavy queries do not establish recovery of every case.
+Investigate the common pressure pattern and the legacy load cost
+before claiming technical readiness.
+
+Independent replay matched all 88,416 static bodies byte for byte.
+When CallSite label scan began, wide contains was still outstanding
+24/80, 25/80 and 69/80 times for P, I and C. Group count was
+outstanding 51/80, 52/80 and 0/80 times. Isolated label scan p95
+increased 0.005 ms vs P. Client intervals establish overlap only.
+They cannot assign server wait or CPU to a particular peer.
