@@ -93,6 +93,48 @@ JMH 构建结果包含完整的可用图保存及回读边界。
 基准值为零时，百分比变化没有定义。缺失或不可比较的值标为 `UNAVAILABLE`，绝不记为零。
 托管 runner 的耗时是受环境噪声影响的观测值，不能证明性能回归验收通过或性能已经恢复。
 
+## 本地基线缓存
+
+在 macOS 或 Linux 的产品工作树中运行已审查的控制器。需要已登录的 GitHub CLI、支持
+`merge-tree --write-tree` 的 Git、tar 和统一的 Rust 工具链。程序会构建并运行选定提交的代码，
+请在受控主机上使用可信版本。先提交待测改动，未提交的工作树内容不会参与构建。
+
+```sh
+# 日常筛查。即使缓存为空也只测当前 HEAD。
+graphite-benchmark local-baseline --manifest /data/real64/graphs.tsv \
+  --conditions '机器 A，接入电源，固定电源策略，无竞争任务'
+
+# 同轮交错实测，同时建立或刷新本地基线。
+graphite-benchmark local-baseline --manifest /data/real64/graphs.tsv \
+  --conditions '机器 A，接入电源，固定电源策略，无竞争任务' --formal
+```
+
+默认使用 `--workload regression` 的 73 例。其他[固定工作负载](#本地已保存图查询诊断)分别测量。
+保留相同的原始持久化数据和来源清单，准确记录主机条件。工具无法排除后台竞争、电源切换和休眠，
+受影响的样本应单独留存。
+
+从 GitHub 固定上游 main 和最近发布的非草稿、非预发布稳定版标签。由 main 锁定依赖的发布版
+`local-query` 控制器以 measure 模式启动全新服务器。各版从对应 Git 树独立构建，使用独立的
+target 目录、相同的主机目标和默认特性。允许复用校验过的可执行文件。正式测量时，如果 HEAD
+缺少 main 的最新提交，先生成临时合并提交，工作树不变。以 M 代表 main、S 代表稳定版、H 代表
+候选版，依次执行 MSH、HSM、SHM、MHS、HMS、SMH 六组，覆盖所有顺序。所有数据均为本轮新测。
+任何一轮不完整、完整类型化响应不一致或输入漂移都会中止。遵循[兼容性规则](../CONVENTIONS.md#local-benchmark-baselines)，例如 v2.19.0 用共享 v3 数据做三方对比，v4 单独与 main 对比。
+
+命令输出报告路径，位于 `$(git rev-parse --git-common-dir)/graphite-local-baselines-v1/runs/`。
+保留整个目录，包括版本、预先声明的测量方案、原始请求、就绪与资源记录及失败时的部分结果。
+分别查看 `report.json` 的 `comparisons.main` 和 `comparisons.stable`。差值为 HEAD 减基线。
+每组按用例取最近秩 p50 和 p95，再报告等权组均值、配对差值和观测范围。首轮耗时与热请求分列。
+独立检查压测 CPU、加载和查询进程峰值。隔离用例集合不同的受影响指标不可比较。
+
+日常结果为非配对筛查。只有版本、二进制、控制器、工具链、主机条件、工作负载、协议与输入校验均匹配时
+才使用缓存。缺失会明确标注，完整类型化响应不一致会报错。合入后首次匹配的日常运行会自动核实 GitHub
+合并记录、原始 HEAD 和对应的托管压测门禁、第一父提交、实测代码树与构建。只有正式测量完整且 CPU
+与峰值 RSS 分别满足限制，才允许将候选数据用作 main 筛查基线。更新前重新核对版本，加锁并原子替换索引。
+稳定版始终绑定已发布的标签。证据不足时需重新正式测量，无需手动晋升或配置 webhook。
+
+该入口覆盖加载和已保存图查询。成功退出仅表示已完成采集，不代表通过[性能验收](../AGENTS.md#performance-regression-tradeoffs)。
+正确性、稳定性、构建、在线换图、退化前基线与托管 CI 等原有门禁仍需独立验证。
+
 ## 本地已保存图查询诊断
 
 [查询路径矩阵](query-paths/README.md) 列出逐例执行路径证据。独立的 real64
