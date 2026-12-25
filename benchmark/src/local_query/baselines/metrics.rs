@@ -182,8 +182,13 @@ pub(super) fn compare(head: &[Metrics], baseline: &[Metrics]) -> Result<Value> {
         let mean = |v: &[Option<f64>]| v.iter().flatten().sum::<f64>() / v.len() as f64;
         let (base, candidate) = (mean(&b), mean(&h));
         let delta = candidate - base;
+        let percent = if base > 0. {
+            Some(100. * delta / base)
+        } else {
+            None
+        };
         let mut row = json!({"comparable":true,"baseline":b,"head":h,"baselineMean":base,"headMean":candidate,
-            "delta":delta,"deltaPercent":(base > 0.).then(|| 100. * delta / base)});
+            "delta":delta,"deltaPercent":percent});
         let resource = RESOURCES.contains(&key.as_str());
         if resource {
             row["over5Percent"] = json!(candidate > 1.05 * base);
@@ -305,6 +310,17 @@ mod tests {
             .0
             .insert("loading.lifetime.peakRssBytes".into(), 1051.);
         assert!(!resources_within_limits(&compare(&head, &base)?));
+        Ok(())
+    }
+
+    #[test]
+    fn zero_reference_preserves_absolute_change_and_has_no_percentage() -> Result<()> {
+        let cpu = |n| Metrics(BTreeMap::from([("pressure.cpuSeconds".into(), n)]));
+        let comparison = compare(&[cpu(1.), cpu(2.)], &[cpu(0.), cpu(0.)])?;
+        let row = &comparison["metrics"]["pressure.cpuSeconds"];
+        assert_eq!(row["delta"], 1.5);
+        assert_eq!(row.get("deltaPercent"), Some(&Value::Null));
+        assert_eq!(row["over5Percent"], true);
         Ok(())
     }
 
