@@ -24,6 +24,8 @@ Follow these steps in order when working on a task:
 
 These rules apply to graph construction, graph loading, and query execution. When a change such as a SootUp upgrade introduces a regression that cannot be eliminated across every metric, apply the following priorities independently to each affected operation and workload. These are acceptance constraints, not permission to declare an unresolved regression fixed.
 
+**User-defined benchmark baselines (2026-12-25).** Follow the [benchmark requirements in AGENTS.md](AGENTS.md#performance-regression-tradeoffs) for both the current tip of `main` and the previous stable release. See [CONVENTIONS.md](CONVENTIONS.md#verification-and-benchmarks) for measurement and reporting.
+
 **User-defined priority order (2026-10-10): correctness > availability and stability > query p50/p95 performance > build/save performance.** Apply this order when scheduling work and evaluating tradeoffs. Complete correctness and service availability/stability validation before query performance acceptance; prioritize those checks and representative multi-graph query validation over build/save optimization. Never improve a lower-priority metric at the expense of a higher-priority requirement. Keep build/save observations visible and evaluate them separately; their lower priority does not establish regression recovery or change the explicit resource limits and scoped exceptions below.
 
 1. **Preserve correctness and stability.** Existing features, graph semantics, query results, cancellation, work-budget behavior, and stability are non-negotiable. Do not disable features, reduce coverage, weaken checks, or accept failures to obtain better performance numbers.

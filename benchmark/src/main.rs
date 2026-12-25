@@ -20,6 +20,9 @@ enum Commands {
     /// Diagnose a fixed real64 workload using existing graphs (never CI acceptance).
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     LocalQuery(graphite_benchmark::native::local_query::LocalQueryArgs),
+    /// Screen HEAD against local real64 baselines or collect fresh interleaved comparisons.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    LocalBaseline(graphite_benchmark::native::local_query::baselines::Args),
     /// Re-render retained evidence, including after an interrupted run.
     Report {
         #[arg(long)]
@@ -33,6 +36,10 @@ fn execute() -> Result<()> {
         Commands::Run(args) => pipeline::run(&args)?,
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Commands::LocalQuery(args) => graphite_benchmark::native::local_query::run(&args)?,
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Commands::LocalBaseline(args) => {
+            return graphite_benchmark::native::local_query::baselines::run(&args)
+        }
         Commands::Report { run } => pipeline::render(&run)?,
     };
     report::require_success(passed)

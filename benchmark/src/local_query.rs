@@ -4,6 +4,9 @@ use clap::{Args, ValueEnum};
 use serde::Serialize;
 use std::io::Write;
 
+#[path = "local_query/baselines/mod.rs"]
+pub mod baselines;
+
 #[cfg(test)]
 #[path = "local_query/coverage.rs"]
 mod coverage;
