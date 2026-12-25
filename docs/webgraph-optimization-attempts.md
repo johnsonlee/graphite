@@ -30280,3 +30280,125 @@ consumption. Startup, live deep traversal and memory gains remain.
 Do not claim uniform latency recovery or infer a mechanism from
 short overlapping requests. Keep all raw arms and the two orders
 separate. No changes to benchmarks, work limits or CI.
+
+
+### Attempt380 — poll both degree passes consistently (2026-12-25)
+
+**Reason.** Review of 4f22ed0c identified that a CallSite histogram
+used a different polling schedule solely because it predated the
+other projections. With 1,536 distinct sources feeding one histogram
+bin, cancellation scheduled at evaluator tick 1,024 did not fire.
+
+**Change.** Check cancellation on entry, tick the evaluator on every
+row during count finalization and again during RETURN accumulation
+for both projections. The executor checks cancellation and deadlines
+at its usual 1,024-tick boundaries. The selected projection supplies
+only the dispatch trace name. Budgeted requests still use the generic
+path. Standalone WITH and optional matches are unchanged.
+
+**Checks.** Parent 4f22ed0c, patch 23f51e0d, release 0d0a09b4.
+Both cancellation points at 1,024 and 2,048 now return Cancelled.
+All eight degree tests passed including budget fallback, interruption
+and real multi-source pagination. Strict lint caught a trace-only
+variable after the change. Recording the selected trace name directly
+cleared it. Both oracles, 84 dispatches, 81 responses, valid updates,
+failed publication, recovery and 160 changing-term checks passed.
+
+**Degree comparison.** Separate R2 series under Attempt379 host
+conditions. Main, 4f22ed0c, candidate then reverse. Four clients
+rotate four cases on all 64 mapped lossless graphs, warm files and
+one serial pass before pressure. Nearest ranks 10/19 of 20 complete
+responses per case per arm. Verify all 480 measured and 24 warm
+bodies against the independent storage walk including ordered graph
+IDs. The exact catalog CallSite degree histogram has 64 nonempty
+rows. All 2,974,820 sources with outgoing DATAFLOW have degree one.
+
+| Case | Main p50 / p95 ms | 4f22ed0c p50 / p95 ms | Candidate p50 / p95 ms |
+| --- | --- | --- | --- |
+| CallSite histogram | 2312.869 / 2405.110 | 2144.672 / 2328.619 | 2160.062 / 2314.906 |
+| CallSite histogram reverse | 2305.252 / 2514.298 | 2191.618 / 2336.543 | 2140.108 / 2326.771 |
+| Field histogram | 884.261 / 924.183 | 612.698 / 617.031 | 615.290 / 631.766 |
+| Field histogram reverse | 885.532 / 919.584 | 616.320 / 628.218 | 613.755 / 618.625 |
+| StringConstant maximum | 494.103 / 509.361 | 344.534 / 347.355 | 344.522 / 357.069 |
+| StringConstant maximum reverse | 496.592 / 515.679 | 347.135 / 350.535 | 344.046 / 348.262 |
+| StringConstant histogram | 526.235 / 544.519 | 369.822 / 377.901 | 370.888 / 377.766 |
+| StringConstant histogram reverse | 521.901 / 544.692 | 373.345 / 378.044 | 370.730 / 376.925 |
+
+Elapsed seconds were 21.389/21.481 on main, 17.624/17.912 on
+4f22ed0c and 17.726/17.693 on the candidate. CPU seconds were
+84.930/85.157, 70.066/71.152 and 70.390/70.128 respectively.
+Peak MiB were 8076/8031, 7525/7371 and 7537/7514. Worst parent
+increases were 0.462% CPU and 1.948% peak RSS. Lifetime CPU also
+met the limit. Forward CallSite p50 rose 15.390 ms, Field p95
+14.735 ms and StringConstant maximum p95 9.714 ms against the
+parent. Each fell in reverse. Both orders improved on main for
+each case. Two orders cannot establish zero cost. There is no
+consistent evidence to justify label-dependent polling.
+
+**Live service.** Repeat the full Attempt379 R2 protocol as a separate
+comparison with main and f8c782a5. All 54 arms completed, including
+6,912 reads, 864 consistent deep snapshots, 2,304 writes and 14,400
+changing-term responses. Mean deep p50/p95 moved from 14.659/30.663
+on main and 13.546/45.673 on f8c782a5 to 8.516/13.167 ms. Fanout p95
+fell from 539.565 and 533.803 to 369.928 ms. Skew p95 fell from
+477.966 and 482.581 to 451.400 ms. Live elapsed time moved from
+11.951 and 11.992 to 9.797 s, CPU from 58.83 and 58.67 to 48.98 s
+and peak from 6058 and 5967 to 4604 MiB. One overlapping batch
+used 0.247% more CPU versus f8c782a5. Update-only peak rose by
+up to 0.529%. Both resources stayed within their separate caps.
+
+Count-all p50/p95 rose 0.052/0.053 ms against main. Dense bitmap
+p50 rose from 1.761 and 1.493 to 1.984 ms. Its paired interval
+excludes zero against f8c782a5 only. Dense p95 fell from 3.751
+and 3.832 to 3.023 ms. Neither query uses degree projection.
+
+**Directed counts.** All 2,880 reads and 384 writes verified.
+Deep p95 fell from 36.927/28.463 ms on main and 41.811/28.206 on
+f8c782a5 to 10.746/10.351 ms. All CPU and RSS pairs fell. Retain
+reverse dense p50 increases of 0.376/0.499 ms versus the respective
+controls, count-all p95 up to 0.164 ms higher and localized late
+p95 up 0.276 ms versus f8c782a5 in forward order.
+
+**Static conditions.** A display transition stopped the R2 static
+preflight before any arm. The R3 waiter never armed. Preserve
+both records separately. For R4 pin the same fully awake AC host
+with the external display off for every control and the candidate.
+No power changes. Require unchanged boot, system sleep and wake
+timestamps zero, power state, display identity, status, last event
+and wake counters fixed, continuous and absolute clocks within 1 ms,
+120 seconds of uninterrupted preflight then checks throughout. All
+95 observations matched. Reverified all 1,600 lossless and 1,472
+legacy files before and after. No pooling. Same binaries, controller,
+orders and full consumption boundaries as declared for this attempt.
+
+**Static results.** All 88,416 bodies in 34 arms verified. Legacy
+readiness moved from 15,246.178 ms on main, 15,230.380 on v2.19.0
+and 13,422.060 on f8c782a5 to 11,292.856 ms. Lossless readiness
+moved from 2,705.240 on main and 2,398.133 on f8c782a5 to 2,281.436
+ms. Launch through first pass versus main moved from 15,637.507 to
+11,604.631 and 3,271.152 to 2,687.758 ms respectively. First-use
+key histogram rose by 0.484 ms. Pressure windows fell from 1,143.686
+to 840.605 and 23,773.904 to 19,958.262 ms. CPU seconds fell from
+10.010 to 3.513 and 95.586 to 80.048. Query peak RSS fell from
+5008 to 4985 and 4647 to 3371 MiB. The largest static peak increase
+was 0.871% during loading. CPU comparisons stayed below the cap
+including the 120 phase comparisons.
+
+Mixed pressure p50/p95 in ms against main moved from 7.842/9.029
+to 7.114/7.432 for deep, 498.703/506.726 to 354.230/358.969 for
+fanout and 427.240/442.949 to 417.217/439.682 for skew. All six
+also fell versus f8c782a5. The paired skew p95 interval versus
+main spans −9.891 to +3.356 ms. Count-all rose 0.044/0.042 ms,
+dense bitmap 0.034/0.060 ms. Both count-all intervals and dense
+p50 exclude zero. Legacy pressure had 28 higher p50 and 19 higher
+p95 means of 73 versus main. The largest increases were 0.0362
+and 0.0851 ms. Seven and one intervals respectively excluded zero.
+Isolated had 31 and 34 higher, largest 0.0526 and 0.0828 ms,
+with six and five intervals above zero. Against f8c782a5 the counts
+were 30 and 24 higher under pressure and 33 and 36 isolated.
+
+**Decision.** Keep uniform evaluator ticks. The affected histogram
+improved on main in both orders and had no consistent penalty against
+the parent. Retain every adverse observation. The evidence supports
+the loading, live deep and memory gains, without establishing uniform
+query improvements. No benchmark, power, heap or gate changes.

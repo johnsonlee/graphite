@@ -101,6 +101,49 @@ fn degree_states_keep_node_identity_order_counts_and_provenance() {
 }
 
 #[test]
+fn call_site_histogram_ticks_during_both_degree_passes() {
+    let clauses = parse(QUERY).unwrap();
+    let Clause::Match { patterns, .. } = &clauses[0] else {
+        unreachable!()
+    };
+    let Clause::Return {
+        items: Some(items), ..
+    } = &clauses[2]
+    else {
+        unreachable!()
+    };
+    let (shape, _, _) = FusedShape::detect_with(&clauses).unwrap();
+    // 1,536 distinct sources share a degree. The first tick boundary is
+    // inside WITH finalization, the second inside the single RETURN group.
+    for tick in [1024, 2048] {
+        let mut ex = Executor::new(vec![], true);
+        ex.cancel_at_tick = Some(tick);
+        let mut groups = DegreeGroups::build(
+            &ex,
+            shape.items.as_deref().unwrap(),
+            &shape,
+            patterns,
+            &[Row::new()],
+        )
+        .unwrap();
+        for id in 0..1536 {
+            let mut count = DeferredCount::default();
+            count.add(1);
+            groups.groups.insert(
+                NodeRef { source: 0, id },
+                DegreeGroup {
+                    graph: Value::str("graph"),
+                    count,
+                    provenance: Row::new(),
+                },
+            );
+        }
+        let result = groups.project(&ex, &Evaluator::new(&ex, &ex.params), items, None);
+        assert!(matches!(result, Err(CypherError::Cancelled)), "tick {tick}");
+    }
+}
+
+#[test]
 fn degree_finalization_retains_overflow_and_cancellation_boundaries() {
     let ex = Executor::new(vec![], true);
     let clauses = parse(QUERY).unwrap();
@@ -146,7 +189,7 @@ fn degree_finalization_retains_overflow_and_cancellation_boundaries() {
         panic!("return")
     };
     let histogram =
-        |ex: &Executor| make().project(ex, &Evaluator::new(ex, &ex.params), items, None, false);
+        |ex: &Executor| make().project(ex, &Evaluator::new(ex, &ex.params), items, None);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| histogram(&ex)));
     if cfg!(debug_assertions) {
         assert!(result.is_err());
@@ -274,6 +317,7 @@ fn native_multi_source_degree_histogram_matches_retained_streaming() {
                 .with_dialect(dialect)
             };
             for query in [
+                QUERY.to_owned(),
                 MAX_DEGREE.to_owned(),
                 MAX_DEGREE.replace("StringConstant", "Field"),
                 QUERY.replace("CallSite", "StringConstant"),

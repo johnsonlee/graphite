@@ -159,22 +159,19 @@ impl<'a> DegreeGroups<'a> {
         ev: &Evaluator,
         items: &[ReturnItem],
         order: Option<&[OrderItem]>,
-        poll_each: bool,
     ) -> CypherResult<(Vec<String>, Vec<Row>)> {
-        // Finish all counts and poll at the same positions as finish(), before
-        // RETURN planning or evaluation. Only provenance survives consume().
+        // Finish all counts before RETURN planning or evaluation.
         let mut finished = Vec::with_capacity(self.groups.len());
-        for (index, (node, group)) in self.groups.into_iter().enumerate() {
-            if poll_each {
-                ev.context().check_cancelled()?;
-            } else if index & 1023 == 0 {
-                ex.cancel.check()?;
-            }
+        // Poll every row in both passes through the evaluator. The executor
+        // applies its normal cancellation and deadline cadence to these ticks.
+        ex.cancel.check()?;
+        for (node, group) in self.groups {
+            ev.context().check_cancelled()?;
             let count = group.count.finish();
             let ids = group.provenance.into_values().next();
             finished.push((group.graph, node, count, ids));
         }
-        project_node_counts(ex, ev, self.columns, finished, poll_each, items, order)
+        project_node_counts(ex, ev, self.columns, finished, true, items, order)
     }
 
     pub(super) fn finish(self, ex: &Executor) -> CypherResult<(Vec<String>, Vec<Row>)> {
@@ -217,14 +214,14 @@ pub(super) fn try_projection(
     else {
         return Ok(None);
     };
-    let (g, d, maximum) = match items.as_slice() {
+    let (g, d, _path) = match items.as_slice() {
         [graph, degree, count] => {
             let (Expr::Variable(g), Expr::Variable(d), Expr::CountStar) =
                 (&graph.expr, &degree.expr, &count.expr)
             else {
                 return Ok(None);
             };
-            (g, d, false)
+            (g, d, "degree-histogram")
         }
         [graph, maximum] => {
             let (
@@ -244,7 +241,7 @@ pub(super) fn try_projection(
             if !name.eq_ignore_ascii_case("max") {
                 return Ok(None);
             }
-            (g, d, true)
+            (g, d, "degree-maximum")
         }
         _ => return Ok(None),
     };
@@ -275,15 +272,8 @@ pub(super) fn try_projection(
         &hop,
         &mut |row| groups.consume(ev, row),
     )?;
-    // Retain the original CallSite histogram polling cadence. All other
-    // projections replace generic grouping and must keep both per-row polls.
-    let poll_each = maximum || !DegreeGroups::compact_with(patterns);
-    let result = groups.project(ex, ev, items, next_order_by(rest), poll_each)?;
-    record_path!(if maximum {
-        "degree-maximum"
-    } else {
-        "degree-histogram"
-    });
+    let result = groups.project(ex, ev, items, next_order_by(rest))?;
+    record_path!(_path);
     Ok(Some(result))
 }
 
