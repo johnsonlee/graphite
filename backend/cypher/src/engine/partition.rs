@@ -58,6 +58,7 @@ use graphite_storage::{Edge, Graph};
 use indexmap::IndexMap;
 use rayon::prelude::*;
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 /// Hidden row key carrying how many matches a row stands for. Absent means one.
 pub const INTERNAL_WEIGHT_KEY: &str = "\u{0}graphite.weight";
@@ -980,35 +981,58 @@ impl PartitionPlan {
                 direction,
             } => {
                 record_path!("edge-slots");
+                let all_tags = |tags: &[u8]| tags.iter().copied().eq(0..TAG_COUNT as u8);
+                let entries = ex
+                    .edge_partitions
+                    .as_ref()
+                    .filter(|_| types.is_empty() && all_tags(tags_a) && all_tags(tags_b))
+                    .map(|index| index.entries(*direction, ex.sources.len()))
+                    .unwrap_or_default();
                 let swept: Vec<CypherResult<Vec<EdgeSlot>>> = ex
                     .sources
                     .par_iter()
-                    .map(|s| {
+                    .enumerate()
+                    .map(|(i, s)| {
+                        let entry = entries.get(i);
+                        if let Some(slots) = entry
+                            .and_then(OnceLock::get)
+                            .and_then(|cached| cached.for_graph(&s.graph))
+                        {
+                            // The sweep polls once per 1024 visited source IDs, including
+                            // duplicates. Keep those checkpoints and their work charges.
+                            let visits: usize =
+                                tags_a.iter().map(|&tag| s.graph.count_by_tag(tag)).sum();
+                            for _ in 0..visits / 1024 {
+                                ex.cancel.check()?;
+                            }
+                            return Ok(slots.to_vec());
+                        }
                         // Edges in the order the matcher meets them: its walk over the
                         // pattern's first node, then each node's edges in position order.
                         // Ascending type lists make that walk id order, so a slot's
                         // first edge is its smallest (id, position); a graph written
                         // out of id order pays for the walk itself, and the sweep ranks
                         // each node by it instead.
-                        let walk: Option<(Vec<u32>, Vec<u32>)> =
-                            if tags_a.iter().all(|&t| ascending(s.graph.ids_by_tag(t))) {
-                                None
-                            } else {
-                                let mut rank = vec![u32::MAX; s.graph.node_capacity()];
-                                let ids: Vec<u32> = MergedWalk::new(
-                                    tags_a.iter().map(|&t| (t, s.graph.ids_by_tag(t))),
-                                )
-                                .map(|(_, id)| id)
-                                .collect();
-                                for (i, &id) in ids.iter().enumerate() {
-                                    // A type index may name ids the graph does not hold (a
-                                    // hand-made or damaged index): they rank nowhere.
-                                    if let Some(slot) = rank.get_mut(id as usize) {
-                                        *slot = i as u32;
-                                    }
+                        let walk: Option<(Vec<u32>, Vec<u32>)> = if tags_a
+                            .iter()
+                            .all(|&t| s.graph.ids_by_tag_strictly_increasing(t))
+                        {
+                            None
+                        } else {
+                            let mut rank = vec![u32::MAX; s.graph.node_capacity()];
+                            let ids: Vec<u32> =
+                                MergedWalk::new(tags_a.iter().map(|&t| (t, s.graph.ids_by_tag(t))))
+                                    .map(|(_, id)| id)
+                                    .collect();
+                            for (i, &id) in ids.iter().enumerate() {
+                                // A type index may name ids the graph does not hold (a
+                                // hand-made or damaged index): they rank nowhere.
+                                if let Some(slot) = rank.get_mut(id as usize) {
+                                    *slot = i as u32;
                                 }
-                                Some((rank, ids))
-                            };
+                            }
+                            Some((rank, ids))
+                        };
                         let mut slots = sweep_edges(
                             ex,
                             &s.graph,
@@ -1022,6 +1046,14 @@ impl PartitionPlan {
                         if let Some((_, ids)) = &walk {
                             for slot in &mut slots {
                                 slot.first.0 = ids[slot.first.0 as usize];
+                            }
+                        }
+                        if let Some(entry) = entry {
+                            if entry.get().is_none() {
+                                let _ = entry.set(Arc::new(CompleteSweep {
+                                    graph: s.graph.clone(),
+                                    slots: slots.clone(),
+                                }));
                             }
                         }
                         Ok(slots)
@@ -1180,7 +1212,11 @@ impl PartitionPlan {
             (0..TAG_COUNT as u8).map(tag_columns).collect();
         // Per source: (first id, weight) per partition, keyed by (tag, column ids).
         let mut parts: Vec<Parts> = (0..ex.sources.len()).map(|_| IndexMap::new()).collect();
-        let mut paired = Vec::new();
+        enum LocalGroups {
+            Scalar(IndexMap<StrId, (u32, i64)>),
+            Pair(PairColumnGroups),
+        }
+        let mut local = Vec::new();
         let note = |source: usize, tag: u8, id: u32, parts: &mut Vec<Parts>| -> CypherResult<()> {
             let graph: &Graph = &ex.sources[source].graph;
             let masked = |mask: u8| -> CypherResult<Vec<StrId>> {
@@ -1251,12 +1287,9 @@ impl PartitionPlan {
                             &mut polled,
                         )? {
                             record_path!("scalar-columns");
-                            // Only distinct local string IDs enter the general partition map.
-                            parts[si].extend(
-                                counts
-                                    .into_iter()
-                                    .map(|(sid, part)| ((*tag, vec![sid], KeySet::Fixed), part)),
-                            );
+                            // A scalar key is nonempty, so it never joins
+                            // across sources. Keep the original ordered map.
+                            local.push((si, LocalGroups::Scalar(counts)));
                             continue;
                         }
                     }
@@ -1272,7 +1305,7 @@ impl PartitionPlan {
                             record_path!("pair-columns");
                             // Each pair has a nonempty key and cannot merge across sources.
                             // Keep its insertion order without rehashing into the general map.
-                            paired.push((si, counts));
+                            local.push((si, LocalGroups::Pair(counts)));
                             continue;
                         }
                     }
@@ -1352,13 +1385,13 @@ impl PartitionPlan {
         // A whole type, or a key set, met again in a later graph: the row it joined,
         // or `None` when the WHERE dropped it.
         let mut shared: HashMap<(u8, KeySet), Option<usize>> = HashMap::new();
-        let mut paired = paired.into_iter().peekable();
+        let mut local = local.into_iter().peekable();
         for (si, per_source) in parts.into_iter().enumerate() {
             let source = si as SourceIdx;
-            let pairs = paired.next_if(|(index, _)| *index == si);
-            // Every pair represents only this source. Share its singleton
+            let groups = local.next_if(|(index, _)| *index == si);
+            // Every local key represents only this source. Share its singleton
             // list until a later aggregation adds another id via Arc::make_mut.
-            let share_ids = ex.cross && pairs.is_some();
+            let share_ids = ex.cross && groups.is_some();
             let mut singleton = None;
             let mut partition_row = |id, weight| {
                 let mut row = Row::with_capacity(3);
@@ -1377,13 +1410,18 @@ impl PartitionPlan {
                 }
                 row
             };
-            // Pair scans have no WHERE and cover the entire source. Emit only
+            // Scalar and pair scans have no WHERE and cover the entire source. Emit only
             // after all scans so cancellation and scan errors keep their order.
-            if let Some((_, counts)) = pairs {
+            if let Some((_, counts)) = groups {
                 debug_assert!(per_source.is_empty() && self.where_clause.is_none());
-                for (id, weight) in counts.into_values() {
+                let emit = |(id, weight)| -> CypherResult<()> {
                     ex.tick()?;
                     out.push(partition_row(id, weight));
+                    Ok(())
+                };
+                match counts {
+                    LocalGroups::Scalar(counts) => counts.into_values().try_for_each(emit)?,
+                    LocalGroups::Pair(counts) => counts.into_values().try_for_each(emit)?,
                 }
                 continue;
             }
@@ -1709,8 +1747,70 @@ fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 // Edge partitions
 // ---------------------------------------------------------------------------
 
+/// At most one full edge partition per source and direction in a snapshot.
+/// The slots contain counts and representative positions, never query values.
+/// Concurrent first readers may race to publish a completed sweep. They never
+/// wait on each other or inherit another request's cancellation.
+#[derive(Default)]
+pub struct EdgePartitions {
+    outgoing: OnceLock<Box<[SweepEntry]>>,
+    incoming: OnceLock<Box<[SweepEntry]>>,
+}
+
+type SweepEntry = OnceLock<Arc<CompleteSweep>>;
+
+struct CompleteSweep {
+    graph: Arc<Graph>,
+    slots: Vec<EdgeSlot>,
+}
+
+impl CompleteSweep {
+    fn for_graph(&self, graph: &Arc<Graph>) -> Option<&[EdgeSlot]> {
+        Arc::ptr_eq(&self.graph, graph).then_some(&self.slots)
+    }
+}
+
+impl EdgePartitions {
+    /// Carry completed work at the same source position into a new catalog.
+    /// Only clone handles to identical graph instances. A late publication
+    /// in the old snapshot cannot populate the new one.
+    pub fn for_snapshot<'a>(&self, graphs: impl Iterator<Item = &'a Arc<Graph>> + Clone) -> Self {
+        let retain = |old: &OnceLock<Box<[SweepEntry]>>| {
+            let Some(entries) = old.get() else {
+                return OnceLock::new();
+            };
+            let slots: Box<[SweepEntry]> = graphs
+                .clone()
+                .enumerate()
+                .map(|(i, graph)| {
+                    entries
+                        .get(i)
+                        .and_then(OnceLock::get)
+                        .filter(|s| Arc::ptr_eq(&s.graph, graph))
+                        .map_or_else(OnceLock::new, |s| OnceLock::from(s.clone()))
+                })
+                .collect();
+            OnceLock::from(slots)
+        };
+        Self {
+            outgoing: retain(&self.outgoing),
+            incoming: retain(&self.incoming),
+        }
+    }
+
+    fn entries(&self, direction: Direction, sources: usize) -> &[SweepEntry] {
+        let index = match direction {
+            Direction::Outgoing => &self.outgoing,
+            Direction::Incoming => &self.incoming,
+            Direction::Both => return &[],
+        };
+        index.get_or_init(|| (0..sources).map(|_| OnceLock::new()).collect())
+    }
+}
+
 /// A non-empty slot of a graph's edge table: its count and the earliest
 /// (node, position) that opened it.
+#[derive(Clone)]
 struct EdgeSlot {
     /// Its index in the (source tag, label, target tag) table.
     slot: usize,
@@ -2625,6 +2725,161 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_edge_partitions_keep_rank_order_and_request_provenance() {
+        let Some((graph, directory)) = reversed_fixture() else {
+            return;
+        };
+        let index = Arc::new(EdgePartitions::default());
+        let query = "MATCH (a)-[r]->(b) RETURN labels(a), type(r), labels(b), count(*) AS c ORDER BY c DESC LIMIT 40";
+        let ids = [["a", "b"], ["c", "d"]];
+        let baseline =
+            ids.map(|pair| render(&executor(&graph, &pair).execute(query, None).unwrap()));
+        let gate = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for (pair, expected) in ids.iter().zip(&baseline) {
+                let ex = executor(&graph, pair).with_edge_partitions(index.clone());
+                let gate = &gate;
+                scope.spawn(move || {
+                    gate.wait();
+                    for _ in 0..2 {
+                        assert_eq!(&render(&ex.execute(query, None).unwrap()), expected);
+                    }
+                });
+            }
+        });
+        assert!(index
+            .outgoing
+            .get()
+            .unwrap()
+            .iter()
+            .all(|entry| entry.get().is_some()));
+        drop(index);
+        drop(graph);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn edge_partitions_keep_only_completed_sweeps_for_unchanged_graphs() {
+        let Some(graph) = fixture() else { return };
+        let other = fixture().unwrap();
+        let index = Arc::new(EdgePartitions::default());
+        let ex = executor(&graph, &["a", "b"]).with_edge_partitions(index.clone());
+        let queries = [
+            "MATCH (a)-[r]->(b) RETURN count(*) AS c",
+            "MATCH (a)<-[r]-(b) RETURN count(*) AS c",
+        ];
+        let empty = index.for_snapshot([&graph, &graph].into_iter());
+        for query in queries {
+            ex.execute(query, None).unwrap();
+        }
+        let next = Arc::new(index.for_snapshot([&graph, &other, &graph].into_iter()));
+        for dir in [Direction::Outgoing, Direction::Incoming] {
+            assert!(empty.entries(dir, 2).iter().all(|s| s.get().is_none()));
+            let entries = next.entries(dir, 3);
+            assert_eq!(entries.len(), 3);
+            assert!(Arc::ptr_eq(
+                entries[0].get().unwrap(),
+                index.entries(dir, 2)[0].get().unwrap()
+            ));
+            assert!(entries[1].get().is_none());
+            assert!(entries[2].get().is_none());
+        }
+        let shifted = next.for_snapshot([&other, &graph, &graph].into_iter());
+        let mut current = executor(&graph, &["a", "b", "c"]);
+        current.sources[1].graph = other;
+        for query in queries {
+            let baseline = render(&current.execute(query, None).unwrap());
+            let mut reused = executor(&graph, &["a", "b", "c"]).with_edge_partitions(next.clone());
+            reused.sources[1].graph = current.sources[1].graph.clone();
+            assert_eq!(render(&reused.execute(query, None).unwrap()), baseline);
+        }
+        for dir in [Direction::Outgoing, Direction::Incoming] {
+            assert!(next.entries(dir, 3).iter().all(|s| s.get().is_some()));
+            assert!(shifted.entries(dir, 3).iter().all(|s| s.get().is_none()));
+            let reordered =
+                next.for_snapshot([&current.sources[1].graph, &graph, &graph].into_iter());
+            let entries = reordered.entries(dir, 3);
+            assert!(entries[0].get().is_none() && entries[1].get().is_none());
+            assert!(entries[2].get().is_some());
+        }
+    }
+
+    #[test]
+    fn edge_partitions_reuse_only_complete_matching_sweeps() {
+        use crate::engine::CancelToken;
+        let Some(graph) = fixture() else { return };
+        let other = fixture().unwrap();
+        let index = Arc::new(EdgePartitions::default());
+        let run = |g: &Arc<Graph>, query: &str, budget| {
+            let token = CancelToken::child_with_limits(CancelToken::new(), 60_000, budget);
+            let q = executor(g, &["b", "a"])
+                .with_edge_partitions(index.clone())
+                .with_cancel(token.clone());
+            let result = q.execute(query, None);
+            let consumed = token
+                .work
+                .as_ref()
+                .unwrap()
+                .consumed
+                .load(std::sync::atomic::Ordering::Relaxed);
+            (result, consumed)
+        };
+        let count = "MATCH (a)-[r]->(b) RETURN count(*) AS c";
+        let hist = "MATCH (a)-[r]->(b) RETURN labels(a),type(r),labels(b),count(*) AS c ORDER BY c DESC LIMIT 40";
+        let (failed, _) = run(&graph, count, 0);
+        assert!(matches!(failed, Err(crate::CypherError::BudgetExceeded(0))));
+        let (cold, work) = run(&graph, count, u64::MAX);
+        let cold = cold.unwrap();
+        assert!(work > 1);
+        assert!(index
+            .outgoing
+            .get()
+            .unwrap()
+            .iter()
+            .all(|s| s.get().is_some()));
+        let (warm, charged) = run(&graph, count, u64::MAX);
+        assert_eq!(render(&cold), render(&warm.unwrap()));
+        assert_eq!(work, charged);
+        assert!(matches!(
+            run(&graph, count, work - 1).0,
+            Err(crate::CypherError::BudgetExceeded(_))
+        ));
+        for query in [
+            hist,
+            "MATCH (a)<-[r]-(b) RETURN type(r),count(*) AS c",
+            "MATCH (a)-[r:ASSIGN]->(b) RETURN count(*) AS c",
+            "MATCH (a:CallSite)-[r]->(b) RETURN count(*) AS c",
+        ] {
+            let expected = executor(&graph, &["b", "a"]).execute(query, None).unwrap();
+            assert_eq!(
+                render(&run(&graph, query, u64::MAX).0.unwrap()),
+                render(&expected),
+                "{query}"
+            );
+        }
+        assert!(index
+            .incoming
+            .get()
+            .unwrap()
+            .iter()
+            .all(|s| s.get().is_some()));
+        assert!(index.outgoing.get().unwrap()[0]
+            .get()
+            .unwrap()
+            .for_graph(&other)
+            .is_none());
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        let q = executor(&graph, &["b", "a"])
+            .with_edge_partitions(index)
+            .with_cancel(cancelled);
+        assert!(matches!(
+            q.execute(hist, None),
+            Err(crate::CypherError::Cancelled)
+        ));
+    }
+
+    #[test]
     fn shifted_target_tags_preserve_hop_representatives_counts_and_provenance() {
         use graphite_storage::node::{TAG_COUNT, TAG_STRING_CONSTANT};
         let dir = std::env::temp_dir().join(format!(
@@ -3147,47 +3402,88 @@ mod tests {
             .is_none());
             assert_eq!(polled, 7);
         }
+        // A scalar ID is local to its source, just like a pair. Keep the
+        // first physical representative and detach only a modified row.
+        let scalar =
+            "MATCH (n:LocalVariable) RETURN n.name AS c, count(*) AS k ORDER BY k DESC, c LIMIT 20";
+        let scalar_clauses = crate::parser::parse(scalar).unwrap();
+        let (scalar_plan, _) = PartitionPlan::build(&ex, &scalar_clauses).unwrap();
+        let mut scalar_rows = scalar_plan
+            .rows(&ex, &Evaluator::new(&ex, &ex.params))
+            .unwrap();
+        assert_eq!(scalar_rows.len(), 4);
+        for (source, pair) in scalar_rows.as_chunks::<2>().0.iter().enumerate() {
+            for (row, (id, weight)) in pair.iter().zip([(0, 3), (1, 1)]) {
+                assert!(
+                    matches!(row.get("n"), Some(Value::Node(node)) if node.id == id && node.source as usize == source)
+                );
+                assert_eq!(row_weight(row), weight);
+                assert_eq!(
+                    QueryResult::graph_ids(row),
+                    [ex.sources[source].id.as_ref()]
+                );
+            }
+            assert!(Arc::ptr_eq(provenance(&pair[0]), provenance(&pair[1])));
+        }
+        assert!(!Arc::ptr_eq(
+            provenance(&scalar_rows[0]),
+            provenance(&scalar_rows[2])
+        ));
+        add_provenance_id(&mut scalar_rows[0], "b".into());
+        assert_eq!(QueryResult::graph_ids(&scalar_rows[0]), ["a", "b"]);
+        assert_eq!(QueryResult::graph_ids(&scalar_rows[1]), ["a"]);
+        let result = ex.execute(scalar, None).unwrap();
+        assert_eq!(result.columns, ["c", "k"]);
+        assert_eq!(result.rows.len(), 2);
+        for (row, (name, n)) in result.rows.iter().zip([("z", 6), ("a", 2)]) {
+            assert_eq!(row["c"].as_str(), Some(name));
+            assert!(matches!(row["k"], Value::Int(k) if k == n));
+            assert_eq!(QueryResult::graph_ids(row), ["a", "b"]);
+        }
         // This fixture has no optional declared types; including that absent
         // key partition forces the pre-existing generic tuple sweep.
         // Compare identical partition rows and work charges, not the
         // unpartitioned executor's intentionally different per-node boundary.
-        for limit in [1, 3, 100] {
-            let parent = || {
-                crate::engine::CancelToken::child_with_limits(
-                    crate::engine::CancelToken::new(),
-                    60_000,
-                    limit,
-                )
-            };
-            let left_parent = parent();
-            let right_parent = parent();
-            let fast = executor(&graph, &["a", "b"]).with_cancel(left_parent.clone());
-            let slow = executor(&graph, &["a", "b"]).with_cancel(right_parent.clone());
-            let (mut generic, _) = PartitionPlan::build(&slow, &clauses).unwrap();
-            let Strategy::Columns(mask) = strategy else {
-                panic!("expected raw columns")
-            };
-            for strategies in &mut generic.strategies {
-                strategies[TAG_LOCAL_VARIABLE as usize] = Strategy::DeclaredKeys(mask);
+        for (plan, clauses) in [(&plan, &clauses), (&scalar_plan, &scalar_clauses)] {
+            let strategy = plan.strategies[0][TAG_LOCAL_VARIABLE as usize];
+            for limit in [1, 3, 100] {
+                let parent = || {
+                    crate::engine::CancelToken::child_with_limits(
+                        crate::engine::CancelToken::new(),
+                        60_000,
+                        limit,
+                    )
+                };
+                let left_parent = parent();
+                let right_parent = parent();
+                let fast = executor(&graph, &["a", "b"]).with_cancel(left_parent.clone());
+                let slow = executor(&graph, &["a", "b"]).with_cancel(right_parent.clone());
+                let (mut generic, _) = PartitionPlan::build(&slow, clauses).unwrap();
+                let Strategy::Columns(mask) = strategy else {
+                    panic!("expected raw columns")
+                };
+                for strategies in &mut generic.strategies {
+                    strategies[TAG_LOCAL_VARIABLE as usize] = Strategy::DeclaredKeys(mask);
+                }
+                let actual = plan.rows(&fast, &Evaluator::new(&fast, &fast.params));
+                let expected = generic.rows(&slow, &Evaluator::new(&slow, &slow.params));
+                assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
+                assert_eq!(
+                    left_parent
+                        .work
+                        .as_ref()
+                        .unwrap()
+                        .consumed
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                    right_parent
+                        .work
+                        .as_ref()
+                        .unwrap()
+                        .consumed
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                );
+                assert_eq!(actual.is_ok(), limit == 100);
             }
-            let actual = plan.rows(&fast, &Evaluator::new(&fast, &fast.params));
-            let expected = generic.rows(&slow, &Evaluator::new(&slow, &slow.params));
-            assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
-            assert_eq!(
-                left_parent
-                    .work
-                    .as_ref()
-                    .unwrap()
-                    .consumed
-                    .load(std::sync::atomic::Ordering::Relaxed),
-                right_parent
-                    .work
-                    .as_ref()
-                    .unwrap()
-                    .consumed
-                    .load(std::sync::atomic::Ordering::Relaxed)
-            );
-            assert_eq!(actual.is_ok(), limit == 100);
         }
         let cancelled = crate::engine::CancelToken::new();
         cancelled.cancel();

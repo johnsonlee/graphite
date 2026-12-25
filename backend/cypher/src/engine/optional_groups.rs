@@ -266,7 +266,8 @@ impl<'a> CompactGroups<'a> {
             finished.push((group.graph, node, count, ids));
         }
         ex.cancel.check()?;
-        let (columns, rows) = project_node_counts(ex, ev, self.columns, finished, items, order)?;
+        let (columns, rows) =
+            project_node_counts(ex, ev, self.columns, finished, false, items, order)?;
         Ok(Output {
             columns,
             rows,

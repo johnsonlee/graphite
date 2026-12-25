@@ -308,7 +308,7 @@ fn validated_call_site_property_counts(
     if graph.count_by_tag(TAG_CALL_SITE_NODE) == 0 {
         return Ok(Some(IndexMap::new()));
     }
-    let Some(index) = graph.validated_ordered_call_site(field, || ex.cancel.check())? else {
+    let Some(index) = ex.ordered_call_site_index(graph, field)? else {
         return Ok(None);
     };
     let Some(groups) = index.property_values(field, false) else {
