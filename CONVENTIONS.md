@@ -36,10 +36,13 @@
 - Every PR must pass `benchmark-regression-gate` for correctness, complete execution and OOM checks.
 - GitHub-hosted runners do not enforce performance thresholds. Their timing observations are report-only.
 - Use the Rust controller in `benchmark/`: frontend build/save runs on its native technology stack (JMH for JVM), and production Rust servers run the real64 load/query workload.
-- Run product merge-base/head revisions on the same runner with matching source fixtures and fixed settings. JAR workloads use 4 GiB maximum heap; APK workloads use 8 GiB. Never retry an OOM with a larger heap.
+- The hosted `benchmark-base-head` job compares the product merge base and exact PR head. Documentation-only PRs still run this check.
+- For changes affecting construction, loading or query execution, run the [two required performance comparisons](AGENTS.md#performance-regression-tradeoffs) separately from hosted CI on a controlled local runner. Pin the upstream `main` tip and the previous stable release. If the PR head lacks that tip, merge it into a temporary local copy of the branch before measuring. Record the original head and the tested merge SHA. Use the same candidate for both comparisons.
+- Within each series, run all revisions on the same runner with matching source fixtures and fixed settings. JAR workloads use 4 GiB maximum heap; APK workloads use 8 GiB. Never retry an OOM with a larger heap.
 - Build the benchmark controller and shared frontend validation harness from the trusted target base tip. Intentional semantic changes need exact reviewed expectations landed there before the feature run.
 - Whole Tika, Hive and Kotlin compiler JARs must complete JMH build/save/readback under 4 GiB in addition to the 64-shard workload; single-graph durations are correctness diagnostics only.
 - Keep one benchmark report comment per PR and update it for new commits. Include exact source revisions, correctness/OOM outcomes, base/head values, absolute changes before percentages, sampling methods, measurement boundaries, and links to raw evidence.
+- Put the local performance results in the PR description alongside a link to the hosted report. For each affected workload, give the candidate, `main` and stable SHAs, release tag, values, separate absolute deltas and links to raw evidence. If a release cannot read a newer format, compare all three on shared real inputs where possible and identify the unsupported workload separately. Keep its acceptance open.
 - Missing, failed or incomparable measurements must remain explicit; do not turn them into zero values or performance PASS results.
 - Existing historical reports and experiment records remain historical evidence with their original limitations. A report-only hosted timing improvement is not formal performance acceptance.
 - See `benchmark/README.md` for the fixed workload, measurement protocol and execution commands.
