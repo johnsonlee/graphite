@@ -10,6 +10,9 @@ use std::{
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Pins {
     pub head: String,
+    // Missing on older immutable reports. Never infer ancestry from candidate == head.
+    #[serde(rename = "mergeBase", default)]
+    pub merge_base: Option<String>,
     pub candidate: String,
     pub main: String,
     pub stable: String,
@@ -160,11 +163,16 @@ fn fetch_missing(root: &Path, sha: &str) -> Result<()> {
     Ok(())
 }
 
-fn candidate(root: &Path, main: &str, head: &str) -> Result<(String, String)> {
+fn candidate(
+    root: &Path,
+    main: &str,
+    head: &str,
+    formal: bool,
+) -> Result<(String, String, String)> {
     let base = output(git(root).args(["merge-base", main, head]))?;
-    if base == main {
+    if !formal || base == main {
         let tree = output(git(root).args(["rev-parse", &format!("{head}^{{tree}}")]))?;
-        return Ok((head.to_owned(), tree));
+        return Ok((head.to_owned(), tree, base));
     }
     // An unreferenced temporary merge, reproducible for these two source commits.
     // merge-tree fails on conflicts and leaves HEAD, index and worktree alone.
@@ -188,7 +196,7 @@ fn candidate(root: &Path, main: &str, head: &str) -> Result<(String, String)> {
         "-m",
         "Temporary Graphite benchmark integration",
     ]))?;
-    Ok((sha, tree))
+    Ok((sha, tree, base))
 }
 
 pub(super) fn pin(formal: bool) -> Result<Pins> {
@@ -197,13 +205,10 @@ pub(super) fn pin(formal: bool) -> Result<Pins> {
     let (main, stable, tag) = refs()?;
     fetch_missing(root, &main)?;
     fetch_missing(root, &stable)?;
-    let (candidate, tree) = if formal {
-        candidate(root, &main, &head)?
-    } else {
-        (head.clone(), tree(&head)?)
-    };
+    let (candidate, tree, merge_base) = candidate(root, &main, &head, formal)?;
     Ok(Pins {
         head,
+        merge_base: Some(merge_base),
         candidate,
         main,
         stable,
@@ -212,14 +217,35 @@ pub(super) fn pin(formal: bool) -> Result<Pins> {
     })
 }
 
-pub(super) fn still_current(p: &Pins) -> Result<()> {
-    let (main, stable, tag) = refs()?;
-    let head = output(git(Path::new(".")).args(["rev-parse", "--verify", "HEAD^{commit}"]))?;
-    ensure!(
-        p.head == head && p.main == main && p.stable == stable && p.tag == tag,
-        "HEAD, upstream main or published stable changed during the run"
-    );
-    Ok(())
+fn changes(p: &Pins, head: &str, main: &str, stable: &str, tag: &str) -> Value {
+    serde_json::json!({
+        "changed":head!=p.head || main!=p.main || stable!=p.stable || tag!=p.tag,
+        "head":head, "main":main, "stable":stable, "tag":tag
+    })
+}
+
+// The inputs came from pinned Git objects. Moving names affect freshness,
+// never the completeness of measurements made on those objects.
+pub(super) fn observe(p: &Pins) -> Value {
+    let current = || -> Result<Value> {
+        let (main, stable, tag) = refs()?;
+        let head = output(git(Path::new(".")).args(["rev-parse", "--verify", "HEAD^{commit}"]))?;
+        Ok(changes(p, &head, &main, &stable, &tag))
+    };
+    current().unwrap_or_else(
+        |error| serde_json::json!({"changed":null,"unavailable":format!("{error:#}")}),
+    )
+}
+
+pub(super) fn main_still_at(tip: &str) -> Result<bool> {
+    Ok(output(Command::new("gh").args([
+        "api",
+        "--hostname",
+        "github.com",
+        "repos/johnsonlee/graphite/git/ref/heads/main",
+        "--jq",
+        ".object.sha",
+    ]))? == tip)
 }
 
 fn gate_passed(pr: &Value, head: &str) -> bool {
@@ -352,8 +378,38 @@ mod tests {
     }
 
     #[test]
+    fn end_of_series_observation_labels_drift_without_repinning() {
+        let pins = Pins {
+            head: "head".into(),
+            candidate: "head".into(),
+            main: "main".into(),
+            merge_base: Some("main".into()),
+            stable: "stable".into(),
+            tag: "v2".into(),
+            tree: "tree".into(),
+        };
+        assert_eq!(
+            changes(&pins, "head", "main", "stable", "v2")["changed"],
+            false
+        );
+        for (h, m, s, t) in [
+            ("new", "main", "stable", "v2"),
+            ("head", "new", "stable", "v2"),
+            ("head", "main", "new", "v3"),
+        ] {
+            assert_eq!(
+                changes(&pins, h, m, s, t),
+                json!({"changed":true,"head":h,"main":m,"stable":s,"tag":t})
+            );
+        }
+        assert_eq!(pins.candidate, "head");
+        assert_eq!(pins.main, "main");
+    }
+
+    #[test]
     fn promotion_requires_matching_tree_parents_pr_and_exact_head_gate() {
         let old = Pins {
+            merge_base: None,
             head: "1".repeat(40),
             candidate: "2".repeat(40),
             main: "3".repeat(40),
@@ -421,10 +477,15 @@ mod tests {
         let main = commit("shared", "updated");
         run(&["checkout", "-b", "feature", &base]);
         let head = commit("feature", "added");
-        assert_eq!(candidate(root, &base, &head).unwrap().0, head);
+        assert_eq!(candidate(root, &base, &head, true).unwrap().0, head);
         fs::write(root.join("shared"), "uncommitted").unwrap();
-        let merged = candidate(root, &main, &head).unwrap();
-        assert_eq!(merged, candidate(root, &main, &head).unwrap());
+        let daily = candidate(root, &main, &head, false).unwrap();
+        assert_eq!(daily.0, head);
+        assert_eq!(daily.2, base);
+        let merged = candidate(root, &main, &head, true).unwrap();
+        assert_eq!(merged.2, base);
+        assert_ne!(merged.0, head);
+        assert_eq!(merged, candidate(root, &main, &head, true).unwrap());
         assert_eq!(run(&["show", &format!("{}:shared", merged.0)]), "updated");
         assert_eq!(run(&["show", &format!("{}:feature", merged.0)]), "added");
         assert_eq!(run(&["rev-parse", "HEAD"]), head);
@@ -433,6 +494,6 @@ mod tests {
             "uncommitted"
         );
         let conflicting = commit("shared", "incompatible");
-        assert!(candidate(root, &main, &conflicting).is_err());
+        assert!(candidate(root, &main, &conflicting, true).is_err());
     }
 }

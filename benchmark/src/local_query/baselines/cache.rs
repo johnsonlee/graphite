@@ -168,13 +168,15 @@ fn commit(
     path: &Path,
     before: Option<Vec<u8>>,
     index: &Index,
-    check: impl FnOnce() -> Result<()>,
-) -> Result<()> {
+    check: impl FnOnce() -> bool,
+) -> Result<bool> {
     let parent = path.parent().context("Missing index directory")?;
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     serde_json::to_writer_pretty(&mut temp, index)?;
     temp.as_file().sync_all()?;
-    check()?;
+    if !check() {
+        return Ok(false);
+    }
     ensure!(
         !crate::process::is_cancelled(),
         "Cancelled before publishing"
@@ -182,7 +184,7 @@ fn commit(
     ensure!(snapshot(path)? == before, "Local baseline index changed");
     temp.persist(path)?;
     File::open(parent)?.sync_all()?;
-    Ok(())
+    Ok(true)
 }
 
 fn verify_product(builds: &Path, product: &Product, revision: &str) -> Result<()> {
@@ -303,52 +305,69 @@ fn decode_index(before: Option<&[u8]>, dir: &Path) -> Result<Index> {
     }
 }
 
+fn mark_ancestry(comparison: &mut Value, pins: &Pins) {
+    let behind = pins.merge_base.as_ref().map(|base| base != &pins.main);
+    comparison["behindMain"] = json!(behind);
+    if behind == Some(true) {
+        comparison["attribution"] =
+            json!("HEAD lacks upstream commits. This delta includes changes since the merge base.");
+    }
+}
+
 pub(super) fn finish(root: &Path, dir: &Path, builds: &Path, report: &mut Report) -> Result<()> {
     let path = root.join(format!("{}.json", report.identity));
     let before = snapshot(&path)?;
     let mut index = decode_index(before.as_deref(), dir)?;
-    let update = if report.formal {
-        // A formal result never consumes a cache entry, even for identical pins.
+    if report.formal {
+        // Stage the versions actually measured. Later readers check the exact
+        // revisions and cannot substitute these samples for moved references.
         write_json(&dir.join("report.json"), &json!(report))?;
         index.stage(Entry::record(dir)?, report);
-        true
-    } else {
-        let identity = report.identity.clone();
-        let mut evidence = Evidence {
-            root,
-            identity: &identity,
-            verified: BTreeMap::new(),
-        };
-        let promoted =
-            reconcile(&mut evidence, builds, &mut index, report).unwrap_or_else(|error| {
-                eprintln!("Cannot verify promotion, keeping previous references: {error:#}");
-                false
-            });
-        for (role, reference) in [(Main, index.main.as_ref()), (Stable, index.stable.as_ref())] {
-            let comparison =
-                screen(&mut evidence, builds, reference, report, role).unwrap_or_else(|error| {
-                    eprintln!("{role:?} screening unavailable: {error:#}");
-                    json!({"cache":{"status":"miss","reason":format!("{error:#}")},"paired":false})
-                });
-            report.comparisons.insert(role, comparison);
-        }
-        write_json(&dir.join("report.json"), &json!(report))?;
-        ensure!(
-            report
-                .comparisons
-                .values()
-                .all(|row| row["cache"]["status"] != "oracle-mismatch"),
-            "Complete typed responses differ from cached baseline"
-        );
-        promoted
-    };
-    if update {
-        commit(&path, before, &index, || {
-            source::still_current(&report.pins)
-        })?;
-    } else {
-        source::still_current(&report.pins)?;
+        commit(&path, before, &index, || true)?;
+        return Ok(());
     }
+
+    let identity = report.identity.clone();
+    let mut evidence = Evidence {
+        root,
+        identity: &identity,
+        verified: BTreeMap::new(),
+    };
+    let promoted = reconcile(&mut evidence, builds, &mut index, report).unwrap_or_else(|error| {
+        eprintln!("Cannot verify promotion, keeping previous references: {error:#}");
+        false
+    });
+    if promoted
+        && !commit(&path, before.clone(), &index, || {
+            source::main_still_at(&report.pins.main).unwrap_or_else(|error| {
+                eprintln!("Cannot verify main immediately before promotion: {error:#}");
+                false
+            })
+        })?
+    {
+        index = decode_index(before.as_deref(), dir)?;
+        report.observed_refs["promotionSkipped"] =
+            json!("Current merge tip could not be confirmed");
+    }
+    for (role, reference) in [(Main, index.main.as_ref()), (Stable, index.stable.as_ref())] {
+        let mut comparison =
+            screen(&mut evidence, builds, reference, report, role).unwrap_or_else(|error| {
+                eprintln!("{role:?} screening unavailable: {error:#}");
+                json!({"cache":{"status":"miss","reason":format!("{error:#}")},"paired":false})
+            });
+        if role == Main {
+            mark_ancestry(&mut comparison, &report.pins);
+        }
+        report.comparisons.insert(role, comparison);
+    }
+    write_json(&dir.join("report.json"), &json!(report))?;
+    ensure!(
+        report
+            .comparisons
+            .values()
+            .all(|row| row["cache"]["status"] != "oracle-mismatch"),
+        "Complete typed responses differ from cached baseline"
+    );
     Ok(())
 }
 
@@ -358,7 +377,9 @@ mod tests {
 
     fn series() -> Report {
         let mut report = Report {
+            observed_refs: Value::Null,
             pins: Pins {
+                merge_base: Some("old".into()),
                 head: "pr".into(),
                 candidate: "integration".into(),
                 tree: "tree".into(),
@@ -528,11 +549,47 @@ mod tests {
             },
             &series(),
         );
-        commit(&path, before, &index, || Ok(()))?;
+        commit(&path, before, &index, || true)?;
         assert_eq!(
             decode_index(snapshot(&path)?.as_deref(), root.path())?,
             index
         );
+        Ok(())
+    }
+
+    #[test]
+    fn stale_formal_measurements_remain_pinned_and_behind_screenings_warn() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("runs/run-stale");
+        fs::create_dir_all(&dir)?;
+        let mut measured = series();
+        measured.observed_refs =
+            json!({"changed":true,"head":"later","main":"new","stable":"next","tag":"v2"});
+        finish(temp.path(), &dir, temp.path(), &mut measured)?;
+        let saved = read(&dir.join("report.json"))?;
+        assert_eq!(saved["observedRefs"]["main"], "new");
+        assert_eq!(saved["pins"]["main"], "old");
+        assert!(!dir.join("failure.json").exists());
+        let mut daily = series();
+        daily.formal = false;
+        daily.pins.merge_base = Some("ancestor".into());
+        daily.pins.main = "new".into();
+        daily.pins.stable = "next".into();
+        daily.observed_refs = json!({"changed":true,"head":"later"});
+        let screen = temp.path().join("runs/run-daily");
+        fs::create_dir(&screen)?;
+        finish(temp.path(), &screen, temp.path(), &mut daily)?;
+        let saved = read(&screen.join("report.json"))?;
+        assert_eq!(
+            saved["comparisons"]["main"]["cache"]["reason"],
+            "Baseline revision changed"
+        );
+        assert_eq!(saved["comparisons"]["main"]["behindMain"], true);
+        assert!(saved["comparisons"]["main"]["attribution"]
+            .as_str()
+            .unwrap()
+            .contains("merge base"));
+        assert!(saved["comparisons"]["stable"].get("behindMain").is_none());
         Ok(())
     }
 
@@ -543,15 +600,12 @@ mod tests {
         let guard = lock(root.path())?;
         assert!(lock(root.path()).is_err());
         let index = Index::default();
-        commit(&path, None, &index, || Ok(()))?;
+        commit(&path, None, &index, || true)?;
         let previous = snapshot(&path)?;
-        assert!(commit(&path, previous.clone(), &index, || anyhow::bail!(
-            "moved main"
-        ))
-        .is_err());
+        assert!(!commit(&path, previous.clone(), &index, || false)?);
         assert_eq!(snapshot(&path)?, previous);
         fs::write(&path, b"newer")?;
-        assert!(commit(&path, previous, &index, || Ok(())).is_err());
+        assert!(commit(&path, previous, &index, || true).is_err());
         assert_eq!(fs::read(&path)?, b"newer");
         drop(guard);
         lock(root.path())?;

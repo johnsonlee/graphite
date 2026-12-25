@@ -88,6 +88,8 @@ struct Product {
 #[serde(rename_all = "camelCase")]
 struct Report {
     pins: Pins,
+    #[serde(default)]
+    observed_refs: Value,
     formal: bool,
     performance_acceptance: bool,
     identity: String,
@@ -175,9 +177,9 @@ fn collect(
         &json!({"pins":pins, "products":products,
         "settings":settings, "schedule":plan, "formal":args.formal, "performanceAcceptance":false}),
     )?;
-    source::still_current(&pins)?;
     let mut report = Report {
         pins,
+        observed_refs: Value::Null,
         formal: args.formal,
         performance_acceptance: false,
         identity: String::new(),
@@ -262,6 +264,13 @@ pub fn run(args: &Args) -> Result<()> {
         let builds = root.join("builds").join(digest(&environment)?);
         fs::create_dir_all(&builds)?;
         let mut report = collect(args, &dir, &builds, pins, &environment)?;
+        report.observed_refs = source::observe(&report.pins);
+        if report.observed_refs["changed"] != false {
+            eprintln!(
+                "Check reference freshness against the original pins: {}",
+                report.observed_refs
+            );
+        }
         cache::finish(&root, &dir, &builds, &mut report)?;
         for (role, comparison) in &report.comparisons {
             if report.formal {

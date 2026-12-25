@@ -138,8 +138,10 @@ series. Use an unchanged corpus with its original provenance. Keep the condition
 description accurate. Host and toolchain checks cannot rule out competing work,
 power changes or a sleep during the series. Keep such evidence separate.
 
-The command pins upstream main and the most recently published non-draft,
-non-prerelease tag on GitHub. It runs main's locked release `local-query` harness
+The command pins upstream main and the stable release with the latest GitHub
+`publishedAt` timestamp at the start of the run. Exclude drafts and prereleases.
+Publication order includes maintenance releases from older branches regardless of
+version number or ancestry. The runner uses main's locked release `local-query` harness
 in measure mode on fresh servers. All products build from archived trees with
 private target directories, the host target and default features. Verified executable
 bytes may be reused. In formal mode a divergent HEAD gets a temporary merge with
@@ -161,7 +163,13 @@ The range describes observed variation. Individual first-use times are separate
 from warm requests. Report pressure CPU, launch and query process peaks separately.
 Different isolated task sets leave affected comparisons unavailable.
 
-Daily results are unpaired. Reuse requires matching revisions, verified binaries,
+The report keeps the original pins and records the refs observed at completion
+in `observedRefs`. A moved ref leaves the pinned results intact. Review their
+freshness before relying on them. Daily results are unpaired. Check
+`pins.mergeBase` and `comparisons.main.behindMain` before attributing changes to a
+branch. When HEAD lacks upstream commits, its delta includes those differences.
+
+Reuse requires matching revisions, verified binaries,
 controller, toolchain, host, conditions, workload, protocol and sealed input files.
 A miss stays visible. A typed response mismatch fails the run. On the first matching
 daily run after a merge, the runner automatically checks GitHub's merged PR, exact
