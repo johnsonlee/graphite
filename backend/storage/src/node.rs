@@ -377,27 +377,34 @@ pub fn read_call_site_strings(data: &[u8], record_pos: usize) -> CallSiteStrings
 /// Counts retain Node::read's negative-as-zero behavior. No parameter/argument
 /// vectors are constructed; invalid or other-kind records keep the caller's fallback.
 pub fn read_call_site_scalar_strings(data: &[u8], record_pos: usize) -> Option<CallSiteStrings> {
-    fn ids(c: &mut Cursor<'_>) -> Option<()> {
-        let count = c.i32().ok()?.max(0) as usize;
-        c.skip(count.checked_mul(4)?).ok()
+    use crate::io::read_i32_at;
+
+    // Each method begins with class, name and parameter count. Check that
+    // fixed part together, then skip the parameters and the return type.
+    fn method(data: &[u8]) -> Option<(StrId, StrId, &[u8])> {
+        let (head, rest) = data.split_first_chunk::<12>()?;
+        let count = read_i32_at(head, 8).max(0) as usize;
+        let bytes = count.checked_mul(4)?.checked_add(4)?;
+        Some((
+            read_i32_at(head, 0) as StrId,
+            read_i32_at(head, 4) as StrId,
+            rest.get(bytes..)?,
+        ))
     }
-    fn method(c: &mut Cursor<'_>) -> Option<(StrId, StrId)> {
-        let class = c.u32().ok()?;
-        let name = c.u32().ok()?;
-        ids(c)?;
-        c.u32().ok()?; // return type
-        Some((class, name))
-    }
-    let mut c = Cursor::new(data.get(record_pos..)?);
-    c.u32().ok()?; // Like Node::read, do not require header id == lookup id.
-    if c.u8().ok()? != TAG_CALL_SITE_NODE {
+
+    let (header, body) = data
+        .get(record_pos..)?
+        .split_first_chunk::<NODE_HEADER_BYTES>()?;
+    // Like Node::read, do not require header id == lookup id.
+    if header[4] != TAG_CALL_SITE_NODE {
         return None;
     }
-    let (caller_class, caller_name) = method(&mut c)?;
-    let (callee_class, callee_name) = method(&mut c)?;
-    c.i32().ok()?; // line
-    c.i32().ok()?; // receiver
-    ids(&mut c)?;
+    let (caller_class, caller_name, rest) = method(body)?;
+    let (callee_class, callee_name, rest) = method(rest)?;
+    // Line, receiver, argument count and all argument IDs are required.
+    let (tail, arguments) = rest.split_first_chunk::<12>()?;
+    let count = read_i32_at(tail, 8).max(0) as usize;
+    arguments.get(..count.checked_mul(4)?)?;
     Some(CallSiteStrings {
         caller_class,
         caller_name,

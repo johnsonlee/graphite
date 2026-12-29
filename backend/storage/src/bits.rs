@@ -85,6 +85,19 @@ impl<'a> BitReader<'a> {
 
     #[inline]
     pub fn read_gamma(&mut self) -> u64 {
+        // A gamma code has k zeroes followed by the k+1 bits of value+1.
+        // Decode both parts from one word when the entire code fits.
+        let byte = (self.pos >> 3) as usize;
+        if let Some(bytes) = self.data.get(byte..byte + 8) {
+            let shift = (self.pos & 7) as u32;
+            let word = u64::from_be_bytes(bytes.try_into().unwrap()) << shift;
+            let width = 2 * word.leading_zeros() + 1;
+            if width + shift <= 64 {
+                self.pos += u64::from(width);
+                return (word >> (64 - width)) - 1;
+            }
+        }
+
         let msb = self.read_unary() as u32;
         ((1u64 << msb) | self.read_int(msb)) - 1
     }
@@ -176,6 +189,47 @@ mod tests {
                 self.int(x1 - left, h * k + k - 1);
             } else {
                 self.int(x1, h * k + k);
+            }
+        }
+    }
+
+    #[test]
+    fn gamma_preserves_value_and_next_position_for_every_prefix_and_alignment() {
+        for alignment in 0..8 {
+            for prefix in 0..64 {
+                let leading = 1u64 << prefix;
+                for tail in [0, (leading - 1) & 0xaaaa_aaaa_aaaa_aaaa, leading - 1] {
+                    let expected = (leading | tail) - 1;
+                    let mut w = W::new();
+                    w.int(0xff, alignment);
+                    w.gamma(expected);
+                    let next = w.nbits as u64;
+                    w.int(0xb5, 8);
+                    w.int(u64::MAX, 64);
+                    let mut r = BitReader::new(&w.bytes, u64::from(alignment));
+                    assert_eq!(r.read_gamma(), expected);
+                    assert_eq!(r.position(), next);
+                    assert_eq!(r.read_int(8), 0xb5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gamma_at_end_preserves_unary_and_zero_padded_payload() {
+        for byte in 1..=255u8 {
+            for start in 0..=9 {
+                let bytes = [byte];
+                if start < 8 && byte << start == 0 {
+                    // An unterminated unary run can exceed the integer width.
+                    continue;
+                }
+                let mut reference = BitReader::new(&bytes, start);
+                let prefix = reference.read_unary() as u32;
+                let value = ((1u64 << prefix) | reference.read_int(prefix)) - 1;
+                let mut actual = BitReader::new(&bytes, start);
+                assert_eq!(actual.read_gamma(), value);
+                assert_eq!(actual.position(), reference.position());
             }
         }
     }

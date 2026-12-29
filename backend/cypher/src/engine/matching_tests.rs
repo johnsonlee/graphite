@@ -562,3 +562,92 @@ fn singleton_provenance_preserves_work_and_parent_cancellation() {
     }
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn seeded_matches_transfer_a_terminal_path_and_continue_remaining_patterns() {
+    use crate::ast::Clause;
+    use crate::engine::id_candidate::IdCandidatePlan;
+    use crate::engine::string_seed::StringSeedPlan;
+    use crate::parser::parse;
+
+    let graph = Arc::new(
+        Graph::load(std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../storage/fixtures/importer-graph"
+        )))
+        .unwrap(),
+    );
+    let ex = Executor::new(
+        ["first", "second"]
+            .into_iter()
+            .map(|id| Source {
+                id: Arc::from(id),
+                graph: graph.clone(),
+            })
+            .collect(),
+        true,
+    );
+    let ev = Evaluator::new(&ex, &ex.params);
+    let matcher = Matcher { ex: &ex, ev: &ev };
+    for predicate in ["id(s) = 0", "s.value CONTAINS 'hello'"] {
+        for suffix in ["", ", (t)-[:CALL]->(u)"] {
+            let query = format!("MATCH p = (s:StringConstant)-[:DATAFLOW*1..2]->(t){suffix} WHERE {predicate} RETURN p");
+            let clauses = parse(&query).unwrap();
+            let [Clause::Match { patterns, .. }, Clause::Where(filter), ..] = clauses.as_slice()
+            else {
+                panic!("{clauses:?}");
+            };
+            let run = |emit: &mut Emit<'_>| {
+                if predicate.starts_with("id") {
+                    IdCandidatePlan::build(patterns, Some(filter), &Row::new())
+                        .unwrap()
+                        .run(&ex, &matcher, patterns, emit)
+                } else {
+                    StringSeedPlan::build(patterns, Some(filter), &Row::new())
+                        .unwrap()
+                        .run(&ex, &ev, &matcher, patterns, emit)
+                }
+            };
+            let mut seen = Vec::new();
+            assert!(run(&mut |mut row| {
+                let Value::Path(path) = &row["p"] else {
+                    panic!("missing path")
+                };
+                assert_eq!(path.nodes, [0, 3]);
+                assert_eq!(path.edges, graph.outgoing(0).collect::<Vec<_>>());
+                let source = path.source;
+                assert!(matches!(row["s"], Value::Node(n) if n == NodeRef {source, id:0}));
+                assert!(matches!(row["t"], Value::Node(n) if n == NodeRef {source, id:3}));
+                if suffix.is_empty() {
+                    // A fresh terminal path belongs only to the emitted row.
+                    assert_eq!(Arc::strong_count(path), 1, "{query}");
+                    assert!(!row.contains_key("u"));
+                } else {
+                    assert!(matches!(row["u"], Value::Node(n) if n == NodeRef {source, id:3}));
+                }
+                seen.push((source, QueryResult::graph_ids(&row)));
+                row.clear();
+                Ok(true)
+            })
+            .unwrap());
+            assert_eq!(
+                seen,
+                [
+                    (0, vec!["first".to_owned()]),
+                    (1, vec!["second".to_owned()])
+                ]
+            );
+            for result in [Ok(false), Err(CypherError::Runtime("stop".into()))] {
+                let mut sources = Vec::new();
+                assert_eq!(
+                    run(&mut |row| {
+                        sources.push(QueryResult::graph_ids(&row));
+                        result.clone()
+                    }),
+                    result
+                );
+                assert_eq!(sources, [vec!["first".to_owned()]]);
+            }
+        }
+    }
+}

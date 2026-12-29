@@ -814,6 +814,41 @@ fn id_candidates_expand_the_node_the_explorer_names() {
 }
 
 #[test]
+fn strict_type_order_distinguishes_duplicate_runs_from_inversions() {
+    let Some((dir, _)) = fixture() else {
+        return;
+    };
+    for (ids, sorted, strict) in [
+        (vec![], true, true),
+        (vec![u32::MAX], true, true),
+        (vec![0, 1, u32::MAX], true, true),
+        (vec![0, 1, 1], true, false),
+        (vec![1, 0, 1], false, false),
+        (vec![1, 1, 0], false, false),
+    ] {
+        let (_copy, graph) = variant(&dir, &[(TAG_INT_CONSTANT, ids.clone())]);
+        assert_eq!(graph.ids_by_tag(TAG_INT_CONSTANT), ids);
+        assert_eq!(graph.ids_by_tag_sorted(TAG_INT_CONSTANT), sorted);
+        assert_eq!(
+            graph.ids_by_tag_strictly_increasing(TAG_INT_CONSTANT),
+            strict
+        );
+        assert!(graph.ids_by_tag_strictly_increasing(TAG_BOOLEAN_CONSTANT));
+        assert!(graph.ids_by_tag_strictly_increasing(u8::MAX));
+    }
+    let (_copy, graph) = variant(
+        &dir,
+        &[
+            (TAG_INT_CONSTANT, vec![2, 1]),
+            (TAG_INT_CONSTANT, vec![1, 2]),
+        ],
+    );
+    assert_eq!(graph.ids_by_tag(TAG_INT_CONSTANT), &[1, 2]);
+    assert!(!graph.ids_by_tag_sorted(TAG_INT_CONSTANT));
+    assert!(graph.ids_by_tag_strictly_increasing(TAG_INT_CONSTANT));
+}
+
+#[test]
 fn id_candidates_search_sorted_lists_and_walk_unsorted_ones() {
     let Some((dir, original)) = fixture() else {
         return;

@@ -4,7 +4,7 @@
 //! their lease and run to completion against the old snapshot, while new requests see
 //! the replacement. The old graph is released when its last lease closes.
 
-use graphite_cypher::engine::Source;
+use graphite_cypher::engine::{partition::EdgePartitions, Source};
 use graphite_storage::Graph;
 use parking_lot::Mutex;
 use serde_json::{json, Value as J};
@@ -118,10 +118,16 @@ pub struct GraphLease {
     pub generation: u64,
 }
 
+#[derive(Default)]
+struct RegistryState {
+    graphs: BTreeMap<String, Arc<ServedGraph>>,
+    edges: Arc<EdgePartitions>,
+}
+
 pub struct GraphRegistry {
     data_dir: PathBuf,
     default_mode: LoadMode,
-    graphs: Mutex<BTreeMap<String, Arc<ServedGraph>>>,
+    state: Mutex<RegistryState>,
     next_generation: AtomicU64,
 }
 
@@ -149,7 +155,7 @@ impl GraphRegistry {
         GraphRegistry {
             data_dir,
             default_mode,
-            graphs: Mutex::new(BTreeMap::new()),
+            state: Mutex::default(),
             next_generation: AtomicU64::new(1),
         }
     }
@@ -177,7 +183,7 @@ impl GraphRegistry {
         mode: Option<LoadMode>,
     ) -> Result<Arc<ServedGraph>, String> {
         let served = self.prepare(id, path, mode)?;
-        self.graphs.lock().insert(served.id.clone(), served.clone());
+        self.restore(served.clone());
         Ok(served)
     }
 
@@ -225,46 +231,63 @@ impl GraphRegistry {
     /// the removal fails.
     pub fn take(&self, id: &str) -> Result<Option<Arc<ServedGraph>>, String> {
         let id = validate_graph_id(id)?;
-        Ok(self.graphs.lock().remove(id.as_str()))
+        let mut state = self.state.lock();
+        let removed = state.graphs.remove(id.as_str());
+        if removed.is_some() {
+            let retired = std::mem::take(&mut state.edges);
+            drop(state);
+            drop(retired);
+        }
+        Ok(removed)
     }
 
     /// Put a removed graph back under its id, keeping its generation.
     pub fn restore(&self, served: Arc<ServedGraph>) {
-        self.graphs.lock().insert(served.id.clone(), served);
+        let mut state = self.state.lock();
+        let old = state.graphs.insert(served.id.clone(), served);
+        let retired = std::mem::take(&mut state.edges);
+        drop(state);
+        drop((old, retired));
     }
 
     pub fn describe(&self, id: &str) -> Result<Option<Arc<ServedGraph>>, String> {
         let id = validate_graph_id(id)?;
-        Ok(self.graphs.lock().get(id.as_str()).cloned())
+        Ok(self.state.lock().graphs.get(id.as_str()).cloned())
     }
 
     pub fn list(&self) -> Vec<Arc<ServedGraph>> {
-        self.graphs.lock().values().cloned().collect()
+        self.state.lock().graphs.values().cloned().collect()
     }
 
     pub fn ids(&self) -> Vec<String> {
-        self.graphs.lock().keys().cloned().collect()
+        self.state.lock().graphs.keys().cloned().collect()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.graphs.lock().is_empty()
+        self.state.lock().graphs.is_empty()
     }
 
     /// Lease one graph by id. `Ok(None)` means the id is valid but not loaded.
     pub fn acquire(&self, id: &str) -> Result<Option<GraphLease>, String> {
         let id = validate_graph_id(id)?;
-        Ok(self.graphs.lock().get(id.as_str()).map(|s| GraphLease {
-            id: s.id.clone(),
-            graph: s.graph.clone(),
-            stats: s.stats,
-            generation: s.generation,
-        }))
+        Ok(self
+            .state
+            .lock()
+            .graphs
+            .get(id.as_str())
+            .map(|s| GraphLease {
+                id: s.id.clone(),
+                graph: s.graph.clone(),
+                stats: s.stats,
+                generation: s.generation,
+            }))
     }
 
     /// Lease every loaded graph, in sorted id order.
     pub fn acquire_all(&self) -> Vec<GraphLease> {
-        self.graphs
+        self.state
             .lock()
+            .graphs
             .values()
             .map(|s| GraphLease {
                 id: s.id.clone(),
@@ -275,23 +298,31 @@ impl GraphRegistry {
             .collect()
     }
 
+    #[cfg(test)]
+    pub(crate) fn acquire_all_sources(&self) -> Vec<Source> {
+        self.query_snapshot().0
+    }
+
     /// Snapshot all query sources in sorted id order, with request-local ID Arcs.
     /// The graph Arc keeps a removed or replaced snapshot alive just like a lease.
     /// Public leases retain their String ids for API compatibility.
-    pub(crate) fn acquire_all_sources(&self) -> Vec<Source> {
-        self.graphs
-            .lock()
+    pub(crate) fn query_snapshot(&self) -> (Vec<Source>, Arc<EdgePartitions>) {
+        let state = self.state.lock();
+        let sources = state
+            .graphs
             .iter()
             .map(|(id, served)| Source {
                 id: Arc::from(id.as_str()),
                 graph: served.graph.clone(),
             })
-            .collect()
+            .collect();
+        (sources, state.edges.clone())
     }
 
     /// Lease the named graphs, preserving caller order and dropping duplicates.
     pub fn acquire_ids(&self, ids: &[String]) -> Result<Vec<GraphLease>, GraphAcquireError> {
-        let map = self.graphs.lock();
+        let state = self.state.lock();
+        let map = &state.graphs;
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::with_capacity(ids.len());
         for raw in ids {
@@ -313,11 +344,11 @@ impl GraphRegistry {
     }
 
     pub fn totals(&self) -> GraphStats {
-        GraphStats::sum(self.graphs.lock().values())
+        GraphStats::sum(self.state.lock().graphs.values())
     }
 
     pub(crate) fn snapshot(&self) -> BTreeMap<String, Arc<ServedGraph>> {
-        self.graphs.lock().clone()
+        self.state.lock().graphs.clone()
     }
 
     /// Publish the topology and catalog under one catalog lock, only if all generations
@@ -328,7 +359,8 @@ impl GraphRegistry {
         next: BTreeMap<String, Arc<ServedGraph>>,
         publish: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut graphs = self.graphs.lock();
+        let mut state = self.state.lock();
+        let graphs = &state.graphs;
         if graphs.len() != expected.len()
             || graphs.iter().any(|(id, served)| {
                 expected
@@ -338,9 +370,16 @@ impl GraphRegistry {
         {
             return Err("Graph catalog changed while preparing update; retry the request".into());
         }
+        let edges = state.edges.for_snapshot(next.values().map(|s| &s.graph));
         let result = publish()?;
-        let retired = std::mem::replace(&mut *graphs, next);
-        drop(graphs);
+        let retired = std::mem::replace(
+            &mut *state,
+            RegistryState {
+                graphs: next,
+                edges: Arc::new(edges),
+            },
+        );
+        drop(state);
         drop(retired);
         Ok(result)
     }
@@ -349,13 +388,14 @@ impl GraphRegistry {
         &self,
         read: impl FnOnce(&BTreeMap<String, Arc<ServedGraph>>) -> T,
     ) -> T {
-        read(&self.graphs.lock())
+        read(&self.state.lock().graphs)
     }
 
     /// Map of id to generation, used to detect a stale topology snapshot.
     pub fn catalog_version(&self) -> BTreeMap<String, u64> {
-        self.graphs
+        self.state
             .lock()
+            .graphs
             .iter()
             .map(|(k, v)| (k.clone(), v.generation))
             .collect()
@@ -525,6 +565,90 @@ mod tests {
         }
         assert_eq!(retained_ids[0], retained_ids[1]);
         assert!(!Arc::ptr_eq(&retained_ids[0], &retained_ids[1]));
+    }
+
+    #[test]
+    fn late_edge_sweep_cannot_repopulate_a_removed_and_reloaded_source() {
+        let Some((registry, path)) = fixture_registry() else {
+            return;
+        };
+        registry.load("a", &path, None).unwrap();
+        registry.load("b", &path, None).unwrap();
+        let (sources, edges) = registry.query_snapshot();
+        let removed = Arc::downgrade(&sources[0].graph);
+        let old = graphite_cypher::engine::Executor::new(sources, true).with_edge_partitions(edges);
+        let count = "MATCH (a)-[r]->(b) RETURN count(*) AS n";
+        let reverse = "MATCH (a)<-[r]-(b) RETURN count(*) AS n";
+        let expected = old.sources[0].graph.edge_count() as i64 * 2;
+        let check = |ex: &graphite_cypher::engine::Executor, query| {
+            let result = ex.execute(query, None).unwrap();
+            assert_eq!(result.rows.len(), 1);
+            assert!(matches!(result.rows[0]["n"], graphite_cypher::Value::Int(n) if n == expected));
+        };
+        check(&old, count);
+        let publish = |remove: &str, insert: &str| {
+            let now = registry.snapshot();
+            let mut next = now.clone();
+            next.remove(remove).unwrap();
+            next.insert(
+                insert.into(),
+                registry.prepare(insert, &path, None).unwrap(),
+            );
+            registry.commit_snapshot(&now, next, || Ok(())).unwrap();
+        };
+        publish("a", "c");
+        publish("c", "a");
+        let (sources, edges) = registry.query_snapshot();
+        assert!(!Arc::ptr_eq(&sources[0].graph, &old.sources[0].graph));
+        assert!(Arc::ptr_eq(&sources[1].graph, &old.sources[1].graph));
+        let current =
+            graphite_cypher::engine::Executor::new(sources, true).with_edge_partitions(edges);
+        check(&old, reverse);
+        drop(old);
+        assert!(removed.upgrade().is_none());
+        check(&current, count);
+        check(&current, reverse);
+    }
+
+    #[test]
+    fn edge_partitions_follow_successful_catalog_changes_and_release_retired_graphs() {
+        let Some((registry, path)) = fixture_registry() else {
+            return;
+        };
+        registry.load("g", &path, None).unwrap();
+        let (sources, edges) = registry.query_snapshot();
+        let old = Arc::downgrade(&sources[0].graph);
+        let query = "MATCH (a)-[r]->(b) RETURN count(*) AS n";
+        let ex = graphite_cypher::engine::Executor::new(sources, true)
+            .with_edge_partitions(edges.clone());
+        let expected = ex.sources[0].graph.edge_count() as i64;
+        let check = || {
+            let result = ex.execute(query, None).unwrap();
+            assert_eq!(result.rows.len(), 1);
+            assert!(matches!(result.rows[0]["n"], graphite_cypher::Value::Int(n) if n == expected));
+        };
+        check();
+        let now = registry.snapshot();
+        assert!(registry
+            .commit_snapshot::<()>(&now, BTreeMap::new(), || Err("abort".into()))
+            .is_err());
+        assert!(Arc::ptr_eq(&edges, &registry.query_snapshot().1));
+        registry
+            .commit_snapshot(&now, BTreeMap::new(), || Ok(()))
+            .unwrap();
+        drop(now);
+        assert!(!Arc::ptr_eq(&edges, &registry.query_snapshot().1));
+        check();
+        drop(ex);
+        drop(edges);
+        assert!(old.upgrade().is_none());
+        registry.load("g", &path, None).unwrap();
+        let before = registry.query_snapshot().1;
+        let taken = registry.take("g").unwrap().unwrap();
+        let empty = registry.query_snapshot().1;
+        assert!(!Arc::ptr_eq(&before, &empty));
+        registry.restore(taken);
+        assert!(!Arc::ptr_eq(&empty, &registry.query_snapshot().1));
     }
 
     #[test]

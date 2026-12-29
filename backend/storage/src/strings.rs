@@ -487,6 +487,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn over_cap_literal_column_defers_each_uncached_term_to_the_regular_resolver() {
+        use crate::{columns::StringColumn, node::TAG_STRING_CONSTANT};
+
+        // Two full resolver chunks, each value contributing 510 byte trigrams.
+        // 8192 * 510 exceeds the four-million posting cap.
+        let values: Vec<_> = (0..8192).map(|id| format!("{id:0512}")).collect();
+        let strings = table(&values.iter().map(String::as_str).collect::<Vec<_>>());
+        let ids: Vec<u32> = (0..8192).collect();
+        let mut data = Vec::new();
+        for id in &ids {
+            data.extend(id.to_be_bytes());
+            data.push(TAG_STRING_CONSTANT);
+            data.extend(id.to_be_bytes());
+        }
+        let col = StringColumn::build(&data, &ids, &|id| Some(id as usize * 9), 0);
+        assert_eq!(col.unique().len(), ids.len());
+        for needle in ["8191", "missing"] {
+            assert!(col.literal_contains(&strings, needle).is_none());
+        }
+    }
+
     fn contains(table: &StringTable, needle: &str) -> bool {
         table.try_any_contains(needle, || Ok::<_, ()>(())).unwrap()
     }

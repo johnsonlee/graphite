@@ -2143,7 +2143,7 @@ async fn cypher_all(State(s): St, Query(q): Query<Params>, body: String) -> Resp
         Ok(t) => t,
         Err(r) => return r,
     };
-    let sources = s.registry.acquire_all_sources();
+    let (sources, edges) = s.registry.query_snapshot();
     let count = sources.len();
     let limit = match read_row_limit(&body, &q, "limit", DEFAULT_CYPHER_ROW_LIMIT) {
         Ok(n) => n,
@@ -2155,7 +2155,7 @@ async fn cypher_all(State(s): St, Query(q): Query<Params>, body: String) -> Resp
     };
     run_cypher(
         s,
-        CypherSources::Shared(sources),
+        CypherSources::Shared(sources, edges),
         true,
         query,
         dialect,
@@ -2364,7 +2364,10 @@ fn default_per_graph_limit(graph_count: usize, limit: i64) -> i64 {
 /// constructing their sources after acquiring a permit, as before.
 enum CypherSources {
     Leases(Vec<GraphLease>),
-    Shared(Vec<Source>),
+    Shared(
+        Vec<Source>,
+        Arc<graphite_cypher::engine::partition::EdgePartitions>,
+    ),
 }
 
 /// Run a query on the blocking pool under a guard permit.
@@ -2410,17 +2413,22 @@ async fn run_cypher(
             }
             cancel
         };
-        let sources = match sources {
-            CypherSources::Shared(sources) => sources,
-            CypherSources::Leases(leases) => leases
-                .into_iter()
-                .map(|lease| Source {
-                    id: Arc::from(lease.id.as_str()),
-                    graph: lease.graph,
-                })
-                .collect(),
+        let executor = match sources {
+            CypherSources::Shared(sources, edges) => {
+                Executor::new(sources, cross).with_edge_partitions(edges)
+            }
+            CypherSources::Leases(leases) => Executor::new(
+                leases
+                    .into_iter()
+                    .map(|lease| Source {
+                        id: Arc::from(lease.id.as_str()),
+                        graph: lease.graph,
+                    })
+                    .collect(),
+                cross,
+            ),
         };
-        let executor = Executor::new(sources, cross)
+        let executor = executor
             .with_dialect(dialect)
             .with_cancel(cancel)
             .with_compact()

@@ -115,3 +115,139 @@ fn empty_callsite_domain_does_not_validate_or_read_an_unrelated_index() {
         .unwrap()
         .is_none());
 }
+
+#[test]
+fn ordered_proof_waiters_cancel_without_work_and_retry_after_owner_exit() {
+    let Some(graph) = fixture() else { return };
+    let owner = graph
+        .ordered_call_site_proof_guard(2, || Ok::<_, ()>(()))
+        .unwrap()
+        .unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut waits = 0;
+            let result = graph.ordered_call_site_proof_guard(2, || {
+                waits += 1;
+                if waits == 2 {
+                    Err("cancelled")
+                } else {
+                    Ok(())
+                }
+            });
+            assert!(matches!(result, Err("cancelled")));
+            assert_eq!(waits, 2);
+            assert!(graph
+                .ordered_call_site_proof_guard(1, || Ok::<_, ()>(()))
+                .unwrap()
+                .is_some());
+        });
+    });
+    assert!(matches!(
+        graph.validated_ordered_call_site(2, || Err("owner")),
+        Err("owner")
+    ));
+    drop(owner);
+    assert!(graph.ordered_call_site_valid[2].get().is_none());
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = graph
+            .ordered_call_site_proof_guard(2, || Ok::<_, ()>(()))
+            .unwrap();
+        let _ = graph.validated_ordered_call_site(2, || -> Result<(), ()> { panic!("owner") });
+    }));
+    assert!(panic.is_err());
+    assert!(graph.ordered_call_site_valid[2].get().is_none());
+    let mut polls = 0;
+    {
+        let _guard = graph
+            .ordered_call_site_proof_guard(2, || Ok::<_, ()>(()))
+            .unwrap();
+        assert!(graph
+            .validated_ordered_call_site(2, || {
+                polls += 1;
+                if polls == 1 {
+                    assert!(graph.ordered_call_site_initializers[2].try_lock().is_none());
+                }
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .is_some());
+    }
+    assert!(polls > 1);
+    assert!(graph
+        .ordered_call_site_proof_guard(2, || Err("warm waiter"))
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn racing_ordered_proofs_only_validate_once_even_for_invalid_postings() {
+    for valid in [true, false] {
+        let Some(mut graph) = fixture() else { return };
+        if !valid {
+            graph.type_index[TAG_CALL_SITE_NODE as usize].swap(0, 1);
+        }
+        let start = std::sync::Barrier::new(4);
+        let mut calls = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        let _guard = graph
+                            .ordered_call_site_proof_guard(2, || Ok::<_, ()>(()))
+                            .unwrap();
+                        let mut charged = 0;
+                        let answer = graph
+                            .validated_ordered_call_site(2, || {
+                                charged += 1;
+                                Ok::<_, ()>(())
+                            })
+                            .unwrap();
+                        assert_eq!(answer.is_some(), valid);
+                        charged
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|w| w.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        calls.sort_unstable();
+        assert_eq!(calls[..3], [1, 1, 1]);
+        assert!(calls[3] > 1);
+        assert_eq!(graph.ordered_call_site_valid[2].get(), Some(&valid));
+    }
+}
+
+#[test]
+fn rayon_workers_finish_a_single_cold_ordered_proof_before_reusing_it() {
+    for threads in [1, 2] {
+        for valid in [true, false] {
+            let Some(mut graph) = fixture() else { return };
+            if !valid {
+                graph.type_index[TAG_CALL_SITE_NODE as usize].swap(0, 1);
+            }
+            let validate = || {
+                let _guard = graph
+                    .ordered_call_site_proof_guard(2, || Ok::<_, ()>(()))
+                    .unwrap();
+                let mut calls = 0;
+                let result = graph
+                    .validated_ordered_call_site(2, || {
+                        calls += 1;
+                        Ok::<_, ()>(())
+                    })
+                    .unwrap();
+                assert_eq!(result.is_some(), valid);
+                calls
+            };
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let (a, b) = pool.install(|| rayon::join(validate, validate));
+            assert_eq!(a.min(b), 1);
+            assert!(a.max(b) > 1);
+        }
+    }
+}

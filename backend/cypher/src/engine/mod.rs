@@ -214,6 +214,7 @@ pub struct Executor {
     pub property_graph: Option<Arc<crate::property_graph::PropertyGraph>>,
     temporal_clock: chrono::DateTime<chrono::Utc>,
     pub sources: Vec<Source>,
+    edge_partitions: Option<Arc<partition::EdgePartitions>>,
     /// Cross-graph (qualified) mode.
     pub cross: bool,
     pub params: IndexMap<String, Value>,
@@ -277,6 +278,12 @@ impl Executor {
         )
     }
 
+    /// Share structural edge partitions across queries on a catalog snapshot.
+    pub fn with_edge_partitions(mut self, index: Arc<partition::EdgePartitions>) -> Self {
+        self.edge_partitions = Some(index);
+        self
+    }
+
     pub fn new(sources: Vec<Source>, cross: bool) -> Executor {
         Executor {
             dialect: crate::CypherDialect::default(),
@@ -284,6 +291,7 @@ impl Executor {
             temporal_clock: chrono::Utc::now(),
             procedures: None,
             sources,
+            edge_partitions: None,
             cross,
             params: IndexMap::new(),
             cancel: CancelToken::new(),
@@ -452,6 +460,15 @@ impl Executor {
     #[inline]
     pub fn graph(&self, source: SourceIdx) -> &Graph {
         &self.sources[source as usize].graph
+    }
+
+    fn ordered_call_site_index<'a>(
+        &self,
+        graph: &'a Graph,
+        property: usize,
+    ) -> CypherResult<Option<&'a graphite_storage::callsite_index::CallSiteStringIndex>> {
+        let _guard = graph.ordered_call_site_proof_guard(property, || self.cancel.check_wait())?;
+        graph.validated_ordered_call_site(property, || self.cancel.check())
     }
 
     /// Decode a node with a one-entry cache: a projection reads several properties of

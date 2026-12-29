@@ -1,6 +1,7 @@
 //! Complete certified counts, with rows/provenance allocated only for bounded output.
 use super::*;
-use std::collections::{BinaryHeap, HashMap};
+use indexmap::map::Entry;
+use std::collections::BinaryHeap;
 
 const MAX_GROUPED_OUTPUT_ROWS: usize = 65_536;
 
@@ -53,15 +54,15 @@ pub(in crate::engine) fn bounded_call_site_groups(
     for source in &ex.sources {
         ex.cancel.check()?;
         if source.graph.count_by_tag(TAG_CALL_SITE_NODE) != 0
-            && source
-                .graph
-                .validated_ordered_call_site(field, || ex.cancel.check())?
-                .is_none()
+            && ex.ordered_call_site_index(&source.graph, field)?.is_none()
         {
             return Ok(None);
         }
     }
-    let mut groups: HashMap<&str, Group> = HashMap::new();
+    // Keep the hash beside each borrowed key across table growth. Selection
+    // below ranks complete groups by count and first encounter independently
+    // of the order in which the map visits them.
+    let mut groups: IndexMap<&str, Group> = IndexMap::new();
     for (source_number, source) in ex.sources.iter().enumerate() {
         ex.cancel.check()?;
         if source.graph.count_by_tag(TAG_CALL_SITE_NODE) == 0 {
@@ -84,7 +85,7 @@ pub(in crate::engine) fn bounded_call_site_groups(
             let value = source.graph.str(sid);
             let first = (source_number, first_node);
             match groups.entry(value) {
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                Entry::Occupied(mut entry) => {
                     let group = entry.get_mut();
                     let Some(count) = group.count.checked_add(count) else {
                         return Ok(None);
@@ -92,7 +93,7 @@ pub(in crate::engine) fn bounded_call_site_groups(
                     group.count = count;
                     group.first = group.first.min(first);
                 }
-                std::collections::hash_map::Entry::Vacant(entry) => {
+                Entry::Vacant(entry) => {
                     entry.insert(Group { count, first });
                 }
             }

@@ -132,7 +132,11 @@ impl<'a> Matcher<'a> {
     ) -> CypherResult<bool> {
         let mut state = Self::state_for(patterns);
         let mut inner = |r: Row, st: &mut MatchState| -> CypherResult<bool> {
-            self.match_from(&r, patterns, 1, st, emit)
+            if patterns.len() == 1 {
+                emit(r)
+            } else {
+                self.match_from(&r, patterns, 1, st, emit)
+            }
         };
         self.match_candidate(row, &patterns[0], cand, None, &mut state, &mut inner)
     }

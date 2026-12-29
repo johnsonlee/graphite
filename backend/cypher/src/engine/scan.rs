@@ -765,7 +765,7 @@ impl ScanPlan {
         // produced in order, and a satisfied LIMIT must still stop the scan. Batching
         // gives both: order is preserved, and at most one batch of planning is wasted
         // when the limit lands early.
-        // A cheap serial pass first: the trigram bitmap answers "can this graph hold the
+        // Once warm, a cheap serial pass first: the trigram bitmap answers "can this graph hold the
         // term at all" in a handful of bit tests, with no dictionary work and no thread
         // hand-off. Only the survivors are planned, and only they pay for the fan-out —
         // which for a term most graphs do not contain is nearly all of the saving, and
@@ -773,7 +773,6 @@ impl ScanPlan {
         // Only the CallSite type is planned ahead in batches; every other type is
         // decided when the sweep reaches its graph. A graph the CallSite prefilter
         // rules out is still visited for the other types it holds.
-        let cs_tree: Option<&PredTree> = self.call_site.as_ref().map(|(t, _)| t);
         let all_sources: Vec<SourceIdx> = (0..ex.sources.len() as SourceIdx).collect();
         if !self.can_batch_callsite_sources(ex, &all_sources)? {
             // Types other than CallSite are swept per graph, in source order, with the
@@ -781,28 +780,28 @@ impl ScanPlan {
             record_path!("source-scan");
             return self.run_by_source(ex, row, &all_sources, emit);
         }
-        let sources: Vec<SourceIdx> = all_sources
-            .iter()
-            .copied()
-            .filter(|s| may_match(ex.graph(*s), cs_tree.expect("CallSite plan")))
-            .collect();
+        let (tree, leaves) = self.call_site.as_ref().expect("CallSite plan");
+        let sources = prefilter_sources(ex, &all_sources, tree, leaves);
         record_path!(match sources.len() {
             0 => "bitmap-empty",
             1 => "bitmap-single",
             _ => "bitmap-multiple",
         });
         // Planned in batches, in parallel within each: see `batch_schedule`.
+        let inline = inline_equality(tree);
         for batch in batch_schedule(&sources) {
             ex.cancel.check()?;
-            let plans: Vec<SourcePlan> = if batch.len() > 1 {
+            let plans: Vec<SourcePlan> = if batch.len() > 1
+                && !(inline && batch.iter().all(|&s| usable_index(ex.graph(s)).is_some()))
+            {
                 batch
                     .par_iter()
-                    .map(|s| self.prepare_callsite_source(ex, *s, cs_tree.expect("CallSite plan")))
+                    .map(|s| self.prepare_callsite_source(ex, *s, tree))
                     .collect::<CypherResult<_>>()?
             } else {
                 batch
                     .iter()
-                    .map(|s| self.prepare_callsite_source(ex, *s, cs_tree.expect("CallSite plan")))
+                    .map(|s| self.prepare_callsite_source(ex, *s, tree))
                     .collect::<CypherResult<_>>()?
             };
             for sp in &plans {
@@ -3504,6 +3503,19 @@ fn resolve_column_leaf(
     if let Some(hit) = column.cached(&key) {
         return hit;
     }
+    // A literal CONTAINS can verify candidates directly against raw bytes.
+    // Avoid building the normalized index on a fresh graph.
+    if p.op == PushOp::Contains
+        && p.transform == Transform::None
+        && p.literal.is_ascii()
+        && p.trigrams.as_ref().as_ref().is_some_and(|t| !t.is_empty())
+    {
+        if let Some(ids) = column.literal_contains(graph.strings(), &p.literal) {
+            let ids = std::sync::Arc::new(ids);
+            column.remember(key, ids.clone());
+            return ids;
+        }
+    }
     let unique = column.unique();
     let ids: Vec<u32> = if p.is_seekable() {
         // Contiguous in the dictionary: take the column's ids inside that range.
@@ -4280,6 +4292,60 @@ fn collect_property_sets(
     }
 }
 
+// A plain indexed equality seeks at most one dictionary key. Keep these
+// short plans off the shared pool when a concurrent edge sweep occupies it.
+// Preserve the batch boundaries, cancellation checks and source-local plans.
+fn inline_equality(tree: &PredTree) -> bool {
+    matches!(tree, PredTree::Leaf(p)
+        if p.shape == LeafShape::Text
+            && p.op == PushOp::Equals
+            && p.transform == Transform::None
+            && CALL_SITE_PROPS.contains(&p.prop()))
+}
+
+// A replacement can leave a cold index anywhere in a chunk. Share the
+// first bitmap scans when independent chunks need them. A racing initializer
+// can change this scheduling decision, never the predicate or source order.
+const PREFILTER_LANES: usize = 4;
+
+fn parallel_prefilter(ex: &Executor, sources: &[SourceIdx], leaves: &[StringPredicate]) -> bool {
+    sources.len() >= PREFILTER_LANES
+        && leaves.iter().any(|p| {
+            p.shape == LeafShape::Text
+                && p.trigrams.as_ref().as_ref().is_some_and(|t| !t.is_empty())
+        })
+        && sources
+            .chunks(sources.len().div_ceil(PREFILTER_LANES))
+            .filter(|chunk| {
+                chunk.iter().any(|&source| {
+                    usable_index(ex.graph(source)).is_some_and(|idx| !idx.trigram_table_is_ready())
+                })
+            })
+            .nth(1)
+            .is_some()
+        && rayon::current_num_threads() > 1
+}
+
+fn prefilter_sources(
+    ex: &Executor,
+    sources: &[SourceIdx],
+    tree: &PredTree,
+    leaves: &[StringPredicate],
+) -> Vec<SourceIdx> {
+    let matches = |s: &SourceIdx| may_match(ex.graph(*s), tree);
+    if !parallel_prefilter(ex, sources, leaves) {
+        return sources.iter().copied().filter(matches).collect();
+    }
+    // Indexed collection preserves source order before LIMIT and batch planning.
+    sources
+        .par_chunks(sources.len().div_ceil(PREFILTER_LANES))
+        .map(|chunk| chunk.iter().copied().filter(matches).collect::<Vec<_>>())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 /// Whether a graph can hold the clause's terms at all, from the trigram bitmap alone.
 ///
 /// Deliberately weaker than `tree_matches_nothing`: it reads no dictionary and decodes
@@ -4345,6 +4411,160 @@ mod tests {
             signature: graphite_storage::callsite_index::literal_signature(literal),
             test: 0,
         })
+    }
+
+    #[test]
+    fn cold_callsite_prefilter_preserves_source_order_and_warm_fallback() {
+        let Some(dir) = std::env::var_os("GRAPHITE_INDEX_FIXTURE") else {
+            return;
+        };
+        let ex = Executor::new(
+            (0..8)
+                .map(|i| super::super::Source {
+                    id: format!("g{i}").into(),
+                    graph: Graph::load(std::path::Path::new(&dir)).unwrap().into(),
+                })
+                .collect(),
+            true,
+        );
+        let sources = [7, 1, 3, 0, 4, 6, 5, 2];
+        let pool = |n| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(n)
+                .build()
+                .unwrap()
+        };
+        use super::super::{CancelToken, CypherError};
+        let query = "MATCH (n:CallSite) WHERE n.callee_class CONTAINS 'java' OR n.callee_class CONTAINS 'ZZZAbsentWord' RETURN n.graphId AS g, id(n) AS node LIMIT 5";
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        for (token, error) in [
+            (cancelled, CypherError::Cancelled),
+            (
+                CancelToken::child_with_limits(CancelToken::new(), 60_000, 0),
+                CypherError::BudgetExceeded(0),
+            ),
+        ] {
+            let stopped = Executor::new(ex.sources.clone(), true).with_cancel(token);
+            assert_eq!(stopped.execute(query, None).unwrap_err(), error);
+        }
+        let many = pool(4);
+        let tree = leaf("callee_class", PushOp::Contains, "java");
+        let PredTree::Leaf(p) = &tree else {
+            unreachable!()
+        };
+        let leaves = std::slice::from_ref(p);
+        assert!(!pool(1).install(|| parallel_prefilter(&ex, &sources, leaves)));
+        many.install(|| {
+            assert!(!parallel_prefilter(&ex, &sources[..3], leaves));
+            assert!(parallel_prefilter(&ex, &sources, leaves));
+            assert!(!parallel_prefilter(&ex, &sources, &[]));
+            let rows = ex.execute(query, None).unwrap().rows;
+            assert_eq!(rows.len(), 5);
+            assert_eq!(
+                ordered_test_rows(&rows),
+                ordered_test_rows(&pool(1).install(|| ex.execute(query, None).unwrap().rows))
+            );
+            assert_eq!(prefilter_sources(&ex, &sources, &tree, leaves), sources);
+            assert!(!parallel_prefilter(&ex, &sources, leaves));
+            let absent = leaf("callee_class", PushOp::Contains, "ZZZAbsentWord");
+            assert!(prefilter_sources(&ex, &sources, &absent, leaves).is_empty());
+        });
+    }
+
+    #[test]
+    fn cold_indexes_inside_warm_chunks_still_filter_in_source_order() {
+        let Some(dir) = std::env::var_os("GRAPHITE_INDEX_FIXTURE") else {
+            return;
+        };
+        let ex = Executor::new(
+            (0..8)
+                .map(|i| super::super::Source {
+                    id: format!("g{i}").into(),
+                    graph: Graph::load(std::path::Path::new(&dir)).unwrap().into(),
+                })
+                .collect(),
+            true,
+        );
+        let sources = [7, 1, 3, 0, 4, 6, 5, 2];
+        let tree = leaf("callee_class", PushOp::Contains, "java");
+        let PredTree::Leaf(p) = &tree else {
+            unreachable!()
+        };
+        let leaves = std::slice::from_ref(p);
+        // Each chunk starts with an old generation. Only later entries changed.
+        for chunk in sources.chunks(2) {
+            assert!(may_match(ex.graph(chunk[0]), &tree));
+        }
+        let pool = |n| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(n)
+                .build()
+                .unwrap()
+        };
+        assert!(!pool(1).install(|| parallel_prefilter(&ex, &sources, leaves)));
+        pool(4).install(|| {
+            assert!(parallel_prefilter(&ex, &sources, leaves));
+            assert!(!parallel_prefilter(&ex, &sources, &[]));
+            let one_cold_chunk = [7, 3, 7, 3, 4, 5, 1, 0];
+            assert!(!parallel_prefilter(&ex, &one_cold_chunk, leaves));
+            assert_eq!(prefilter_sources(&ex, &sources, &tree, leaves), sources);
+            assert!(!parallel_prefilter(&ex, &sources, leaves));
+        });
+    }
+
+    #[test]
+    fn only_direct_indexed_text_equality_plans_inline() {
+        let Some(dir) = std::env::var_os("GRAPHITE_INDEX_FIXTURE") else {
+            return;
+        };
+        let graph = std::sync::Arc::new(Graph::load(std::path::Path::new(&dir)).unwrap());
+        let input = ["z", "b", "a", "b"].map(|id| super::super::Source {
+            id: id.into(),
+            graph: graph.clone(),
+        });
+        let ex = Executor::new(input.to_vec(), true);
+        for prop in CALL_SITE_PROPS {
+            assert!(inline_equality(&leaf(prop, PushOp::Equals, "name")));
+            assert!(!inline_equality(&leaf(prop, PushOp::StartsWith, "name")));
+            assert!(!inline_equality(&leaf(prop, PushOp::Contains, "name")));
+        }
+        assert!(!inline_equality(&leaf(
+            "caller_signature",
+            PushOp::Equals,
+            "name"
+        )));
+        let mut transformed = leaf("callee_name", PushOp::Equals, "name");
+        if let PredTree::Leaf(p) = &mut transformed {
+            p.transform = Transform::Lowercase;
+        }
+        assert!(!inline_equality(&transformed));
+        let name = graph
+            .call_site_index()
+            .unwrap()
+            .property_values(3, false)
+            .unwrap()
+            .map(|(sid, _)| graph.str(sid))
+            .find(|name| name.len() >= 3 && name.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .unwrap();
+        let query = format!(
+            "MATCH (n:CallSite) WHERE n.callee_name = '{name}' RETURN n.graphId AS g, id(n) AS i"
+        );
+        let full = ex.execute(&query, None).unwrap();
+        assert!(!full.rows.is_empty());
+        let direct = ex
+            .execute(&query.replace("callee_name =", "callee_name + '' ="), None)
+            .unwrap();
+        assert_eq!(
+            ordered_test_rows(&full.rows),
+            ordered_test_rows(&direct.rows)
+        );
+        let bound = full.rows.len() / 4 + 1;
+        let limited = ex.execute(&format!("{query} LIMIT {bound}"), None).unwrap();
+        assert_eq!(
+            ordered_test_rows(&limited.rows),
+            ordered_test_rows(&direct.rows[..bound])
+        );
     }
 
     fn kind(p: &Pruned) -> &'static str {

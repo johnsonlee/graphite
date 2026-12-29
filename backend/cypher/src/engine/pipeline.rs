@@ -638,7 +638,7 @@ impl Executor {
                                 Vec::new()
                             };
                             if with_where.is_none() {
-                                if let Some((cols, projected)) = degree_groups::try_histogram(
+                                if let Some((cols, projected)) = degree_groups::try_projection(
                                     self,
                                     &matcher,
                                     &ev,
@@ -650,7 +650,6 @@ impl Executor {
                                     columns = cols;
                                     rows = projected;
                                     i += consumed + 1;
-                                    record_path!("degree-histogram");
                                     continue;
                                 }
                             }
@@ -2986,6 +2985,7 @@ fn project_node_counts(
     ev: &Evaluator,
     columns: Vec<String>,
     finished: Vec<(Value, crate::value::NodeRef, i64, Option<Value>)>,
+    poll_input: bool,
     items: &[ReturnItem],
     order: Option<&[OrderItem]>,
 ) -> CypherResult<(Vec<String>, Vec<Row>)> {
@@ -2999,6 +2999,9 @@ fn project_node_counts(
     let mut traced = plain.clone();
     traced.insert(INTERNAL_PROVENANCE_KEY.into(), Value::Null);
     for (graph, node, count, ids) in finished {
+        if poll_input {
+            ev.context().check_cancelled()?;
+        }
         let row = if let Some(value) = ids {
             traced[3] = value;
             &mut traced
