@@ -114,6 +114,76 @@ Linux accepts `5` through the target process’s `clear_refs` to reset its HWM. 
 
 Use a delegated cgroup v2 on a stable Linux host for a complete construction report. By default the controller finds its parent from `/proc/self/cgroup` under `/sys/fs/cgroup`. `GRAPHITE_BENCHMARK_CGROUP_PARENT` can identify another delegated parent when the mount layout differs. Its common ancestor with the launcher must allow migration. For a systemd-managed run, put the controller and descendants in a service with `User=<runner>` and `Delegate=yes`; preserve the prescribed JDK, Cargo and fixture environment. The controller neither elevates privileges nor enables controllers or limits. On a runner without delegation the total fork-and-descendants CPU field stays unavailable. Both build and native receipts also record VmRSS, RssAnon, RssFile and RssShmem in bytes at the observed start and end. These snapshots describe the process at those instants. The peak remains the independently measured VmHWM. A cgroup’s charged-memory peak includes the page cache and kernel allocations and is never reported as process RSS. To verify the compiled hooks without a graph workload, run `benchmark/tests/fork_phase_smoke.sh /path/to/trusted-jmh.jar /path/to/delegated-parent /fresh/output` on Linux. It checks a short-lived child, unavailable accounting, an intentionally aborted JMH save and preservation of the launch JDK when PATH is shadowed. See the [Linux procfs](https://docs.kernel.org/filesystems/proc.html) and [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) specifications.
 
+## Local baseline cache
+
+On macOS or Linux, run the reviewed controller from the product checkout. Use an
+authenticated GitHub CLI, Git with `merge-tree --write-tree`, tar and the same Rust
+toolchain for every arm. The runner builds and executes code from the selected
+commits. Use a controlled host and trusted revisions. Commit the changes to test
+first. The runner always reads Git objects and ignores working-tree edits.
+
+```sh
+# Daily screening. Even an empty cache runs only the checked-out HEAD.
+graphite-benchmark local-baseline --manifest /data/real64/graphs.tsv \
+  --conditions 'runner A, AC, fixed power policy, no competing jobs'
+
+# Fresh comparisons, also used to seed or refresh the local references.
+graphite-benchmark local-baseline --manifest /data/real64/graphs.tsv \
+  --conditions 'runner A, AC, fixed power policy, no competing jobs' --formal
+```
+
+Both commands default to `--workload regression` (73 cases). Choose one of the
+other fixed [local workloads](#local-saved-graph-query-diagnostics) for a separate
+series. Use an unchanged corpus with its original provenance. Keep the conditions
+description accurate. Host and toolchain checks cannot rule out competing work,
+power changes or a sleep during the series. Keep such evidence separate.
+
+The command pins upstream main and the stable release with the latest GitHub
+`publishedAt` timestamp at the start of the run. Exclude drafts and prereleases.
+Publication order includes maintenance releases from older branches regardless of
+version number or ancestry. The runner uses main's locked release `local-query` harness
+in measure mode on fresh servers. All products build from archived trees with
+private target directories, the host target and default features. Verified executable
+bytes may be reused. In formal mode a divergent HEAD gets a temporary merge with
+main without changing the checkout. The six blocks are MSH, HSM, SHM, MHS, HMS,
+SMH (M = main, S = stable, H = candidate). They balance all orderings. No stored
+measurement enters these comparisons. Any incomplete arm, differing full typed
+response or changed fixture stops the series. Keep unsupported comparisons
+separate under the [compatibility rule](../CONVENTIONS.md#local-benchmark-baselines).
+For example, use v3 for v2.19.0 and test v4 separately against main.
+
+The command prints the report path under
+`$(git rev-parse --git-common-dir)/graphite-local-baselines-v1/runs/`. Keep the
+whole directory. It contains the pinned sources, predeclared plan, raw requests,
+readiness and resource records, and partial results on failure. Read
+`comparisons.main` and `comparisons.stable` in `report.json` separately. Deltas
+subtract the reference from HEAD. Each case uses nearest-rank p50 and p95 within
+each arm, then equally weighted block means, paired differences and their range.
+The range describes observed variation. Individual first-use times are separate
+from warm requests. Report pressure CPU, launch and query process peaks separately.
+Different isolated task sets leave affected comparisons unavailable.
+
+The report keeps the original pins and records the refs observed at completion
+in `observedRefs`. A moved ref leaves the pinned results intact. Review their
+freshness before relying on them. Daily results are unpaired. Check
+`pins.mergeBase` and `comparisons.main.behindMain` before attributing changes to a
+branch. When HEAD lacks upstream commits, its delta includes those differences.
+
+Reuse requires matching revisions, verified binaries,
+controller, toolchain, host, conditions, workload, protocol and sealed input files.
+A miss stays visible. A typed response mismatch fails the run. On the first matching
+daily run after a merge, the runner automatically checks GitHub's merged PR, exact
+head and successful hosted benchmark gate, first parent, tested tree and build.
+Only complete formal evidence within the separate CPU and peak RSS limits can
+supply the new main reference. The runner rechecks pins and atomically replaces
+the local index under a lock. Stable stays tied to its published tag. Without
+proof, collect a fresh formal series. No webhook or manual promotion is needed.
+
+These commands cover loading and saved-graph queries. They cannot grant performance
+sign-off or replace correctness, stability, construction, live replacement,
+pre-regression controls or hosted CI. Exit success denotes completed collection.
+See [the acceptance rules](../AGENTS.md#performance-regression-tradeoffs).
+
 ## Local saved-graph query diagnostics
 
 See the [query path matrix](query-paths/README.md) for per-case dispatch evidence and
