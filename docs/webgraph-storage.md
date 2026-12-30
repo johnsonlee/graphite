@@ -1,5 +1,7 @@
 # WebGraph Storage Format
 
+[Section design and migration](graph-section-design.md) · [中文设计](graph-section-design.zh.md)
+
 ## File Layout
 
 ```
@@ -93,7 +95,7 @@ Use `graph.ext.<id>` for an independent payload. IDs match `[a-z][a-z0-9-]{0,62}
 Versions are decimal integers from 1 to 2147483647 without leading zeros. Add or
 revise an optional payload by changing its own declaration. No edit to the global
 format, core record schema or ZIP allowlist is needed. The one-time format 3
-boundary protects readers that predate section negotiation. A future required
+boundary protects manifest-aware readers that predate section negotiation. Pre-manifest readers require a deployment boundary. A future required
 feature needs a decoder and a capability check in both readers. A fundamental
 change to the envelope itself could still need a new format.
 
@@ -104,7 +106,7 @@ the files in a staging directory and pass a map of full names to versions to
 call `source.optional_section(id)` for a checked, mapped slice. Check the returned
 version before using the data. Missing data is distinct from an empty payload.
 
-Both loaders check extension digests even when full verification is disabled.
+Both loaders check the size of an unused extension. Access, explicit verification and republication check its digest.
 An unsealed extension, linked extension, inconsistent inventory or failed digest
 prevents use. Packing and unpacking preserve the original bytes. Saving a loaded
 graph on the JVM preserves its opaque sections or refuses the operation if their
