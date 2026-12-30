@@ -6,6 +6,7 @@ import io.johnsonlee.graphite.input.FoldReport
 import io.johnsonlee.graphite.input.LoaderConfig
 import io.johnsonlee.graphite.sootup.JavaProjectLoader
 import io.johnsonlee.graphite.webgraph.GraphStore
+import io.johnsonlee.graphite.webgraph.checkGraphRebuildTarget
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.Callable
@@ -147,6 +148,7 @@ class BuildCommand : Callable<Int> {
     }
 
     private fun loadAndSave(config: LoaderConfig, report: () -> FoldReport?): Int {
+        checkGraphRebuildTarget(output)
         System.err.println("Loading bytecode from: $input")
         val graph = JavaProjectLoader(config).load(input)
         val nodeCount = graph.nodes(Node::class.java).count()

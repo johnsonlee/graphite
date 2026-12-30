@@ -76,6 +76,24 @@ class BuildFoldCommandTest {
     }
 
     @Test
+    fun `refuse to replace extensions before reading input`() {
+        compileFixture()
+        assertRebuildRefused(output, false) {
+            val (_, err, code) = run()
+            err to code
+        }
+    }
+
+    @Test
+    fun `refuse to replace fields before reading input`() {
+        compileFixture()
+        assertRebuildRefused(output, true) {
+            val (_, err, code) = run()
+            err to code
+        }
+    }
+
+    @Test
     fun `the preview query reaches a key held in a local, as the fold pass does`() {
         compileFixture()
         assertEquals(0, run().third)

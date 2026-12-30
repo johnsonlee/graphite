@@ -3,6 +3,7 @@ package io.johnsonlee.graphite.cli
 import io.johnsonlee.graphite.ir.IrFormatException
 import io.johnsonlee.graphite.ir.IrReader
 import io.johnsonlee.graphite.webgraph.GraphStore
+import io.johnsonlee.graphite.webgraph.checkGraphRebuildTarget
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.Callable
@@ -28,6 +29,7 @@ class ImportCommand : Callable<Int> {
             return 1
         }
         return try {
+            checkGraphRebuildTarget(output)
             System.err.println("Reading IR from: $input")
             val (graph, summary) = IrReader().read(input)
             val frontend = summary.header.frontend

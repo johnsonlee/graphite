@@ -366,6 +366,19 @@ class GraphSectionsTest {
     }
 
     @Test
+    fun `an extension published after rebuild preflight still prevents replacement`() = inDirectory { dir ->
+        GraphStore.save(graph(), dir)
+        checkGraphRebuildTarget(dir)
+        GraphStore.saveWithExtensions(graph(), dir, listOf(extension()))
+        val sealed = manifest(dir).digest
+        assertFailsWith<IllegalArgumentException> { checkGraphRebuildTarget(dir) }
+        assertFailsWith<IllegalArgumentException> { GraphStore.save(graph(), dir) }
+        assertEquals(sealed, manifest(dir).digest)
+        assertContentEquals(payload, Files.readAllBytes(dir.resolve(file)))
+        assertTrue(GraphStore.verify(dir).isEmpty())
+    }
+
+    @Test
     fun `equal extension bytes cannot authorize a rebuild or a save from another directory`() = inDirectory { dir ->
         GraphStore.saveWithExtensions(graph(), dir, listOf(extension()))
         val old = manifest(dir).digest

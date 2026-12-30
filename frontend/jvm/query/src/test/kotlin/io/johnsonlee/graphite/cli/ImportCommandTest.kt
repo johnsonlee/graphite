@@ -90,6 +90,30 @@ class ImportCommandTest {
     }
 
     @Test
+    fun `refuse to replace extensions before reading input`() {
+        val dir = Files.createTempDirectory("import-cmd-test")
+        try {
+            val ir = writeIr(dir)
+            val output = dir.resolve("graph")
+            assertRebuildRefused(output, false) { run(ir.toString(), "-o", output.toString()) }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `refuse to replace fields before reading input`() {
+        val dir = Files.createTempDirectory("import-cmd-test")
+        try {
+            val ir = writeIr(dir)
+            val output = dir.resolve("graph")
+            assertRebuildRefused(output, true) { run(ir.toString(), "-o", output.toString()) }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun `import saves a graph the store can load back`() {
         val dir = Files.createTempDirectory("import-cmd-test")
         try {

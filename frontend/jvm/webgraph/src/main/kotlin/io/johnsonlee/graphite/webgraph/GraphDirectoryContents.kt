@@ -8,6 +8,27 @@ import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
 
+/** Reject declared fields or extensions before building a fresh graph. Publication always checks again. */
+fun checkGraphRebuildTarget(dir: Path) {
+    val target = graphSaveTarget(dir)
+    if (Files.isDirectory(target, NOFOLLOW_LINKS)) {
+        checkExtensions(target, GraphManifest.readDeclarations(target), null)
+    }
+}
+
+private fun checkExtensions(
+    dir: Path,
+    manifest: GraphManifest.Manifest?,
+    source: SavedGraphOrigin?
+): Map<String, GraphManifest.Section> {
+    val extensions = manifest?.sections.orEmpty().filterKeys { it.startsWith(GraphSections.EXTENSION) }
+    val hasFields = FIELD_DIRECTORY in manifest?.attributes.orEmpty()
+    require((extensions.isEmpty() && !hasFields) || source?.matches(dir, manifest) == true) {
+        "Refusing to overwrite extensions in $dir: reload that graph or choose a new output"
+    }
+    return extensions
+}
+
 /** An inventory of precisely the entries a save may displace. Never descend into arbitrary subdirectories. */
 internal class GraphDirectoryContents private constructor(
     private val entries: Map<String, Stamp>,
@@ -92,10 +113,7 @@ internal class GraphDirectoryContents private constructor(
             require(PARALLEL_FILE !in entries || manifest?.entries?.containsKey(PARALLEL_FILE) == true) {
                 "Unowned $PARALLEL_FILE"
             }
-            val extensions = manifest?.sections.orEmpty().filterKeys { it.startsWith(GraphSections.EXTENSION) }
-            require((extensions.isEmpty() && manifest?.fields == null) || source?.matches(dir, manifest) == true) {
-                "Refusing to overwrite extensions in $dir: reload that graph or choose a new output"
-            }
+            val extensions = checkExtensions(dir, manifest, source)
             require(entries.keys.none { it.startsWith(GraphSections.EXTENSION) && it !in extensions }) {
                 "Unowned graph extension in $dir"
             }

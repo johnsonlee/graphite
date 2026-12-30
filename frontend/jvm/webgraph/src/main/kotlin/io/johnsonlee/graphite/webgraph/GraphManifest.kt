@@ -121,12 +121,15 @@ object GraphManifest {
     }
 
     /** The manifest of [dir], or null for a graph written before manifests existed. */
-    fun read(dir: Path): Manifest? {
+    fun read(dir: Path): Manifest? = readDeclarations(dir)?.bind(dir)
+
+    /** Read declarations only, without opening any graph payload. */
+    internal fun readDeclarations(dir: Path): Manifest? {
         val path = dir.resolve(FILE_NAME)
         checkGraphIntegrity(!Files.isSymbolicLink(path)) { "$path: refusing linked manifest" }
         if (!Files.isRegularFile(path)) return null
         val bytes = Files.readAllBytes(path)
-        return parse(bytes, path.toString()).bind(dir)
+        return parse(bytes, path.toString())
     }
 
     /**

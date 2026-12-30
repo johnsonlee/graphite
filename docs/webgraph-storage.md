@@ -176,7 +176,9 @@ An unsealed extension, linked extension, inconsistent inventory or failed digest
 prevents use. Packing and unpacking preserve the original bytes. Saving a loaded
 graph on the JVM preserves its opaque sections or refuses the operation if their
 source changed. Rebuilding a different graph in place does not authorize deleting
-unknown data. Use a fresh output for such a rebuild.
+unknown data. JVM `build` and `import` check the manifest for fields and optional
+extensions before reading bytecode or IR. Publication checks the destination
+again. Use a fresh output for such a rebuild.
 
 ### Derived indexes
 
