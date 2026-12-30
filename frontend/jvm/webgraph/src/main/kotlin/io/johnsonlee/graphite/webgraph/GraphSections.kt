@@ -64,9 +64,10 @@ internal object GraphSections {
     /** Directory entries not in the seal cannot introduce an extension, even in a legacy directory. */
     fun checkFiles(dir: Path, manifest: GraphManifest.Manifest?) {
         if (!Files.isDirectory(dir)) return
-        Files.newDirectoryStream(dir, "$EXTENSION*").use { children ->
+        Files.newDirectoryStream(dir).use { children ->
             for (file in children) {
                 val name = file.fileName.toString()
+                if (!name.startsWith(EXTENSION, ignoreCase = true)) continue
                 if (manifest?.sections?.containsKey(name) != true || !Files.isRegularFile(file, NOFOLLOW_LINKS)) {
                     throw GraphIntegrityException("Unlisted or unsafe graph extension $file")
                 }

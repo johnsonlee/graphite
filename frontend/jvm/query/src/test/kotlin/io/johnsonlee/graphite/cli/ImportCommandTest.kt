@@ -143,7 +143,17 @@ class ImportCommandTest {
         // The storage writer is still the producer of the files; the frontend is the source of what they hold.
         assertTrue(manifest.producer!!.startsWith("graphite-jvm "), manifest.producer)
         assertEquals(
-            listOf(GraphManifest.PRODUCER, GraphManifest.STORAGE_FORMAT, GraphManifest.IMPORT_HEADER), manifest.attributes.keys.toList())
+            listOf(
+                GraphManifest.PRODUCER,
+                GraphManifest.STORAGE_FORMAT,
+                "section.graph.nodedata",
+                "section.graph.metadata",
+                GraphManifest.IMPORT_HEADER
+            ),
+            manifest.attributes.keys.toList()
+        )
+        assertEquals("required 1", manifest.attributes["section.graph.nodedata"])
+        assertEquals("required 1", manifest.attributes["section.graph.metadata"])
         // Written out by hand: the header's portable fields, each as written.
         val expected =
             Header.newBuilder()

@@ -25,7 +25,7 @@
 //! compression. Zip64 sizes and offsets are supported, since a node data entry of a
 //! large graph exceeds 4 GiB.
 
-use crate::manifest::{is_extension_file, GraphManifest, EXTENSION_PREFIX, FILE_NAME};
+use crate::manifest::{extension_namespace, is_extension_file, GraphManifest, FILE_NAME};
 use memmap2::Mmap;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -249,10 +249,15 @@ fn valid_name(name: &str) -> bool {
 /// The ZIP inventory cannot grant ownership of a section. The graph writer
 /// must explicitly declare and seal it, even when packing an explicit file list.
 fn check_extension(name: &str, sealed: Option<&GraphManifest>) -> Result<(), String> {
-    if name
-        .split('/')
-        .any(|part| part.starts_with(EXTENSION_PREFIX))
+    if name != FILE_NAME
+        && name
+            .split('/')
+            .next()
+            .is_some_and(|part| part.eq_ignore_ascii_case(FILE_NAME))
     {
+        return Err(format!("invalid {FILE_NAME} alias {name:?}"));
+    }
+    if name.split('/').any(extension_namespace) {
         if !is_extension_file(name) {
             return Err(format!("invalid extension file {name:?}"));
         }
@@ -592,21 +597,32 @@ impl Container {
         }
         std::fs::create_dir_all(dir)
             .map_err(|e| ContainerError::Io(dir.display().to_string(), e))?;
+        if !dir
+            .symlink_metadata()
+            .map_err(|e| ContainerError::Io(dir.display().to_string(), e))?
+            .is_dir()
+        {
+            return Err(ContainerError::Format(
+                dir.display().to_string(),
+                "not a regular directory".into(),
+            ));
+        }
         for item in
             std::fs::read_dir(dir).map_err(|e| ContainerError::Io(dir.display().to_string(), e))?
         {
             let item = item.map_err(|e| ContainerError::Io(dir.display().to_string(), e))?;
-            if item
-                .file_name()
-                .to_string_lossy()
-                .starts_with(EXTENSION_PREFIX)
-            {
+            if extension_namespace(&item.file_name().to_string_lossy()) {
                 return Err(ContainerError::Format(
                     item.path().display().to_string(),
                     "refusing to unpack over an existing extension; choose a fresh directory"
                         .into(),
                 ));
             }
+        }
+        // Inspect all targets before displacing any file, including aliases the
+        // destination filesystem may resolve differently from the ZIP reader.
+        for name in self.entries.keys() {
+            check_unpack_target(dir, name)?;
         }
         for entry in self.entries.values() {
             let target = dir.join(&entry.name);
@@ -622,11 +638,58 @@ impl Container {
                     "CRC-32 mismatch".into(),
                 ));
             }
-            std::fs::write(&target, &data[..])
+            write_unpacked(&target, &data, is_extension_file(&entry.name))
                 .map_err(|e| ContainerError::Io(target.display().to_string(), e))?;
         }
         Ok(self.entries.len())
     }
+}
+
+fn check_unpack_target(dir: &Path, name: &str) -> Result<(), ContainerError> {
+    let mut path = dir.to_path_buf();
+    let mut parts = name.split('/').peekable();
+    while let Some(part) = parts.next() {
+        path.push(part);
+        let meta = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(ContainerError::Io(path.display().to_string(), e)),
+        };
+        let allowed = if parts.peek().is_some() {
+            meta.is_dir()
+        } else {
+            meta.is_file() && !is_extension_file(name)
+        };
+        if !allowed {
+            return Err(ContainerError::Format(
+                path.display().to_string(),
+                "refusing to unpack over a link, incompatible path or existing extension".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn write_unpacked(path: &Path, bytes: &[u8], extension: bool) -> std::io::Result<()> {
+    match File::create_new(path) {
+        Ok(mut file) => return file.write_all(bytes),
+        Err(e) if !extension && e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    // Preserve ordinary overwrite behavior without truncating through an
+    // existing hard link or following a link swapped in after preflight.
+    if !path.symlink_metadata()?.is_file() {
+        return Err(std::io::Error::other("not a regular unpack target"));
+    }
+    let tmp = path.with_file_name(format!(".graphite-unpack-{}", std::process::id()));
+    let mut file = File::create_new(&tmp)?;
+    let result = file.write_all(bytes);
+    drop(file);
+    let result = result.and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -839,15 +902,13 @@ fn walk(dir: &Path) -> Result<Vec<(String, PathBuf)>, ContainerError> {
             let kind = entry
                 .file_type()
                 .map_err(|e| ContainerError::Io(shown.clone(), e))?;
-            if !kind.is_file()
-                && entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(EXTENSION_PREFIX)
-            {
+            let filename = entry.file_name();
+            let member = filename.to_string_lossy();
+            let manifest = dir == root && member.eq_ignore_ascii_case(FILE_NAME);
+            if !kind.is_file() && (manifest || extension_namespace(&member)) {
                 return Err(ContainerError::Format(
                     shown,
-                    format!("extension file {} is not a regular file", path.display()),
+                    format!("{} is not a regular file", path.display()),
                 ));
             }
             if kind.is_dir() {
@@ -1112,6 +1173,28 @@ fn pack_files_unchecked(
     if files.is_empty() {
         return Err(ContainerError::Format(shown, "nothing to pack".into()));
     }
+    // A destination can be a member of a different graph. Renaming a
+    // container over its seal or opaque section would destroy that graph.
+    let output_name = out.file_name().unwrap_or_default().to_string_lossy();
+    if extension_namespace(&output_name) || output_name.eq_ignore_ascii_case(FILE_NAME) {
+        return Err(ContainerError::Format(
+            shown,
+            "reserved graph member name".into(),
+        ));
+    }
+    for path in [out, digest_path(out).as_path()] {
+        match path.symlink_metadata() {
+            Ok(m) if m.is_file() => {}
+            Ok(_) => {
+                return Err(ContainerError::Format(
+                    path.display().to_string(),
+                    "refusing to replace non-regular output".into(),
+                ))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(ContainerError::Io(path.display().to_string(), e)),
+        }
+    }
     let mut seen = std::collections::HashSet::new();
     for (name, path) in files {
         if !valid_name(name) {
@@ -1126,7 +1209,7 @@ fn pack_files_unchecked(
                 format!("duplicate entry {name}"),
             ));
         }
-        if name == FILE_NAME || name.starts_with(EXTENSION_PREFIX) {
+        if name == FILE_NAME || extension_namespace(name) {
             let metadata = path
                 .symlink_metadata()
                 .map_err(|e| ContainerError::Io(path.display().to_string(), e))?;
@@ -1228,9 +1311,11 @@ fn pack_files_unchecked(
         out.file_name().unwrap_or_default().to_string_lossy(),
         std::process::id()
     ));
+    // Claim both scratch names exclusively. Never truncate, or clean up, a
+    // file that belonged to someone else before this operation started.
+    let file =
+        File::create_new(&tmp).map_err(|e| ContainerError::Io(tmp.display().to_string(), e))?;
     let result = (|| -> Result<(u64, String), ContainerError> {
-        let file =
-            File::create(&tmp).map_err(|e| ContainerError::Io(tmp.display().to_string(), e))?;
         let io = |e| ContainerError::Io(tmp.display().to_string(), e);
         let mut w = Writer {
             out: BufWriter::with_capacity(1 << 20, file),
@@ -1294,23 +1379,29 @@ fn pack_files_unchecked(
             return Err(e);
         }
     };
-    if let Err(e) = std::fs::rename(&tmp, out) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(ContainerError::Io(shown, e));
-    }
     // The digest file names the container without a directory, as `sha256sum` does
-    // when run beside it, and lands atomically like the container itself.
+    // when run beside it. Stage it before publishing either file.
     let digest_file = digest_path(out);
     let digest_tmp = digest_path(&tmp);
     let line = format!(
         "{file_sha256}  {}\n",
         out.file_name().unwrap_or_default().to_string_lossy()
     );
-    std::fs::write(&digest_tmp, line)
-        .and_then(|()| std::fs::rename(&digest_tmp, &digest_file))
-        .map_err(|e| {
+    let digest_error = |e| ContainerError::Io(digest_file.display().to_string(), e);
+    let mut digest = File::create_new(&digest_tmp).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        digest_error(e)
+    })?;
+    let staged = digest.write_all(line.as_bytes()).map_err(digest_error);
+    drop(digest);
+    staged
+        .and_then(|()| std::fs::rename(&tmp, out).map_err(|e| ContainerError::Io(shown, e)))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+        .and_then(|()| std::fs::rename(&digest_tmp, &digest_file).map_err(digest_error))
+        .inspect_err(|_| {
             let _ = std::fs::remove_file(&digest_tmp);
-            ContainerError::Io(digest_file.display().to_string(), e)
         })?;
     Ok(PackReport {
         entries: planned.len(),

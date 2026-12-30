@@ -14,6 +14,7 @@
 //! therefore fails instead of certifying the fewer files it still names.
 
 mod sections;
+pub(crate) use sections::extension_namespace;
 pub use sections::{is_extension_file, GraphSections, EXTENSION_PREFIX};
 
 use crate::source::GraphSource;
@@ -188,7 +189,9 @@ impl GraphManifest {
         dir: &Path,
         extensions: &BTreeMap<String, u32>,
     ) -> std::io::Result<GraphManifest> {
+        use std::io::Read;
         let mut entries = BTreeMap::new();
+        let mut buffer = vec![0; 64 * 1024];
         for item in std::fs::read_dir(dir)? {
             let item = item?;
             let name = item.file_name().to_string_lossy().into_owned();
@@ -196,7 +199,7 @@ impl GraphManifest {
             if name == FILE_NAME && !regular {
                 return Err(std::io::Error::other("refusing non-regular graph.manifest"));
             }
-            if name.starts_with(EXTENSION_PREFIX) && !regular {
+            if extension_namespace(&name) && !regular {
                 return Err(std::io::Error::other(format!(
                     "invalid extension file {name}"
                 )));
@@ -204,12 +207,22 @@ impl GraphManifest {
             if name == FILE_NAME || !regular {
                 continue;
             }
-            let bytes = std::fs::read(item.path())?;
+            let mut input = std::fs::File::open(item.path())?;
+            let mut digest = Sha256::new();
+            let mut size = 0;
+            loop {
+                let n = input.read(&mut buffer)?;
+                if n == 0 {
+                    break;
+                }
+                size += n as u64;
+                digest.update(&buffer[..n]);
+            }
             entries.insert(
                 name,
                 Entry {
-                    size: bytes.len() as u64,
-                    sha256: hex(&Sha256::digest(&bytes)),
+                    size,
+                    sha256: hex(&digest.finalize()),
                 },
             );
         }

@@ -75,6 +75,7 @@ fn directory_and_explicit_files_require_sealed_regular_extensions() {
         "graph.ext.",
         "graph.ext.bad.id",
         "graph.ext.UPPER",
+        "GRAPH.EXT.alias",
         "nested/graph.ext.foo",
     ] {
         let file = dir.join(name);
@@ -110,6 +111,115 @@ fn directory_and_explicit_files_require_sealed_regular_extensions() {
             .contains("not a regular file"));
     }
     assert!(!output.exists() && !digest_path(&output).exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn directory_pack_cannot_drop_a_non_regular_root_seal() {
+    let root = tests::tempdir("linked-seal");
+    let dir = source(&root);
+    let output = root.join("archive.graphite");
+    let manifest = dir.join(FILE_NAME);
+    let saved = root.join("original");
+    fs::rename(&manifest, &saved).unwrap();
+    fs::create_dir(&manifest).unwrap();
+    assert!(pack(&dir, &output)
+        .unwrap_err()
+        .to_string()
+        .contains(FILE_NAME));
+    fs::remove_dir(&manifest).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&saved, &manifest).unwrap();
+        assert!(pack(&dir, &output)
+            .unwrap_err()
+            .to_string()
+            .contains(FILE_NAME));
+        fs::remove_file(&manifest).unwrap();
+    }
+    fs::rename(&saved, dir.join("GRAPH.MANIFEST")).unwrap();
+    assert!(pack(&dir, &output)
+        .unwrap_err()
+        .to_string()
+        .contains("alias"));
+    assert!(!output.exists() && !digest_path(&output).exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn unpack_refuses_case_aliases_and_claims_extensions_without_overwriting() {
+    let root = tests::tempdir("unpack-claims");
+    let dir = source(&root);
+    extend(&dir);
+    let output = root.join("archive.graphite");
+    pack(&dir, &output).unwrap();
+    let archive = Container::open(&output).unwrap();
+    let target = root.join("unpack");
+    fs::create_dir(&target).unwrap();
+    let alias = target.join(NAME.to_ascii_uppercase());
+    fs::write(&alias, b"keep").unwrap();
+    assert!(archive.unpack(&target).is_err());
+    assert_eq!(fs::read(&alias).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
+    fs::remove_file(&alias).unwrap();
+
+    // An extension can appear after preflight. The write must still fail.
+    let section = target.join(NAME);
+    check_unpack_target(&target, NAME).unwrap();
+    fs::write(&section, b"late").unwrap();
+    assert!(write_unpacked(&section, b"abc", true).is_err());
+    assert_eq!(fs::read(&section).unwrap(), b"late");
+    fs::remove_file(section).unwrap();
+
+    let outside = root.join("outside");
+    fs::write(&outside, b"unrelated").unwrap();
+    let seal = target.join(FILE_NAME);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, &seal).unwrap();
+        assert!(archive.unpack(&target).is_err());
+        assert!(!target.join(NAME).exists());
+        fs::remove_file(&seal).unwrap();
+    }
+    fs::hard_link(&outside, &seal).unwrap();
+    archive.unpack(&target).unwrap();
+    assert_eq!(fs::read(&outside).unwrap(), b"unrelated");
+    assert_eq!(
+        fs::read(&seal).unwrap(),
+        fs::read(dir.join(FILE_NAME)).unwrap()
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn pack_does_not_truncate_or_delete_existing_staging_names() {
+    let root = tests::tempdir("pack-exclusive");
+    let dir = source(&root);
+    extend(&dir);
+    let output = root.join("archive.graphite");
+    for member in [NAME, "GRAPH.EXT.alias", FILE_NAME] {
+        let existing = root.join(member);
+        fs::write(&existing, b"keep").unwrap();
+        assert!(pack(&dir, &existing).is_err());
+        assert_eq!(fs::read(&existing).unwrap(), b"keep");
+    }
+    #[cfg(unix)]
+    {
+        let sidecar = digest_path(&output);
+        std::os::unix::fs::symlink(dir.join(NAME), &sidecar).unwrap();
+        assert!(pack(&dir, &output).is_err());
+        assert!(sidecar.is_symlink() && !output.exists());
+        fs::remove_file(sidecar).unwrap();
+    }
+    let tmp = root.join(format!("archive.graphite.tmp-{}", std::process::id()));
+    for path in [tmp.clone(), digest_path(&tmp)] {
+        fs::hard_link(dir.join(NAME), &path).unwrap();
+        assert!(pack(&dir, &output).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"abc");
+        assert_eq!(fs::read(dir.join(NAME)).unwrap(), b"abc");
+        assert!(!output.exists() && !digest_path(&output).exists());
+        fs::remove_file(path).unwrap();
+    }
     fs::remove_dir_all(root).unwrap();
 }
 

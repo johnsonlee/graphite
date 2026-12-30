@@ -202,6 +202,15 @@ class GraphSectionsTest {
         }
 
     @Test
+    fun `case folded aliases cannot hide unsealed data`() = inDirectory { dir ->
+        GraphStore.save(graph(), dir)
+        val sidecar = Files.write(dir.resolve("GRAPH.EXT.Extra"), payload)
+        assertFailsWith<GraphIntegrityException> { GraphStore.load(dir) }
+        assertFailsWith<IllegalArgumentException> { GraphStore.save(graph(), dir) }
+        assertContentEquals(payload, Files.readAllBytes(sidecar))
+    }
+
+    @Test
     fun `failed extension writes never publish a partial graph or discard existing opaque files`() = inDirectory { dir ->
         GraphStore.saveWithExtensions(graph(), dir, listOf(extension()))
         val loaded = GraphStore.load(dir)

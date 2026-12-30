@@ -29,6 +29,14 @@ fn version(s: &str) -> Option<u32> {
     })
 }
 
+// Reserve aliases too: a directory created on a case-sensitive filesystem
+// must remain unambiguous after it is copied to a case-insensitive one.
+pub(crate) fn extension_namespace(name: &str) -> bool {
+    name.as_bytes()
+        .get(..EXTENSION_PREFIX.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(EXTENSION_PREFIX.as_bytes()))
+}
+
 pub(super) fn attributes(
     entries: &BTreeMap<String, Entry>,
     extensions: &BTreeMap<String, u32>,
@@ -97,7 +105,7 @@ pub(super) fn validate(
         }
     }
     let mut extended = false;
-    for name in entries.keys().filter(|k| k.starts_with(EXTENSION_PREFIX)) {
+    for name in entries.keys().filter(|k| extension_namespace(k)) {
         extended = true;
         if !attributes.contains_key(&format!("{SECTION}{name}")) {
             return Err(format!("undeclared extension {name}"));
@@ -124,7 +132,7 @@ pub(super) fn check_directory(dir: &Path, manifest: Option<&GraphManifest>) -> R
         let item = item.map_err(|e| e.to_string())?;
         let name = item.file_name();
         let name = name.to_string_lossy();
-        if !name.starts_with(EXTENSION_PREFIX) {
+        if !extension_namespace(&name) {
             continue;
         }
         if !manifest.is_some_and(|m| m.entries.contains_key(name.as_ref())) {
@@ -287,6 +295,17 @@ mod tests {
         assert!(Graph::load(&dir).is_err());
         assert!(GraphManifest::write_dir(&dir).is_err());
         assert_eq!(fs::read(target).unwrap(), original);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_case_alias_is_never_an_untracked_extension() {
+        let dir = copy_graph("case-alias");
+        let path = dir.join("GRAPH.EXT.Extra");
+        fs::write(&path, b"untracked").unwrap();
+        assert!(Graph::load(&dir).is_err());
+        assert!(GraphManifest::write_dir(&dir).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"untracked");
         fs::remove_dir_all(dir).unwrap();
     }
 
