@@ -225,6 +225,7 @@ class GraphSectionsTest {
     fun `extension truncation absence and symlinks fail before load and cannot be republished`() = inDirectory { dir ->
         GraphStore.saveWithExtensions(graph(), dir, listOf(extension()))
         val loaded = GraphStore.load(dir)
+        val originalSeal = manifest(dir).digest
         val sidecar = dir.resolve(file)
         val copy = dir.resolveSibling("copy")
         fun checkDamage() {
@@ -240,6 +241,10 @@ class GraphSectionsTest {
         checkDamage()
         Files.delete(sidecar)
         checkDamage()
+        val refused = assertFailsWith<IllegalArgumentException> { GraphStore.save(loaded, dir) }
+        assertContains(refused.message.orEmpty(), "Missing or unknown graph file: $file")
+        assertEquals(originalSeal, manifest(dir).digest)
+        assertTrue(Files.notExists(sidecar))
         val outside = Files.write(dir.resolveSibling("outside"), payload)
         Files.createSymbolicLink(sidecar, outside)
         checkDamage()
