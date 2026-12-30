@@ -3,6 +3,7 @@ package io.johnsonlee.graphite.input
 import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
+import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.zip.ZipFile
@@ -14,17 +15,17 @@ private const val GLOBSTAR_SLASH_LENGTH = 3
 private const val GLOBSTAR_LENGTH = 2
 
 /**
- * [ResourceAccessor] that supports directories, JARs, Spring Boot fat JARs, WAR files, and APK files.
- *
- * For fat JARs / WARs, resources inside nested JARs are also accessible.
- * are also accessible.
+ * [ResourceAccessor] for class directories, archives and Android inputs.
+ * Nested JAR resources are visible in Spring Boot, WAR and AAR archives.
  */
 class ArchiveResourceAccessor private constructor(
     private val sources: List<ResourceSource>,
     private val closers: List<Closeable> = emptyList(),
     private val tempDirs: List<Path> = emptyList(),
     internal val sourcePath: Path? = null,
-    internal val dexApi: Int? = null
+    internal val dexApi: Int? = null,
+    /** AAR class roots in lookup order, keyed by the artifact name used in completeness evidence. */
+    internal val aarRoots: Map<String, Path> = emptyMap()
 ) : ResourceAccessor, Closeable {
 
     override fun close() {
@@ -81,6 +82,8 @@ class ArchiveResourceAccessor private constructor(
                     sources.add(DirectorySource(path))
                     collectDirectoryJars(path).appendTo(sources, closers)
                 }
+                path.extension.equals("aar", ignoreCase = true) -> return androidArchive(path)
+                path.extension.equals("dex", ignoreCase = true) -> sources.add(DexSource(path))
                 path.extension.lowercase() in listOf("jar", "apk") -> {
                     val zip = ZipFile(path.toFile())
                     val hasBootInf = zip.getEntry(JavaArchiveLayout.BOOT_INF_CLASSES) != null
@@ -114,6 +117,49 @@ class ArchiveResourceAccessor private constructor(
                 }
             }
             return ArchiveResourceAccessor(sources, closers, tempDirs, path, dexApi)
+        }
+
+        // Share the same nested JAR roots between bytecode analysis and the graph's resource
+        // inventory. Archive entry names never become host paths. The accessor owns the mounts.
+        private fun androidArchive(path: Path): ArchiveResourceAccessor {
+            val roots = linkedMapOf<String, Path>()
+            val sources = mutableListOf<ResourceSource>()
+            val closers = mutableListOf<Closeable>()
+            val cache = Files.createTempDirectory("graphite-aar")
+            val resources = ArchiveResourceAccessor(sources, closers, listOf(cache), sourcePath = path, aarRoots = roots)
+            var opened = false
+            try {
+                fun mount(archive: Path): Path = FileSystems.newFileSystem(archive).also(closers::add).getPath("/")
+                fun addJar(archive: Path, name: String) {
+                    // Mounting a ZIP entry directly calls readAllBytes() on JDK 17. Keep the
+                    // bytecode off heap, even for libraries only listed in the inventory.
+                    val local = cache.resolve("${roots.size}.jar")
+                    Files.copy(archive, local)
+                    val root = mount(local)
+                    roots[name] = root
+                    sources.add(DirectorySource(root, name))
+                }
+
+                val outer = mount(path)
+                val application = outer.resolve(JavaArchiveLayout.AAR_CLASSES)
+                require(application.isRegularFile()) { "AAR input requires a root classes.jar: $path" }
+                val name = path.fileName.toString()
+                addJar(application, name)
+                sources.add(DirectorySource(outer, name))
+                listAarLibraries(outer).forEach { addJar(it, it.fileName.toString()) }
+                opened = true
+                return resources
+            } finally {
+                if (!opened) resources.close()
+            }
+        }
+
+        private fun listAarLibraries(root: Path): List<Path> {
+            val libs = root.resolve(JavaArchiveLayout.AAR_LIB)
+            if (!libs.isDirectory()) return emptyList()
+            return Files.list(libs).use { entries ->
+                entries.filter { it.isRegularFile() && it.extension == "jar" }.sorted().toList()
+            }
         }
 
         private data class ArchiveSourceBundle(
@@ -206,10 +252,17 @@ private interface ResourceSource {
     fun read(path: String): InputStream?
 }
 
+/** A standalone DEX has a single resource and no APK manifest or siblings. */
+private class DexSource(private val file: Path) : ResourceSource {
+    private val name = file.fileName.toString()
+    override fun entries(): Sequence<ResourceEntry> = sequenceOf(ResourceEntry(name, name))
+    override fun read(path: String): InputStream? = if (path == name) Files.newInputStream(file) else null
+}
+
 /**
  * Resources from a filesystem directory.
  */
-private class DirectorySource(private val root: Path) : ResourceSource {
+private class DirectorySource(private val root: Path, private val sourceName: String = root.fileName.toString()) : ResourceSource {
     override fun entries(): Sequence<ResourceEntry> {
         if (!Files.exists(root)) return emptySequence()
         return Files.walk(root).use { stream ->
@@ -218,7 +271,7 @@ private class DirectorySource(private val root: Path) : ResourceSource {
                 .map { file ->
                     ResourceEntry(
                         path = root.relativize(file).toString().replace('\\', '/'),
-                        source = root.fileName.toString()
+                        source = sourceName
                     )
                 }
                 .toList()

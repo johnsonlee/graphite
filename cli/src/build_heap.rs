@@ -38,6 +38,7 @@ const MAX_TOTAL_NESTED_BYTES: u64 = 512 * 1024 * 1024;
 enum ArchiveKind {
     Classes,
     Apk,
+    Aar,
     Boot,
     War,
 }
@@ -94,8 +95,16 @@ fn inspect(path: &Path, size: &mut CodeSize, include_libraries: bool) -> io::Res
                 }
             }
         }
+    } else if metadata.is_file() && extension_is(path, "dex") {
+        let mut header = [0; 112];
+        File::open(path)?.read_exact(&mut header)?;
+        if let Some(classes) = dex_classes(&header, metadata.len()) {
+            size.add(classes);
+        }
     } else if metadata.is_file() {
-        let kind = if extension_is(path, "apk") {
+        let kind = if extension_is(path, "aar") {
+            ArchiveKind::Aar
+        } else if extension_is(path, "apk") {
             ArchiveKind::Apk
         } else if extension_is(path, "war") {
             ArchiveKind::War
@@ -161,17 +170,23 @@ fn inspect_archive<R: Read + Seek>(
             ArchiveKind::War => "WEB-INF/classes/",
             _ => "",
         };
-        if name.strip_prefix(prefix).is_some_and(|relative| {
-            relative.ends_with(".class") && !relative.starts_with("META-INF/versions/")
-        }) {
+        if !matches!(kind, ArchiveKind::Aar)
+            && name.strip_prefix(prefix).is_some_and(|relative| {
+                relative.ends_with(".class") && !relative.starts_with("META-INF/versions/")
+            })
+        {
             size.add(1);
         }
-        let lib_prefix = match kind {
-            ArchiveKind::Boot => "BOOT-INF/lib/",
-            ArchiveKind::War => "WEB-INF/lib/",
+        let library = match kind {
+            ArchiveKind::Boot => name.starts_with("BOOT-INF/lib/"),
+            ArchiveKind::War => name.starts_with("WEB-INF/lib/"),
+            ArchiveKind::Aar => name
+                .strip_prefix("libs/")
+                .is_some_and(|file| !file.contains('/')),
             _ => continue,
         };
-        if include_libraries && name.starts_with(lib_prefix) && name.ends_with(".jar") {
+        let application = matches!(kind, ArchiveKind::Aar) && name == "classes.jar";
+        if application || (include_libraries && library && name.ends_with(".jar")) {
             // Conservative superset of --lib-filter/--include/dependency scopes.
             // The actual loader does not recurse into jars inside these jars.
             let nested = if bytes > MAX_NESTED_BYTES || bytes > *nested_budget {
@@ -294,6 +309,46 @@ mod tests {
             (u64::MAX, 31),
         ] {
             assert_eq!(CodeSize { classes }.heap_gib(), expected);
+        }
+    }
+
+    #[test]
+    fn standalone_dex_uses_the_same_class_table_checks_as_apk() {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("classes.DEX");
+        let mut bytes = dex(17);
+        std::fs::write(&input, &bytes).unwrap();
+        let mut size = CodeSize::default();
+        inspect(&input, &mut size, false).unwrap();
+        assert_eq!(size.classes, 17);
+        bytes[100..104].copy_from_slice(&113u32.to_le_bytes());
+        std::fs::write(&input, bytes).unwrap();
+        let mut invalid = CodeSize::default();
+        inspect(&input, &mut invalid, false).unwrap();
+        assert_eq!(invalid.classes, 0);
+    }
+
+    #[test]
+    fn aar_counts_classes_jar_and_only_enabled_direct_libraries() {
+        let temp = tempfile::tempdir().unwrap();
+        let jar = temp.path().join("payload.jar");
+        archive(&jar, &[("a/Foo.class", &[1]), ("a/Bar.class", &[1])]);
+        let payload = std::fs::read(&jar).unwrap();
+        let input = temp.path().join("library.aar");
+        archive(
+            &input,
+            &[
+                ("classes.jar", &payload),
+                ("libs/direct.jar", &payload),
+                ("libs/nested/other.jar", &payload),
+                ("assets/ignore.jar", &payload),
+                ("loose.class", &[1]),
+            ],
+        );
+        for (include_libraries, count) in [(false, 2), (true, 4)] {
+            let mut size = CodeSize::default();
+            inspect(&input, &mut size, include_libraries).unwrap();
+            assert_eq!(size.classes, count);
         }
     }
 

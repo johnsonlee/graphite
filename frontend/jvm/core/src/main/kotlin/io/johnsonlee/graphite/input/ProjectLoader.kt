@@ -70,7 +70,7 @@ data class LoaderConfig(
     val callGraphAlgorithm: CallGraphAlgorithm = CallGraphAlgorithm.CHA,
 
     /**
-     * Android SDK location used when loading APK inputs.
+     * Android SDK location used when loading APK and DEX inputs.
      *
      * Must be an Android SDK root containing a platforms directory.
      */

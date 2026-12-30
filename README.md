@@ -185,7 +185,7 @@ instructions to reproduce the suite.
 ## Frontend Support
 
 The JVM frontend reads JVM and Android artifacts. Building these graphs
-requires Java; APK analysis also requires Android platform jars. These inputs
+requires Java. APK and DEX analysis also require Android platform jars. These inputs
 can be analyzed without their source checkout.
 
 The **JavaScript artifact frontend** accepts emitted `.js`, `.mjs` and `.cjs`
@@ -318,8 +318,9 @@ chosen range. Unknown capacity or less than 16 GiB of physical/container memory
 stops automatic sizing with an explanation; configure Java options explicitly
 on these systems.
 
-APK sizing validates DEX headers and class-table bounds. Malformed or encrypted
-assets do not discard counts from valid DEX entries. JAR/WAR sizing counts class
+APK and standalone DEX sizing validates DEX headers and class-table bounds. Malformed or encrypted
+assets do not discard counts from valid DEX entries. AAR sizing counts the root
+`classes.jar` and enabled `libs/*.jar` files. JAR/WAR sizing counts class
 entries and, with `--include-libs`, enabled nested library archives. Directory
 inputs include their JARs. Nested archive inspection uses bounded temporary-file
 storage; when a library cannot be inspected, a warning and conservative archive
@@ -384,13 +385,21 @@ executable directly.
 | Language / platform | Input | Frontend | Notes |
 |---|---|---|---|
 | Java, Kotlin (JVM) | `.jar`, `.war`, a class directory | jvm | `--include com.example` limits the packages; build the artifact first (`./gradlew assemble`, `mvn package`) |
-| Android | `.apk`, `.aar` | jvm | `--android-sdk`, or the SDK lookup below |
+| Android app or bytecode | `.apk`, `.dex` | jvm | `--android-sdk`, or the SDK lookup below |
+| Android library | `.aar` | jvm | Requires a root `classes.jar` containing readable JVM classes |
 | JavaScript artifacts | `.js`, `.mjs`, `.cjs`, or an artifact directory | js | explicitly select `--lang js`; compile TypeScript/JSX inputs first |
 | Swift package | `Package.swift`, or a directory holding one | apple | runs `swift build`, graphs every built target the manifest lists (custom `path:` included) from its index store; `--skip-build` when it is already built |
 | Swift app (Xcode) | `.xcodeproj`, `.xcworkspace` | apple | runs `xcodebuild` on the project's only scheme (`--scheme` otherwise), with `--destination`, `--configuration`, `--derived-data`; or `--index-store` + `--sources` for a store Xcode already wrote |
 
+For an AAR, Graphite records the classes from `classes.jar` under the AAR filename.
+Direct `libs/*.jar` dependencies follow the existing `--include-libs`, `--lib-filter`
+and dependency body settings. Resource-only AARs are unsupported. No Android SDK
+is needed for AAR bytecode.
+
 For APK inputs, Graphite uses Android platform jars to resolve the APK's target
-API level. Pass `--android-sdk` with the Android SDK root. If omitted,
+API level. A standalone DEX has no APK manifest. Graphite reads only that DEX
+and uses the highest numbered installed platform containing `android.jar`.
+Pass `--android-sdk` with the Android SDK root. If omitted,
 Graphite searches in this order:
 
 1. `ANDROID_HOME`, then `ANDROID_SDK_ROOT`.
