@@ -1056,7 +1056,10 @@ fn digest_with_prefix(
     path: &Path,
     mut crc: Option<&mut crc32fast::Hasher>,
 ) -> Result<(ManifestEntry, [u8; 4]), ContainerError> {
-    let (element, prefix) = crate::manifest::hash_file(path, &mut vec![0; 1 << 20], |chunk| {
+    // A directory scan has two active readers competing with the decoders.
+    // Keep their working set small. Packing still streams one file at a time.
+    let chunk_size = if crc.is_some() { 1 << 20 } else { 128 << 10 };
+    let (element, prefix) = crate::manifest::hash_file(path, &mut vec![0; chunk_size], |chunk| {
         if let Some(crc) = &mut crc {
             crc.update(chunk);
         }

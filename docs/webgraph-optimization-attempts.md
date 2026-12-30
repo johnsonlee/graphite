@@ -30580,3 +30580,39 @@ warmup CPU 0.359 → 0.373 s and query peak 2526.297 → 2085.211 MiB.
 Both orders completed and typed responses agreed. Unit, mapped-view
 generation, interop, workspace and lint checks passed. Incremental
 evidence only. Recheck the cumulative candidate against both controls.
+
+### Attempt384 — limit concurrent directory read buffers (2026-12-30)
+
+**Reason.** The full mixed diagnostic on 25ec9fdaa exceeded the
+loading CPU ceiling. On a directory load two digest lanes and the
+decoder can stream files concurrently. Keep the lanes and full-byte
+checks, reduce each scratch window from 1 MiB to 128 KiB, and keep
+the existing ZIP writer size. This tests a smaller working set rather
+than reusing a directory-wide buffer as in Attempt359. Parent 5e4d109d6,
+patch SHA-256 prefix 0206b4726f71, program 33dd7a45de0a.
+
+**Incremental evidence.** Same sealed 64 current-format JAR shards,
+73 fully consumed cases after smoke. MH, HI, IH, HM where M is main
+e5ac88c02, I the parent, H the trial. Use the same per-case nearest
+ranks and equal means as Attempt382. The v2.19.0 reader cannot decode
+these snapshots. Both orders passed, including all 73 typed oracles.
+Directory tests, interop, all workspace tests, format and lint passed.
+
+| Metric | Parent | Trial paired with parent | Main | Trial paired with main |
+|:---|---:|---:|---:|---:|
+| Ready ms | 1522.089 | 1513.630 | 2276.356 | 1526.877 |
+| Load CPU s | 3.646 | 3.610 | 3.507 | 3.616 |
+| Load peak MiB | 1205.500 | 1201.086 | 1178.539 | 1205.258 |
+| Query process CPU s | 15.390 | 15.462 | 15.564 | 15.426 |
+| Query peak MiB | 2523.336 | 2529.914 | 2495.055 | 2524.398 |
+| Pressure CPU s | 3.326 | 3.473 | 3.506 | 3.423 |
+| Count pressure p95 ms | 26.417 | 27.157 | 27.473 | 26.502 |
+| WITH pressure p95 ms | 26.447 | 27.148 | 27.602 | 26.492 |
+
+**Decision.** Keep for cumulative measurement. Loading CPU fell 0.985%
+and 0.989% against the parent. Pressure CPU rose 3.72% and 5.17%
+in that comparison. Both corresponding main comparisons improved.
+The two leading pressure p95s rose against the parent while isolated
+p95s fell. No pooling. Repeat the full three-version protocol on the
+common v3 graphs, the mixed 100-request comparison and the field
+workload. No sign-off from this incremental evidence.
