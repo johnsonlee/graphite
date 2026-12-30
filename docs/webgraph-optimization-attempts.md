@@ -30957,3 +30957,48 @@ whole pressure wall fell 848.046 → 625.941 ms. Keep both boundaries.
 Existing thread samples showed no pool CPU inside the preceding
 first-use gaps. This leaves any scheduling effect on the next burst
 unproven. No timing acceptance from these separate screens.
+
+### Attempt391 — retain provenance without a row map in degree groups (2026-12-31)
+
+**Reason.** On 5bad8883, fanout pressure p50 rose 2.316 ms against
+main on historical v3 and 2.138 / 2.347 ms on lossless v4. A
+structural probe on the latter matched all 84 dispatch records.
+Every one of 448,567 fanout and 2,974,820 histogram sources retained
+a three-slot map for one list. The map alone occupied 72 bytes
+before keys and backing storage, against 24 for an optional value.
+
+**Change and proof.** Delta 97859c36 on 5bad8883, CLI a5598f007fa5.
+Move the hidden value out after evaluating graphId. Merge later
+IDs with the same sorted, copy-on-write insertion as ordinary rows.
+Keep physical node identity, encounter order, deferred overflow,
+both cancellation passes and the original budgeted fallback.
+Ten focused tests covered those boundaries, shared lists, duplicate
+IDs and missing IDs. Both real storage oracles, 84 dispatch records
+and 15 field interop checks passed.
+
+**Daily screen.** Same real Android, Hive, Kotlin and Tika shards
+in both formats. Each request read all 64 graphs. One fresh process
+per query arm after file pre-read, eight mixed cases, one first pass,
+two warm passes and 100 requests per case at four clients. Both smoke
+sets and all 1,648 measured responses matched complete typed oracles,
+including 8,368 lossless and 8,094 historical trails.
+The ranks below use complete client requests. Peaks cover each
+process lifetime. Construction and save are unchanged.
+
+| Metric | Historical v3 | Lossless v4 |
+|---|---:|---:|
+| Ready / through first pass ms | 5698.589 / 6056.176 | 1420.015 / 1773.086 |
+| Load CPU s / peak MiB | 11.814 / 3812.562 | 3.420 / 1203.750 |
+| First pass / warmup CPU s | 0.943 / 1.452 | 0.949 / 1.460 |
+| Pressure CPU s / wall ms | 74.111 / 18689.583 | 73.816 / 18513.327 |
+| Fanout pressure p50 / p95 ms | 342.395 / 353.655 | 342.365 / 352.114 |
+| Skew pressure p50 / p95 ms | 374.102 / 397.136 | 368.686 / 396.190 |
+| Deep pressure p50 / p95 ms | 6.965 / 7.308 | 7.078 / 7.382 |
+| Query CPU s / peak MiB | 88.369 / 5737.031 | 79.661 / 3249.844 |
+
+**Decision.** Keep for fresh matched comparison. Against the
+historical 5bad8883 arm means, fanout p95 fell 7.061 / 8.848 ms
+and query peak RSS fell 147.703 / 128.641 MiB in table order.
+V4 skew p95 rose 0.646 ms and zero-hit p95 rose 0.035 ms. V3 load
+CPU rose 0.017 s. No stability failure observed. These single
+daily arms cannot establish repeatability or performance acceptance.

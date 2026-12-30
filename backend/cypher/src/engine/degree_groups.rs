@@ -19,7 +19,27 @@ pub(super) struct DegreeGroups<'a> {
 struct DegreeGroup {
     graph: Value,
     count: DeferredCount,
-    provenance: Row,
+    // Keep only the hidden value. Retaining a filtered row also keeps its
+    // key and its full backing allocation alive until every node is counted.
+    provenance: Option<Value>,
+}
+
+impl DegreeGroup {
+    fn merge_ids(&mut self, row: &Row) {
+        let Some(Value::List(ids)) = crate::semantics::short_get(row, INTERNAL_PROVENANCE_KEY)
+        else {
+            return;
+        };
+        for id in ids.iter() {
+            if let Value::Str(id) = id {
+                if let Some(Value::List(known)) = &mut self.provenance {
+                    insert_provenance_id(known, id.clone());
+                } else {
+                    self.provenance = Some(Value::list(vec![Value::Str(id.clone())]));
+                }
+            }
+        }
+    }
 }
 
 impl<'a> DegreeGroups<'a> {
@@ -135,18 +155,17 @@ impl<'a> DegreeGroups<'a> {
             indexmap::map::Entry::Occupied(mut entry) => {
                 let group = entry.get_mut();
                 group.count.add(1);
-                merge_provenance(&mut group.provenance, &row);
+                group.merge_ids(&row);
             }
             indexmap::map::Entry::Vacant(entry) => {
                 // graphId cannot vary for repeated instances of one physical NodeRef.
                 let graph = ev.eval(self.graph_expr, &row)?;
-                row.retain(|key, _| key == INTERNAL_PROVENANCE_KEY);
                 let mut count = DeferredCount::default();
                 count.add(1);
                 entry.insert(DegreeGroup {
                     graph,
                     count,
-                    provenance: row,
+                    provenance: row.swap_remove(INTERNAL_PROVENANCE_KEY),
                 });
             }
         }
@@ -168,8 +187,7 @@ impl<'a> DegreeGroups<'a> {
         for (node, group) in self.groups {
             ev.context().check_cancelled()?;
             let count = group.count.finish();
-            let ids = group.provenance.into_values().next();
-            finished.push((group.graph, node, count, ids));
+            finished.push((group.graph, node, count, group.provenance));
         }
         project_node_counts(ex, ev, self.columns, finished, true, items, order)
     }
@@ -187,8 +205,8 @@ impl<'a> DegreeGroups<'a> {
                 (self.columns[1].clone(), Value::Node(node)),
                 (self.columns[2].clone(), Value::Int(count)),
             ]);
-            if let Some(provenance) = group.provenance.get(INTERNAL_PROVENANCE_KEY) {
-                row.insert(INTERNAL_PROVENANCE_KEY.into(), provenance.clone());
+            if let Some(provenance) = group.provenance {
+                row.insert(INTERNAL_PROVENANCE_KEY.into(), provenance);
             }
             rows.push(row);
         }

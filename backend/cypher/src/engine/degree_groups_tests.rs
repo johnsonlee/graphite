@@ -84,7 +84,7 @@ fn degree_states_keep_node_identity_order_counts_and_provenance() {
             DegreeGroup {
                 graph: Value::str("same-external-id"),
                 count: state,
-                provenance,
+                provenance: provenance.swap_remove(INTERNAL_PROVENANCE_KEY),
             },
         );
     }
@@ -134,7 +134,7 @@ fn call_site_histogram_ticks_during_both_degree_passes() {
                 DegreeGroup {
                     graph: Value::str("graph"),
                     count,
-                    provenance: Row::new(),
+                    provenance: None,
                 },
             );
         }
@@ -168,7 +168,7 @@ fn degree_finalization_retains_overflow_and_cancellation_boundaries() {
             DegreeGroup {
                 graph: Value::Null,
                 count,
-                provenance: Row::new(),
+                provenance: None,
             },
         );
         groups
@@ -489,4 +489,49 @@ fn maximum_degree_obeys_budget_and_cancellation() {
             .execute(MAX_DEGREE, None)
     });
     assert_eq!(format!("{actual:?}"), format!("{reference:?}"));
+}
+
+#[test]
+fn degree_provenance_owns_one_value_and_merges_like_rows() {
+    let shared = Value::list(vec![Value::str("b")]);
+    let mut group = DegreeGroup {
+        graph: Value::Null,
+        count: DeferredCount::default(),
+        provenance: Some(shared.clone()),
+    };
+    let mut expected = Row::from([(INTERNAL_PROVENANCE_KEY.to_owned(), shared.clone())]);
+    for ids in [vec!["b"], vec!["c", "a", "b"], vec![]] {
+        let incoming = Row::from([(
+            INTERNAL_PROVENANCE_KEY.to_owned(),
+            Value::list(ids.into_iter().map(Value::str).collect()),
+        )]);
+        group.merge_ids(&incoming);
+        merge_provenance(&mut expected, &incoming);
+        let Some(Value::List(actual)) = &group.provenance else {
+            panic!("lost provenance")
+        };
+        assert_eq!(
+            actual
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect::<Vec<_>>(),
+            QueryResult::graph_ids(&expected)
+        );
+        let Value::List(original) = &shared else {
+            unreachable!()
+        };
+        assert_eq!(original.len(), 1);
+        assert_eq!(Arc::ptr_eq(original, actual), actual.len() == 1);
+    }
+    group.provenance = None;
+    group.merge_ids(&Row::new());
+    assert!(group.provenance.is_none());
+    group.merge_ids(&expected);
+    let Some(Value::List(ids)) = group.provenance else {
+        panic!("missing ids")
+    };
+    assert_eq!(
+        ids.iter().map(|v| v.as_str().unwrap()).collect::<Vec<_>>(),
+        ["a", "b", "c"]
+    );
 }
