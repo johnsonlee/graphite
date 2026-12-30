@@ -437,6 +437,26 @@ mod interoperability {
                 .collect();
             assert_eq!(literals, ["hello 🌍"]);
             drop(graph);
+            let mut native = m.entries.clone();
+            let entry = native.remove("graph.ext.vendor-index").unwrap();
+            let legacy = GraphManifest::render(&BTreeMap::new(), &native);
+            assert_eq!(
+                GraphManifest::parse(legacy.as_bytes()).unwrap().entries,
+                native
+            );
+            for name in ["GRAPH.EXT.vendor-index", "grAPh.Ext.vendor-index"] {
+                for (attrs, mut entries) in [
+                    (BTreeMap::new(), native.clone()),
+                    (m.attributes.clone(), m.entries.clone()),
+                ] {
+                    entries.insert(name.into(), entry.clone());
+                    let ambiguous = GraphManifest::render(&attrs, &entries);
+                    assert!(
+                        GraphManifest::parse(ambiguous.as_bytes()).is_err(),
+                        "{writer}: {name}"
+                    );
+                }
+            }
             for line in include_str!("../../schema/invalid-sections.tsv").lines() {
                 let (name, value) = line.split_once('\t').unwrap();
                 let mut attrs = m.attributes.clone();

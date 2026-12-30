@@ -85,6 +85,7 @@ class ImporterGraphInteropTest {
                 assertEquals(listOf("hello 🌍"), graph.nodes<StringConstant>().map { it.value }.toList())
             }
         }
+        assertReservedAliases(manifest, writer)
         for (line in rejected) {
             val (key, value) = line.split('\t')
             val invalid = GraphManifest.render(manifest.attributes + (key to value), manifest.entries)
@@ -93,6 +94,21 @@ class ImporterGraphInteropTest {
         Files.writeString(dir.resolve("graph.ext.vendor-index"), "abd")
         assertFailsWith<GraphIntegrityException> { GraphManifest.readExtension(dir, "vendor-index") }
         assertTrue(GraphStore.verify(dir).any { it.contains("graph.ext.vendor-index") })
+    }
+
+    private fun assertReservedAliases(manifest: GraphManifest.Manifest, writer: String) {
+        val key = "graph.ext.vendor-index"
+        val entry = manifest.entries.getValue(key)
+        val native = manifest.entries - key
+        val legacy = GraphManifest.render(emptyMap(), native)
+        assertEquals(native, GraphManifest.parse(legacy.toByteArray(), writer).entries)
+        for (name in listOf("GRAPH.EXT.vendor-index", "grAPh.Ext.vendor-index")) {
+            val alias = name to entry
+            val alone = GraphManifest.render(emptyMap(), native + alias)
+            assertFailsWith<GraphIntegrityException>(writer) { GraphManifest.parse(alone.toByteArray(), writer) }
+            val duplicate = GraphManifest.render(manifest.attributes, manifest.entries + alias)
+            assertFailsWith<GraphIntegrityException>(writer) { GraphManifest.parse(duplicate.toByteArray(), writer) }
+        }
     }
 
     private fun assertImporterGraph(graph: Graph) {

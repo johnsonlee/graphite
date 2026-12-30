@@ -37,7 +37,9 @@ internal object GraphSections {
 
     fun parse(attributes: Map<String, String>, entries: Map<String, GraphManifest.Entry>): Map<String, GraphManifest.Section> {
         val declarations = attributes.filterKeys { it.startsWith(ATTRIBUTE) }.mapKeys { it.key.removePrefix(ATTRIBUTE) }
-        val extensions = entries.keys.filter { it.startsWith(EXTENSION) }
+        // A second sealed spelling can resolve to an existing file on a case-insensitive volume.
+        // Reserve the namespace before accepting a legacy inventory. Only canonical names can be declared.
+        val extensions = entries.keys.filter { it.startsWith(EXTENSION, ignoreCase = true) }
         if (declarations.isEmpty() && extensions.isEmpty() && FIELD_DIRECTORY !in attributes) return emptyMap() // Legacy inventory.
         val expected = native.filterTo(mutableSetOf(), entries::containsKey) + extensions
         checkGraphIntegrity(expected == declarations.keys) {
