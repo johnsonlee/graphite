@@ -30408,7 +30408,7 @@ query improvements. No benchmark, power, heap or gate changes.
 **Reason.** The earlier section-only candidate 57f83079b took 14,107.070 ms
 to load the common 64 v3 graphs. Main e5ac88c0 took 13,365.805 ms
 (+741.265 ms) and stable v2.19.0 at 70f908cf took 18,054.951 ms
-(−3,947.881 ms). These historical block means motivate a new run.
+(−3,947.880 ms). These historical block means motivate a new run.
 Do not pair those samples with the field implementation.
 
 **Change.** Parent 2a1246e1e. The registry used to finish decoding before

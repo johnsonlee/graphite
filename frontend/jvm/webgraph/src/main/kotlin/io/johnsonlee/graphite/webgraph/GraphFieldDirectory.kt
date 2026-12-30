@@ -182,7 +182,7 @@ private class FieldNodeRows(dir: Path, private val coreEnd: Long) : FieldNodeChe
         val index = try {
             MappedNodeOffsetIndex.load(path)
         } catch (invalid: IllegalArgumentException) {
-            throw GraphIntegrityException("Invalid $path: ${invalid.message}")
+            throw GraphIntegrityException("Invalid $path: ${invalid.message}", invalid)
         }
         checkGraphIntegrity(index.size.toLong() * Long.SIZE_BYTES + HEADER_BYTES == length) { "Bad offset count in $path" }
         index

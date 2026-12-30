@@ -293,6 +293,7 @@ class GraphFieldsTest {
         val content = Files.readAllBytes(offsets)
         Files.write(offsets, content.copyOf().apply { ByteBuffer.wrap(this).putInt(4, -1) })
         assertContains(GraphStore.verify(dir).single(), "Invalid")
+        assertTrue(assertFailsWith<GraphIntegrityException> { GraphStore.load(dir) }.cause is IllegalArgumentException)
         Files.write(offsets, content.copyOf().apply { ByteBuffer.wrap(this).putInt(4, 0) })
         assertContains(GraphStore.verify(dir).single(), "Bad offset count")
     }

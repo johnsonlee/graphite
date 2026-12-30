@@ -10,7 +10,11 @@ import java.util.HexFormat
 import java.util.Properties
 
 /** A persisted graph that is not the graph its manifest describes: a file is missing, cut short, replaced or of a newer format. */
-class GraphIntegrityException(message: String) : IllegalStateException(message)
+class GraphIntegrityException(message: String) : IllegalStateException(message) {
+    internal constructor(message: String, cause: Throwable) : this(message) {
+        initCause(cause)
+    }
+}
 
 internal inline fun checkGraphIntegrity(valid: Boolean, message: () -> String) {
     if (!valid) throw GraphIntegrityException(message())
