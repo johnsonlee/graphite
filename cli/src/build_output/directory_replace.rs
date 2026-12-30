@@ -22,6 +22,7 @@ pub(crate) struct Snapshot {
     permissions: fs::Permissions,
     files: BTreeMap<PathBuf, (Handle, [u8; 32])>,
     metadata_directory: Option<Handle>,
+    has_fields: bool,
 }
 
 impl DirectoryPublication {
@@ -57,6 +58,15 @@ impl DirectoryPublication {
         {
             return Err(format!(
                 "refusing to replace {}: rebuilding would discard {name}; choose a new output",
+                path.display()
+            ));
+        }
+        // A valid field declaration alone rules out a rebuild, even on
+        // platforms without shared directory locks. Keep the locked decode
+        // below for every candidate that could proceed to publication.
+        if snapshot.has_fields {
+            return Err(format!(
+                "refusing to replace {}: rebuilding would discard graph fields; choose a new output",
                 path.display()
             ));
         }
@@ -161,11 +171,9 @@ impl Snapshot {
         let mut metadata_directory = None;
         // A sealed directory names its own files; an unparsable manifest names none, and the
         // load check below refuses the directory.
-        let sealed: Vec<String> = fs::read(path.join(graphite_storage::manifest::FILE_NAME))
+        let sealed = fs::read(path.join(graphite_storage::manifest::FILE_NAME))
             .ok()
-            .and_then(|bytes| graphite_storage::manifest::GraphManifest::parse(&bytes).ok())
-            .map(|m| m.entries.into_keys().collect())
-            .unwrap_or_default();
+            .and_then(|bytes| graphite_storage::manifest::GraphManifest::parse(&bytes).ok());
         for item in fs::read_dir(path)? {
             let item = item?;
             if item.file_name() == "META-INF" {
@@ -183,7 +191,11 @@ impl Snapshot {
             } else {
                 let name = item.file_name();
                 let name_text = name.to_str().unwrap_or("");
-                if !known_graph_file(name_text) && !sealed.iter().any(|n| n == name_text) {
+                if !known_graph_file(name_text)
+                    && !sealed
+                        .as_ref()
+                        .is_some_and(|m| m.entries.contains_key(name_text))
+                {
                     return Err(unrelated(&item.path()));
                 }
                 files.insert(PathBuf::from(name), fingerprint(&item.path())?);
@@ -198,6 +210,7 @@ impl Snapshot {
             permissions,
             files,
             metadata_directory,
+            has_fields: sealed.is_some_and(|m| m.has_fields()),
         })
     }
 
