@@ -30908,3 +30908,52 @@ the prior session references, warmup system CPU fell 45.254 and
 0.367–0.887 ms, and the original-to-extended warmup gap persists.
 Isolated group p95 fell on the three v4 inputs but rose on v3.
 No paired acceptance from this screen. Build/save unchanged.
+
+### Attempt390 — seek short ASCII dictionary keys in byte order (2026-12-31)
+
+**Reason.** In the previous screen, group count overlapped the
+grouped WITH client for 20.431–21.926 ms per pressure request, up
+on each input. The two queries share the bounded grouping path.
+A walk of the actual 20 and 50 selected keys across all 64 graphs
+found 1,280 and 3,200 provenance lookups. The v4 binary searches
+compared 110,576 and 265,945 matching UTF-16 prefix units. Every
+needle was ASCII. Client overlap does not prove contention.
+
+**Change and proof.** On 89ead5c3, delta 989acd6e, CLI 5b0cda08e455.
+For ASCII keys up to 256 bytes, compare the UTF-8 bytes at each
+midpoint. At the first mismatch a non-ASCII scalar always follows
+an ASCII character in both orders. Bound the additional key scan
+and retain Java ordering otherwise. A byte-only mutation failed
+on NUL followed by U+10000. Tests cover absent and present keys
+in mixed dictionaries, supplementary characters, prefixes and
+length boundaries. All 17,920 provenance seeks across four sets
+matched the independent UTF-16 search, including misses.
+All 1,300 workspace tests and four opt-ins passed, as did the
+15 interoperability checks, strict Clippy and formatting.
+
+**Daily screen.** Same inputs, controller, ranks and order as
+Attempt389. All 292 smoke and 18,396 measured responses passed.
+No observed stability failure. No new construction or save work.
+
+| Metric | Legacy v3 | Original v4 | Plain resave | Extended resave |
+|---|---:|---:|---:|---:|
+| Ready ms | 5801.623 | 1429.548 | 1409.918 | 1410.295 |
+| Through first use ms | 5974.964 | 1735.150 | 1618.156 | 1617.930 |
+| Load CPU s / peak MiB | 11.930 / 3820.828 | 3.428 / 1198.531 | 3.434 / 1210.750 | 3.482 / 1197.516 |
+| First pass / warmup CPU s | 0.893 / 0.230 | 0.869 / 0.229 | 0.725 / 0.259 | 0.732 / 0.281 |
+| Pressure CPU s / wall ms | 2.142 / 625.941 | 2.117 / 629.795 | 2.159 / 835.056 | 2.163 / 845.045 |
+| Group count pressure p50 / p95 ms | 25.011 / 26.103 | 24.923 / 26.235 | 25.688 / 26.901 | 24.969 / 26.907 |
+| Grouped WITH pressure p50 / p95 ms | 24.923 / 25.804 | 24.788 / 26.435 | 25.103 / 26.432 | 25.315 / 26.471 |
+| Query CPU s / peak MiB | 18.847 / 4999.219 | 10.459 / 2506.672 | 10.399 / 2066.953 | 10.441 / 2080.750 |
+
+**Decision.** Retain for matched verification. Against the previous
+screen, grouped WITH p50 fell on every input under pressure and
+isolation. Each aggregate pressure p95 fell on three inputs. Isolated
+p95 was mixed, including +0.849 ms on plain grouped WITH. Extended
+pressure CPU rose 69.456 ms. Warmup still cost more on extended
+than original graphs. The controller joins a 200 ms progress poll.
+The v3 pressure span of client samples fell 632.7 → 616.6 ms while
+whole pressure wall fell 848.046 → 625.941 ms. Keep both boundaries.
+Existing thread samples showed no pool CPU inside the preceding
+first-use gaps. This leaves any scheduling effect on the next burst
+unproven. No timing acceptance from these separate screens.
