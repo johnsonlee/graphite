@@ -9,7 +9,7 @@ from html import escape
 from statistics import mean
 from urllib.parse import urlsplit
 
-from model import ARMS, require, unique
+from model import ARMS, DISPLAY_THRESHOLD_MS, require, timing_color, unique
 
 
 FAMILIES = {
@@ -166,6 +166,12 @@ def write_csv(path, data):
                                      h, m, 'N/A' if s is None else m-s, m-h])
 
 
+def timing_note(t):
+    return '<p class="note">' + t(
+        f'We highlight a difference only when the means differ by at least {DISPLAY_THRESHOLD_MS} ms and the two ranges of block values do not overlap or touch. All differences remain visible.',
+        f'仅当均值相差至少 {DISPLAY_THRESHOLD_MS} 毫秒，且两个版本的各轮取值区间既不重叠也不相接时，才用颜色标出差值。其余差值照常显示。') + '</p>'
+
+
 def comparison_table(data, title, entries, t, attribute):
     revisions = data['revisions']
     names = [data['stableTag'], revisions['head'][:8], 'main ' + revisions['main'][:8]]
@@ -177,6 +183,7 @@ def comparison_table(data, title, entries, t, attribute):
     for family, key, p, label in entries:
         values = readings(data['groups'][family], key, p)
         means = averages(values)
+        columns = list(zip(*values))
         marker = f'{family}/{key}' + (f'/p{p}' if p else '')
         rows.append(f'<tr data-{attribute}="{marker}"><th scope="row">{label}</th>')
         for arm, x in zip(ARMS, means):
@@ -193,8 +200,8 @@ def comparison_table(data, title, entries, t, attribute):
                 if violations:
                     extra = (f'<small class="warning"> {t("over 5%", "超过 5%")} '
                              f'{violations}/{len(values)}</small>')
-            style = 'lower' if delta <= -0.1 else 'higher' if delta >= 0.1 else ''
-            rows.append(f'<td class="dcol {style if p else ""}">{delta:+,.3f}{extra}</td>')
+            style = timing_color(delta, columns[2], columns[i]) if p else ''
+            rows.append(f'<td class="dcol {style}">{delta:+,.3f}{extra}</td>')
         rows.append('</tr>')
     return ''.join(rows) + '</tbody></table></div>'
 
@@ -252,6 +259,7 @@ def render(matrix, t, base):
     parts.append('<p class="explain">' + t(
         'Each query groups by graph and reads every result. Timings include the full HTTP response. These three count queries exercise saved graphs. They do not measure source compilation, graph construction, deep paths or saturation.',
         '每条查询按图分组，耗时包含读取完整 HTTP 响应。三种计数查询只测已保存的图，未测源码编译、建图、深遍历或饱和吞吐。')+'</p>')
+    parts.append(timing_note(t))
     for key, label in CASES.items():
         for p in (95,50):
             caption = t(*label) + f' · P{p} · ' + t('ms','毫秒')
@@ -286,6 +294,7 @@ def render_native(data, sources, t, base):
              '<p>' + t(
                  'A separate fix built graphs directly from each AAR and each primary classes.dex. The columns compare readers of these saved graphs. They do not measure build speed or imply that the readers can build these inputs.',
                  '独立修复版直接读取每个 AAR 原包和每个 APK 的首个 classes.dex 建图。表格只比较各版本读取这些图的表现，不衡量建图速度，也不代表各版本都能直接建图。') + '</p>']
+    parts.append(timing_note(t))
     for family, group in data['groups'].items():
         parts.append('<h3>' + family.upper() + '</h3><ul>')
         for key, counts in sorted(group['counts'].items()):

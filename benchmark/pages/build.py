@@ -8,19 +8,12 @@ from pathlib import Path
 
 import matrix
 from native import load_native
-from model import (ARMS, CONSTRUCTION, METRICS, QUERIES, RESOURCES, STAGES,
-                   change, load_data, unit, value)
+from model import (ARMS, CONSTRUCTION, DISPLAY_THRESHOLD_MS, METRICS, QUERIES, RESOURCES, STAGES,
+                   change, load_data, timing_color, unit, value)
 
 ROOT = Path(__file__).resolve().parent
 REPO = 'https://github.com/johnsonlee/graphite'
 ARCHIVE_SHA256 = '07d4ac3202168fef9173fb1c0db014a2c22f512cbfb0be43349b3e3018f55d71'
-DISPLAY_THRESHOLD_MS = 0.1
-
-
-def timing_color(diff):
-    if abs(diff) < DISPLAY_THRESHOLD_MS:
-        return ''
-    return 'lower' if diff < 0 else 'higher'
 
 
 def number(x, digits=3, signed=False):
@@ -80,13 +73,14 @@ class Report:
                 if bars and x is not None and maximum:
                     cell += f'<i aria-hidden="true" style="width:{x/maximum*100:.3f}%"></i>'
                 parts.append(f'<td class="{arm}">{cell}</td>')
-            for ref, name in zip(values[:2], (t('stable','稳定版'),self.comparison)):
+            for arm, ref, name in zip(ARMS[:2], values[:2], (t('stable','稳定版'),self.comparison)):
                 diff, pct = change(values[2], ref)
                 color = ''
                 cell = '<span class="na">N/A</span>'
                 if diff is not None:
-                    if unit(key) == 'ms':
-                        color = timing_color(diff)
+                    if unit(key) == 'ms' and block is None:
+                        samples = self.series[scope][key]
+                        color = timing_color(diff, samples['main'], samples[arm])
                     cell = number(diff, signed=True)
                     if pct is not None:
                         cell += f' <small>{number(pct, 2, True)}%</small>'
@@ -104,20 +98,33 @@ class Report:
     def summary(self, scope):
         t = self.t
         metrics = self.series[scope]
-        differences = [value(metrics,k+'.p95','main')-value(metrics,k+'.p95','stable') for k in QUERIES]
-        colors = [timing_color(diff) for diff in differences]
-        faster = colors.count('lower')
-        slower = colors.count('higher')
-        within = colors.count('')
+        faster = within = overlap = 0
+        increases = []
+        for query, label in QUERIES.items():
+            key = query + '.p95'
+            diff = value(metrics, key, 'main') - value(metrics, key, 'stable')
+            color = timing_color(diff, metrics[key]['main'], metrics[key]['stable'])
+            if color == 'lower':
+                faster += 1
+            elif color == 'higher':
+                increases.append((diff, label))
+            elif abs(diff) < DISPLAY_THRESHOLD_MS:
+                within += 1
+            else:
+                overlap += 1
+        slower = len(increases)
         text = t(f'Compared with {self.tag}, main has lower P95 latency for {faster} of {len(QUERIES)} queries.',
                  f'与 {self.tag} 相比，main 的 {len(QUERIES)} 项查询中有 {faster} 项 P95 下降。')
         text += t(f' {slower} increased and {within} changed by less than {DISPLAY_THRESHOLD_MS} ms.',
                   f'{slower} 项上升，{within} 项变化小于 {DISPLAY_THRESHOLD_MS} 毫秒。')
+        if overlap:
+            text += t(f' For the remaining {overlap}, the block ranges overlap or touch.',
+                      f'其余 {overlap} 项的各轮取值区间重叠或相接，无法判断快慢。')
         if slower:
-            largest = max(differences)
-            name = t(*list(QUERIES.values())[differences.index(largest)])
-            text += t(f' The largest increase is {number(largest)} ms ({name}).',
-                      f'增幅最大的是{name}，增加 {number(largest)} 毫秒。')
+            largest, label = max(increases, key=lambda item: item[0])
+            name = t(*label)
+            text += t(f' Among queries with separate ranges, the largest increase is {number(largest)} ms ({name}).',
+                      f'在区间分离的查询中，增幅最大的是{name}，增加 {number(largest)} 毫秒。')
         return text
 
     def measurements(self, scope):
@@ -132,8 +139,9 @@ class Report:
             parts += [f'<section id="{key}"><h2>{scope} · {t("Query","查询")} {q} · {t("ms","毫秒")}</h2>',
                       f'<p class="explain">{text}</p>']
             if stat == 'p95':
-                parts.append('<p class="note">'+t('Lower is faster. Bars compare timings within each row. A negative difference means main is faster.',
-                                                  '数值越低越快。横条只在同一行内比较。差值为负表示 main 更快。')+'</p>')
+                parts.append('<p class="note">'+t('Bars compare mean timings within each row. A negative difference means main has a lower mean.',
+                                                  '横条对比同一行的均值。差值为负表示 main 的平均耗时更短。')+'</p>')
+                parts.append(matrix.timing_note(t))
             parts.append(self.queries(scope, stat))
             parts.append('<details><summary>'+t(f'Show {q} by block', f'展开各轮 {q}')+'</summary>')
             labels = {f'{k}.{stat}':t(*name) for k,name in QUERIES.items()}

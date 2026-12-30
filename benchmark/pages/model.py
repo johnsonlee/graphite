@@ -6,6 +6,7 @@ from datetime import date
 from statistics import mean
 
 ARMS = ('stable', 'head', 'main')
+DISPLAY_THRESHOLD_MS = 0.1
 QUERIES = {
     'fanout': ('Maximum fan-out', '最大扇出'),
     'skew': ('Top 20 called classes', '被调类 Top 20'),
@@ -60,6 +61,17 @@ def change(current, reference):
     if reference is None:
         return None, None
     return current - reference, 100 * (current / reference - 1) if reference else None
+
+
+def timing_color(delta, main, reference):
+    """Highlight a mean difference only when every block supports its direction."""
+    if abs(delta) < DISPLAY_THRESHOLD_MS:
+        return ''
+    if max(main) < min(reference):
+        return 'lower'
+    if min(main) > max(reference):
+        return 'higher'
+    return ''
 
 
 def unique(pairs):

@@ -50,6 +50,44 @@ class MatrixTest(unittest.TestCase):
         self.assertEqual([float(r['main-stable']) for r in rows],[17]*4)
         self.assertEqual(matrix.read(self.out/'data/matrix.json'),self.matrix)
 
+    def test_color_requires_separate_block_ranges_for_each_comparison(self):
+        for i, block in enumerate(self.matrix['groups']['jar']['blocks']):
+            # One outlier drives the mean up vs head. Every block is below stable.
+            block['main']['methods'] = [[2, 3, 10][i]] * 20
+            block['head']['methods'] = [3] * 20
+            block['stable']['methods'] = [11] * 20
+            # Ranges that just touch are inconclusive too, even with a large negative delta.
+            block['main']['nodes'] = [[1, 2, 3][i]] * 20
+            block['head']['nodes'] = [[3, 4, 5][i]] * 20
+            block['stable']['nodes'] = [0.95] * 20
+            block['main']['edges'] = [0.2] * 20
+            block['head']['edges'] = [0.1] * 20
+            block['stable']['edges'] = [0.21] * 20
+            for key in ('cpu', 'rss'):
+                block['head'][key] = 100
+                block['main'][key] = [106, 105, 50][i]
+        self.save(self.matrix)
+        build(self.out, matrix_dir=self.data)
+        for file, legend, warning in [('index.html', 'do not overlap or touch', 'over 5%'),
+                                      ('zh/index.html', '既不重叠也不相接', '超过 5%')]:
+            html = (self.out/file).read_text(encoding='utf-8')
+            self.assertIn(legend, html.split('id="matrix"', 1)[1].split('data-input=', 1)[0])
+
+            def row(metric):
+                return html.split(f'data-input="jar/{metric}"', 1)[1].split('</tr>', 1)[0]
+
+            for p in ('p50', 'p95'):
+                methods = row('methods/' + p)
+                self.assertIn('class="main">5.000</td>', methods)
+                self.assertIn('class="dcol lower">-6.000</td>', methods)
+                self.assertIn('class="dcol ">+2.000</td>', methods)
+                self.assertIn('class="dcol ">-2.000</td>', row('nodes/' + p))
+                self.assertIn('class="dcol higher">+1.050</td>', row('nodes/' + p))
+                self.assertIn('class="dcol higher">+0.100</td>', row('edges/' + p))
+                self.assertIn('class="dcol ">-0.010</td>', row('edges/' + p))
+            for key in ('cpu', 'rss'):
+                self.assertIn(f'-13.000<small class="warning"> {warning} 1/3', row(key))
+
     def test_rejects_partial_anonymous_or_invalid_measurements_before_rendering(self):
         bad = [
             lambda d: d['groups'].pop('apk'),
@@ -105,6 +143,8 @@ class MatrixTest(unittest.TestCase):
             block['main']['rss'] = 120 if index else 103
             block['head']['rss'] = 100
             block['head']['edges'] = [3.0]*20
+            block['head']['methods'] = [2.0]*20
+            block['main']['methods'] = [1.0 if index else 7.0]*20
         self.save(data, 'native.json')
         build(self.out, matrix_dir=self.data)
         for file, title, note in [('index.html', 'Direct AAR and DEX', 'over 5%'),
@@ -120,6 +160,8 @@ class MatrixTest(unittest.TestCase):
             self.assertIn('native.csv', section)
             self.assertIn('data/native.json', section)
             self.assertEqual(section.count('data-native='), 20)
+            methods = section.split('data-native="dex/methods/p95"')[1].split('</tr>', 1)[0]
+            self.assertIn('class="dcol ">+2.000</td>', methods)
             for metric, value in [('edges/p95','19.500'), ('edges/p50','10.500'), ('rss','111.500')]:
                 row = section.split(f'data-native="dex/{metric}"')[1].split('</tr>', 1)[0]
                 self.assertIn(f'class="main">{value}</td>', row)

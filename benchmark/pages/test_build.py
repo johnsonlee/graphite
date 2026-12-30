@@ -102,6 +102,28 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn('largest increase', en)
         self.assertNotIn('增幅最大', zh)
 
+    def test_overlapping_ranges_do_not_skew_headline_or_largest_increase(self):
+        metrics = self.data['series']['v3']
+        n = len(metrics['fanout.p95']['main'])
+        for case in QUERIES:
+            for arm in ARMS:
+                metrics[case+'.p50'][arm] = [1] * n
+                metrics[case+'.p95'][arm] = [5] * n
+        metrics['fanout.p95']['main'] = [4] * (n-1) + [4 + 10*n]
+        metrics['skew.p95']['main'] = [5.25] * n
+        metrics['deep.p95']['main'] = [2] * (n-1) + [6]
+        en, zh = self.render()
+        self.assertIn('lower P95 latency for 0 of 8 queries', en)
+        self.assertIn('1 increased and 5 changed by less than 0.1 ms', en)
+        self.assertIn('remaining 2, the block ranges overlap or touch', en)
+        self.assertIn('largest increase is 0.250 ms (Top 20 called classes)', en)
+        self.assertIn('其余 2 项的各轮取值区间重叠或相接', zh)
+        self.assertIn('增幅最大的是被调类 Top 20，增加 0.250 毫秒', zh)
+        for page in (en, zh):
+            row = page.split('data-key="v3/fanout.p95"', 1)[1].split('</tr>', 1)[0]
+            self.assertIn('+9.000', row)
+            self.assertNotIn('dcol higher', row)
+
     def test_comparison_identifies_the_measured_revision_and_links_only_the_source_copy(self):
         measured = self.data['revisions']['head']
         self.data['comparisonSource'] = {'measured': measured, 'commit': 'a'*40}
