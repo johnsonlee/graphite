@@ -28,8 +28,9 @@
 use crate::manifest::{extension_namespace, is_extension_file, GraphManifest, FILE_NAME};
 use memmap2::Mmap;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{hash_map::RandomState, BTreeMap};
 use std::fs::File;
+use std::hash::BuildHasher;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -692,6 +693,38 @@ fn check_unpack_target(dir: &Path, name: &str) -> Result<(), ContainerError> {
     Ok(())
 }
 
+// Use fresh sibling names even when the process id is reused after an interrupted
+// run. Only create_new grants ownership, never a prior existence check.
+fn create_scratch(out: &Path) -> std::io::Result<(PathBuf, File)> {
+    let seed = RandomState::new();
+    claim_scratch(out, (0..128).map(|attempt| seed.hash_one(attempt)))
+}
+
+fn claim_scratch(
+    out: &Path,
+    suffixes: impl IntoIterator<Item = u64>,
+) -> std::io::Result<(PathBuf, File)> {
+    let target = out.file_name().unwrap_or_default().to_string_lossy();
+    for suffix in suffixes {
+        // A short fixed basename also works beside long outputs. Never stage
+        // at the output itself, and the .tmp suffix cannot name its .sha256.
+        let name = format!(".graphite-{suffix:016x}.tmp");
+        if name.eq_ignore_ascii_case(&target) {
+            continue;
+        }
+        let path = out.with_file_name(name);
+        match File::create_new(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "no free sibling staging name",
+    ))
+}
+
 fn write_unpacked(path: &Path, bytes: &[u8], extension: bool) -> std::io::Result<()> {
     match File::create_new(path) {
         Ok(mut file) => return file.write_all(bytes),
@@ -703,8 +736,7 @@ fn write_unpacked(path: &Path, bytes: &[u8], extension: bool) -> std::io::Result
     if !path.symlink_metadata()?.is_file() {
         return Err(std::io::Error::other("not a regular unpack target"));
     }
-    let tmp = path.with_file_name(format!(".graphite-unpack-{}", std::process::id()));
-    let mut file = File::create_new(&tmp)?;
+    let (tmp, mut file) = create_scratch(path)?;
     let result = file.write_all(bytes);
     drop(file);
     let result = result.and_then(|()| std::fs::rename(&tmp, path));
@@ -1328,15 +1360,7 @@ fn pack_files_unchecked(
         },
     );
 
-    let tmp = out.with_file_name(format!(
-        "{}.tmp-{}",
-        out.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id()
-    ));
-    // Claim both scratch names exclusively. Never truncate, or clean up, a
-    // file that belonged to someone else before this operation started.
-    let file =
-        File::create_new(&tmp).map_err(|e| ContainerError::Io(tmp.display().to_string(), e))?;
+    let (tmp, file) = create_scratch(out).map_err(|e| ContainerError::Io(shown.clone(), e))?;
     let result = (|| -> Result<(u64, String), ContainerError> {
         let io = |e| ContainerError::Io(tmp.display().to_string(), e);
         let mut w = Writer {
@@ -1404,13 +1428,13 @@ fn pack_files_unchecked(
     // The digest file names the container without a directory, as `sha256sum` does
     // when run beside it. Stage it before publishing either file.
     let digest_file = digest_path(out);
-    let digest_tmp = digest_path(&tmp);
     let line = format!(
         "{file_sha256}  {}\n",
         out.file_name().unwrap_or_default().to_string_lossy()
     );
     let digest_error = |e| ContainerError::Io(digest_file.display().to_string(), e);
-    let mut digest = File::create_new(&digest_tmp).map_err(|e| {
+    // Claim the sidecar independently to avoid both live and abandoned names.
+    let (digest_tmp, mut digest) = create_scratch(out).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         digest_error(e)
     })?;

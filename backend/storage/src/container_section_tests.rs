@@ -182,8 +182,12 @@ fn unpack_refuses_case_aliases_and_claims_extensions_without_overwriting() {
         fs::remove_file(&seal).unwrap();
     }
     fs::hard_link(&outside, &seal).unwrap();
+    let stale = target.join(format!(".graphite-unpack-{}", std::process::id()));
+    fs::hard_link(&outside, &stale).unwrap();
     archive.unpack(&target).unwrap();
     assert_eq!(fs::read(&outside).unwrap(), b"unrelated");
+    assert_eq!(fs::read(&stale).unwrap(), b"unrelated");
+    assert_eq!(fs::read(target.join(NAME)).unwrap(), b"abc");
     assert_eq!(
         fs::read(&seal).unwrap(),
         fs::read(dir.join(FILE_NAME)).unwrap()
@@ -211,15 +215,46 @@ fn pack_does_not_truncate_or_delete_existing_staging_names() {
         assert!(sidecar.is_symlink() && !output.exists());
         fs::remove_file(sidecar).unwrap();
     }
+    // Both old staging names can survive a kill in a container reusing PID 1.
     let tmp = root.join(format!("archive.graphite.tmp-{}", std::process::id()));
-    for path in [tmp.clone(), digest_path(&tmp)] {
-        fs::hard_link(dir.join(NAME), &path).unwrap();
-        assert!(pack(&dir, &output).is_err());
-        assert_eq!(fs::read(&path).unwrap(), b"abc");
-        assert_eq!(fs::read(dir.join(NAME)).unwrap(), b"abc");
-        assert!(!output.exists() && !digest_path(&output).exists());
-        fs::remove_file(path).unwrap();
-    }
+    let stale_digest = digest_path(&tmp);
+    fs::hard_link(dir.join(NAME), &tmp).unwrap();
+    fs::hard_link(dir.join(NAME), &stale_digest).unwrap();
+    let report = pack(&dir, &output).unwrap();
+    assert_eq!(fs::read(&tmp).unwrap(), b"abc");
+    assert_eq!(fs::read(&stale_digest).unwrap(), b"abc");
+    assert_eq!(fs::read(dir.join(NAME)).unwrap(), b"abc");
+    assert_eq!(
+        fs::read_to_string(digest_path(&output)).unwrap(),
+        format!("{}  archive.graphite\n", report.file_sha256)
+    );
+    assert!(Container::open(&output).unwrap().verify().unwrap().ok());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn scratch_claim_retries_collisions_and_never_reuses_the_target() {
+    let root = tests::tempdir("scratch-collisions");
+    let target = root.join(".graphite-0000000000000001.tmp");
+    let (occupied, mut first) = claim_scratch(&target, [1, 2]).unwrap();
+    assert!(!target.exists());
+    first.write_all(b"unrelated").unwrap();
+    drop(first);
+    let (fresh, second) = claim_scratch(&target, [2, 3]).unwrap();
+    assert_ne!(fresh, occupied);
+    assert_eq!(fresh.parent(), Some(root.as_path()));
+    drop(second);
+    let collision = claim_scratch(&target, [2, 3]).unwrap_err();
+    assert_eq!(collision.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&occupied).unwrap(), b"unrelated");
+    assert!(fresh.exists());
+    assert!(!target.exists());
+    let missing = root.join("absent").join("out");
+    assert_eq!(
+        claim_scratch(&missing, [1]).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert!(!missing.parent().unwrap().exists());
     fs::remove_dir_all(root).unwrap();
 }
 
