@@ -793,6 +793,7 @@ impl ScanPlan {
             ex.cancel.check()?;
             let plans: Vec<SourcePlan> = if batch.len() > 1
                 && !(inline && batch.iter().all(|&s| usable_index(ex.graph(s)).is_some()))
+                && !inline_sparse_contains(ex, batch, self.tests, leaves)
             {
                 batch
                     .par_iter()
@@ -4318,6 +4319,42 @@ fn collect_property_sets(
     }
 }
 
+// A single indexed CONTAINS test can serve several properties. When one
+// trigram per source is already small enough to skip further posting-list
+// intersections, plan locally instead of waking the pool for each batch.
+// Probe only warm tables and bound the hint itself. A miss changes
+// scheduling only: every source still runs its complete plan and checks.
+fn inline_sparse_contains(
+    ex: &Executor,
+    batch: &[SourceIdx],
+    tests: usize,
+    leaves: &[StringPredicate],
+) -> bool {
+    if tests != 1
+        || !(2..=TRIGRAM_INTERSECT_FLOOR).contains(&batch.len())
+        || !(1..=CALL_SITE_PROPS.len()).contains(&leaves.len())
+        || !leaves.iter().all(|p| {
+            p.shape == LeafShape::Text
+                && p.op == PushOp::Contains
+                && CALL_SITE_PROPS.contains(&p.prop())
+        })
+    {
+        return false;
+    }
+    let Some(trigrams) = leaves[0].trigrams.as_ref() else {
+        return false;
+    };
+    batch.iter().all(|&source| {
+        usable_index(ex.graph(source)).is_some_and(|idx| {
+            idx.trigram_table_is_ready()
+                && trigrams
+                    .iter()
+                    .take(TRIGRAM_INTERSECT_FLOOR)
+                    .any(|&t| idx.trigram_string_ids(t).len() <= TRIGRAM_INTERSECT_FLOOR)
+        })
+    })
+}
+
 // A plain indexed equality seeks at most one dictionary key. Keep these
 // short plans off the shared pool when a concurrent edge sweep occupies it.
 // Preserve the batch boundaries, cancellation checks and source-local plans.
@@ -4540,7 +4577,81 @@ mod tests {
     }
 
     #[test]
-    fn only_direct_indexed_text_equality_plans_inline() {
+    fn sparse_contains_uses_only_warm_source_local_indexes() {
+        let Some(dir) = std::env::var_os("GRAPHITE_INDEX_FIXTURE") else {
+            return;
+        };
+        let graph = std::sync::Arc::new(Graph::load(std::path::Path::new(&dir)).unwrap());
+        let cold = std::sync::Arc::new(Graph::load(std::path::Path::new(&dir)).unwrap());
+        let sources = ["z", "b", "a", "cold"].map(|id| super::super::Source {
+            id: id.into(),
+            graph: if id == "cold" {
+                cold.clone()
+            } else {
+                graph.clone()
+            },
+        });
+        let ex = Executor::new(sources.to_vec(), true);
+        let idx = usable_index(&graph).unwrap();
+        let name = idx
+            .property_values(3, false)
+            .unwrap()
+            .map(|(sid, _)| graph.str(sid))
+            .find(|n| {
+                n.len() >= 3
+                    && n.bytes().all(|b| b.is_ascii_alphanumeric())
+                    && graphite_storage::callsite_index::literal_trigrams(n)
+                        .unwrap()
+                        .iter()
+                        .take(TRIGRAM_INTERSECT_FLOOR)
+                        .any(|&t| {
+                            let rows = idx.trigram_string_ids(t);
+                            (1..=8).contains(&rows.len())
+                        })
+            })
+            .unwrap();
+        let PredTree::Leaf(p) = leaf("callee_name", PushOp::Contains, name) else {
+            unreachable!()
+        };
+        let preds = [p.clone()];
+        assert!(!inline_sparse_contains(&ex, &[2, 3], 1, &preds));
+        assert!(!usable_index(&cold).unwrap().trigram_table_is_ready());
+        assert!(inline_sparse_contains(&ex, &[2, 0, 1], 1, &preds));
+        assert!(!inline_sparse_contains(&ex, &[], 1, &preds));
+        let mut other = preds.clone();
+        other[0].op = PushOp::Equals;
+        assert!(!inline_sparse_contains(&ex, &[2, 0, 1], 1, &other));
+        assert!(!inline_sparse_contains(&ex, &[2, 0, 1], 2, &preds));
+        assert!(!inline_sparse_contains(
+            &ex,
+            &[2; TRIGRAM_INTERSECT_FLOOR + 1],
+            1,
+            &preds
+        ));
+        let query = format!(
+            "MATCH (n:CallSite) WHERE n.callee_name CONTAINS '{name}' RETURN n.graphId AS g, id(n) AS i"
+        );
+        let full = ex.execute(&query, None).unwrap();
+        assert!(!full.rows.is_empty());
+        let plain = ex
+            .execute(
+                &query.replace("callee_name CONTAINS", "callee_name + '' CONTAINS"),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            ordered_test_rows(&full.rows),
+            ordered_test_rows(&plain.rows)
+        );
+        let limited = ex.execute(&format!("{query} LIMIT 2"), None).unwrap();
+        assert_eq!(
+            ordered_test_rows(&limited.rows),
+            ordered_test_rows(&full.rows[..2])
+        );
+    }
+
+    #[test]
+    fn inline_equality_requires_direct_indexed_text() {
         let Some(dir) = std::env::var_os("GRAPHITE_INDEX_FIXTURE") else {
             return;
         };
