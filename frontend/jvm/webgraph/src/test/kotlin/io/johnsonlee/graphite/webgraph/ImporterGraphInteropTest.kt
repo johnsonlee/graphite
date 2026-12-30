@@ -40,8 +40,8 @@ class ImporterGraphInteropTest {
     fun cleanup() { root.toFile().deleteRecursively() }
 
     /** A private copy: the reader writes derived files beside a graph it reads. */
-    private fun importerGraph(): Path {
-        val source = Path.of(javaClass.getResource("/importer-graph/graph.manifest")!!.toURI()).parent
+    private fun importerGraph(fixture: String = "importer-graph"): Path {
+        val source = Path.of(javaClass.getResource("/$fixture/graph.manifest")!!.toURI()).parent
         val copy = Files.createDirectory(root.resolve("graph-${System.nanoTime()}"))
         source.listDirectoryEntries().forEach { Files.copy(it, copy.resolve(it.name)) }
         return copy
@@ -62,6 +62,38 @@ class ImporterGraphInteropTest {
 
     @Test
     fun `the importer's graph loads mapped and answers queries`() = GraphStore.loadMapped(importerGraph()).use(::assertImporterGraph)
+
+    @Test
+    fun `both writers produce readable extensions and both readers reject invalid declarations`() {
+        val rejected = javaClass.getResourceAsStream("/invalid-sections.tsv")!!.bufferedReader().use { it.readLines() }
+        for (writer in listOf("rust", "jvm")) {
+            assertExtension(writer, rejected)
+        }
+    }
+
+    private fun assertExtension(writer: String, rejected: List<String>) {
+        val dir = importerGraph("sections-$writer")
+        val manifest = assertNotNull(GraphManifest.read(dir))
+        assertTrue(manifest.producer!!.startsWith("graphite-$writer "))
+        assertTrue(GraphStore.verify(dir).isEmpty())
+        val payload = assertNotNull(GraphManifest.readExtension(dir, "vendor-index"))
+        assertEquals(17, payload.version)
+        assertEquals("abc", payload.openStream().bufferedReader().use { it.readText() })
+        for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
+            GraphStore.load(dir, mode).use { graph ->
+                if (writer == "rust") assertImporterGraph(graph)
+                assertEquals(listOf("hello 🌍"), graph.nodes<StringConstant>().map { it.value }.toList())
+            }
+        }
+        for (line in rejected) {
+            val (key, value) = line.split('\t')
+            val invalid = GraphManifest.render(manifest.attributes + (key to value), manifest.entries)
+            assertFailsWith<GraphIntegrityException>(line) { GraphManifest.parse(invalid.toByteArray(), writer) }
+        }
+        Files.writeString(dir.resolve("graph.ext.vendor-index"), "abd")
+        assertFailsWith<GraphIntegrityException> { GraphManifest.readExtension(dir, "vendor-index") }
+        assertTrue(GraphStore.verify(dir).any { it.contains("graph.ext.vendor-index") })
+    }
 
     private fun assertImporterGraph(graph: Graph) {
         assertEquals(listOf("hello 🌍"), graph.nodes<StringConstant>().map { it.value }.toList())

@@ -89,6 +89,9 @@ pub(crate) fn print_report(report: &container::PackReport, output: &Path) {
 
 pub fn unpack(args: UnpackArgs) -> Result<(), String> {
     let c = Container::open(&args.input).map_err(|e| e.to_string())?;
+    if let Err(reason) = c.try_graph_manifest() {
+        eprintln!("warning: archive inspection only, graph decoding unavailable: {reason}");
+    }
     let dir = args.output.unwrap_or_else(|| PathBuf::from("."));
     let n = c.unpack(&dir).map_err(|e| e.to_string())?;
     println!("Unpacked {n} entries into {}", dir.display());
@@ -97,6 +100,9 @@ pub fn unpack(args: UnpackArgs) -> Result<(), String> {
 
 pub fn info(args: InfoArgs) -> Result<(), String> {
     let c = Container::open(&args.input).map_err(|e| e.to_string())?;
+    if let Err(reason) = c.try_graph_manifest() {
+        eprintln!("warning: archive inspection only, graph decoding unavailable: {reason}");
+    }
     let entries: Vec<_> = c
         .entries()
         .map(|e| json!({ "name": e.name, "size": e.size, "offset": e.offset }))
@@ -148,6 +154,9 @@ fn verify_dir(dir: &Path) -> Result<(), String> {
 
 fn verify_file(file: &Path, verbose: bool) -> Result<(), String> {
     let c = Container::open(file).map_err(|e| e.to_string())?;
+    if let Err(reason) = c.try_graph_manifest() {
+        eprintln!("warning: archive inspection only, graph decoding unavailable: {reason}");
+    }
     let v = c.verify().map_err(|e| e.to_string())?;
     if verbose {
         for e in &v.entries {

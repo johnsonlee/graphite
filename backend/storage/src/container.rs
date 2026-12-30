@@ -191,7 +191,9 @@ pub struct Container {
     path: PathBuf,
     map: Arc<Mmap>,
     entries: BTreeMap<String, Entry>,
-    graph_manifest: Option<GraphManifest>,
+    // A future graph can have a perfectly valid byte inventory. Keep its
+    // incompatibility alongside that inventory, never as a missing seal.
+    graph_manifest: Option<(GraphManifest, Option<String>)>,
 }
 
 fn u16_at(b: &[u8], at: usize) -> u16 {
@@ -284,7 +286,8 @@ impl Container {
         };
         let corrupt = |why| ContainerError::Corrupt(shown.clone(), why);
         if let Some(bytes) = container.bytes(FILE_NAME) {
-            let sealed = GraphManifest::parse(&bytes).map_err(corrupt)?;
+            let (sealed, unsupported) =
+                GraphManifest::parse_for_container(&bytes).map_err(corrupt)?;
             for (name, listed) in &sealed.entries {
                 match container.entry(name) {
                     Some(actual) if actual.size == listed.size => {}
@@ -298,17 +301,28 @@ impl Container {
                     }
                 }
             }
-            container.graph_manifest = Some(sealed);
+            container.graph_manifest = Some((sealed, unsupported));
         }
         for name in container.entries.keys() {
-            check_extension(name, container.graph_manifest()).map_err(corrupt)?;
+            check_extension(name, container.inventory()).map_err(corrupt)?;
         }
         Ok(container)
     }
 
-    /// The writer's sealed graph inventory, distinct from the ZIP manifest.
-    pub fn graph_manifest(&self) -> Option<&GraphManifest> {
-        self.graph_manifest.as_ref()
+    /// Only container operations may inspect sealed lengths and hashes without
+    /// first negotiating graph capabilities.
+    fn inventory(&self) -> Option<&GraphManifest> {
+        self.graph_manifest.as_ref().map(|(manifest, _)| manifest)
+    }
+
+    /// The writer's graph manifest for decoding or rebuilding. Only a legacy
+    /// archive with no graph.manifest returns Ok(None).
+    pub fn try_graph_manifest(&self) -> Result<Option<&GraphManifest>, String> {
+        match &self.graph_manifest {
+            Some((_, Some(reason))) => Err(reason.clone()),
+            Some((manifest, None)) => Ok(Some(manifest)),
+            None => Ok(None),
+        }
     }
 
     /// Rebuilders check the node file's own version, independently of the
@@ -507,9 +521,7 @@ impl Container {
             if !crc_ok {
                 failures.push(format!("{}: CRC-32 mismatch", entry.name));
             }
-            let sealed = self
-                .graph_manifest()
-                .and_then(|m| m.entries.get(&entry.name));
+            let sealed = self.inventory().and_then(|m| m.entries.get(&entry.name));
             // One hash serves both the outer ZIP inventory and the graph seal.
             let digest = (sealed.is_some() || (manifest.is_some() && entry.name != MANIFEST_NAME))
                 .then(|| hex(&Sha256::digest(&data[..])));
@@ -587,9 +599,19 @@ impl Container {
     /// Write every entry back out as files under `dir` (created if needed).
     pub fn unpack(&self, dir: &Path) -> Result<usize, ContainerError> {
         let shown = self.shown();
-        // Never publish the contents of an extension-bearing archive if its
-        // writer's seal and the archive disagree, even when CRCs were updated.
-        if self.entries.keys().any(|name| is_extension_file(name)) {
+        // A future format can be inspected and extracted as ordinary files.
+        // Its inventory alone cannot authorize extracting reserved extensions.
+        let extension = self.entries.keys().find(|name| is_extension_file(name));
+        let capability = self.try_graph_manifest();
+        if let (Some(name), Err(reason)) = (extension, &capability) {
+            return Err(ContainerError::Entry(
+                shown,
+                name.clone(),
+                format!("cannot authorize extension extraction: {reason}"),
+            ));
+        }
+        // Verify both inventories before writing any future graph or extension.
+        if extension.is_some() || capability.is_err() {
             let report = self.verify()?;
             if !report.ok() {
                 return Err(ContainerError::Corrupt(shown, report.failures.join("; ")));

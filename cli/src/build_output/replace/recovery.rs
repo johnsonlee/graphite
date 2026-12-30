@@ -158,6 +158,7 @@ fn attempt_locked(output: &Path, id: &Handle, meta: &fs::Metadata) -> Option<boo
         _ => return None,
     };
     let archive = graphite_storage::Container::open(output).ok()?;
+    archive.try_graph_manifest().ok()?;
     if !archive.has_supported_node_header() {
         return None;
     }

@@ -1,0 +1,16 @@
+section.graph.ext.vendor-index	required 1
+section.graph.ext.vendor-index	optional 0
+section.graph.ext.vendor-index	optional 01
+section.graph.ext.vendor-index	optional +1
+section.graph.ext.vendor-index	optional -1
+section.graph.ext.vendor-index	optional 2147483648
+section.graph.ext.vendor-index	optional １
+section.graph.ext.vendor-index	optional  1
+section.graph.ext.vendor-index	optional 1 extra
+section.graph.nodedata	required 2
+section.graph.metadata	optional 1
+section.graph.labels	optional 1
+section.graph.ext.missing	optional 1
+storage-format	1
+storage-format	2
+storage-format	03

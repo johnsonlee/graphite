@@ -91,6 +91,8 @@ queries as an optional hint.
 | One or more extensions | Manifest format 3 for all such graphs, independent of the number of extensions and their versions | Format 1/2 readers reject the graph before they can discard unfamiliar data |
 | Unknown required section, missing declaration or unsupported native codec | Refuse before use | Older readers must never receive a new required feature under a legacy format |
 
+Group fields that are read and updated together in the same payload. See the
+[placement criteria](graph-section-design.md#where-to-put-a-new-field).
 Use `graph.ext.<id>` for an independent payload. IDs match `[a-z][a-z0-9-]{0,62}`.
 Versions are decimal integers from 1 to 2147483647 without leading zeros. Add or
 revise an optional payload by changing its own declaration. No edit to the global
@@ -100,11 +102,16 @@ feature needs a decoder and a capability check in both readers. A fundamental
 change to the envelope itself could still need a new format.
 
 On the JVM, pass `GraphExtension` streams to `GraphStore.saveWithExtensions`.
+Call `GraphStore.updateExtensions(graph, replacements, removals)` to replace or
+remove existing IDs in the original sealed directory. Unmentioned IDs survive.
+Reload after publication before making another edit. Stale handles are rejected.
 Use `GraphManifest.readExtension(dir, id)` for an in-memory copy. Rust writers put
 the files in a staging directory and pass a map of full names to versions to
 `GraphManifest::write_dir_with_extensions`. Import `manifest::GraphSections` and
 call `source.optional_section(id)` for a checked, mapped slice. Check the returned
-version before using the data. Missing data is distinct from an empty payload.
+version before using the data. Each call verifies the payload. Retain the checked
+slice for the same immutable generation if several requests use it.
+Missing data is distinct from an empty payload.
 
 Both loaders check the size of an unused extension. Access, explicit verification and republication check its digest.
 An unsealed extension, linked extension, inconsistent inventory or failed digest
@@ -314,7 +321,7 @@ hashes or does not is a load error for the presence question, never a different 
 ordinal index also contains hashes for its entry blocks; the diagram shows the file-level binding
 rather than those internal blocks.
 
-`graph.completeness` (JVM reader) is the build's completeness evidence, see
+`graph.completeness` is the build's completeness evidence, see
 [Dependency Bodies and Completeness Evidence](analysis-completeness.md): the analysis scope,
 every artifact with its role, every class of the view with its status, every method not analysed
 completely, and the duplicate class definitions. It names classes and methods, never node ids,
@@ -323,8 +330,8 @@ so it carries the node-layout binding and its own SHA-256 trailer, which the sav
 wrote it; the payload between them is gzip-compressed, since it is mostly class names.
 A file whose trailer is not the one recorded, or that carries another node layout, reads as absent; a bound file that does not hash, inflate or
 parse is a load error for the evidence, never an answer. Status and role codes index a name table
-in the file, so a value added by a later writer still reads as itself. It is read on the first
-`Graph.analysisCompleteness()` call and never before; the Rust reader ignores it.
+in the file, so a value added by a later writer still reads as itself. The JVM reads it on the first
+`Graph.analysisCompleteness()` call. The Rust reader also decodes the evidence on demand.
 
 ## Binary Format
 

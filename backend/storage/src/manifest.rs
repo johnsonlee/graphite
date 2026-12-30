@@ -56,6 +56,18 @@ pub fn producer() -> String {
 
 impl GraphManifest {
     pub fn parse(bytes: &[u8]) -> Result<GraphManifest, String> {
+        let (manifest, unsupported) = Self::parse_for_container(bytes)?;
+        match unsupported {
+            Some(error) => Err(error),
+            None => Ok(manifest),
+        }
+    }
+
+    /// A newer payload may still have an independently verifiable inventory.
+    /// Only container diagnostics can use this view. Graph decoders use parse.
+    pub(crate) fn parse_for_container(
+        bytes: &[u8],
+    ) -> Result<(GraphManifest, Option<String>), String> {
         let text = std::str::from_utf8(bytes).map_err(|_| format!("{FILE_NAME} is not UTF-8"))?;
         let body = unseal(text)?;
         let mut lines = body.lines();
@@ -121,32 +133,38 @@ impl GraphManifest {
             })
             .transpose()?
             .unwrap_or(1);
-        if format > CURRENT_STORAGE_FORMAT {
-            return Err(format!(
+        let unsupported = (format > CURRENT_STORAGE_FORMAT).then(|| format!(
                 "storage format {format} was written by {}; this reader supports format {CURRENT_STORAGE_FORMAT}",
                 attributes
                     .get(PRODUCER)
                     .map(String::as_str)
                     .unwrap_or("an unknown producer")
             ));
+        if unsupported.is_none() {
+            sections::validate(format, &attributes, &entries)?;
         }
-        sections::validate(format, &attributes, &entries)?;
         let missing: Vec<&str> = REQUIRED_FILES
             .iter()
             .copied()
             .filter(|name| !entries.contains_key(*name))
             .collect();
         if !missing.is_empty() {
+            if let Some(why) = unsupported {
+                return Err(why);
+            }
             return Err(format!(
                 "{FILE_NAME} does not list {}; it is not the inventory of a complete graph",
                 missing.join(", ")
             ));
         }
-        Ok(GraphManifest {
-            attributes,
-            entries,
-            digest: hex(&Sha256::digest(bytes)),
-        })
+        Ok((
+            GraphManifest {
+                attributes,
+                entries,
+                digest: hex(&Sha256::digest(bytes)),
+            },
+            unsupported,
+        ))
     }
 
     pub fn producer(&self) -> Option<&str> {
@@ -245,7 +263,7 @@ pub fn verify_on_load() -> bool {
 /// The manifest of `src`, `None` for a graph written before manifests existed.
 pub fn read(src: &GraphSource) -> Result<Option<GraphManifest>, String> {
     let dir = match src {
-        GraphSource::Container(c) => return Ok(c.graph_manifest().cloned()),
+        GraphSource::Container(c) => return Ok(c.try_graph_manifest()?.cloned()),
         GraphSource::Dir(dir) => dir,
     };
     if dir.join(FILE_NAME).is_symlink() {
@@ -261,17 +279,13 @@ pub fn read(src: &GraphSource) -> Result<Option<GraphManifest>, String> {
 }
 
 /// Refuses a graph whose listed files are missing or not the size the manifest
-/// records. Opaque extensions have no internal decoder to validate them, so
-/// their digest is always checked, even in the default size-only mode.
+/// records. Opaque bytes are verified on access, during full verification,
+/// and before being republished. Ignoring a hint must not read its payload.
 pub fn check_sizes(src: &GraphSource) -> Result<Option<GraphManifest>, String> {
     let Some(manifest) = read(src)? else {
         return Ok(None);
     };
     for (name, entry) in &manifest.entries {
-        if is_extension_file(name) {
-            sections::checked_bytes(src, name, entry)?;
-            continue;
-        }
         match src.size(name) {
             Ok(Some(size)) if size == entry.size => {}
             Ok(Some(size)) => {

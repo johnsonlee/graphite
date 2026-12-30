@@ -71,6 +71,7 @@ impl Publication {
                     extension.name
                 ));
             }
+            container.try_graph_manifest()?;
             if !container.has_supported_node_header() {
                 return Err("missing or unsupported Graphite node-data header".into());
             }

@@ -28,7 +28,7 @@ fn opaque_sections_are_page_aligned_bounded_and_preserved_across_layouts() {
     let path = root.join("graph.graphite");
     let report = pack(&dir, &path).unwrap();
     let container = Container::open(&path).unwrap();
-    assert_eq!(container.graph_manifest(), Some(&seal));
+    assert_eq!(container.try_graph_manifest().unwrap(), Some(&seal));
     assert!(container.has_supported_node_header());
     assert_eq!(crate::Graph::load(&path).unwrap().node_version(), 4);
     let entry = container.entry(NAME).unwrap();
@@ -285,8 +285,17 @@ fn valid_outer_checksums_cannot_replace_the_graph_writers_seal() {
     assert!(!report.ok());
     assert!(c.unpack(&root.join("bad")).is_err());
     assert!(!root.join("bad").exists());
-    assert!(crate::Graph::load(&output).is_err());
-    drop(c);
+    let source = GraphSource::Container(c);
+    assert!(!crate::manifest::verify(&source).unwrap().is_empty());
+    assert!(source.optional_section("vendor-index").is_err());
+    drop(source);
+    // Loading only the native graph can ignore a same-length change to a
+    // hint. GRAPHITE_VERIFY_GRAPHS still checks every byte on that path.
+    if crate::manifest::verify_on_load() {
+        assert!(crate::Graph::load(&output).is_err());
+    } else {
+        assert_eq!(crate::Graph::load(&output).unwrap().node_version(), 4);
+    }
 
     for (name, spec) in [(NAME, "required 17"), ("graph.metadata", "required 2")] {
         let mut attributes = sealed.attributes.clone();
@@ -326,6 +335,95 @@ fn valid_outer_checksums_cannot_replace_the_graph_writers_seal() {
         .unwrap()
         .to_string()
         .contains(NAME));
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Simulate an independently written container whose envelope still has the
+/// same grammar and byte inventory but whose graph is newer than this decoder.
+fn future_archive(dir: &Path, path: &Path) -> String {
+    let file = dir.join(FILE_NAME);
+    let mut inventory = GraphManifest::parse(&fs::read(&file).unwrap()).unwrap();
+    let version = crate::manifest::CURRENT_STORAGE_FORMAT + 1;
+    inventory
+        .attributes
+        .insert(crate::manifest::STORAGE_FORMAT.into(), version.to_string());
+    let text = GraphManifest::render(&inventory.attributes, &inventory.entries);
+    let reason = GraphManifest::parse(text.as_bytes()).unwrap_err();
+    assert!(reason.contains(&format!("storage format {version}")));
+    fs::write(file, text).unwrap();
+    external_archive(dir, path);
+    reason
+}
+
+#[test]
+fn future_inventory_can_be_listed_verified_and_extracted_but_never_loaded_as_legacy() {
+    let root = tests::tempdir("future-envelope");
+    let dir = source(&root);
+    let output = root.join("future.graphite");
+    let reason = future_archive(&dir, &output);
+    let c = Container::open(&output).unwrap();
+    assert!(c.entries().any(|entry| entry.name == FILE_NAME));
+    assert_eq!(c.try_graph_manifest().unwrap_err(), reason);
+    let checked = c.verify().unwrap();
+    assert!(checked.ok() && checked.entries.iter().all(|e| e.crc_ok));
+    let back = root.join("unpacked");
+    c.unpack(&back).unwrap();
+    for (name, file) in walk(&dir).unwrap() {
+        assert_eq!(fs::read(back.join(name)).unwrap(), fs::read(file).unwrap());
+    }
+    for path in [&output, &back] {
+        let error = crate::Graph::load(path).err().unwrap().to_string();
+        assert!(error.contains(&reason), "{error}");
+    }
+    assert!(pack(&back, &root.join("repacked.graphite")).is_err());
+
+    // An unsupported decoder must not hide a damaged member's CRC or cause
+    // unpack to leave a partial extraction.
+    let offset = c.entry("graph.nodedata").unwrap().offset as usize;
+    let mut bytes = fs::read(&output).unwrap();
+    bytes[offset] ^= 1;
+    let broken = root.join("broken.graphite");
+    fs::write(&broken, bytes).unwrap();
+    let bad = Container::open(&broken).unwrap();
+    let report = bad.verify().unwrap();
+    assert!(!report.ok());
+    assert!(report
+        .entries
+        .iter()
+        .any(|e| e.name == "graph.nodedata" && !e.crc_ok));
+    let target = root.join("partial");
+    assert!(bad.unpack(&target).is_err());
+    assert!(!target.exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn unknown_storage_format_never_grants_extension_ownership() {
+    let root = tests::tempdir("future-extensions");
+    let dir = source(&root);
+    extend(&dir);
+    let output = root.join("future.graphite");
+    let reason = future_archive(&dir, &output);
+    let c = Container::open(&output).unwrap();
+    assert!(c.entry(NAME).is_some());
+    assert!(c.verify().unwrap().ok());
+    let target = root.join("refused");
+    let error = c.unpack(&target).unwrap_err().to_string();
+    assert!(error.contains(NAME) && error.contains(&reason), "{error}");
+    assert!(!target.exists());
+    let src = GraphSource::Container(c);
+    assert_eq!(crate::manifest::read(&src).unwrap_err(), reason);
+    assert_eq!(src.optional_section("vendor-index").unwrap_err(), reason);
+    assert!(crate::Graph::load(&output).is_err());
+
+    // The diagnostic path still requires an intact seal.
+    let file = dir.join(FILE_NAME);
+    let mut bytes = fs::read(&file).unwrap();
+    bytes[0] ^= 1;
+    fs::write(file, bytes).unwrap();
+    let broken = root.join("bad-seal.graphite");
+    external_archive(&dir, &broken);
+    assert!(Container::open(&broken).is_err());
     fs::remove_dir_all(root).unwrap();
 }
 
