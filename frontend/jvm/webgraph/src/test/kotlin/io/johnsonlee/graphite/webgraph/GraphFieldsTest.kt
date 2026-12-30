@@ -56,6 +56,9 @@ class GraphFieldsTest {
         assertContentEquals(before, Files.readAllBytes(data))
         assertEquals("1", manifest().attributes[GraphManifest.STORAGE_FORMAT])
         assertNull(manifest().attributes[FIELD_DIRECTORY])
+        val offsets = readMappedNodeIndex(dir).nodeOffsets
+        assertEquals(8L, offsets.offset(0))
+        assertEquals(-1L, offsets.offset(1))
         assertTrue(GraphStore.fieldKeys(graph).isEmpty())
         assertNull(GraphStore.field(GraphStore.load(dir), node))
     }
@@ -138,6 +141,11 @@ class GraphFieldsTest {
 
     @Test
     fun `caller bytes are snapshotted and reserved addresses or malformed sparse columns are refused`() {
+        // A known kind can acquire a new optional encoding at a fresh address.
+        val newKey = GraphFieldKey(GraphFieldIds.NODE, GraphFieldIds.NODE_CALL_SITE, Int.MAX_VALUE)
+        val newColumn = GraphField.bytes(newKey, 99, bytes)
+        assertEquals(99, newColumn.wire)
+        assertContentEquals(bytes, newColumn.openStream().use { it.readBytes() })
         val original = bytes.copyOf()
         bytes.fill(42)
         assertContentEquals(original, future.openStream().use { it.readBytes() })
