@@ -12,7 +12,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 
 internal fun assertRebuildRefused(output: Path, fields: Boolean, run: () -> Pair<String, Int>) {
     val graph = DefaultGraph.Builder().apply { addNode(IntConstant(NodeId(0), 7)) }.build()
@@ -30,9 +29,9 @@ internal fun assertRebuildRefused(output: Path, fields: Boolean, run: () -> Pair
     val manifest = output.resolve("graph.manifest")
     val before = Files.readAllBytes(manifest)
     val (err, code) = run()
-    assertTrue(code != 0, err)
-    assertTrue("Refusing to overwrite extensions" in err, err)
-    assertTrue("Loading bytecode" !in err && "Reading IR" !in err && "Saving to" !in err, err)
+    assertEquals(1, code)
+    val reason = "Refusing to overwrite extensions in $output: reload that graph or choose a new output"
+    assertEquals("Error: $reason", err.trimEnd())
     assertContentEquals(before, Files.readAllBytes(manifest))
     assertEquals(emptyList(), GraphManifest.verify(output))
 }

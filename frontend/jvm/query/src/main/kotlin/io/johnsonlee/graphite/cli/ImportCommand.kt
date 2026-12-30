@@ -28,10 +28,14 @@ class ImportCommand : Callable<Int> {
             System.err.println("Error: Input is not a file: $input")
             return 1
         }
-        return try {
+        return runCliCommand(verbose) {
             checkGraphRebuildTarget(output)
             System.err.println("Reading IR from: $input")
-            val (graph, summary) = IrReader().read(input)
+            val (graph, summary) = try {
+                IrReader().read(input)
+            } catch (e: IrFormatException) {
+                return@runCliCommand commandError(e.message)
+            }
             val frontend = summary.header.frontend
             System.err.println(
                 "IR from ${frontend.name} ${frontend.version} (${summary.header.language}): " +
@@ -41,13 +45,6 @@ class ImportCommand : Callable<Int> {
             GraphStore.save(graph, output, prepareCallSiteStringIndex = true, importedFrom = summary.header)
             System.err.println("Done.")
             0
-        } catch (e: IrFormatException) {
-            System.err.println("Error: ${e.message}")
-            1
-        } catch (e: java.io.IOException) {
-            System.err.println("Error: ${e.message}")
-            if (verbose) System.err.print(e.stackTraceToString())
-            1
         }
     }
 }

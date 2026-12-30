@@ -237,6 +237,27 @@ class ImportCommandTest {
     }
 
     @Test
+    fun `import reports a damaged target manifest before reading IR and prints details only when verbose`() {
+        val dir = Files.createTempDirectory("import-cmd-test")
+        try {
+            val ir = writeIr(dir)
+            val output = Files.createDirectory(dir.resolve("graph"))
+            val manifest = Files.writeString(output.resolve("graph.manifest"), "truncated")
+            val (err, code) = run(ir.toString(), "-o", output.toString())
+            assertEquals(1, code)
+            assertTrue(err.trimEnd().lines().single().startsWith("Error: $manifest:"), err)
+            val (verbose, verboseCode) = run(ir.toString(), "-o", output.toString(), "-v")
+            assertEquals(1, verboseCode)
+            assertTrue(verbose.startsWith(err), verbose)
+            assertTrue("GraphIntegrityException" in verbose && "\tat " in verbose, verbose)
+            assertEquals("truncated", Files.readString(manifest))
+            assertEquals(listOf(manifest), Files.list(output).use { it.toList() })
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun `import rejects a malformed stream`() {
         val dir = Files.createTempDirectory("import-cmd-test")
         try {
