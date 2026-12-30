@@ -87,6 +87,41 @@ directories and padding. Each archive had 13 to 26 entries. The total overhead w
 saved by grouping the two identities. Rust shares a mapping across the whole archive.
 Loose directories open files individually. These size observations make no latency claim.
 
+### Proposed evolution of existing node records
+
+**Only a standalone layout experiment exists.** Production readers still decode
+[CallSite](../backend/storage/schema/node-records.txt) positionally. Inserting column 7
+after the line would make older decoders read 7 as a receiver ID. A manifest declaration
+alone cannot prevent this misalignment inside a record.
+
+Negotiate the layout once. Give unaware readers an explicit reject condition in the node
+header. Aware readers must check that it agrees with a sealed capability declaration.
+Retain the existing paths for v3 and development v4. Never guess whether a legacy file
+has extensions by searching its tail for a marker.
+
+```text
+graph.nodedata
+[header][existing records][sparse column][sparse endColumn][field directory][fixed footer]
+```
+
+1. Keep the original record positions. The footer provides a core boundary, a directory
+   range and integrity information. The directory maps a kind and permanent field ID to
+   an encoding, requirement, range and digest. Key sparse values by node ID and distinguish
+   absence from zero. Existing fields still use their original offsets.
+2. Once a reader knows the directory, it skips unknown optional columns and preserves them
+   exactly on a same-generation rewrite. Reject unknown required semantics before queries.
+   Never recycle an ID. Incompatible changes in meaning or type require a new ID and
+   migration rules. Refuse unsafe rebinding when node IDs change.
+3. Bound sequential reads, mapped reads and index reconstruction to the core. Map large
+   columns in ranges so a JVM buffer need not span more than 2 GiB. Finalize the file
+   before computing its digest and generating dependent evidence, indexes and seals.
+   Unchanged core offsets still produce a new graph identity.
+4. Let a first-generation reader edit only `column` in a second-generation file. Require
+   the next reader to recover `endColumn` exactly. Preserve old answers, entry names and
+   counts. Test absence in old files, corruption, duplicate IDs, overlaps and invalid
+   ranges. Require both native implementations, both physical representations and real
+   multi-graph acceptance before shipping.
+
 ## 3. Read path
 
 A file in a directory starts at offset zero. A packed payload uses its verified local header
