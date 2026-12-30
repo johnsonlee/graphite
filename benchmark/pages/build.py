@@ -1,4 +1,4 @@
-"""Build static English and Chinese APK reports without a network or JavaScript."""
+"""Build static English and Chinese multi-graph reports without a network or JavaScript."""
 import argparse
 import csv
 import hashlib
@@ -6,12 +6,21 @@ import json
 from html import escape
 from pathlib import Path
 
+import matrix
+from native import load_native
 from model import (ARMS, CONSTRUCTION, METRICS, QUERIES, RESOURCES, STAGES,
                    change, load_data, unit, value)
 
 ROOT = Path(__file__).resolve().parent
 REPO = 'https://github.com/johnsonlee/graphite'
 ARCHIVE_SHA256 = '07d4ac3202168fef9173fb1c0db014a2c22f512cbfb0be43349b3e3018f55d71'
+DISPLAY_THRESHOLD_MS = 0.1
+
+
+def timing_color(diff):
+    if abs(diff) < DISPLAY_THRESHOLD_MS:
+        return ''
+    return 'lower' if diff < 0 else 'higher'
 
 
 def number(x, digits=3, signed=False):
@@ -19,10 +28,11 @@ def number(x, digits=3, signed=False):
 
 
 def csv_report(data, path):
+    comparison = data['revisions']['head'][:8]
     with path.open('w', newline='', encoding='utf-8-sig') as stream:
         writer = csv.writer(stream)
-        writer.writerow(['series','metric','unit',data['stableTag'],'HEAD','main',
-                         'main-stable','main-HEAD','main vs stable (%)','main vs HEAD (%)','blocks'])
+        writer.writerow(['series','metric','unit',data['stableTag'],f'Comparison {comparison}','main',
+                         'main-stable',f'main-{comparison}','main vs stable (%)',f'main vs {comparison} (%)','blocks'])
         for scope in ('v3','v4','build','recheck'):
             if scope not in data['series']:
                 continue
@@ -42,7 +52,8 @@ class Report:
         self.series = data['series']
         self.zh = chinese
         self.tag = data['stableTag']
-        self.head = self.t('Original HEAD','原 HEAD')
+        self.comparison = data['revisions']['head'][:8]
+        self.labels = {'stable': self.tag, 'head': self.comparison, 'main': 'main'}
         self.base = '../' if chinese else './'
 
     def t(self, en, zh):
@@ -53,8 +64,8 @@ class Report:
 
     def table(self, scope, keys, caption, *, block=None, bars=False):
         t = self.t
-        header = [caption, self.tag, self.head, 'main', t('main − stable','main − 稳定版'),
-                  t('main − HEAD','main − 原 HEAD')]
+        header = [caption, self.tag, self.comparison, 'main', t('main − stable','main − 稳定版'),
+                  f'main − {self.comparison}']
         columns = ['', *ARMS, 'dcol', 'dcol']
         parts = [f'<table class="{"bars" if bars else "compare"}"><thead><tr>']
         for name, col in zip(header, columns):
@@ -69,13 +80,13 @@ class Report:
                 if bars and x is not None and maximum:
                     cell += f'<i aria-hidden="true" style="width:{x/maximum*100:.3f}%"></i>'
                 parts.append(f'<td class="{arm}">{cell}</td>')
-            for ref, name in zip(values[:2], (t('stable','稳定版'),'HEAD')):
+            for ref, name in zip(values[:2], (t('stable','稳定版'),self.comparison)):
                 diff, pct = change(values[2], ref)
                 color = ''
                 cell = '<span class="na">N/A</span>'
                 if diff is not None:
-                    if scope in ('v3','v4') and unit(key) == 'ms' and abs(diff) >= 0.1:
-                        color = 'lower' if diff < 0 else 'higher'
+                    if unit(key) == 'ms':
+                        color = timing_color(diff)
                     cell = number(diff, signed=True)
                     if pct is not None:
                         cell += f' <small>{number(pct, 2, True)}%</small>'
@@ -94,12 +105,16 @@ class Report:
         t = self.t
         metrics = self.series[scope]
         differences = [value(metrics,k+'.p95','main')-value(metrics,k+'.p95','stable') for k in QUERIES]
-        faster = sum(x < 0 for x in differences)
-        slower = sum(x > 0 for x in differences)
-        largest = max(differences)
+        colors = [timing_color(diff) for diff in differences]
+        faster = colors.count('lower')
+        slower = colors.count('higher')
+        within = colors.count('')
         text = t(f'Compared with {self.tag}, main has lower P95 latency for {faster} of {len(QUERIES)} queries.',
                  f'与 {self.tag} 相比，main 的 {len(QUERIES)} 项查询中有 {faster} 项 P95 下降。')
+        text += t(f' {slower} increased and {within} changed by less than {DISPLAY_THRESHOLD_MS} ms.',
+                  f'{slower} 项上升，{within} 项变化小于 {DISPLAY_THRESHOLD_MS} 毫秒。')
         if slower:
+            largest = max(differences)
             name = t(*list(QUERIES.values())[differences.index(largest)])
             text += t(f' The largest increase is {number(largest)} ms ({name}).',
                       f'增幅最大的是{name}，增加 {number(largest)} 毫秒。')
@@ -154,8 +169,8 @@ class Report:
                 pairs = zip(metrics[key][arm],metrics[key][ref])
                 count = sum(x > 1.05*y for x,y in pairs)
                 if count:
-                    breaches.append(f'{t(*names)} · {arm.upper() if arm=="head" else arm} vs '
-                                    f'{self.tag if ref=="stable" else "HEAD"} · {count}/{self.count(scope)}')
+                    breaches.append(f'{t(*names)} · {self.labels[arm]} vs '
+                                    f'{self.labels[ref]} · {count}/{self.count(scope)}')
         if breaches:
             body += '<p class="note warning">'+t('Blocks above the 5% limit','超过 5% 上限的轮次')+' &nbsp; '+ ' · '.join(breaches)+'</p>'
         else:
@@ -186,19 +201,41 @@ class Report:
                                            '每个 APK 使用独立 JVM。耗时和 CPU 分别统计整组，RSS 取各进程峰值中的最大值。补测独立列出。')+'</p></section>')
         return ''.join(parts)
 
-    def html(self):
+    def scales(self):
+        t = self.t
+        labels = [t('Nodes', '节点数'), t('v3 edges', 'v3 关系数'), t('v4 edges', 'v4 关系数')]
+        columns = ''.join(f'<th scope="col">{label}</th>' for label in labels)
+        sizes = ''.join('<tr>' + ''.join(f'<td>{n:,}</td>' for n in row) + '</tr>' for row in self.data['sizes'])
+        return ('<details><summary>' + t('Graph sizes only · private inputs', '非公开样本 · 仅展示图规模')
+                + '</summary><table class="sizes"><thead><tr>' + columns + '</tr></thead><tbody>'
+                + sizes + '</tbody></table></details>')
+
+    def html(self, inputs, native, include_archive=False):
         t, d = self.t, self.data
         lang = t('en','zh-Hans')
         switch = t('zh/index.html','../index.html')
-        title = t('APK benchmarks across three revisions','APK 压测 · 三版本对比')
-        nav = [('v3-p95',t('Query P95','查询 P95')),('v3-p50',t('Query P50','查询 P50')),
+        title = t('Multi-graph benchmarks across three revisions','多图压测 · 三版本对比')
+        nav = [('inputs', t('Sample list','样本清单')),('matrix',t('Input comparison','格式对比')),
+               ('native-android', t('AAR and DEX', 'AAR 与 DEX')),
+               ('apk',t('Large APKs','大型 APK')),('v3-p95',t('Query P95','查询 P95')),('v3-p50',t('Query P50','查询 P50')),
                ('v3-load',t('Startup','加载与启动')),('v3-usage',t('CPU and RSS','CPU 与内存')),
                ('build',t('Build and save','建图保存')),('v4',t('v4 graphs','v4 图')),
                ('method',t('Method','测量方法'))]
         links = ''.join(f'<a href="#{key}">{label}</a>' for key,label in nav)
-        revisions = ' · '.join(f'<a class="commit" href="{REPO}/commit/{d["revisions"][a]}">'
-                               f'{label} {d["revisions"][a][:8]}</a>'
-                               for a,label in zip(ARMS,(self.tag,self.head,'main')))
+        refs = d['revisions']
+        comparison = t('Comparison','对照版') + f' <code title="{refs["head"]}">{self.comparison}</code>'
+        if 'comparisonSource' in d:
+            source = d['comparisonSource']['commit']
+            label = t('matching backend, CLI and frontend sources','相同的后端、CLI 和前端代码')
+            comparison += f' (<a class="commit" href="{REPO}/commit/{source}">{label} {source[:8]}</a>)'
+        revisions = ' · '.join([
+            f'<a class="commit" href="{REPO}/commit/{refs["stable"]}">{self.tag} {refs["stable"][:8]}</a>',
+            comparison,
+            f'<a class="commit" href="{REPO}/commit/{refs["main"]}">main {refs["main"][:8]}</a>',
+        ])
+        archive_link = ''
+        if include_archive:
+            archive_link = f'<a href="{self.base}archive/index.html">{t("Previous report","历史报告")}</a>'
         description = t(
             f'{d["graphs"]} graphs · {d["nodes"]:,} nodes · {d["concurrency"]} clients · {d["requests"]:,} verified responses',
             f'{d["graphs"]} 张图 · {d["nodes"]:,} 个节点 · {d["concurrency"]} 客户端并发 · {d["requests"]:,} 次完整响应通过校验')
@@ -238,13 +275,20 @@ class Report:
 </head><body><main>
 <header>
 <div class="meta"><a class="brand" href="{REPO}">GRAPHITE</a>
-<time datetime="{d['date']}">{d['date']}</time>
+<time datetime="{max(d['date'],inputs[0]['date'],native['date'])}">{max(d['date'],inputs[0]['date'],native['date'])}</time>
 <a class="language" href="{switch}" lang="{t('zh-Hans','en')}">{t('简体中文','English')}</a>
-<a href="{self.base}comparison.csv" download>{t('Download CSV','下载三版对照表')} ↓</a></div>
+<a href="{self.base}matrix.csv" download>{t('Inputs CSV','各格式 CSV')} ↓</a>
+<a href="{self.base}native.csv" download>AAR / DEX CSV ↓</a>
+<a href="{self.base}comparison.csv" download>{t('APK CSV','大型 APK CSV')} ↓</a></div>
 <h1>{title}</h1>
+<nav>{links}</nav></header>
+{matrix.render(inputs,t,self.base)}
+{matrix.render_native(native,inputs[1],t,self.base)}
+<div id="apk" class="fine">
+<h2>{t("Large Android graphs", "大型 Android 图")} · {d["date"]}</h2>
 <p class="lead"><strong>{self.summary('v3')}</strong></p>
 <p class="explain">{description}</p><p class="note">{revisions}</p>
-<nav>{links}</nav></header>
+{self.scales()}</div>
 {self.measurements('v3')}
 {self.build_results()}
 <div id="v4" class="fine"><h2>{t('Graphs written with v4 headers','使用 v4 文件头的新图')}</h2>
@@ -257,34 +301,48 @@ class Report:
 <footer><div class="links">
 <a href="{self.base}data/apk.json">{t('Benchmark data','压测数据')} JSON</a>
 <a href="{self.base}comparison.csv" download>{t('Comparison','三版对照表')} CSV</a>
-<a href="{self.base}archive/index.html">{t('Previous report','历史报告')} · 2026-10-15</a>
+{archive_link}
 <a href="{REPO}/tree/main/benchmark/pages">{t('Reproduce this report','复现报告')}</a>
 </div></footer></main></body></html>
 '''
 
 
-def build(output, source=ROOT/'data/apk.json'):
+def build(output, source=ROOT/'data/apk.json', archive=None, matrix_dir=ROOT/'data'):
     data = load_data(source)
-    archive = (ROOT/'archive/2026-10-15.html').read_bytes()
-    if hashlib.sha256(archive).hexdigest() != ARCHIVE_SHA256:
-        raise ValueError('Unexpected changes to the archived report')
+    inputs = matrix.load_matrix(matrix_dir)
+    native = load_native(matrix_dir, inputs[0], inputs[1])
+    if archive is not None:
+        if archive.is_symlink() or not archive.is_file() or archive.stat().st_size > 1024 * 1024:
+            raise ValueError('Expected a regular archive file of at most 1 MiB')
+        previous = archive.read_bytes()
+        if hashlib.sha256(previous).hexdigest() != ARCHIVE_SHA256:
+            raise ValueError('Unexpected changes to the archived report')
     # Never package an existing directory with stray files or stale results.
     if output.is_symlink() or (output.exists() and any(output.iterdir())):
         raise ValueError('Use a new or empty output directory')
     output.mkdir(parents=True, exist_ok=True)
-    for name in ('zh','archive','data'):
+    for name in ('zh','data'):
         (output/name).mkdir()
     for chinese, file in [(False,'index.html'),(True,'zh/index.html')]:
-        (output/file).write_text(Report(data,chinese).html(),encoding='utf-8')
-    (output/'archive/index.html').write_bytes(archive)
+        (output/file).write_text(Report(data,chinese).html(inputs,native,include_archive=archive is not None),encoding='utf-8')
+    if archive is not None:
+        (output/'archive').mkdir()
+        (output/'archive/index.html').write_bytes(previous)
     (output/'style.css').write_bytes((ROOT/'style.css').read_bytes())
     (output/'data/apk.json').write_text(json.dumps(data, sort_keys=True, indent=2)+'\n',encoding='utf-8')
     csv_report(data,output/'comparison.csv')
+    matrix.write_csv(output/'matrix.csv', inputs[0])
+    matrix.write_csv(output/'native.csv', native)
+    (output/'data/native.json').write_text(json.dumps(native, indent=2, allow_nan=False)+'\n',encoding='utf-8')
+    for name in ('sources.json','matrix.json','probes.json'):
+        (output/'data'/name).write_bytes((matrix_dir/name).read_bytes())
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--data', type=Path, default=ROOT/'data/apk.json')
+    parser.add_argument('--matrix-dir', type=Path, default=ROOT/'data')
+    parser.add_argument('--archive', type=Path, help='Include the pinned historical Pages report')
     args = parser.parse_args()
-    build(args.output,args.data)
+    build(args.output,args.data,args.archive,args.matrix_dir)

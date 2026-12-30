@@ -87,11 +87,11 @@ footer{padding-top:15px;border-top:1px solid var(--line)}
   th:first-child{align-items:flex-start}
   .bars td:not(.dcol){padding-bottom:8px}
   .bars td i{align-self:flex-start}
-  td.dcol{grid-column:span 2;padding:3px 5px 5px;text-align:right}
+  td.dcol{white-space:normal;grid-column:span 2;padding:3px 5px 5px;text-align:right}
   td.dcol,td.dcol small,td.dcol .na{font-size:11px}
   td.dcol:nth-child(5){text-align:left}
-  td.dcol small,.mobile{display:inline}
-  .mobile{color:var(--quiet)}
+  td.dcol small{display:inline-block}
+  .mobile{display:inline;color:var(--quiet)}
   .dcol small{min-width:0}
   table{font-size:14px}
   .explain{line-height:1.6}
@@ -108,7 +108,6 @@ footer{padding-top:15px;border-top:1px solid var(--line)}
 @media(max-width:350px){
  tr{grid-template-columns:27% repeat(3,minmax(0,1fr))}
  table,tbody th,thead th{font-size:11px}
- .dcol small{display:none!important}
 }
 @media(prefers-color-scheme:dark){
  :root{color-scheme:dark;--ink:#e2ebf1;--quiet:#b3c1ca;--muted:#9cadba;--line:#32414c;--bg:#10181e;--main:#9ac5ff;--light:#162d48;--good:#70d5bb;--caution:#ffc28a;--tint:#1c2830;--fill:#9ab9ca;--blue:#75abf8}
@@ -128,10 +127,39 @@ footer{padding-top:15px;border-top:1px solid var(--line)}
 :lang(en) th:first-child{overflow-wrap:anywhere}
 :lang(en) thead .dcol{white-space:normal}
 @media(max-width:760px){:lang(en) .meta{gap:5px 12px}}
-@media(max-width:614px){
- :lang(en) td.dcol small{display:inline-block}
- :lang(en) td.dcol{white-space:normal}
-}
 @media(max-width:430px){
  .meta time{order:2;flex-basis:100%}
+}
+.inventory{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,318px),1fr));gap:0 24px;margin-top:8px;align-items:start}
+.inventory details{border-top:1px solid var(--line);margin:0;padding:5px 0}
+.inventory summary{font-size:14px;font-variant-numeric:tabular-nums}
+.inventory ul{padding:0 0 5px 17px;overflow-wrap:anywhere}
+.inventory li{font-size:13px}
+.native{border-left:3px solid var(--caution);padding:3px 16px;margin-top:20px;background:var(--tint);font-size:14px}
+.native h3{margin-top:8px;color:var(--caution)}
+.native ul{columns:2;column-gap:25px}
+.native li{break-inside:avoid}
+.scroll{overflow-x:auto}
+.by-input{min-width:720px}
+.by-input small{display:block}
+.by-input td,.by-input th{font-variant-numeric:tabular-nums;white-space:normal}
+.by-input td.dcol{width:auto}
+#apk{scroll-margin-top:18px}
+@media(max-width:760px){
+ .native ul{columns:1}
+ .by-input tr>:first-child{position:sticky;left:0;z-index:1;background:var(--bg);box-shadow:1px 0 var(--line)}
+ .by-input thead tr>:first-child{background:var(--tint)}
+}
+@media(max-width:614px){
+ /* Fit the input (22%) and all three revisions (3 × 15.6%) before scrolling to the deltas. */
+ .scroll .by-input{display:table;width:calc(100% / .688);min-width:436px}
+ .by-input thead th{word-break:keep-all}
+ .by-input thead{display:table-header-group}.by-input tbody{display:table-row-group}
+ .by-input tr{display:table-row}
+ .by-input tr :is(th,td){display:table-cell;width:auto;text-align:right}
+ .by-input tr>:first-child{width:22%;text-align:left}
+ .by-input td.dcol{padding:7px 3px;text-align:right}
+ .by-input td.dcol small{display:block}
+ .sizes tr{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .sizes td:first-child{align-items:flex-start}
 }

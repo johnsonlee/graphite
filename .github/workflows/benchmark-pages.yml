@@ -4,11 +4,13 @@ on:
   pull_request:
     paths:
       - 'benchmark/pages/**'
+      - '.github/scripts/benchmark/*pages_archive.py'
       - '.github/workflows/benchmark-pages.yml'
   push:
     branches: [main]
     paths:
       - 'benchmark/pages/**'
+      - '.github/scripts/benchmark/*pages_archive.py'
       - '.github/workflows/benchmark-pages.yml'
   workflow_dispatch:
 
@@ -25,12 +27,27 @@ jobs:
     - uses: actions/checkout@v7
       with:
         persist-credentials: false
-    - name: Test report generation
-      run: python3 -m unittest discover -s benchmark/pages -p 'test_*.py'
-    - name: Build English and Chinese reports
+    - name: Test report generation and archive recovery
       run: |
-        python3 benchmark/pages/build.py --output _site
+        python3 -m unittest discover -s benchmark/pages -p 'test_*.py'
+        python3 -m unittest discover -s .github/scripts/benchmark -p 'test_*pages_archive.py'
+    - name: Build English and Chinese reports
+      env:
+        PUBLISH: ${{ github.repository == 'johnsonlee/graphite' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+      run: |
+        args=()
+        if [ "$PUBLISH" = true ]; then
+          python3 .github/scripts/benchmark/fetch_pages_archive.py "$RUNNER_TEMP/archive.html"
+          args=(--archive "$RUNNER_TEMP/archive.html")
+        fi
+        python3 benchmark/pages/build.py --output _site "${args[@]}"
+        if [ "$PUBLISH" = true ]; then
+          cmp "$RUNNER_TEMP/archive.html" _site/archive/index.html
+        fi
         test -s _site/index.html
+        test -s _site/zh/index.html
+        test -s _site/native.csv
+        test -s _site/data/native.json
         test -z "$(find _site -type l -print -quit)"
     - name: Upload the generated site
       if: >-
@@ -67,8 +84,11 @@ jobs:
         report_inputs() {
           gh api "repos/$GITHUB_REPOSITORY/git/trees/$1?recursive=1" |
             jq -ce 'select(.truncated == false) |
-              [.tree[] | select(.path == "benchmark/pages" or .path == ".github/workflows/benchmark-pages.yml") |
-                [.path, .sha]] | select(length == 2)'
+              [.tree[] | select(.path == "benchmark/pages" or
+                .path == ".github/scripts/benchmark/fetch_pages_archive.py" or
+                .path == ".github/scripts/benchmark/test_fetch_pages_archive.py" or
+                .path == ".github/workflows/benchmark-pages.yml") |
+                [.path, .sha]] | select(length == 4)'
         }
         rendered=$(report_inputs "$GITHUB_SHA")
         current=$(report_inputs main)

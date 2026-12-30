@@ -76,19 +76,33 @@ def require(condition, message):
 
 def load_data(path):
     data = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique)
-    fields = {'schema', 'date', 'stableTag', 'revisions', 'graphs', 'nodes', 'edges',
+    fields = {'schema', 'date', 'stableTag', 'revisions', 'graphs', 'nodes', 'edges', 'sizes',
               'concurrency', 'pressure', 'requests', 'buildInterference', 'series'}
+    if 'comparisonSource' in data:
+        fields.add('comparisonSource')
     require(set(data) == fields and type(data['schema']) is int and data['schema'] == 1, 'Unexpected APK schema')
     require(date.fromisoformat(data['date']).isoformat() == data['date'], 'Invalid date')
     require(re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', data['stableTag']), 'Invalid stable tag')
     require(set(data['revisions']) == set(ARMS), 'Expected three revisions')
     for sha in data['revisions'].values():
         require(re.fullmatch('[0-9a-f]{40}', sha), 'Invalid revision')
+    if 'comparisonSource' in data:
+        source = data['comparisonSource']
+        require(type(source) is dict and set(source) == {'measured', 'commit'}
+                and source['measured'] == data['revisions']['head']
+                and type(source['commit']) is str and re.fullmatch('[0-9a-f]{40}', source['commit']),
+                'Invalid comparison source')
     require(type(data['buildInterference']) is bool, 'Missing background load observation')
     require(set(data['edges']) == {'v3', 'v4'}, 'Expected both graph formats')
     for x in [data[k] for k in ['graphs', 'nodes', 'concurrency', 'pressure', 'requests']] + list(data['edges'].values()):
         require(type(x) is int and x > 0, 'Invalid count')
     require(data['graphs'] >= 2 and data['pressure'] == 20, 'Expected multiple graphs and 20 requests per query')
+    sizes = data['sizes']
+    require(type(sizes) is list and len(sizes) == data['graphs']
+            and all(type(row) is list and len(row) == 3 and all(type(n) is int and n > 0 for n in row)
+                    for row in sizes), 'Only numeric graph sizes are public')
+    require([sum(column) for column in zip(*sizes)] ==
+            [data['nodes'], data['edges']['v3'], data['edges']['v4']], 'Mismatch in graph sizes')
     series = data['series']
     require(set(series) in ({'v3','v4','build'}, {'v3','v4','build','recheck'}), 'Missing or unknown series')
     requests = 0

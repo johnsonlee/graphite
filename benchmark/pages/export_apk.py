@@ -7,6 +7,7 @@ import itertools
 import json
 import math
 import re
+import subprocess
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -160,7 +161,22 @@ def build_values(archive, prefix, session, nodes, block, arm):
             "build-rss": finite(summary["peakRssBytes"]) / 2**20}
 
 
-def export(root, build_interference):
+def comparison_source(pins, commit):
+    """Link only a reachable copy of the measured source directories, never relabel a run."""
+    require(re.fullmatch('[0-9a-f]{40}', commit), "expected a full comparison source commit")
+    git = ["git", "--no-replace-objects", "-C", str(Path(__file__).resolve().parents[2])]
+    history = subprocess.run([*git, "merge-base", "--is-ancestor", commit, pins["main"]])
+    require(history.returncode == 0, "comparison source must belong to the measured main history")
+    paths = ("backend", "cli", "frontend")
+    trees = subprocess.run([*git, "rev-parse", *[f"{sha}:{path}" for sha in (pins["head"], commit)
+                                                 for path in paths]], capture_output=True, text=True)
+    hashes = trees.stdout.splitlines()
+    require(trees.returncode == 0 and len(hashes) == 2 * len(paths)
+            and hashes[:len(paths)] == hashes[len(paths):], "comparison source directories do not match")
+    return {"measured": pins["head"], "commit": commit}
+
+
+def export(root, build_interference, source_commit=None):
     require(type(build_interference) is bool, "specify build interference")
     archive = Archive(root)
     session = archive.json("session.json")
@@ -193,25 +209,31 @@ def export(root, build_interference):
                 series["recheck"][key][arm] = [value]
 
     # Build the public document from known fields. No archive metadata or raw requests are copied.
-    return {
+    report = {
         "schema": 1, "date": start.date().isoformat(), "stableTag": pins["stableTag"],
         "revisions": {arm: pins[arm] for arm in ARMS}, "graphs": len(nodes), "nodes": sum(nodes.values()),
         "edges": {fmt: sum(g["edges"] for g in graphs[fmt].values()) for fmt in ("v3", "v4")},
+        # Never export archive keys, package metadata, paths, hashes or source order.
+        "sizes": sorted([nodes[k], graphs["v3"][k]["edges"], graphs["v4"][k]["edges"]] for k in nodes),
         "concurrency": CONCURRENCY, "pressure": STAGES["pressure"], "requests": count,
         "buildInterference": build_interference, "series": series,
     }
+    if source_commit is not None:
+        report["comparisonSource"] = comparison_source(pins, source_commit)
+    return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--comparison-source", help="Full commit SHA on measured main with matching product sources")
     interference = parser.add_mutually_exclusive_group(required=True)
     interference.add_argument("--build-interference", action="store_true")
     interference.add_argument("--no-build-interference", dest="build_interference", action="store_false")
     args = parser.parse_args()
     try:
-        report = export(args.archive, args.build_interference)
+        report = export(args.archive, args.build_interference, args.comparison_source)
         payload = json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n"
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(payload, encoding="utf-8")

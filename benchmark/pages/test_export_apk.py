@@ -6,9 +6,11 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from subprocess import CompletedProcess
 from unittest.mock import patch
 
 import export_apk as apk
+from model import load_data
 
 
 class SampleArchive:
@@ -99,13 +101,44 @@ class SampleArchive:
 
 
 class ExportTests(unittest.TestCase):
-    def export(self, archive, interference=True):
+    def export(self, archive, interference=True, source=None):
         with patch.object(apk, "Archive", return_value=archive):
-            return apk.export(Path("test-archive"), interference)
+            return apk.export(Path("test-archive"), interference, source)
+
+    def test_optional_link_preserves_the_measured_sha_and_only_exports_verified_source(self):
+        commit = "d" * 40
+        trees = ["e"*40, "f"*40, "a"*40]
+        results = [CompletedProcess([], 0), CompletedProcess([], 0, stdout="\n".join(trees * 2))]
+        with patch.object(apk.subprocess, "run", side_effect=results) as git:
+            data = self.export(SampleArchive(), source=commit)
+        self.assertEqual(data["revisions"]["head"], "b"*40)
+        self.assertEqual(data["comparisonSource"], {"measured": "b"*40, "commit": commit})
+        self.assertNotIn("private", json.dumps(data))
+        ancestor, compare = [call.args[0] for call in git.call_args_list]
+        self.assertEqual(ancestor[-4:], ["merge-base", "--is-ancestor", commit, data["revisions"]["main"]])
+        self.assertEqual(compare[-6:], [f"{sha}:{path}" for sha in ("b"*40, commit)
+                                       for path in ("backend", "cli", "frontend")])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "data.json"
+            path.write_text(json.dumps(data))
+            self.assertEqual(load_data(path), data)
+
+    def test_invalid_unreachable_or_mismatched_sources_rejected(self):
+        bad_tree = "\n".join(["a"*40] * 5 + ["d"*40])
+        for source, responses in [
+            ("--help", []),
+            ("d"*40, [CompletedProcess([], 1)]),
+            ("d"*40, [CompletedProcess([], 0), CompletedProcess([], 0, stdout=bad_tree)]),
+            ("d"*40, [CompletedProcess([], 0), CompletedProcess([], 1, stdout="")]),
+        ]:
+            with self.subTest(source=source, responses=responses), \
+                    patch.object(apk.subprocess, "run", side_effect=responses), self.assertRaises(ValueError):
+                self.export(SampleArchive(), source=source)
 
     def test_only_public_fields_and_correct_block_order(self):
         data = self.export(SampleArchive())
         self.assertNotIn("private", json.dumps(data))
+        self.assertNotIn("comparisonSource", data)
         self.assertEqual(data["nodes"], 50)
         self.assertEqual(data["edges"], {"v3": 10, "v4": 15})
         self.assertEqual(data["requests"], 4784)
