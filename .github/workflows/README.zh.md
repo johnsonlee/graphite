@@ -14,6 +14,7 @@ Workflow 负责组织检查、产物和发布流程。benchmark 执行逻辑位�
 | [`rust.yml`](rust.yml) — Rust | 匹配 `*` 的分支 push、目标分支匹配 `**` 的 PR | 检查 Rust 格式、lint、构建和测试；校验 Linux 静态二进制与容器启动；验证真实 JVM 构图、持久化图及 Kotlin/Rust 响应一致性。同时在 Windows 上进行 workspace 编译检查。 |
 | [`benchmark.yml`](benchmark.yml) — Benchmark correctness and OOM | 目标分支匹配 `**` 的 PR | 在同一个 runner 上比较产品 merge-base 和精确 PR head。以正确性、执行完整性和 OOM 为 gate，计时差异只生成报告，不设阈值。 |
 | [`benchmark-comment.yml`](benchmark-comment.yml) — Update benchmark report comment | Benchmark correctness and OOM 执行完成；仅为 PR 触发的运行发布评论 | 校验报告来源，更新当前 PR head 对应的唯一 benchmark 评论。 |
+| [`benchmark-pages.yml`](benchmark-pages.yml) — Benchmark Pages | PR 或 `main` 推送改动报告目录或此工作流，也可在 `main` 手动触发 | 测试并生成中英文报告。只有 `main` 可以发布站点。 |
 | [`publish.yml`](publish.yml) — Publish | `v*` 标签 push、`repository_dispatch: publish` 或手动触发 | 构建并发布 release 产物，或通过手动 dry-run 模式演练发布。Job 仅在仓库 owner 为 `johnsonlee` 时运行。 |
 
 上表中的分支模式与 YAML 一致：`*` 不匹配分支名中的斜杠，PR workflow 使用
@@ -76,6 +77,17 @@ server 和真实 64 图负载。JAR benchmark 的最大 JVM 堆固定为 4 GiB�
 评论 workflow 必须先存在于默认分支，才能接收完成事件。初次迁移控制器时，
 由于 PR #179 的 base 尚无 Rust 控制器，因此使用范围严格限定的固定快照作为
 启动例外。具体条件见 `benchmark.yml`；正常 PR 使用可信目标 base 中的控制器。
+
+## 发布 benchmark 数据
+
+通过 PR 更新 [`benchmark/pages/data/`](../../benchmark/pages/data/) 中可公开的数据。
+改动 `benchmark/pages/` 下的文件或 `benchmark-pages.yml` 都会触发测试和静态站点构建。
+PR 只使用读取权限，跳过 Pages 上传与部署。报告根据已有的测量结果生成，现有
+benchmark 门禁保持不变。
+
+合入后，`main` 上的工作流只上传生成的 `_site/` 目录。独立的部署任务先核对报告目录
+和工作流仍与 `main` 一致，再发布到 `github-pages` 环境。如需重新发布最新数据，
+在 **Actions → Benchmark Pages → Run workflow** 中选择 `main`。
 
 ## 结果与失败诊断
 

@@ -8,6 +8,9 @@ Correctness, complete coverage and OOM failures block the PR. Timing differences
 There are no CLI/environment overrides for fixture identities, heap ceilings, sample counts,
 concurrency or acceptance rules; change the reviewed Rust/JMH source to change the protocol.
 
+The [bilingual APK report](pages/README.md) compares three revisions from a separate
+local multi-graph experiment. Its Pages build reads one public JSON file.
+
 ## Pipeline
 
 `run` owns the complete pipeline; the workflow does not assemble phase inputs or pass source

@@ -14,6 +14,7 @@ configuration live in [`.github/scripts/`](../scripts/README.md).
 | [`rust.yml`](rust.yml) — Rust | Branch pushes matching `*`, PRs targeting `**` | Format, lint, build and test Rust; check static Linux binaries and container startup; exercise real JVM construction, persisted graphs and Kotlin/Rust response parity. Also compile-check the workspace on Windows. |
 | [`benchmark.yml`](benchmark.yml) — Benchmark correctness and OOM | PRs targeting `**` | Compare the product merge-base and exact PR head on one runner. Gate correctness, execution completeness and OOM; report timing differences without thresholds. |
 | [`benchmark-comment.yml`](benchmark-comment.yml) — Update benchmark report comment | Completion of Benchmark correctness and OOM; only PR-originated runs are published | Validate report provenance and update one benchmark comment for the current PR head. |
+| [`benchmark-pages.yml`](benchmark-pages.yml) — Benchmark Pages | PRs and `main` pushes touching report inputs or the workflow, or manual dispatch on `main` | Test and render both languages. Only `main` can publish the generated site. |
 | [`publish.yml`](publish.yml) — Publish | `v*` tag pushes, `repository_dispatch: publish`, or manual dispatch | Build release assets and publish them, or rehearse the release with manual dry-run mode. Jobs are restricted to the `johnsonlee` repository owner. |
 
 The literal branch patterns above reflect the YAML: `*` does not match a slash in a
@@ -80,6 +81,19 @@ The publisher must first exist on the default branch to receive completion event
 During the initial controller migration, PR #179 has a narrowly scoped fixed-snapshot
 bootstrap because its base predates the Rust controller. The exact exception is in
 `benchmark.yml`; normal PRs use their trusted target base's controller.
+
+## Publishing benchmark data
+
+Update the public data in [`benchmark/pages/data/`](../../benchmark/pages/data/) through
+a PR. Changes anywhere under `benchmark/pages/` or to `benchmark-pages.yml` trigger the
+same tests and static build. PRs run with read-only access and skip the Pages upload
+and deployment. The report uses existing measurements and leaves the benchmark gates
+unchanged.
+
+After merge, the `main` workflow uploads only the generated `_site/` directory. A
+separate job deploys to the `github-pages` environment after verifying that the report
+directory and workflow still match `main`. To republish the latest data, choose
+**Actions → Benchmark Pages → Run workflow** and select `main`.
 
 ## Results and failure diagnosis
 
