@@ -266,7 +266,14 @@ mod tests {
             .err()
             .unwrap()
             .contains("digest mismatch"));
-        assert!(Graph::load(&dir).is_err());
+        assert_eq!(manifest::verify(&src).unwrap().len(), 1);
+        assert!(manifest::verify(&src).unwrap()[0].contains(FILE));
+        assert!(manifest::check_sizes(&src).unwrap().is_some());
+        if manifest::verify_on_load() {
+            assert!(Graph::load(&dir).is_err());
+        } else {
+            assert_eq!(Graph::load(&dir).unwrap().node_version(), 3);
+        }
         fs::remove_file(&path).unwrap();
         assert!(Graph::load(&dir).is_err());
         #[cfg(unix)]
@@ -365,5 +372,63 @@ mod tests {
         assert!(is_extension_file(&format!("graph.ext.{}", "a".repeat(63))));
         assert!(!is_extension_file(&format!("graph.ext.{}", "a".repeat(64))));
         fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod interoperability {
+    use super::*;
+    use crate::{manifest, Graph, NodeKind};
+    use std::fs;
+
+    #[test]
+    fn read_both_real_writers_and_reject_the_shared_invalid_declarations() {
+        for writer in ["jvm", "rust"] {
+            let root =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("fixtures/sections-{writer}"));
+            let dir = std::env::temp_dir()
+                .join(format!("sections-interop-{writer}-{}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            for item in fs::read_dir(&root).unwrap() {
+                let file = item.unwrap();
+                fs::copy(file.path(), dir.join(file.file_name())).unwrap();
+            }
+            let src = GraphSource::open(&dir).unwrap();
+            let m = manifest::check_sizes(&src).unwrap().unwrap();
+            assert!(m
+                .producer()
+                .unwrap()
+                .starts_with(&format!("graphite-{writer} ")));
+            assert_eq!(m.attributes[STORAGE_FORMAT], "3");
+            assert!(manifest::verify(&src).unwrap().is_empty());
+            let (version, bytes) = src.optional_section("vendor-index").unwrap().unwrap();
+            assert_eq!(version, 17);
+            assert_eq!(&bytes[..], b"abc");
+            drop(bytes);
+            let graph = Graph::load(&dir).unwrap();
+            assert_eq!((graph.node_count(), graph.edge_count()), (11, 5));
+            let literals: Vec<_> = (0..graph.node_count())
+                .filter_map(|i| match graph.node(i as u32).unwrap().kind {
+                    NodeKind::StringConstant(id) => Some(graph.str(id)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(literals, ["hello 🌍"]);
+            drop(graph);
+            for line in include_str!("../../schema/invalid-sections.tsv").lines() {
+                let (name, value) = line.split_once('\t').unwrap();
+                let mut attrs = m.attributes.clone();
+                attrs.insert(name.to_string(), value.to_string());
+                let bad = GraphManifest::render(&attrs, &m.entries);
+                assert!(
+                    GraphManifest::parse(bad.as_bytes()).is_err(),
+                    "{writer}: {line}"
+                );
+            }
+            fs::write(dir.join("graph.ext.vendor-index"), b"abd").unwrap();
+            assert!(src.optional_section("vendor-index").is_err());
+            assert_eq!(manifest::verify(&src).unwrap().len(), 1);
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 }

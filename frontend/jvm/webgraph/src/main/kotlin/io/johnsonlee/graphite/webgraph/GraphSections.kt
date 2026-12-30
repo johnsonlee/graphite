@@ -83,32 +83,71 @@ internal object GraphSections {
     ) {
         source?.copyExtensions(stage, attributes)
         for (extension in extensions) {
-            val name = EXTENSION + extension.id
-            val version = extension.version
-            require(validExtension(name) && version > 0) { "Invalid graph extension $name version $version" }
-            require(ATTRIBUTE + name !in attributes) { "Duplicate graph extension $name" }
-            attributes[ATTRIBUTE + name] = "optional $version"
-            extension.openStream().use { Files.copy(it, stage.resolve(name)) }
+            writeExtension(stage, attributes, EXTENSION + extension.id, extension)
         }
         val saved = GraphManifest.write(stage, attributes)
         for ((name, section) in source?.extensions.orEmpty()) {
             if (saved.sections[name] != section) throw GraphIntegrityException("Graph extension $name changed since load")
         }
     }
+
+    fun writeExtension(stage: Path, attributes: MutableMap<String, String>, name: String, extension: GraphExtension) {
+        val version = extension.version
+        require(validExtension(name) && version > 0) { "Invalid graph extension $name version $version" }
+        require(ATTRIBUTE + name !in attributes) { "Duplicate graph extension $name" }
+        attributes[ATTRIBUTE + name] = "optional $version"
+        extension.openStream().use { Files.copy(it, stage.resolve(name)) }
+    }
 }
 
 /** Preserve bytes by reference to their sealed identity, without retaining unbounded payloads on the JVM heap. */
-internal class SavedGraphOrigin(val dir: Path, manifest: GraphManifest.Manifest) {
+internal class SavedGraphOrigin(private val dir: Path, manifest: GraphManifest.Manifest) {
     val importHeader = manifest.attributes[GraphManifest.IMPORT_HEADER]
     val extensions = manifest.sections.filterKeys { it.startsWith(GraphSections.EXTENSION) }
+    private val original = manifest.takeIf { extensions.isNotEmpty() }
+
+    fun matches(target: Path, current: GraphManifest.Manifest?): Boolean =
+        original != null && current?.digest == original.digest && Files.isSameFile(dir, target)
+
+    fun requireCurrent() {
+        checkGraphIntegrity(original == null || GraphManifest.identity(dir) == original.digest) {
+            "Graph in $dir changed since load"
+        }
+    }
+
+    fun updateExtensions(replacements: Iterable<GraphExtension>, removals: Set<String>) {
+        val sealed = requireNotNull(original) { "Graph has no extensions to update" }
+        val edited = removals.mapTo(mutableSetOf()) { GraphSections.EXTENSION + it }
+        val updates = linkedMapOf<String, GraphExtension>()
+        for (extension in replacements) {
+            val name = GraphSections.EXTENSION + extension.id
+            require(edited.add(name)) { "Duplicate or conflicting extension edit: $name" }
+            updates[name] = extension
+        }
+        require(edited.isNotEmpty() && extensions.keys.containsAll(edited)) { "Expected existing graph extension ids" }
+        GraphDirectoryPublication.publish(dir, source = this, edited = edited) { stage ->
+            val attributes = sealed.attributes.toMutableMap()
+            attributes.remove(GraphManifest.STORAGE_FORMAT) // Recompute when the last extension is removed.
+            for (name in edited) attributes.remove(GraphSections.ATTRIBUTE + name)
+            val kept = sealed.entries - edited
+            for (name in kept.keys) copyFile(name, stage)
+            for ((name, extension) in updates) GraphSections.writeExtension(stage, attributes, name, extension)
+            val saved = GraphManifest.write(stage, attributes)
+            checkGraphIntegrity(saved.entries - edited == kept) { "Graph files changed while updating extensions in $dir" }
+        }
+    }
 
     fun copyExtensions(stage: Path, attributes: MutableMap<String, String>) {
         for ((name, section) in extensions) {
             attributes[GraphSections.ATTRIBUTE + name] = "optional ${section.version}"
-            val path = dir.resolve(name)
-            if (!Files.isRegularFile(path, NOFOLLOW_LINKS)) throw GraphIntegrityException("Missing or unsafe extension $path")
-            Files.newInputStream(path, NOFOLLOW_LINKS).use { Files.copy(it, stage.resolve(name)) }
+            copyFile(name, stage)
         }
+    }
+
+    private fun copyFile(name: String, stage: Path) {
+        val path = dir.resolve(name)
+        if (!Files.isRegularFile(path, NOFOLLOW_LINKS)) throw GraphIntegrityException("Missing or unsafe graph file $path")
+        Files.newInputStream(path, NOFOLLOW_LINKS).use { Files.copy(it, stage.resolve(name)) }
     }
 }
 

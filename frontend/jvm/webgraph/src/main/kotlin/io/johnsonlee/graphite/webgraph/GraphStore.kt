@@ -573,8 +573,9 @@ object GraphStore {
 
     /**
      * Publish optional, opaque sections alongside the graph. Ids must be unique, including those already present on
-     * a loaded graph. All saves retain existing extensions with their sealed bytes and versions. Keep the source
+     * a loaded graph. Saves retain existing extensions with their sealed bytes and versions. Keep the source
      * directory available until the save completes. Missing or changed bytes abort the save before publication.
+     * Use [updateExtensions] to replace or remove specific existing ids.
      */
     fun saveWithExtensions(
         graph: Graph,
@@ -585,6 +586,21 @@ object GraphStore {
     ) = saveSealed(
         graph, dir, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION, SaveMetadata(extensions = extensions)
     )
+
+    /**
+     * Atomically replace or remove existing optional sections in the directory [graph] was loaded from.
+     * Each id must occur only once across [replacements] and [removals]. All other sealed files are copied
+     * byte for byte. The original seal must still match, including the payloads being replaced or removed.
+     * Reload the graph after publication to operate on the new generation.
+     */
+    fun updateExtensions(
+        graph: Graph,
+        replacements: Iterable<GraphExtension> = emptyList(),
+        removals: Set<String> = emptySet()
+    ) {
+        val source = requireNotNull((graph as? GraphManifestCarrier)?.savedOrigin) { "Expected a loaded, sealed graph" }
+        source.updateExtensions(replacements, removals)
+    }
 
     /**
      * As [save], for a graph imported from a Graph IR stream whose header is [importedFrom]: what the header records
@@ -640,7 +656,7 @@ object GraphStore {
         val source = (graph as? GraphManifestCarrier)?.savedOrigin
         val attributes = linkedMapOf<String, String>()
         (metadata.importHeader ?: source?.importHeader)?.let { attributes[GraphManifest.IMPORT_HEADER] = it }
-        GraphDirectoryPublication.publish(dir, metadata.reports) { stage ->
+        GraphDirectoryPublication.publish(dir, metadata.reports, source) { stage ->
             saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, declaredTypeVersion, factInventory)
             metadata.reports?.current?.let { Files.writeString(stage.resolve(GraphDirectoryContents.FOLD_REPORT), it) }
             GraphSections.write(stage, attributes, source, metadata.extensions)

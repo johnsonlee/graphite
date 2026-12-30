@@ -23,8 +23,8 @@ internal inline fun checkGraphIntegrity(valid: Boolean, message: () -> String) {
  * knowing its own subset), which producer wrote them (`@producer`), and whether the bytes on disk are still the ones that were written.
  * The format is the container manifest's (`META-INF/graphite.manifest`): a header line, then `sha256  size  name` per file, with
  * `@key value` attribute lines before the entries. A reader checks every listed file's presence and size at load, which costs one `stat`
- * per file. Opaque extensions also have their digest checked before skipping them. `verify` hashes every file. A directory without a
- * manifest is a graph written before it existed and is read as before.
+ * per file. [readExtension] verifies the requested bytes. [verify] and strict loading (`GRAPHITE_VERIFY_GRAPHS=1` or `true`) hash
+ * every file. A directory without a manifest is a graph written before it existed and is read as before.
  *
  * The inventory proves itself complete: its last line, `@seal <sha256>`, is the SHA-256 of every byte before it, and it must list each
  * file every writer produces ([REQUIRED_FILES]). A manifest cut short at a line boundary, down to its header, therefore fails instead of
@@ -106,7 +106,10 @@ object GraphManifest {
         return parse(bytes, path.toString())
     }
 
-    /** Read one optional extension into memory, checking its exact bytes. Inspect the version before decoding. */
+    /**
+     * Read one optional extension into memory, checking its exact bytes. Inspect the version before decoding.
+     * Retain the result to open repeatable streams over the verified snapshot without reading the directory again.
+     */
     fun readExtension(dir: Path, id: String): GraphExtension? {
         val name = GraphSections.EXTENSION + id
         require(GraphSections.validExtension(name)) { "Invalid graph extension id $id" }
@@ -201,6 +204,7 @@ object GraphManifest {
         val manifest = read(dir)
         GraphSections.checkFiles(dir, manifest)
         if (manifest == null) return null
+        val strict = System.getenv("GRAPHITE_VERIFY_GRAPHS").let { it == "1" || it.equals("true", ignoreCase = true) }
         for ((name, entry) in manifest.entries) {
             val path = dir.resolve(name)
             if (!Files.isRegularFile(path)) throw GraphIntegrityException("$path: listed in $FILE_NAME but missing")
@@ -208,9 +212,7 @@ object GraphManifest {
             if (size != entry.size) {
                 throw GraphIntegrityException("$path: $size bytes, but $FILE_NAME lists ${entry.size}; the graph was modified or cut short")
             }
-            checkGraphIntegrity(!name.startsWith(GraphSections.EXTENSION) || describe(path) == entry) {
-                "$path: extension digest mismatch"
-            }
+            if (strict) checkGraphIntegrity(describe(path) == entry) { "$path: digest mismatch" }
         }
         return manifest
     }

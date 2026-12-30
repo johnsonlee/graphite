@@ -19,12 +19,13 @@ internal class GraphDirectoryContents private constructor(
         require(snapshot(dir) == entries) { "Refusing to replace $dir: contents changed during save" }
     }
 
-    /** Unknown sections can be carried forward, never silently displaced by a different graph. */
-    fun requirePreserved(stage: Path) {
+    /** An explicit edit affects only the requested names. Every other section must survive unchanged. */
+    fun requirePreserved(stage: Path, edited: Set<String>) {
+        require(extensions.keys.containsAll(edited)) { "Cannot edit an absent extension" }
         if (extensions.isEmpty()) return
         val saved = requireNotNull(GraphManifest.read(stage))
         for ((name, section) in extensions) {
-            require(saved.sections[name] == section) { "Refusing to discard or change graph extension $name" }
+            require(name in edited || saved.sections[name] == section) { "Refusing to discard or change graph extension $name" }
         }
     }
 
@@ -57,12 +58,16 @@ internal class GraphDirectoryContents private constructor(
         private val transpose = setOf("backward.graph", "backward.offsets", BACKWARD_PROPERTIES)
         private val derived = transpose + setOf(NODE_INDEX_FILE, GraphStore.CALL_SITE_STRING_INDEX_FILE)
 
-        fun inspect(dir: Path, reports: GraphStore.FoldReports? = null): GraphDirectoryContents {
+        fun inspect(
+            dir: Path,
+            reports: GraphStore.FoldReports? = null,
+            source: SavedGraphOrigin? = null
+        ): GraphDirectoryContents {
             val entries = snapshot(dir)
             val extensions = if (entries.size > 1) {
                 require(entries.keys.containsAll(GraphManifest.REQUIRED_FILES)) { "Incomplete graph in $dir" }
                 try {
-                    checkFormat(dir, entries, reports)
+                    checkFormat(dir, entries, reports, source)
                 } catch (failure: IOException) {
                     throw IllegalArgumentException("Unreadable graph in $dir", failure)
                 } catch (failure: GraphIntegrityException) {
@@ -75,7 +80,8 @@ internal class GraphDirectoryContents private constructor(
         private fun checkFormat(
             dir: Path,
             entries: Map<String, Stamp>,
-            reports: GraphStore.FoldReports?
+            reports: GraphStore.FoldReports?,
+            source: SavedGraphOrigin?
         ): Map<String, GraphManifest.Section> {
             // Legacy directories have no seal. Check both versioned headers without loading or creating any index.
             require(readGraphNodeDataHeader(dir).second >= 0) { "Invalid node count in $dir" }
@@ -87,6 +93,9 @@ internal class GraphDirectoryContents private constructor(
                 "Unowned $PARALLEL_FILE"
             }
             val extensions = manifest?.sections.orEmpty().filterKeys { it.startsWith(GraphSections.EXTENSION) }
+            require(extensions.isEmpty() || source?.matches(dir, manifest) == true) {
+                "Refusing to overwrite extensions in $dir: reload that graph or choose a new output"
+            }
             require(entries.keys.none { it.startsWith(GraphSections.EXTENSION) && it !in extensions }) {
                 "Unowned graph extension in $dir"
             }

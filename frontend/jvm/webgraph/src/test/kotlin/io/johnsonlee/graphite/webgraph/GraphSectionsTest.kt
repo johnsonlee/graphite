@@ -11,6 +11,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.HexFormat
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertContentEquals
@@ -163,7 +164,65 @@ class GraphSectionsTest {
     }
 
     @Test
-    fun `extension damage cannot be skipped read through a link or republished`() = inDirectory { dir ->
+    fun `a skipped same-size change cannot be read verified copied replaced or removed`() = inDirectory { dir ->
+        GraphStore.saveWithExtensions(graph(), dir, listOf(extension()))
+        val original = manifest(dir).digest
+        val damaged = payload.reversedArray()
+        Files.write(dir.resolve(file), damaged)
+        val copy = dir.resolveSibling("copy")
+        for (mode in GraphStore.LoadMode.entries) {
+            val loaded = GraphStore.load(dir, mode)
+            try {
+                assertEquals(listOf(pass), loaded.outgoing(NodeId(0)).toList())
+                assertFailsWith<GraphIntegrityException> { GraphStore.save(loaded, copy) }
+                assertFailsWith<IllegalArgumentException> { GraphStore.save(loaded, dir) }
+                assertFailsWith<IllegalArgumentException> { GraphStore.updateExtensions(loaded, listOf(extension())) }
+                assertFailsWith<IllegalArgumentException> { GraphStore.updateExtensions(loaded, removals = setOf(sectionId)) }
+            } finally {
+                (loaded as? AutoCloseable)?.close()
+            }
+        }
+        assertFailsWith<GraphIntegrityException> { GraphManifest.readExtension(dir, sectionId) }
+        assertContains(GraphStore.verify(dir).single(), file)
+        assertFalse(Files.exists(copy))
+        assertEquals(original, manifest(dir).digest)
+        assertContentEquals(damaged, Files.readAllBytes(dir.resolve(file)))
+    }
+
+    @Test
+    fun `strict loading verifies both unused sections and native files`() = inDirectory { dir ->
+        GraphStore.saveWithExtensions(graph(), dir, listOf(extension()))
+        Files.write(dir.resolve(file), payload.reversedArray())
+        val native = dir.resolveSibling("native")
+        GraphStore.save(graph(), native)
+        val labels = native.resolve(GraphStore.LABELS_FILE)
+        Files.write(labels, Files.readAllBytes(labels).also { it[0] = it[0].inc() })
+        val check = ProcessBuilder(
+            Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx256m",
+            "-cp", System.getProperty("java.class.path"), StrictReader::class.java.name, dir.toString(), file, native.toString()
+        ).inheritIO()
+        check.environment()["GRAPHITE_VERIFY_GRAPHS"] = "1"
+        val reader = check.start()
+        try {
+            assertTrue(reader.waitFor(30, TimeUnit.SECONDS))
+            assertEquals(0, reader.exitValue())
+        } finally {
+            if (reader.isAlive) reader.destroyForcibly()
+        }
+    }
+
+    object StrictReader {
+        @JvmStatic
+        fun main(args: Array<String>) {
+            val failure = assertFailsWith<GraphIntegrityException> { GraphStore.load(Path.of(args[0])) }
+            assertContains(failure.message.orEmpty(), args[1])
+            val native = assertFailsWith<GraphIntegrityException> { GraphStore.loadMapped(Path.of(args[2])) }
+            assertContains(native.message.orEmpty(), GraphStore.LABELS_FILE)
+        }
+    }
+
+    @Test
+    fun `extension truncation absence and symlinks fail before load and cannot be republished`() = inDirectory { dir ->
         GraphStore.saveWithExtensions(graph(), dir, listOf(extension()))
         val loaded = GraphStore.load(dir)
         val sidecar = dir.resolve(file)
@@ -177,7 +236,7 @@ class GraphSectionsTest {
             assertFalse(Files.exists(copy))
             assertTrue(GraphStore.verify(dir).isNotEmpty())
         }
-        Files.write(sidecar, payload.reversedArray())
+        Files.write(sidecar, payload.copyOf(payload.size - 1))
         checkDamage()
         Files.delete(sidecar)
         checkDamage()
@@ -208,6 +267,113 @@ class GraphSectionsTest {
         assertFailsWith<GraphIntegrityException> { GraphStore.load(dir) }
         assertFailsWith<IllegalArgumentException> { GraphStore.save(graph(), dir) }
         assertContentEquals(payload, Files.readAllBytes(sidecar))
+    }
+
+    @Test
+    fun `editing one generation preserves every other sealed entry and restores native format after the last removal`() =
+        inDirectory { dir ->
+            for (parallel in listOf(false, true)) {
+                val keep = "unrelated"
+                val drop = "obsolete"
+                GraphStore.saveWithExtensions(graph(parallel), dir, listOf(extension(), extension(keep), extension(drop)))
+                val original = manifest(dir)
+                val replacement = payload.reversedArray()
+                val loaded = GraphStore.loadMapped(dir)
+                try {
+                    GraphStore.updateExtensions(loaded, listOf(extension(version = 2, bytes = replacement)), setOf(drop))
+                } finally {
+                    (loaded as AutoCloseable).close()
+                }
+                val edited = manifest(dir)
+                assertNotEquals(original.digest, edited.digest)
+                assertEquals(original.entries - file - "graph.ext.$drop", edited.entries - file)
+                assertEquals(original.sections["graph.ext.$keep"], edited.sections["graph.ext.$keep"])
+                assertEquals("3", edited.attributes[GraphManifest.STORAGE_FORMAT])
+                assertNull(GraphManifest.readExtension(dir, drop))
+                assertFalse(Files.exists(dir.resolve("graph.ext.$drop")))
+                val value = assertNotNull(GraphManifest.readExtension(dir, sectionId))
+                assertEquals(2, value.version)
+                assertContentEquals(replacement, value.openStream().use { it.readBytes() })
+                assertTrue(GraphStore.verify(dir).isEmpty())
+
+                GraphStore.updateExtensions(GraphStore.load(dir), removals = setOf(sectionId, keep))
+                val native = manifest(dir)
+                assertEquals(if (parallel) "2" else "1", native.attributes[GraphManifest.STORAGE_FORMAT])
+                assertEquals(edited.entries - file - "graph.ext.$keep", native.entries)
+                assertTrue(native.sections.values.all { it.required })
+                assertEquals(if (parallel) listOf(pass, assign) else listOf(pass), GraphStore.load(dir).outgoing(NodeId(0)).toList())
+                assertTrue(GraphStore.verify(dir).isEmpty())
+            }
+        }
+
+    @Test
+    fun `explicit edits require distinct existing ids and the original seal even when the payload is unchanged`() =
+        inDirectory { dir ->
+            GraphStore.saveWithExtensions(graph(), dir, listOf(extension()))
+            val loaded = GraphStore.load(dir)
+            val old = manifest(dir).digest
+            fun refused(vararg values: GraphExtension, remove: Set<String> = emptySet()) {
+                assertFailsWith<IllegalArgumentException> { GraphStore.updateExtensions(loaded, values.asIterable(), remove) }
+            }
+            refused()
+            refused(extension("new"))
+            refused(extension(version = 0))
+            refused(extension(), extension())
+            refused(extension(), remove = setOf(sectionId))
+            refused(remove = setOf("missing"))
+            assertFailsWith<IllegalArgumentException> { GraphStore.updateExtensions(graph(), listOf(extension())) }
+            val failed = object : GraphExtension by extension() {
+                override fun openStream(): InputStream = throw IOException("write interrupted")
+            }
+            assertFailsWith<IOException> { GraphStore.updateExtensions(loaded, listOf(failed)) }
+            assertEquals(old, manifest(dir).digest)
+            GraphStore.saveWithExtensions(loaded, dir, listOf(extension("new")))
+            val current = manifest(dir).digest
+            assertNotEquals(old, current)
+            refused(extension(version = 1))
+            refused(remove = setOf(sectionId))
+            assertFailsWith<IllegalArgumentException> { GraphStore.save(loaded, dir) }
+            assertEquals(current, manifest(dir).digest)
+            assertContentEquals(payload, Files.readAllBytes(dir.resolve(file)))
+            assertTrue(GraphStore.verify(dir).isEmpty())
+            assertEquals(listOf(dir), Files.list(dir.parent).use { it.toList() })
+        }
+
+    @Test
+    fun `a reseal during an edit is not displaced even if file stamps are restored`() = inDirectory { dir ->
+        GraphStore.saveWithExtensions(graph(), dir, listOf(extension(version = 1)))
+        val loaded = GraphStore.load(dir)
+        val original = manifest(dir)
+        val path = dir.resolve(GraphManifest.FILE_NAME)
+        val stamp = Files.getLastModifiedTime(path)
+        val competing = GraphManifest.render(original.attributes + (declaration to "optional 2"), original.entries)
+        val value = object : GraphExtension by extension() {
+            override fun openStream(): InputStream {
+                Files.writeString(path, competing)
+                Files.setLastModifiedTime(path, stamp)
+                return payload.reversedArray().inputStream()
+            }
+        }
+        assertFailsWith<GraphIntegrityException> { GraphStore.updateExtensions(loaded, listOf(value)) }
+        assertEquals(competing, Files.readString(path))
+        assertContentEquals(payload, Files.readAllBytes(dir.resolve(file)))
+        assertTrue(GraphStore.verify(dir).isEmpty())
+    }
+
+    @Test
+    fun `equal extension bytes cannot authorize a rebuild or a save from another directory`() = inDirectory { dir ->
+        GraphStore.saveWithExtensions(graph(), dir, listOf(extension()))
+        val old = manifest(dir).digest
+        val copy = Files.createDirectory(dir.resolveSibling("copy"))
+        Files.list(dir).use { files -> files.forEach { Files.copy(it, copy.resolve(it.fileName)) } }
+        assertEquals(old, manifest(copy).digest)
+        assertFailsWith<IllegalArgumentException> { GraphStore.save(GraphStore.load(copy), dir) }
+        val unopened = object : GraphExtension by extension() {
+            override fun openStream(): InputStream = error("must refuse the rebuild before staging")
+        }
+        assertFailsWith<IllegalArgumentException> { GraphStore.saveWithExtensions(graph(), dir, listOf(unopened)) }
+        assertEquals(old, manifest(dir).digest)
+        assertTrue(GraphStore.verify(dir).isEmpty())
     }
 
     @Test
