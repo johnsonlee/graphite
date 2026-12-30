@@ -30431,3 +30431,69 @@ isolated request distributions, equal-weight block means and paired
 ranges. Assess CPU and peak process RSS independently, including the
 loading and query lifetimes. A changed workload or a missing value cannot
 qualify the attempt. Retain the candidate for measurement pending evidence.
+
+**Evidence.** Tested 25cab487f69448854128329c1c2294caa76c9151 against
+main e5ac88c02b7850ba1b6bd5e4cf2c667b701e7694 and latest published stable
+v2.19.0 70f908cf6acf4b80ce74d038cecba07f119a544b on an AC-powered M3 Max
+with 64 GiB. [Per-arm metrics](query-performance-evidence/attempt381/real64.csv)
+use zero-based blocks MSH, HSM, SHM, MHS, HMS, SMH. Each arm pre-read the
+files and used fresh servers. Four clients consumed every result. Each
+case has 20 pressure requests and 40 isolated requests when pressure p50
+was below 100 ms. Use nearest ranks within each case and arm. The first
+main-only arm was interrupted by competing builds and excluded before
+restarting all six blocks. In the fresh series one host observation
+during stable block 2 showed other Java activity at 116.4% CPU. Preserve
+this limitation and all 18 arms.
+
+| Metric | Stable | Main | Candidate | Δ Main | Δ Stable |
+|:---|---:|---:|---:|---:|---:|
+| Ready ms | 14980.957 | 11180.817 | 8464.019 | −2716.798 | −6516.938 |
+| Through first pass ms | 15393.037 | 11483.040 | 8705.197 | −2777.843 | −6687.840 |
+| Ready CPU s | 16.046 | 13.986 | 14.532 | +0.546 | −1.513 |
+| Load peak MiB | 3799.135 | 3804.758 | 3823.596 | +18.839 | +24.461 |
+| Query process CPU s | 48.135 | 26.050 | 26.570 | +0.520 | −21.565 |
+| Query peak MiB | 5000.919 | 4992.716 | 4996.198 | +3.482 | −4.721 |
+| Warmup CPU ms | 985.786 | 335.851 | 355.485 | +19.634 | −630.301 |
+| Pressure CPU s | 10.098 | 3.487 | 3.512 | +0.025 | −6.585 |
+| WITH p50 ms | 40.897 | 26.888 | 26.881 | −0.007 | −14.016 |
+| WITH p95 ms | 44.603 | 27.752 | 28.174 | +0.422 | −16.429 |
+| Count p50 ms | 40.375 | 26.685 | 26.724 | +0.039 | −13.651 |
+| Count p95 ms | 43.604 | 27.480 | 27.824 | +0.344 | −15.780 |
+
+All 73 typed oracles also matched on the 64 current graphs after adding
+fields. Both current-format orders completed. Stable rejects this input.
+Ready time fell from 2285.416 to 1588.651 ms, ready CPU rose 0.140 s
+and peak RSS rose 30.648 MiB. In the separate eight-case mixed pilot,
+deep traversal p95 moved from 8.775 to 7.894 ms, fanout from 356.041
+to 358.309 ms and skew from 442.980 to 434.768 ms. No pooling.
+
+**Decision.** Retain the readiness gain in every block. Warmup CPU
+rose 5.846% against main, exceeding the cap in four blocks. First-use
+CPU exceeded it in one block. The paired readiness changes against main
+span −2836.728 to −2356.861 ms. The pressure count p95 changes span
+−0.330 to +0.865 ms. Hosted correctness and OOM passed, hosted loading
+CPU rose above 5%. Build/save remains a separate measurement. No
+performance sign-off.
+
+### Attempt382 — bound early growth of certified string groups (2026-12-30)
+
+**Reason.** Parent 25cab487f. In the four fixture JARs above the 64
+certified callee-class indexes contain 372,571 local groups and 124,987
+global keys. Both leading pressure queries aggregate this domain twice
+during warmup. Kernel time accounts for about 15 of the extra 19.634 ms
+of warmup CPU. Test whether avoiding late table reallocations reduces
+work. This attribution remains a hypothesis.
+
+**Change.** Read the existing CSR bounds during certification. Once
+observed keys reach one quarter of the capped estimate, try reserving
+the entry vector once, up to 131,072 entries. Ignore a failed hint and
+keep normal growth. The bound applies to speculation only. Count every
+group, charge the same work and keep all ordering and provenance rules.
+The iterator advertises no lower bound on an uncertified index.
+
+**Protocol.** Repeat the preceding fresh six orders and paired current
+graph controls on the same inputs and settings. Inspect warmup user and
+system CPU, per-case pressure and isolated p50/p95, total CPU and peak
+RSS. Verify the production field resaves and both mixed oracles before
+considering acceptance. Preserve all adverse observations. Keep build
+and save separate. No change to any gate.

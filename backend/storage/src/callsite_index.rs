@@ -727,6 +727,11 @@ pub struct PropertyValues<'a> {
 impl<'a> Iterator for PropertyValues<'a> {
     type Item = (u32, NodePostings<'a>);
 
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        // Before certification an invalid group can still end iteration early.
+        (0, Some(self.back - self.front))
+    }
+
     fn next(&mut self) -> Option<Self::Item> {
         if self.front == self.back {
             return None;
@@ -1298,6 +1303,13 @@ mod tests {
         };
         assert_eq!(groups(false), [(0, vec![1, 3]), (1, vec![5])]);
         assert_eq!(groups(true), [(1, vec![5]), (0, vec![1, 3])]);
+        for descending in [false, true] {
+            let mut values = index.property_values(0, descending).unwrap();
+            for remaining in (0..=2).rev() {
+                assert_eq!(values.size_hint(), (0, Some(remaining)));
+                assert_eq!(values.next().is_some(), remaining > 0);
+            }
+        }
         let (_, mut nodes) = index.property_values(0, false).unwrap().next().unwrap();
         assert_eq!((nodes.first(), nodes.len()), (Some(1), 2));
         assert_eq!((nodes.first(), nodes.len()), (Some(1), 2));
