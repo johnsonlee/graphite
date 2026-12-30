@@ -8,7 +8,13 @@ import io.johnsonlee.graphite.graph.nodes
 import io.johnsonlee.graphite.input.ArchiveResourceAccessor
 import io.johnsonlee.graphite.input.DependencyBodyScope
 import io.johnsonlee.graphite.input.LoaderConfig
-import io.johnsonlee.graphite.sootup.testfixture.minimalAndroidSdk
+import org.jf.dexlib2.Opcodes
+import org.jf.dexlib2.dexbacked.DexBackedDexFile
+import org.jf.dexlib2.dexbacked.raw.HeaderItem
+import org.jf.dexlib2.immutable.ImmutableDexFile
+import org.jf.dexlib2.writer.io.MemoryDataStore
+import org.jf.dexlib2.writer.pool.DexPool
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.zip.ZipEntry
@@ -18,7 +24,6 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
-import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -73,7 +78,8 @@ class AndroidInputLoaderTest {
         val input = aar(
             "classes.jar" to jar("sample/simple/"),
             "libs/$helper" to jar("sample/generics/"),
-            "assets/other.jar" to jar("sample/controlflow/")
+            "assets/other.jar" to jar("sample/controlflow/"),
+            "libs/nested/other.jar" to jar("sample/controlflow/")
         )
         val config = LoaderConfig(
             includePackages = listOf("sample.simple"),
@@ -81,7 +87,9 @@ class AndroidInputLoaderTest {
             dependencyBodies = DependencyBodyScope.Declared(artifacts = listOf("help*.jar"))
         )
         val graph = JavaProjectLoader(config, useMmapBuilder = false).load(input)
-        (graph.resources as ArchiveResourceAccessor).use {
+        (graph.resources as ArchiveResourceAccessor).use { resources ->
+            assertEquals(setOf("sample.aar", helper), resources.aarRoots.keys)
+            assertTrue(resources.list("sample/controlflow/**").none())
             val evidence = assertNotNull(graph.analysisCompleteness())
             assertEquals(
                 mapOf("sample.aar" to ArtifactRole.APPLICATION, helper to ArtifactRole.LIBRARY),
@@ -102,18 +110,20 @@ class AndroidInputLoaderTest {
     @Test
     fun `missing or empty AAR code is reported instead of saving a graph with no application classes`() {
         val loader = JavaProjectLoader(LoaderConfig(), useMmapBuilder = false)
+        val resourceOnly = aar("res/raw/message.txt" to "example".toByteArray())
+        val unsupported = assertFailsWith<IllegalArgumentException> { loader.load(resourceOnly) }
+        assertEquals("AAR input requires a root classes.jar: $resourceOnly", unsupported.message)
         val missing = aar("libs/$helper" to jar("sample/simple/"))
         val failure = assertFailsWith<IllegalArgumentException> { loader.load(missing) }
-        assertTrue(failure.message.orEmpty().contains("root classes.jar"))
+        assertEquals("AAR input requires a root classes.jar: $missing", failure.message)
         val empty = aar("classes.jar" to jar("sample/missing/"))
         val noClasses = assertFailsWith<IllegalArgumentException> { loader.load(empty) }
-        assertTrue(noClasses.message.orEmpty().contains("no readable classes"))
+        assertEquals("AAR classes.jar contains no readable classes", noClasses.message)
     }
 
     @Test
     fun `bare DEX reads the original bytes with no siblings and the highest complete Android platform`() {
-        val apk = Path.of(requireNotNull(System.getProperty("frontend.correctness.android")))
-        val bytes = ZipFile(apk.toFile()).use { zip -> zip.getInputStream(zip.getEntry("classes.dex")).use { it.readBytes() } }
+        val bytes = fixtureDex()
         val dex = Files.write(root.resolve("standalone.dex"), bytes)
         Files.writeString(root.resolve("classes2.dex"), "ignored")
         val lower = Files.createDirectories(root.resolve("platforms/android-19"))
@@ -140,20 +150,57 @@ class AndroidInputLoaderTest {
             })
             assertEquals("standalone.dex", resources.list("**").single().path)
             assertContentEquals(bytes, resources.open("standalone.dex").use { it.readBytes() })
+            assertFailsWith<IOException> { resources.open("classes2.dex") }
         }
+    }
+
+    @Test
+    fun `bare DEX with a valid header and no class definitions fails before graph construction`() {
+        val store = MemoryDataStore()
+        DexPool.writeTo(store, ImmutableDexFile(Opcodes.getDefault(), emptyList()))
+        val bytes = store.data
+        val decoded = DexBackedDexFile.fromInputStream(null, bytes.inputStream())
+        assertTrue(decoded.classes.isEmpty())
+        val dex = Files.write(root.resolve("empty.dex"), bytes)
+        val loader = dexLoader()
+        val error = assertFailsWith<IllegalArgumentException> { loader.load(dex) }
+        assertEquals("DEX input contains no class definitions: $dex", error.message)
+    }
+
+    @Test
+    fun `bare DEX truncated one byte before the end of the header identifies the input`() {
+        val dex = Files.write(root.resolve("short.dex"), fixtureDex().copyOf(HeaderItem.ITEM_SIZE - 1))
+        val loader = dexLoader()
+        val error = assertFailsWith<IllegalArgumentException> { loader.load(dex) }
+        assertEquals("Truncated DEX header: $dex", error.message)
+    }
+
+    @Test
+    fun `bare DEX cannot select a preview platform without an API number`() {
+        val dex = Files.write(root.resolve("standalone.dex"), fixtureDex())
+        val loader = dexLoader("android-preview")
+        val error = assertFailsWith<IllegalArgumentException> { loader.load(dex) }
+        val platforms = root.toAbsolutePath().normalize().resolve("platforms")
+        assertEquals("DEX input requires a numbered Android SDK platform: $platforms", error.message)
     }
 
     @Test
     fun `a ZIP renamed to DEX fails bytecode validation`() {
         val dex = Files.write(root.resolve("invalid.dex"), jar("sample/simple/"))
-        val sdk = minimalAndroidSdk("invalid-dex-sdk", apiLevel = 21)
-        try {
-            val loader = JavaProjectLoader(LoaderConfig(androidSdk = sdk), useMmapBuilder = false)
-            val error = assertFails { loader.load(dex) }
-            assertTrue(error.message.orEmpty().contains("dex", ignoreCase = true), error.toString())
-        } finally {
-            sdk.toFile().deleteRecursively()
-        }
+        val loader = dexLoader()
+        val error = assertFailsWith<DexBackedDexFile.NotADexFile> { loader.load(dex) }
+        assertTrue(error.message.orEmpty().startsWith("Not a valid dex magic value:"), error.toString())
+    }
+
+    private fun fixtureDex(): ByteArray {
+        val apk = Path.of(requireNotNull(System.getProperty("frontend.correctness.android")))
+        return ZipFile(apk.toFile()).use { zip -> zip.getInputStream(zip.getEntry("classes.dex")).use { it.readBytes() } }
+    }
+
+    private fun dexLoader(platform: String = "android-21"): JavaProjectLoader {
+        val directory = Files.createDirectories(root.resolve("platforms/$platform"))
+        ZipOutputStream(Files.newOutputStream(directory.resolve("android.jar"))).use { }
+        return JavaProjectLoader(LoaderConfig(androidSdk = root), useMmapBuilder = false)
     }
 
     private fun jar(prefix: String): ByteArray {

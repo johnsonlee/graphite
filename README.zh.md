@@ -126,7 +126,7 @@ Kotlin API 的 `graph.query(...)` 使用独立的 JVM 引擎；上述 M23 结果
 
 ## 前端支持
 
-JVM 前端支持读取 JVM 和 Android 产物。构建这些图需要 Java；分析 APK 还需要 Android 平台 jar。分析这些输入时，无需检出其源代码。
+JVM 前端支持读取 JVM 和 Android 产物。构建这些图需要 Java。分析 APK 和独立 DEX 文件还需要 Android 平台 JAR。分析这些输入时，无需检出其源代码。
 
 **JavaScript 产物前端**通过 `graphite build --lang js` 分析编译后的 `.js`、`.mjs`、`.cjs` 文件及 `.next`、`dist`、`build` 等产物目录；`--lang ts` 和 `--lang es` 是同一前端的别名。指定单个文件时，Graphite 会继续分析该文件所在目录及子目录中能解析到的 JavaScript 依赖。要同时分析无引用关系的其他入口，请指定目录。请先用目标项目自己的构建工具完成编译。TS/TSX/JSX 源码和 `tsconfig.json` 不作为分析输入。在 macOS 或 Linux（x86-64、ARM64）上，用当前 Graphite 发行版的 CLI 安装前端即可建图，无需另装 Node.js、Bun 或 npm。
 
@@ -221,7 +221,7 @@ Docker 镜像显式绑定容器内的 `0.0.0.0`；使用 `-p 127.0.0.1:8080:8080
 
 未指定 JVM 参数时，`graphite build` 按输入的 class 数量自动估算 JVM 最大堆：每个 class 按 112 KiB 计，向上取整到 2 GiB 的倍数，再限制在 **8 GiB 到「31 GiB 与物理内存减去 8 GiB 中较小者」之间**。容器内存限制会进一步缩小这个范围。该规则为 Java 堆之外保留 8 GiB，不设置 `-Xms`，也不预先分配最大堆。当前空闲内存不会改变估算范围。无法确定容量，或物理／容器内存不足 16 GiB 时，自动配置会停止并说明原因；这些系统需显式配置 Java 参数。
 
-APK 估算会验证 DEX 头和 class 表边界，不会因无效或加密资源而丢弃其他有效 DEX 的计数。JAR/WAR 会统计 class 条目；设置 `--include-libs` 时还统计启用的内嵌库，目录输入也会统计其中的 JAR。内嵌库使用有上限的临时文件进行检查；无法检查时会警告并采用保守估计。包过滤和依赖范围可能减少实际分析的 class 数，因此库的计数偏保守。Android 平台 class 不计入估算。
+估算 APK 和独立 DEX 文件所需的堆大小时，Graphite 会检查 DEX 文件头和类定义表的边界。APK 中损坏或加密的资源不会影响其他有效 DEX 的计数。AAR 会统计根目录下 `classes.jar` 和已启用的 `libs/*.jar` 中的类。JAR/WAR 会统计 class 条目，设置 `--include-libs` 时还会统计启用的内嵌库。目录输入也会统计其中的 JAR。检查内嵌库时，临时文件大小有上限。无法检查时会警告并采用保守估计。包过滤和依赖范围可能减少实际分析的 class 数，因此库的计数偏保守。Android 平台 class 不计入估算。
 
 这是一条保守的默认配置规则，不保证所有输入都能完成建图，也不保证系统之后不会出现内存压力。可以通过显式 Java 参数调整。自动建图堆可以超过 8 GiB；基准测试仍使用其明确规定的固定堆限制。
 
@@ -293,7 +293,24 @@ graphite --version
 graphite build app.jar -o /data/app-graph --include com.example
 ```
 
-对于 APK 输入，Graphite 使用 Android 平台 jar 解析 APK 的目标 API 级别。可以通过 `--android-sdk` 指定 Android SDK 根目录。如果省略此选项，Graphite 将按以下顺序搜索：
+### 各语言支持的输入
+
+`graphite build` 会自动识别 Swift 包、Xcode 项目和工作区，其他输入默认使用 JVM 前端。可通过 `--lang jvm|apple|js` 指定前端。`swift`、`ios` 和 `macos` 是 `apple` 的别名，`ts` 和 `es` 是 `js` 的别名。直接传入已有的 `--index-store` 时请指定 `--lang apple`，分析 JavaScript 产物时请指定 `--lang js`。也可用 `--frontend <executable>` 直接选择可执行文件。
+
+| 语言或平台 | 输入 | 前端 | 说明 |
+|---|---|---|---|
+| Java、Kotlin（JVM） | `.jar`、`.war`、类目录 | jvm | 先用 `./gradlew assemble` 或 `mvn package` 构建产物，可用 `--include com.example` 限定包范围 |
+| Android 应用或字节码 | `.apk`、`.dex` | jvm | 用 `--android-sdk` 指定 SDK，或按下方顺序自动查找 |
+| Android 库 | `.aar` | jvm | 根目录下的 `classes.jar` 必须包含可读取的 JVM 类 |
+| JavaScript 产物 | `.js`、`.mjs`、`.cjs` 或产物目录 | js | 显式指定 `--lang js`，先编译 TypeScript 或 JSX |
+| Swift 包 | `Package.swift` 或其所在目录 | apple | 运行 `swift build`，根据编译器索引为清单中已构建的各个目标建图，包括自定义 `path:` 的目标。已构建时可用 `--skip-build` |
+| Swift 应用（Xcode） | `.xcodeproj`、`.xcworkspace` | apple | 只有一个 scheme 时自动选择，否则传入 `--scheme`。支持 `--destination`、`--configuration`、`--derived-data`，也可用 `--index-store` 复用已有的索引 |
+
+分析 AAR 字节码无需 Android SDK。Graphite 将 `classes.jar` 中的类归到原 AAR 文件名下。`libs/*.jar` 只包含直接位于 `libs/` 下的依赖，其分析范围遵循 `--include-libs`、`--lib-filter` 和依赖方法体分析设置。只有资源的 AAR 不受支持。根目录缺少 `classes.jar` 或其中没有可读取的类时，建图会报错退出，不会保存空图。
+
+分析 APK 时，Graphite 根据 APK 声明的目标 API 级别选择 Android 平台 JAR。独立 DEX 文件没有 APK 清单，Graphite 只读取指定的 DEX 文件，并在已安装且包含 `android.jar` 的平台中选择 API 编号最高的一个。
+
+可用 `--android-sdk` 指定 Android SDK 根目录。省略此选项时，Graphite 按以下顺序查找 SDK。
 
 1. `ANDROID_HOME`，然后是 `ANDROID_SDK_ROOT`。
 2. 当前操作系统的默认 SDK 根目录：
