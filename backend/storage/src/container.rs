@@ -139,6 +139,20 @@ pub enum Bytes {
 }
 
 impl Bytes {
+    /// Checked subrange of a source's map. A packed entry may already begin
+    /// at a nonzero offset. Slicing it must never reach the next ZIP member.
+    pub(crate) fn range(&self, range: std::ops::Range<usize>) -> Self {
+        assert!(range.start <= range.end && range.end <= self.len());
+        match self {
+            Bytes::Mapped { map, start, .. } => Self::Mapped {
+                map: map.clone(),
+                start: start + range.start,
+                end: start + range.end,
+            },
+            Bytes::Owned(bytes) => Self::owned(bytes[range].to_vec()),
+        }
+    }
+
     pub fn whole(map: Mmap) -> Bytes {
         let end = map.len();
         Bytes::Mapped {
@@ -252,13 +266,15 @@ fn valid_name(name: &str) -> bool {
 /// The ZIP inventory cannot grant ownership of a section. The graph writer
 /// must explicitly declare and seal it, even when packing an explicit file list.
 fn check_extension(name: &str, sealed: Option<&GraphManifest>) -> Result<(), String> {
-    if name != FILE_NAME
-        && name
-            .split('/')
-            .next()
-            .is_some_and(|part| part.eq_ignore_ascii_case(FILE_NAME))
-    {
-        return Err(format!("invalid {FILE_NAME} alias {name:?}"));
+    for reserved in [FILE_NAME, "graph.nodedata"] {
+        if name != reserved
+            && name
+                .split('/')
+                .next()
+                .is_some_and(|part| part.eq_ignore_ascii_case(reserved))
+        {
+            return Err(format!("invalid {reserved} alias {name:?}"));
+        }
     }
     if name.split('/').any(extension_namespace) {
         if !is_extension_file(name) {
@@ -332,10 +348,11 @@ impl Container {
         use crate::io::{check_header, read_i32_at, MAGIC_NODEDATA};
         self.bytes("graph.nodedata").is_some_and(|bytes| {
             bytes.len() >= 8
-                && matches!(
-                    check_header(read_i32_at(&bytes, 0), MAGIC_NODEDATA),
-                    Some(1..=crate::node::NEWEST_NODE_FORMAT)
-                )
+                && (crate::fields::marked(&bytes)
+                    == self.inventory().is_some_and(GraphManifest::has_fields))
+                && check_header(read_i32_at(&bytes, 0), MAGIC_NODEDATA).is_some_and(|v| {
+                    (1..=crate::node::NEWEST_NODE_FORMAT).contains(&(v & !crate::fields::MARKER))
+                })
         })
     }
 
@@ -551,6 +568,14 @@ impl Container {
                     sha_ok = Some(true);
                 }
             }
+            if entry.name == "graph.nodedata" && self.try_graph_manifest().is_ok() {
+                if let Err(reason) = crate::fields::verify(&data, self.inventory(), || {
+                    self.bytes("graph.nodeoffsets")
+                        .ok_or_else(|| "missing graph.nodeoffsets".into())
+                }) {
+                    failures.push(reason);
+                }
+            }
             checks.push(EntryCheck {
                 name: entry.name.clone(),
                 size: entry.size,
@@ -612,7 +637,13 @@ impl Container {
             ));
         }
         // Verify both inventories before writing any future graph or extension.
-        if extension.is_some() || capability.is_err() {
+        if extension.is_some()
+            || capability.is_err()
+            || self.inventory().is_some_and(GraphManifest::has_fields)
+            || self
+                .bytes("graph.nodedata")
+                .is_some_and(|data| crate::fields::marked(&data))
+        {
             let report = self.verify()?;
             if !report.ok() {
                 return Err(ContainerError::Corrupt(shown, report.failures.join("; ")));
@@ -646,6 +677,27 @@ impl Container {
         // destination filesystem may resolve differently from the ZIP reader.
         for name in self.entries.keys() {
             check_unpack_target(dir, name)?;
+        }
+        // Even an archive containing just the dictionary can invalidate
+        // existing field bindings. Check the destination independently of
+        // the source inventory and refuse links before opening either file.
+        check_unpack_target(dir, "graph.nodedata")?;
+        check_unpack_target(dir, FILE_NAME)?;
+        let target_nodes = dir.join("graph.nodedata");
+        let target_manifest = dir.join(FILE_NAME);
+        let replacing_fields =
+            target_nodes.is_file() && crate::fields::marked(&file_prefix(&target_nodes)?);
+        let replacing_seal = target_manifest.is_file()
+            && GraphManifest::parse_for_container(
+                &std::fs::read(&target_manifest)
+                    .map_err(|e| ContainerError::Io(target_manifest.display().to_string(), e))?,
+            )
+            .is_ok_and(|(m, _)| m.has_fields());
+        if replacing_fields || replacing_seal {
+            return Err(ContainerError::Format(
+                dir.display().to_string(),
+                "refusing to unpack over embedded graph fields; choose a fresh directory".into(),
+            ));
         }
         for entry in self.entries.values() {
             let target = dir.join(&entry.name);
@@ -725,7 +777,7 @@ fn claim_scratch(
     ))
 }
 
-fn write_unpacked(path: &Path, bytes: &[u8], extension: bool) -> std::io::Result<()> {
+pub(crate) fn write_unpacked(path: &Path, bytes: &[u8], extension: bool) -> std::io::Result<()> {
     match File::create_new(path) {
         Ok(mut file) => return file.write_all(bytes),
         Err(e) if !extension && e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -995,30 +1047,28 @@ fn walk(dir: &Path) -> Result<Vec<(String, PathBuf)>, ContainerError> {
 // needs the CRC for the entry headers.
 fn digest_file(
     path: &Path,
-    mut crc: Option<&mut crc32fast::Hasher>,
+    crc: Option<&mut crc32fast::Hasher>,
 ) -> Result<ManifestEntry, ContainerError> {
-    let shown = path.display().to_string();
-    let mut file = File::open(path).map_err(|e| ContainerError::Io(shown.clone(), e))?;
-    let mut sha = Sha256::new();
-    let mut size = 0u64;
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| ContainerError::Io(shown.clone(), e))?;
-        if n == 0 {
-            break;
-        }
+    digest_with_prefix(path, crc).map(|(entry, _)| entry)
+}
+
+fn digest_with_prefix(
+    path: &Path,
+    mut crc: Option<&mut crc32fast::Hasher>,
+) -> Result<(ManifestEntry, [u8; 4]), ContainerError> {
+    let (element, prefix) = crate::manifest::hash_file(path, &mut vec![0; 1 << 20], |chunk| {
         if let Some(crc) = &mut crc {
-            crc.update(&buf[..n]);
+            crc.update(chunk);
         }
-        sha.update(&buf[..n]);
-        size += n as u64;
-    }
-    Ok(ManifestEntry {
-        sha256: hex(&sha.finalize()),
-        size,
     })
+    .map_err(|e| ContainerError::Io(path.display().to_string(), e))?;
+    Ok((
+        ManifestEntry {
+            size: element.size,
+            sha256: element.sha256,
+        },
+        prefix,
+    ))
 }
 
 /// A file's data comes from disk or is already in memory (the manifest).
@@ -1218,6 +1268,73 @@ pub fn pack_files(files: &[(String, PathBuf)], out: &Path) -> Result<PackReport,
     pack_files_unchecked(files, out)
 }
 
+// pack_files accepts explicit paths, possibly drawn from different directories.
+// Resolve the offset index from the same input list as the node data.
+fn verify_packed_fields(
+    files: &[(String, PathBuf)],
+    seal: Option<&GraphManifest>,
+    shown: &str,
+) -> Result<(), ContainerError> {
+    let map = |name: &str| -> Result<Bytes, String> {
+        let (_, path) = files
+            .iter()
+            .find(|(n, _)| n == name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        let f = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        // SAFETY: same immutable graph file requirement as a directory source.
+        unsafe { Mmap::map(&f) }
+            .map(Bytes::whole)
+            .map_err(|e| format!("{}: {e}", path.display()))
+    };
+    map("graph.nodedata")
+        .and_then(|bytes| crate::fields::verify(&bytes, seal, || map("graph.nodeoffsets")))
+        .map_err(|e| ContainerError::Corrupt(shown.to_string(), e))
+}
+
+fn file_prefix(path: &Path) -> Result<[u8; 4], ContainerError> {
+    let mut prefix = [0; 4];
+    match File::open(path).and_then(|mut file| file.read_exact(&mut prefix)) {
+        Ok(()) => Ok(prefix),
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok([0; 4]),
+        Err(e) => Err(ContainerError::Io(path.display().to_string(), e)),
+    }
+}
+
+/// Repacking the same verified generation is safe. A bad seal on an
+/// existing archive cannot authorize a destructive fallback to overwrite.
+fn check_pack_target(path: &Path, incoming: Option<&GraphManifest>) -> Result<(), ContainerError> {
+    let prefix = file_prefix(path)?;
+    if crate::fields::marked(&prefix) {
+        return Err(ContainerError::Format(
+            path.display().to_string(),
+            "refusing to replace embedded fields".into(),
+        ));
+    }
+    if !prefix.starts_with(b"PK") {
+        return Ok(());
+    }
+    let old = Container::open(path)?;
+    let protected = old.inventory().is_some_and(GraphManifest::has_fields)
+        || old.entries.keys().any(|name| is_extension_file(name))
+        || old
+            .bytes("graph.nodedata")
+            .is_some_and(|b| crate::fields::marked(&b));
+    if protected
+        && !(old
+            .inventory()
+            .zip(incoming)
+            .is_some_and(|(a, b)| a.digest == b.digest)
+            && old.verify()?.ok())
+    {
+        return Err(ContainerError::Format(
+            path.display().to_string(),
+            "refusing to replace an archive with graph extensions or fields; choose a new output"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// [`pack_files`] without the required-entry check, for archives that are not graphs.
 fn pack_files_unchecked(
     files: &[(String, PathBuf)],
@@ -1230,24 +1347,14 @@ fn pack_files_unchecked(
     // A destination can be a member of a different graph. Renaming a
     // container over its seal or opaque section would destroy that graph.
     let output_name = out.file_name().unwrap_or_default().to_string_lossy();
-    if extension_namespace(&output_name) || output_name.eq_ignore_ascii_case(FILE_NAME) {
+    if extension_namespace(&output_name)
+        || output_name.eq_ignore_ascii_case(FILE_NAME)
+        || output_name.eq_ignore_ascii_case("graph.nodedata")
+    {
         return Err(ContainerError::Format(
             shown,
             "reserved graph member name".into(),
         ));
-    }
-    for path in [out, digest_path(out).as_path()] {
-        match path.symlink_metadata() {
-            Ok(m) if m.is_file() => {}
-            Ok(_) => {
-                return Err(ContainerError::Format(
-                    path.display().to_string(),
-                    "refusing to replace non-regular output".into(),
-                ))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(ContainerError::Io(path.display().to_string(), e)),
-        }
     }
     let mut seen = std::collections::HashSet::new();
     for (name, path) in files {
@@ -1263,7 +1370,7 @@ fn pack_files_unchecked(
                 format!("duplicate entry {name}"),
             ));
         }
-        if name == FILE_NAME || extension_namespace(name) {
+        if name == FILE_NAME || name == "graph.nodedata" || extension_namespace(name) {
             let metadata = path
                 .symlink_metadata()
                 .map_err(|e| ContainerError::Io(path.display().to_string(), e))?;
@@ -1288,6 +1395,22 @@ fn pack_files_unchecked(
         check_extension(name, sealed.as_ref())
             .map_err(|e| ContainerError::Corrupt(shown.clone(), e))?;
     }
+    for path in [out, digest_path(out).as_path()] {
+        match path.symlink_metadata() {
+            Ok(m) if m.is_file() => {
+                check_pack_target(path, if path == out { sealed.as_ref() } else { None })?
+            }
+            Ok(_) => {
+                return Err(ContainerError::Format(
+                    path.display().to_string(),
+                    "refusing to replace non-regular output".into(),
+                ))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(ContainerError::Io(path.display().to_string(), e)),
+        }
+    }
+    let has_fields = sealed.as_ref().is_some_and(GraphManifest::has_fields);
     let out_abs = std::fs::canonicalize(out.parent().unwrap_or(Path::new(".")))
         .ok()
         .map(|p| p.join(out.file_name().unwrap_or_default()));
@@ -1307,7 +1430,18 @@ fn pack_files_unchecked(
             }
         }
         let mut crc = crc32fast::Hasher::new();
-        let entry = digest_file(&path, Some(&mut crc))?;
+        let (entry, prefix) = digest_with_prefix(&path, Some(&mut crc))?;
+        if name == "graph.nodedata" {
+            if crate::fields::marked(&prefix) != has_fields {
+                return Err(ContainerError::Corrupt(
+                    shown,
+                    "graph.nodedata marker and sealed field directory disagree".into(),
+                ));
+            }
+            if has_fields {
+                verify_packed_fields(files, sealed.as_ref(), &shown)?;
+            }
+        }
         let size = entry.size;
         manifest.entries.insert(name.clone(), entry);
         planned.push(Planned {
@@ -1378,8 +1512,11 @@ fn pack_files_unchecked(
                     let mut f = File::open(path)
                         .map_err(|e| ContainerError::Io(path.display().to_string(), e))?;
                     let mut copied = 0u64;
-                    let mut section_hash =
-                        (p.name == FILE_NAME || is_extension_file(&p.name)).then(Sha256::new);
+                    let mut section_hash = (p.name == FILE_NAME
+                        || is_extension_file(&p.name)
+                        || (has_fields
+                            && (p.name == "graph.nodedata" || p.name == "graph.nodeoffsets")))
+                        .then(Sha256::new);
                     loop {
                         let n = f
                             .read(&mut buf)
@@ -1629,6 +1766,36 @@ mod tests {
             Container::open(&cut),
             Err(ContainerError::Format(..))
         ));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_partial_archive_cannot_replace_an_existing_field_graph_dictionary() {
+        let root = tempdir("partial-over-fields");
+        let dir = root.join("graph");
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/fields-rust");
+        for item in std::fs::read_dir(&source).unwrap() {
+            let item = item.unwrap();
+            std::fs::copy(item.path(), dir.join(item.file_name())).unwrap();
+        }
+        let dictionary = root.join("replacement");
+        std::fs::write(&dictionary, b"replacement").unwrap();
+        let archive = root.join("partial.graphite");
+        pack_files_unchecked(&[("graph.strings".into(), dictionary)], &archive).unwrap();
+        let partial = Container::open(&archive).unwrap();
+        let original = std::fs::read(dir.join("graph.strings")).unwrap();
+        for missing in [None, Some("graph.manifest"), Some("graph.nodedata")] {
+            if let Some(name) = missing {
+                std::fs::remove_file(dir.join(name)).unwrap();
+            }
+            let err = partial.unpack(&dir).unwrap_err().to_string();
+            assert!(err.contains("embedded graph fields"), "{err}");
+            assert_eq!(std::fs::read(dir.join("graph.strings")).unwrap(), original);
+            if let Some(name) = missing {
+                std::fs::copy(source.join(name), dir.join(name)).unwrap();
+            }
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

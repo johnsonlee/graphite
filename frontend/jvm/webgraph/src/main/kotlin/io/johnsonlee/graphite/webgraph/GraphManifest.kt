@@ -71,6 +71,13 @@ object GraphManifest {
         val sections: Map<String, Section> = GraphSections.parse(attributes, entries)
         val producer: String?
             get() = attributes[PRODUCER]
+        internal var fields: GraphFieldDirectory? = null
+            private set
+
+        internal fun bind(dir: Path): Manifest {
+            fields = attributes[FIELD_DIRECTORY]?.let { GraphFieldDirectory.read(dir, it) }
+            return this
+        }
     }
 
     /** `graphite-jvm <version>` of the writer in this class path. */
@@ -85,13 +92,25 @@ object GraphManifest {
     /** Writes the manifest of every regular file in [dir]; the files must be complete. Returns the manifest written. */
     fun write(dir: Path, attributes: Map<String, String> = emptyMap()): Manifest {
         val names = Files.list(dir).use { paths -> paths.filter(Files::isRegularFile).map { it.fileName.toString() }.toList() }
-        val entries = names.filter { it != FILE_NAME }.sorted().associateWith { name -> describe(dir.resolve(name)) }
-        val all = linkedMapOf(PRODUCER to producer, STORAGE_FORMAT to GraphSections.format(entries.keys))
+        val previous = if (FILE_NAME in names) read(dir) else null
+        val entries = names.filter { it != FILE_NAME }.sorted().associateWith { name ->
+            describe(dir.resolve(name), unmarked = name == GraphStore.NODE_DATA_FILE && FIELD_DIRECTORY !in attributes)
+        }
+        // Fields may refer to rows in any original member. Adding a section is safe, rebinding those rows is not.
+        if (previous?.fields != null) {
+            val sameDirectory = previous.attributes[FIELD_DIRECTORY] == attributes[FIELD_DIRECTORY]
+            val sameMembers = previous.entries.all { (name, entry) -> entries[name] == entry }
+            checkGraphIntegrity(sameDirectory && sameMembers) {
+                "Cannot rebind existing graph fields to changed files in $dir"
+            }
+        }
+        val all = linkedMapOf(PRODUCER to producer, STORAGE_FORMAT to GraphSections.format(entries.keys, attributes))
         GraphSections.declareNative(all, entries.keys)
         all.putAll(attributes)
         val bytes = render(all, entries).toByteArray(Charsets.UTF_8)
         val path = dir.resolve(FILE_NAME)
-        val manifest = parse(bytes, path.toString())
+        val manifest = parse(bytes, path.toString()).bind(dir)
+        manifest.fields?.verify()
         GraphSections.checkFiles(dir, manifest)
         Files.write(path, bytes, CREATE, TRUNCATE_EXISTING, NOFOLLOW_LINKS)
         return manifest
@@ -103,7 +122,7 @@ object GraphManifest {
         checkGraphIntegrity(!Files.isSymbolicLink(path)) { "$path: refusing linked manifest" }
         if (!Files.isRegularFile(path)) return null
         val bytes = Files.readAllBytes(path)
-        return parse(bytes, path.toString())
+        return parse(bytes, path.toString()).bind(dir)
     }
 
     /**
@@ -184,6 +203,11 @@ object GraphManifest {
 
     /** A manifest naming a later storage format was written by a newer producer: refused by name rather than misread. */
     private fun checkFormat(attributes: Map<String, String>, origin: String, names: Set<String>) {
+        attributes[FIELD_DIRECTORY]?.let { sha ->
+            checkGraphIntegrity(sha.length == SHA256_HEX_LENGTH && sha.all { it in '0'..'9' || it in 'a'..'f' }) {
+                "$origin: invalid field directory digest"
+            }
+        }
         val raw = attributes[STORAGE_FORMAT] ?: "1"
         val format = raw.toIntOrNull()
         if (format != null && format > CURRENT_STORAGE_FORMAT) {
@@ -191,7 +215,7 @@ object GraphManifest {
                 "$origin: storage format $format was written by ${attributes[PRODUCER] ?: "an unknown producer"}; " +
                     "this reader supports format $CURRENT_STORAGE_FORMAT")
         }
-        if (raw != GraphSections.format(names)) {
+        if (raw != GraphSections.format(names, attributes)) {
             throw GraphIntegrityException("$origin: storage format $raw disagrees with graph entries")
         }
     }
@@ -214,27 +238,28 @@ object GraphManifest {
             }
             if (strict) checkGraphIntegrity(describe(path) == entry) { "$path: digest mismatch" }
         }
+        if (strict) manifest.fields?.verify() else manifest.fields?.checkOffsets()
         return manifest
     }
 
     /** Hashes every listed file and returns one message per file that does not match; empty when the graph is intact. */
-    fun verify(dir: Path): List<String> {
-        val manifest = try {
-            read(dir).also { GraphSections.checkFiles(dir, it) }
-        } catch (damaged: GraphIntegrityException) {
-            return listOf(damaged.message.orEmpty())
-        }
-        return manifest?.entries?.mapNotNull { (name, entry) ->
+    fun verify(dir: Path): List<String> = try {
+        val manifest = read(dir)
+        GraphSections.checkFiles(dir, manifest)
+        manifest?.fields?.verify()
+        manifest?.entries?.mapNotNull { (name, entry) ->
             val path = dir.resolve(name)
             when {
                 !Files.isRegularFile(path, NOFOLLOW_LINKS) -> "$name: missing"
                 else -> {
-                    val actual = describe(path)
+                    val actual = describe(path, unmarked = name == GraphStore.NODE_DATA_FILE && manifest.fields == null)
                     if (actual == entry) null else "$name: expected ${entry.size} bytes sha256 ${entry.sha256}, " +
                         "found ${actual.size} bytes sha256 ${actual.sha256}"
                 }
             }
         } ?: listOf("${dir.resolve(FILE_NAME)}: missing; nothing to verify the graph against")
+    } catch (damaged: GraphIntegrityException) {
+        listOf(damaged.message.orEmpty())
     }
 
     /** Whether [name] is a file the manifest of [dir] seals; a sealed file must not be rewritten in place. */
@@ -254,7 +279,7 @@ object GraphManifest {
         return "$body@$SEAL ${sha256Hex(body.toByteArray(Charsets.UTF_8))}\n"
     }
 
-    internal fun describe(path: Path, limit: Long = Long.MAX_VALUE): Entry {
+    internal fun describe(path: Path, limit: Long = Long.MAX_VALUE, unmarked: Boolean = false): Entry {
         val digest = MessageDigest.getInstance("SHA-256")
         var size = 0L
         Files.newInputStream(path, NOFOLLOW_LINKS).use { input ->
@@ -262,6 +287,11 @@ object GraphManifest {
             while (size < limit) {
                 val read = input.read(buffer, 0, minOf(limit - size, buffer.size.toLong()).toInt())
                 if (read < 0) break
+                // Check the version byte in the existing digest pass. An ordinary save never reopens the file.
+                if (unmarked && size < Int.SIZE_BYTES && size + read >= Int.SIZE_BYTES) {
+                    val version = buffer[Int.SIZE_BYTES - 1 - size.toInt()].toInt()
+                    checkGraphIntegrity(version and FIELD_MARKER == 0) { "Missing field directory declaration for $path" }
+                }
                 digest.update(buffer, 0, read)
                 size += read
             }

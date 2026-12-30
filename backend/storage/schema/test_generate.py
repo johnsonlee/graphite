@@ -9,8 +9,12 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import generate  # noqa: E402
+import field_registry  # noqa: E402
 
 SCHEMA, FILES = generate.read("node-records.txt"), generate.read("graph-files.txt")
+# Mutation tests start from the first 74 native records and two columns.
+# Future allocations may use the example IDs without changing these tests.
+FIELD_IDS = "\n".join(field_registry.Registry(generate.read("field-ids.txt")).allocations[:76]) + "\n"
 KOTLIN, RUST = generate.read("bindings.kotlin.txt"), generate.read("bindings.rust.txt")
 PROJECTION, IR = generate.read("projection.txt"), generate.read("bindings.ir.txt")
 
@@ -56,9 +60,103 @@ def in_order(text, *parts):
 
 class CheckedInFiles(unittest.TestCase):
     def test_the_generated_files_in_the_tree_are_what_the_schema_generates(self):
-        for path, text in outputs().items():
+        for path, text in generate.generate(SCHEMA, FILES, KOTLIN, RUST, verify_native=True).items():
             with open(os.path.join(generate.ROOT, path), encoding="utf-8") as f:
                 self.assertEqual(text, f.read(), f"{path}: run backend/storage/schema/generate.py")
+
+
+class StableFieldIds(unittest.TestCase):
+    def test_both_readers_get_the_same_permanent_numbers(self):
+        generated = outputs()
+        rust, kotlin = generated[generate.RUST_FIELD_IDS], generated[generate.KOTLIN_FIELD_IDS]
+        for name, number in dict(NODE=1, EDGE=2, METADATA=3, TYPE=4, INDEX=5, SPARSE_I32=1, OPAQUE=2).items():
+            self.assertIn(f"pub const {name}: u8 = {number};", rust)
+            self.assertIn(f"const val {name} = {number}\n", kotlin)
+        for name, number in dict(FIRST_EXTENSION=65536, NODE_CALL_SITE=12, NODE_CALL_SITE_ORDINAL=8,
+                                 EDGE_CONTROL_FLOW_COMPARISON=5, METADATA_GRAPH_FACT_INVENTORY=9,
+                                 TYPE_DECLARED_ARGUMENTS=8, INDEX_TYPE_INDEX_OFFSET=3).items():
+            self.assertIn(f"pub const {name}: u32 = {number};", rust)
+            self.assertIn(f"const val {name} = {number}\n", kotlin)
+        self.assertIn("Some(SPARSE_I32)", rust)
+        self.assertIn("-> SPARSE_I32", kotlin)
+        self.assertIn("_ => None", rust)
+        self.assertIn("else -> null", kotlin)
+
+    def test_native_layout_and_enum_drifts_fail_even_when_the_codecs_are_regenerated(self):
+        for before, after in (
+                ("index:i32 type:type", "type:type index:i32"),
+                ("kind 0 IntConstant value:i32", "kind 0 IntConstant value:i64"),
+                ("ordinal:i32?min origin:id?", "origin:id? ordinal:i32?min")):
+            with self.subTest(after=after), self.assertRaisesRegex(generate.SchemaError, "native layout"):
+                generate.generate(edited(SCHEMA, before, after), FILES, KOTLIN, RUST, verify_native=True)
+        for before, after in (("EXTENDS IMPLEMENTS", "IMPLEMENTS EXTENDS"),
+                              ("virtual_bit=6 dynamic_bit=7", "virtual_bit=7 dynamic_bit=6")):
+            with self.subTest(after=after), self.assertRaisesRegex(generate.SchemaError, "edge-labels.txt changed"):
+                generate.generate(SCHEMA, FILES, KOTLIN, RUST, edge_labels=edited(EDGES, before, after), verify_native=True)
+        wider = edited(EDGES, "EXTENDS IMPLEMENTS", "EXTENDS IMPLEMENTS PERMITS")
+        generate.generate(SCHEMA, FILES, KOTLIN, RUST, edge_labels=wider, verify_native=True)
+
+    def test_original_formats_and_nested_value_codes_are_preserved(self):
+        for before, after in (("format 4 16-16", "format 5 16-16"), ("value 1 Long i64", "value 1 Long i32"),
+                              ("value 7 EnumRef sid sid", "value 8 EnumRef sid sid")):
+            with self.subTest(after=after), self.assertRaisesRegex(generate.SchemaError, "node-records.txt changed"):
+                generate.generate(edited(SCHEMA, before, after), FILES, KOTLIN, RUST, verify_native=True)
+
+    def test_growth_in_each_family_is_independent_of_the_other_families_and_native_codecs(self):
+        registry = field_registry.Registry(FIELD_IDS)
+        before = registry.native
+        names = ("NODE_INT_CONSTANT", "EDGE_DATA_FLOW", "METADATA_GRAPH", "TYPE_DECLARED", "INDEX_NODE")
+        entries = [f"column {family} 0 65536 example opaque" for family in field_registry.FAMILIES]
+        grown = field_registry.Registry(FIELD_IDS + "\n" + "\n".join(entries))
+        grown.check_history()
+        self.assertEqual(before, grown.native)
+        rust, kotlin = grown.render()
+        for owner in names:
+            self.assertIn(f"pub const {owner}_EXAMPLE: u32 = 65536;", rust)
+            self.assertIn(f"{owner}_EXAMPLE) => Some(OPAQUE)", rust)
+            self.assertIn(f"const val {owner}_EXAMPLE = 65536", kotlin)
+            self.assertIn(f"{owner}_EXAMPLE -> OPAQUE", kotlin)
+
+    def test_a_well_formed_reassignment_removal_or_new_wire_cannot_replace_the_original(self):
+        for before, after in (
+                ("3:offset:i64 4:nodes:ids", "3:offset:i32 4:nodes:ids"),
+                ("1:producer:text 2:storage_format:decimal", "1:storage_format:decimal 2:producer:text"),
+                ("7:component:i32? 8:arguments:ids", "7:component:i32? 9:arguments:ids"),
+                ("65537 end_column sparse_i32", "65537 end_column opaque"),
+                ("65537 end_column sparse_i32", "65537 another_column sparse_i32"),
+                ("column node 12 65537 end_column sparse_i32", "")):
+            with self.subTest(after=after), self.assertRaisesRegex(ValueError, "changed an existing allocation"):
+                field_registry.Registry(edited(FIELD_IDS, before, after)).check_history()
+
+    def test_duplicate_keys_names_and_invalid_allocations_are_rejected(self):
+        for entry in ("column node 12 65536 other opaque", "column node 12 65538 column opaque",
+                      "column node 12 65538 caller opaque", "column node 12 65535 extension opaque",
+                      "column node 12 065538 extension opaque", "column node 12 2147483648 extension opaque",
+                      "column node 999 65538 extension opaque", "column node 12 65538 extension unknown",
+                      "index 0 Duplicate 1:value:i32", "index 123 Test 1:value:i32 1:more:i32",
+                      "index 123 Test 0:value:i32", "index 123 Test 65536:value:i32", "index -1 Test 1:value:i32",
+                      "retire metadata 0 65536", "retire node 12 65536\nretire node 12 65536"):
+            with self.subTest(entry=entry), self.assertRaises(ValueError):
+                field_registry.Registry(FIELD_IDS + "\n" + entry)
+
+    def test_appending_and_retiring_keeps_the_wire_and_reserves_the_key_and_name(self):
+        extra = FIELD_IDS + "\ncolumn metadata 0 65536 example opaque\n"
+        active = field_registry.Registry(extra)
+        active.check_history()
+        rust, kotlin = active.render()
+        self.assertIn("pub const METADATA_GRAPH_EXAMPLE: u32 = 65536;", rust)
+        self.assertIn("const val METADATA_GRAPH_EXAMPLE = 65536", kotlin)
+        tombstone = extra + "retire metadata 0 65536\n"
+        retired = field_registry.Registry(tombstone)
+        retired.check_history()
+        rust, kotlin = retired.render()
+        self.assertNotIn("pub const METADATA_GRAPH_EXAMPLE", rust)
+        self.assertIn("private const val METADATA_GRAPH_EXAMPLE = 65536", kotlin)
+        self.assertIn("(METADATA, METADATA_GRAPH, METADATA_GRAPH_EXAMPLE) => Some(OPAQUE)", rust)
+        self.assertIn("METADATA_GRAPH_EXAMPLE -> OPAQUE", kotlin)
+        for replacement in ("65536 other opaque", "65536 example sparse_i32", "65537 example opaque"):
+            with self.subTest(replacement=replacement), self.assertRaises(ValueError):
+                field_registry.Registry(tombstone + "column metadata 0 " + replacement)
 
 
 class OneFieldOneLine(unittest.TestCase):

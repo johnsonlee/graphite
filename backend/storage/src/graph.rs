@@ -376,6 +376,7 @@ pub struct Graph {
     completeness_source: Result<Option<crate::completeness::Bound>, String>,
     /// The inventory the writer sealed the graph with; `None` for a graph written before it.
     manifest: Option<crate::manifest::GraphManifest>,
+    fields: Option<Box<crate::fields::FieldSet>>,
 }
 
 /// One type a hierarchy walk reached: its name, its level, and the type it was reached from.
@@ -386,6 +387,22 @@ pub type HierarchyEntry = (String, usize, String);
 pub struct CompletenessIndex {
     pub evidence: crate::completeness::Completeness,
     methods_in_graph: std::collections::HashSet<String>,
+}
+
+impl crate::fields::GraphFields for Graph {
+    fn field_keys(&self) -> impl Iterator<Item = crate::fields::FieldKey> {
+        self.fields.iter().flat_map(|fields| fields.keys())
+    }
+
+    fn field(
+        &self,
+        key: crate::fields::FieldKey,
+    ) -> Result<Option<&dyn crate::fields::Field>, String> {
+        match &self.fields {
+            Some(fields) => fields.get(key, &self.nodedata, &self.node_offsets),
+            None => Ok(None),
+        }
+    }
 }
 
 impl Graph {
@@ -416,8 +433,13 @@ impl Graph {
         if nodedata.len() < 8 {
             return Err(GraphError::BadHeader("graph.nodedata"));
         }
+        // Keep all existing random and sequential decoders inside the core,
+        // including reads reached indirectly through a derived index.
+        let (nodedata, fields) =
+            crate::fields::open(nodedata, manifest.as_ref()).map_err(GraphError::Integrity)?;
         let node_version = check_header(read_i32_at(&nodedata, 0), MAGIC_NODEDATA)
-            .ok_or(GraphError::BadHeader("graph.nodedata"))?;
+            .ok_or(GraphError::BadHeader("graph.nodedata"))?
+            & !crate::fields::MARKER;
         // A newer format holds a kind this reader does not know (`schema/node-records.txt`).
         if !(1..=crate::node::NEWEST_NODE_FORMAT).contains(&node_version) {
             return Err(GraphError::BadVersion(node_version, "graph.nodedata"));
@@ -425,6 +447,12 @@ impl Graph {
         let node_count = read_i32_at(&nodedata, 4).max(0) as usize;
 
         let node_offsets = src.require("graph.nodeoffsets").map_err(io)?;
+        if node_offsets.len() < 8 {
+            return Err(GraphError::Integrity(format!(
+                "graph.nodeoffsets holds {} bytes, expected at least 8 for the header",
+                node_offsets.len()
+            )));
+        }
         check_header(read_i32_at(&node_offsets, 0), MAGIC_NODEOFFSETS)
             .ok_or(GraphError::BadHeader("graph.nodeoffsets"))?;
         let node_capacity = read_i32_at(&node_offsets, 4).max(0) as usize;
@@ -435,6 +463,11 @@ impl Graph {
             )));
         }
 
+        if let Some(fields) = &fields {
+            fields
+                .check_offsets(&nodedata, &node_offsets)
+                .map_err(GraphError::Integrity)?;
+        }
         let (type_index, type_order) =
             load_type_index(&src.require("graph.typeindex").map_err(io)?)?;
 
@@ -558,6 +591,7 @@ impl Graph {
             completeness: std::sync::OnceLock::new(),
             completeness_source: crate::completeness::bind(&src),
             manifest,
+            fields,
         };
         // A summary that is bound but does not describe these nodes (a partition count that is
         // not the tag's node count, a first id no node of the tag has) is refused, and the
@@ -573,19 +607,25 @@ impl Graph {
             let mut ids: Vec<NodeId> = graph.ids_by_tag(TAG_CALL_SITE_NODE).to_vec();
             ids.sort_unstable();
             let data = &graph.nodedata;
-            let mut call_sites = ids.iter().filter_map(|&id| {
-                let off = graph.node_offset(id)?;
-                let s = read_call_site_strings(data, off);
-                Some((
+            let call_sites = ids.iter().map(|&id| {
+                let s = graph
+                    .node_offset(id)
+                    .and_then(|off| read_call_site_scalar_strings(data, off))
+                    .ok_or_else(|| {
+                        crate::callsite_index::IndexError::Mismatch(format!(
+                            "invalid CallSite {id} in graph.nodedata"
+                        ))
+                    })?;
+                Ok((
                     id,
                     [s.caller_class, s.caller_name, s.callee_class, s.callee_name],
                 ))
             });
             let strings = &graph.strings;
-            let built = crate::callsite_index::CallSiteStringIndex::build(
+            let built = crate::callsite_index::CallSiteStringIndex::try_build(
                 strings.len(),
                 &|i| strings.get(i).to_string(),
-                &mut call_sites,
+                call_sites,
             )
             .map_err(|e| GraphError::CallSiteIndex(e.to_string()))?;
             graph.call_site_index = Some(built);
@@ -1174,6 +1214,10 @@ impl Graph {
             .as_ref()
             .map_or(0, |i| i.mapped_bytes());
         self.nodedata.len() as u64
+            + self
+                .fields
+                .as_ref()
+                .map_or(0, |fields| fields.mapped as u64)
             + self.node_offsets.len() as u64
             + index
             + self.call_site_ordinals.mapped_bytes()

@@ -40,8 +40,9 @@ pub(crate) fn extension_namespace(name: &str) -> bool {
 pub(super) fn attributes(
     entries: &BTreeMap<String, Entry>,
     extensions: &BTreeMap<String, u32>,
+    fields: Option<String>,
 ) -> Result<BTreeMap<String, String>, String> {
-    let storage = if !extensions.is_empty() {
+    let storage = if fields.is_some() || !extensions.is_empty() {
         "3"
     } else if entries.contains_key("graph.parallel") {
         "2"
@@ -56,6 +57,10 @@ pub(super) fn attributes(
         if entries.contains_key(name) {
             result.insert(format!("{SECTION}{name}"), "required 1".into());
         }
+    }
+    if let Some(digest) = fields {
+        result.insert(crate::fields::DIRECTORY.into(), digest);
+        result.insert(format!("{SECTION}graph.nodedata"), "required 2".into());
     }
     for (name, v) in extensions {
         if !is_extension_file(name) {
@@ -77,6 +82,18 @@ pub(super) fn validate(
     if format < 3 && (format == 2) != parallel {
         return Err("graph.parallel and storage format disagree".into());
     }
+    let fields = attributes.get(crate::fields::DIRECTORY);
+    if let Some(digest) = fields {
+        if digest.len() != 64
+            || !digest
+                .as_bytes()
+                .iter()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+            || !attributes.contains_key("section.graph.nodedata")
+        {
+            return Err("invalid or undeclared field directory".into());
+        }
+    }
     let mut declared = false;
     for (key, spec) in attributes {
         let Some(name) = key.strip_prefix(SECTION) else {
@@ -89,7 +106,12 @@ pub(super) fn validate(
         if CORE.contains(&name) {
             // Codec 1 delegates to the existing per-file record header. It does
             // not reinterpret an old node tag or change any record offsets.
-            if spec != "required 1" {
+            let expected = if name == "graph.nodedata" && fields.is_some() {
+                "required 2"
+            } else {
+                "required 1"
+            };
+            if spec != expected {
                 return Err(format!("unsupported core section {name}: {spec}"));
             }
             continue;
@@ -111,7 +133,7 @@ pub(super) fn validate(
             return Err(format!("undeclared extension {name}"));
         }
     }
-    if extended != (format == 3) {
+    if (extended || fields.is_some()) != (format == 3) {
         return Err("extension sections and storage format disagree".into());
     }
     if declared {

@@ -167,6 +167,11 @@ impl GraphManifest {
         ))
     }
 
+    /// Embedded fields require explicit preservation during any rewrite.
+    pub fn has_fields(&self) -> bool {
+        self.attributes.contains_key(crate::fields::DIRECTORY)
+    }
+
     pub fn producer(&self) -> Option<&str> {
         self.attributes.get(PRODUCER).map(String::as_str)
     }
@@ -207,9 +212,10 @@ impl GraphManifest {
         dir: &Path,
         extensions: &BTreeMap<String, u32>,
     ) -> std::io::Result<GraphManifest> {
-        use std::io::Read;
         let mut entries = BTreeMap::new();
         let mut buffer = vec![0; 64 * 1024];
+        let mut fields = None;
+        let mut previous = None;
         for item in std::fs::read_dir(dir)? {
             let item = item?;
             let name = item.file_name().to_string_lossy().into_owned();
@@ -222,35 +228,91 @@ impl GraphManifest {
                     "invalid extension file {name}"
                 )));
             }
-            if name == FILE_NAME || !regular {
+            if name == FILE_NAME {
+                let bytes = std::fs::read(item.path())?;
+                previous = Some(GraphManifest::parse(&bytes).map_err(std::io::Error::other)?);
                 continue;
             }
-            let mut input = std::fs::File::open(item.path())?;
-            let mut digest = Sha256::new();
-            let mut size = 0;
-            loop {
-                let n = input.read(&mut buffer)?;
-                if n == 0 {
-                    break;
-                }
-                size += n as u64;
-                digest.update(&buffer[..n]);
+            if !regular {
+                continue;
             }
-            entries.insert(
-                name,
-                Entry {
-                    size,
-                    sha256: hex(&digest.finalize()),
-                },
-            );
+            let (entry, prefix) = hash_file(&item.path(), &mut buffer, |_| {})?;
+            if name == "graph.nodedata" && crate::fields::marked(&prefix) {
+                let src = GraphSource::Dir(dir.to_owned());
+                let read = |file| src.require(file).map_err(|(_, e)| e);
+                fields = Some(
+                    crate::fields::validate_all(
+                        &read("graph.nodedata")?,
+                        &read("graph.nodeoffsets")?,
+                        None,
+                    )
+                    .map_err(std::io::Error::other)?,
+                );
+            }
+            entries.insert(name, entry);
         }
         let attributes =
-            sections::attributes(&entries, extensions).map_err(std::io::Error::other)?;
+            sections::attributes(&entries, extensions, fields).map_err(std::io::Error::other)?;
         let text = GraphManifest::render(&attributes, &entries);
         let manifest = GraphManifest::parse(text.as_bytes()).map_err(std::io::Error::other)?;
-        std::fs::write(dir.join(FILE_NAME), &text)?;
+        // A field can address a row in any file of the original generation.
+        // Adding a separately sealed optional section is safe, but even a
+        // same-size change to a core file could silently rebind those rows.
+        if let Some(old) = previous.filter(GraphManifest::has_fields) {
+            if old.attributes.get(crate::fields::DIRECTORY)
+                != manifest.attributes.get(crate::fields::DIRECTORY)
+                || old
+                    .entries
+                    .iter()
+                    .any(|(name, entry)| manifest.entries.get(name) != Some(entry))
+                || manifest
+                    .entries
+                    .keys()
+                    .any(|name| !old.entries.contains_key(name) && !is_extension_file(name))
+            {
+                return Err(std::io::Error::other(
+                    "refusing to rebind embedded fields to a different graph",
+                ));
+            }
+        }
+        crate::container::write_unpacked(&dir.join(FILE_NAME), text.as_bytes(), false)?;
         Ok(manifest)
     }
+}
+
+/// Capture the header while hashing, including across short reads. Packing
+/// can compute the ZIP CRC on the same pass. Ordinary files need no reread.
+pub(crate) fn hash_file(
+    path: &Path,
+    buffer: &mut [u8],
+    mut visit: impl FnMut(&[u8]),
+) -> std::io::Result<(Entry, [u8; 4])> {
+    use std::io::Read;
+    let mut input = std::fs::File::open(path)?;
+    let mut prefix = [0; 4];
+    let mut digest = Sha256::new();
+    let mut size = 0u64;
+    loop {
+        let n = input.read(buffer)?;
+        if n == 0 {
+            break;
+        }
+        if size < 4 {
+            let start = size as usize;
+            let count = n.min(4 - start);
+            prefix[start..start + count].copy_from_slice(&buffer[..count]);
+        }
+        visit(&buffer[..n]);
+        digest.update(&buffer[..n]);
+        size += n as u64;
+    }
+    Ok((
+        Entry {
+            size,
+            sha256: hex(&digest.finalize()),
+        },
+        prefix,
+    ))
 }
 
 /// Environment switch: hash every listed file on load, not only check sizes.
@@ -319,6 +381,14 @@ pub fn verify(src: &GraphSource) -> Result<Vec<String>, String> {
     for (name, entry) in &manifest.entries {
         match src.bytes(name) {
             Ok(Some(bytes)) => {
+                if name == "graph.nodedata" {
+                    if let Err(e) = crate::fields::verify(&bytes, Some(&manifest), || {
+                        src.require("graph.nodeoffsets")
+                            .map_err(|(p, e)| format!("{p}: {e}"))
+                    }) {
+                        failures.push(e);
+                    }
+                }
                 let digest = hex(&Sha256::digest(&bytes[..]));
                 if bytes.len() as u64 != entry.size || digest != entry.sha256 {
                     failures.push(format!(

@@ -3,13 +3,8 @@ package io.johnsonlee.graphite.webgraph
 import io.johnsonlee.graphite.core.BranchComparison
 import io.johnsonlee.graphite.core.ControlFlowEdge
 import io.johnsonlee.graphite.core.Edge
-import io.johnsonlee.graphite.core.NodeId
-import io.johnsonlee.graphite.graph.FactInventorySource
 import io.johnsonlee.graphite.graph.Graph
-import io.johnsonlee.graphite.graph.MethodGapAttestationSource
-import io.johnsonlee.graphite.ir.FactInventories
 import io.johnsonlee.graphite.ir.ImportSource
-import io.johnsonlee.graphite.ir.MethodGapEnumeration
 import io.johnsonlee.graphite.ir.v1.Header
 import it.unimi.dsi.fastutil.io.BinIO
 import it.unimi.dsi.webgraph.BVGraph
@@ -150,12 +145,12 @@ internal class TypeIndexWriter(path: Path, private val counts: IntArray) : Close
     }
 }
 
-internal fun readMappedNodeIndex(dir: Path): NodeIndexData {
+internal fun readMappedNodeIndex(dir: Path, offsets: NodeOffsetIndex? = null): NodeIndexData {
     val nodeIndexFile = dir.resolve(NODE_INDEX_FILE).toFile()
     require(nodeIndexFile.exists()) { "Node index file not found: $nodeIndexFile. Re-save the graph to generate it." }
     ensureMappedNodeIndexes(dir)
     return NodeIndexData(
-        nodeOffsets = MappedNodeOffsetIndex.load(dir.resolve(NODE_OFFSETS_FILE)),
+        nodeOffsets = offsets ?: MappedNodeOffsetIndex.load(dir.resolve(NODE_OFFSETS_FILE)),
         nodeTypeIndex = MappedNodeTypeIndex.load(dir.resolve(TYPE_INDEX_FILE)))
 }
 
@@ -635,10 +630,30 @@ object GraphStore {
     internal fun saveLegacyDeclaredTypesV4(graph: Graph, dir: Path, compressionThreads: Int = 2) =
         saveSealed(graph, dir, compressionThreads, prepareCallSiteStringIndex = false, STRUCTURAL_DECLARED_TYPE_VERSION)
 
+    /**
+     * Add or replace named optional fields in the existing node file. A plain [save] retains all fields of
+     * a loaded graph. Replacement requires the same wire encoding. Other keys, including unknown ones,
+     * survive the write. Keep the source directory available and unchanged until the save completes.
+     */
+    fun saveWithFields(
+        graph: Graph,
+        dir: Path,
+        fields: Iterable<GraphField>,
+        compressionThreads: Int = 2,
+        prepareCallSiteStringIndex: Boolean = false
+    ) = saveSealed(graph, dir, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION, SaveMetadata(fields = fields))
+
+    /** Discover fields without touching the payloads. */
+    fun fieldKeys(graph: Graph): Set<GraphFieldKey> = (graph as? GraphManifestCarrier)?.savedOrigin?.fields?.keys.orEmpty()
+
+    /** Verify and map the requested column once for this loaded graph, or return null for an absent field. */
+    fun field(graph: Graph, key: GraphFieldKey): GraphField? = (graph as? GraphManifestCarrier)?.savedOrigin?.field(key)
+
     private class SaveMetadata(
         val importHeader: String? = null,
         val reports: FoldReports? = null,
-        val extensions: Iterable<GraphExtension> = emptyList()
+        val extensions: Iterable<GraphExtension> = emptyList(),
+        val fields: Iterable<GraphField>? = null
     )
 
     /** Writes the graph into a staging directory, seals it with its manifest, and only then puts it in [dir]'s place. */
@@ -657,30 +672,13 @@ object GraphStore {
         val attributes = linkedMapOf<String, String>()
         (metadata.importHeader ?: source?.importHeader)?.let { attributes[GraphManifest.IMPORT_HEADER] = it }
         GraphDirectoryPublication.publish(dir, metadata.reports, source) { stage ->
-            saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, declaredTypeVersion, factInventory)
+            val fields = if (metadata.fields == null && source?.fields == null) null else {
+                GraphFieldWriter(source?.fields, metadata.fields ?: emptyList(), attributes)
+            }
+            saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, declaredTypeVersion, factInventory, fields)
             metadata.reports?.current?.let { Files.writeString(stage.resolve(GraphDirectoryContents.FOLD_REPORT), it) }
             GraphSections.write(stage, attributes, source, metadata.extensions)
         }
-    }
-
-    /**
-     * The graph's fact inventory for this save, or null when it holds none. The graph is asked once; the bytes it answers
-     * with are checked against the contract and against the graph's nodes (`FactInventories.parse`, the importer's own check)
-     * before any file is written, and those same bytes are what the save writes. So whoever gave a builder an inventory, a
-     * saved graph never seals facts a later reader would refuse, and a source that answers differently a second time cannot
-     * change what was checked.
-     */
-    private fun checkedFactInventory(graph: Graph): ByteArray? {
-        val inventory = (graph as? FactInventorySource)?.factInventory() ?: return null
-        FactInventories.parse(inventory) { id -> graph.node(NodeId(id)) != null }
-        // The statement about the completeness evidence is the save's to write, for a graph whose producer made it about
-        // the evidence the graph carries. One the graph cannot bind (its evidence is gone or another's, or no producer is
-        // behind it) is neither carried into a new graph as if it held nor dropped: the save is refused.
-        check(!MethodGapEnumeration.claims(inventory) || (graph as? MethodGapAttestationSource)?.methodGapsEnumerated() == true) {
-            "The fact inventory states graphite:method-gap-enumeration@1 about evidence this graph does not bind; " +
-                "it cannot be saved as stated"
-        }
-        return inventory
     }
 
     /**
@@ -705,15 +703,15 @@ object GraphStore {
             LoadMode.EAGER -> loadEagerGraph(dir, manifest)
             LoadMode.MAPPED -> {
                 ensureGraphNodeIndex(dir)
-                loadMapped(dir, manifest)
+                loadMappedGraph(dir, manifest = manifest)
             }
             LoadMode.AUTO -> {
-                val (_, nodeCount) = readGraphNodeDataHeader(dir)
+                val (_, nodeCount) = readGraphNodeDataHeader(dir, manifest)
                 if (nodeCount < MAPPED_THRESHOLD) {
                     loadEagerGraph(dir, manifest)
                 } else {
                     ensureGraphNodeIndex(dir)
-                    loadMapped(dir, manifest)
+                    loadMappedGraph(dir, manifest = manifest)
                 }
             }
         }
@@ -740,14 +738,7 @@ object GraphStore {
      * not retain their memory. Set `graphite.webgraph.prepareCallSiteStringIndexOnLoad=true` to prepare before this method returns, or
      * `false` to disable persisted restore while retaining the in-memory lazy-build fallback.
      */
-    fun loadMapped(dir: Path): Graph = loadMapped(dir, GraphManifest.checkSizes(dir))
-
-    private fun loadMapped(dir: Path, manifest: GraphManifest.Manifest?): Graph =
-        loadMappedGraph(
-            dir,
-            prepareCallSiteStringIndex = mappedCallSiteStringIndexPreparationEnabled(),
-            persistentCallSiteStringIndex = mappedCallSiteStringIndexPersistenceEnabled(),
-            manifest = manifest)
+    fun loadMapped(dir: Path): Graph = loadMappedGraph(dir)
 
     /**
      * Flat sorted adjacency: targets[offsets[node]..offsets[node+1]] are the sorted, deduplicated successors of node. Zero per-node

@@ -71,7 +71,12 @@ impl Publication {
                     extension.name
                 ));
             }
-            container.try_graph_manifest()?;
+            if container
+                .try_graph_manifest()?
+                .is_some_and(|m| m.has_fields())
+            {
+                return Err("rebuilding would discard graph fields; choose a new output".into());
+            }
             if !container.has_supported_node_header() {
                 return Err("missing or unsupported Graphite node-data header".into());
             }
@@ -276,6 +281,34 @@ mod tests {
     }
 
     #[test]
+    fn rebuilding_either_representation_cannot_discard_inline_fields() {
+        use graphite_storage::fields::{FieldColumn, FieldKey};
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path().join("input");
+        let archive = scratch.path().join("input.graphite");
+        let payload = FieldColumn::raw(FieldKey::new(3, 0, 65536), 2, b"keep".to_vec()).unwrap();
+        graphite_storage::interchange::import_json_with_fields(
+            include_bytes!("../../backend/storage/fixtures/importer-graph.json").as_slice(),
+            &dir,
+            &[payload],
+        )
+        .unwrap();
+        graphite_storage::container::pack(&dir, &archive).unwrap();
+        let original = std::fs::read(&archive).unwrap();
+        let seal = std::fs::read(dir.join("graph.manifest")).unwrap();
+        let directory_error = DirectoryPublication::inspect(&dir).unwrap_err();
+        let archive_error = Publication::inspect(&archive)
+            .unwrap()
+            .verify_rebuild(&archive)
+            .unwrap_err();
+        for error in [directory_error, archive_error] {
+            assert!(error.contains("would discard graph fields"), "{error}");
+        }
+        assert_eq!(std::fs::read(dir.join("graph.manifest")).unwrap(), seal);
+        assert_eq!(std::fs::read(&archive).unwrap(), original);
+    }
+
+    #[test]
     fn packed_rebuild_accepts_real_v4_nodes_but_not_opaque_sections_or_bad_headers() {
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("v4.graphite");
@@ -302,11 +335,17 @@ mod tests {
         );
 
         let refuse = |reason| {
+            // An opaque output is itself protected against later pack calls.
+            // Give every invalid input a fresh destination.
+            let scratch = tempfile::tempdir_in(dir.path()).unwrap();
+            let output = scratch.path().join("protected.graphite");
             let digest = graphite_storage::container::digest_path(&output);
             graphite_storage::container::pack(&src, &output).unwrap();
             let original = std::fs::read(&output).unwrap();
             let original_digest = std::fs::read(&digest).unwrap();
-            let error = rebuild().unwrap_err();
+            let error = stage_value(&output, "next")
+                .pack(&output, Publication::inspect(&output).unwrap())
+                .unwrap_err();
             assert!(error.contains(reason), "{error}");
             assert_eq!(std::fs::read(&output).unwrap(), original);
             assert_eq!(std::fs::read(&digest).unwrap(), original_digest);

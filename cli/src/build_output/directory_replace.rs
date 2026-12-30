@@ -1,5 +1,6 @@
 //! Offline replacement of an existing directory. Never expose a partially saved graph.
 use super::Stage;
+use graphite_storage::fields::GraphFields;
 use same_file::Handle;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -76,6 +77,9 @@ impl DirectoryPublication {
             // corrupt old graph must remain untouched even if that reader panics.
             std::panic::catch_unwind(|| {
                 let graph = graphite_storage::Graph::load(path).map_err(|e| e.to_string())?;
+                if graph.field_keys().next().is_some() {
+                    return Err("rebuilding would discard graph fields; choose a new output".into());
+                }
                 if let Some(error) = graph.declared_types_error() {
                     return Err(error.to_string());
                 }
@@ -453,12 +457,12 @@ mod tests {
             "{sealed}"
         );
         before.require_unchanged(&out).unwrap();
-        // A directory written before manifests reaches the reader, whose panic is contained.
+        // An unsealed legacy directory reaches the reader, which rejects the short header.
         fs::remove_file(out.join(graphite_storage::manifest::FILE_NAME)).unwrap();
         let before = Snapshot::read(&out).unwrap();
         let legacy = DirectoryPublication::inspect(&out).unwrap_err();
         assert!(
-            legacy.contains("could not be decoded") || legacy.contains("graph.nodeoffsets holds"),
+            legacy.contains("graph.nodeoffsets holds 1 bytes, expected at least 8 for the header"),
             "{legacy}"
         );
         before.require_unchanged(&out).unwrap();

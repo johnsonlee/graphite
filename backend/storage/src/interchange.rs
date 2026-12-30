@@ -290,9 +290,20 @@ struct TypeSupertypes {
 /// Existing destinations are never overwritten. Invalid input creates no files;
 /// an I/O error removes the incomplete directory created by this invocation.
 pub fn import_json(reader: impl Read, output: &Path) -> Result<(), ImportError> {
+    import_json_with_fields(reader, output, &[])
+}
+
+/// Import a graph and its optional field columns as a single new generation.
+/// The original record offsets are preserved. Shape and row validation happen
+/// before the destination is created, and the final layout binds completeness.
+pub fn import_json_with_fields(
+    reader: impl Read,
+    output: &Path,
+    fields: &[crate::fields::FieldColumn],
+) -> Result<(), ImportError> {
     let graph: InputGraph = serde_json::from_reader(reader)?;
     validate(&graph)?;
-    let files = encode(&graph)?;
+    let files = encode(&graph, fields)?;
     std::fs::create_dir(output)?;
     let result = files
         .into_iter()
@@ -497,7 +508,10 @@ fn encode_dictionary(
 // `input_tag` and `encode_input_fields`: the record of each `InputNode`, generated from the schema.
 include!("interchange_generated.rs");
 
-fn encode(g: &InputGraph) -> Result<EncodedFiles, ImportError> {
+fn encode(
+    g: &InputGraph,
+    fields: &[crate::fields::FieldColumn],
+) -> Result<EncodedFiles, ImportError> {
     let (dictionary, string_file) = encode_dictionary(graph_strings(g))?;
     let sid = |out: &mut Vec<u8>, s: &str| int(out, dictionary[s]);
     let mut data = header(MAGIC_NODEDATA, g.nodes.len());
@@ -520,6 +534,7 @@ fn encode(g: &InputGraph) -> Result<EncodedFiles, ImportError> {
     // a reader that predates one of them refuses the graph instead of skipping its records.
     let present = (0..tags.len()).filter(|&tag| !tags[tag].is_empty());
     data[3] = crate::node::node_format_of(present.map(|tag| tag as u8));
+    crate::fields::append(&mut data, &offsets, fields).map_err(invalid)?;
     let mut type_index = header(MAGIC_TYPEINDEX, tags.len());
     let mut at = 8 + tags.len() * 13;
     for (tag, ids) in tags.iter().enumerate() {

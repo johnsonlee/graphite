@@ -1,0 +1,326 @@
+package io.johnsonlee.graphite.webgraph
+
+import io.johnsonlee.graphite.core.DataFlowEdge
+import io.johnsonlee.graphite.core.DataFlowKind
+import io.johnsonlee.graphite.core.IntConstant
+import io.johnsonlee.graphite.core.NodeId
+import io.johnsonlee.graphite.graph.DefaultGraph
+import java.io.EOFException
+import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.HexFormat
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertContains
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+class GraphFieldsTest {
+    private val root = Files.createTempDirectory("graph-fields")
+    private val dir = root.resolve("graph")
+    private val data = dir.resolve(GraphStore.NODE_DATA_FILE)
+    private val seal = dir.resolve(GraphManifest.FILE_NAME)
+    private val graph = DefaultGraph.Builder().apply {
+        addNode(IntConstant(NodeId(0), 7))
+        addNode(IntConstant(NodeId(2), 11))
+        addEdge(DataFlowEdge(NodeId(0), NodeId(2), DataFlowKind.PARAMETER_PASS))
+    }.build()
+    private val node = GraphFieldKey(GraphFieldIds.NODE, GraphFieldIds.NODE_INT_CONSTANT, GraphFieldIds.FIRST_EXTENSION)
+    private val index = GraphFieldKey(GraphFieldIds.INDEX, GraphFieldIds.INDEX_NODE, Int.MAX_VALUE)
+    private val absent = GraphFieldKey(GraphFieldIds.METADATA, GraphFieldIds.METADATA_GRAPH, GraphFieldIds.FIRST_EXTENSION)
+    private val scores = GraphField.sparse(node, mapOf(2L to -1, 0L to 0))
+    private val bytes = byteArrayOf(0, 1, -1, 3)
+    private val future = GraphField.bytes(index, 255, bytes)
+
+    @AfterTest
+    fun close() {
+        root.toFile().deleteRecursively()
+    }
+
+    private fun save() = GraphStore.saveWithFields(graph, dir, listOf(future, scores))
+    private fun manifest() = assertNotNull(GraphManifest.read(dir))
+    private fun sha(bytes: ByteArray) = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+    @Test
+    fun `empty field sets are byte identical to an unmarked save`() {
+        GraphStore.save(graph, dir)
+        val before = Files.readAllBytes(data)
+        GraphStore.saveWithFields(graph, dir, emptyList())
+        assertContentEquals(before, Files.readAllBytes(data))
+        assertEquals("1", manifest().attributes[GraphManifest.STORAGE_FORMAT])
+        assertNull(manifest().attributes[FIELD_DIRECTORY])
+        assertTrue(GraphStore.fieldKeys(graph).isEmpty())
+        assertNull(GraphStore.field(GraphStore.load(dir), node))
+    }
+
+    @Test
+    fun `every loader reuses verified sparse rows and retains unknown bytes across in-place saves`() {
+        save()
+        val original = manifest()
+        assertEquals("3", original.attributes[GraphManifest.STORAGE_FORMAT])
+        assertEquals(2, original.sections.getValue(GraphStore.NODE_DATA_FILE).version)
+        assertEquals("required 1", original.attributes["section.graph.metadata"])
+        assertEquals(sha(Files.readAllBytes(data)), ForwardProperties.read(dir, ForwardProperties.NODE_LAYOUT_KEY))
+        assertFailsWith<IllegalArgumentException> { GraphStore.save(graph, dir) }
+        for (mode in GraphStore.LoadMode.entries) {
+            val loaded = GraphStore.load(dir, mode)
+            try {
+                assertEquals(listOf(node, index), GraphStore.fieldKeys(loaded).toList())
+                val values = assertNotNull(GraphStore.field(loaded, node))
+                assertSame(values, GraphStore.field(loaded, node))
+                assertNull(GraphStore.field(loaded, absent))
+                assertEquals(24L, values.size)
+                assertEquals(0, values.value(0))
+                assertEquals(-1, values.value(2))
+                assertNull(values.value(1))
+                assertNull(values.value(Long.MAX_VALUE))
+                val raw = assertNotNull(GraphStore.field(loaded, index))
+                assertEquals(255, raw.wire)
+                assertFailsWith<IllegalArgumentException> { raw.value(0) }
+                assertContentEquals(bytes, raw.openStream().use { it.readBytes() })
+                GraphStore.save(loaded, dir)
+                assertEquals(0, values.value(0))
+            } finally {
+                (loaded as? AutoCloseable)?.close()
+            }
+            assertEquals(original.attributes[FIELD_DIRECTORY], manifest().attributes[FIELD_DIRECTORY])
+            assertTrue(GraphStore.verify(dir).isEmpty())
+        }
+    }
+
+    @Test
+    fun `field and file extension updates preserve each other but refuse stale sources`() {
+        save()
+        val old = GraphStore.load(dir)
+        val extension = object : GraphExtension {
+            override val id = "other"
+            override val version = 1
+            override fun openStream() = bytes.inputStream()
+        }
+        GraphStore.saveWithExtensions(old, dir, listOf(extension))
+        assertFailsWith<GraphIntegrityException> { GraphStore.field(old, index) }
+        assertFailsWith<GraphIntegrityException> { GraphStore.save(old, root.resolve("stale")) }
+        val next = GraphStore.load(dir)
+        GraphStore.saveWithFields(next, dir, listOf(GraphField.sparse(node, mapOf(2L to Int.MIN_VALUE))))
+        assertContentEquals(bytes, assertNotNull(GraphManifest.readExtension(dir, "other")).openStream().use { it.readBytes() })
+        GraphStore.updateExtensions(GraphStore.load(dir), emptyList(), setOf("other"))
+        assertNull(GraphManifest.readExtension(dir, "other"))
+        assertEquals("3", manifest().attributes[GraphManifest.STORAGE_FORMAT])
+        val current = GraphStore.load(dir)
+        assertEquals(Int.MIN_VALUE, assertNotNull(GraphStore.field(current, node)).value(2))
+        assertContentEquals(bytes, assertNotNull(GraphStore.field(current, index)).openStream().use { it.readBytes() })
+    }
+
+    @Test
+    fun `bad row references and encoding changes cannot replace a saved graph`() {
+        save()
+        val before = manifest().digest
+        val loaded = GraphStore.load(dir)
+        val wrongKind = GraphFieldKey(GraphFieldIds.NODE, GraphFieldIds.NODE_CALL_SITE, GraphFieldIds.NODE_CALL_SITE_COLUMN)
+        assertFailsWith<IllegalArgumentException> { GraphField.bytes(wrongKind, GraphFieldIds.OPAQUE, bytes) }
+        assertFailsWith<IllegalArgumentException> { GraphStore.saveWithFields(loaded, dir, listOf(future, future)) }
+        assertFailsWith<IllegalArgumentException> { GraphStore.saveWithFields(loaded, dir, listOf(GraphField.bytes(index, 2, bytes))) }
+        for ((kind, row) in listOf(node to 1L, node to Long.MAX_VALUE, wrongKind to 0L)) {
+            assertFailsWith<GraphIntegrityException> {
+                GraphStore.saveWithFields(loaded, dir, listOf(GraphField.sparse(kind, mapOf(row to 1))))
+            }
+            assertEquals(before, manifest().digest)
+            assertTrue(GraphStore.verify(dir).isEmpty())
+        }
+    }
+
+    @Test
+    fun `caller bytes are snapshotted and reserved addresses or malformed sparse columns are refused`() {
+        val original = bytes.copyOf()
+        bytes.fill(42)
+        assertContentEquals(original, future.openStream().use { it.readBytes() })
+        assertFailsWith<IllegalArgumentException> { node.copy(family = 0) }
+        assertFailsWith<IllegalArgumentException> { node.copy(kind = -1) }
+        assertFailsWith<IllegalArgumentException> { node.copy(id = 65535) }
+        assertFailsWith<IllegalArgumentException> { GraphField.bytes(node, 256, bytes) }
+        assertFailsWith<GraphIntegrityException> { GraphField.sparse(node, mapOf(-1L to 1)) }
+        assertFailsWith<GraphIntegrityException> { GraphField.bytes(node, 1, bytes) }
+        assertFailsWith<GraphIntegrityException> { GraphField.bytes(node, 1, ByteArray(24)) }
+    }
+
+    @Test
+    fun `the field capability requires a matching header section and directory seal`() {
+        save()
+        val original = manifest()
+        val without = original.attributes - FIELD_DIRECTORY +
+            mapOf("section.graph.nodedata" to "required 1", GraphManifest.STORAGE_FORMAT to "1")
+        for (attributes in listOf(
+            without,
+            original.attributes + ("section.graph.nodedata" to "required 1"),
+            original.attributes + (FIELD_DIRECTORY to "zzzz"),
+            original.attributes + (FIELD_DIRECTORY to "0".repeat(64)),
+            original.attributes + (GraphManifest.STORAGE_FORMAT to "1")
+        )) {
+            Files.writeString(seal, GraphManifest.render(attributes, original.entries))
+            assertFailsWith<GraphIntegrityException> { GraphStore.load(dir) }
+            assertTrue(GraphStore.verify(dir).isNotEmpty())
+        }
+        Files.delete(seal)
+        assertFailsWith<GraphIntegrityException> { GraphStore.load(dir) }
+        assertFailsWith<GraphIntegrityException> { GraphManifest.write(dir) }
+        Files.writeString(seal, GraphManifest.render(original.attributes, original.entries))
+        Files.write(data, Files.readAllBytes(data).apply { this[3] = 3 })
+        assertFailsWith<GraphIntegrityException> { GraphStore.load(dir) }
+    }
+
+    @Test
+    fun `same size corruption is checked on first access verification and preservation`() {
+        save()
+        val core = assertNotNull(manifest().fields).coreEnd.toInt()
+        Files.write(data, Files.readAllBytes(data).apply { this[core + 8] = 1 })
+        val loaded = GraphStore.load(dir)
+        assertNotNull(GraphStore.field(loaded, index))
+        assertFailsWith<GraphIntegrityException> { GraphStore.field(loaded, node) }
+        assertContains(GraphStore.verify(dir).single(), "Field digest mismatch")
+        val target = root.resolve("copy")
+        assertFailsWith<GraphIntegrityException> { GraphStore.save(loaded, target) }
+        assertFalse(Files.exists(target))
+    }
+
+    @Test
+    fun `resealed but malformed directories and unsupported requirements fail before decoding`() {
+        save()
+        val original = manifest()
+        val file = Files.readAllBytes(data)
+        val footer = file.size - 24
+        val first = footer - 128
+        fun reject(change: ByteBuffer.() -> Unit) {
+            val corrupt = file.copyOf()
+            ByteBuffer.wrap(corrupt).change()
+            Files.write(data, corrupt)
+            val sealHash = sha(corrupt.copyOfRange(first, file.size))
+            val attributes = original.attributes + (FIELD_DIRECTORY to sealHash)
+            val entries = original.entries + (GraphStore.NODE_DATA_FILE to GraphManifest.describe(data))
+            Files.writeString(seal, GraphManifest.render(attributes, entries))
+            assertFailsWith<GraphIntegrityException> { GraphStore.load(dir) }
+            assertTrue(GraphStore.verify(dir).isNotEmpty())
+        }
+        reject { putInt(footer, 0) }
+        reject { putInt(footer + 4, 65536) }
+        reject { putLong(footer + 8, 7) }
+        reject { putLong(footer + 16, Long.MAX_VALUE) }
+        reject { put(first, 0) }
+        reject { put(first + 1, 0) }
+        reject { put(first + 2, 1) }
+        reject { put(first + 3, 1) }
+        reject { putInt(first + 4, -1) }
+        reject { putInt(first + 8, 65535) }
+        reject { putInt(first + 12, 1) }
+        reject { putLong(first + 16, 8L) }
+        reject { putLong(first + 24, Long.MAX_VALUE) }
+        reject { putLong(first + 64 + 24, 1L) }
+        reject { file.copyInto(array(), first + 64, first, first + 12) }
+        Files.write(data, file.copyOf(30))
+        assertFailsWith<GraphIntegrityException> { GraphStore.load(dir) }
+    }
+
+    @Test
+    fun `eager decoding and index rebuild never consume fields as records`() {
+        save()
+        val indexPath = dir.resolve(NODE_INDEX_FILE)
+        val initial = Files.readAllBytes(indexPath)
+        Files.delete(indexPath)
+        GraphStore.ensureNodeIndex(dir)
+        assertContentEquals(initial, Files.readAllBytes(indexPath))
+        Files.write(data, Files.readAllBytes(data).apply { ByteBuffer.wrap(this).putInt(4, 3) })
+        assertFailsWith<EOFException> { GraphStore.load(dir, GraphStore.LoadMode.EAGER) }
+        Files.delete(indexPath)
+        assertFailsWith<EOFException> { GraphStore.ensureNodeIndex(dir) }
+        assertFalse(Files.exists(indexPath))
+    }
+
+    @Test
+    fun `a same-size edit to another graph member cannot rebind fields on reseal or copy`() {
+        save()
+        val first = manifest()
+        val original = GraphManifest.write(dir, first.attributes)
+        val loaded = GraphStore.load(dir, GraphStore.LoadMode.EAGER)
+        val strings = dir.resolve("graph.strings")
+        val initial = Files.readAllBytes(strings)
+        Files.write(strings, initial.copyOf().apply { this[lastIndex] = (last().toInt() xor 1).toByte() })
+        assertContains(assertFailsWith<GraphIntegrityException> { GraphManifest.write(dir, original.attributes) }.message!!, "rebind")
+        assertEquals(original.digest, manifest().digest)
+        val copy = root.resolve("fresh")
+        assertContains(assertFailsWith<GraphIntegrityException> { GraphStore.save(loaded, copy) }.message!!, "graph.strings")
+        assertFalse(Files.exists(copy))
+        Files.write(strings, initial)
+        GraphStore.save(loaded, copy)
+        assertTrue(GraphStore.verify(copy).isEmpty())
+    }
+
+    @Test
+    fun `a partial last record cannot read the first bytes of a field even through a mapped buffer`() {
+        save()
+        val original = manifest()
+        val content = Files.readAllBytes(data)
+        val first = content.size - 24 - 128
+        val core = assertNotNull(original.fields).coreEnd
+        ByteBuffer.wrap(content).apply {
+            putLong(content.size - 16, core - 1)
+            putLong(first + 16, core - 1)
+            putLong(first + 24, scores.size + 1)
+        }
+        Files.write(data, content)
+        val hash = sha(content.copyOfRange(first, content.size))
+        val attributes = original.attributes + (FIELD_DIRECTORY to hash)
+        val entries = original.entries + (GraphStore.NODE_DATA_FILE to GraphManifest.describe(data))
+        Files.writeString(seal, GraphManifest.render(attributes, entries))
+        assertFailsWith<EOFException> { GraphStore.load(dir, GraphStore.LoadMode.EAGER) }
+        val loaded = GraphStore.loadMapped(dir)
+        try {
+            assertFailsWith<EOFException> { loaded.node(NodeId(2)) }
+        } finally {
+            (loaded as AutoCloseable).close()
+        }
+    }
+
+    @Test
+    fun `an invalid node offset header cannot pass full verification`() {
+        save()
+        val offsets = dir.resolve(NODE_OFFSETS_FILE)
+        val content = Files.readAllBytes(offsets)
+        Files.write(offsets, content.copyOf().apply { ByteBuffer.wrap(this).putInt(4, -1) })
+        assertContains(GraphStore.verify(dir).single(), "Invalid")
+        Files.write(offsets, content.copyOf().apply { ByteBuffer.wrap(this).putInt(4, 0) })
+        assertContains(GraphStore.verify(dir).single(), "Bad offset count")
+    }
+
+    @Test
+    fun `changing a mapped field during a save cannot silently reseal it`() {
+        save()
+        val loaded = GraphStore.load(dir)
+        val position = assertNotNull(manifest().fields).coreEnd + scores.size
+        val changes = Iterable {
+            java.io.RandomAccessFile(data.toFile(), "rw").use {
+                it.seek(position)
+                it.writeByte(42)
+            }
+            emptyList<GraphField>().iterator()
+        }
+        val copy = root.resolve("copy")
+        assertFailsWith<GraphIntegrityException> { GraphStore.saveWithFields(loaded, copy, changes) }
+        assertFalse(Files.exists(copy))
+    }
+
+    @Test
+    fun `mapped offsets cannot point inside a column`() {
+        save()
+        val core = assertNotNull(manifest().fields).coreEnd
+        val offsets = dir.resolve(NODE_OFFSETS_FILE)
+        Files.write(offsets, Files.readAllBytes(offsets).apply { ByteBuffer.wrap(this).putLong(8, core + 1) })
+        assertContains(assertFailsWith<GraphIntegrityException> { GraphStore.loadMapped(dir) }.message.orEmpty(), "outside core")
+        assertContains(GraphStore.verify(dir).single(), "outside core")
+    }
+}

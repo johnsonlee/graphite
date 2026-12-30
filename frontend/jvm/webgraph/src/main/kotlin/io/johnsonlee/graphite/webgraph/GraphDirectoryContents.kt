@@ -84,16 +84,16 @@ internal class GraphDirectoryContents private constructor(
             source: SavedGraphOrigin?
         ): Map<String, GraphManifest.Section> {
             // Legacy directories have no seal. Check both versioned headers without loading or creating any index.
-            require(readGraphNodeDataHeader(dir).second >= 0) { "Invalid node count in $dir" }
+            val manifest = GraphManifest.read(dir)
+            require(readGraphNodeDataHeader(dir, manifest).second >= 0) { "Invalid node count in $dir" }
             DataInputStream(Files.newInputStream(dir.resolve(GraphStore.METADATA_FILE))).use {
                 NodeSerializer.readHeader(it, NodeSerializer.MAGIC_METADATA)
             }
-            val manifest = GraphManifest.read(dir)
             require(PARALLEL_FILE !in entries || manifest?.entries?.containsKey(PARALLEL_FILE) == true) {
                 "Unowned $PARALLEL_FILE"
             }
             val extensions = manifest?.sections.orEmpty().filterKeys { it.startsWith(GraphSections.EXTENSION) }
-            require(extensions.isEmpty() || source?.matches(dir, manifest) == true) {
+            require((extensions.isEmpty() && manifest?.fields == null) || source?.matches(dir, manifest) == true) {
                 "Refusing to overwrite extensions in $dir: reload that graph or choose a new output"
             }
             require(entries.keys.none { it.startsWith(GraphSections.EXTENSION) && it !in extensions }) {

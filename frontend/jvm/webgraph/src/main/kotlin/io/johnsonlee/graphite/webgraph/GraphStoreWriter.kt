@@ -9,6 +9,7 @@ import io.johnsonlee.graphite.graph.AnalysisCompleteness
 import io.johnsonlee.graphite.graph.AnalysisStatus
 import io.johnsonlee.graphite.graph.ClassOverview
 import io.johnsonlee.graphite.graph.DeclaredTypeTable
+import io.johnsonlee.graphite.graph.FactInventorySource
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.MemberTypeKey
 import io.johnsonlee.graphite.graph.MethodGapAttestationSource
@@ -22,6 +23,26 @@ import java.io.DataOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.HexFormat
+
+/**
+ * The graph's fact inventory for this save, or null when it holds none. The graph is asked once; the bytes it answers
+ * with are checked against the contract and against the graph's nodes (`FactInventories.parse`, the importer's own check)
+ * before any file is written, and those same bytes are what the save writes. So whoever gave a builder an inventory, a
+ * saved graph never seals facts a later reader would refuse, and a source that answers differently a second time cannot
+ * change what was checked.
+ */
+internal fun checkedFactInventory(graph: Graph): ByteArray? {
+    val inventory = (graph as? FactInventorySource)?.factInventory() ?: return null
+    FactInventories.parse(inventory) { id -> graph.node(NodeId(id)) != null }
+    // The statement about the completeness evidence is the save's to write, for a graph whose producer made it about
+    // the evidence the graph carries. One the graph cannot bind (its evidence is gone or another's, or no producer is
+    // behind it) is neither carried into a new graph as if it held nor dropped: the save is refused.
+    check(!MethodGapEnumeration.claims(inventory) || (graph as? MethodGapAttestationSource)?.methodGapsEnumerated() == true) {
+        "The fact inventory states graphite:method-gap-enumeration@1 about evidence this graph does not bind; " +
+            "it cannot be saved as stated"
+    }
+    return inventory
+}
 
 /** Attach the checked inventory to newly collected storage metadata. */
 private fun withFactInventory(metadata: GraphMetadata, factInventory: ByteArray?): GraphMetadata =
@@ -60,7 +81,8 @@ internal fun saveGraphFiles(
     prepareCallSiteStringIndex: Boolean,
     declaredTypeVersion: Int,
     // The inventory the caller took from the graph once and checked; it is written as given and the graph is not asked again.
-    factInventory: ByteArray?
+    factInventory: ByteArray?,
+    fields: GraphFieldWriter?
 ) {
     // A loaded graph reads its evidence on first use, from the directory this save will replace:
     // materialise it before the new graph takes that directory's place. [dir] is a fresh staging
@@ -158,7 +180,8 @@ internal fun saveGraphFiles(
                     classOverviewEdges,
                     callSiteIndexInput,
                     ordinalInput,
-                    declaredKeys))
+                    declaredKeys),
+                fields)
             .write()
     // The node layout identity: which node sits at which id. Sidecars indexed by node id carry it.
     ForwardProperties.write(dir, mapOf(ForwardProperties.NODE_LAYOUT_KEY to HexFormat.of().formatHex(layoutDigest)))

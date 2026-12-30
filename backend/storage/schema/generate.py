@@ -7,6 +7,7 @@
 Inputs, all in this directory:
 
     node-records.txt       the record: kinds, fields, encodings, node formats (the definition)
+    field-ids.txt          permanent IDs for native fields and optional columns in all five families
     projection.txt         what a query sees of a record: labels, pattern names, properties
     graph-files.txt        the files every graph writer produces
     bindings.kotlin.txt    where the Kotlin model does not follow the schema's names
@@ -19,6 +20,8 @@ Inputs, all in this directory:
 
 Outputs:
 
+    backend/storage/src/field_ids.rs                   stable IDs and wire lookup for Rust
+    frontend/jvm/webgraph/.../GraphFieldIds.kt          stable IDs and wire lookup for Kotlin
     backend/storage/src/facts_definitions_generated.rs  those definitions for the Rust reader
     frontend/jvm/ir/.../GeneratedFactDefinitions.kt     those definitions for the JVM reader
     backend/storage/src/edges_generated.rs              the edge kind tables of the Rust reader and
@@ -51,12 +54,19 @@ import os
 import re
 import sys
 
+if __package__:
+    from . import field_registry
+else:
+    import field_registry
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 
 WEBGRAPH = "frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/GeneratedNodeRecords.kt"
 SPILL = "frontend/jvm/core/src/main/kotlin/io/johnsonlee/graphite/graph/GeneratedNodeSpill.kt"
 RUST = "backend/storage/src/schema_generated.rs"
+RUST_FIELD_IDS = "backend/storage/src/field_ids.rs"
+KOTLIN_FIELD_IDS = os.path.join(os.path.dirname(WEBGRAPH), "GraphFieldIds.kt")
 RUST_INTERCHANGE = "backend/storage/src/interchange_generated.rs"
 RUST_PROJECTION = "backend/cypher/src/engine/props_generated.rs"
 KOTLIN_PROJECTION = "frontend/jvm/cypher/src/main/kotlin/io/johnsonlee/graphite/cypher/GeneratedNodeProjection.kt"
@@ -1648,12 +1658,22 @@ def read(name):
         return f.read()
 
 
-def generate(schema, files, kotlin, rust, projection=None, ir=None, edge_labels=None, facts=None):
+def generate(schema, files, kotlin, rust, projection=None, ir=None, edge_labels=None, facts=None, *, verify_native=False):
     """The generated files, by repository path, for the input texts (the projection, the IR bindings, the edge
     labels and the fact definitions as in the tree when not given)."""
     layouts, families = parse_edges(read("edge-labels.txt") if edge_labels is None else edge_labels)
     definitions = parse_fact_definitions(read("fact-definitions.txt") if facts is None else facts)
     kinds = parse_schema(schema)
+    try:
+        registry = field_registry.Registry(read("field-ids.txt"))
+        registry.check_history()
+        # The evolution rehearsal generates hypothetical native codecs. Only
+        # codecs submitted for verification must match the registered layout.
+        if verify_native:
+            registry.check_layout(kinds, layouts, families, schema)
+        rust_ids, kotlin_ids = registry.render()
+    except ValueError as error:
+        raise SchemaError(str(error)) from error
     required = parse_required(files)
     kotlin_bindings = Bindings(
         kotlin, "bindings.kotlin.txt", kinds, {"access", "construct", "sidecar", "display", "groupclass"}, free={"groupclass"})
@@ -1663,6 +1683,8 @@ def generate(schema, files, kotlin, rust, projection=None, ir=None, edge_labels=
     projected = parse_projection(read("projection.txt") if projection is None else projection, kinds, definitions)
     return {
         WEBGRAPH: generate_webgraph(kinds, required, kotlin_bindings),
+        RUST_FIELD_IDS: rust_ids,
+        KOTLIN_FIELD_IDS: kotlin_ids,
         SPILL: generate_spill(kinds, kotlin_bindings),
         RUST: generate_rust(kinds, required, rust_bindings),
         RUST_INTERCHANGE: generate_rust_interchange(kinds, rust_bindings),
@@ -1682,7 +1704,8 @@ def main():
     args = parser.parse_args()
     try:
         outputs = generate(
-            read("node-records.txt"), read("graph-files.txt"), read("bindings.kotlin.txt"), read("bindings.rust.txt"))
+            read("node-records.txt"), read("graph-files.txt"), read("bindings.kotlin.txt"), read("bindings.rust.txt"),
+            verify_native=args.check)
     except SchemaError as error:
         sys.exit(f"generate.py: {error}")
     stale = []

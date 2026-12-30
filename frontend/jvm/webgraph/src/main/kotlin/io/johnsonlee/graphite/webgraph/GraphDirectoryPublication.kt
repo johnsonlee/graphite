@@ -43,7 +43,7 @@ internal object GraphDirectoryPublication {
             val result = write(stage)
             owned.requireOwned()
             // Streams supplied by an extension writer may have taken arbitrarily long to finish.
-            source?.requireCurrent()
+            source?.requireCurrent(verifyContents = true)
             if (previous == null) {
                 require(Files.notExists(target, NOFOLLOW_LINKS)) { "Target appeared during save: $target" }
                 Files.move(stage, target, StandardCopyOption.ATOMIC_MOVE)

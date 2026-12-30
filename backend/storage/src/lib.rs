@@ -7,6 +7,9 @@ pub mod columns;
 pub mod completeness;
 pub mod container;
 pub mod facts;
+#[rustfmt::skip]
+pub mod field_ids;
+pub mod fields;
 pub mod graph;
 pub mod interchange;
 pub mod io;

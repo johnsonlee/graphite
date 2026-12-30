@@ -1,221 +1,287 @@
-# Design review for independently versioned graph sections
+# How Graphite evolves stored fields and graph sections
 
 [简体中文](graph-section-design.zh.md) · [Storage layout](webgraph-storage.md) · [PR #302](https://github.com/johnsonlee/graphite/pull/302)
 
-**Proposed contract.** The baselines are [main at e5ac88c0](https://github.com/johnsonlee/graphite/tree/e5ac88c02b7850ba1b6bd5e4cf2c667b701e7694)
-and [v2.19.0](https://github.com/johnsonlee/graphite/tree/v2.19.0). The PR tracks implementation
-and evidence separately from this design.
+**Implemented on the #302 branch.** Rust and the JVM share a field directory inside
+`graph.nodedata`. A new optional field can extend a node, edge, metadata record, type
+or index without a new file, ZIP member or change to the record offsets. Readers that
+understand this directory can skip later optional fields. The first use of the
+directory needs a capability check. The [merge criteria](#6-merge-criteria) still
+apply to the exact revision under test.
 
-**The released compatibility baseline is v3.** [#242](https://github.com/johnsonlee/graphite/pull/242)
-introduced v4 records for class literals and fact inventories after v2.19.0. These are
-development artifacts. Reusing the existing decoder protects working graphs and exercises
-current features. It creates no separate migration tool or permanent v4 compatibility
-commitment. The table below separates released compatibility from development regressions.
+## 1. What stays fixed
 
-## 1. Problem
+In a `CallSite` record, the receiver ID follows the line number. Inserting a source
+column of 7 there would make a positional reader use node 7 as the receiver.
+Instead, both readers use the original [record codec](../backend/storage/schema/node-records.txt)
+and look up the extra value by node ID only when requested. Missing, zero and a
+negative signed value are distinct. Old graphs have no column values. Recovering
+information the original analysis never saved requires the input and a new analysis.
 
-One graph can contain v4 nodes, v3 metadata and several relationships between the same
-endpoints. The node codec determines how to interpret class literals. The metadata codec
-determines how to read an analysis inventory. Extra relationships live in `graph.parallel`.
-A single label such as “v4 graph” cannot tell a reader which capabilities it needs.
+The [allocation ledger](../backend/storage/schema/field-ids.txt) gives each persisted
+field a permanent address `(family, kind, field)`. IDs describe the native layouts
+even where no ID is written next to a value. The existing reader still uses the
+original offset, bit layout, nested codec or index. Ordinary reads avoid a per-record
+schema lookup.
 
-Consider adding a reconstructible source-location index, later compressing it and then
-adding per-language statistics. All three changes should leave existing node records, edges
-and mapped offsets alone. If the index is absent the original query path must return
-identical answers. A structure whose absence loses an edge is required. A reader that
-cannot interpret it must fail before returning any results.
+| Family | Kind namespace | Native layouts | Native fields | Registered extra columns |
+| --- | --- | ---: | ---: | ---: |
+| 1 Node | Node tag, including `CallSite` 12 | 17 | 76 | 2 |
+| 2 Edge | [Edge family number](../backend/storage/schema/edge-labels.txt), e.g. `DataFlow` 0 | 5 | 22 | 0 |
+| 3 Metadata | Record ID, e.g. graph metadata 0 | 28 | 114 | 0 |
+| 4 Type | Record ID, e.g. declared type 0 | 8 | 33 | 0 |
+| 5 Index | Record ID, e.g. node index entry 0 | 16 | 62 | 0 |
+| **Total** | | **74** | **307** | **2** |
 
-Existing v3 and v4 files remain readable in place. Recovering facts absent from an old graph
-still requires reanalysis of the input. This proposal leaves Cypher semantics, Graph IR,
-node tags and the runtime graph model unchanged.
-
-## 2. Decisions and costs
-
-| Approach | Consequence | Decision |
-| --- | --- | --- |
-| Bump a global version for each change | Adding a disposable index excludes older readers from every record | Reserve global changes for incompatible envelope changes |
-| Self-describing fields in every record | Easier field skipping at the cost of changing record offsets, decoding and the hot mmap path | Retain the existing native layouts |
-| Unversioned side files | A reader cannot determine whether a file is essential or belongs to this generation | Bind identity, version and content to one sealed inventory |
-| Independently versioned sections | One extra attribute per section. Opening a directory checks file names and lengths. Accessing a payload costs a digest check | Reuse the graph manifest and ZIP directory |
-
-### Three layers
-
-| Layer | Responsibility | When it changes |
-| --- | --- | --- |
-| Physical layout | A directory or STORED ZIP holding the same files. The packer aligns payloads to 4096 bytes | Changes to locating or extracting bytes |
-| Manifest | Format 1 for ordinary files, 2 for parallel relationships, 3 for extension negotiation | Use 3 on the first extension-bearing graph. Keep 3 when adding sections or revising their codecs |
-| Section and record | Local codec versions. Native codec 1 delegates to the existing v3/v4 file header | Change the affected codec and retain a decoder for each supported previous version |
-
-This does not freeze the manifest language or the internal layout of a native record forever.
-Adding an independent structure no longer requires changing the global version constant.
+The two registrations are `(1,12,65536)` for `column` and `(1,12,65537)` for
+`endColumn`. Both use wire 1. Producers supply values explicitly. The storage API
+does not infer source positions or expose new Cypher properties. Examples for the
+other four families exercise forward compatibility with unregistered keys. Their
+sample values have no assigned product semantics.
 
 ### Where to put a new field
 
-**Group fields by how they are read and updated.** Adding an end line and column to a
-source-location index should keep both fields in that index. Keep its version for a
-compatible addition. Change only the index version for an incompatible encoding.
-A field alone should require no new file, ZIP member or manifest format.
-
-| Data | Placement | Tradeoff |
+| Change | Placement | Cost or constraint |
 | --- | --- | --- |
-| Related record fields or sparse facts | Prefer an existing extensible record or fact inventory | Define absence and preserve the meaning of old fields |
-| Small fields produced and consumed together | Use tagged, bounded records inside the owning section | One file and one alignment boundary per group. A change rewrites the group |
-| Large indexes or independently accessed columns | Separate files when mapping, rebuilding or verification needs isolation, as for `graph.nodeindex` and `graph.callsite-string-index` | Avoid reading or rewriting unrelated large blocks |
-| Facts that affect answers | Protect them with required capabilities, as for `graph.parallel` | A reader must never skip a relationship as if it were a cache |
+| Read existing fields together, follow adjacency or seek by offset | Keep the positional core, compressed lists and native indexes | Existing physical order and encodings stay fixed |
+| Add an optional attribute or sparse fact to any family | Append a column under a fresh field ID | 64 bytes per entry plus its payload, one 24-byte footer for the file and one manifest digest attribute. Updating a value rewrites the file and its bindings |
+| Add a large independently rebuilt or verified index | Use an independently versioned `graph.ext.<id>` section for the group | A file, a sealed entry, a section declaration and ZIP alignment. Rebuilding it need not rewrite the node data |
+| Change a fact on which existing answers depend | Require reader support before enabling the writer | Today's directory rejects every required field. A mandatory feature needs an explicit decoder and a safe failure path for older readers |
+| Change the core record order or the envelope itself | Design a compatible decoder or a version transition for that layer | A permanent field ID cannot make a positional decoder understand different bytes |
 
-**Scope.** #302 maps each `graph.ext.<id>` to one file, which can hold a family of fields.
-Existing files keep their layout. A generic subrecord directory remains a follow-up.
-Two candidates for a shared block are `graph.strings.identity` and
-`graph.callsite-string-content.identity`. Each is 32 bytes. The first identifies the
-ordered dictionary. The second also binds call sites, node offsets and string references.
-Keep both semantic checks and both legacy read paths. A legacy reader can skip the content
-check when the identity is missing. Test a stale index with the same dictionary size and
-different call sites before moving any identity. Independently invalidated caches
-need their own lifetime even when they are small.
+Dense data can cost more as sparse key/value pairs than in a native record. The
+directory also couples field updates to the node file's lifetime. Independent
+caches and the existing identity files retain their own validation and rebuild
+rules. In particular `graph.strings.identity` covers the dictionary, while
+`graph.callsite-string-content.identity` also covers call-site content. A stale
+index can share the same dictionary size.
 
-A shared block would need checks for duplicate tags, out-of-bounds ranges, integer
-overflow and overlap. Preserve unknown optional records byte for byte or refuse an unsafe
-rewrite. Never hide a required field inside a skippable section. Before changing existing
-layouts, test that adding a field leaves the archive entry count unchanged and compare
-loading, query p50/p95, construction through save, CPU and RSS on real multi-graph workloads.
+A historical size check on 32 public graphs from the main writer counted 13–26
+entries per STORED archive. Headers, directories and padding occupied 1,795,367 of
+338,016,724 bytes (0.53%) overall and 65,389 of 108,760 bytes (60.1%) for ReSwift.
+These totals cover all entries. They measure neither removable space nor latency.
 
-**Size check.** We packed 32 public sample graphs from the main writer with the same
-STORED packer. Subtract the sum of entry sizes from archive length to count headers,
-directories and padding. Each archive had 13 to 26 entries. The total overhead was
-1,795,367 of 338,016,724 bytes (0.53%). The smallest archive, ReSwift, used 65,389 of
-108,760 bytes (60.1%) for this purpose. This includes all entries. Only part could be
-saved by grouping the two identities. Rust shares a mapping across the whole archive.
-Loose directories open files individually. These size observations make no latency claim.
+## 2. How a reader selects a layout
 
-### Proposed evolution of existing node records
+Keep the four version decisions separate.
 
-**Only a standalone layout experiment exists.** Production readers still decode
-[CallSite](../backend/storage/schema/node-records.txt) positionally. Inserting column 7
-after the line would make older decoders read 7 as a receiver ID. A manifest declaration
-alone cannot prevent this misalignment inside a record.
+| Layer | On-disk rule |
+| --- | --- |
+| Physical container | A graph directory or a STORED `.graphite` ZIP. The packer aligns payloads to 4096 bytes. Offsets inside `graph.nodedata` are relative to its first byte |
+| Sealed `graph.manifest` | `graphite-graph 1` is the manifest grammar. Writers choose `@storage-format 1` for plain graphs, 2 for `graph.parallel` alone, 3 when fields or optional sections are present, including alongside parallel edges |
+| Native section | `required 1` uses the file's original header. Only `graph.nodedata` with fields uses `required 2`. Metadata and parallel edges keep `required 1` |
+| Record and field | Low seven bits of the node version select the original record codec. The high bit `0x80` announces the directory. The footer identifies layout `GFX1`. Each entry names its own wire encoding |
 
-Negotiate the layout once. Give unaware readers an explicit reject condition in the node
-header. Aware readers must check that it agrees with a sealed capability declaration.
-Retain the existing paths for v3 and development v4. Never guess whether a legacy file
-has extensions by searching its tail for a marker.
+For a v3 core the marked version byte is `0x83`, for v4 it is `0x84`. A field
+writer must emit the marker, `required 2`, a sealed `@field-directory` and storage
+format 3 together. An unmarked file never looks for magic at its tail. With no
+columns, the writer emits no marker, directory or footer and keeps the original
+node bytes. A file extension alone still uses storage format 3 with node codec 1.
 
-```text
-graph.nodedata
-[header][existing records][sparse column][sparse endColumn][field directory][fixed footer]
-```
-
-1. Keep the original record positions. The footer provides a core boundary, a directory
-   range and integrity information. The directory maps a kind and permanent field ID to
-   an encoding, requirement, range and digest. Key sparse values by node ID and distinguish
-   absence from zero. Existing fields still use their original offsets.
-2. Once a reader knows the directory, it skips unknown optional columns and preserves them
-   exactly on a same-generation rewrite. Reject unknown required semantics before queries.
-   Never recycle an ID. Incompatible changes in meaning or type require a new ID and
-   migration rules. Refuse unsafe rebinding when node IDs change.
-3. Bound sequential reads, mapped reads and index reconstruction to the core. Map large
-   columns in ranges so a JVM buffer need not span more than 2 GiB. Finalize the file
-   before computing its digest and generating dependent evidence, indexes and seals.
-   Unchanged core offsets still produce a new graph identity.
-4. Let a first-generation reader edit only `column` in a second-generation file. Require
-   the next reader to recover `endColumn` exactly. Preserve old answers, entry names and
-   counts. Test absence in old files, corruption, duplicate IDs, overlaps and invalid
-   ranges. Require both native implementations, both physical representations and real
-   multi-graph acceptance before shipping.
-
-## 3. Read path
-
-A file in a directory starts at offset zero. A packed payload uses its verified local header
-and central directory range. Each section reuses the sealed entry's length and digest.
-
-```mermaid
-flowchart TD
-    A["Directory or .graphite"] --> B["Locate files and check bounds"]
-    B --> C{"Sealed graph.manifest?"}
-    C -->|Legacy, no extensions| D["Read existing file headers"]
-    C -->|Yes| E["Check seal, inventory, lengths and declarations"]
-    E --> F{"All required codecs understood?"}
-    F -->|No| G["Fail with the section name and version"]
-    F -->|Yes| H["Map native records using the v3 or v4 decoder"]
-    H --> I{"Does the operation use the optional section?"}
-    I -->|No| J["Continue on the original query path"]
-    I -->|Yes| K["Verify digest and check local version before use"]
-```
-
-The following excerpt omits the other required entries.
+A manifest with both capabilities could contain these lines. Other entries and the
+final seal are abbreviated.
 
 ```text
 graphite-graph 1
 @producer graphite-jvm …
 @storage-format 3
-@section.graph.nodedata required 1
+@section.graph.nodedata required 2
 @section.graph.metadata required 1
+@field-directory <sha256 of directory and footer>
 @section.graph.ext.source-spans optional 2
 …
+<sha256>  <size>  graph.nodedata
 <sha256>  <size>  graph.ext.source-spans
 @seal <sha256>
 ```
 
-- IDs match `[a-z][a-z0-9-]{0,62}`. A local version is a decimal integer from 1 to
-  2147483647 without leading zeros. Reject duplicates and case aliases.
-- Every declaration points to one sealed entry. The seal covers all preceding bytes.
-  Once declarations appear, the node and metadata declarations are mandatory, as is the
-  declaration for parallel relationships when present.
-- Reject unknown required sections, unknown native codecs, missing files, unsafe extension
-  names and links, overlap and out-of-range payloads. An unsealed extension cannot silently
-  turn an incomplete directory into a legacy graph.
-- The ordinary path checks existence and size for unused optional content. Verify its
-  digest before access, on explicit verification and before republication. A same-length
-  mutation may therefore surface on first use. Deployments requiring detection at startup
-  should enable full verification. Checksums detect damage but do not authenticate a source.
-- Listing archive entries and checking CRCs and digests are independent of graph decoding.
-  An intact future inventory may be inspected even when decoding is unsupported. Refuse
-  extraction when the ownership of an extension cannot be established.
+Once declarations appear, every present native section needs its declaration.
+Every extension has a unique sealed file and declaration. Extension IDs match
+`[a-z][a-z0-9-]{0,62}`. Versions are canonical decimal integers in 1–2147483647.
+The reader rejects missing entries, duplicates, case aliases, unsafe names and
+links, undeclared extensions, unknown required sections and unsupported native
+codecs. A legacy graph without declarations remains readable under its original
+rules. Removing a seal cannot turn a marked file into a legacy graph.
 
-## 4. Compatibility
+## 3. Bytes, integrity and access costs
 
-| Graph | Proposed reader | Baseline main | v2.19.0 |
+Both [Rust](../backend/storage/src/fields.rs) and the
+[JVM](../frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/GraphFieldDirectory.kt)
+use big-endian integers. This example is the actual layout in both
+[writer fixtures](../backend/storage/fixtures/fields-rust/graph.manifest).
+
+```text
+graph.nodedata (738 bytes)
+0            8                     274             330                  714       738
+| GRN 83, 11 | 11 original records | 6 payloads    | 6 × 64 B entries   | footer   |
+             ^ original offsets    ^ coreEnd       ^ directoryStart     ^ GFX1
+                                   | 56 bytes      |<----- @field-directory ----->|
+|<----------------- sealed graph.nodedata entry covers every byte ---------------->|
+```
+
+The footer ends the file. It contains the four ASCII bytes `GFX1`, a `u32` entry
+count in 1–65535, `u64 coreEnd` and `u64 directoryStart`. Require
+`8 ≤ coreEnd ≤ directoryStart` and `directoryStart + 64 × count + 24 = file size`.
+Validate arithmetic before slicing. All offsets, lengths and sparse row keys fit
+a nonnegative signed 64-bit value and the reader's address space.
+
+| Entry offset | Width | Meaning |
+| ---: | ---: | --- |
+| 0 | 1 | Family 1–5 |
+| 1 | 1 | Wire 1–255. Registered fields require their assigned wire |
+| 2 | 1 | 0 optional, 1 required. No required codec is enabled. Reject all nonzero values |
+| 3 | 1 | Reserved, zero |
+| 4 | 4 | Kind 0–2147483647 |
+| 8 | 4 | Field 65536–2147483647. Native fields reserve 1–65535. Zero is invalid |
+| 12 | 4 | Reserved, zero |
+| 16 | 8 | Absolute payload offset within `graph.nodedata` |
+| 24 | 8 | Payload length in bytes. Empty columns are valid |
+| 32 | 32 | Raw SHA-256 of this payload |
+
+Keys increase strictly in tuple order. Payloads follow the same order, covering
+`[coreEnd, directoryStart)` exactly. No gaps, overlaps, duplicate keys or unclaimed
+bytes are legal. An empty column can share its starting offset with its successor.
+
+- **Wire 1** stores a sorted sequence of 12-byte pairs, a nonnegative `i64` row key
+  and a signed `i32` value. Reject partial rows, duplicate or decreasing keys. A
+  node row must identify an existing node with the matching tag at its indexed
+  core offset. Other families define row identity in their own schema. The generic
+  reader checks ordering and bounds but cannot infer the meaning of an edge or
+  type key. A future edge field must distinguish parallel relationships if needed.
+- **Wire 2** holds opaque bytes. Unknown optional wires are also retained as bytes.
+  Reading an opaque field as a sparse integer fails. A missing key or row returns
+  `None` or `null`. An empty opaque column is present.
+
+**Use persistent logical identities in both row keys and values.** Never embed file
+offsets, transient string IDs, physical CSR or posting positions, or writer-specific
+table slots in optional columns. The two writer fixtures have the same field
+payloads but different node offsets, dictionaries and metadata. A writer can
+preserve unknown bytes without being able to repair such references. Rebuild a
+layout-dependent index as a separate section with verified bindings to its inputs.
+
+```mermaid
+flowchart TD
+    A["Locate directory files or bounded ZIP entries"] --> B["Check seal, lengths and required capabilities"]
+    B --> C{"Marker and field declarations agree?"}
+    C -->|No| X["Refuse decoding"]
+    C -->|All absent| D["Read original file headers and records"]
+    C -->|All present| E["Validate footer, directory digest, keys, ranges and core offsets"]
+    E --> F["Decode only the bounded core"]
+    F --> G{"Use a column?"}
+    G -->|No| H["No payload hash on ordinary load"]
+    G -->|Yes| I["Verify column digest and validate sparse rows once"]
+    I --> J["Reuse handle for binary search or raw bytes"]
+    E -->|Invalid| X
+```
+
+The seal hashes all preceding manifest bytes. Its `@field-directory` value is the
+64 lowercase hex digits of SHA-256 over the directory followed by the footer.
+The ordinary field load validates the directory and scans node offsets for bounds.
+Sequential reads, mapped reads and index reconstruction stop at `coreEnd`. This
+work costs time proportional to column count and offset capacity even for unused
+columns. A same-size payload mutation can surface only at first access unless full
+verification is requested. `GRAPHITE_VERIFY_GRAPHS=1` enables verification on load.
+Explicit verification, packing and preservation also check payloads. Digests detect
+damage. They do not authenticate a producer.
+
+The initial column lookup hashes its bytes and validates rows. Rust borrows mapped
+ranges. The JVM maps a field in blocks of at most 192 MiB aligned to row boundaries.
+The loaded graph caches the verified handle. A sparse point lookup then takes
+`O(log rows)` comparisons without a per-row index or a repeated hash. The JVM's
+existing mapped core and node-offset index still have their own buffer limits.
+New columns supplied through the convenience builders are materialized in memory.
+
+## 4. Evolution and publication
+
+1. Assign a fresh key at the end of [field-ids.txt](../backend/storage/schema/field-ids.txt).
+   Document the producer, row key, absence semantics and wire. A different type,
+   row identity or meaning requires a new ID and explicit migration rules.
+2. Run `python3 backend/storage/schema/generate.py`, then the same command with
+   `--check` and `python3 backend/storage/schema/test_generate.py`. Commit the
+   [Rust IDs](../backend/storage/src/field_ids.rs) and
+   [Kotlin IDs](../frontend/jvm/webgraph/src/main/kotlin/io/johnsonlee/graphite/webgraph/GraphFieldIds.kt)
+   together. Both readers and writers check registered wires. The checks pin the
+   original allocation prefix and compare native node and edge definitions against
+   the source schemas. Handwritten metadata, type and index codecs still require
+   fixtures for layout agreement. Extend the protected prefix at publication.
+3. To retire a column, keep its allocation and append `retire <family> <kind> <field>`.
+   The generated constant becomes private. The wire check stays active and the
+   old number and name remain reserved. Retirement does not delete stored values.
+4. Use `GraphStore.saveWithFields` to add or replace columns. A replacement keeps
+   the old wire. Plain JVM save preserves the unmentioned fields of a loaded graph.
+   Keep its source unchanged until publication. `GraphStore.fieldKeys` and
+   `GraphStore.field` expose keys and checked handles. Rust's `import_json_with_fields`
+   creates a fresh output, and `GraphFields` exposes `field_keys` and `field`.
+   There is no generic row remapping for a new analysis.
+5. Finish the entire node file before computing dependent layout bindings, indexes
+   and the final manifest. The new digest changes generation identity even if
+   every node offset is unchanged. A JVM save stages the output, checks destination
+   ownership and publishes the sealed graph. File-section replacement or removal
+   uses `GraphStore.updateExtensions` on a matching generation. Preserve every
+   other section and refuse stale or unsafe rewrites.
+6. Rebuild to a new path when row IDs might change. Do not carry unowned data into
+   that generation. Pack and unpack preserve the sealed bytes and reject unsafe
+   destinations. Extraction publishes individual files. Verify in a fresh location
+   before a directory-wide switch. Archive inspection and CRC checks alone cannot
+   establish that a reader understands a graph.
+
+## 5. Compatibility and rollback
+
+The released compatibility baseline is v3. [#242](https://github.com/johnsonlee/graphite/pull/242)
+introduced development v4 for class literals in nodes and fact inventories in
+metadata, independently. The branch retains those decoders without introducing a
+separate v4 migration policy. A graph can mix node v4, metadata v3 and parallel
+relationships. The directory does not require a v4 core.
+
+| Input | #302 reader | [main e5ac88c0](https://github.com/johnsonlee/graphite/tree/e5ac88c02b7850ba1b6bd5e4cf2c667b701e7694) | [v2.19.0](https://github.com/johnsonlee/graphite/tree/v2.19.0) |
 | --- | --- | --- | --- |
-| Released v3 | In place | In place | In place |
-| Development v4 records | In place | In place | Refuses the v4 record header |
-| New native-only inventory | Dispatch on native headers | Ignores new attributes under format 1 or 2 | Limited to the native encodings it already supports |
-| Format 3, unknown optional section | Preserve opaque bytes and answer from core data | Refuses the newer manifest | Predates manifest negotiation. Cannot be relied upon to enforce format 3 or preserve extensions |
-| Format 3, unknown required section | Refuses decode | Refuses decode | Do not distribute to readers without negotiation |
+| Shared native v3 | Read in place | Read in place | Read in place |
+| Unmarked development v4 | Read in place | Read in place | Refuses the newer record header |
+| Native-only section declarations under storage 1 or 2 | Use native headers | Ignores added attributes | Limited to its supported native encodings |
+| Storage 3, optional file only | Preserve and verify on use | Refuses storage 3 | Predates negotiation. Cannot ensure preservation |
+| Storage 3, marked node file | Read the core and any understood optional columns | Refuses storage 3 | Marked node version exceeds its supported range |
+| Unknown required field or section | Refuse before queries | Refuses storage 3 | Keep out of deployments without negotiation |
 
-Upgrade readers **and rewriters** before enabling extension writes. Retain a known-good
-copy and original inputs for rollback. Do not strip a seal or relabel files. A future
-required capability must either trigger an existing reject condition in pre-manifest
-readers or be kept out of their deployment.
-
-## 5. Publication and failure handling
-
-1. Stage native files and added sections. Stream digests and write the verified inventory
-   last. Check destination ownership before publication. A failed save leaves the original usable.
-2. Resaving the same graph preserves every unmentioned section. Check the original
-   payload and the staged digest. Plain addition rejects duplicate IDs. Replacement or
-   removal names the affected IDs explicitly and checks the graph generation observed at
-   load. A stale handle cannot edit a different generation.
-3. A fresh analysis may reassign node IDs. Do not attach an old index to its output.
-   Refuse an in-place rebuild that would discard unknown data. Build to a new path and
-   let the extension owner regenerate the payload for the new graph.
-4. Pack and unpack retain the exact section and manifest bytes. Check the destination
-   before extraction and reject conflicting extensions, links or aliases. Extraction
-   publishes individual files. For a directory-wide atomic switch, extract and verify
-   into a new location first. A changed manifest invalidates generation-bound caches.
+Upgrade all readers and rewriters before enabling field production. Keep a copy
+in the older readable format and retain source inputs for rollback. Never strip a
+seal, clear a marker or relabel a file to force acceptance.
 
 ## 6. Merge criteria
 
-- Have each reader load a fixture from the other writer. Check version, bytes and actual
-  graph content. Share malformed declarations. Exercise v3/v4, parallel edges, explicit
-  edits, unsupported requirements, same-size corruption, absence, links and archive ranges.
-- Check directories, archives and resaves, including complete typed answers and graph
-  provenance. A single graph can establish correctness only.
-- Pin candidate, current main and the most recently published stable release. Run the
-  same 64 real graphs and 73 query cases in six interleaved permutations. Fully consume
-  results. Take p50 and p95 per case within each block and weight the blocks equally.
-  Retain failures, raw measurements, absolute deltas and paired ranges. Show an actual
-  refusal for unsupported comparisons. Never substitute zero.
-- Assess build through usable save, load through readiness and query separately. Apply
-  the 5% limits on total CPU and peak process RSS independently. Cap JAR heaps at
-  4 GiB and APK heaps at 8 GiB. Separate the cost of ignoring optional data from using it.
-- Keep all [verification requirements](../CONVENTIONS.md#verification-and-benchmarks)
-  and CI gates. A design, a test pass or a gain on one operation cannot establish readiness.
+**Evidence boundary.** The earlier sections-only run at `57f83079b` measured
+14,107.070 ms to readiness on shared v3 real64 against 13,365.805 ms on main
+(+741.265 ms) and 18,054.951 ms on v2.19.0 (−3,947.880 ms). That run predates the
+directory. The regression against main needs a fresh comparison on the cumulative
+candidate. The [experiment history](webgraph-optimization-attempts.md) and PR
+track measurements separately from this protocol.
+
+- Check the [JVM fixture](../backend/storage/fixtures/fields-jvm/graph.manifest)
+  and [Rust fixture](../backend/storage/fixtures/fields-rust/graph.manifest)
+  with both readers. [Interop tests](../cli/tests/field_interop.rs) cover directory
+  and archive access. Verify eager and mapped reads, resave, row 3's zero vs absent
+  end column, unknown wire 99, and unchanged core answers and ZIP entry count.
+  Corrupt a digest, marker, key, range, required flag, sparse row and offset.
+  Exercise stale generations, parallel edges, partial writes and recovery.
+- Complete correctness and stability checks first. Single graphs serve correctness
+  only. Keep CI, the regression gate, full-result checks and OOM checks. Daily
+  screening measures HEAD and reports misses in the matching main and stable cache.
+- For formal acceptance pin the exact candidate, current main and the latest release
+  by GitHub publication time excluding drafts and prereleases. Record all SHAs and
+  the tag. Use a single fresh session with the six interleaved permutations of all
+  three builds and matched cache state, concurrency and consumption boundaries.
+  Preserve the [73-case real64 protocol](../benchmark/README.md#timing-protocol).
+  Record actual graph scope per case, a complete oracle pass, two warmups per
+  case and 20 measured requests at four workers. Keep the 40 extra isolated
+  requests for pressure p50 below 100 ms separate. Compute nearest-rank request
+  p50 and p95 per case per block through complete response consumption, then
+  weight blocks equally. Retain raw samples, failures, paired ranges and absolute
+  changes against both baselines. Report readiness and startup through the first
+  complete pass separately.
+- Measure ordinary graphs, ignored fields and actual field reads separately. For a
+  baseline unable to open the format, record the refusal, mark only that comparison
+  unsupported and continue shared workloads against both baselines. Keep build
+  through usable save, load through readiness and fully consumed query latency
+  separate. Enforce the independent 5% limits for total CPU and peak process RSS
+  per affected workload, JAR heap ≤4 GiB and APK heap ≤8 GiB. Follow the full
+  [project constraints](../AGENTS.md#performance-regression-tradeoffs) and
+  [verification rules](../CONVENTIONS.md#verification-and-benchmarks).

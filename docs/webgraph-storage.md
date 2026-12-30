@@ -12,7 +12,7 @@ graph-dir/
 ├── graph.strings.identity SHA-256 semantic identity of the ordered string dictionary
 ├── graph.labels       byte[] edge type labels (1 byte per arc)
 ├── graph.labelprefix  int[] cumulative outdegree values for label lookup
-├── graph.nodedata     Sequential node records
+├── graph.nodedata     Sequential node records and optional shared field directory
 ├── graph.nodeindex    Legacy/compat Node ID -> offset index
 ├── graph.nodeoffsets  Mmap Node ID -> offset lookup
 ├── graph.typeindex    Mmap node type -> Node ID ranges lookup
@@ -62,6 +62,64 @@ directory and swaps it in, so no file of an earlier graph survives beside a new 
 target that cannot be renamed (a mount point) is refused and keeps its graph: emptying it
 and moving files in one by one would delete the earlier graph first, and a directory left
 half way would have no manifest and read as a legacy graph.
+
+### Adding a field to an existing record
+
+Start with the [field registry](../backend/storage/schema/field-ids.txt).
+Every key consists of a family, a record kind within that family and a permanent
+field number. The families are node, edge, metadata, type and index. Their native
+fields retain the existing encodings and fast paths. Reserve 1 through 65535 for
+these fields. Append a new optional field from 65536 upward, run
+`python3 backend/storage/schema/generate.py` and check in both readers' generated
+constants. Retire an allocation in the registry when it goes out of use.
+Never change an allocated type or reuse a number.
+
+For example, to store a source column for CallSite 3 on a graph that contains
+that ID, the JVM caller can write to a fresh destination.
+
+```kotlin
+val key = GraphFieldKey(GraphFieldIds.NODE, GraphFieldIds.NODE_CALL_SITE, GraphFieldIds.NODE_CALL_SITE_COLUMN)
+val field = GraphField.sparse(key, mapOf(3L to 0))
+GraphStore.saveWithFields(graph, output, listOf(field))
+```
+
+The Rust reader obtains a checked view without rebuilding the native records.
+
+```rust
+use graphite_storage::field_ids::{NODE, NODE_CALL_SITE, NODE_CALL_SITE_COLUMN};
+use graphite_storage::fields::{FieldKey, GraphFields};
+
+let key = FieldKey::new(NODE, NODE_CALL_SITE, NODE_CALL_SITE_COLUMN);
+if let Some(column) = graph.field(key)? {
+    assert_eq!(column.get_i32(3)?, Some(0));
+    assert_eq!(column.get_i32(10)?, None);
+}
+```
+
+Use `interchange::import_json_with_fields` and `FieldColumn::sparse_i32` to create
+the same field during Rust import. On the JVM use `GraphStore.field(graph, key)`
+and `value(row)`. The first use checks the payload and its row keys. Reuse the
+view for further lookups. A missing field, a missing row, a zero and an empty
+byte sequence are distinct. This API stores supplied data. It cannot reconstruct
+source locations from bytecode that lacks them.
+
+Only graphs with fields set bit 7 of the node version byte and declare
+`@section.graph.nodedata required 2`, `@storage-format 3` and
+`@field-directory <sha256>`. Reject a mismatch. The native decoder sees the
+low seven bits and only the original record range. All five families share the
+remaining bytes of `graph.nodedata`. The [wire layout and evolution rules](graph-section-design.md)
+define a 64-byte entry per field and one 24-byte footer. No new archive entry,
+record tag or per-node dispatch is needed to add the next optional field.
+The full file participates in the graph identity. Ordinary graphs have no field
+directory and use their existing node header.
+
+A JVM save of a loaded graph retains unmentioned fields, including unknown wire
+types. Keep the immutable source available until completion. Use a new number
+for a different encoding. A fresh analysis may assign different node IDs and
+must use a fresh path when a rebuild would discard fields. All existing save
+limits apply, including the bound on sparse node IDs. Unknown required fields
+are rejected before query execution. Introduce a required decoder in both
+implementations before writing a field that changes existing answers.
 
 ### Independently versioned sections
 
@@ -343,7 +401,7 @@ in the file, so a value added by a later writer still reads as itself. The JVM r
 |------|-------|--------|
 | graph.types | `GTY` | `0x47545905` (structural version 5; legacy fallback writes v4/v3; readers also accept v1–v4) |
 | graph.metadata | `GRM` | `0x47524D03`, or `0x47524D04` when it holds a fact inventory (trailer `GRX` `0x47525801`, synthetic identities `GRS` `0x47525301`, ordinal binding `GRB` `0x47524202`, last) |
-| graph.nodedata | `GRN` | `0x47524E03`, or `0x47524E04` when the graph holds a class literal |
+| graph.nodedata | `GRN` | `0x47524E03`, or `0x47524E04` when the graph holds a class literal. A sealed field directory adds `0x80` to the last byte |
 | graph.nodeindex | `GRI` | `0x47524903` |
 | graph.nodeoffsets | `GRL` | `0x47524C03` |
 | graph.typeindex | `GRT` | `0x47525403` |

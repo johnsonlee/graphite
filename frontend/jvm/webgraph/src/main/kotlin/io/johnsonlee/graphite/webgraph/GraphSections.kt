@@ -4,6 +4,7 @@ import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * An optional, opaque section saved by [GraphStore.saveWithExtensions]. It must be safe for readers that do not
@@ -24,8 +25,8 @@ internal object GraphSections {
     private val native = listOf(GraphStore.NODE_DATA_FILE, GraphStore.METADATA_FILE, PARALLEL_FILE)
     private val idPattern = Regex("[a-z][a-z0-9-]{0,62}")
 
-    fun format(names: Set<String>): String = when {
-        names.any { it.startsWith(EXTENSION) } -> "3"
+    fun format(names: Set<String>, attributes: Map<String, String>): String = when {
+        FIELD_DIRECTORY in attributes || names.any { it.startsWith(EXTENSION) } -> "3"
         PARALLEL_FILE in names -> "2"
         else -> "1"
     }
@@ -37,7 +38,7 @@ internal object GraphSections {
     fun parse(attributes: Map<String, String>, entries: Map<String, GraphManifest.Entry>): Map<String, GraphManifest.Section> {
         val declarations = attributes.filterKeys { it.startsWith(ATTRIBUTE) }.mapKeys { it.key.removePrefix(ATTRIBUTE) }
         val extensions = entries.keys.filter { it.startsWith(EXTENSION) }
-        if (declarations.isEmpty() && extensions.isEmpty()) return emptyMap() // Legacy inventory.
+        if (declarations.isEmpty() && extensions.isEmpty() && FIELD_DIRECTORY !in attributes) return emptyMap() // Legacy inventory.
         val expected = native.filterTo(mutableSetOf(), entries::containsKey) + extensions
         checkGraphIntegrity(expected == declarations.keys) {
             "Section declarations disagree with graph entries: " +
@@ -46,8 +47,10 @@ internal object GraphSections {
         return declarations.mapValues { (name, value) ->
             val entry = entries.getValue(name)
             if (name in native) {
-                if (value != REQUIRED) throw GraphIntegrityException("Unsupported native section $name: $value")
-                GraphManifest.Section(true, 1, entry)
+                if (value != GraphFieldDirectory.nativeDeclaration(name, attributes)) {
+                    throw GraphIntegrityException("Unsupported native section $name: $value")
+                }
+                GraphManifest.Section(true, if (value == REQUIRED) 1 else 2, entry)
             } else {
                 val version = value.substringAfter(' ').toIntOrNull()?.takeIf { it > 0 }
                 if (!validExtension(name) || version == null || value != "optional $version") {
@@ -104,14 +107,34 @@ internal object GraphSections {
 internal class SavedGraphOrigin(private val dir: Path, manifest: GraphManifest.Manifest) {
     val importHeader = manifest.attributes[GraphManifest.IMPORT_HEADER]
     val extensions = manifest.sections.filterKeys { it.startsWith(GraphSections.EXTENSION) }
-    private val original = manifest.takeIf { extensions.isNotEmpty() }
+    val fields = manifest.fields
+    private val original = manifest.takeIf { extensions.isNotEmpty() || fields != null }
+    private val verified = fields?.let { ConcurrentHashMap<GraphFieldKey, GraphField>() }
+
+    fun field(key: GraphFieldKey): GraphField? {
+        if (fields == null || key !in fields.keys) return null
+        return checkNotNull(verified).computeIfAbsent(key) {
+            requireCurrent()
+            fields.read(it)
+        }
+    }
 
     fun matches(target: Path, current: GraphManifest.Manifest?): Boolean =
         original != null && current?.digest == original.digest && Files.isSameFile(dir, target)
 
-    fun requireCurrent() {
+    fun requireCurrent(verifyContents: Boolean = false) {
         checkGraphIntegrity(original == null || GraphManifest.identity(dir) == original.digest) {
             "Graph in $dir changed since load"
+        }
+        // The manifest itself may be unchanged while a row-key source was edited in place.
+        // Verify every sealed member before a save publishes fields, even to a fresh destination.
+        if (verifyContents && fields != null) {
+            for ((name, entry) in checkNotNull(original).entries) {
+                val path = dir.resolve(name)
+                checkGraphIntegrity(Files.isRegularFile(path, NOFOLLOW_LINKS) && GraphManifest.describe(path) == entry) {
+                    "Cannot preserve fields from changed graph file $path"
+                }
+            }
         }
     }
 
