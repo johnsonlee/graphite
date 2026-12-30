@@ -39,6 +39,7 @@ internal object GraphDirectoryPublication {
                 require(Files.notExists(target, NOFOLLOW_LINKS)) { "Target appeared during save: $target" }
                 Files.move(stage, target, StandardCopyOption.ATOMIC_MOVE)
             } else {
+                previous.requirePreserved(stage)
                 previous.requireUnchanged(target)
                 swap(stage, target)
             }

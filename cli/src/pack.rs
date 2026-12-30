@@ -26,7 +26,7 @@ pub struct UnpackArgs {
     /// A .graphite file
     #[arg(value_name = "ARCHIVE")]
     input: PathBuf,
-    /// Directory to unpack into (default: current directory); created if absent, same-named files overwritten
+    /// Directory to unpack into (default: current directory). Created if absent, same-named files overwritten. Use a fresh directory if existing graph extensions are present
     #[arg(value_name = "DIRECTORY")]
     output: Option<PathBuf>,
 }
@@ -168,7 +168,7 @@ fn verify_file(file: &Path, verbose: bool) -> Result<(), String> {
     }
     if !v.has_manifest {
         eprintln!(
-            "warning: {} carries no manifest; only CRC-32 was checked",
+            "warning: {} carries no ZIP manifest; entries without a graph seal have only CRC-32 checks",
             file.display()
         );
     }
@@ -274,6 +274,56 @@ mod tests {
             verbose: false
         })
         .is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn explicit_pack_and_verify_preserve_an_unknown_optional_section() {
+        let root = tempdir("extension");
+        let src = root.join("dir");
+        graph_fixture(&src);
+        let name = "graph.ext.index-v2";
+        std::fs::write(src.join(name), b"vendor").unwrap();
+        let archive = root.join("saved.graphite");
+        let mut inputs: Vec<_> = REQUIRED_ENTRIES.iter().map(|n| src.join(n)).collect();
+        inputs.push(src.join(name));
+        let pack_files = |inputs| {
+            pack(PackArgs {
+                inputs,
+                output: archive.clone(),
+            })
+        };
+        let check = |input| {
+            verify(VerifyArgs {
+                input,
+                verbose: true,
+            })
+        };
+        assert!(pack_files(inputs.clone())
+            .unwrap_err()
+            .contains("graph.manifest"));
+        graphite_storage::manifest::GraphManifest::write_dir_with_extensions(
+            &src,
+            &[(name.into(), 2)].into(),
+        )
+        .unwrap();
+        inputs.push(src.join("graph.manifest"));
+        pack_files(inputs).unwrap();
+        check(archive.clone()).unwrap();
+        let back = root.join("unpacked");
+        unpack(UnpackArgs {
+            input: archive,
+            output: Some(back.clone()),
+        })
+        .unwrap();
+        check(back.clone()).unwrap();
+        assert_eq!(std::fs::read(back.join(name)).unwrap(), b"vendor");
+        std::fs::write(back.join(name), b"damage").unwrap();
+        let err = check(back).unwrap_err();
+        assert!(
+            err.contains("graph.ext.index-v2: expected 6 bytes sha256"),
+            "{err}"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

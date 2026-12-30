@@ -1902,6 +1902,40 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn capabilities_report_the_reader_and_packed_extension_format() {
+        let (state, root) = empty_state(false);
+        let dir = root.join("source");
+        graphite_storage::interchange::import_json(
+            br#"{"version":1,"methods":[],"nodes":[],"edges":[]}"#.as_slice(),
+            &dir,
+        )
+        .unwrap();
+        let name = "graph.ext.vendor";
+        std::fs::write(dir.join(name), b"opaque").unwrap();
+        graphite_storage::manifest::GraphManifest::write_dir_with_extensions(
+            &dir,
+            &[(name.into(), 2)].into(),
+        )
+        .unwrap();
+        let packed = root.join("vendor.graphite");
+        graphite_storage::container::pack(&dir, &packed).unwrap();
+        state.registry.load("vendor", &packed, None).unwrap();
+        let response = McpServer::new(router(state))
+            .handle(&json!({"jsonrpc":"2.0", "id":1, "method":"tools/call",
+                            "params":{"name":"capabilities"}}))
+            .await
+            .unwrap();
+        let body: Value =
+            serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(body["storageFormat"], 3);
+        assert_eq!(body["graphs"][0]["id"], "vendor");
+        assert_eq!(body["graphs"][0]["storageFormat"], "3");
+        assert_eq!(body["graphs"][0]["sealed"], true);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn json_rpc_lifecycle_over_an_empty_registry() {
         let (server, root) = empty_server();
         let init = server

@@ -1,22 +1,20 @@
 package io.johnsonlee.graphite.webgraph
 
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption.CREATE
+import java.nio.file.StandardOpenOption.TRUNCATE_EXISTING
 import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.Properties
 
-/**
- * A loaded graph that carries what its directory's manifest says of the stream it was imported from
- * ([GraphManifest.IMPORT_HEADER]), taken once from the manifest the load had already read, so that saving the graph again
- * records it again. Null for a graph that was not imported.
- */
-internal interface ImportSourceCarrier {
-    var importHeader: String?
-}
-
 /** A persisted graph that is not the graph its manifest describes: a file is missing, cut short, replaced or of a newer format. */
 class GraphIntegrityException(message: String) : IllegalStateException(message)
+
+internal inline fun checkGraphIntegrity(valid: Boolean, message: () -> String) {
+    if (!valid) throw GraphIntegrityException(message())
+}
 
 /**
  * The inventory of a saved graph directory (`graph.manifest`), written last by every writer.
@@ -25,7 +23,7 @@ class GraphIntegrityException(message: String) : IllegalStateException(message)
  * knowing its own subset), which producer wrote them (`@producer`), and whether the bytes on disk are still the ones that were written.
  * The format is the container manifest's (`META-INF/graphite.manifest`): a header line, then `sha256  size  name` per file, with
  * `@key value` attribute lines before the entries. A reader checks every listed file's presence and size at load, which costs one `stat`
- * per file and catches truncation, partial copies and files replaced by another graph's; `verify` hashes the bytes. A directory without a
+ * per file. Opaque extensions also have their digest checked before skipping them. `verify` hashes every file. A directory without a
  * manifest is a graph written before it existed and is read as before.
  *
  * The inventory proves itself complete: its last line, `@seal <sha256>`, is the SHA-256 of every byte before it, and it must list each
@@ -55,7 +53,7 @@ object GraphManifest {
     val REQUIRED_FILES: List<String> = REQUIRED_GRAPH_FILES
 
     /** The storage format this reader understands. A manifest naming a later one was written by a newer producer and is refused. */
-    const val CURRENT_STORAGE_FORMAT = 2
+    const val CURRENT_STORAGE_FORMAT = 3
 
     private const val ENTRY_SEPARATOR = "  "
     private const val ENTRY_FIELDS = 3
@@ -64,7 +62,13 @@ object GraphManifest {
 
     data class Entry(val size: Long, val sha256: String)
 
+    /** A directory section spans the whole file. The codec version is independent of the file's internal data header. */
+    data class Section(val required: Boolean, val version: Int, val entry: Entry) {
+        val offset: Long get() = 0L
+    }
+
     class Manifest(val attributes: Map<String, String>, val entries: Map<String, Entry>, val digest: String) {
+        val sections: Map<String, Section> = GraphSections.parse(attributes, entries)
         val producer: String?
             get() = attributes[PRODUCER]
     }
@@ -82,20 +86,48 @@ object GraphManifest {
     fun write(dir: Path, attributes: Map<String, String> = emptyMap()): Manifest {
         val names = Files.list(dir).use { paths -> paths.filter(Files::isRegularFile).map { it.fileName.toString() }.toList() }
         val entries = names.filter { it != FILE_NAME }.sorted().associateWith { name -> describe(dir.resolve(name)) }
-        val all = linkedMapOf(PRODUCER to producer, STORAGE_FORMAT to if (PARALLEL_FILE in entries) "2" else "1")
+        val all = linkedMapOf(PRODUCER to producer, STORAGE_FORMAT to GraphSections.format(entries.keys))
+        GraphSections.declareNative(all, entries.keys)
         all.putAll(attributes)
-        val text = render(all, entries)
-        val bytes = text.toByteArray(Charsets.UTF_8)
-        Files.write(dir.resolve(FILE_NAME), bytes)
-        return Manifest(all, entries, sha256Hex(bytes))
+        val bytes = render(all, entries).toByteArray(Charsets.UTF_8)
+        val path = dir.resolve(FILE_NAME)
+        val manifest = parse(bytes, path.toString())
+        GraphSections.checkFiles(dir, manifest)
+        Files.write(path, bytes, CREATE, TRUNCATE_EXISTING, NOFOLLOW_LINKS)
+        return manifest
     }
 
     /** The manifest of [dir], or null for a graph written before manifests existed. */
     fun read(dir: Path): Manifest? {
         val path = dir.resolve(FILE_NAME)
+        checkGraphIntegrity(!Files.isSymbolicLink(path)) { "$path: refusing linked manifest" }
         if (!Files.isRegularFile(path)) return null
         val bytes = Files.readAllBytes(path)
         return parse(bytes, path.toString())
+    }
+
+    /** Read one optional extension into memory, checking its exact bytes. Inspect the version before decoding. */
+    fun readExtension(dir: Path, id: String): GraphExtension? {
+        val name = GraphSections.EXTENSION + id
+        require(GraphSections.validExtension(name)) { "Invalid graph extension id $id" }
+        val manifest = read(dir)
+        GraphSections.checkFiles(dir, manifest)
+        val section = manifest?.sections?.get(name) ?: return null
+        val path = dir.resolve(name)
+        val entry = section.entry
+        checkGraphIntegrity(Files.isRegularFile(path, NOFOLLOW_LINKS) && Files.size(path) == entry.size) {
+            "$path: missing or incorrect extension size"
+        }
+        require(entry.size < Int.MAX_VALUE) { "$name is too large to read into an array" }
+        val bytes = Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readNBytes(entry.size.toInt()) }
+        checkGraphIntegrity(bytes.size.toLong() == entry.size && sha256Hex(bytes) == entry.sha256) {
+            "$path: extension digest mismatch"
+        }
+        return object : GraphExtension {
+            override val id = id
+            override val version = section.version
+            override fun openStream() = bytes.inputStream()
+        }
     }
 
     internal fun parse(bytes: ByteArray, origin: String): Manifest {
@@ -106,13 +138,18 @@ object GraphManifest {
         for (line in lines.drop(1).filter(String::isNotBlank)) {
             if (line.startsWith("@")) {
                 val attribute = line.substring(1)
-                attributes[attribute.substringBefore(' ')] = attribute.substringAfter(' ', "")
+                val key = attribute.substringBefore(' ')
+                checkGraphIntegrity(key.isNotEmpty() && key != SEAL && key !in attributes) {
+                    "$origin: invalid or duplicate attribute @$key"
+                }
+                attributes[key] = attribute.substringAfter(' ', "")
             } else {
                 val (name, entry) = entry(line, origin)
+                checkGraphIntegrity(name !in entries) { "$origin: duplicate entry $name" }
                 entries[name] = entry
             }
         }
-        checkFormat(attributes, origin, entries.containsKey(PARALLEL_FILE))
+        checkFormat(attributes, origin, entries.keys)
         val missing = REQUIRED_FILES.filterNot(entries::containsKey)
         if (missing.isNotEmpty()) {
             throw GraphIntegrityException("$origin: does not list ${missing.joinToString()}; it is not the inventory of a complete graph")
@@ -136,22 +173,23 @@ object GraphManifest {
     internal fun entry(line: String, origin: String): Pair<String, Entry> {
         val parts = line.split(ENTRY_SEPARATOR, limit = ENTRY_FIELDS)
         val sha = parts[0].takeIf { it.length == SHA256_HEX_LENGTH && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
-        val size = parts.getOrNull(1)?.toLongOrNull()
-        val name = parts.getOrNull(2)
+        val size = parts.getOrNull(1)?.toLongOrNull()?.takeIf { it >= 0 }
+        val name = parts.getOrNull(2)?.takeUnless { it.isEmpty() || it == "." || it == ".." || '/' in it || '\\' in it || '\u0000' in it }
         if (sha == null || size == null || name == null) throw GraphIntegrityException("$origin: malformed line \"$line\"")
         return name to Entry(size, sha)
     }
 
     /** A manifest naming a later storage format was written by a newer producer: refused by name rather than misread. */
-    private fun checkFormat(attributes: Map<String, String>, origin: String, hasParallel: Boolean) {
-        val format = attributes[STORAGE_FORMAT]?.toIntOrNull() ?: CURRENT_STORAGE_FORMAT
-        if (format > CURRENT_STORAGE_FORMAT) {
+    private fun checkFormat(attributes: Map<String, String>, origin: String, names: Set<String>) {
+        val raw = attributes[STORAGE_FORMAT] ?: "1"
+        val format = raw.toIntOrNull()
+        if (format != null && format > CURRENT_STORAGE_FORMAT) {
             throw GraphIntegrityException(
                 "$origin: storage format $format was written by ${attributes[PRODUCER] ?: "an unknown producer"}; " +
                     "this reader supports format $CURRENT_STORAGE_FORMAT")
         }
-        if ((attributes[STORAGE_FORMAT] == "2") != hasParallel) {
-            throw GraphIntegrityException("$origin: storage format and $PARALLEL_FILE disagree")
+        if (raw != GraphSections.format(names)) {
+            throw GraphIntegrityException("$origin: storage format $raw disagrees with graph entries")
         }
     }
 
@@ -160,13 +198,18 @@ object GraphManifest {
      * null for a legacy directory.
      */
     fun checkSizes(dir: Path): Manifest? {
-        val manifest = read(dir) ?: return null
+        val manifest = read(dir)
+        GraphSections.checkFiles(dir, manifest)
+        if (manifest == null) return null
         for ((name, entry) in manifest.entries) {
             val path = dir.resolve(name)
             if (!Files.isRegularFile(path)) throw GraphIntegrityException("$path: listed in $FILE_NAME but missing")
             val size = Files.size(path)
             if (size != entry.size) {
                 throw GraphIntegrityException("$path: $size bytes, but $FILE_NAME lists ${entry.size}; the graph was modified or cut short")
+            }
+            checkGraphIntegrity(!name.startsWith(GraphSections.EXTENSION) || describe(path) == entry) {
+                "$path: extension digest mismatch"
             }
         }
         return manifest
@@ -175,14 +218,14 @@ object GraphManifest {
     /** Hashes every listed file and returns one message per file that does not match; empty when the graph is intact. */
     fun verify(dir: Path): List<String> {
         val manifest = try {
-            read(dir)
+            read(dir).also { GraphSections.checkFiles(dir, it) }
         } catch (damaged: GraphIntegrityException) {
             return listOf(damaged.message.orEmpty())
         }
         return manifest?.entries?.mapNotNull { (name, entry) ->
             val path = dir.resolve(name)
             when {
-                !Files.isRegularFile(path) -> "$name: missing"
+                !Files.isRegularFile(path, NOFOLLOW_LINKS) -> "$name: missing"
                 else -> {
                     val actual = describe(path)
                     if (actual == entry) null else "$name: expected ${entry.size} bytes sha256 ${entry.sha256}, " +
@@ -212,7 +255,7 @@ object GraphManifest {
     internal fun describe(path: Path, limit: Long = Long.MAX_VALUE): Entry {
         val digest = MessageDigest.getInstance("SHA-256")
         var size = 0L
-        Files.newInputStream(path).use { input ->
+        Files.newInputStream(path, NOFOLLOW_LINKS).use { input ->
             val buffer = ByteArray(READ_BUFFER_BYTES)
             while (size < limit) {
                 val read = input.read(buffer, 0, minOf(limit - size, buffer.size.toLong()).toInt())

@@ -47,7 +47,7 @@ internal fun loadEagerGraph(dir: Path, manifest: GraphManifest.Manifest?): Graph
 
     val cumulativeOutdeg = loadCumulativeOutdeg(dir, forward)
     // The generation this load reads: the transpose is derived from it, whatever the directory holds when it is first asked for.
-    val identity = GraphManifest.identity(dir)
+    val identity = manifest?.digest
     val backward = lazy { loadBackwardGraph(dir, forward, identity) }
 
     // Not a required file (graph-files.txt): a writer with no branch comparison to record writes none, as the importer of
@@ -89,6 +89,7 @@ internal fun loadEagerGraph(dir: Path, manifest: GraphManifest.Manifest?): Graph
             lazy { DeclaredTypeStore.load(dir, stringTable) },
             evidence.evidence)
             .also { it.evidenceBinding = evidence::binding })
+        .also { graph -> graph.savedOrigin = manifest?.let { SavedGraphOrigin(dir, it) } }
 }
 
 @Suppress("TooGenericExceptionCaught")
@@ -97,7 +98,7 @@ internal fun loadMappedGraph(
     prepareCallSiteStringIndex: Boolean,
     persistentCallSiteStringIndex: Boolean,
     closedMappings: ClosedGraphMappings = ClosedGraphMappings.process,
-    manifest: GraphManifest.Manifest? = GraphManifest.read(dir)
+    manifest: GraphManifest.Manifest? = GraphManifest.checkSizes(dir)
 ): Graph {
     require(Files.isDirectory(dir)) { graphNotDirectoryMessage(dir) }
 
@@ -123,7 +124,7 @@ internal fun loadMappedGraph(
     val methodCount = joinGraphLoad(methodCountFuture)
     val comparisonLookup = joinGraphLoad(comparisonFuture)
     // The generation this load reads: the transpose is derived from it, whatever the directory holds when it is first asked for.
-    val identity = GraphManifest.identity(dir)
+    val identity = manifest?.digest
     val backward = lazy { loadBackwardGraph(dir, forward, identity) }
     val cumulativeOutdeg = loadCumulativeOutdeg(dir, forward)
     // Pin format-4 metadata to this generation without decoding methods, annotations or facts at startup.
@@ -181,6 +182,7 @@ internal fun loadMappedGraph(
         graph.close()
         throw error
     }
+    graph.savedOrigin = manifest?.let { SavedGraphOrigin(dir, it) }
     return graph
 }
 

@@ -59,9 +59,59 @@ rewritten in place. `GraphStore.save` writes the whole directory into a sibling 
 directory and swaps it in, so no file of an earlier graph survives beside a new one. A
 target that cannot be renamed (a mount point) is refused and keeps its graph: emptying it
 and moving files in one by one would delete the earlier graph first, and a directory left
-half way would have no manifest and read as a legacy graph. A new
-persisted file therefore needs no deletion list, only its writer, its readers, and a name
-in `OPTIONAL_ENTRIES` (`graphite-storage`'s list of graph file names).
+half way would have no manifest and read as a legacy graph.
+
+### Independently versioned sections
+
+A section is a named file in the same sealed inventory. The name identifies its
+type. The entry gives its length and SHA-256. The byte range begins at zero for a
+directory file and at the validated, page-aligned ZIP payload offset for a packed
+graph. No second copy of the bytes or offsets is needed. A declaration precedes
+the entry list, for example
+
+```text
+@storage-format 3
+@section.graph.metadata required 1
+@section.graph.nodedata required 1
+@section.graph.ext.source-spans optional 2
+```
+
+The last number is the local codec version. For native sections, codec 1 delegates
+to the existing file header. Node and metadata records keep their own v3 or v4
+encoding and can be mapped in place. A graph with parallel relations also declares
+`@section.graph.parallel required 1`. Never encode information needed for correct
+queries as an optional hint.
+
+| Graph | New readers | Earlier readers |
+|---|---|---|
+| Legacy directory or archive without section declarations | Existing record readers, including v3 and v4 | Unchanged, subject to their own file versions |
+| New native files only | Manifest format 1, or 2 with parallel relationships | Readers of those formats ignore the extra attributes |
+| One or more extensions | Manifest format 3 for all such graphs, independent of the number of extensions and their versions | Format 1/2 readers reject the graph before they can discard unfamiliar data |
+| Unknown required section, missing declaration or unsupported native codec | Refuse before use | Older readers must never receive a new required feature under a legacy format |
+
+Use `graph.ext.<id>` for an independent payload. IDs match `[a-z][a-z0-9-]{0,62}`.
+Versions are decimal integers from 1 to 2147483647 without leading zeros. Add or
+revise an optional payload by changing its own declaration. No edit to the global
+format, core record schema or ZIP allowlist is needed. The one-time format 3
+boundary protects readers that predate section negotiation. A future required
+feature needs a decoder and a capability check in both readers. A fundamental
+change to the envelope itself could still need a new format.
+
+On the JVM, pass `GraphExtension` streams to `GraphStore.saveWithExtensions`.
+Use `GraphManifest.readExtension(dir, id)` for an in-memory copy. Rust writers put
+the files in a staging directory and pass a map of full names to versions to
+`GraphManifest::write_dir_with_extensions`. Import `manifest::GraphSections` and
+call `source.optional_section(id)` for a checked, mapped slice. Check the returned
+version before using the data. Missing data is distinct from an empty payload.
+
+Both loaders check extension digests even when full verification is disabled.
+An unsealed extension, linked extension, inconsistent inventory or failed digest
+prevents use. Packing and unpacking preserve the original bytes. Saving a loaded
+graph on the JVM preserves its opaque sections or refuses the operation if their
+source changed. Rebuilding a different graph in place does not authorize deleting
+unknown data. Use a fresh output for such a rebuild.
+
+### Derived indexes
 
 The following query-index and backward-adjacency behavior describes the JVM reader.
 The Rust reader builds forward/backward CSR in memory, does not use `backward.*` or
@@ -879,6 +929,6 @@ they spell out (`NodeRecordSchemaTest`, `node_schema_tests.rs`), so the generate
 the schema line itself are checked rather than trusted. A field a node carries that the record
 leaves to a sidecar is a `carried` line: the build spill keeps it, and `graph.nodedata`'s
 reader takes it from the expression its `sidecar` binding names.
-A change of layout is a change of storage format: bump
-`NodeSerializer.FORMAT_VERSION` and the version the Rust reader accepts, and keep reading the
-earlier one.
+If the bytes of the node record itself must change, update the node-specific
+`NodeSerializer.FORMAT_VERSION` and the supported node versions in Rust. Keep reading
+earlier records. For independent additions, use the section mechanism above.

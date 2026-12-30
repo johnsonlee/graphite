@@ -572,6 +572,21 @@ object GraphStore {
         saveSealed(graph, dir, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION)
 
     /**
+     * Publish optional, opaque sections alongside the graph. Ids must be unique, including those already present on
+     * a loaded graph. All saves retain existing extensions with their sealed bytes and versions. Keep the source
+     * directory available until the save completes. Missing or changed bytes abort the save before publication.
+     */
+    fun saveWithExtensions(
+        graph: Graph,
+        dir: Path,
+        extensions: Iterable<GraphExtension>,
+        compressionThreads: Int = 2,
+        prepareCallSiteStringIndex: Boolean = false
+    ) = saveSealed(
+        graph, dir, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION, SaveMetadata(extensions = extensions)
+    )
+
+    /**
      * As [save], for a graph imported from a Graph IR stream whose header is [importedFrom]: what the header records
      * portably ([ImportSource.portable]) goes into the graph's sealed manifest as [GraphManifest.IMPORT_HEADER], beside the
      * producer, which stays this writer. The saved graph then says which frontend produced what it holds, in which language
@@ -579,7 +594,9 @@ object GraphStore {
      */
     fun save(graph: Graph, dir: Path, compressionThreads: Int = 2, prepareCallSiteStringIndex: Boolean, importedFrom: Header) {
         val portable = Base64.getEncoder().encodeToString(ImportSource.portable(importedFrom).toByteArray())
-        saveSealed(graph, dir, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION, portable)
+        saveSealed(
+            graph, dir, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION, SaveMetadata(importHeader = portable)
+        )
     }
 
     /** The frontend owns the format of its fold reports, including older reports written outside the graph seal. */
@@ -592,7 +609,7 @@ object GraphStore {
     fun saveBuild(graph: Graph, dir: Path, reports: FoldReports) =
         saveSealed(
             graph, dir, compressionThreads = 2, prepareCallSiteStringIndex = true, CURRENT_DECLARED_TYPE_VERSION,
-            reports = reports
+            SaveMetadata(reports = reports)
         )
 
     /** Explicit compatibility fixture path; ordinary saves always choose the current representation. */
@@ -602,6 +619,12 @@ object GraphStore {
     internal fun saveLegacyDeclaredTypesV4(graph: Graph, dir: Path, compressionThreads: Int = 2) =
         saveSealed(graph, dir, compressionThreads, prepareCallSiteStringIndex = false, STRUCTURAL_DECLARED_TYPE_VERSION)
 
+    private class SaveMetadata(
+        val importHeader: String? = null,
+        val reports: FoldReports? = null,
+        val extensions: Iterable<GraphExtension> = emptyList()
+    )
+
     /** Writes the graph into a staging directory, seals it with its manifest, and only then puts it in [dir]'s place. */
     private fun saveSealed(
         graph: Graph,
@@ -609,25 +632,19 @@ object GraphStore {
         compressionThreads: Int,
         prepareCallSiteStringIndex: Boolean,
         declaredTypeVersion: Int,
-        importHeader: String? = null,
-        reports: FoldReports? = null
+        metadata: SaveMetadata = SaveMetadata()
     ) {
         val factInventory = checkedFactInventory(graph)
         // What this save was given, else what the graph carries from the directory it was loaded from: an imported graph saved
         // again still says what it was imported from. A graph that was not imported has nothing to say.
-        val header = importHeader ?: (graph as? ImportSourceCarrier)?.importHeader
-        val attributes = if (header == null) emptyMap() else mapOf(GraphManifest.IMPORT_HEADER to header)
-        GraphDirectoryPublication.publish(dir, reports) { stage ->
+        val source = (graph as? GraphManifestCarrier)?.savedOrigin
+        val attributes = linkedMapOf<String, String>()
+        (metadata.importHeader ?: source?.importHeader)?.let { attributes[GraphManifest.IMPORT_HEADER] = it }
+        GraphDirectoryPublication.publish(dir, metadata.reports) { stage ->
             saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, declaredTypeVersion, factInventory)
-            reports?.current?.let { Files.writeString(stage.resolve(GraphDirectoryContents.FOLD_REPORT), it) }
-            GraphManifest.write(stage, attributes)
+            metadata.reports?.current?.let { Files.writeString(stage.resolve(GraphDirectoryContents.FOLD_REPORT), it) }
+            GraphSections.write(stage, attributes, source, metadata.extensions)
         }
-    }
-
-    /** Hands [graph] what its directory's manifest says of the stream it was imported from, from the manifest the load read. */
-    private fun carrying(graph: Graph, manifest: GraphManifest.Manifest?): Graph {
-        (graph as? ImportSourceCarrier)?.importHeader = manifest?.attributes?.get(GraphManifest.IMPORT_HEADER)
-        return graph
     }
 
     /**
@@ -652,7 +669,7 @@ object GraphStore {
 
     /**
      * Hashes every file the graph's manifest lists and returns one message per file that is missing or does not match; an empty list
-     * means the graph on disk is the graph that was saved. A load checks only sizes; this reads every byte.
+     * means the graph on disk is the graph that was saved. This reads every byte, including native files checked only by size on load.
      */
     fun verify(dir: Path): List<String> = GraphManifest.verify(dir)
 
@@ -669,18 +686,18 @@ object GraphStore {
         require(Files.isDirectory(dir)) { graphNotDirectoryMessage(dir) }
         val manifest = GraphManifest.checkSizes(dir)
         return when (mode) {
-            LoadMode.EAGER -> carrying(loadEagerGraph(dir, manifest), manifest)
+            LoadMode.EAGER -> loadEagerGraph(dir, manifest)
             LoadMode.MAPPED -> {
                 ensureGraphNodeIndex(dir)
-                loadMapped(dir)
+                loadMapped(dir, manifest)
             }
             LoadMode.AUTO -> {
                 val (_, nodeCount) = readGraphNodeDataHeader(dir)
                 if (nodeCount < MAPPED_THRESHOLD) {
-                    carrying(loadEagerGraph(dir, manifest), manifest)
+                    loadEagerGraph(dir, manifest)
                 } else {
                     ensureGraphNodeIndex(dir)
-                    loadMapped(dir)
+                    loadMapped(dir, manifest)
                 }
             }
         }
@@ -707,16 +724,14 @@ object GraphStore {
      * not retain their memory. Set `graphite.webgraph.prepareCallSiteStringIndexOnLoad=true` to prepare before this method returns, or
      * `false` to disable persisted restore while retaining the in-memory lazy-build fallback.
      */
-    fun loadMapped(dir: Path): Graph {
-        val manifest = GraphManifest.checkSizes(dir)
-        return carrying(
-            loadMappedGraph(
-                dir,
-                prepareCallSiteStringIndex = mappedCallSiteStringIndexPreparationEnabled(),
-                persistentCallSiteStringIndex = mappedCallSiteStringIndexPersistenceEnabled(),
-                manifest = manifest),
-            manifest)
-    }
+    fun loadMapped(dir: Path): Graph = loadMapped(dir, GraphManifest.checkSizes(dir))
+
+    private fun loadMapped(dir: Path, manifest: GraphManifest.Manifest?): Graph =
+        loadMappedGraph(
+            dir,
+            prepareCallSiteStringIndex = mappedCallSiteStringIndexPreparationEnabled(),
+            persistentCallSiteStringIndex = mappedCallSiteStringIndexPersistenceEnabled(),
+            manifest = manifest)
 
     /**
      * Flat sorted adjacency: targets[offsets[node]..offsets[node+1]] are the sorted, deduplicated successors of node. Zero per-node

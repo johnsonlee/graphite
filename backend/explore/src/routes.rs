@@ -4001,10 +4001,11 @@ mod tests {
             body["cypher"]["pagination"]["maxLimit"],
             MAX_CYPHER_ROW_LIMIT
         );
-        assert_eq!(body["storageFormat"], 2);
+        assert_eq!(body["storageFormat"], 3);
         let graph = &body["graphs"][0];
         assert_eq!(graph["id"], "g");
         assert_eq!(graph["sealed"], true);
+        assert_eq!(graph["storageFormat"], "1");
         assert!(graph["producer"]
             .as_str()
             .unwrap()

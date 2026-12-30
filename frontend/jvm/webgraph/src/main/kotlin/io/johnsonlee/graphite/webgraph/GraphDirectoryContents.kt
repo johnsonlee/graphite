@@ -9,11 +9,23 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
 
 /** An inventory of precisely the entries a save may displace. Never descend into arbitrary subdirectories. */
-internal class GraphDirectoryContents private constructor(private val entries: Map<String, Stamp>) {
+internal class GraphDirectoryContents private constructor(
+    private val entries: Map<String, Stamp>,
+    private val extensions: Map<String, GraphManifest.Section>
+) {
     private data class Stamp(val key: Any?, val size: Long, val modified: FileTime)
 
     fun requireUnchanged(dir: Path) {
         require(snapshot(dir) == entries) { "Refusing to replace $dir: contents changed during save" }
+    }
+
+    /** Unknown sections can be carried forward, never silently displaced by a different graph. */
+    fun requirePreserved(stage: Path) {
+        if (extensions.isEmpty()) return
+        val saved = requireNotNull(GraphManifest.read(stage))
+        for ((name, section) in extensions) {
+            require(saved.sections[name] == section) { "Refusing to discard or change graph extension $name" }
+        }
     }
 
     fun removeFrom(dir: Path) {
@@ -47,7 +59,7 @@ internal class GraphDirectoryContents private constructor(private val entries: M
 
         fun inspect(dir: Path, reports: GraphStore.FoldReports? = null): GraphDirectoryContents {
             val entries = snapshot(dir)
-            if (entries.size > 1) {
+            val extensions = if (entries.size > 1) {
                 require(entries.keys.containsAll(GraphManifest.REQUIRED_FILES)) { "Incomplete graph in $dir" }
                 try {
                     checkFormat(dir, entries, reports)
@@ -56,19 +68,27 @@ internal class GraphDirectoryContents private constructor(private val entries: M
                 } catch (failure: GraphIntegrityException) {
                     throw IllegalArgumentException("Invalid graph in $dir", failure)
                 }
-            }
-            return GraphDirectoryContents(entries)
+            } else emptyMap()
+            return GraphDirectoryContents(entries, extensions)
         }
 
-        private fun checkFormat(dir: Path, entries: Map<String, Stamp>, reports: GraphStore.FoldReports?) {
+        private fun checkFormat(
+            dir: Path,
+            entries: Map<String, Stamp>,
+            reports: GraphStore.FoldReports?
+        ): Map<String, GraphManifest.Section> {
             // Legacy directories have no seal. Check both versioned headers without loading or creating any index.
             require(readGraphNodeDataHeader(dir).second >= 0) { "Invalid node count in $dir" }
             DataInputStream(Files.newInputStream(dir.resolve(GraphStore.METADATA_FILE))).use {
                 NodeSerializer.readHeader(it, NodeSerializer.MAGIC_METADATA)
             }
             val manifest = GraphManifest.read(dir)
-            require(PARALLEL_FILE !in entries || manifest?.attributes?.get(GraphManifest.STORAGE_FORMAT) == "2") {
+            require(PARALLEL_FILE !in entries || manifest?.entries?.containsKey(PARALLEL_FILE) == true) {
                 "Unowned $PARALLEL_FILE"
+            }
+            val extensions = manifest?.sections.orEmpty().filterKeys { it.startsWith(GraphSections.EXTENSION) }
+            require(entries.keys.none { it.startsWith(GraphSections.EXTENSION) && it !in extensions }) {
+                "Unowned graph extension in $dir"
             }
             if (FOLD_REPORT in entries && manifest?.entries?.containsKey(FOLD_REPORT) != true) {
                 // Older CLI builds wrote the report after sealing. Only the producing frontend knows its schema.
@@ -85,11 +105,12 @@ internal class GraphDirectoryContents private constructor(private val entries: M
                 require(lines.firstOrNull() == GraphManifest.HEADER) { "Invalid container manifest in $dir" }
                 val names = lines.drop(1).filter(String::isNotBlank).map { line ->
                     val (name, entry) = GraphManifest.entry(line, CONTAINER)
-                    require(name in files && entries[name]?.size == entry.size) { "Invalid container entry $name" }
+                    require((name in files || name in extensions) && entries[name]?.size == entry.size) { "Invalid container entry $name" }
                     name
                 }
                 require(names.containsAll(GraphManifest.REQUIRED_FILES)) { "Incomplete container manifest in $dir" }
             }
+            return extensions
         }
 
         private fun checkSealed(dir: Path, entries: Map<String, Stamp>, manifest: GraphManifest.Manifest) {
@@ -97,7 +118,9 @@ internal class GraphDirectoryContents private constructor(private val entries: M
             require(derived.containsAll(extras)) { "Unlisted graph files in $dir: $extras" }
             checkDerived(dir, extras, manifest.digest)
             for ((name, entry) in manifest.entries) {
-                require(name in files && name in entries) { "Missing or unknown graph file: $name" }
+                require((name in files || name in manifest.sections) && name in entries) {
+                    "Missing or unknown graph file: $name"
+                }
                 val limit = if (name == GraphStore.BRANCH_DEFINITIONS_FILE) entry.size else Long.MAX_VALUE
                 require(GraphManifest.describe(dir.resolve(name), limit) == entry) { "Changed $name in $dir" }
                 if (entries.getValue(name).size != entry.size) {
@@ -129,7 +152,7 @@ internal class GraphDirectoryContents private constructor(private val entries: M
             Files.newDirectoryStream(dir).use { children ->
                 for (path in children) {
                     val name = path.fileName.toString()
-                    require(name in files || name == META) {
+                    require(name in files || name == META || name.startsWith(GraphSections.EXTENSION)) {
                         "Refusing to replace $dir: it holds files that are not part of a graph ($name)"
                     }
                     result[name] = stamp(path, directory = name == META)

@@ -25,6 +25,7 @@
 //! compression. Zip64 sizes and offsets are supported, since a node data entry of a
 //! large graph exceeds 4 GiB.
 
+use crate::manifest::{is_extension_file, GraphManifest, EXTENSION_PREFIX, FILE_NAME};
 use memmap2::Mmap;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -71,6 +72,8 @@ pub const OPTIONAL_ENTRIES: [&str; 21] = [
 ];
 
 pub fn is_known_graph_file(name: &str) -> bool {
+    // An extension belongs to a graph only through a validated graph.manifest.
+    // Its name alone must never authorize deleting it during a rebuild.
     REQUIRED_ENTRIES.contains(&name) || OPTIONAL_ENTRIES.contains(&name)
 }
 
@@ -188,6 +191,7 @@ pub struct Container {
     path: PathBuf,
     map: Arc<Mmap>,
     entries: BTreeMap<String, Entry>,
+    graph_manifest: Option<GraphManifest>,
 }
 
 fn u16_at(b: &[u8], at: usize) -> u16 {
@@ -234,12 +238,29 @@ fn zip64_extra(extra: &[u8], want: [bool; 3]) -> Result<[Option<u64>; 3], String
 
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
+        && name.len() <= u16::MAX as usize
         && !name.starts_with('/')
-        && !name.contains('\\')
-        && !name.contains('\0')
+        && !name.contains(['\\', '\0', '\n', '\r', ':'])
         && name
             .split('/')
             .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// The ZIP inventory cannot grant ownership of a section. The graph writer
+/// must explicitly declare and seal it, even when packing an explicit file list.
+fn check_extension(name: &str, sealed: Option<&GraphManifest>) -> Result<(), String> {
+    if name
+        .split('/')
+        .any(|part| part.starts_with(EXTENSION_PREFIX))
+    {
+        if !is_extension_file(name) {
+            return Err(format!("invalid extension file {name:?}"));
+        }
+        if !sealed.is_some_and(|m| m.entries.contains_key(name)) {
+            return Err(format!("{name} is not listed in {FILE_NAME}"));
+        }
+    }
+    Ok(())
 }
 
 impl Container {
@@ -250,10 +271,51 @@ impl Container {
         let map = unsafe { Mmap::map(&file) }.map_err(|e| ContainerError::Io(shown.clone(), e))?;
         let entries = Self::read_central_directory(&map)
             .map_err(|why| ContainerError::Format(shown.clone(), why))?;
-        Ok(Container {
+        let mut container = Container {
             path: path.to_path_buf(),
             map: Arc::new(map),
             entries,
+            graph_manifest: None,
+        };
+        let corrupt = |why| ContainerError::Corrupt(shown.clone(), why);
+        if let Some(bytes) = container.bytes(FILE_NAME) {
+            let sealed = GraphManifest::parse(&bytes).map_err(corrupt)?;
+            for (name, listed) in &sealed.entries {
+                match container.entry(name) {
+                    Some(actual) if actual.size == listed.size => {}
+                    Some(_) => {
+                        return Err(corrupt(format!("{name}: size differs from {FILE_NAME}")))
+                    }
+                    None => {
+                        return Err(corrupt(format!(
+                            "{name}: listed in {FILE_NAME} but missing"
+                        )))
+                    }
+                }
+            }
+            container.graph_manifest = Some(sealed);
+        }
+        for name in container.entries.keys() {
+            check_extension(name, container.graph_manifest()).map_err(corrupt)?;
+        }
+        Ok(container)
+    }
+
+    /// The writer's sealed graph inventory, distinct from the ZIP manifest.
+    pub fn graph_manifest(&self) -> Option<&GraphManifest> {
+        self.graph_manifest.as_ref()
+    }
+
+    /// Rebuilders check the node file's own version, independently of the
+    /// graph manifest version and the versions of any other sections.
+    pub fn has_supported_node_header(&self) -> bool {
+        use crate::io::{check_header, read_i32_at, MAGIC_NODEDATA};
+        self.bytes("graph.nodedata").is_some_and(|bytes| {
+            bytes.len() >= 8
+                && matches!(
+                    check_header(read_i32_at(&bytes, 0), MAGIC_NODEDATA),
+                    Some(1..=crate::node::NEWEST_NODE_FORMAT)
+                )
         })
     }
 
@@ -273,24 +335,27 @@ impl Container {
         let mut count = u16_at(b, eocd + 10) as u64;
         let mut cd_size = u32_at(b, eocd + 12) as u64;
         let mut cd_offset = u32_at(b, eocd + 16) as u64;
+        let mut directory_limit = eocd;
         if count == 0xffff || cd_size == 0xffff_ffff || cd_offset == 0xffff_ffff {
             let locator = eocd
                 .checked_sub(20)
                 .filter(|&at| u32_at(b, at) == SIG_EOCD64_LOCATOR)
                 .ok_or("zip64 archive without an end-of-central-directory locator")?;
-            let at = u64_at(b, locator + 8) as usize;
-            if at + 56 > b.len() || u32_at(b, at) != SIG_EOCD64 {
+            let at = usize::try_from(u64_at(b, locator + 8)).map_err(|_| "bad zip64 offset")?;
+            if at.checked_add(56).is_none_or(|end| end > locator) || u32_at(b, at) != SIG_EOCD64 {
                 return Err("bad zip64 end-of-central-directory record".into());
             }
+            directory_limit = at;
             count = u64_at(b, at + 32);
             cd_size = u64_at(b, at + 40);
             cd_offset = u64_at(b, at + 48);
         }
         let cd_end = cd_offset
             .checked_add(cd_size)
-            .filter(|&end| end <= eocd as u64)
+            .filter(|&end| end <= directory_limit as u64)
             .ok_or("central directory outside the file")?;
         let mut entries = BTreeMap::new();
+        let mut ranges = Vec::new();
         let mut pos = cd_offset as usize;
         for _ in 0..count {
             if pos + 46 > cd_end as usize || u32_at(b, pos) != SIG_CENTRAL {
@@ -332,21 +397,32 @@ impl Container {
                 .map_err(|why| format!("entry {name}: {why}"))?;
             let uncomp = z[0].unwrap_or(uncomp);
             let comp = z[1].unwrap_or(comp);
-            let local = z[2].unwrap_or(local) as usize;
+            let local = usize::try_from(z[2].unwrap_or(local))
+                .map_err(|_| format!("entry {name}: bad local header offset"))?;
             if comp != uncomp {
                 return Err(format!("entry {name}: stored sizes differ"));
             }
-            if local + 30 > b.len() || u32_at(b, local) != SIG_LOCAL {
+            if local
+                .checked_add(30)
+                .is_none_or(|end| end > cd_offset as usize)
+                || u32_at(b, local) != SIG_LOCAL
+            {
                 return Err(format!("entry {name}: bad local header"));
             }
-            let data = local + 30 + u16_at(b, local + 26) as usize + u16_at(b, local + 28) as usize;
-            if (data as u64)
-                .checked_add(uncomp)
-                .filter(|&end| end <= b.len() as u64)
-                .is_none()
+            let local_name = local + 30;
+            let extra = local_name + u16_at(b, local + 26) as usize;
+            if b.get(local_name..extra) != Some(name.as_bytes())
+                || u16_at(b, local + 6) & FLAG_ENCRYPTED != 0
+                || u16_at(b, local + 8) != method
             {
-                return Err(format!("entry {name}: data outside the file"));
+                return Err(format!("entry {name}: conflicting local header"));
             }
+            let data = extra + u16_at(b, local + 28) as usize;
+            let end = (data as u64)
+                .checked_add(uncomp)
+                .filter(|&end| end <= cd_offset)
+                .ok_or_else(|| format!("entry {name}: data outside the archive payload"))?;
+            ranges.push((local as u64, end));
             if entries
                 .insert(
                     name.clone(),
@@ -362,6 +438,13 @@ impl Container {
                 return Err(format!("duplicate entry {name}"));
             }
             pos = next;
+        }
+        if pos != cd_end as usize {
+            return Err("central directory entry count mismatch".into());
+        }
+        ranges.sort_unstable();
+        if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+            return Err("overlapping archive entries".into());
         }
         Ok(entries)
     }
@@ -419,11 +502,17 @@ impl Container {
             if !crc_ok {
                 failures.push(format!("{}: CRC-32 mismatch", entry.name));
             }
-            let sha_ok = match &manifest {
+            let sealed = self
+                .graph_manifest()
+                .and_then(|m| m.entries.get(&entry.name));
+            // One hash serves both the outer ZIP inventory and the graph seal.
+            let digest = (sealed.is_some() || (manifest.is_some() && entry.name != MANIFEST_NAME))
+                .then(|| hex(&Sha256::digest(&data[..])));
+            let mut sha_ok = match &manifest {
                 Some(m) if entry.name != MANIFEST_NAME => match m.entries.get(&entry.name) {
                     Some(listed) => {
-                        let digest = hex(&Sha256::digest(&data[..]));
-                        let ok = listed.size == entry.size && listed.sha256 == digest;
+                        let ok =
+                            listed.size == entry.size && digest.as_ref() == Some(&listed.sha256);
                         if !ok {
                             failures.push(format!("{}: differs from the manifest", entry.name));
                         }
@@ -436,6 +525,14 @@ impl Container {
                 },
                 _ => None,
             };
+            if let Some(listed) = sealed {
+                if digest.as_ref() != Some(&listed.sha256) {
+                    failures.push(format!("{}: differs from {FILE_NAME}", entry.name));
+                    sha_ok = Some(false);
+                } else if sha_ok.is_none() {
+                    sha_ok = Some(true);
+                }
+            }
             checks.push(EntryCheck {
                 name: entry.name.clone(),
                 size: entry.size,
@@ -485,8 +582,32 @@ impl Container {
     /// Write every entry back out as files under `dir` (created if needed).
     pub fn unpack(&self, dir: &Path) -> Result<usize, ContainerError> {
         let shown = self.shown();
+        // Never publish the contents of an extension-bearing archive if its
+        // writer's seal and the archive disagree, even when CRCs were updated.
+        if self.entries.keys().any(|name| is_extension_file(name)) {
+            let report = self.verify()?;
+            if !report.ok() {
+                return Err(ContainerError::Corrupt(shown, report.failures.join("; ")));
+            }
+        }
         std::fs::create_dir_all(dir)
             .map_err(|e| ContainerError::Io(dir.display().to_string(), e))?;
+        for item in
+            std::fs::read_dir(dir).map_err(|e| ContainerError::Io(dir.display().to_string(), e))?
+        {
+            let item = item.map_err(|e| ContainerError::Io(dir.display().to_string(), e))?;
+            if item
+                .file_name()
+                .to_string_lossy()
+                .starts_with(EXTENSION_PREFIX)
+            {
+                return Err(ContainerError::Format(
+                    item.path().display().to_string(),
+                    "refusing to unpack over an existing extension; choose a fresh directory"
+                        .into(),
+                ));
+            }
+        }
         for entry in self.entries.values() {
             let target = dir.join(&entry.name);
             if let Some(parent) = target.parent() {
@@ -542,13 +663,19 @@ impl Manifest {
             let size = size
                 .parse()
                 .map_err(|_| format!("malformed size in manifest line {line:?}"))?;
-            entries.insert(
-                name.to_string(),
-                ManifestEntry {
-                    size,
-                    sha256: sha256.to_string(),
-                },
-            );
+            if !valid_name(name)
+                || entries
+                    .insert(
+                        name.to_string(),
+                        ManifestEntry {
+                            size,
+                            sha256: sha256.to_string(),
+                        },
+                    )
+                    .is_some()
+            {
+                return Err(format!("invalid or duplicate manifest entry {name:?}"));
+            }
         }
         Ok(Manifest { entries })
     }
@@ -712,6 +839,17 @@ fn walk(dir: &Path) -> Result<Vec<(String, PathBuf)>, ContainerError> {
             let kind = entry
                 .file_type()
                 .map_err(|e| ContainerError::Io(shown.clone(), e))?;
+            if !kind.is_file()
+                && entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(EXTENSION_PREFIX)
+            {
+                return Err(ContainerError::Format(
+                    shown,
+                    format!("extension file {} is not a regular file", path.display()),
+                ));
+            }
             if kind.is_dir() {
                 visit(root, &path, out)?;
             } else if kind.is_file() {
@@ -988,6 +1126,30 @@ fn pack_files_unchecked(
                 format!("duplicate entry {name}"),
             ));
         }
+        if name == FILE_NAME || name.starts_with(EXTENSION_PREFIX) {
+            let metadata = path
+                .symlink_metadata()
+                .map_err(|e| ContainerError::Io(path.display().to_string(), e))?;
+            if !metadata.is_file() {
+                return Err(ContainerError::Format(
+                    shown,
+                    format!("{name} is not a regular file"),
+                ));
+            }
+        }
+    }
+    let sealed = files
+        .iter()
+        .find(|(name, _)| name == FILE_NAME)
+        .map(|(_, path)| {
+            let bytes = std::fs::read(path)
+                .map_err(|e| ContainerError::Io(path.display().to_string(), e))?;
+            GraphManifest::parse(&bytes).map_err(|e| ContainerError::Corrupt(shown.clone(), e))
+        })
+        .transpose()?;
+    for (name, _) in files {
+        check_extension(name, sealed.as_ref())
+            .map_err(|e| ContainerError::Corrupt(shown.clone(), e))?;
     }
     let out_abs = std::fs::canonicalize(out.parent().unwrap_or(Path::new(".")))
         .ok()
@@ -1021,14 +1183,13 @@ fn pack_files_unchecked(
     // A directory a writer sealed packs only as the files it sealed: the digests pack has
     // just computed must be the ones the writer recorded, so a file changed or cut short
     // after the save never reaches a container that then verifies as intact.
-    if let Some((_, sealed)) = files
-        .iter()
-        .find(|(name, _)| name == crate::manifest::FILE_NAME)
-    {
-        let bytes = std::fs::read(sealed)
-            .map_err(|e| ContainerError::Io(sealed.display().to_string(), e))?;
-        let sealed = crate::manifest::GraphManifest::parse(&bytes)
-            .map_err(|e| ContainerError::Corrupt(shown.clone(), e))?;
+    if let Some(sealed) = sealed {
+        if manifest.entries[FILE_NAME].sha256 != sealed.digest {
+            return Err(ContainerError::Corrupt(
+                shown,
+                format!("{FILE_NAME} changed while packing"),
+            ));
+        }
         for (name, listed) in &sealed.entries {
             match manifest.entries.get(name) {
                 Some(found) if found.size == listed.size && found.sha256 == listed.sha256 => {}
@@ -1086,6 +1247,8 @@ fn pack_files_unchecked(
                     let mut f = File::open(path)
                         .map_err(|e| ContainerError::Io(path.display().to_string(), e))?;
                     let mut copied = 0u64;
+                    let mut section_hash =
+                        (p.name == FILE_NAME || is_extension_file(&p.name)).then(Sha256::new);
                     loop {
                         let n = f
                             .read(&mut buf)
@@ -1094,9 +1257,16 @@ fn pack_files_unchecked(
                             break;
                         }
                         w.put(&buf[..n]).map_err(io)?;
+                        if let Some(hash) = &mut section_hash {
+                            hash.update(&buf[..n]);
+                        }
                         copied += n as u64;
                     }
-                    if copied != p.size {
+                    if copied != p.size
+                        || section_hash.is_some_and(|hash| {
+                            hex(&hash.finalize()) != manifest.entries[&p.name].sha256
+                        })
+                    {
                         return Err(ContainerError::Format(
                             path.display().to_string(),
                             "file changed while being packed".into(),
@@ -1152,10 +1322,14 @@ fn pack_files_unchecked(
 }
 
 #[cfg(test)]
+#[path = "container_section_tests.rs"]
+mod section_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn tempdir(name: &str) -> PathBuf {
+    pub(super) fn tempdir(name: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("graphite-container-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

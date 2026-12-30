@@ -62,14 +62,16 @@ impl Publication {
         }
         let verify = || -> Result<String, String> {
             let container = graphite_storage::Container::open(output).map_err(|e| e.to_string())?;
-            use graphite_storage::io::{check_header, read_i32_at, MAGIC_NODEDATA};
-            if !container.bytes("graph.nodedata").is_some_and(|bytes| {
-                bytes.len() >= 8
-                    && matches!(
-                        check_header(read_i32_at(&bytes, 0), MAGIC_NODEDATA),
-                        Some(1..=3)
-                    )
-            }) {
+            if let Some(extension) = container
+                .entries()
+                .find(|entry| graphite_storage::manifest::is_extension_file(&entry.name))
+            {
+                return Err(format!(
+                    "rebuilding would discard {}; choose a new output",
+                    extension.name
+                ));
+            }
+            if !container.has_supported_node_header() {
                 return Err("missing or unsupported Graphite node-data header".into());
             }
             let report = container.verify().map_err(|e| e.to_string())?;
@@ -270,6 +272,62 @@ mod tests {
         graphite_storage::interchange::import_json(input.to_string().as_bytes(), &stage.graph())
             .unwrap();
         stage
+    }
+
+    #[test]
+    fn packed_rebuild_accepts_real_v4_nodes_but_not_opaque_sections_or_bad_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("v4.graphite");
+        let src = dir.path().join("source");
+        graphite_storage::interchange::import_json(
+            br#"{"version":1,"methods":[],"nodes":[{"id":0,"kind":"ClassConstant","value":"[I"}],"edges":[]}"#.as_slice(),
+            &src,
+        ).unwrap();
+        graphite_storage::container::pack(&src, &output).unwrap();
+        assert_eq!(
+            graphite_storage::Graph::load(&output)
+                .unwrap()
+                .node_version(),
+            4
+        );
+        let rebuild =
+            || stage_value(&output, "next").pack(&output, Publication::inspect(&output).unwrap());
+        rebuild().unwrap();
+        assert_eq!(
+            graphite_storage::Graph::load(&output)
+                .unwrap()
+                .node_version(),
+            3
+        );
+
+        let refuse = |reason| {
+            let digest = graphite_storage::container::digest_path(&output);
+            graphite_storage::container::pack(&src, &output).unwrap();
+            let original = std::fs::read(&output).unwrap();
+            let original_digest = std::fs::read(&digest).unwrap();
+            let error = rebuild().unwrap_err();
+            assert!(error.contains(reason), "{error}");
+            assert_eq!(std::fs::read(&output).unwrap(), original);
+            assert_eq!(std::fs::read(&digest).unwrap(), original_digest);
+        };
+        use graphite_storage::manifest::GraphManifest;
+        let name = "graph.ext.vendor";
+        std::fs::write(src.join(name), b"keep").unwrap();
+        GraphManifest::write_dir_with_extensions(&src, &[(name.to_string(), 4)].into()).unwrap();
+        refuse("rebuilding would discard graph.ext.vendor");
+        std::fs::remove_file(src.join(name)).unwrap();
+
+        let path = src.join("graph.nodedata");
+        for header in [
+            b"GRN\x04".as_slice(),
+            b"GRN\x00\0\0\0\0",
+            b"GRN\x05\0\0\0\0",
+            b"GRM\x04\0\0\0\0",
+        ] {
+            std::fs::write(&path, header).unwrap();
+            GraphManifest::write_dir(&src).unwrap();
+            refuse("unsupported Graphite node-data header");
+        }
     }
 
     #[test]

@@ -46,6 +46,19 @@ impl DirectoryPublication {
         }
         let snapshot = Snapshot::read(path)
             .map_err(|e| format!("refusing to replace {}: {e}", path.display()))?;
+        // A valid seal grants read access to an opaque section. Rebuilding
+        // cannot safely regenerate it or copy it onto a different graph.
+        if let Some(name) = snapshot
+            .files
+            .keys()
+            .filter_map(|p| p.to_str())
+            .find(|name| graphite_storage::manifest::is_extension_file(name))
+        {
+            return Err(format!(
+                "refusing to replace {}: rebuilding would discard {name}; choose a new output",
+                path.display()
+            ));
+        }
         snapshot
             .directory
             .as_file()
@@ -349,6 +362,32 @@ mod tests {
             .unwrap_err()
             .contains("output changed"));
         assert_eq!(fs::read(&file).unwrap(), bytes);
+    }
+
+    #[test]
+    fn rebuilding_does_not_own_an_opaque_extension_even_when_sealed() {
+        let root = tempfile::tempdir().unwrap();
+        let out = root.path().join("graph");
+        create(&out, "old");
+        let name = "graph.ext.vendor";
+        let extension = out.join(name);
+        fs::write(&extension, b"keep").unwrap();
+        // Matching the reserved prefix alone cannot authorize deletion.
+        assert!(DirectoryPublication::inspect(&out)
+            .unwrap_err()
+            .contains("unrelated"));
+        graphite_storage::manifest::GraphManifest::write_dir_with_extensions(
+            &out,
+            &[(name.to_string(), 2)].into(),
+        )
+        .unwrap();
+        assert_eq!(value(&out), "old");
+        assert!(DirectoryPublication::inspect(&out)
+            .unwrap_err()
+            .contains("rebuilding would discard graph.ext.vendor"));
+        fs::remove_file(out.join(graphite_storage::manifest::FILE_NAME)).unwrap();
+        assert!(DirectoryPublication::inspect(&out).is_err());
+        assert_eq!(fs::read(extension).unwrap(), b"keep");
     }
 
     #[test]
