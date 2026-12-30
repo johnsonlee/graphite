@@ -31002,3 +31002,56 @@ and query peak RSS fell 147.703 / 128.641 MiB in table order.
 V4 skew p95 rose 0.646 ms and zero-hit p95 rose 0.035 ms. V3 load
 CPU rose 0.017 s. No stability failure observed. These single
 daily arms cannot establish repeatability or performance acceptance.
+
+### Attempt392 — share a fixed deadline without a mutex (2026-12-31)
+
+**Evidence.** On 9ae5f33b, warmup CPU rose 222.855 → 258.547 and
+214.904 → 267.699 ms from original v4 to field resaves. With the
+same writer, plain → extended averaged 278.875 → 262.416 ms.
+The first pass and following idle interval varied together. On a
+separate trace, all 13,797 responses matched. Sixteen existing
+workers used 54.08 / 69.91 / 63.60 ms of kernel CPU during warmup
+on original, plain and extended graphs. The two warm passes overlap.
+No pool CPU was visible during the exclusive tail of the second.
+This does not attribute the difference to the field or to idle time.
+
+**Hypothesis.** All three real layouts yielded the same 84 dispatch
+records. On each, both a cached traversal count and a relationship
+histogram took 18,951 deadline locks across 16 workers and 64 graphs.
+Only the constructors set the deadline before sharing the token.
+Read that immutable instant directly. Preserve polling, parallelism,
+the timeout value and first-reason atomics, parent checks and work
+charges. Keep the immediate timeout fallback on overflow.
+
+**Correctness.** Patch b2533324 on 9ae5f33b, native CLI e129f7d43fc0.
+The same 11 maintenance tests passed before and after, including
+eight workers observing expiration or a prior cancellation, parent
+precedence, shared budget and overflow. All 543 module tests, the
+84-case dispatch comparison, both mixed oracles, 15 interop checks,
+formatting and strict lint passed.
+
+**Daily screen.** The same 64 real Android, Hive, Kotlin and Tika
+shards per request. Original v4, plain resaves, extended resaves,
+then legacy v3. Main controller e5ac88c0, AC, pre-read inputs and
+fresh processes. All 292 smoke and 18,396 measured responses passed
+typed checks. Each of 73 cases ran once cold, twice warm, 20 times
+at four clients and 40 isolated. Nearest ranks through full body
+consumption. No observed instability. Build and save are unchanged.
+
+| Metric | Original v4 | Plain | Extended | Legacy v3 |
+|---|---:|---:|---:|---:|
+| Ready / through first pass ms | 1416.155 / 1713.474 | 1399.171 / 1637.072 | 1429.844 / 1621.018 | 5766.786 / 6067.707 |
+| Load CPU s / peak MiB | 3.427 / 1195.734 | 3.422 / 1207.203 | 3.468 / 1204.922 | 11.908 / 3810.734 |
+| First / warm CPU ms | 832.126 / 203.624 | 684.358 / 219.168 | 677.605 / 175.281 | 850.858 / 197.189 |
+| Warm kernel CPU ms | 39.611 | 45.144 | 30.271 | 38.819 |
+| Pressure CPU s / wall ms | 1.775 / 628.901 | 1.778 / 626.911 | 1.790 / 625.696 | 1.791 / 626.979 |
+| Traversal count pressure p50 / p95 ms | 1.032 / 1.125 | 1.033 / 1.343 | 1.074 / 1.152 | 0.979 / 1.049 |
+| Relationship histogram pressure p50 / p95 ms | 1.371 / 1.438 | 1.366 / 1.494 | 1.394 / 1.469 | 1.286 / 1.437 |
+| Query CPU s / peak MiB | 9.244 / 2505.594 | 9.141 / 2074.516 | 9.119 / 2074.578 | 17.802 / 4996.734 |
+
+**Decision.** Retain for matched verification. Compared with prior
+9ae5f33b arm means, warmup CPU fell 15.256 / 59.707 / 87.842 /
+25.884 ms. Pressure CPU fell 378–398 ms and both targeted ranks
+fell on every input. V3 ready CPU rose 148.902 ms, plain query
+peak rose 7.633 MiB and dense caller class p95 on extended rose
+0.285 ms. These daily comparisons cannot establish acceptance.
