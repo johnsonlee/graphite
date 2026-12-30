@@ -408,24 +408,60 @@ impl crate::fields::GraphFields for Graph {
 impl Graph {
     /// Load a graph from its directory or from a `.graphite` container file.
     pub fn load(path: &Path) -> Result<Graph, GraphError> {
-        let dir = path.to_path_buf();
         let src = GraphSource::open(path)?;
+        Self::decode(&src, Self::check_source(&src)?)
+    }
+
+    /// Finish both decoding and content identification before the server
+    /// publishes this generation. As in the registry, failure to fingerprint
+    /// an otherwise valid directory leaves just that diagnostic unavailable.
+    pub fn load_with_fingerprint(path: &Path) -> Result<(Graph, Option<String>), GraphError> {
+        let src = GraphSource::open(path)?;
+        let manifest = Self::check_source(&src)?;
+        let decode = || Self::decode(&src, manifest);
+        let identify = || match &src {
+            GraphSource::Dir(dir) => crate::container::fingerprint_of(dir).ok(),
+            GraphSource::Container(c) => Some(c.fingerprint().unwrap_or_else(|| c.file_sha256())),
+        };
+        if src.is_container() || rayon::current_num_threads() == 1 {
+            return Ok((decode()?, identify()));
+        }
+        // Keep the decoder on its original thread. The two hash lanes use the
+        // existing pool and never hold the registry lock. Even an error joins
+        // both lanes before returning to the caller.
+        let mut fingerprint = None;
+        let graph = rayon::in_place_scope(|scope| {
+            scope.spawn(|_| fingerprint = identify());
+            decode()
+        })?;
+        Ok((graph, fingerprint))
+    }
+
+    fn check_source(
+        src: &GraphSource,
+    ) -> Result<Option<crate::manifest::GraphManifest>, GraphError> {
         // Before anything is decoded: a file the manifest lists at another size is not the
         // file that was saved, and decoding it would answer from the wrong bytes.
-        let manifest = crate::manifest::check_sizes(&src).map_err(GraphError::Integrity)?;
+        let manifest = crate::manifest::check_sizes(src).map_err(GraphError::Integrity)?;
         // Same-size damage needs every byte hashed: opt in where startup time allows it.
         if crate::manifest::verify_on_load() {
-            let failures = crate::manifest::verify(&src).map_err(GraphError::Integrity)?;
+            let failures = crate::manifest::verify(src).map_err(GraphError::Integrity)?;
             if !failures.is_empty() {
                 return Err(GraphError::Integrity(failures.join("; ")));
             }
         }
+        Ok(manifest)
+    }
+
+    fn decode(
+        src: &GraphSource,
+        manifest: Option<crate::manifest::GraphManifest>,
+    ) -> Result<Graph, GraphError> {
+        let dir = src.location().to_path_buf();
         let io = |(path, e)| GraphError::Io(path, e);
         // Parallel-ish: strings and bvgraph are the heavy ones.
-        let (strings, bv) = rayon::join(
-            || StringTable::load(&src),
-            || BvGraph::load(&src, "forward"),
-        );
+        let (strings, bv) =
+            rayon::join(|| StringTable::load(src), || BvGraph::load(src, "forward"));
         let strings = strings?;
         let bv = bv?;
 
@@ -525,7 +561,7 @@ impl Graph {
             .flatten()
             .and_then(|b| <[u8; 32]>::try_from(&b[..]).ok());
         let call_site_index = crate::callsite_index::CallSiteStringIndex::load_from(
-            &src,
+            src,
             strings.len(),
             content_identity.as_ref(),
         )
@@ -549,8 +585,8 @@ impl Graph {
         // rewritten table, or copied under another graph with the same table and other node ids,
         // names a digest the directory no longer has, and is read as absent, as the ordinal
         // sidecar is. Its own trailing digest refuses a parsable bit flip.
-        let types_digest = crate::types::DeclaredTypes::bound_digest(&src)?;
-        let layout_digest = crate::types::DeclaredTypes::node_layout_binding(&src)?;
+        let types_digest = crate::types::DeclaredTypes::bound_digest(src)?;
+        let layout_digest = crate::types::DeclaredTypes::node_layout_binding(src)?;
         let declared_keys = match (types_digest, layout_digest) {
             (Some(types), Some(layout)) => src
                 .bytes("graph.declared-keys")
@@ -589,7 +625,7 @@ impl Graph {
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
             completeness: std::sync::OnceLock::new(),
-            completeness_source: crate::completeness::bind(&src),
+            completeness_source: crate::completeness::bind(src),
             manifest,
             fields,
         };

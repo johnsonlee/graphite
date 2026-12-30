@@ -166,3 +166,39 @@ fn rebuilding_a_missing_index_stops_at_the_end_of_the_native_records() {
         assert!(reason.contains("invalid CallSite 3"), "{reason}");
     }
 }
+
+#[test]
+fn serving_identifies_the_loaded_graph_before_it_is_published() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("new");
+    let archive = root.path().join("packed.graphite");
+    write_fields(&dir);
+    container::pack(&dir, &archive).unwrap();
+    let original = container::fingerprint_of(&dir).unwrap();
+    for source in [&dir, &archive] {
+        let (graph, digest) = Graph::load_with_fingerprint(source).unwrap();
+        assert_eq!(digest.as_ref(), Some(&original));
+        assert_eq!(graph.node_count(), 11);
+        assert_eq!(
+            graph.field(COLUMN).unwrap().unwrap().get_i32(3).unwrap(),
+            Some(0)
+        );
+    }
+
+    // Files outside the graph inventory still count for the container fingerprint.
+    // Mutating a file in place without changing its length must change the digest.
+    let note = dir.join("note.txt");
+    fs::write(&note, b"one").unwrap();
+    let first = Graph::load_with_fingerprint(&dir).unwrap().1.unwrap();
+    assert_ne!(first, original);
+    fs::write(&note, b"two").unwrap();
+    let second = Graph::load_with_fingerprint(&dir).unwrap().1.unwrap();
+    assert_ne!(first, second);
+    assert_eq!(second, container::fingerprint_of(&dir).unwrap());
+
+    fs::write(dir.join("graph.nodedata"), b"bad").unwrap();
+    let Err(error) = Graph::load_with_fingerprint(&dir) else {
+        panic!("reported a corrupt graph as ready");
+    };
+    assert!(error.to_string().contains("graph.nodedata"));
+}

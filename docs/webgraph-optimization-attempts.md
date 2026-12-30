@@ -30402,3 +30402,32 @@ improved on main in both orders and had no consistent penalty against
 the parent. Retain every adverse observation. The evidence supports
 the loading, live deep and memory gains, without establishing uniform
 query improvements. No benchmark, power, heap or gate changes.
+
+### Attempt381 — overlap content identification and decoding before readiness (2026-12-30)
+
+**Reason.** The earlier section-only candidate 57f83079b took 14,107.070 ms
+to load the common 64 v3 graphs. Main e5ac88c0 took 13,365.805 ms
+(+741.265 ms) and stable v2.19.0 at 70f908cf took 18,054.951 ms
+(−3,947.881 ms). These historical block means motivate a new run.
+Do not pair those samples with the field implementation.
+
+**Change.** Parent 2a1246e1e. The registry used to finish decoding before
+hashing all directory members. Start the existing bounded fingerprint
+operation alongside decoding after the source checks. Join it before
+publishing. For archives use the same open container for both operations.
+Keep the single-worker fallback, full verification option and non-serving
+load path. No application work moves to the first request.
+
+**Checks.** The directory and packed versions of the same graph return
+the same fingerprint. An equal-length edit changes the directory fingerprint.
+A broken graph cannot become ready. Run the checks with the default pool,
+one Rayon worker and strict verification.
+
+**Protocol.** The four pinned Android, Tika, Hive and Kotlin compiler JARs
+provide 64 distinct real class shards. Compare against the latest main and
+published stable in all six orders on the same common v3 snapshots. Use
+the trusted regression workload, 73 fully consumed cases, concurrent and
+isolated request distributions, equal-weight block means and paired
+ranges. Assess CPU and peak process RSS independently, including the
+loading and query lifetimes. A changed workload or a missing value cannot
+qualify the attempt. Retain the candidate for measurement pending evidence.
