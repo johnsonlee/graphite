@@ -482,7 +482,11 @@ impl Graph {
         }
         let node_count = read_i32_at(&nodedata, 4).max(0) as usize;
 
-        let node_offsets = src.require("graph.nodeoffsets").map_err(io)?;
+        let (node_offsets, scan) = if fields.is_some() {
+            src.offsets_for_scan().map_err(io)?
+        } else {
+            (src.require("graph.nodeoffsets").map_err(io)?, None)
+        };
         if node_offsets.len() < 8 {
             return Err(GraphError::Integrity(format!(
                 "graph.nodeoffsets holds {} bytes, expected at least 8 for the header",
@@ -501,9 +505,10 @@ impl Graph {
 
         if let Some(fields) = &fields {
             fields
-                .check_offsets(&nodedata, &node_offsets)
+                .check_offsets(&nodedata, scan.as_deref().unwrap_or(&node_offsets))
                 .map_err(GraphError::Integrity)?;
         }
+        drop(scan);
         let (type_index, type_order) =
             load_type_index(&src.require("graph.typeindex").map_err(io)?)?;
 
