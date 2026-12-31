@@ -159,16 +159,16 @@ internal class FieldEntry(
 
     /** A point lookup need not fault every page of the retained mapping. Node keys also require core validation. */
     val canStreamRows: Boolean
-        get() = wire == GraphFieldIds.SPARSE_I32 && key.family != GraphFieldIds.NODE &&
+        get() = wire == GraphFieldIds.SPARSE_I32 &&
             size >= CHECK_WINDOW && size % ROW_BYTES == 0L
 
-    fun readSparse(channel: FileChannel): FieldColumn {
-        require(canStreamRows)
+    fun readSparse(channel: FileChannel, nodes: FieldNodeCheck? = null): FieldColumn {
+        require(canStreamRows && (key.family != GraphFieldIds.NODE || nodes != null))
         val length = channel.size()
         checkGraphIntegrity(offset <= length - size) { truncated(key) }
         val buffer = ByteBuffer.allocate(CHECK_WINDOW)
         val sha = MessageDigest.getInstance(NodeSerializer.DIGEST_ALGORITHM)
-        val rows = SparseRows(key, null)
+        val rows = SparseRows(key, nodes)
         var invalid: GraphIntegrityException? = null
         var pos = 0L
         while (pos < size) {

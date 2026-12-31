@@ -454,4 +454,105 @@ class GraphFieldsTest {
             assertContains(failure.message.orEmpty(), "Truncated sparse field")
         }
     }
+
+    private fun saveLargeNodes() {
+        val count = 8193
+        val source = DefaultGraph.Builder().apply {
+            repeat(count) { addNode(IntConstant(NodeId(it * 2), it)) }
+        }.build()
+        GraphStore.saveWithFields(source, dir, listOf(GraphField.bytes(node, 1, largeColumn())))
+    }
+
+    @Test
+    fun `large node lookup keeps checking the mapped generation after path replacement`() {
+        saveLargeNodes()
+        val fields = assertNotNull(manifest().fields)
+        val core = fields.mappedCore
+        val last = fields.nodeOffsets.offset(16384)
+        assertEquals(16384, core.getInt(last.toInt()))
+        val original = Files.move(data, root.resolve("original"))
+        Files.copy(original, data)
+        java.io.RandomAccessFile(original.toFile(), "rw").use {
+            it.seek(last)
+            it.writeInt(16383)
+        }
+        val failure = assertFailsWith<GraphIntegrityException> { fields.read(node) }
+        assertContains(failure.message.orEmpty(), "Wrong or absent node 16384")
+        assertEquals(-8192, assertNotNull(manifest().fields).read(node).value(16384))
+    }
+
+    @Test
+    fun `large node lookup does not assume physical order follows the column`() {
+        saveLargeNodes()
+        val fields = assertNotNull(manifest().fields)
+        val first = fields.nodeOffsets.offset(0)
+        val last = fields.nodeOffsets.offset(16384)
+        java.io.RandomAccessFile(data.toFile(), "rw").use {
+            it.seek(first)
+            it.writeInt(16384)
+            it.seek(last)
+            it.writeInt(0)
+        }
+        java.io.RandomAccessFile(dir.resolve(NODE_OFFSETS_FILE).toFile(), "rw").use {
+            it.seek(8)
+            it.writeLong(last + 1)
+            it.seek(8L + 16384L * Long.SIZE_BYTES)
+            it.writeLong(first + 1)
+        }
+        assertEquals(0, fields.mappedCore.getInt(last.toInt()))
+        val column = fields.read(node)
+        assertEquals(0, column.value(0))
+        assertEquals(-8192, column.value(16384))
+        java.io.RandomAccessFile(data.toFile(), "rw").use {
+            it.seek(first)
+            it.writeInt(16383)
+        }
+        val failure = assertFailsWith<GraphIntegrityException> { fields.read(node) }
+        assertContains(failure.message.orEmpty(), "Wrong or absent node 16384")
+    }
+
+    @Test
+    fun `large node field verifies the final physical id and type before the first point`() {
+        saveLargeNodes()
+        val fields = assertNotNull(manifest().fields)
+        val last = fields.nodeOffsets.offset(16384)
+        val loaded = GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph
+        try {
+            java.io.RandomAccessFile(data.toFile(), "rw").use { file ->
+                file.seek(last)
+                val id = file.readInt()
+                val tag = file.readByte().toInt()
+                assertEquals(16384, id)
+                assertEquals(node.kind, tag)
+                file.seek(last)
+                file.writeInt(id - 1)
+                // A bad column checksum still takes precedence over the invalid physical key.
+                val finalByte = fields.coreEnd + largeColumn().size - 1
+                file.seek(finalByte)
+                val value = file.readUnsignedByte()
+                file.seek(finalByte)
+                file.writeByte(value xor 1)
+                val invalidDigest = assertFailsWith<GraphIntegrityException> { GraphStore.field(loaded, node) }
+                assertContains(invalidDigest.message.orEmpty(), "Field digest mismatch")
+                file.seek(finalByte)
+                file.writeByte(value)
+                val invalidId = assertFailsWith<GraphIntegrityException> { GraphStore.field(loaded, node) }
+                assertContains(invalidId.message.orEmpty(), "Wrong or absent node 16384")
+                file.seek(last)
+                file.writeInt(id)
+                file.writeByte(tag + 1)
+                val invalidTag = assertFailsWith<GraphIntegrityException> { GraphStore.field(loaded, node) }
+                assertContains(invalidTag.message.orEmpty(), "Wrong or absent node 16384")
+                file.seek(last + Int.SIZE_BYTES)
+                file.writeByte(tag)
+            }
+            val column = assertNotNull(GraphStore.field(loaded, node))
+            assertEquals(0, column.value(0))
+            assertEquals(-4096, column.value(8192))
+            assertEquals(-8192, column.value(16384))
+            assertNull(column.value(16383))
+        } finally {
+            loaded.close()
+        }
+    }
 }

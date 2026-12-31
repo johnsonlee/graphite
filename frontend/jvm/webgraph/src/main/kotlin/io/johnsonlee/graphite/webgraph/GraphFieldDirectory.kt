@@ -8,6 +8,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption.READ
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.DigestOutputStream
 import java.security.MessageDigest
 import java.util.Collections
@@ -20,6 +21,7 @@ private const val ENTRY_BYTES = 64
 private const val FOOTER_BYTES = 24
 private const val MAX_FIELDS = 65535
 private const val HEADER_BYTES = 2L * Int.SIZE_BYTES
+private const val HEADER_WINDOW = 64 * 1024
 private const val CORE_BLOCK = 1L shl 30
 private const val FIELD_NODE_CODEC = "required 2"
 
@@ -46,11 +48,21 @@ internal class GraphFieldDirectory private constructor(
         if (nodeRows.isInitialized()) nodes.recheckOffsets() else nodeRows.value
     }
 
-    fun read(key: GraphFieldKey): FieldColumn =
-        FileChannel.open(dir.resolve(GraphStore.NODE_DATA_FILE), READ, NOFOLLOW_LINKS).use { channel ->
-            val entry = entries.getValue(key)
-            if (nodeRows.isInitialized() && entry.canStreamRows) entry.readSparse(channel) else checked(entry, channel)
+    fun read(key: GraphFieldKey): FieldColumn {
+        val entry = entries.getValue(key)
+        val stream = nodeRows.isInitialized() && entry.canStreamRows
+        val checkHeaders = stream && key.family == GraphFieldIds.NODE && nodes.sameCore()
+        return FileChannel.open(dir.resolve(GraphStore.NODE_DATA_FILE), READ, NOFOLLOW_LINKS).use { channel ->
+            when {
+                !stream -> checked(entry, channel)
+                key.family != GraphFieldIds.NODE -> entry.readSparse(channel)
+                !checkHeaders -> checked(entry, channel)
+                else -> entry.readSparse(channel, nodes.window(channel)).also {
+                    checkGraphIntegrity(nodes.sameCore()) { "Node data changed while reading $key" }
+                }
+            }
         }
+    }
 
     private fun checked(entry: FieldEntry, channel: FileChannel): FieldColumn =
         entry.readFrom(channel).also { it.validateRows(nodes) }
@@ -191,14 +203,22 @@ private class FieldNodeRows(dir: Path, private val coreEnd: Long) : FieldNodeChe
     // Use one mapping for ordinary graphs, and split only when the native data exceeds ByteBuffer's limit.
     // The small overlap keeps a node header crossing a segment boundary available in the preceding block.
     private val blockSize = if (coreEnd <= Int.MAX_VALUE) coreEnd else CORE_BLOCK
-    val core by lazy {
-        FileChannel.open(dir.resolve(GraphStore.NODE_DATA_FILE), READ, NOFOLLOW_LINKS).use { channel ->
+    private val path = dir.resolve(GraphStore.NODE_DATA_FILE)
+    private fun fileKey() = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS).fileKey()
+    private val mapped = lazy {
+        val key = fileKey()
+        val blocks = FileChannel.open(path, READ, NOFOLLOW_LINKS).use { channel ->
             Array(Math.toIntExact((coreEnd - 1) / blockSize + 1)) { index ->
                 val start = index * blockSize
                 channel.map(FileChannel.MapMode.READ_ONLY, start, minOf(coreEnd - start, blockSize + NODE_HEADER_BYTES - 1))
             }
         }
+        blocks to key?.takeIf { it == fileKey() }
     }
+    val core get() = mapped.value.first
+
+    // If the path was replaced or cannot be identified, validate against the original mapping.
+    fun sameCore(): Boolean = mapped.isInitialized() && mapped.value.second?.equals(fileKey()) == true
 
     fun recheckOffsets() {
         for (id in 0 until offsets.size) checkOffset(id, offsets.offset(id))
@@ -210,11 +230,37 @@ private class FieldNodeRows(dir: Path, private val coreEnd: Long) : FieldNodeChe
         }
     }
 
+    private fun position(row: Long): Long =
+        if (row in 0L until offsets.size.toLong()) offsets.offset(row.toInt()) else -1L
+
     override fun matches(row: Long, tag: Int): Boolean {
-        val start = if (row < offsets.size) offsets.offset(row.toInt()) else -1L
+        val start = position(row)
         if (start !in HEADER_BYTES..(coreEnd - NODE_HEADER_BYTES)) return false
-        val block = core[(start / blockSize).toInt()]
-        val pos = (start % blockSize).toInt()
-        return block.getInt(pos) == row.toInt() && block.get(pos + Int.SIZE_BYTES).toUByte().toInt() == tag
+        return matches(core[(start / blockSize).toInt()], (start % blockSize).toInt(), row, tag)
+    }
+
+    private fun matches(block: ByteBuffer, pos: Int, row: Long, tag: Int): Boolean =
+        block.getInt(pos) == row.toInt() && block.get(pos + Int.SIZE_BYTES).toUByte().toInt() == tag
+
+    /** One private window per column. Physical order is not part of the format. */
+    fun window(channel: FileChannel): FieldNodeCheck {
+        val buffer = ByteBuffer.allocate(HEADER_WINDOW)
+        var base = -1L
+        return FieldNodeCheck { row, tag ->
+            val start = position(row)
+            if (start !in HEADER_BYTES..(coreEnd - NODE_HEADER_BYTES)) return@FieldNodeCheck false
+            if (base >= 0 && (start < base || start - base >= HEADER_WINDOW * 2L)) {
+                return@FieldNodeCheck matches(row, tag)
+            }
+            if (base < 0 || start - base > buffer.limit() - NODE_HEADER_BYTES) {
+                base = start
+                buffer.clear().limit(minOf(coreEnd - base, HEADER_WINDOW.toLong()).toInt())
+                while (buffer.hasRemaining()) {
+                    checkGraphIntegrity(channel.read(buffer, base + buffer.position()) > 0) { "Truncated node data" }
+                }
+                buffer.flip()
+            }
+            matches(buffer, (start - base).toInt(), row, tag)
+        }
     }
 }

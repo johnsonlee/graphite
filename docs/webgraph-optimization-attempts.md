@@ -30699,3 +30699,103 @@ distinct 16 KiB pages across the 64 files. With no collections between
 barriers, sampled process RSS increased by 149.000 MiB on all offsets,
 322.969 MiB on the headers and 66.172 MiB on opening the node fields.
 The samples motivate a separate node-read check. Peak ownership remains uncertain.
+
+### Attempt403 — validate sparse node keys with a bounded header window (2026-12-31)
+
+**Reason.** The 402 screen still showed a 3,540.922 MiB process peak
+for stored queries, against 3,282.766 MiB for native queries on the
+same extended files. The first pass also had a larger footprint.
+On 64 shards of the Android, Hive, Kotlin and Tika JARs, 5,051,914
+CallSite keys reached 19,684 distinct 16 KiB core pages. An independent
+read checked each physical ID and tag. After an offset-only sweep,
+reading the headers raised resident memory by 322.969 MiB with no GC.
+This identifies pages touched, not ownership of the later peak.
+
+**Trial.** Parent 5e5884228cbd6e8127eb35a9d2e759a7d5055e82,
+tested tree 6f22a161365c447d18ac26aa5c1958285305e9f3.
+For a large sparse node field, use a private 64 KiB window on the
+column's open file. Check the actual five-byte ID and tag at the
+checked offset, never the type index. Read no header beyond the
+core. Keep the mapped check for distant or backwards offsets, for
+a path whose file key differs and when file identity is unavailable.
+Check the generation again after streaming. Preserve checksum error
+priority, sorted order, the original uninitialized-directory check
+and the existing full verification and copy paths.
+
+**Independent check.** One 4 GiB JVM per version, all 64 extended
+graphs held open. Compare first, middle, last and absent keys, then
+consume all 5,051,914 rows in order and verify each field digest.
+These are process RSS readings in MiB at barriers, not lifetime peaks.
+
+| Boundary | 5e588422 | Trial |
+|:---|---:|---:|
+| Graphs open | 493.500 | 508.016 |
+| First point | 1015.578 | 677.375 |
+| Other points | 1015.578 | 683.125 |
+| Full streams consumed | 1019.109 | 877.031 |
+
+**Correctness and stability.** The 64 graph directories survived
+three saves each. The independent Rust reader checked directory and
+packed graphs for all five field families. The value table was
+byte-identical to Attempt402, including 19,235,335 DataFlow edges.
+All 85 HTTP mutation checks passed. WebGraph passed 646 tests with
+one platform skip. Explore passed 270 tests, Rust storage 248 and
+the controller nine. Coverage, Detekt, formatting and Clippy passed.
+Tests exercise a replaced file, non-monotonic offsets and late
+invalid IDs and tags. The file key checks do not guarantee exclusion
+of unrelated writers that swap a path away and back between checks.
+
+**Candidate screen.** JDK 17 with a 4 GiB G1 heap, same real64
+lossless inputs, pre-read for each arm. S0 computes the values on
+plain files. S1 computes them on extended files without reading a
+field. S2 reads all five on the same extended files. Each arm used
+fresh processes for startup, four clients and one client. After
+first use and two warmups, nearest-rank p50 and p95 include the
+complete response for each of 80 concurrent or 40 isolated calls.
+All 378 responses, 24,192 rows and 120,960 values matched.
+
+| Metric | S0 | S1 | S2 |
+|:---|---:|---:|---:|
+| Startup ready ms | 908.976 | 965.185 | 983.312 |
+| Startup ready CPU ms | 2,327.771 | 2,368.338 | 2,409.088 |
+| Startup lifetime CPU ms | 2,587.531 | 2,641.423 | 2,675.026 |
+| Startup peak MiB | 761.641 | 762.672 | 769.750 |
+| Four clients ready ms | 924.347 | 958.758 | 965.324 |
+| Four clients ready CPU ms | 2,400.313 | 2,389.731 | 2,315.997 |
+| Four clients first ms | 2,462.304 | 2,468.573 | 1,390.289 |
+| Four clients first CPU ms | 6,679.046 | 6,756.600 | 3,666.223 |
+| Four clients warmup CPU ms | 171.314 | 222.342 | 277.913 |
+| Four clients p50 ms | 27.159 | 27.570 | 25.912 |
+| Four clients p95 ms | 29.761 | 31.379 | 28.110 |
+| Four clients query CPU ms | 3,590.862 | 3,585.459 | 3,578.771 |
+| Four clients lifetime CPU ms | 13,167.435 | 13,257.204 | 10,108.755 |
+| Four clients peak MiB | 3,294.141 | 3,299.375 | 2,921.562 |
+| Isolated ready ms | 938.737 | 970.530 | 985.968 |
+| Isolated ready CPU ms | 2,359.655 | 2,510.204 | 2,410.847 |
+| Isolated first ms | 2,485.061 | 2,440.289 | 1,404.454 |
+| Isolated first CPU ms | 6,757.031 | 6,589.627 | 3,691.466 |
+| Isolated warmup CPU ms | 206.928 | 169.229 | 269.535 |
+| Isolated p50 ms | 19.627 | 21.267 | 17.647 |
+| Isolated p95 ms | 23.526 | 24.177 | 22.680 |
+| Isolated query CPU ms | 1,705.974 | 1,681.578 | 1,653.718 |
+| Isolated lifetime CPU ms | 11,319.187 | 11,258.601 | 8,258.783 |
+| Isolated peak MiB | 1,546.359 | 1,725.969 | 1,389.688 |
+
+**Decision.** Keep the bounded lookup. The independent barrier after
+the first point fell by 338.203 MiB. First-use sampled RSS before
+pressure was 962.828 / 963.578 / 1,009.594 MiB. The S2 pressure
+process peak was 377.813 MiB below S1. S2 first use and repeated
+p50 and p95 improved against both native states in this screen.
+
+S1 was slower than S0 on startup and both repeated percentiles
+in both workloads. Its isolated peak rose 179.609 MiB (+11.615%)
+and ready CPU in that process rose 150.550 ms (+6.380%). Warmup
+CPU before pressure rose 51.028 ms for S1 and 106.599 ms for S2
+against S0. S2 warmup also exceeded S1 by 55.571 ms before pressure
+and 100.306 ms in isolation. These exceed the independent 5% bounds.
+The full query CPU measurements do not clear those phase misses.
+One process per cell cannot separate compilation, GC and scheduling
+or establish repeatability. No general loading or construction gain
+is claimed. Keep the failures. Require fresh interleaved main and
+stable controls on shared inputs and separate field comparisons
+before any acceptance decision.
