@@ -453,7 +453,8 @@ data class AnalysisIdentity(
 
 /**
  * Where the keys of a resolved [FoldSites] came from: the SHA-256 of the input the query ran on,
- * the version of the frontend that built it, and the [AnalysisIdentity] of that build. A key
+ * the version of the frontend that built it, the [AnalysisIdentity] of that build and, for
+ * a mapped APK, the digest of the mapping that gave the selected calls their names. A key
  * names one invoke only in the bytecode it was read from: once another call of the same callee
  * is inserted before it, its ordinal names a different invoke, and a frontend that numbers
  * invokes differently names a different one too; and a build that reads other classes (another
@@ -465,45 +466,56 @@ data class AnalysisIdentity(
 data class FoldProvenance(
     val inputSha256: String,
     val frontendVersion: String,
-    val analysis: AnalysisIdentity = AnalysisIdentity()
+    val analysis: AnalysisIdentity = AnalysisIdentity(),
+    val mappingSha256: String? = null
 ) {
     init {
         require(isSha256(inputSha256)) { "$INPUT_SHA256 must be 64 lowercase hexadecimal digits, got '$inputSha256'" }
         require(frontendVersion.isNotBlank()) { "$FRONTEND_VERSION is blank" }
+        require(mappingSha256 == null || isSha256(mappingSha256)) {
+            "$MAPPING_SHA256 must be 64 lowercase hexadecimal digits, got '$mappingSha256'"
+        }
     }
 
     fun toDocument(): Map<String, Any> =
-        linkedMapOf(INPUT_SHA256 to inputSha256, FRONTEND_VERSION to frontendVersion, ANALYSIS to analysis.toDocument())
+        linkedMapOf<String, Any>(INPUT_SHA256 to inputSha256, FRONTEND_VERSION to frontendVersion, ANALYSIS to analysis.toDocument())
+            .also { document -> mappingSha256?.let { document[MAPPING_SHA256] = it } }
 
     /** What differs between this provenance and [other], each as `what: this vs other`; empty when nothing does. */
     fun differences(other: FoldProvenance): List<String> = buildList {
         if (inputSha256 != other.inputSha256) add("input sha256 $inputSha256 vs ${other.inputSha256}")
         if (frontendVersion != other.frontendVersion) add("frontend $frontendVersion vs ${other.frontendVersion}")
+        if (mappingSha256 != other.mappingSha256) add("$MAPPING_SHA256 ${mappingSha256 ?: "none"} vs ${other.mappingSha256 ?: "none"}")
         addAll(analysis.differences(other.analysis))
     }
 
-    override fun toString(): String = "input sha256 $inputSha256, frontend $frontendVersion and ${analysis.toDocument()}"
+    override fun toString(): String = "input sha256 $inputSha256, frontend $frontendVersion and ${analysis.toDocument()}" +
+        (mappingSha256?.let { ", $MAPPING_SHA256 $it" } ?: "")
 
     companion object {
         const val INPUT_SHA256 = "input_sha256"
         const val FRONTEND_VERSION = "frontend_version"
         const val ANALYSIS = "analysis"
+        const val MAPPING_SHA256 = "mapping_sha256"
+        private val KEYS = listOf(INPUT_SHA256, FRONTEND_VERSION, ANALYSIS, MAPPING_SHA256)
         private val SHA256 = Regex("[0-9a-f]{64}")
 
         fun isSha256(value: String): Boolean = SHA256.matches(value)
 
         fun parse(document: Any?, at: String): FoldProvenance {
             val map = document as? Map<*, *>
-            require(map != null) { "$at must be a map {$INPUT_SHA256, $FRONTEND_VERSION, $ANALYSIS}, got ${Suggest.kind(document)}" }
-            val unknown = map.keys.firstOrNull { it != INPUT_SHA256 && it != FRONTEND_VERSION && it != ANALYSIS }
-            require(unknown == null) { "$at has no key '$unknown'; it is {$INPUT_SHA256, $FRONTEND_VERSION, $ANALYSIS}" }
+            require(map != null) { "$at must be a map {${KEYS.joinToString()}}, got ${Suggest.kind(document)}" }
+            val unknown = map.keys.firstOrNull { it !in KEYS }
+            require(unknown == null) { "$at has no key '$unknown'; it is {${KEYS.joinToString()}}" }
             val digest = map[INPUT_SHA256]
             val version = map[FRONTEND_VERSION]
             require(digest is String) { "$at.$INPUT_SHA256 must be a string, got ${Suggest.kind(digest)}" }
             require(version is String) { "$at.$FRONTEND_VERSION must be a string, got ${Suggest.kind(version)}" }
+            val mapping = map[MAPPING_SHA256]
+            require(mapping == null || mapping is String) { "$at.$MAPPING_SHA256 must be a string, got ${Suggest.kind(mapping)}" }
             val analysis = map[ANALYSIS]?.let { AnalysisIdentity.parse(it, "$at.$ANALYSIS") } ?: AnalysisIdentity()
             return try {
-                FoldProvenance(digest, version, analysis)
+                FoldProvenance(digest, version, analysis, mapping as String?)
             } catch (e: IllegalArgumentException) {
                 throw IllegalArgumentException("$at.${e.message}", e)
             }

@@ -22,6 +22,7 @@ class LoaderConfigTest {
         assertTrue(config.trackCrossMethodFunctionalDispatch)
         assertEquals(CallGraphAlgorithm.CHA, config.callGraphAlgorithm)
         assertNull(config.androidSdk)
+        assertNull(config.mappingFile)
         assertFalse(config.interproceduralDataflow)
         assertEquals(DependencyBodyScope.None, config.dependencyBodies)
         assertNull(config.verbose)
@@ -64,6 +65,7 @@ class LoaderConfigTest {
             trackCrossMethodFunctionalDispatch = false,
             callGraphAlgorithm = CallGraphAlgorithm.RTA,
             androidSdk = Path.of("/opt/android-sdk"),
+            mappingFile = Path.of("release/mapping.txt"),
             interproceduralDataflow = true,
             verbose = { verboseCalled = true }
         )
@@ -77,6 +79,7 @@ class LoaderConfigTest {
         assertFalse(config.trackCrossMethodFunctionalDispatch)
         assertEquals(CallGraphAlgorithm.RTA, config.callGraphAlgorithm)
         assertEquals(Path.of("/opt/android-sdk"), config.androidSdk)
+        assertEquals(Path.of("release/mapping.txt"), config.mappingFile)
         assertTrue(config.interproceduralDataflow)
 
         config.verbose?.invoke("test")
