@@ -30675,3 +30675,46 @@ Separately, startup alone allocated 2,718,337,560 bytes in 64 integer
 arrays at loadCumulativeOutdeg. These results motivate examining
 storage residency before any service timing. Keep this increment local
 for composition. Availability and cumulative acceptance remain open.
+
+### Attempt395 — store constant blocks of mapped label offsets once (2026-12-31)
+
+**Cause and scope.** A 4 GiB JVM replayed a checksum and two page
+queries on all 64 real v3 shards. The trial in Attempt394, e5ac88c0
+and v2.19.0 all exhausted the heap after the same three concurrent
+responses. The mixed scan retains whole-shard bindings before WITH.
+A trial-only histogram after compaction showed 2,719,668,120 bytes
+of integer arrays. An independent startup recording attributed
+2,718,337,560 bytes of outside-TLAB allocations to 64 loads of the
+cumulative outdegree prefix. Allocation and retention are separate
+observations.
+
+**Change.** Of 165,949 blocks of 4,096 integers in the legacy prefixes,
+161,140 were constant. The new writer's dense fixtures had just one
+constant block. The mapped loader checks length and final arc count
+on one open handle, reads every complete word and compares adjacent
+words. A constant block holds one integer. Other blocks preserve every
+value, even a non-monotone interior with equal endpoints. Indexed reads
+remain constant time. The private snapshot survives file replacement.
+Missing or invalid auxiliary data rebuilds in bounded blocks from
+forward outdegrees with the original cumulative overflow check. No
+persisted change, deferred I/O, query rewrite or heap increase.
+
+**Verification.** The initial test harness used an unavailable JUnit
+extension. With the repository's temporary folder rule, the three
+compatibility cases passed against the old reader. The new reader
+required adapting the empty-edge projection fixture. Eighteen focused
+tests and Detekt passed. Independent forward iteration matched all
+679,584,102 legacy and 19,438,227 current offsets, each set covering
+21,081,153 physical arcs. The first and last nonempty sources' first
+and last labels agreed with the raw label stream in all 128 graphs.
+The original four-client check now returned all 3 first-pass and 12
+concurrent complete responses with the expected typed rows and a
+clean 4 GiB shutdown. The controls' failed concurrent runs supply
+no matched latency, CPU or RSS denominator. Keep those failures.
+
+**Decision.** Retain locally for the verified availability improvement.
+The webgraph and query suites passed 707 tests with one platform
+skip. Both coverage gates reached 100% and both Detekt tasks passed.
+This check gives no loading, construction, repeated-query p50/p95
+or resource acceptance. The original CPU and RSS misses remain in
+the record pending new matched measurement.
