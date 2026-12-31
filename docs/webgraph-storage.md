@@ -149,6 +149,14 @@ queries as an optional hint.
 | One or more extensions | Manifest format 3 for all such graphs, independent of the number of extensions and their versions | Format 1/2 readers reject the graph before they can discard unfamiliar data |
 | Unknown required section, missing declaration or unsupported native codec | Refuse before use | Older readers must never receive a new required feature under a legacy format |
 
+An archive can have a valid inventory even when its graph requires a newer
+decoder. For example, an archive with `section.graph.metadata required 2`
+and no external extensions can still be listed, verified and unpacked.
+Unpacking verifies the archive and the graph seal before writing any files.
+Graph loading and repacking still reject the unknown codec. Malformed codec
+declarations and missing required entries remain errors. An unsupported codec
+cannot authorize extraction of a reserved `graph.ext.*` file.
+
 Group fields that are read and updated together in the same payload. See the
 [placement criteria](graph-section-design.md#where-to-put-a-new-field).
 Use `graph.ext.<id>` for an independent payload. IDs match `[a-z][a-z0-9-]{0,62}`.

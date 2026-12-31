@@ -396,26 +396,76 @@ fn future_inventory_can_be_listed_verified_and_extracted_but_never_loaded_as_leg
     let dir = source(&root);
     let output = root.join("future.graphite");
     let reason = future_archive(&dir, &output);
-    let c = Container::open(&output).unwrap();
+    check_inspectable_inventory(&root, &dir, &output, &reason);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_new_core_codec_does_not_prevent_inspection_of_a_sealed_archive() {
+    let root = tests::tempdir("future-core-codec");
+    let dir = source(&root);
+    let output = root.join("future.graphite");
+    let file = dir.join(FILE_NAME);
+    let mut inventory = GraphManifest::parse(&fs::read(&file).unwrap()).unwrap();
+    let mut write_codec = |spec: &str| {
+        inventory
+            .attributes
+            .insert("section.graph.metadata".into(), spec.into());
+        let text = GraphManifest::render(&inventory.attributes, &inventory.entries);
+        let why = GraphManifest::parse(text.as_bytes()).unwrap_err();
+        assert!(
+            why.contains("graph.metadata") && why.contains(spec),
+            "{why}"
+        );
+        fs::write(&file, text).unwrap();
+        external_archive(&dir, &output);
+        why
+    };
+    for spec in ["required 02", "optional 2", "required 2147483648"] {
+        let reason = write_codec(spec);
+        let error = Container::open(&output).err().unwrap().to_string();
+        assert!(error.contains(&reason), "{error}");
+    }
+    let reason = write_codec("required 2");
+    check_inspectable_inventory(&root, &dir, &output, &reason);
+
+    // Unsupported decoding must not short-circuit validation of other declarations.
+    inventory.attributes.remove("section.graph.nodedata");
+    fs::write(
+        &file,
+        GraphManifest::render(&inventory.attributes, &inventory.entries),
+    )
+    .unwrap();
+    external_archive(&dir, &output);
+    let error = Container::open(&output).err().unwrap().to_string();
+    assert!(
+        error.contains("missing required declaration for graph.nodedata"),
+        "{error}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn check_inspectable_inventory(root: &Path, dir: &Path, output: &Path, reason: &str) {
+    let c = Container::open(output).unwrap();
     assert!(c.entries().any(|entry| entry.name == FILE_NAME));
     assert_eq!(c.try_graph_manifest().unwrap_err(), reason);
     let checked = c.verify().unwrap();
     assert!(checked.ok() && checked.entries.iter().all(|e| e.crc_ok));
     let back = root.join("unpacked");
     c.unpack(&back).unwrap();
-    for (name, file) in walk(&dir).unwrap() {
+    for (name, file) in walk(dir).unwrap() {
         assert_eq!(fs::read(back.join(name)).unwrap(), fs::read(file).unwrap());
     }
-    for path in [&output, &back] {
+    for path in [output, &back] {
         let error = crate::Graph::load(path).err().unwrap().to_string();
-        assert!(error.contains(&reason), "{error}");
+        assert!(error.contains(reason), "{error}");
     }
     assert!(pack(&back, &root.join("repacked.graphite")).is_err());
 
     // An unsupported decoder must not hide a damaged member's CRC or cause
     // unpack to leave a partial extraction.
     let offset = c.entry("graph.nodedata").unwrap().offset as usize;
-    let mut bytes = fs::read(&output).unwrap();
+    let mut bytes = fs::read(output).unwrap();
     bytes[offset] ^= 1;
     let broken = root.join("broken.graphite");
     fs::write(&broken, bytes).unwrap();
@@ -429,7 +479,6 @@ fn future_inventory_can_be_listed_verified_and_extracted_but_never_loaded_as_leg
     let target = root.join("partial");
     assert!(bad.unpack(&target).is_err());
     assert!(!target.exists());
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

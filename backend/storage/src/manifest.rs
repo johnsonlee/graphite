@@ -133,16 +133,17 @@ impl GraphManifest {
             })
             .transpose()?
             .unwrap_or(1);
-        let unsupported = (format > CURRENT_STORAGE_FORMAT).then(|| format!(
+        let unsupported = if format > CURRENT_STORAGE_FORMAT {
+            Some(format!(
                 "storage format {format} was written by {}; this reader supports format {CURRENT_STORAGE_FORMAT}",
                 attributes
                     .get(PRODUCER)
                     .map(String::as_str)
                     .unwrap_or("an unknown producer")
-            ));
-        if unsupported.is_none() {
-            sections::validate(format, &attributes, &entries)?;
-        }
+            ))
+        } else {
+            sections::validate(format, &attributes, &entries)?
+        };
         let missing: Vec<&str> = REQUIRED_FILES
             .iter()
             .copied()

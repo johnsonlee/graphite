@@ -73,11 +73,12 @@ pub(super) fn attributes(
 
 /// Legacy directories have no section declarations. A declaration upgrades the
 /// checks for the entire directory, never just the entries a reader recognizes.
+/// Return a decoder refusal separately from errors in the sealed inventory.
 pub(super) fn validate(
     format: u32,
     attributes: &BTreeMap<String, String>,
     entries: &BTreeMap<String, Entry>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let parallel = entries.contains_key("graph.parallel");
     if format < 3 && (format == 2) != parallel {
         return Err("graph.parallel and storage format disagree".into());
@@ -95,6 +96,7 @@ pub(super) fn validate(
         }
     }
     let mut declared = false;
+    let mut unsupported = None;
     for (key, spec) in attributes {
         let Some(name) = key.strip_prefix(SECTION) else {
             continue;
@@ -106,13 +108,22 @@ pub(super) fn validate(
         if CORE.contains(&name) {
             // Codec 1 delegates to the existing per-file record header. It does
             // not reinterpret an old node tag or change any record offsets.
-            let expected = if name == "graph.nodedata" && fields.is_some() {
+            let nodes = name == "graph.nodedata";
+            let expected = if nodes && fields.is_some() {
                 "required 2"
             } else {
                 "required 1"
             };
             if spec != expected {
-                return Err(format!("unsupported core section {name}: {spec}"));
+                let reason = format!("unsupported core section {name}: {spec}");
+                // Known node codecs must still agree with the field marker.
+                // Only a canonical, newer codec can be treated as opaque.
+                let newest = if nodes { 2 } else { 1 };
+                let codec = spec.strip_prefix("required ").and_then(version);
+                if codec.is_none_or(|v| v <= newest) {
+                    return Err(reason);
+                }
+                unsupported.get_or_insert(reason);
             }
             continue;
         }
@@ -143,7 +154,12 @@ pub(super) fn validate(
             }
         }
     }
-    Ok(())
+    // A known envelope with reserved extension files requires successful
+    // negotiation of all required sections before granting ownership.
+    match unsupported {
+        Some(reason) if extended => Err(reason),
+        reason => Ok(reason),
+    }
 }
 
 /// Missing seals must never make a required section look like a legacy graph.
