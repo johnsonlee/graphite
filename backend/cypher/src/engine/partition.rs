@@ -1461,6 +1461,27 @@ fn partition_node_offset(graph: &Graph, tag: u8, id: u32) -> CypherResult<usize>
     })
 }
 
+const SCALAR_SLOTS: usize = 256;
+
+fn note_scalar(
+    counts: &mut IndexMap<StrId, (u32, i64)>,
+    recent: &mut [usize; SCALAR_SLOTS],
+    sid: StrId,
+    id: u32,
+) {
+    // Only indices into this source's append-only map survive a lookup.
+    // Growth preserves them. A collision (including the initial zero)
+    // must match the entire string ID before it can contribute a count.
+    let slot = &mut recent[sid as usize % SCALAR_SLOTS];
+    if let Some((_, group)) = counts.get_index_mut(*slot).filter(|(key, _)| **key == sid) {
+        group.1 += 1;
+        return;
+    }
+    let entry = counts.entry(sid);
+    *slot = entry.index();
+    entry.or_insert((id, 0)).1 += 1;
+}
+
 /// Count one declared raw string column by its records' own string IDs.
 fn scalar_column_groups(
     ex: &Executor,
@@ -1480,6 +1501,7 @@ fn scalar_column_groups(
         return Ok(None);
     };
     let mut counts = IndexMap::new();
+    let mut recent = [0; SCALAR_SLOTS];
     for &id in graph.ids_by_tag(tag) {
         *polled = polled.wrapping_add(1);
         if *polled & 1023 == 0 {
@@ -1487,7 +1509,7 @@ fn scalar_column_groups(
         }
         let offset = partition_node_offset(graph, tag, id)?;
         let sid = read_string_field(graph.nodedata(), offset, *field);
-        counts.entry(sid).or_insert((id, 0)).1 += 1;
+        note_scalar(&mut counts, &mut recent, sid, id);
     }
     Ok(Some(counts))
 }
@@ -3512,6 +3534,35 @@ mod tests {
         }
         drop((ex, graph));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn scalar_slots_verify_full_keys_and_keep_first_rows_across_collisions_and_growth() {
+        let mut counts = IndexMap::new();
+        let mut recent = [0; SCALAR_SLOTS];
+        let other = SCALAR_SLOTS as u32;
+        for (id, key) in [0, other, other, 0, u32::MAX, other]
+            .into_iter()
+            .enumerate()
+        {
+            note_scalar(&mut counts, &mut recent, key, id as u32);
+        }
+        assert_eq!(recent[0], 1);
+        for key in 1..other {
+            note_scalar(&mut counts, &mut recent, key, 1000 + key);
+        }
+        note_scalar(&mut counts, &mut recent, other, 2000);
+        note_scalar(&mut counts, &mut recent, u32::MAX, 2001);
+        assert_eq!(counts.len(), SCALAR_SLOTS + 2);
+        assert_eq!(counts.get_index(0), Some((&0, &(0, 2))));
+        assert_eq!(counts.get_index(1), Some((&other, &(1, 4))));
+        assert_eq!(counts.get_index(2), Some((&u32::MAX, &(4, 2))));
+        for key in 1..other {
+            assert_eq!(
+                counts.get_index(key as usize + 2),
+                Some((&key, &(1000 + key, 1)))
+            );
+        }
     }
 
     #[test]

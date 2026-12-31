@@ -30527,3 +30527,69 @@ responses or observed instability. The single arms leave latency,
 CPU and peak RSS recovery open per workload pending fresh matched
 runs. In particular the plain group count p95 and both ready times
 are higher than in the prior screen.
+
+### Attempt387 — reuse scalar partition slots within one source (2026-12-31)
+
+**Reason.** On 4c2dd141, the 64-graph mixed stress export omitted
+warmup CPU. The same server PID's user plus system ticks from first
+pass completion to pressure start gave main → candidate 1542.809 →
+1576.528 ms in AB and 1551.542 → 1639.831 ms in BA. BA exceeded the
+cap (+5.69%). The pilot stayed separate (−0.32%, −0.91%). The two
+fanout and two skew responses dominated warmup intervals. Overlap
+does not assign CPU ownership. Skew p95 rose 2.933 and 2.492 ms.
+
+The dispatch trace puts skew in scalar column grouping. An untimed
+walk over the four 64-graph sets (legacy, current, plain and extended
+resaves) found 5,051,914 CallSites and 372,571 distinct source-local
+callee class IDs summed across sources on each set. A single last
+key would hit 1,814,064 times. Direct tables of 64, 256 and 1,024
+slots hit 4,254,969, 4,493,311 and 4,607,353 times respectively.
+
+**Change.** Use 256 indices (2 KiB on this host) per active source
+to avoid hashing a repeated ID. Check the entire key before updating
+the append-only map. Retain every record decode, work and cancellation
+check, insertion order, first representative and weight. The fallback
+and provenance code are unchanged. No indices survive the sweep.
+
+**Checks.** Parent d03233d7. Patch f0dfe237e392, product 89e4bee8cc74.
+The collision and growth regression first failed with the original
+lookup. All 39 partition tests and 539 module tests passed with the
+real core fixture. Formatting, strict Clippy and all 84 dispatches
+matched. The workspace's Apple installer test also reproduced a
+host curl 8.14.1 anomaly in isolation. With three retries curl printed
+error 37 on an absent local checksum but exited zero. The earlier
+test-local retry-all-errors configuration returned 37. Retain the
+stock failure separately. No installer or checksum check changed.
+With that configuration 1,296 workspace tests passed, plus all four
+explicit opt-ins including capacity and the two storage oracles.
+
+**Daily evidence.** Same AC host, trusted e5ac88c02 controller,
+file pre-read, fresh processes, 64 graphs per request and four
+clients. One candidate-only stress arm after smoke, eight cases,
+one first use, two warmups and 100 pressure samples per case.
+The field screen used the 73-case protocol of Attempt385. All 5,504
+complete responses including both smokes matched prior typed results.
+No observed service failures. Prior orders below are historical
+context only. No paired inference from these screens.
+
+| Mixed metric | Earlier AB candidate | Earlier BA candidate | Screen |
+|---|---:|---:|---:|
+| Skew pressure p50 / p95 ms | 414.142 / 440.646 | 414.909 / 438.664 | 370.230 / 394.449 |
+| Fanout pressure p50 / p95 ms | 353.050 / 358.539 | 353.553 / 358.282 | 354.880 / 359.602 |
+| Deep pressure p50 / p95 ms | 7.094 / 7.361 | 7.105 / 7.519 | 7.097 / 7.457 |
+| Ready ms | 1510.975 | 1524.764 | 1543.296 |
+| Through first use ms | 1940.154 | 1916.586 | 1898.982 |
+| Load CPU s / peak MiB | 3.546 / 1198.719 | 3.550 / 1206.500 | 3.541 / 1199.734 |
+| First pass / warmup CPU s | 1.018 / 1.577 | 1.005 / 1.640 | 0.976 / 1.502 |
+| Pressure wall ms | 19914.298 | 19923.713 | 18900.018 |
+| Pressure CPU s | 79.591 | 79.641 | 75.516 |
+| Query CPU s / peak MiB | 85.773 / 3382.797 | 85.883 / 3379.844 | 81.588 / 3369.328 |
+
+**Decision.** Keep for matched validation. Less repeated work and
+the skew reduction warrant testing with both orders. Fanout, deep
+and readiness remain visible. The scalar route was absent from the
+73-case set. Field pressure wall was 851.695 ms versus 631.277 and
+844.822, query CPU 11.888 s and peak 2078.969 MiB. The separate
+original-to-extended resave warmup overruns on 4c2dd141 (+17.57%,
++19.70%) remain unresolved. Require fresh controls for each supported
+workload. No change to construction or persistence.
