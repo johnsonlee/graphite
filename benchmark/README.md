@@ -88,7 +88,7 @@ always re-renders retained evidence in a separate step, so a killed controller c
 accidentally produce a passing report. No signing key, service or separate
 benchmark machine is required.
 
-## Timing protocol
+## Hosted timing protocol
 
 The current main-branch catalog contains 73 multi-graph cases. Each revision uses a fresh server,
 one complete oracle pass, two warmups per case and twenty measured requests per case at four
@@ -165,7 +165,10 @@ subtract the reference from HEAD. Each case uses nearest-rank p50 and p95 within
 each arm, then equally weighted block means, paired differences and their range.
 The range describes observed variation. Individual first-use times are separate
 from warm requests. Report pressure CPU, launch and query process peaks separately.
-Different isolated task sets leave affected comparisons unavailable.
+All 73 cases receive 40 isolated requests on every arm. A case speeding up from
+105 ms to 95 ms therefore leaves the task count and lifetime resource boundaries
+unchanged. Older pinned controllers used a 100 ms cutoff. Their evidence remains
+comparable only when the isolated sets match across all arms.
 
 The report keeps the original pins and records the refs observed at completion
 in `observedRefs`. A moved ref leaves the pinned results intact. Review their
@@ -219,14 +222,19 @@ Link the evidence and both comparisons in the PR. For a late submission on the
 same head, rerun failed jobs. A change to
 HEAD, upstream main or the selected release requires a fresh series.
 
-`benchmark-local-evidence` checks all 18 runs in order. It compares the equally
-weighted means of the six blocks separately against main and stable.
+`benchmark-local-evidence` checks all 18 runs. For each case use nearest-rank
+p50 and p95 separately at four clients and in isolation. Compare six block values
+per metric against each baseline independently. Keep equal-weight means, all
+paired differences and the observed ranges in `comparisons.json`.
 
-- Each case's nearest-rank p50 and p95 must stay flat or decrease under four-client
-  pressure and, where sampled, in isolation. The same rule applies to each case's
-  first request, loading wall time, startup through first use and pressure wall time.
-- Each user-plus-system CPU and peak RSS metric may increase by at most 5%.
-  A gain elsewhere cannot cover a regression.
+- For each quantile, first request, load time, startup through first use and
+  pressure wall time, block if the fastest candidate block is slower than the
+  slowest reference block. There is no allowance in milliseconds or percent.
+  An unchanged series or a candidate maximum at most the reference minimum
+  has no increase. Otherwise overlapping ranges are indeterminate. CI warns
+  and reports them separately. They cannot establish an improvement.
+- Each user-plus-system CPU and peak RSS mean may increase by at most 5%.
+  Overlap, latency gains and other resource savings cannot offset an overrun.
 - Missing, failed, stale or incomparable evidence blocks the gate. This includes
   mismatched isolated workloads. Daily cache results cannot qualify.
 
@@ -260,7 +268,8 @@ Both include the first-use pass. `--order ba` reverses the two fresh processes;
 repeat into a new output directory to retain independent pairs. There is no
 arbitrary query/sample-count override. `--workload regression` reuses the unchanged
 73-case catalog, with twenty pressure samples in both pilot and measure modes
-and forty isolated samples at concurrency one when pressure p50 is below 100 ms.
+and forty isolated samples at concurrency one for **every** case. The separate
+hosted comparison retains its 100 ms selection rule.
 This local regression command is not the complete trusted CI pipeline: frontend,
 capacity/recovery and dedicated scope probes remain in `run` and ordinary tests.
 The local command fixes server timeout at 60 seconds and client timeout at

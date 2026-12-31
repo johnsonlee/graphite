@@ -356,6 +356,14 @@ fn start(
     }
 }
 
+// Hold the isolated workload and query process lifetime comparable across
+// local arms, including when pressure p50 crosses the hosted sampling cutoff.
+fn fixed_isolated_tasks(cases: usize) -> Vec<usize> {
+    (0..cases)
+        .flat_map(|i| std::iter::repeat_n(i, ISOLATED_PER_CASE))
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn local_stage(
     server: &mut ManagedProcess,
@@ -538,7 +546,7 @@ fn arm(
                 "cpuSeconds":resources::cpu_delta(&before,&after)?,"wallMs":pressure_start.elapsed().as_secs_f64()*1000.,
                 "boundary":"complete fixed mixed pressure stage including client validation gaps; server CPU only"});
                 if matches!(workload, Workload::Regression) {
-                    let tasks = isolated_tasks(cases, &samples);
+                    let tasks = fixed_isolated_tasks(cases.len());
                     local_tasks(
                         &mut server,
                         &client,
@@ -611,7 +619,7 @@ fn summarize(
                 let expected = match stage {
                     "first-use" => 1,
                     "pressure" => pressure_expected,
-                    _ => 40,
+                    _ => ISOLATED_PER_CASE,
                 };
                 let samples = request_samples(&all, &case.id, stage);
                 let available = failed == 0
@@ -649,7 +657,7 @@ pub fn run(args: &LocalQueryArgs) -> Result<bool> {
         "backgroundLoad":"uncontrolled; record external observations separately; controller does not stop other processes"},
         "performanceAcceptance":false,"complete":false,"arms":{},"errors":[],
         "protocol":{"graphs":64,"cases":match args.workload {Workload::Regression => CASE_COUNT, Workload::Mixed => 8, _ => 6},"concurrency":4,"firstUsePerCase":1,"warmupPerCase":if matches!(args.mode,Mode::Smoke){0}else{2},
-        "pressurePerCase":args.workload.pressure(args.mode),"isolatedPerCase":if matches!(args.workload,Workload::Regression){40}else{0},"isolatedThresholdMs":100,"serverTimeoutMs":60000,"clientTimeoutMs":70000,"percentiles":"nearest rank per case; preserve all failures",
+        "pressurePerCase":args.workload.pressure(args.mode),"isolatedPerCase":if matches!(args.workload,Workload::Regression){ISOLATED_PER_CASE}else{0},"isolatedThresholdMs":null,"serverTimeoutMs":60000,"clientTimeoutMs":70000,"percentiles":"nearest rank per case; preserve all failures",
         "cache":"filesystem cache uncontrolled; fixture hashing precedes runs; load-only process precedes query process except smoke",
         "boundary":"complete HTTP response; closed-loop workers validate before next request; not saturation",
         "resources":"server CPU user+system; exact kernel RSS is process lifetime including loading, never subtracted",

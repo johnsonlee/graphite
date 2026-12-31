@@ -15,7 +15,7 @@ SCHEDULE = [[block, ROLES[letter]] for block, order in enumerate(ORDERS) for let
 PROTOCOL = {
     'graphs': 64, 'cases': 73, 'concurrency': 4, 'firstUsePerCase': 1,
     'warmupPerCase': 2, 'pressurePerCase': 20, 'isolatedPerCase': 40,
-    'isolatedThresholdMs': 100, 'serverTimeoutMs': 60000, 'clientTimeoutMs': 70000,
+    'isolatedThresholdMs': None, 'serverTimeoutMs': 60000, 'clientTimeoutMs': 70000,
 }
 
 
@@ -79,7 +79,7 @@ def validate_plan(plan, report, pins):
     return sorted(source['graphId'] for source in sources)
 
 
-def samples(rows, cases, ids):
+def samples(rows, cases, ids, threshold):
     # Within a stage workers append in completion order, independent of sequence.
     results = []
     hashes = [hashlib.sha256(query.encode()).hexdigest() for _, query in cases]
@@ -87,7 +87,8 @@ def samples(rows, cases, ids):
     for stage, repeats in [('first-use', 1), ('warmup', 2), ('pressure', 20), ('isolated', 40)]:
         tasks = list(range(len(cases))) * repeats
         if stage == 'isolated':
-            tasks = [i for i, times in enumerate(pressure) if sorted(times)[9] < 100 for _ in range(repeats)]
+            tasks = [i for i, times in enumerate(pressure)
+                     if threshold is None or sorted(times)[9] < threshold for _ in range(repeats)]
         seen = set()
         start = len(results)
         for row in rows[start:start + len(tasks)]:
@@ -145,8 +146,10 @@ def export_arm(directory, block, role, settings, ids, report):
     require(all(raw[k] == settings[k] for k in ('catalogSha256', 'manifestSha256', 'sourceInputs')),
             'input drift')
     protocol = raw['protocol']
-    require(protocol == read(directory / 'protocol.json')['protocol']
-            and all(protocol[k] == v for k, v in PROTOCOL.items()), 'unexpected measurement protocol')
+    threshold = protocol['isolatedThresholdMs']
+    expected = dict(PROTOCOL, isolatedThresholdMs=threshold)
+    require(threshold in (None, 100) and protocol == read(directory / 'protocol.json')['protocol']
+            and all(protocol[k] == v for k, v in expected.items()), 'unexpected measurement protocol')
     queries = read(directory / 'queries.json')
     cases = [[q['id'], q['query']] for q in queries]
     require(len(cases) == protocol['cases'] and digest(cases) == settings['catalogSha256']
@@ -161,7 +164,7 @@ def export_arm(directory, block, role, settings, ids, report):
     require(len(oracle) == len(cases) and oracle_sha == report['oracleSha256']
             and all(row['graphCount'] == len(ids) and row['rowCount'] == len(row['rows']) for row in oracle),
             'typed responses differ')
-    records = samples(arm['samples'], cases, ids)
+    records = samples(arm['samples'], cases, ids, threshold)
     metrics = resources(arm, read(directory / 'base/load-only/ready.json'), records)
     # Re-parsing JSON in the Rust collector can differ by a few floating-point ulps.
     summary = product['blocks'][block]

@@ -9,9 +9,32 @@ It requires hosted correctness, complete execution and OOM checks plus a
 Run the candidate, upstream main and the most recently published stable release
 in the same six interleaved blocks on one controlled machine. CI checks the
 submitted measurements against the pinned sources and evaluates both comparisons
-independently. Each metric uses equal block weights. Per-case p50 and p95,
-first-use times and wall times cannot increase. CPU and peak RSS each have a
-5% limit on increases. Missing, stale or incomparable evidence fails the check.
+independently. For each p50, p95, first-use and wall time, a candidate that
+is slower in every block than even the slowest reference block fails. Report
+overlap as indeterminate unless the series are identical or show no increase.
+CPU and peak RSS means each have a 5% limit on increases independent of range
+overlap. Missing, stale or incomparable evidence fails the check.
+
+### Historical control for the timing rule
+
+[PR #229's final A/A control](https://github.com/johnsonlee/graphite/tree/1d4a468981fd46e75c89e8a1fc3a0918838cc183/docs/pr-229-evidence/pressure-rounds/second-attempt333)
+compared byte-identical executables over real64. Replay all eight pairs from
+`r{1..4}-aa-{ab,ba}.report.json.xz` and all 16 balanced six-pair subsets
+(three of each order). Recompute nearest-rank pressure and isolated quantiles
+per arm and case, first requests, pressure wall time and time through first use.
+All pairs share 73 pressure cases and 68 isolated cases, giving 357 timings.
+The files lack load-only wall time.
+
+| Rule | Flags in eight pairs | Flags per balanced six-pair subset |
+| --- | ---: | ---: |
+| Higher candidate mean | 127 | 124–140 |
+| Positive difference in every pair | 1 | 1–7 |
+| Candidate minimum exceeds reference maximum | 0 | 0 |
+
+These subsets overlap. They are a check for false positives on one historical
+control. They do not establish sensitivity to every slowdown or qualify as
+fresh PR evidence. A single outlier can make a real change indeterminate.
+Retain the paired differences and assess such cases before claiming recovery.
 
 This series covers loading and querying saved graphs. Keep separate results
 for construction and other affected workloads under the

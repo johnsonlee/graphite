@@ -1,5 +1,5 @@
 //! Local real64 baseline management. Only the trusted main controller measures
-//! products. No measured result from this module can make a CI check pass.
+//! products. The CI verifier independently evaluates exported formal measurements.
 use super::{file_sha, read_manifest, sha, source_inputs, write_json, Case, Mode, Workload};
 use anyhow::{ensure, Context, Result};
 use metrics::Metrics;
@@ -220,9 +220,12 @@ fn collect(
             arm["binarySha256"] == product.sha256,
             "Product binary changed"
         );
-        product
-            .blocks
-            .push(metrics::summarize(arm, &cases, args.workload)?);
+        product.blocks.push(metrics::summarize(
+            arm,
+            &cases,
+            args.workload,
+            &raw["protocol"],
+        )?);
     }
     ensure!(
         build::environment()? == *environment && file_sha(&controller)? == controller_sha,
@@ -303,6 +306,33 @@ pub fn run(args: &Args) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_regression_protocol_matches_the_pinned_gate() -> Result<()> {
+        use super::super::{run as run_query, LocalQueryArgs, Order};
+        // A missing manifest stops execution just after protocol declaration.
+        let tmp = tempfile::tempdir()?;
+        let args = LocalQueryArgs {
+            base: tmp.path().join("unused"),
+            candidate: None,
+            manifest: tmp.path().join("missing.tsv"),
+            output: tmp.path().join("output"),
+            mode: Mode::Measure,
+            order: Order::Ab,
+            workload: Workload::Regression,
+        };
+        assert!(!run_query(&args)?);
+        let declared = read(&args.output.join("protocol.json"))?;
+        let protocol = &declared["protocol"];
+        assert_eq!(protocol["isolatedPerCase"], 40);
+        assert_eq!(protocol.get("isolatedThresholdMs"), Some(&Value::Null));
+        assert_eq!(
+            digest(protocol)?,
+            "f828c4f056bec4ea757cb5666a00d2492c4f40c2c23a98d4e220d850996abb59"
+        );
+        Ok(())
+    }
+
     #[test]
     fn daily_runs_only_head_and_every_formal_block_has_fresh_controls() {
         assert_eq!(schedule(false), [(0, Head)]);

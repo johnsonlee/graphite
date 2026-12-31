@@ -22,8 +22,8 @@ def arm(block, role, offset):
     resources['throughFirstUse.wallMs'] = 2000
     rows = []
     for stage, n in [('first-use', 1), ('warmup', 2), ('pressure', 20), ('isolated', 40)]:
-        for seq in range(n * (1 if stage == 'isolated' else 73)):
-            case = 0 if stage == 'isolated' else seq % 73
+        for seq in range(n * 73):
+            case = seq // n if stage == 'isolated' else seq % 73
             end = (2000 if stage == 'first-use' else 3000 + offset) * 10**6 + seq - 72
             rows.append([stage, seq, case, 99 if case == 0 else 100, end])
     return dict(resources=resources, block=block, role=role, binarySha256=SHA,
@@ -52,12 +52,13 @@ class GateTest(unittest.TestCase):
             path, result = Path(temp, 'receipt.gz'), Path(temp, 'report.json')
             path.write_bytes(gzip.compress(json.dumps(evidence()).encode()))
             with patch('sys.argv', ['gate', str(path), '--head', PINS['head'], '--output', str(result)]), \
-                    patch('local_pins.resolve', return_value=(PINS, TREES)) as pins:
+                    patch('subprocess.check_output', return_value='f' * 40), \
+                 patch('local_pins.resolve', return_value=(PINS, TREES)) as pins:
                 gate.main()
             pins.assert_called_once_with(PINS['head'])
             rows = json.loads(result.read_bytes())['comparisons']
-            self.assertEqual(len(rows), 2 * (73 * 3 + 2 + 11))
-            self.assertTrue(all(row['passed'] and row['paired'] == [0] * 6 for row in rows))
+            self.assertEqual(len(rows), 2 * (73 * 5 + 11))
+            self.assertTrue(all(row['status'] in ('no-increase', 'within-limit') and row['paired'] == [0] * 6 for row in rows))
             self.assertEqual({row['reference'] for row in rows}, {'main', 'stable'})
 
     def test_each_baseline_and_each_metric_blocks_independently(self):
@@ -68,12 +69,30 @@ class GateTest(unittest.TestCase):
                     blocks = {r: [{key: 100 if r == reference else 110} for _ in range(6)] for r in TREES}
                     limit = 105 if key in gate.RESOURCES else 100
                     blocks['head'] = [{key: limit} for _ in range(6)]
-                    self.assertTrue(all(r['passed'] for r in gate.compare(blocks)))
-                    blocks['head'][-1][key] += 0.006
-                    failures = [r for r in gate.compare(blocks) if not r['passed']]
+                    self.assertTrue(all(r['status'] in ('no-increase', 'within-limit') for r in gate.compare(blocks)))
+                    for row in blocks['head']:
+                        row[key] += 0.001
+                    failures = [r for r in gate.compare(blocks) if r['status'] == 'regression']
                     self.assertEqual([r['reference'] for r in failures], [reference])
                     self.assertAlmostEqual(failures[0]['delta'], limit - 100 + 0.001)
-                    self.assertAlmostEqual(failures[0]['maximum'], limit - 100 + 0.006)
+                    self.assertAlmostEqual(failures[0]['maximum'], limit - 100 + 0.001)
+
+    def test_overlap_is_visible_and_cannot_excuse_a_resource_overrun(self):
+        key, cpu = 'pressure.case.p95Ms', 'pressure.cpuSeconds'
+        def blocks(times, usage):
+            return [{key: t, cpu: u} for t, u in zip(times, usage, strict=True)]
+        baseline = blocks([10, 11, 12, 13, 14, 15], [100] * 6)
+        head = blocks([11, 12, 13, 14, 15, 16], [99, 99, 99, 99, 99, 136])
+        stable = blocks([10] * 6, [101] * 6)
+        rows = {(r['reference'], r['metric']): r for r in gate.compare(
+            dict(main=baseline, head=head, stable=stable))}
+        self.assertEqual(rows['main', key]['status'], 'indeterminate')
+        self.assertEqual(rows['main', key]['baselineRange'], [10, 15])
+        self.assertEqual(rows['main', key]['headRange'], [11, 16])
+        self.assertEqual(rows['main', key]['paired'], [1] * 6)
+        self.assertEqual(rows['main', cpu]['status'], 'regression')
+        self.assertEqual(rows['stable', key]['status'], 'regression')
+        self.assertEqual(rows['stable', cpu]['status'], 'within-limit')
 
     def test_recompute_nearest_rank_with_out_of_order_completions(self):
         data = arm(0, 'main', 0)
@@ -85,7 +104,26 @@ class GateTest(unittest.TestCase):
         self.assertEqual(109, values['pressure.case/1.p50Ms'])
         self.assertEqual(118, values['pressure.case/1.p95Ms'])
         self.assertEqual(99, values['isolated.case/0.p95Ms'])
-        self.assertNotIn('isolated.case/1.p95Ms', values)
+        self.assertEqual(100, values['isolated.case/1.p95Ms'])
+
+    def test_threshold_crossing_keeps_matched_work_and_cannot_drop_samples(self):
+        baseline, head = arm(0, 'main', 0), arm(0, 'head', 1)
+        for item, latency in [(baseline, 105), (head, 95)]:
+            for row in item['samples']:
+                if row[0] == 'pressure' and row[2] == 1:
+                    row[3] = latency
+        before, after = gate.summarize(baseline, CASES), gate.summarize(head, CASES)
+        self.assertEqual(before.keys(), after.keys())
+        self.assertEqual(105, before['pressure.case/1.p50Ms'])
+        self.assertEqual(95, after['pressure.case/1.p50Ms'])
+        self.assertEqual(100, before['isolated.case/1.p95Ms'])
+        del baseline['samples'][1719:]
+        with self.assertRaisesRegex(ValueError, 'Incomplete isolated'):
+            gate.summarize(baseline, CASES)
+        baseline['protocolSha256'] = gate.OLD_PROTOCOL
+        legacy = gate.summarize(baseline, CASES)
+        self.assertNotIn('isolated.case/1.p95Ms', legacy)
+        self.assertEqual(99, legacy['isolated.case/0.p95Ms'])
 
     def test_cannot_replay_or_substitute_other_inputs(self):
         data = evidence()
