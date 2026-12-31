@@ -12,11 +12,33 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotSame
+import kotlin.test.assertSame
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 
 class PointStringDecodeTest {
     @get:Rule val folder = TemporaryFolder()
+
+    @Test
+    fun `point reads reuse small scratch space and discard oversized buffers`() {
+        val long = "z".repeat(4097)
+        val table = StringTable.build(listOf("a", long), folder.newFolder().toPath())
+        val reader = StringTable.PointReader(table)
+        // Compare the borrowed views by identity only. All decoding stays inside the callback.
+        val small = reader.read { view ->
+            assertEquals("a", view.get(0))
+            view
+        }
+        reader.read { view ->
+            assertSame(small, view)
+            assertEquals(long, view.get(1))
+        }
+        reader.read { view ->
+            assertNotSame(small, view)
+            assertEquals("a", view.get(0))
+        }
+    }
 
     @Test
     fun `independent concurrent mapped reads preserve short long and non ASCII strings`() {
