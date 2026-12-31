@@ -18,8 +18,64 @@ import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 
 class ParallelRoundTripTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    @Test
+    fun `stopping at the primary edge leaves an invalid parallel label unread in both directions`() {
+        val dir = folder.newFolder().toPath()
+        val edge = DataFlowEdge(NodeId(0), NodeId(1), DataFlowKind.ASSIGN)
+        val builder = DefaultGraph.Builder()
+        for (id in 0..1) builder.addNode(IntConstant(NodeId(id), id))
+        GraphStore.save(builder.addEdge(edge).build(), dir)
+        val graph = GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph
+        try {
+            // Inject after loading so this exercises lazy iteration independently of file validation.
+            graph.context.parallel.add(0, 0xff, null)
+            for (edges in listOf(graph.outgoing(edge.from), graph.incoming(edge.to))) {
+                assertEquals(listOf(edge), edges.take(1).toList())
+                val cursor = edges.iterator()
+                assertEquals(edge, cursor.next())
+                val failure = assertFailsWith<IllegalArgumentException> { cursor.next() }
+                assertEquals("Unknown edge family: 7", failure.message)
+                assertEquals(edge, edges.first())
+            }
+        } finally {
+            graph.close()
+        }
+    }
+
+    @Test
+    fun `mapped parallel arcs remain ordered across early exits and interleaved iterators`() {
+        val root = folder.newFolder().toPath()
+        val builder = DefaultGraph.Builder()
+        for (id in 0..3) builder.addNode(IntConstant(NodeId(id), id))
+        val first = DataFlowEdge(NodeId(0), NodeId(1), DataFlowKind.ASSIGN)
+        val second = first.copy(to = NodeId(2))
+        val extra = second.copy(kind = DataFlowKind.PARAMETER_PASS)
+        val last = first.copy(to = NodeId(3))
+        val other = second.copy(from = NodeId(1))
+        val expected = listOf(first, second, extra, last)
+        (expected + other).forEach { builder.addEdge(it) }
+        GraphStore.save(builder.build(), root)
+        val loaded = GraphStore.loadMapped(root) as MappedWebGraphBackedGraph
+        try {
+            val outgoing = loaded.outgoing(NodeId(0))
+            val cursor = outgoing.iterator()
+            assertEquals(first, cursor.next())
+            assertEquals(expected.take(2), outgoing.take(2).toList())
+            assertEquals(listOf(second, extra, other), loaded.incoming(NodeId(2)).toList())
+            assertEquals(expected.drop(1), cursor.asSequence().toList())
+            assertEquals(expected, outgoing.toList())
+            assertEquals(emptyList(), loaded.outgoing(NodeId(3)).toList())
+        } finally {
+            loaded.close()
+        }
+    }
+
     @Test
     fun roundTrips() {
         val root = Files.createTempDirectory("parallel-round-trip")
