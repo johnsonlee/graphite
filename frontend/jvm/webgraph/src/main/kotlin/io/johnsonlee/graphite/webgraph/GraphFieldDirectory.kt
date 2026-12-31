@@ -48,7 +48,8 @@ internal class GraphFieldDirectory private constructor(
 
     fun read(key: GraphFieldKey): FieldColumn =
         FileChannel.open(dir.resolve(GraphStore.NODE_DATA_FILE), READ, NOFOLLOW_LINKS).use { channel ->
-            checked(entries.getValue(key), channel)
+            val entry = entries.getValue(key)
+            if (nodeRows.isInitialized() && entry.canStreamRows) entry.readSparse(channel) else checked(entry, channel)
         }
 
     private fun checked(entry: FieldEntry, channel: FileChannel): FieldColumn =

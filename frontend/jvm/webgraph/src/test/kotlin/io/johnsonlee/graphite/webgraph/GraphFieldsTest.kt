@@ -356,4 +356,102 @@ class GraphFieldsTest {
             }
         }
     }
+
+    private val edge = GraphFieldKey(GraphFieldIds.EDGE, GraphFieldIds.EDGE_DATA_FLOW, 65538)
+
+    private fun largeColumn(): ByteArray {
+        val payload = ByteBuffer.allocate(8193 * 12)
+        repeat(8193) { id -> payload.putLong(id * 2L).putInt(-id) }
+        return payload.array()
+    }
+
+    @Test
+    fun `first sparse lookup checks all chunks before exposing any row or caching a handle`() {
+        val payload = largeColumn()
+        GraphStore.saveWithFields(graph, dir, listOf(GraphField.bytes(edge, 1, payload), future))
+        val original = Files.readAllBytes(data)
+        val start = assertNotNull(manifest().fields).coreEnd.toInt()
+        val loaded = GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph
+        try {
+            val changed = original.copyOf()
+            ByteBuffer.wrap(changed).putLong(start + 4096 * 12, 8190L)
+            changed[start + payload.lastIndex] = 1
+            java.io.RandomAccessFile(data.toFile(), "rw").use { it.write(changed) }
+            val failure = assertFailsWith<GraphIntegrityException> { GraphStore.field(loaded, edge) }
+            assertContains(failure.message.orEmpty(), "Field digest mismatch")
+            java.io.RandomAccessFile(data.toFile(), "rw").use { it.write(original) }
+            val handle = assertNotNull(GraphStore.field(loaded, edge))
+            assertSame(handle, GraphStore.field(loaded, edge))
+            assertEquals(0, handle.value(0))
+            assertEquals(-4095, handle.value(8190))
+            assertEquals(-4096, handle.value(8192))
+            assertNull(handle.value(8193))
+            assertEquals(-8192, handle.value(16384))
+            assertNull(handle.value(16386))
+            assertContentEquals(payload, handle.openStream().use { it.readBytes() })
+            assertContentEquals(bytes, assertNotNull(GraphStore.field(loaded, index)).openStream().use { it.readBytes() })
+        } finally {
+            loaded.close()
+        }
+    }
+
+    @Test
+    fun `a matching digest never admits duplicate decreasing or negative keys across chunks`() {
+        val payload = largeColumn()
+        GraphStore.saveWithFields(graph, dir, listOf(GraphField.bytes(edge, 1, payload)))
+        val file = Files.readAllBytes(data)
+        val start = assertNotNull(manifest().fields).coreEnd.toInt()
+        val entry = start + payload.size
+        for (bad in listOf(8190L, 8189L, -1L)) {
+            ByteBuffer.wrap(file).putLong(start + 4096 * 12, bad)
+            val hash = MessageDigest.getInstance("SHA-256").digest(file.copyOfRange(start, entry))
+            hash.copyInto(file, entry + 32)
+            java.io.RandomAccessFile(data.toFile(), "rw").use { it.write(file) }
+            val directory = GraphFieldDirectory.read(dir, sha(file.copyOfRange(entry, file.size)))
+            directory.checkOffsets()
+            val failure = assertFailsWith<GraphIntegrityException> { directory.read(edge) }
+            assertContains(failure.message.orEmpty(), "Invalid or unsorted row $bad")
+        }
+    }
+
+    @Test
+    fun `large edge reads on an uninitialized directory still validate the node offsets`() {
+        GraphStore.saveWithFields(graph, dir, listOf(GraphField.bytes(edge, 1, largeColumn())))
+        val fields = assertNotNull(manifest().fields)
+        val offsets = dir.resolve(NODE_OFFSETS_FILE)
+        val original = Files.readAllBytes(offsets)
+        Files.write(offsets, original.copyOf().apply { ByteBuffer.wrap(this).putLong(8, fields.coreEnd) })
+        val failure = assertFailsWith<GraphIntegrityException> { fields.read(edge) }
+        assertContains(failure.message.orEmpty(), "outside core")
+        Files.write(offsets, original)
+        assertEquals(-8192, fields.read(edge).value(16384))
+    }
+
+    @Test
+    fun `streamed rows and the returned column share the checked open file`() {
+        val payload = largeColumn()
+        val prefix = byteArrayOf(4, 6, 8)
+        val suffix = byteArrayOf(1, 2)
+        val file = root.resolve("column")
+        Files.write(file, prefix + payload + suffix)
+        val digest = MessageDigest.getInstance("SHA-256").digest(payload)
+        val entry = FieldEntry(edge, GraphFieldIds.SPARSE_I32, prefix.size.toLong(), payload.size.toLong(), digest)
+        val handle = java.nio.channels.FileChannel.open(file).use { channel ->
+            channel.position(1)
+            Files.move(file, root.resolve("first"))
+            Files.write(file, prefix + ByteArray(payload.size) + suffix)
+            entry.readSparse(channel).also { assertEquals(1L, channel.position()) }
+        }
+        assertContentEquals(payload, handle.openStream().use { it.readBytes() })
+        assertEquals(-8192, handle.value(16384L))
+        java.nio.channels.FileChannel.open(file).use { channel ->
+            val failure = assertFailsWith<GraphIntegrityException> { entry.readSparse(channel) }
+            assertContains(failure.message.orEmpty(), "Field digest mismatch")
+        }
+        Files.write(file, prefix + payload.copyOf(payload.size - 1))
+        java.nio.channels.FileChannel.open(file).use { channel ->
+            val failure = assertFailsWith<GraphIntegrityException> { entry.readSparse(channel) }
+            assertContains(failure.message.orEmpty(), "Truncated sparse field")
+        }
+    }
 }

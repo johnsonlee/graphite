@@ -115,20 +115,30 @@ internal class FieldColumn(
 
     internal fun validateRows(nodes: FieldNodeCheck? = null) {
         if (wire != GraphFieldIds.SPARSE_I32) return
-        checkGraphIntegrity(size % ROW_BYTES == 0L) { "Truncated sparse field $key" }
-        var previous = -1L
-        for (block in data) {
-            for (index in 0 until block.limit() step ROW_BYTES) {
-                val row = block.getLong(index)
-                checkGraphIntegrity(row > previous) { "Invalid or unsorted row $row in $key" }
-                if (key.family == GraphFieldIds.NODE && nodes != null) {
-                    checkGraphIntegrity(nodes.matches(row, key.kind)) { "Wrong or absent node $row in $key" }
-                }
-                previous = row
+        checkGraphIntegrity(size % ROW_BYTES == 0L) { truncated(key) }
+        val rows = SparseRows(key, nodes)
+        for (block in data) rows.check(block)
+    }
+}
+
+private class SparseRows(private val key: GraphFieldKey, private val nodes: FieldNodeCheck?) {
+    private var previous = -1L
+
+    fun check(block: ByteBuffer) {
+        for (index in 0 until block.limit() step ROW_BYTES) {
+            val row = block.getLong(index)
+            checkGraphIntegrity(row > previous) { "Invalid or unsorted row $row in $key" }
+            if (key.family == GraphFieldIds.NODE && nodes != null) {
+                checkGraphIntegrity(nodes.matches(row, key.kind)) { "Wrong or absent node $row in $key" }
             }
+            previous = row
         }
     }
 }
+
+private const val CHECK_WINDOW = ROW_BYTES * 4096
+
+private fun truncated(key: GraphFieldKey) = "Truncated sparse field $key"
 
 internal class FieldEntry(
     val key: GraphFieldKey,
@@ -137,11 +147,50 @@ internal class FieldEntry(
     val size: Long,
     val digest: ByteArray
 ) {
-    fun readFrom(channel: FileChannel): FieldColumn {
-        val field = FieldColumn(key, wire, size) { start, length ->
-            channel.map(FileChannel.MapMode.READ_ONLY, offset + start, length.toLong())
+    private fun mapped(channel: FileChannel) = FieldColumn(key, wire, size) { start, length ->
+        channel.map(FileChannel.MapMode.READ_ONLY, offset + start, length.toLong())
+    }
+
+    fun readFrom(channel: FileChannel): FieldColumn = mapped(channel).also { checkDigest(it.digest()) }
+
+    private fun checkDigest(actual: ByteArray) {
+        checkGraphIntegrity(actual.contentEquals(digest)) { "Field digest mismatch for $key" }
+    }
+
+    /** A point lookup need not fault every page of the retained mapping. Node keys also require core validation. */
+    val canStreamRows: Boolean
+        get() = wire == GraphFieldIds.SPARSE_I32 && key.family != GraphFieldIds.NODE &&
+            size >= CHECK_WINDOW && size % ROW_BYTES == 0L
+
+    fun readSparse(channel: FileChannel): FieldColumn {
+        require(canStreamRows)
+        val length = channel.size()
+        checkGraphIntegrity(offset <= length - size) { truncated(key) }
+        val buffer = ByteBuffer.allocate(CHECK_WINDOW)
+        val sha = MessageDigest.getInstance(NodeSerializer.DIGEST_ALGORITHM)
+        val rows = SparseRows(key, null)
+        var invalid: GraphIntegrityException? = null
+        var pos = 0L
+        while (pos < size) {
+            buffer.clear().limit(minOf(size - pos, CHECK_WINDOW.toLong()).toInt())
+            while (buffer.hasRemaining()) {
+                checkGraphIntegrity(channel.read(buffer, offset + pos + buffer.position()) > 0) { truncated(key) }
+            }
+            buffer.flip()
+            sha.update(buffer.array(), 0, buffer.limit())
+            // As for a mapped column, a digest mismatch takes precedence over any invalid row.
+            if (invalid == null) {
+                try {
+                    rows.check(buffer)
+                } catch (failure: GraphIntegrityException) {
+                    invalid = failure
+                }
+            }
+            pos += buffer.limit()
         }
-        checkGraphIntegrity(field.digest().contentEquals(digest)) { "Field digest mismatch for $key" }
-        return field
+        checkDigest(sha.digest())
+        invalid?.let { throw it }
+        checkGraphIntegrity(channel.size() == length) { "File size changed while reading $key" }
+        return mapped(channel)
     }
 }

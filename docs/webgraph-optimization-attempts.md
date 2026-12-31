@@ -30608,3 +30608,94 @@ and reading the edge column added 228.2 MiB. The roughly 149 MiB
 increase at the third field coincided with a collection in either
 order, even when metadata moved first and added only 8.1 MiB.
 These are process observations. They do not assign pages to a field.
+
+### Attempt402 — validate large sparse fields before reading mapped pages (2026-12-31)
+
+**Reason.** An edge lookup faulted almost the entire field into the
+server's retained mapping. Across the 64 Android, Hive, Kotlin and
+Tika shards, the payload is 230,824,020 bytes. Reading that family
+after nodes or last added 228 or 221 MiB to sampled
+process RSS. A separate 149 MiB jump followed the third family in
+either order. Do not assign that jump to the metadata payload.
+
+**Trial.** Base e30fc98c5364101663855d951673739f674c8f33, trial tree 8d0f26c1cd7b9e6e1dcdf229e349864423c4778a.
+Read large sparse non-node columns in 4,096-row windows. Keep an
+ordered-key check across windows and compute the digest over the
+same bytes. A digest mismatch still precedes any bad row. Map the
+same open file only after validation. Uninitialized directories
+retain the original node-offset checks. Keep ordinary node checks,
+opaque encodings, full graph verification and copying unchanged.
+
+**Independent check.** A 4 GiB JVM opened all 64 extended graphs.
+Read the first, middle and final physical keys and a missing key.
+Then consume all 19,235,335 sorted rows and check every payload
+against its directory digest. The two runs agreed at every point.
+Below are instantaneous RSS samples in MiB at the same barriers.
+They do not establish CPU, lifetime peak or elapsed-time recovery.
+
+| Boundary | e30fc98c | Trial |
+|:---|---:|---:|
+| Graphs open | 494.328 | 485.609 |
+| First point | 722.500 | 504.453 |
+| Other points | 722.516 | 512.172 |
+| Full streams consumed | 726.188 | 723.281 |
+
+The entire field is still read and checked on first access. Later
+scans can fault the mapped pages. Preserve both boundaries.
+
+**Correctness.** Check the whole row stream before returning a
+handle. Tests cover a duplicate or decrease across windows, negative
+keys, truncated input, same-length replacement, an open handle across
+rename, missing keys, unchanged channel position, cache behavior and
+bad node offsets on direct directory access. WebGraph passed 643
+tests, one platform skip, 9,510/9,510 lines. The first lint check
+flagged a repeated message. The shared diagnostic passed Detekt.
+All 85 HTTP responses matched, including the changed field. A
+separate Rust reader checked 192 saved states and 64 containers.
+The five families matched the reference on 5,051,914 node rows,
+19,235,335 edge rows, 64 metadata, 64 type and 192 index rows.
+
+**Daily screen.** Candidate only, 64 real graphs from four JARs,
+JDK 17 G1 4 GiB, pre-read inputs. S0 is native on plain saves,
+S1 native on extended saves, S2 reads the five fields on those
+same extended saves. One process per state and workload. Separate
+first pass, two warmups, then 80 requests at four clients or 40
+isolated. Nearest-rank p50 and p95 over complete responses.
+All 378 responses, 24,192 rows and 120,960 values matched.
+
+| Metric | S0 | S1 | S2 |
+|:---|---:|---:|---:|
+| Ready ms | 917.665 | 980.019 | 976.263 |
+| Ready CPU ms | 2,389.111 | 2,544.477 | 2,427.163 |
+| Startup CPU ms | 2,622.878 | 2,785.957 | 2,681.154 |
+| Startup peak MiB | 761.859 | 789.203 | 760.219 |
+| First ms, four-client process | 2,442.712 | 2,437.834 | 1,389.638 |
+| Four-client p50 ms | 26.979 | 26.736 | 25.110 |
+| Four-client p95 ms | 30.780 | 31.792 | 28.726 |
+| Four-client phase CPU ms | 3,600.480 | 3,415.925 | 3,204.176 |
+| Four-client lifetime CPU ms | 13,480.829 | 12,937.149 | 10,205.929 |
+| Four-client peak MiB | 3,303.047 | 3,282.766 | 3,540.922 |
+| Isolated p50 ms | 20.947 | 20.466 | 17.712 |
+| Isolated p95 ms | 24.028 | 24.850 | 23.589 |
+| Isolated phase CPU ms | 1,721.243 | 1,706.766 | 1,675.414 |
+| Isolated lifetime CPU ms | 11,181.976 | 11,358.433 | 7,880.517 |
+| Isolated peak MiB | 1,735.609 | 1,687.531 | 1,647.578 |
+
+**Disposition.** Retain the verified point-read improvement. S2
+pressure peak exceeded S0 and S1 by 237.875 and 258.156 MiB.
+S1 startup CPU exceeded S0 by 163.079 ms. Both exceed 5%.
+Warmup CPU was 259.186 / 165.704 / 251.366 ms under pressure
+and 219.654 / 214.422 / 212.944 ms in isolation. Keep the
+increases, including S2 vs S1 under pressure and S1 p95 vs S0.
+One run cannot establish causality. The changed path is direct
+field access. No construction or general startup gain is claimed.
+The screen establishes neither sustained capacity nor formal
+acceptance against main and stable. Investigate the separate node
+validation cost and require fresh interleaved comparisons.
+The independent value table for the lossless v4 resaves has SHA-256
+2e31b63231634a43110b79ee04197c88cff791f2e6366770ae5665c7c8c96be2.
+Across 5,051,914 node keys, the raw header check covered 19,684
+distinct 16 KiB pages across the 64 files. With no collections between
+barriers, sampled process RSS increased by 149.000 MiB on all offsets,
+322.969 MiB on the headers and 66.172 MiB on opening the node fields.
+The samples motivate a separate node-read check. Peak ownership remains uncertain.
