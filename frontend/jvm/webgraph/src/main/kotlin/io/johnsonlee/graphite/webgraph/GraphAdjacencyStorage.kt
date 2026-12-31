@@ -7,7 +7,6 @@ import io.johnsonlee.graphite.graph.MmapGraph
 import it.unimi.dsi.webgraph.ImmutableGraph
 import it.unimi.dsi.webgraph.LazyIntIterators
 import java.nio.file.Path
-import java.util.Arrays
 
 /**
  * Build forward adjacency, labels, and comparisons in 2 sequential passes.
@@ -114,13 +113,7 @@ internal fun buildBackwardGraphFromForward(forward: ImmutableGraph): GraphStore.
 
     // Pass 1: count indegree
     val backwardDeg = IntArray(numNodes)
-    for (node in 0 until numNodes) {
-        val succs = forward.successorArray(node)
-        val outdeg = forward.outdegree(node)
-        for (i in 0 until outdeg) {
-            backwardDeg[succs[i]]++
-        }
-    }
+    forward.forEachOrderedArc { _, to -> backwardDeg[to]++ }
 
     // Build offsets
     val offsets = IntArray(numNodes + 1)
@@ -133,22 +126,23 @@ internal fun buildBackwardGraphFromForward(forward: ImmutableGraph): GraphStore.
     // Pass 2: fill targets
     val targets = IntArray(offsets[numNodes])
     val fillPos = IntArray(numNodes)
-    for (node in 0 until numNodes) {
-        val succs = forward.successorArray(node)
-        val outdeg = forward.outdegree(node)
-        for (i in 0 until outdeg) {
-            val to = succs[i]
-            targets[offsets[to] + fillPos[to]] = node
-            fillPos[to]++
-        }
-    }
-
-    // Sort each node's predecessors
-    for (node in 0 until numNodes) {
-        val start = offsets[node]
-        val end = offsets[node + 1]
-        java.util.Arrays.sort(targets, start, end)
+    // Each predecessor list is already in source order, including self-loops.
+    forward.forEachOrderedArc { from, to ->
+        targets[offsets[to] + fillPos[to]] = from
+        fillPos[to]++
     }
 
     return GraphStore.PrecomputedImmutableGraph(GraphStore.PrecomputedAdjacency(numNodes, targets, offsets))
+}
+
+/** Consume the cursor's scratch array before advancing. Empty slots need no successor lookup. */
+private inline fun ImmutableGraph.forEachOrderedArc(accept: (Int, Int) -> Unit) {
+    val cursor = nodeIterator()
+    for (source in 0 until numNodes()) {
+        require(cursor.nextInt() == source) { "Unexpected source order at node $source" }
+        val degree = cursor.outdegree()
+        if (degree == 0) continue
+        val targets = cursor.successorArray()
+        for (i in 0 until degree) accept(source, targets[i])
+    }
 }

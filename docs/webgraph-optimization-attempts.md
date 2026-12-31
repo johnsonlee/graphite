@@ -30828,3 +30828,49 @@ worktree, all 36 combined responses passed. That combination cannot
 establish standalone latency or availability. Keep the allocation
 improvement. Construction, loading, repeated query p50/p95 and
 independent CPU and RSS comparisons still require the formal controls.
+
+### Attempt399 — build the inverse from ordered cursors (2026-12-31)
+
+**Hypothesis.** On the real 64-graph v3 and v4 sets from the same
+four JARs, only 14,043,598 sources have arcs. The v3 representation
+has 679,584,038 slots and v4 has 19,438,163. Traverse both passes
+with independent sequential cursors on the private graph copy.
+Consume exactly the declared successor count before advancing.
+Check each source ID. Ascending insertion already sorts predecessors.
+
+**Verification.** The random-read implementation failed both cursor
+tests. The new path covers gaps, repeated arcs, a self-loop, reused
+scratch, cursor order, and the complete predecessor arrays. Webgraph
+passed 619 tests with one platform skip, Detekt and 9,114/9,114
+coverage. The standalone reader passed 36 further all-graph forward
+and reverse page checks with both first and four-client requests.
+Product base e201c3abf6dd2b0118eeb2155fa81deb6d60b7c1
+has the same source as the preceding trial for this path. Candidate
+JAR SHA-256 is 74425b62708276b88605510869d80520e9bdac0dd10916d8e8fe616d8c8c258f.
+Both produced byte-identical inverse files (384 files) and 36 HTTP
+responses. Reopening both sets verified 16 further responses without
+rewriting any inverse. The 4 GiB heap and 60 s deadline were unchanged.
+
+**Diagnostics.** Both readers used identical JVM query classes
+(666d08b590a155822ba65dc02a3b02599cce8a34a0f72ef8c28eaaab4b69bd4a)
+to preserve WITH LIMIT 256 under the 32-row output cap. One cold
+reverse page then one aggregate preceded eight full responses per
+case with four clients. All requests targeted all 64 graphs.
+Values below are before → after, milliseconds except peak RSS.
+
+| Input | Cold page | Next aggregate | First pair CPU | Pressure CPU | Process peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| v3 | 53,411 → 28,397 | 366 → 384 | 67,262 → 40,479 | 5,493 → 5,640 | 2,886 → 2,954 |
+| v4 | 7,024 → 4,994 | 325 → 332 | 13,547 → 11,345 | 5,028 → 5,204 | 1,896 → 1,904 |
+
+| Input | Page p50 | Page p95 | Aggregate p50 | Aggregate p95 |
+| --- | ---: | ---: | ---: | ---: |
+| v3 | 244.6 → 264.6 | 271.6 → 287.3 | 312.2 → 329.2 | 347.1 → 363.5 |
+| v4 | 234.1 → 230.7 | 254.5 → 267.8 | 304.8 → 297.6 | 337.8 → 375.3 |
+
+**Decision.** Keep the cold-path improvement for validation. The
+unchanged standalone reader on the query branch had timed out
+building the v3 inverse. The short pressure windows have adverse
+tails and nearest-rank p95 is the maximum. They cannot establish
+causation, sustained performance, or formal resource acceptance.
+Construction, ordinary readiness and full query controls remain open.
