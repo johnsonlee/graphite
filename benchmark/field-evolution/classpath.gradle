@@ -1,0 +1,15 @@
+// Use the ordinary test runtime, including the real registry and HTTP handlers.
+allprojects {
+    afterEvaluate { module ->
+        if (module.path == ':explore') {
+            module.tasks.register('fieldClasspath') {
+                dependsOn 'testClasses', module.sourceSets.test.runtimeClasspath
+                doLast {
+                    new File(module.property('fieldClasspathFile')).withWriter('UTF-8') { writer ->
+                        writer.write(module.sourceSets.test.runtimeClasspath.asPath)
+                    }
+                }
+            }
+        }
+    }
+}
