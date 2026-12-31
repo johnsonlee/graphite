@@ -27,7 +27,9 @@ private fun MappedGraphContext.node(id: NodeId, strings: StringTable): Node? {
 @Suppress("UNCHECKED_CAST")
 internal fun <T : Node> MappedGraphContext.nodes(type: Class<T>): Sequence<T> {
     val ids = nodeTypeIndex.ids(type)
-    if (type != CallSiteNode::class.java) return ids.mapNotNull { node(NodeId(it)) as? T }
+    if (type != CallSiteNode::class.java && type != Node::class.java) {
+        return ids.mapNotNull { node(NodeId(it)) as? T }
+    }
     return Sequence {
         val strings = stringTable.forScan()
         ids.mapNotNull { node(NodeId(it), strings) as? T }.iterator()
@@ -175,5 +177,6 @@ private fun MappedGraphContext.readNodeAt(offset: Long, strings: StringTable): N
             mappedNodeData.get(position + Int.SIZE_BYTES).toInt() == NodeSerializer.TAG_CALL_SITE_NODE
     val ordinals = if (isCallSite) callSiteOrdinals.value else CallSiteOrdinals.EMPTY
     val input = ByteBufferDataInput(mappedNodeData, position)
-    return readGraphNode(input, strings, nodeDataVersion, ordinals)
+    // A mixed scan can visit large string constants. Only CallSite records use the iterator memo.
+    return readGraphNode(input, if (isCallSite) strings else stringTable, nodeDataVersion, ordinals)
 }

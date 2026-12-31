@@ -30568,3 +30568,46 @@ whole pressure wall fell 848.046 → 625.941 ms. Keep both boundaries.
 Existing thread samples showed no pool CPU inside the preceding
 first-use gaps. This leaves any scheduling effect on the next burst
 unproven. No timing acceptance from these separate screens.
+
+### Attempt393 — reuse CallSite strings in mixed mapped scans (2026-12-31)
+
+**Hypothesis.** Attempt356 gives each mapped CallSite iterator a
+256-slot string table. Iterating all nodes still decodes the same
+method strings repeatedly. Use the same private view when a mixed
+iterator reaches a CallSite. Keep point reads independent and avoid
+retaining unrelated constants in the iterator.
+
+**Correctness.** Parent 7b886adc, trial tree 5aa164d3 before this
+record, JMH jar SHA-256 prefix 45bdfced983b. A first test assumed
+insertion order. After correcting that assumption, only the expected
+string identity check failed on the parent. All eight focused tests
+and Detekt passed on the trial. Across all 64 saved graphs, direct
+reads matched all 19,438,099 nodes without duplicate IDs. The filtered
+scan matched the typed iterator in order for all 5,051,914 CallSites.
+The two builds produced 64 byte-identical manifests.
+
+**Daily diagnostic.** One candidate run compared with the earlier
+parent trace. Both used the e5ac88c0 real64 controller on macOS AC,
+JDK 17 G1 at 4 GiB, JFR profile and GC logs. Each fork built, saved and
+verified 16 distinct shards per pinned Android, Tika, Hive and Kotlin
+compiler JAR. All heap receipts passed and both forks completed.
+
+| Measure | Parent | Trial |
+|---|---:|---:|
+| Build through mapped verification, ms | 224483.350 | 219850.903 |
+| Fork CPU, s | 346.497 | 342.467 |
+| Peak process RSS, MiB | 3012.438 | 2789.016 |
+| Sampled string allocation weight in both mixed scans, GB | 31.386 | 23.284 |
+| Of that, CallSite strings, GB | 9.948 | 1.011 |
+| CallSite string execution samples at those sites | 328 | 72 |
+
+**Decision.** Retain for cumulative testing. The sampled reduction
+comes from production decoders called by verification. LocalVariable
+string weights rose from 16.019 to 17.470 GB. In the parent, only
+1.729% of sampled allocation weight within two seconds of the sampled
+RSS peak involved StringTable.get. These samples cannot explain the
+peak or establish recovery. The prior reverse pair against main
+still exceeds both limits at +5.580% CPU and +15.328% peak RSS.
+The iterator can hold up to 256 cached strings until released.
+The diagnostic measured neither readiness nor query p50/p95.
+Fresh matched controls and affected JVM queries remain necessary.

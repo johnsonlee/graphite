@@ -152,6 +152,29 @@ class MappedCallSiteOrdinalLoadingTest {
     }
 
     @Test
+    fun `all node iterators reuse only their own CallSite strings`() {
+        val repeated = StringConstant(NodeId(4), text.value)
+        val expected = listOf(integer, text, repeated, ordinary, derived, unknown)
+        withStored(expected) { dir ->
+            (GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph).use { graph ->
+                val all = graph.nodes(Node::class.java)
+                val first = all.toList()
+                val second = all.toList()
+                assertEquals(expected, first.sortedBy { it.id.value })
+                assertEquals(first, second)
+                val calls = first.filterIsInstance<CallSiteNode>()
+                assertSame(calls[0].caller.name, calls[1].caller.name)
+                assertNotSame(calls[0].caller.name, second.filterIsInstance<CallSiteNode>().first().caller.name)
+                val constants = first.filterIsInstance<StringConstant>()
+                assertNotSame(constants[0].value, constants[1].value)
+                calls[0].caller.declarationHandle = 17
+                assertEquals(-1, calls[1].caller.declarationHandle)
+                assertEquals(ordinary, graph.node(ordinary.id))
+            }
+        }
+    }
+
+    @Test
     fun `scan slots compare the entire index and never cross tables`() {
         val dir = Files.createTempDirectory("scan-strings")
         try {
