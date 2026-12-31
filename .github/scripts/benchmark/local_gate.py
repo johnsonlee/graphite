@@ -142,6 +142,31 @@ def validate(data, pins, trees, protocol=PROTOCOL):
     return blocks
 
 
+def latency_limit(ms):
+    return ms + max(100, ms * 0.05)
+
+
+def timing_verdict(key, reference, before, after):
+    # Restore the pressure gate's interval and collision rules (9273333a7).
+    # A cheap case takes its engine tail from the separate isolated p95 row.
+    if key in {'loading.wallMs', 'pressure.wallMs'}:
+        rule, limits = 'wall', before
+    elif key.startswith('pressure.') and key.endswith('.p95Ms') and max(
+            b[key.removesuffix('.p95Ms') + '.p50Ms'] for b in reference) < 50:
+        peak = max(before)
+        rule, limits = 'collision', [max(2 * peak, peak + 250)] * len(before)
+    else:
+        rule, limits = 'query', [latency_limit(ms) for ms in before]
+    if max(after) <= min(limits) or (rule == 'wall' and after == before):
+        status = 'within-limit'
+    elif min(after) > max(limits):
+        status = 'regression'
+    else:
+        status = 'indeterminate'
+    return dict(status=status, rule=rule, passLimitMs=min(limits), failLimitMs=max(limits),
+                pairedPassed=[h <= limit for h, limit in zip(after, limits, strict=True)])
+
+
 def compare(blocks):
     keys = blocks['head'][0].keys()
     require(all(row.keys() == keys for group in blocks.values() for row in group),
@@ -153,20 +178,15 @@ def compare(blocks):
             paired = [h - b for b, h in zip(before, after, strict=True)]
             base = math.fsum(before) / len(before)
             head = math.fsum(after) / len(after)
-            # Report the means and every paired delta even when the observed
-            # ranges overlap. Never use a timing interval to excuse a resource overrun.
             if key in RESOURCES:
                 status = 'regression' if head > 1.05 * base else 'within-limit'
-            elif min(after) > max(before):
-                status = 'regression'
-            elif max(after) <= min(before) or after == before:
-                status = 'no-increase'
+                verdict = dict(status=status, rule='resource', limit=1.05 * base)
             else:
-                status = 'indeterminate'
+                verdict = timing_verdict(key, blocks[role], before, after)
             yield dict(reference=role, metric=key, baseline=base, head=head, delta=head - base,
                        percent=100 * (head - base) / base, paired=paired, minimum=min(paired),
                        maximum=max(paired), baselineRange=[min(before), max(before)],
-                       headRange=[min(after), max(after)], status=status)
+                       headRange=[min(after), max(after)], **verdict)
 
 
 def main():
@@ -183,17 +203,22 @@ def main():
         ['git', 'rev-parse', '--verify', pins['main'] + ':benchmark/src/local_query.rs'], text=True).strip()
     protocol = OLD_PROTOCOL if controller == OLD_CONTROLLER else PROTOCOL
     rows = list(compare(validate(data, pins, trees, protocol)))
-    if args.output:
-        args.output.write_text(json.dumps(dict(pins=pins, comparisons=rows), allow_nan=False, indent=2) + '\n')
     failed = [row for row in rows if row['status'] == 'regression']
     uncertain = [row for row in rows if row['status'] == 'indeterminate']
+    if args.output:
+        report = dict(pins=pins, comparisons=rows,
+                      indeterminate=[dict(reference=r['reference'], metric=r['metric']) for r in uncertain])
+        args.output.write_text(json.dumps(report, allow_nan=False, indent=2) + '\n')
     print(f"Local real64 on {head} against main {pins['main']} and stable {pins['stable']}")
-    for row in failed + uncertain:
-        print('{status} {reference} {metric} {baseline:.9g} -> {head:.9g} ({delta:+.9g}, {percent:+.4f}%) '
-              'ranges {baselineRange} -> {headRange}'.format(**row))
+    for title, group in [('Regressions', failed), ('Indeterminate', uncertain)]:
+        if group:
+            print(title)
+        for row in group:
+            print('{reference} {metric} ({rule}) {baseline:.9g} -> {head:.9g} ({delta:+.9g}, {percent:+.4f}%) '
+                  'ranges {baselineRange} -> {headRange}'.format(**row))
     print(f'{len(rows)} comparisons, {len(failed)} regressions, {len(uncertain)} indeterminate.')
     if args.github_output and uncertain:
-        print(f'::warning::{len(uncertain)} local timing comparisons have overlapping ranges. '
+        print(f'::warning::{len(uncertain)} local timing comparisons are indeterminate. '
               'See comparisons.json for the separate results against main and stable.')
     require(not failed, f'{len(failed)} of {len(rows)} local comparisons regressed')
     if args.github_output:

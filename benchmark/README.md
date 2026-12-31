@@ -222,17 +222,31 @@ Link the evidence and both comparisons in the PR. For a late submission on the
 same head, rerun failed jobs. A change to
 HEAD, upstream main or the selected release requires a fresh series.
 
-`benchmark-local-evidence` checks all 18 runs. For each case use nearest-rank
-p50 and p95 separately at four clients and in isolation. Compare six block values
-per metric against each baseline independently. Keep equal-weight means, all
-paired differences and the observed ranges in `comparisons.json`.
+`benchmark-local-evidence` checks all 18 runs against main and stable separately.
+For each of the 73 cases, calculate nearest-rank p50 and p95 within each block
+from 20 four-client pressure requests and 40 single-client isolated requests
+separately. `comparisons.json` retains equal-weight means, paired differences
+and the observed ranges.
 
-- For each quantile, first request, load time, startup through first use and
-  pressure wall time, block if the fastest candidate block is slower than the
-  slowest reference block. There is no allowance in milliseconds or percent.
-  An unchanged series or a candidate maximum at most the reference minimum
-  has no increase. Otherwise overlapping ranges are indeterminate. CI warns
-  and reports them separately. They cannot establish an improvement.
+For query latency, let `limit(t) = t + max(100 ms, 0.05 × t)`. Compare the six
+candidate values H with the six reference values B. Apply this rule to each
+pressure and isolated percentile, each case's first request and
+`throughFirstUse.wallMs` (server launch through the last first-use response).
+
+| Verdict | Condition | CI action |
+| --- | --- | --- |
+| PASS | `max(H) ≤ limit(min(B))` | Within tolerance |
+| FAIL | `min(H) > limit(max(B))` | Block the PR |
+| INDETERMINATE | Otherwise | Warn separately without blocking or claiming improvement |
+
+- When all six reference pressure p50s for a case are below 50 ms, use isolated
+  p95 for its tail. Check pressure p95 only for collisions with slower requests.
+  With `P` the largest reference pressure p95, the bound is `max(2 × P, P + 250 ms)`.
+  The check fails if all six candidate values exceed the bound, warns if only
+  some exceed it and passes if none do. This classification leaves sampling unchanged.
+- Loading and pressure wall times retain zero tolerance. A candidate minimum
+  above the reference maximum fails. Identical series or `max(H) ≤ min(B)`
+  pass. Other results are indeterminate.
 - Each user-plus-system CPU and peak RSS mean may increase by at most 5%.
   Overlap, latency gains and other resource savings cannot offset an overrun.
 - Missing, failed, stale or incomparable evidence blocks the gate. This includes

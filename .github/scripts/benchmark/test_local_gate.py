@@ -53,13 +53,30 @@ class GateTest(unittest.TestCase):
             path.write_bytes(gzip.compress(json.dumps(evidence()).encode()))
             with patch('sys.argv', ['gate', str(path), '--head', PINS['head'], '--output', str(result)]), \
                     patch('subprocess.check_output', return_value='f' * 40), \
-                 patch('local_pins.resolve', return_value=(PINS, TREES)) as pins:
+                    patch('local_pins.resolve', return_value=(PINS, TREES)) as pins:
                 gate.main()
             pins.assert_called_once_with(PINS['head'])
-            rows = json.loads(result.read_bytes())['comparisons']
+            report = json.loads(result.read_bytes())
+            self.assertEqual(report['indeterminate'], [])
+            rows = report['comparisons']
             self.assertEqual(len(rows), 2 * (73 * 5 + 11))
-            self.assertTrue(all(row['status'] in ('no-increase', 'within-limit') and row['paired'] == [0] * 6 for row in rows))
+            self.assertTrue(all(row['status'] == 'within-limit' and row['paired'] == [0] * 6 for row in rows))
             self.assertEqual({row['reference'] for row in rows}, {'main', 'stable'})
+
+    def test_indeterminate_results_are_separate_in_the_receipt_and_do_not_fail(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path, result = Path(temp, 'receipt.gz'), Path(temp, 'report.json')
+            data = evidence()
+            data['arms'][2]['samples'][0][3] = 200
+            path.write_bytes(gzip.compress(json.dumps(data).encode()))
+            with patch('sys.argv', ['gate', str(path), '--head', PINS['head'], '--output', str(result)]), \
+                    patch('subprocess.check_output', return_value='f' * 40), \
+                    patch('local_pins.resolve', return_value=(PINS, TREES)):
+                gate.main()
+            report = json.loads(result.read_bytes())
+            self.assertEqual(report['indeterminate'], [
+                dict(reference=role, metric='first-use.case/0.requestMs') for role in ('main', 'stable')])
+
 
     def test_each_baseline_and_each_metric_blocks_independently(self):
         for key in ['pressure.case.p50Ms', 'pressure.case.p95Ms', 'isolated.case.p95Ms',
@@ -67,9 +84,15 @@ class GateTest(unittest.TestCase):
             for reference in ('main', 'stable'):
                 with self.subTest(key=key, reference=reference):
                     blocks = {r: [{key: 100 if r == reference else 110} for _ in range(6)] for r in TREES}
-                    limit = 105 if key in gate.RESOURCES else 100
+                    limit = 105 if key in gate.RESOURCES else 200
+                    if key in ('loading.wallMs', 'pressure.wallMs'):
+                        limit = 100
                     blocks['head'] = [{key: limit} for _ in range(6)]
-                    self.assertTrue(all(r['status'] in ('no-increase', 'within-limit') for r in gate.compare(blocks)))
+                    if key == 'pressure.case.p95Ms':
+                        for rows in blocks.values():
+                            for row in rows:
+                                row['pressure.case.p50Ms'] = 50
+                    self.assertTrue(all(r['status'] == 'within-limit' for r in gate.compare(blocks)))
                     for row in blocks['head']:
                         row[key] += 0.001
                     failures = [r for r in gate.compare(blocks) if r['status'] == 'regression']
@@ -77,22 +100,54 @@ class GateTest(unittest.TestCase):
                     self.assertAlmostEqual(failures[0]['delta'], limit - 100 + 0.001)
                     self.assertAlmostEqual(failures[0]['maximum'], limit - 100 + 0.001)
 
-    def test_overlap_is_visible_and_cannot_excuse_a_resource_overrun(self):
-        key, cpu = 'pressure.case.p95Ms', 'pressure.cpuSeconds'
+    def test_indeterminate_timing_cannot_excuse_a_resource_overrun(self):
+        key, cpu = 'pressure.case.p50Ms', 'pressure.cpuSeconds'
         def blocks(times, usage):
             return [{key: t, cpu: u} for t, u in zip(times, usage, strict=True)]
         baseline = blocks([10, 11, 12, 13, 14, 15], [100] * 6)
-        head = blocks([11, 12, 13, 14, 15, 16], [99, 99, 99, 99, 99, 136])
+        head = blocks([111, 112, 113, 114, 115, 116], [99, 99, 99, 99, 99, 136])
         stable = blocks([10] * 6, [101] * 6)
         rows = {(r['reference'], r['metric']): r for r in gate.compare(
             dict(main=baseline, head=head, stable=stable))}
         self.assertEqual(rows['main', key]['status'], 'indeterminate')
         self.assertEqual(rows['main', key]['baselineRange'], [10, 15])
-        self.assertEqual(rows['main', key]['headRange'], [11, 16])
-        self.assertEqual(rows['main', key]['paired'], [1] * 6)
+        self.assertEqual(rows['main', key]['headRange'], [111, 116])
+        self.assertEqual(rows['main', key]['paired'], [101] * 6)
         self.assertEqual(rows['main', cpu]['status'], 'regression')
         self.assertEqual(rows['stable', key]['status'], 'regression')
         self.assertEqual(rows['stable', cpu]['status'], 'within-limit')
+
+    def test_query_intervals_use_the_larger_of_100ms_and_five_percent_at_both_ends(self):
+        for base, limit in ((10, 110), (2000, 2100), (4000, 4200)):
+            self.assertEqual(gate.latency_limit(base), limit)
+        for key in ('first-use.a.requestMs', 'throughFirstUse.wallMs', 'pressure.a.p50Ms',
+                    'isolated.a.p50Ms', 'isolated.a.p95Ms'):
+            def decide(after):
+                return gate.timing_verdict(key, [], [1200, 4000], after)
+            self.assertEqual(decide([1100, 1300])['status'], 'within-limit')
+            self.assertEqual(decide([4200, 4201])['status'], 'indeterminate')
+            self.assertEqual(decide([4200.01, 4201])['status'], 'regression')
+            result = decide([1400, 4150])
+            self.assertEqual(result['pairedPassed'], [False, True])
+            self.assertEqual((result['passLimitMs'], result['failLimitMs']), (1300, 4200))
+            self.assertEqual(result['status'], 'indeterminate')
+
+    def test_cheap_tail_uses_reference_specific_isolation_and_collision_limits(self):
+        p50, p95, tail = 'pressure.a.p50Ms', 'pressure.a.p95Ms', 'isolated.a.p95Ms'
+        def case(low, high, isolated):
+            return {p50: low, p95: high, tail: isolated}
+        blocks = dict(main=[case(49, 100, 20)] * 6, stable=[case(49, 100, 20)] * 5 + [case(50, 100, 20)],
+                      head=[case(49, 350, 121)] * 6)
+        rows = {(r['reference'], r['metric']): r for r in gate.compare(blocks)}
+        self.assertEqual(rows['main', p95]['rule'], 'collision')
+        self.assertEqual(rows['main', p95]['status'], 'within-limit')
+        self.assertEqual(rows['main', tail]['status'], 'regression')
+        self.assertEqual(rows['stable', p95]['rule'], 'query')
+        self.assertEqual(rows['stable', p95]['status'], 'regression')
+        for after, status in [([550, 600], 'within-limit'), ([600, 601], 'indeterminate'),
+                              ([601, 602], 'regression')]:
+            result = gate.timing_verdict(p95, blocks['main'], [100, 300], after)
+            self.assertEqual((result['status'], result['failLimitMs']), (status, 600))
 
     def test_recompute_nearest_rank_with_out_of_order_completions(self):
         data = arm(0, 'main', 0)
