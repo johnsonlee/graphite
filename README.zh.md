@@ -4,7 +4,7 @@
 
 [English](README.md) · 简体中文
 
-**为 LLM 提供结构化的代码库上下文。** Graphite 从 JVM 字节码、JavaScript/TypeScript 项目编译后的 JavaScript 产物，以及 Swift/Objective-C 项目构建可查询的程序图，让 AI 智能体无需逐一阅读文件就能理解你的代码库。
+**为 LLM 提供结构化的代码库上下文。** Graphite 从 JVM 字节码、Go 可执行文件、JavaScript/TypeScript 项目编译后的 JavaScript 产物，以及 Swift/Objective-C 项目构建可查询的程序图，让 AI 智能体无需逐一阅读文件就能理解你的代码库。
 
 [生产环境规模](#生产环境规模) · [运行演示](docs/quickstart-demo.md) · [快速开始](#快速开始) · [接入 AI 智能体](#mcp-集成) · [Kotlin API](#kotlin-api)
 
@@ -145,6 +145,23 @@ graphite query /tmp/project.graphite \
 
 **Apple 前端已支持 Swift 包和 Xcode 项目／工作区**，包括 Swift 与 Objective-C 混合应用。它读取编译器索引和源码声明，通过 Graph IR 导入程序图，随后使用相同的原生查询和服务命令。Swift 包可使用兼容的 Swift 工具链在 macOS 或 Linux 上构建；Xcode 项目和 iOS 应用需要 macOS 及应用要求的 Xcode 工具链。用法见下方的 [Apple 前端](#apple-前端swift-与-objective-c)及 [iOS 应用建图指南](docs/ios-app-build.md)。
 
+**内置 Go 前端**每次读取一个 Go 1.18+ 可执行文件，支持小端 amd64 和 arm64 上的 ELF、单架构 Mach-O 和 PE。分析时不会运行目标程序，无需源码、Go 工具链或 JVM。只要保留 Go 构建信息和程序计数器到源码行的映射表（`pclntab`），使用 `-ldflags="-s -w"` 剥离符号和调试信息的程序也能分析。
+
+下面的示例列出可执行文件 `service` 中 `main.main` 的调用点。
+
+```sh
+graphite build --lang go ./service -o service.graphite
+graphite verify service.graphite
+graphite query service.graphite \
+  "UNWIND facts('go', 'call-site', 1) AS g
+   UNWIND g.records AS c
+   WITH g, c WHERE c.caller.key.symbol = 'main.main'
+   RETURN g.graphId, c.pc, c.kind, c.callee.key.symbol AS callee, c.file, c.line
+   LIMIT 20"
+```
+
+Go 图通过 Graphite 方言的 `facts()` 提供带版本的记录，即使 `schema` 返回的节点列表为空也可查询。间接调用的目标未知，内联或被移除的代码可能没有独立的函数入口。模块、函数、寄存器和可选的运行时类型信息见 [Go 二进制分析指南](docs/go-binaries.md)。
+
 ## 快速开始
 
 ```bash
@@ -217,7 +234,7 @@ Docker 镜像显式绑定容器内的 `0.0.0.0`；使用 `-p 127.0.0.1:8080:8080
 
 ### Homebrew formula 安装的内容
 
-`graphite` 是原生二进制程序（Rust），自身提供 `query` 和 `serve`，并通过语言前端执行 `build`。Homebrew formula 会安装 JVM 前端 `graphite.jar` 和 `openjdk@17`，并在 macOS 和 Linux x86_64 上安装 `graphite-frontend-apple`。JavaScript 前端可通过 `graphite frontend install js` 安装。可用 `JAVA_OPTS` 或 `JAVA_TOOL_OPTIONS` 设置 JVM 堆大小。要分析 JVM 构建的性能，请将 `--profile` 放在 `--` 分隔符之前，例如 `graphite build --profile -o app.graphite -- app.jar`。分隔符之后的参数会作为位置参数传给前端。运行 `graphite help build` 可查看命令行外壳的选项。运行 `graphite build --help` 或 `graphite build --lang js --help` 可查看对应前端的选项。
+原生 Rust CLI 内置 `query`、`serve` 和供 `build` 使用的 Go 前端。Homebrew formula 会安装 JVM 前端 `graphite.jar` 和 `openjdk@17`，并在 macOS 和 Linux x86_64 上安装 `graphite-frontend-apple`。JavaScript 前端可通过 `graphite frontend install js` 安装。可用 `JAVA_OPTS` 或 `JAVA_TOOL_OPTIONS` 设置 JVM 堆大小。要分析 JVM 构建的性能，请将 `--profile` 放在 `--` 分隔符之前，例如 `graphite build --profile -o app.graphite -- app.jar`。分隔符之后的参数会作为位置参数传给前端。运行 `graphite help build` 可查看命令行外壳的选项。运行 `graphite build --help`（JVM）、`graphite build --lang go --help` 或 `graphite build --lang js --help` 可查看对应前端的选项。
 
 未指定 JVM 参数时，`graphite build` 按输入的 class 数量自动估算 JVM 最大堆：每个 class 按 112 KiB 计，向上取整到 2 GiB 的倍数，再限制在 **8 GiB 到「31 GiB 与物理内存减去 8 GiB 中较小者」之间**。容器内存限制会进一步缩小这个范围。该规则为 Java 堆之外保留 8 GiB，不设置 `-Xms`，也不预先分配最大堆。当前空闲内存不会改变估算范围。无法确定容量，或物理／容器内存不足 16 GiB 时，自动配置会停止并说明原因；这些系统需显式配置 Java 参数。
 
@@ -239,16 +256,21 @@ CLI 会检查所选 JVM 是否支持以下 G1 配置，并使用估算出的堆�
 
 ```bash
 graphite frontend list           # 列出前端、版本和发现位置
-graphite frontend describe jvm   # JSON：版本和支持的输入；也可查询 apple
+graphite frontend describe jvm   # 以 JSON 格式显示版本和支持的输入
+graphite frontend describe go    # 查看内置的 Go 前端
 graphite frontend install jvm    # 安装与 CLI 版本匹配的 JVM 前端
 graphite frontend install apple  # 安装本机的 Swift 前端并校验 checksum
 ```
 
-不使用 Homebrew 时，`graphite build` 会依次通过以下位置查找前端：`GRAPHITE_FRONTEND_JVM`（jar 或启动器）、二进制程序旁边或同级 `libexec/` 目录中的 `graphite.jar`、`PATH` 中的 `graphite-frontend-jvm`，最后是 `~/.graphite/frontends/jvm/`。查找 `java` 的顺序为 `GRAPHITE_JAVA`、`JAVA_HOME`，然后是 `PATH`。发布包也单独提供 `graphite.jar`；`java -jar graphite.jar build|query|serve` 仍然可用。
+不使用 Homebrew 时，`graphite build` 会依次通过以下位置查找 JVM 前端：`GRAPHITE_FRONTEND_JVM`（jar 或启动器）、二进制程序旁边或同级 `libexec/` 目录中的 `graphite.jar`、`PATH` 中的 `graphite-frontend-jvm`，最后是 `~/.graphite/frontends/jvm/`。查找 `java` 的顺序为 `GRAPHITE_JAVA`、`JAVA_HOME`，然后是 `PATH`。发布包也单独提供 `graphite.jar`；`java -jar graphite.jar build|query|serve` 仍然可用。
+
+### 按语言选择输入
+
+`graphite build` 先检查第一个输入是否为 Swift 包或 Xcode 项目／工作区，再检查可执行文件中是否有 Go 构建信息。其余输入默认交给 JVM 前端。可用 `--lang jvm|apple|js|go` 显式选择。`swift`、`ios`、`macos` 是 `apple` 的别名，`ts`、`es` 是 `js` 的别名，`golang` 是 `go` 的别名。
+
+Go 前端只接受已编译的可执行文件，不支持源码目录、`.go` 文件或 `go.mod`。自动识别失败时，使用 `--lang go` 查看具体原因。只提供已有 `--index-store` 时使用 `--lang apple`，JavaScript 产物使用 `--lang js`。`--frontend <path>` 可指定 Apple 前端可执行文件，与 `--lang jvm` 一起使用时可指定 JVM 前端 JAR 或启动器。
 
 ### Apple 前端：Swift 与 Objective-C
-
-`graphite build` 会自动识别 Swift 包和 Xcode 项目／工作区；其余输入默认交给 JVM 前端。`--lang jvm|apple|js` 可显式选择；`swift`、`ios`、`macos` 是 `apple` 的别名，`ts`、`es` 是 `js` 的别名。只提供已有 `--index-store`、不提供项目时，请加上 `--lang apple`；JavaScript 产物需要 `--lang js`。
 
 Apple 前端需要能构建目标项目的 Swift 工具链，持久化图还需要 JVM 前端和 Java。使用 Homebrew 时，macOS 和 Linux x86_64 已安装 Apple 前端；其他安装方式可运行 `graphite frontend install apple`。从源码编译前端需要 Swift 6.1+。Xcode 项目需要先准备应用自身的依赖。
 
@@ -666,6 +688,7 @@ Graphite 由按语言划分的*前端*、一个 Rust *后端*和一个 Rust *CLI
 graphite/
 ├── ir/                     # graphite_ir.proto: Protobuf Graph IR for Apple builds and explicit imports
 ├── frontend/
+│   ├── native/             # Built-in Go executable frontend (Rust → FactInventory)
 │   ├── web/                # JavaScript artifact frontend (graph.json → Rust importer)
 │   ├── jvm/                # JVM frontend (Kotlin, Gradle projects keep their short names)
 │   │   ├── core/           # Graph interface, nodes, edges, analysis
@@ -684,7 +707,7 @@ graphite/
 ├── cli/                    # `graphite` CLI (Rust): build, import, query, serve, mcp, frontend
 ├── benchmark/              # Rust benchmark runner and shared JVM validation
 ├── tck/                    # openCypher compatibility test runner
-├── Cargo.toml              # Cargo workspace: storage, cypher, explore, cli, benchmark, tck
+├── Cargo.toml              # Cargo workspace: storage, cypher, explore, native, cli, benchmark, tck
 └── docs/
 ```
 
@@ -938,7 +961,7 @@ GET /api/architecture/c4?level=context|container|component|all&format=plantuml
 
 ### Agent Skill
 
-[`skills/graphite`](skills/graphite/SKILL.md) 是一个 [Agent Skill](https://code.claude.com/docs/en/skills)，教智能体用上述工具回答代码问题：识别入口与边界，追踪控制流、数据流和配置，查找已有的 A/B 实验与 feature flag 接入点，以及评估改动影响面。它记录了图的实际形状（调用图是按签名连接调用点、数据流止于调用点、分支极性以 JVM 比较为准），让查询返回证据而不是空结果。用 [`skills` CLI](https://github.com/vercel-labs/skills) 直接从本仓库安装：
+[`skills/graphite`](skills/graphite/SKILL.md) 是一个 [Agent Skill](https://code.claude.com/docs/en/skills)，教智能体用上述工具回答代码问题：识别入口与边界，追踪控制流、数据流和配置，查找已有的 A/B 实验与 feature flag 接入点，以及评估改动影响面。它介绍了 JVM 图中的调用签名关联、数据流边界和分支极性，也说明了如何用 `facts()` 查询 Go 二进制文件。用 [`skills` CLI](https://github.com/vercel-labs/skills) 直接从本仓库安装：
 
 ```bash
 npx skills add johnsonlee/graphite --skill graphite -a claude-code      # 当前项目

@@ -208,13 +208,10 @@ pub(crate) fn packed_output_args(args: &[OsString]) -> Result<Vec<OsString>, Str
     Ok(forwarded)
 }
 
+pub(crate) const MISSING_LANG: &str = "--lang requires jvm, js, ts, es, apple or go";
+
 pub(crate) fn language_option(args: &[OsString]) -> Result<Option<Arg<'_>>, String> {
-    unique(
-        args,
-        &["--lang"],
-        "specify --lang only once",
-        "--lang requires jvm, js, ts, es or apple",
-    )
+    unique(args, &["--lang"], "specify --lang only once", MISSING_LANG)
 }
 
 pub(crate) fn frontend_option(args: &[OsString]) -> Result<Option<Arg<'_>>, String> {
@@ -243,7 +240,7 @@ mod tests {
 
     #[test]
     fn builds_select_archive_output_and_preserve_frontend_arguments() {
-        for lang in ["jvm", "js", "apple"] {
+        for lang in ["jvm", "js", "apple", "go"] {
             for (output, expected) in [
                 ("app", "app.graphite"),
                 ("app.v1", "app.v1.graphite"),

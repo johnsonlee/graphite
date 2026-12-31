@@ -30,7 +30,7 @@ fn invalid_output_is_a_usage_error_with_or_without_fold() {
 
 #[test]
 fn a_separate_output_value_cannot_consume_another_option() {
-    for lang in ["js", "jvm"] {
+    for lang in ["js", "jvm", "go"] {
         for options in [
             ["-o", "--help"],
             ["-o", "--pack"],
@@ -182,7 +182,7 @@ exit "$BUILD_EXIT"
 fn removed_pack_flag_fails_before_frontend_discovery() {
     let root = tempfile::tempdir().unwrap();
     let output = root.path().join("app");
-    for lang in ["jvm", "js", "apple"] {
+    for lang in ["jvm", "js", "apple", "go"] {
         let result = Command::new(env!("CARGO_BIN_EXE_graphite"))
             .args(["build", "--lang", lang, "input", "--pack", "-o"])
             .arg(&output)
@@ -328,7 +328,7 @@ fn query_help_names_the_graph_argument() {
 fn trailing_output_separator_fails_before_frontend_discovery() {
     let root = tempfile::tempdir().unwrap();
     let output = format!("{}/out/", root.path().display());
-    for lang in ["jvm", "js", "apple"] {
+    for lang in ["jvm", "js", "apple", "go"] {
         let result = Command::new(env!("CARGO_BIN_EXE_graphite"))
             .args(["build", "--lang", lang, "input", "-o", &output])
             .output()

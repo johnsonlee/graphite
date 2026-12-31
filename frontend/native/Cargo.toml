@@ -1,0 +1,11 @@
+[package]
+name = "graphite-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+graphite-storage = { path = "../../backend/storage" }
+object = { version = "0.41", default-features = false, features = ["read", "std"] }
+capstone = { version = "0.14", default-features = false, features = ["std", "arch_arm64", "arch_x86"] }
+sha2.workspace = true

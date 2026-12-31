@@ -96,7 +96,7 @@ Gradle project paths (`:core`, `:sootup`, ...) and Cargo package names (`graphit
 
 ```
 graphite/
-├── Cargo.toml                     Cargo workspace root: backend/* and cli
+├── Cargo.toml                     Cargo workspace including backend/*, frontend/native and cli
 ├── cli/                           `graphite` binary; depends on backend crates, owns no
 │                                  analysis and no storage of its own
 ├── backend/                       Rust backend
@@ -112,6 +112,7 @@ graphite/
 │   │   │                          legacy JVM server and `graphite.jar`)
 │   │   ├── core/ sootup/ cypher/ webgraph/ query/ explore/
 │   │   └── (phase 2) IR writer; builds `graphite-frontend-jvm.jar`
+│   ├── native/                    Rust Go executable reader linked into the CLI
 │   ├── web/                       (phase 6) TypeScript frontend, npm package
 │   └── apple/                     Swift package: `graphite-frontend-apple` (phase 7, first cut shipped)
 └── docs/
@@ -615,10 +616,19 @@ from a `file://` release directory, then `graphite build` on the package through
 `AcmeApp` fixture project is built with `xcodebuild` on macOS and its IR imported and
 queried on Linux.
 
-### 8.4 Later candidates
+### 8.4 Go executables
 
-Go (`go/packages` + `golang.org/x/tools/go/ssa` give types, calls and SSA data flow
-directly), Kotlin/Native and Rust (`rustc` `-Z` unstable APIs or `rust-analyzer`'s HIR),
+The [Go frontend](go-binaries.md) ships inside the CLI. It reads a linked program,
+indexes functions from the runtime PC table and decodes instructions within those
+ranges. It passes a typed inventory to storage through the same validation and
+encoding used for interchange facts. The CLI stages, packs and publishes the graph.
+Native addresses and references stay in versioned Go fact families. This lets
+queries distinguish an unresolved call from one with a known callee without
+requiring source signatures or starting another process.
+
+### 8.5 Later candidates
+
+Kotlin/Native and Rust (`rustc` `-Z` unstable APIs or `rust-analyzer`'s HIR),
 Python (typed via `pyright`'s or `jedi`'s symbol tables; data flow is weak without types).
 Each is a frontend with the same three commands; none needs a backend change.
 

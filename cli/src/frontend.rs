@@ -1,8 +1,9 @@
 //! Locating and describing frontends.
 //!
 //! The JVM frontend persists graphs, the JavaScript frontend emits JSON interchange,
-//! and the Apple frontend emits protobuf IR. Discovery and description use
-//! [`Env`], so the search order is unit-tested against fake homes and PATHs.
+//! the Apple frontend emits protobuf IR, and Go binary analysis is built in.
+//! Discovery and description use [`Env`], so the search order is unit-tested
+//! against fake homes and PATHs.
 
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -14,6 +15,7 @@ pub(crate) enum Lang {
     Jvm,
     Js,
     Apple,
+    Go,
 }
 
 const MANAGED_FRONTENDS: &str = "~/.graphite/frontends";
@@ -24,9 +26,10 @@ impl Lang {
         match value.to_ascii_lowercase().as_str() {
             "jvm" | "java" | "kotlin" | "android" => Ok(Self::Jvm),
             "apple" | "swift" | "ios" | "macos" => Ok(Self::Apple),
+            "go" | "golang" => Ok(Self::Go),
             name if name == "js" || JS_ALIASES.contains(&name) => Ok(Self::Js),
             _ => Err(format!(
-                "unknown frontend '{value}'; available: jvm, js (aliases: ts, es), apple"
+                "unknown frontend '{value}'; available: jvm, js (aliases: ts, es), apple, go (alias: golang)"
             )),
         }
     }
@@ -36,6 +39,7 @@ impl Lang {
             Self::Jvm => "jvm",
             Self::Js => "js",
             Self::Apple => "apple",
+            Self::Go => "go",
         }
     }
 }
@@ -105,6 +109,8 @@ impl Env {
 /// How a located frontend is started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Launch {
+    /// A frontend linked into the CLI. The path identifies the CLI for discovery only.
+    BuiltIn(PathBuf),
     /// A jar, run as `java -jar <jar> <args>`.
     Jar(PathBuf),
     /// A JavaScript entry point, run as `node <script> <args>`.
@@ -127,6 +133,7 @@ impl Frontend {
     pub fn command(&self, env: &Env) -> Result<std::process::Command, String> {
         use std::process::Command;
         Ok(match &self.launch {
+            Launch::BuiltIn(_) => return Err("the built-in frontend runs in process".into()),
             Launch::Jar(jar) => {
                 let mut cmd = Command::new(locate_java(env)?);
                 cmd.arg("-jar").arg(jar);
@@ -148,13 +155,13 @@ impl Frontend {
 
     pub fn path(&self) -> &Path {
         match &self.launch {
-            Launch::Jar(p) | Launch::Node(p) | Launch::Executable(p) => p,
+            Launch::BuiltIn(p) | Launch::Jar(p) | Launch::Node(p) | Launch::Executable(p) => p,
         }
     }
 }
 
 /// The frontends this CLI knows, in `frontend list` order.
-pub const LANGS: [Lang; 3] = [Lang::Jvm, Lang::Js, Lang::Apple];
+pub const LANGS: [Lang; 4] = [Lang::Jvm, Lang::Js, Lang::Apple, Lang::Go];
 
 /// The IR schema versions this CLI's `import` reads (`ir/graphite_ir.proto`): 1, and 2, the
 /// version of a stream that carries a fact inventory, a class constant or a call site's ordinal.
@@ -165,6 +172,11 @@ pub fn locate(env: &Env, lang: Lang) -> Option<Frontend> {
         Lang::Jvm => locate_jvm(env),
         Lang::Js => locate_js(env),
         Lang::Apple => locate_apple(env),
+        Lang::Go => Some(Frontend {
+            lang: lang.name(),
+            launch: Launch::BuiltIn(env.exe.clone().unwrap_or_else(|| "graphite".into())),
+            found_via: "built-in",
+        }),
     }
 }
 
@@ -569,6 +581,7 @@ pub fn describe(frontend: &Frontend, version: Option<String>, own: Option<&Value
     m.insert(
         "kind".into(),
         json!(match frontend.launch {
+            Launch::BuiltIn(_) => "builtin",
             Launch::Jar(_) => "jar",
             Launch::Node(_) => "node",
             Launch::Executable(_) => "executable",
@@ -583,6 +596,11 @@ pub fn describe(frontend: &Frontend, version: Option<String>, own: Option<&Value
             json!(["jar", "war", "apk", "aar", "dex", "class directory"]),
         );
         // The jar-era frontend writes the persisted graph itself; it emits no IR yet.
+        m.insert("ir_schema".into(), json!([]));
+        m.insert("writes".into(), json!("persisted-graph"));
+    } else if frontend.lang == "go" {
+        m.insert("inputs".into(), json!(crate::build_go::INPUTS));
+        m.insert("aliases".into(), json!(["golang"]));
         m.insert("ir_schema".into(), json!([]));
         m.insert("writes".into(), json!("persisted-graph"));
     } else if frontend.lang == "js" {
@@ -1125,8 +1143,10 @@ mod tests {
         assert_eq!(Lang::parse("Kotlin").ok().map(Lang::name), Some("jvm"));
         assert_eq!(Lang::parse("swift").ok().map(Lang::name), Some("apple"));
         assert_eq!(Lang::parse("iOS").ok().map(Lang::name), Some("apple"));
+        assert_eq!(Lang::parse("Go").ok().map(Lang::name), Some("go"));
+        assert_eq!(Lang::parse("GoLang").ok().map(Lang::name), Some("go"));
         assert_eq!(Lang::parse("web").ok().map(Lang::name), None);
-        assert_eq!(LANGS.map(Lang::name), ["jvm", "js", "apple"]);
+        assert_eq!(LANGS.map(Lang::name), ["jvm", "js", "apple", "go"]);
     }
 
     #[test]

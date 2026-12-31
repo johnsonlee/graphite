@@ -13,9 +13,13 @@ SPEC.loader.exec_module(affected)
 class AffectedPlanTest(unittest.TestCase):
     def test_a_storage_change_reaches_every_crate_that_reads_graphs(self):
         crates, modules, web = affected.plan(["backend/storage/src/graph.rs"])
-        self.assertEqual({"graphite-storage", "graphite-cypher", "graphite-explore", "graphite-cli", "graphite-tck"}, crates)
+        self.assertEqual({"graphite-storage", "graphite-native", "graphite-cypher", "graphite-explore", "graphite-cli", "graphite-tck"}, crates)
         self.assertEqual(set(), modules)
         self.assertFalse(web)
+
+    def test_native_go_frontend_reaches_the_cli(self):
+        self.assertEqual(({"graphite-native", "graphite-cli"}, set(), False),
+                         affected.plan(["frontend/native/src/image.rs"]))
 
     def test_a_jvm_module_change_reaches_its_dependents_only(self):
         _, modules, _ = affected.plan(["frontend/jvm/cypher/src/main/kotlin/X.kt"])

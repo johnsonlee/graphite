@@ -8,6 +8,7 @@ base revision to the dependency closure that can observe them:
 
   backend/storage  -> graphite-storage and every crate that reads graphs
   backend/cypher   -> graphite-cypher, graphite-explore, graphite-cli, graphite-tck
+  frontend/native  -> graphite-native and graphite-cli
   frontend/jvm/X   -> :X and every Gradle project that depends on :X
   frontend/web     -> npm test
 
@@ -32,9 +33,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Who depends on whom (reverse edges), from each Cargo.toml and build.gradle.kts.
 CARGO_DEPENDENTS = {
-    "graphite-storage": ["graphite-cypher", "graphite-explore", "graphite-cli", "graphite-tck"],
+    "graphite-storage": ["graphite-native", "graphite-cypher", "graphite-explore", "graphite-cli", "graphite-tck"],
     "graphite-cypher": ["graphite-explore", "graphite-cli", "graphite-tck"],
     "graphite-explore": ["graphite-cli"],
+    "graphite-native": ["graphite-cli"],
     "graphite-cli": [],
     "graphite-tck": [],
     "graphite-benchmark": [],
@@ -44,6 +46,7 @@ CARGO_DIRS = {
     "backend/cypher/": "graphite-cypher",
     "backend/explore/": "graphite-explore",
     "cli/": "graphite-cli",
+    "frontend/native/": "graphite-native",
     "tck/": "graphite-tck",
     "benchmark/src/": "graphite-benchmark",
     "benchmark/tests/": "graphite-benchmark",

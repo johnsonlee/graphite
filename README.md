@@ -4,7 +4,7 @@
 
 English · [简体中文](README.zh.md)
 
-**Structured codebase context for LLMs.** Graphite builds queryable program graphs from JVM bytecode, compiled JavaScript artifacts, and Swift/Objective-C projects — so AI agents can understand your codebase without reading every file.
+**Structured codebase context for LLMs.** Graphite builds queryable program graphs from JVM bytecode, Go executables, compiled JavaScript artifacts, and Swift/Objective-C projects — so AI agents can understand your codebase without reading every file.
 
 [Production scale](#production-scale) · [Run the demo](docs/quickstart-demo.md) · [Quick start](#quick-start) · [Connect an AI agent](#mcp-integration) · [Kotlin API](#kotlin-api)
 
@@ -220,6 +220,29 @@ Swift toolchain on macOS or Linux; Xcode and iOS application builds require macO
 and the application's Xcode toolchain. See [the Swift frontend guide](#the-apple-frontend-swift-and-objective-c)
 and [the iOS application walkthrough](docs/ios-app-build.md).
 
+The **built-in Go frontend** reads one Go 1.18+ executable (ELF, thin Mach-O or PE
+for little-endian amd64 or arm64). It never runs the program and needs no source
+tree, Go toolchain or JVM. Stripped builds (`-ldflags="-s -w"`) work when the
+Go build info and PC/line table (`pclntab`) survive.
+
+This example lists calls from `main.main` in a compiled program named `service`.
+
+```sh
+graphite build --lang go ./service -o service.graphite
+graphite verify service.graphite
+graphite query service.graphite \
+  "UNWIND facts('go', 'call-site', 1) AS g
+   UNWIND g.records AS c
+   WITH g, c WHERE c.caller.key.symbol = 'main.main'
+   RETURN g.graphId, c.pc, c.kind, c.callee.key.symbol AS callee, c.file, c.line
+   LIMIT 20"
+```
+
+Go graphs expose versioned records through `facts()` in the Graphite dialect.
+The node schema can be empty. Indirect calls have no resolved callee, and inlined
+or removed code may have no separate function entry. See [Go binary analysis](docs/go-binaries.md)
+for modules, functions, registers and optional runtime type information.
+
 ## Quick Start
 
 ```bash
@@ -297,16 +320,16 @@ proxy with direct access to Graphite blocked. For local MCP clients, prefer
 
 ### What the formula installs
 
-`graphite` is a native binary (Rust). It carries `query` and `serve` itself and runs
-`build` through a frontend. The formula installs the JVM frontend, `graphite.jar`,
+The native Rust CLI includes `query`, `serve` and the Go frontend for `build`.
+The formula installs the JVM frontend, `graphite.jar`,
 next to the CLI together with `openjdk@17`, and installs `graphite-frontend-apple`
 on macOS and Linux x86_64. The JavaScript frontend is available through
 `graphite frontend install js`. Use `JAVA_OPTS` or `JAVA_TOOL_OPTIONS` to configure
 the JVM heap. To profile a JVM build, put `--profile` before the `--` separator,
 for example `graphite build --profile -o app.graphite -- app.jar`. The shell forwards
 arguments after `--` to the frontend as positional inputs. Run `graphite help build`
-for shell options and `graphite build --help` or `graphite build --lang js --help`
-for frontend options.
+for shell options. For frontend options, run `graphite build --help` (JVM),
+`graphite build --lang go --help` or `graphite build --lang js --help`.
 
 When no JVM options are supplied, `graphite build` automatically sizes the JVM
 frontend's maximum heap from the input's class count. It budgets 112 KiB per
@@ -361,30 +384,34 @@ identical performance on every JVM or workload.
 
 ```bash
 graphite frontend list           # which frontends `build` will run, and where each came from
-graphite frontend describe jvm   # JSON: version, accepted inputs (also: apple)
+graphite frontend describe jvm   # version and accepted inputs as JSON
+graphite frontend describe go    # built into the CLI
 graphite frontend install jvm    # fetch the jar for this CLI's version into ~/.graphite/frontends
 graphite frontend install apple  # fetch the Swift frontend for this machine, checksum verified
 ```
 
-Outside Homebrew, `graphite build` finds the frontend through, in order:
-`GRAPHITE_FRONTEND_JVM` (a jar or launcher), a `graphite.jar` next to the binary or in a
-sibling `libexec/`, `graphite-frontend-jvm` on `PATH`, then `~/.graphite/frontends/jvm/`.
+Outside Homebrew, `graphite build` first looks for the JVM frontend at
+`GRAPHITE_FRONTEND_JVM` (a JAR or launcher). It then checks for `graphite.jar` next
+to the binary or in a sibling `libexec/`, `graphite-frontend-jvm` on `PATH`, and
+finally `~/.graphite/frontends/jvm/`.
 It finds `java` through `GRAPHITE_JAVA`, `JAVA_HOME`, then `PATH`. The release also ships
 `graphite.jar` on its own; `java -jar graphite.jar build|query|serve` still works.
 
 ### Inputs by language
 
-`graphite build` detects Swift packages and Xcode projects/workspaces; other inputs
-use the JVM frontend by default. `--lang jvm|apple|js` overrides detection; `swift`,
-`ios` and `macos` are aliases for `apple`, while `ts` and `es` are aliases for `js`.
-Use `--lang apple` when supplying an existing `--index-store` without a project,
-and `--lang js` for JavaScript artifacts. `--frontend <executable>` selects an
-executable directly.
+`graphite build` checks the first input for a Swift package or Xcode project/workspace,
+then probes executable files for Go build info. Other inputs default to the JVM frontend.
+Override detection with `--lang jvm|apple|js|go`. Aliases include `swift`, `ios` and
+`macos` for `apple`, `ts` and `es` for `js`, and `golang` for `go`.
+Use `--lang apple` for an existing `--index-store` without a project and `--lang js`
+for JavaScript artifacts. `--frontend <path>` selects an Apple executable or, with
+`--lang jvm`, a JVM JAR or launcher.
 
 | Language / platform | Input | Frontend | Notes |
 |---|---|---|---|
 | Java, Kotlin (JVM) | `.jar`, `.war`, a class directory | jvm | `--include com.example` limits the packages; build the artifact first (`./gradlew assemble`, `mvn package`) |
 | Android | `.apk`, `.aar` | jvm | `--android-sdk`, or the SDK lookup below |
+| Go | One compiled executable | go (built in) | Use `--lang go` for explicit diagnostics. Source directories, `.go` files and `go.mod` are unsupported. |
 | JavaScript artifacts | `.js`, `.mjs`, `.cjs`, or an artifact directory | js | explicitly select `--lang js`; compile TypeScript/JSX inputs first |
 | Swift package | `Package.swift`, or a directory holding one | apple | runs `swift build`, graphs every built target the manifest lists (custom `path:` included) from its index store; `--skip-build` when it is already built |
 | Swift app (Xcode) | `.xcodeproj`, `.xcworkspace` | apple | runs `xcodebuild` on the project's only scheme (`--scheme` otherwise), with `--destination`, `--configuration`, `--derived-data`; or `--index-store` + `--sources` for a store Xcode already wrote |
@@ -430,7 +457,7 @@ command fetches it from the release:
 
 ```bash
 graphite frontend install apple      # ~/.graphite/frontends/apple/<version>/, checksum verified
-graphite frontend list               # jvm and apple, with version and where each was found
+graphite frontend list               # available frontends, versions and locations
 
 # Index a Swift package, or auto-select the Xcode workspace/project in an app directory
 graphite build ~/src/MyApp -o myapp.graphite
@@ -1023,6 +1050,7 @@ For the proposed scope of analysis across artifacts and services, see
 graphite/
 ├── ir/                     # graphite_ir.proto: Protobuf Graph IR for Apple builds and explicit imports
 ├── frontend/
+│   ├── native/             # Built-in Go executable frontend (Rust → FactInventory)
 │   ├── web/                # JavaScript artifact frontend (graph.json → Rust importer)
 │   ├── jvm/                # JVM frontend (Kotlin, Gradle projects keep their short names)
 │   │   ├── core/           # Graph interface, nodes, edges, analysis
@@ -1041,7 +1069,7 @@ graphite/
 ├── cli/                    # `graphite` CLI (Rust): build, import, query, serve, mcp, frontend
 ├── benchmark/              # Rust benchmark runner and shared JVM validation
 ├── tck/                    # openCypher compatibility test runner
-├── Cargo.toml              # Cargo workspace: storage, cypher, explore, cli, benchmark, tck
+├── Cargo.toml              # Cargo workspace: storage, cypher, explore, native, cli, benchmark, tck
 └── docs/
 ```
 
@@ -1084,7 +1112,7 @@ the new archive. To obtain a graph directory, run `graphite unpack app.graphite 
 Direct frontend commands and `graphite import` retain their existing output behavior.
 
 A container moved without its sidecar can be rebuilt after its internal manifest and
-entry checksums verify. If a sidecar exists, it must match. For a rebuild both frontends claim
+entry checksums verify. If a sidecar exists, it must match. On rebuild, the CLI claims
 `app.graphite.lock`, publish the new SHA-256 sidecar, then replace the container. If container publication
 fails, it restores the previous sidecar. An unlocked reader can observe the old
 container with the new checksum between the two renames. On Linux and macOS the
@@ -1489,10 +1517,9 @@ JSON document. For text rendering, use `format=dsl`, `format=mermaid`, or
 [`skills/graphite`](skills/graphite/SKILL.md) is an [Agent Skill](https://code.claude.com/docs/en/skills)
 that teaches an agent how to answer code questions with these tools: identify entry
 points and boundaries, trace control flow, data flow and configuration, find A/B test
-and feature flag touch points, and assess the blast radius of a change. It records
-how the graph is shaped (the call graph is a join on signatures, dataflow stops at
-call sites, branch polarity is JVM-level) so queries return evidence instead of empty
-results. Install it with the [`skills` CLI](https://github.com/vercel-labs/skills),
+and feature flag touch points, and assess the blast radius of a change. It covers
+JVM signature joins, dataflow boundaries and branch polarity, as well as queries
+for Go binary facts. Install it with the [`skills` CLI](https://github.com/vercel-labs/skills),
 which fetches it from this repository:
 
 ```bash

@@ -15,20 +15,24 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub fn install(
-    env: &Env,
-    lang: Lang,
-    version: &str,
-    skip_checksum: bool,
-) -> Result<PathBuf, String> {
+pub fn install(env: &Env, lang: Lang, version: &str, skip_checksum: bool) -> Result<(), String> {
     // The version is both a URL segment and the name of a local install directory.
     semver::Version::parse(version)
         .map_err(|e| format!("invalid release version '{version}': {e}"))?;
     match lang {
-        Lang::Apple => install_apple(env, version, skip_checksum),
-        Lang::Jvm => install_jvm(env, version, skip_checksum),
+        Lang::Apple => install_apple(env, version, skip_checksum).map(|_| ()),
+        Lang::Jvm => install_jvm(env, version, skip_checksum).map(|_| ()),
         Lang::Js if skip_checksum => Err("--skip-checksum is only supported for legacy JVM or Apple releases; install the JS frontend without this flag".into()),
-        Lang::Js => js::install_js(env, version),
+        Lang::Js => js::install_js(env, version).map(|_| ()),
+        Lang::Go if skip_checksum => Err("--skip-checksum requires a downloaded frontend".into()),
+        Lang::Go if version != crate::VERSION => Err(format!(
+            "the Go frontend is built into graphite {} and cannot be installed separately",
+            crate::VERSION
+        )),
+        Lang::Go => {
+            eprintln!("The Go frontend is built into graphite {version}. No download is needed.");
+            Ok(())
+        }
     }
 }
 

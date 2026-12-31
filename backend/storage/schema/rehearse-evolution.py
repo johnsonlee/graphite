@@ -56,7 +56,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 WORK = os.path.join(ROOT, "target", "schema-rehearsal")
-MEMBERS = ["Cargo.toml", "Cargo.lock", "backend", "cli", "benchmark", "tck"]
+MEMBERS = ["Cargo.toml", "Cargo.lock", "backend", "frontend/native", "cli", "benchmark", "tck"]
 JVM_MEMBERS = ["settings.gradle.kts", "build.gradle.kts", "gradle.properties", "gradlew", "gradle", "detekt.yml",
                "frontend/jvm", "ir"]
 
