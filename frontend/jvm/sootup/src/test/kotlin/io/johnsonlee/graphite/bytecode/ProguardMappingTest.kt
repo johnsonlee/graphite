@@ -89,4 +89,33 @@ class ProguardMappingTest {
             assertTrue("line 2" in error.message.orEmpty())
         }
     }
+
+    @Test
+    fun `malformed R8 metadata or a field signature on a method identifies the offending line`() {
+        val id = "com.android.tools.r8.residualsignature"
+        for ((metadata, reason) in listOf(
+            """{"id":"$id","signature":""" to "invalid R8 residual signature",
+            """{"id":"$id"}""" to "missing residual signature",
+            """{"id":"$id","signature":"I"}""" to "invalid residual signature for submit"
+        )) {
+            val error = assertFailsWith<IllegalArgumentException> {
+                read("""
+                    demo.Example -> a:
+                        void submit(int) -> b
+                          # $metadata
+                """)
+            }
+            assertTrue(error.message.orEmpty().endsWith("at line 3: $reason"), error.message)
+        }
+    }
+
+    @Test
+    fun `invalid member types are rejected before indexing their descriptors`() {
+        for (type in listOf("void", "void[]", "int[")) {
+            val error = assertFailsWith<IllegalArgumentException> {
+                read("demo.Example -> a:\n    void submit($type) -> b")
+            }
+            assertTrue(error.message.orEmpty().endsWith("at line 2: invalid type '$type'"), error.message)
+        }
+    }
 }

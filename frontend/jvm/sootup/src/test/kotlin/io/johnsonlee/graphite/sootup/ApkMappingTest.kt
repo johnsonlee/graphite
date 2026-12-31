@@ -22,12 +22,15 @@ import org.jf.dexlib2.AccessFlags
 import org.jf.dexlib2.DexFileFactory
 import org.jf.dexlib2.Opcode
 import org.jf.dexlib2.Opcodes
+import org.jf.dexlib2.dexbacked.instruction.DexBackedInstruction35c
 import org.jf.dexlib2.iface.instruction.Instruction
+import org.jf.dexlib2.iface.reference.TypeReference
 import org.jf.dexlib2.immutable.ImmutableClassDef
 import org.jf.dexlib2.immutable.ImmutableDexFile
 import org.jf.dexlib2.immutable.ImmutableField
 import org.jf.dexlib2.immutable.ImmutableMethod
 import org.jf.dexlib2.immutable.ImmutableMethodImplementation
+import org.jf.dexlib2.immutable.debug.ImmutableStartLocal
 import org.jf.dexlib2.immutable.instruction.ImmutableInstruction11n
 import org.jf.dexlib2.immutable.instruction.ImmutableInstruction11x
 import org.jf.dexlib2.immutable.instruction.ImmutableInstruction21c
@@ -35,6 +38,7 @@ import org.jf.dexlib2.immutable.instruction.ImmutableInstruction22c
 import org.jf.dexlib2.immutable.instruction.ImmutableInstruction35c
 import org.jf.dexlib2.immutable.reference.ImmutableFieldReference
 import org.jf.dexlib2.immutable.reference.ImmutableMethodReference
+import org.jf.dexlib2.immutable.reference.ImmutableTypeReference
 import org.jf.dexlib2.rewriter.DexRewriter
 import org.jf.dexlib2.writer.io.MemoryDataStore
 import org.jf.dexlib2.writer.pool.DexPool
@@ -47,6 +51,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -145,6 +150,40 @@ class ApkMappingTest {
             assertEquals("$dexClass.sink(java.lang.String,int)", call.callee.signature)
             assertFalse(graph.methods(MethodPattern(declaringClass = original)).any())
         }
+    }
+
+    @Test
+    fun `mapped filled array keeps its DEX registers and restores instruction and local types`() {
+        // Entry[] singleton() { Entry[] items = { this }; return items; }
+        val arrayType = ImmutableTypeReference("[Lx/a;")
+        val instructions = listOf(
+            ImmutableInstruction35c(Opcode.FILLED_NEW_ARRAY, 1, 1, 0, 0, 0, 0, arrayType),
+            ImmutableInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0),
+            ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0)
+        )
+        val locals = listOf(ImmutableStartLocal(4, 0, "items", arrayType.type, null))
+        val access = AccessFlags.PUBLIC.value
+        val method = ImmutableMethod(
+            "Lx/a;", "a", emptyList(), arrayType.type, access, emptySet(), emptySet(),
+            ImmutableMethodImplementation(2, instructions, emptyList(), locals)
+        )
+        val entry = ImmutableClassDef("Lx/a;", access, "Ljava/lang/Object;", emptyList(), null, emptySet(), emptyList(), listOf(method))
+        val input = writeApk("array.apk", "classes.dex" to ImmutableDexFile(Opcodes.getDefault(), listOf(entry)))
+        Files.writeString(mapping, "$original -> x.a:\n    $original[] singleton() -> a")
+        val raw = DexFileFactory.loadDexFile(input.toFile(), Opcodes.getDefault()).classes.single()
+        val rewriter = DexRewriter(MappedDexRewriter(ProguardMapping.read(mapping), mapOf(raw.type to raw)))
+        val singleton = rewriter.classDefRewriter.rewrite(raw).methods.single()
+        assertEquals("singleton", singleton.name)
+        assertEquals("[Lsample/release/Entry;", singleton.returnType)
+        val body = assertNotNull(singleton.implementation)
+        val array = assertIs<DexBackedInstruction35c>(body.instructions.first())
+        assertEquals(Opcode.FILLED_NEW_ARRAY, array.opcode)
+        assertEquals(1, array.registerCount)
+        assertEquals(1, array.registerC)
+        assertEquals(singleton.returnType, assertIs<TypeReference>(array.reference).type)
+        val local = assertIs<ImmutableStartLocal>(body.debugItems.single())
+        assertEquals("items", local.name)
+        assertEquals(singleton.returnType, local.type)
     }
 
     @Test
@@ -270,6 +309,8 @@ class ApkMappingTest {
         assertEquals("SIZE", field(child.type).name)
         assertEquals("b", method(shadow.type).name)
         assertEquals("x", field(shadow.type).name)
+        val overload = ImmutableMethodReference(child.type, "b", listOf("I"), "V")
+        assertEquals("b", rewriter.methodReferenceRewriter.rewrite(overload).name)
     }
 
     @Test

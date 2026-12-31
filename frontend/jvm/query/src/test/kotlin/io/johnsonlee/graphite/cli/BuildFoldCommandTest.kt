@@ -379,6 +379,7 @@ class BuildFoldCommandTest {
         val provenance = FoldConfig.provenance(apk, config)
         assertEquals(InputDigest.sha256(apk), provenance.inputSha256)
         assertEquals(InputDigest.sha256(mapping), provenance.mappingSha256)
+        assertEquals(provenance.copy(mappingSha256 = null), SelectionProvenance.of(apk))
         val copy = Files.copy(mapping, root.resolve("copy.txt"))
         assertEquals(provenance, FoldConfig.provenance(apk, config.copy(mappingFile = copy)))
         val folds = Files.writeString(
