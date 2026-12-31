@@ -16,16 +16,7 @@ internal fun MappedGraphContext.outgoing(id: NodeId): Sequence<Edge> {
     val succs = forward.successorArray(nodeIdx)
     val outdeg = forward.outdegree(nodeIdx)
     val labelStart = cumulativeOutdeg[nodeIdx]
-    return sequence {
-        for (i in 0 until outdeg) {
-            val to = succs[i]
-            val label = forwardLabels[labelStart + i].toInt() and BYTE_MASK
-            val comparison = comparisonForEdge(label, nodeIdx, to, nodeDataVersion, comparisonLookup)
-            val primary = NodeSerializer.decodeEdge(label, NodeId(nodeIdx), NodeId(to), comparison, nodeDataVersion)
-            val group = parallel.expandIfParallel(labelStart + i, primary)
-            if (group == null) yield(primary) else yieldAll(group)
-        }
-    }
+    return adjacentEdges(nodeIdx, succs, outdeg, labelStart)
 }
 
 internal fun MappedGraphContext.incoming(id: NodeId): Sequence<Edge> {
@@ -34,15 +25,65 @@ internal fun MappedGraphContext.incoming(id: NodeId): Sequence<Edge> {
     if (nodeIdx >= backwardGraph.numNodes()) return emptySequence()
     val preds = backwardGraph.successorArray(nodeIdx)
     val indeg = backwardGraph.outdegree(nodeIdx)
-    return sequence {
-        for (i in 0 until indeg) {
-            val from = preds[i]
-            val index = forwardIndex(from, nodeIdx)
+    return adjacentEdges(nodeIdx, preds, indeg, null)
+}
+
+// Outgoing arcs have contiguous labels. Incoming arcs resolve each label on the forward graph.
+// Keep iterator state private and decode only the next requested relationship.
+private fun MappedGraphContext.adjacentEdges(
+    node: Int,
+    neighbors: IntArray,
+    degree: Int,
+    labelStart: Int?
+): Sequence<Edge> = Sequence {
+    object : Iterator<Edge> {
+        private var position = 0
+        private var group: Iterator<Edge>? = null
+        private var pending: Edge? = null
+        private var failed = false
+
+        override fun hasNext(): Boolean {
+            check(!failed) { "Iterator has failed." }
+            if (pending == null) {
+                // A decode error must leave the cursor failed, even for a direct next() retry.
+                failed = true
+                pending = readNext()
+                failed = false
+            }
+            return pending != null
+        }
+
+        override fun next(): Edge {
+            if (!hasNext()) throw NoSuchElementException()
+            val edge = checkNotNull(pending)
+            pending = null
+            return edge
+        }
+
+        private fun readNext(): Edge? {
+            val remaining = group
+            return when {
+                remaining != null && remaining.hasNext() -> remaining.next()
+                position == degree -> null
+                else -> {
+                    val i = position++
+                    val neighbor = neighbors[i]
+                    if (labelStart == null) {
+                        readArc(neighbor, node, forwardIndex(neighbor, node))
+                    } else {
+                        readArc(node, neighbor, labelStart + i)
+                    }
+                }
+            }
+        }
+
+        private fun readArc(from: Int, to: Int, index: Int): Edge {
             val label = forwardLabels[index].toInt() and BYTE_MASK
-            val comparison = comparisonForEdge(label, from, nodeIdx, nodeDataVersion, comparisonLookup)
-            val primary = NodeSerializer.decodeEdge(label, NodeId(from), NodeId(nodeIdx), comparison, nodeDataVersion)
-            val group = parallel.expandIfParallel(index, primary)
-            if (group == null) yield(primary) else yieldAll(group)
+            val comparison = comparisonForEdge(label, from, to, nodeDataVersion, comparisonLookup)
+            val primary = NodeSerializer.decodeEdge(label, NodeId(from), NodeId(to), comparison, nodeDataVersion)
+            val expanded = parallel.expandIfParallel(index, primary)?.iterator()
+            group = expanded
+            return expanded?.next() ?: primary
         }
     }
 }

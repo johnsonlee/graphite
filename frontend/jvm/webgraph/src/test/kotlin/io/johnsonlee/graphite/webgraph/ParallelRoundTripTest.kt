@@ -18,11 +18,87 @@ import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 
 class ParallelRoundTripTest {
     @get:Rule val folder = TemporaryFolder()
+
+    @Test
+    fun `a failed primary decode cannot skip a corrupt arc and resume on the next edge`() {
+        val dir = folder.newFolder().toPath()
+        val builder = DefaultGraph.Builder()
+        for (id in 0..2) builder.addNode(IntConstant(NodeId(id), id))
+        val first = DataFlowEdge(NodeId(0), NodeId(1), DataFlowKind.ASSIGN)
+        builder.addEdge(first).addEdge(first.copy(to = NodeId(2))).addEdge(first.copy(from = NodeId(2)))
+        GraphStore.save(builder.build(), dir)
+        val graph = GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph
+        try {
+            val valid = graph.context.forwardLabels[0]
+            graph.context.forwardLabels[0] = 0xff.toByte()
+            for (edges in listOf(graph.outgoing(first.from), graph.incoming(first.to))) {
+                val cursor = edges.iterator()
+                assertFailsWith<IllegalArgumentException> { cursor.next() }
+                checkFailed(cursor)
+                val lookahead = edges.iterator()
+                assertFailsWith<IllegalArgumentException> { lookahead.hasNext() }
+                checkFailed(lookahead)
+                graph.context.forwardLabels[0] = valid
+                assertEquals(first, edges.iterator().next())
+                checkFailed(cursor)
+                graph.context.forwardLabels[0] = 0xff.toByte()
+            }
+        } finally {
+            graph.close()
+        }
+    }
+
+    @Test
+    fun `mapped iterators preserve lookahead direct next and exhaustion across parallel and ordinary arcs`() {
+        val dir = folder.newFolder().toPath()
+        val builder = DefaultGraph.Builder()
+        for (id in 0..2) builder.addNode(IntConstant(NodeId(id), id))
+        val first = DataFlowEdge(NodeId(0), NodeId(1), DataFlowKind.ASSIGN)
+        val extra = first.copy(kind = DataFlowKind.PARAMETER_PASS)
+        val last = first.copy(to = NodeId(2))
+        val other = first.copy(from = NodeId(2))
+        listOf(first, extra, last, other).forEach { builder.addEdge(it) }
+        GraphStore.save(builder.build(), dir)
+        val graph = GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph
+        try {
+            checkIteration(graph.outgoing(first.from), listOf(first, extra, last))
+            checkIteration(graph.incoming(first.to), listOf(first, extra, other))
+            checkIteration(graph.outgoing(first.to), emptyList())
+            checkIteration(graph.incoming(first.from), emptyList())
+        } finally {
+            graph.close()
+        }
+    }
+
+    private fun checkFailed(cursor: Iterator<Edge>) {
+        repeat(2) {
+            assertFailsWith<IllegalStateException> { cursor.next() }
+            assertFailsWith<IllegalStateException> { cursor.hasNext() }
+        }
+    }
+
+    private fun checkIteration(edges: Sequence<Edge>, expected: List<Edge>) {
+        val cursor = edges.iterator()
+        val direct = edges.iterator()
+        for (edge in expected) {
+            assertTrue(cursor.hasNext())
+            assertTrue(cursor.hasNext())
+            assertEquals(edge, direct.next())
+            assertEquals(edge, cursor.next())
+        }
+        assertFalse(cursor.hasNext())
+        assertFalse(cursor.hasNext())
+        assertFailsWith<NoSuchElementException> { cursor.next() }
+        assertFailsWith<NoSuchElementException> { direct.next() }
+        assertEquals(expected, edges.toList())
+    }
 
     @Test
     fun `stopping at the primary edge leaves an invalid parallel label unread in both directions`() {
@@ -41,6 +117,11 @@ class ParallelRoundTripTest {
                 assertEquals(edge, cursor.next())
                 val failure = assertFailsWith<IllegalArgumentException> { cursor.next() }
                 assertEquals("Unknown edge family: 7", failure.message)
+                checkFailed(cursor)
+                val fresh = edges.iterator()
+                assertEquals(edge, fresh.next())
+                assertFailsWith<IllegalArgumentException> { fresh.hasNext() }
+                checkFailed(fresh)
                 assertEquals(edge, edges.first())
             }
         } finally {

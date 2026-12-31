@@ -31111,3 +31111,40 @@ and all 9,569 lines were covered.
 [Requests](query-performance-evidence/attempt410/requests.csv) ·
 [Summary](query-performance-evidence/attempt410/summary.csv) ·
 [Failures](query-performance-evidence/attempt410/failures.csv)
+
+### Attempt411 — preserve terminal failure on a mapped cursor (2027-01-01)
+
+**Hypothesis.** A private pending edge and failure flag can preserve
+the original sequence's exception and retry behavior without restoring
+suspension. Mark the cursor failed before decoding and clear only on
+normal return. Reject retries after a corrupt primary or parallel label.
+
+**Candidate.** Cumulative patch `fd209ef2fe5b` replaces Attempt409's
+iterator and excludes Attempt410. Five focused tests passed on P and
+the corrected candidate. The earlier iterator failed two. Simplifying
+`readNext` resolved Detekt's return count finding. All 655 applicable
+tests passed with 9,574 of 9,574 lines covered. The separate screen
+recorded 6,287.012 ms first CPU. Repeat Attempt409's eight-block
+protocol and criteria from scratch.
+
+| Metric, only complete block | P | Main | Stable | C |
+|:---|---:|---:|---:|---:|
+| First CPU ms | 6,867.765 | 6,440.112 | 6,418.234 | 6,347.199 |
+| Query p50 ms | 15.478 | 19.995 | 18.811 | 15.407 |
+| Query p95 ms | 21.479 | 23.941 | 24.488 | 20.189 |
+| Peak RSS MiB | 4,387.906 | 4,031.438 | 4,302.453 | 4,242.359 |
+
+**Decision.** Keep the correctness fix. Stop the comparison. After
+172 verified responses, the unmodified parent crashed in slot 4
+before its first reply. OpenJDK 17.0.21 reported SIGSEGV in
+`BoolNode::Ideal` during C2 compilation of the declared method
+validator. The implicated reader bytecode matched across arms. The
+crash site alone cannot establish causality. Peak RSS exceeded main
+by 210.922 MiB in the completed block. No paired inference, stability
+clearance or transfer of Attempt409's gains.
+
+[Revisions](query-performance-evidence/attempt411/sources.csv) ·
+[Processes](query-performance-evidence/attempt411/processes.csv) ·
+[Requests](query-performance-evidence/attempt411/requests.csv) ·
+[Summary](query-performance-evidence/attempt411/summary.csv) ·
+[Failures](query-performance-evidence/attempt411/failures.csv)
