@@ -31349,3 +31349,58 @@ count and the dispatcher exceeded its size target. No suppression.
 The planned label tests, full module, 64-graph shared-v3 S0 checks and
 compiler recording did not run. No accepted runtime, correctness
 clearance or resource measurements.
+
+### Attempt417 — omit the discarded GTY05 text bitmap (2027-01-01)
+
+**Hypothesis.** Erased tables rebuild their published summary from
+projection roots. Skip the initial bitmap and snapshot only for GTY05.
+Preserve eager validation, statistics, character-level interruption
+checks and the final summary. Require identical published words and
+no observed symbol trap through the text statistics path.
+
+**Candidate.** Attempt412 on `153dbf058075` plus `58ebd2d1f703`,
+cumulative patch `6d3914fc5faa`. The five-version checks passed on both
+builds. Detekt, 67 focused and 659 module tests passed with 9,576 of
+9,576 lines covered. Across 64 tables with 521,562 rows, all 254,144
+published words matched. Omitting two 3,971-word arrays per table
+removes 4,066,304 bytes of transient payload across the load. This
+calculation measures neither resident memory nor total allocation.
+
+[Hashes](query-performance-evidence/attempt417/sources.csv) ·
+[Mechanism](query-performance-evidence/attempt417/mechanism.csv) ·
+[Requests](query-performance-evidence/attempt417/requests.csv) ·
+[Processes](query-performance-evidence/attempt417/processes.csv) ·
+[Summary](query-performance-evidence/attempt417/summary.csv)
+
+**Compilation.** All 17 functional and 43 trace responses matched.
+The earlier parent trace contained one symbol trap through
+`SharedDeclaredTypeTextStats.add` and the candidate contained none.
+A symbol trap outside that path remained. Both traces showed four
+compilations of the statistics root and three invalidations. The
+candidate still trapped on the UTF-8 branch. One separate ANTLR
+compilation failed during concurrent class loading.
+
+**Timing.** Run the Attempt413 six-order S0 diagnostic independently
+with the same read-only copies of the 64 shared-v3 JAR shards on all
+arms. Compare H with fresh main `a71c28e7f0e7` and v2.19.0
+`70f908cf6acf`. Preserve the separate +5% limits for each CPU phase
+and peak RSS per pair. All 18 processes completed, all 774 responses
+matched and all 1,472 file digests were checked.
+
+| Metric | Main | Stable | H |
+|:---|---:|---:|---:|
+| First response ms | 2,514.468 | 2,518.216 | 2,489.794 |
+| First CPU ms | 6,282.028 | 6,333.582 | 6,564.063 |
+| Query p50 ms | 18.309 | 17.564 | 15.423 |
+| Query p95 ms | 24.157 | 22.945 | 21.907 |
+| Process CPU ms | 17,434.805 | 17,169.230 | 17,533.438 |
+| Peak RSS MiB | 4,301.378 | 4,069.010 | 4,105.156 |
+
+**Decision.** Preserve the bounded work reduction separately. First
+CPU rose 282.035 ms against main (interval −140.754 to +704.824) and
+230.480 ms against stable (−128.861 to +589.822). Four CPU pairs
+against main and two against stable missed the first-response cap.
+Peak RSS missed twice against stable. Launch through first response
+took 126.569 and 107.123 ms longer respectively. Stable p95 was faster
+in two blocks. Overall, 21 of 84 resource pairs missed. Without an
+Attempt412 arm, the timing deltas cannot isolate the bitmap change.
