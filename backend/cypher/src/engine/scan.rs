@@ -1230,13 +1230,32 @@ impl<'a> CallSiteStream<'a> {
             if self.done {
                 return Ok(false);
             }
+            let mut continuation = false;
             let chunk: &[u32] = match self.slice {
                 Some(ids) => {
                     if self.offset >= ids.len() {
                         self.done = true;
                         return Ok(false);
                     }
-                    let end = (self.offset + SWEEP_CHUNK).min(ids.len());
+                    // Dense bitset hits can satisfy LIMIT from a small serial
+                    // prefix. Keep the original logical chunk boundaries for
+                    // the parallel remainder and for work accounting.
+                    let end = match self.offset {
+                        // A late malformed record must still surface on an
+                        // unverified source, even for a short LIMIT.
+                        0 if !self.indexed
+                            && !self.sp.no_prefilter
+                            && self.graph.has_validated_call_site_scalars() =>
+                        {
+                            SWEEP_PREFIX
+                        }
+                        SWEEP_PREFIX => {
+                            continuation = true;
+                            SWEEP_CHUNK
+                        }
+                        start => start + SWEEP_CHUNK,
+                    }
+                    .min(ids.len());
                     let c = &ids[self.offset..end];
                     self.offset = end;
                     c
@@ -1257,7 +1276,12 @@ impl<'a> CallSiteStream<'a> {
                     &self.merged[..]
                 }
             };
-            ex.cancel.check()?;
+            if continuation {
+                // The first slice already paid for this chunk.
+                ex.cancel.check_wait()?;
+            } else {
+                ex.cancel.check()?;
+            }
             self.hits.clear();
             self.hit_pos = 0;
             if self.indexed || self.sp.no_prefilter {
@@ -1462,6 +1486,8 @@ impl TypeStream<'_> {
 
 /// Candidates are examined in chunks this large, so a satisfied LIMIT stops the sweep.
 const SWEEP_CHUNK: usize = 65_536;
+/// One local block before handing a dense sweep to the worker pool.
+const SWEEP_PREFIX: usize = 4096;
 /// The lazy merge's first chunk; each following chunk doubles, up to `SWEEP_CHUNK`.
 const MERGE_FIRST_CHUNK: usize = 256;
 
@@ -5959,6 +5985,69 @@ mod tests {
         assert_eq!(u32_text(0, &mut buf), "0");
         assert_eq!(u32_text(105873, &mut buf), "105873");
         assert_eq!(u32_text(u32::MAX, &mut buf), "4294967295");
+    }
+
+    #[test]
+    fn dense_sweep_stops_early_but_preserves_order_and_logical_chunk_charges() {
+        use super::super::{CancelToken, CypherError};
+        let graph = Graph::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../storage/fixtures/importer-graph"),
+        )
+        .unwrap();
+        assert_eq!(graph.ids_by_tag(TAG_CALL_SITE_NODE), &[3, 10]);
+        let mut callers = StringBitset::new(graph.strings().len());
+        let fields = read_call_site_strings(graph.nodedata(), graph.node_offset(3).unwrap());
+        callers.set(fields.caller_class as usize);
+        let plan = SourcePlan {
+            source: 0,
+            call_site: vec![[Some(callers), None, None, None]],
+            call_site_candidates: None,
+            call_site_exact: true,
+            no_prefilter: false,
+        };
+        let executor = |limit| {
+            Executor::new(vec![], false).with_cancel(CancelToken::child_with_limits(
+                CancelToken::new(),
+                60_000,
+                limit,
+            ))
+        };
+        // Only the first and last ids of this logical chunk have records.
+        let mut ids = vec![u32::MAX; SWEEP_CHUNK + 1];
+        ids[0] = 3;
+        ids[SWEEP_CHUNK - 1] = 10;
+        ids[SWEEP_CHUNK] = 3;
+        let stream = || {
+            let mut s = CallSiteStream::new(&graph, &plan).unwrap();
+            s.slice = Some(ids.as_slice());
+            s
+        };
+        // Never stop short of an unchecked late record.
+        let mut cold = stream();
+        assert_eq!(cold.next(&executor(1)).unwrap(), Some(3));
+        assert_eq!(cold.offset, SWEEP_CHUNK);
+        assert!(graph
+            .call_site_scalar_records_valid(|| Ok::<_, ()>(()))
+            .unwrap());
+
+        let mut s = stream();
+        let one = executor(1);
+        assert_eq!(s.next(&one).unwrap(), Some(3));
+        assert!(s.offset < SWEEP_CHUNK);
+        assert_eq!(s.next(&one).unwrap(), Some(10));
+        assert!(matches!(s.next(&one), Err(CypherError::BudgetExceeded(1))));
+
+        let mut s = stream();
+        let two = executor(2);
+        for id in [Some(3), Some(10), Some(3), None] {
+            assert_eq!(s.next(&two).unwrap(), id);
+        }
+        let mut s = stream();
+        let cancelled = executor(1);
+        assert_eq!(s.next(&cancelled).unwrap(), Some(3));
+        cancelled.cancel.cancel();
+        assert!(matches!(s.next(&cancelled), Err(CypherError::Cancelled)));
     }
 
     #[test]

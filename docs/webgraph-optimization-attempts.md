@@ -30471,3 +30471,59 @@ main. With 100 complete pressure requests per case, both AB and BA
 improved, averaging 7.511 → 7.383 ms. Fanout 360.798 → 360.013 ms,
 skew 444.289 → 445.771 ms. Load CPU 3.467 → 3.665 s (+5.71%, +6.53%
 and +4.92% by order) blocks sign-off. v2.19.0 cannot read these graphs.
+
+### Attempt386 — bound the first verified CallSite bitmap sweep (2026-12-31)
+
+**Question.** Identical plain resaves on cb79fcddb used 36.664 ms more
+CPU in warmup than main, including 28.577 ms more kernel time. An
+external thread trace of the full 64-graph workload found no new
+workers during warmup. Sixteen existing workers accounted for 154.69
+of 170.101 ms of system CPU. Eleven of 84 dispatch probes searched
+65,536 IDs before yielding the first row.
+
+**Change.** Try 4,096 IDs first on an unindexed bitmap sweep only
+after the immutable graph already has a complete scalar proof. Keep
+ordered continuation, the original logical work charges and a
+cancellation and timeout check on resumption. Reject the unconditional
+variant because a short limit could hide a malformed record. The
+cold and continuation regressions failed before their respective
+fixes. All eleven cold probes still examined 65,536 IDs and all
+eleven verified warm probes examined 4,096. Both dispatch sets
+were unchanged.
+
+**Verification.** Release 9b8065865730. All 787 affected module tests,
+1,295 workspace tests and four explicit opt-ins passed, including
+real dispatch, mixed oracles and capacity. Strict lint and formatting
+passed. All 15 interop checks passed. An additional Android shard
+substituted for the required core fixture failed five fixture-specific
+assertions on an earlier variant and its unchanged parent. The required
+core run passed without weakening those assertions.
+
+**Daily screen.** Same protocol as Attempt385. Both typed smokes
+and full runs matched the parent oracles (9,344 responses). A separate
+plain trace checked another 4,599 responses. Warmup used 95.191 ms
+system CPU including 82.19 ms on the same worker class, with 7,369
+context switches versus 10,009 in the earlier trace. Traced wall
+time increased from 201.856 to 211.940 ms. These separate traces
+cannot isolate causality.
+
+| Metric | v3 | Plain v4 |
+|---|---:|---:|
+| Ready ms | 5983.354 | 1514.976 |
+| Ready CPU s | 12.111 | 3.542 |
+| Load lifetime CPU s | 12.151 | 3.553 |
+| Load peak MiB | 3811.188 | 1202.188 |
+| Through first use ms | 6114.554 | 1749.088 |
+| First pass CPU s | 0.882 | 0.753 |
+| Warmup CPU s | 0.265 | 0.307 |
+| Pressure CPU s | 2.516 | 2.520 |
+| Pressure wall ms | 839.571 | 832.969 |
+| Group count pressure p50/p95 ms | 25.357 / 26.205 | 25.132 / 26.757 |
+| Query lifetime CPU s | 20.422 | 11.888 |
+| Query peak MiB | 4991.328 | 2072.141 |
+
+**Decision.** Retain the verified reduction in warm work. No failed
+responses or observed instability. The single arms leave latency,
+CPU and peak RSS recovery open per workload pending fresh matched
+runs. In particular the plain group count p95 and both ready times
+are higher than in the prior screen.
