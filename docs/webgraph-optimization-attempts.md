@@ -31290,3 +31290,37 @@ guard. These separate traces support structural inspection only.
 `SequenceBuilderIterator.hasNext` and `WorkTrackingSequence.next`.
 Late parse sites rose from five to six. Missing roots prevent a matched
 comparison. No latency, CPU or RSS inference.
+
+### Attempt415 — combine primary edge decoding and comparison lookup (2027-01-01)
+
+**Hypothesis.** Read the storage version once and dispatch the edge
+family once. Resolve a control-flow comparison before decoding its
+kind, preserving lookup failures. Check the resulting bytecode and
+require the new decoder under `readArc` in C2, with all four previous
+root families for comparison.
+
+**Candidate.** Attempt412 on `153dbf058075` plus `1a16efb95fd3`,
+cumulative patch `be19f3b053d0`. The class inventory check stopped
+on removal of the file facade for the old helper. The follow-up check
+allowed exactly that removal. The independent decoder test spans all
+256 labels in versions 1–3, including invalid kinds, keys and throwing
+lookups. Detekt, 24 focused and 657 module tests passed with 9,577 of
+9,577 lines covered. All 17 validation and 43 compiler-trace responses
+matched across the 64 shared-v3 shards.
+
+[Hashes](query-performance-evidence/attempt415/sources.csv) ·
+[Compilation counts](query-performance-evidence/attempt415/mechanism.csv)
+
+| First-window observation | Parent trace | Candidate trace |
+|:---|---:|---:|
+| Required root families present | 4 | 3 |
+| readArc parse sites | 29 | 53 |
+| Version reads in those sites | 58 | 53 |
+| Separate comparison dispatches | 29 | 0 |
+| Hot decoder inlines | 27 | 0 |
+
+**Decision.** Set aside. The version read count fell to one per site,
+but C2 rejected the 486-byte decoder at all 53 sites for excessive
+size. The first window lacked `FilteringSequence.calcNext`. One
+compiler task failed in the candidate trace. That recording gives no
+paired estimate of latency, CPU or RSS.
