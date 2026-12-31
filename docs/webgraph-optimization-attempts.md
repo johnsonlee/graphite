@@ -30955,3 +30955,65 @@ at readiness once, first response twice, warmup four times, query once
 and whole process once. Host activity occurred during the series. No
 samples excluded. No claim for concurrent requests, S2, construction or
 formal acceptance.
+
+### Attempt408 — emit ordinary mapped arcs without a singleton sequence (2026-12-31)
+
+**Hypothesis.** The native path for S0 and S1 repeatedly decodes mapped
+arcs. Allocation sampling attributed 41–51 MiB to singleton arrays and
+sequence wrappers in the 40-request window. Yield a primary edge directly
+unless there are parallel relationships. Keep ordered, lazy expansion for
+those groups in both directions. Leave the Cypher engine untouched.
+
+**Candidate.** Attempt406 JVM changes plus this increment on
+`870634babade173e18cacb2624121e7052216f9f`. No Attempt407 decoder.
+Cumulative diagnostic patch SHA-256
+`866adf254c421d0c7eacb7b0441efce852a1ec716f80433ef2ee51972b1ae992`,
+runtime SHA-256
+`ba9419b483a69ffbbc9342e41d8a70b969f5f51129384aec8ec37fe94352c026`.
+The rebuilt point-only archive had a different fingerprint from the
+earlier session. Compared with that fresh build, only the mapped edge
+access and parallel expansion classes changed. Production webgraph
+sources match this increment on `ed58143bc`. The updated branch has
+additional tests and a newer main. It requires a separate full validation.
+
+Use the Attempt405 single-client diagnostic protocol on 64 real Android,
+Hive, Kotlin and Tika shards, six orders, 24 fresh 4 GiB G1 processes,
+one initial response, two warmups and 40 repeated complete responses.
+No matching instrumented cache for main
+`a71c28e7f0e74cc82f5bf5877b74b685c42c875f` or stable v2.19.0
+`70f908cf6acf4b80ce74d038cecba07f119a544b`. No cross-session pairing.
+Before measurement, require all 40-request and final ten allocation
+totals below 1,264.803 and 315.865 MiB respectively on both inputs
+for a useful allocation signal. Evaluate RSS separately.
+
+[Process measurements](query-performance-evidence/attempt408/real64.csv) ·
+[Request samples](query-performance-evidence/attempt408/requests.csv)
+
+| Metric | S0 | S1 | S1 minus S0 |
+|:---|---:|---:|---:|
+| Ready ms | 997.373 | 1,019.463 | +22.090 |
+| First response ms | 2,545.015 | 2,543.099 | −1.917 |
+| Query p50 ms | 18.700 | 18.959 | +0.259 |
+| Query p95 ms | 24.099 | 24.193 | +0.094 |
+| Query CPU ms | 1,660.798 | 1,680.623 | +19.825 |
+| Process CPU ms | 11,249.437 | 11,376.463 | +127.027 |
+| Allocation over 40 requests MiB | 1,179.578 | 1,180.615 | +1.037 |
+| Peak RSS MiB | 1,270.012 | 1,235.292 | −34.720 |
+
+**Decision.** Retain for cumulative validation. All 40-request totals
+were 1,178.70–1,180.86 MiB and final ten totals 294.36–294.91 MiB.
+All 651 applicable module tests and Detekt passed, with one Linux procfs
+skip on macOS. All 64 digests, 5,051,914 values and 1,032 responses matched.
+Separate tests on both archived builds verified that early exit skips a
+bad extra label and continuing raises the expected error. No OOM.
+
+The approximate 95% t interval on the block peak difference was −86.556
+to +17.116 MiB. One of twelve RSS pairs still exceeded +5%. Slots 0 and
+2 rose from 1,156.84 to 1,233.53 MiB (+76.69 MiB, +6.629%) despite
+0.02 MiB less allocation. The sampled resident heap high before the last
+young collection rose 46.19 MiB. The two S0 peaks in this block differed
+by 394.98 MiB. Host activity was recorded. Preserve every sample. CPU
+exceeded +5% once at readiness, twice at first response, three times in
+warmup, once during queries and twice for the full process. No RSS or CPU
+recovery claim. Construction, pressure, actual field reads and formal
+comparisons remain separate.

@@ -44,8 +44,13 @@ internal class ParallelEdges {
         }
     }
 
-    fun expand(index: Int, primary: Edge): Sequence<Edge> {
-        val extras = entries[index] ?: return sequenceOf(primary)
+    fun expand(index: Int, primary: Edge): Sequence<Edge> =
+        expandIfParallel(index, primary) ?: sequenceOf(primary)
+
+    /** Return the complete ordered group only when this arc has additional relationships. */
+    fun expandIfParallel(index: Int, primary: Edge): Sequence<Edge>? {
+        val extras = if (size == 0) null else entries[index]
+        if (extras == null) return null
         return sequence {
             yield(primary)
             for (edge in extras) yield(NodeSerializer.decodeEdge(edge.label, primary.from, primary.to, edge.comparison))

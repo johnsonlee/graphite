@@ -16,11 +16,15 @@ internal fun MappedGraphContext.outgoing(id: NodeId): Sequence<Edge> {
     val succs = forward.successorArray(nodeIdx)
     val outdeg = forward.outdegree(nodeIdx)
     val labelStart = cumulativeOutdeg[nodeIdx]
-    return (0 until outdeg).asSequence().flatMap { i ->
-        val to = succs[i]
-        val label = forwardLabels[labelStart + i].toInt() and BYTE_MASK
-        val comparison = comparisonForEdge(label, nodeIdx, to, nodeDataVersion, comparisonLookup)
-        parallel.expand(labelStart + i, NodeSerializer.decodeEdge(label, NodeId(nodeIdx), NodeId(to), comparison, nodeDataVersion))
+    return sequence {
+        for (i in 0 until outdeg) {
+            val to = succs[i]
+            val label = forwardLabels[labelStart + i].toInt() and BYTE_MASK
+            val comparison = comparisonForEdge(label, nodeIdx, to, nodeDataVersion, comparisonLookup)
+            val primary = NodeSerializer.decodeEdge(label, NodeId(nodeIdx), NodeId(to), comparison, nodeDataVersion)
+            val group = parallel.expandIfParallel(labelStart + i, primary)
+            if (group == null) yield(primary) else yieldAll(group)
+        }
     }
 }
 
@@ -30,12 +34,16 @@ internal fun MappedGraphContext.incoming(id: NodeId): Sequence<Edge> {
     if (nodeIdx >= backwardGraph.numNodes()) return emptySequence()
     val preds = backwardGraph.successorArray(nodeIdx)
     val indeg = backwardGraph.outdegree(nodeIdx)
-    return (0 until indeg).asSequence().flatMap { i ->
-        val from = preds[i]
-        val index = forwardIndex(from, nodeIdx)
-        val label = forwardLabels[index].toInt() and BYTE_MASK
-        val comparison = comparisonForEdge(label, from, nodeIdx, nodeDataVersion, comparisonLookup)
-        parallel.expand(index, NodeSerializer.decodeEdge(label, NodeId(from), NodeId(nodeIdx), comparison, nodeDataVersion))
+    return sequence {
+        for (i in 0 until indeg) {
+            val from = preds[i]
+            val index = forwardIndex(from, nodeIdx)
+            val label = forwardLabels[index].toInt() and BYTE_MASK
+            val comparison = comparisonForEdge(label, from, nodeIdx, nodeDataVersion, comparisonLookup)
+            val primary = NodeSerializer.decodeEdge(label, NodeId(from), NodeId(nodeIdx), comparison, nodeDataVersion)
+            val group = parallel.expandIfParallel(index, primary)
+            if (group == null) yield(primary) else yieldAll(group)
+        }
     }
 }
 
