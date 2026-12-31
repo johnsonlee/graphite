@@ -31324,3 +31324,28 @@ but C2 rejected the 486-byte decoder at all 53 sites for excessive
 size. The first window lacked `FilteringSequence.calcNext`. One
 compiler task failed in the candidate trace. That recording gives no
 paired estimate of latency, CPU or RSS.
+
+### Attempt416 — split primary decoding by storage version (2027-01-01)
+
+**Hypothesis.** Try one short dispatcher and two private specializations
+to address Attempt415's inlining refusals. Require fewer than 35 bytes
+in the dispatcher and fewer than 325 bytes per specialization before
+checking actual compilation behavior.
+
+**Candidate.** Independent variant on Attempt412 and `153dbf058075`,
+increment `3ee1e1356708`, cumulative patch `569afb865246`.
+
+[Hashes](query-performance-evidence/attempt416/sources.csv) ·
+[Static checks](query-performance-evidence/attempt416/mechanism.csv)
+
+| Check | Observed | Maximum |
+|:---|---:|---:|
+| NodeSerializer functions | 21 | 20 |
+| Dispatcher bytes | 36 | 34 |
+| V2 / V3 bytes | 201 / 258 | 324 each |
+
+**Decision.** Revert at the static screen. Detekt rejected the function
+count and the dispatcher exceeded its size target. No suppression.
+The planned label tests, full module, 64-graph shared-v3 S0 checks and
+compiler recording did not run. No accepted runtime, correctness
+clearance or resource measurements.
