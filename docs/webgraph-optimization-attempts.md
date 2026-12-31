@@ -30744,3 +30744,40 @@ consumption. No observed instability. Build and save are unchanged.
 fell on every input. V3 ready CPU rose 148.902 ms, plain query
 peak rose 7.633 MiB and dense caller class p95 on extended rose
 0.285 ms. These daily comparisons cannot establish acceptance.
+
+### Attempt400 — preserve and stop at a projected match prefix (2026-12-31)
+
+**Problem.** On e23c8171895e4c2c7e69cb55dd0359f0abdcf146, a
+per-graph output cap of 32 rewrote WITH LIMIT 256 before a final
+aggregate. Even without a cap a 512-edge ring enumerated every
+edge. Keep the final output cap separate. For a leading single-hop
+match and plain projection of bound variables, take the requested
+number of complete matches before materialization. Keep filters,
+computed expressions, DISTINCT, ordering, paths and optional matches
+on their existing execution paths.
+
+**Verification.** The ring now returns count 256 and both endpoint
+sums (64,561 and 64,305) under the original cap. Exactly 256 edges
+cost 768 units. A 767-unit budget fails and cancellation interrupts
+enumeration. Sparse input and parallel edges preserve both kinds
+and endpoint order. The candidate Explorer JAR has SHA-256
+b7b123fbe2dd9fda58901514855f063a4858403b80c15b2d08dec51b96b01dea.
+
+**Integration.** Each request covers all 64 real graphs from the
+four-JAR v3 or v4 corpus. Both initial v4 responses passed standalone
+but the four concurrent requests returned HTTP 400 on the original
+reader. The standalone v3 cold page timed out at 60 seconds. Keep
+both failures. With the Attempt398 reader alone both subsequent
+aggregate requests timed out. With these Cypher classes before that
+same reader all 36 full responses matched the forward-derived
+oracle, including ordered edge pages, graph IDs, counts and both sums.
+
+**Diagnostic only.** With the combined classes the v3/v4 cold
+pages took 53,411/7,024 ms. The following aggregates took 366/325 ms.
+At four clients, eight complete aggregates per format gave nearest-rank
+p50/p95 of 312/347 and 305/338 ms respectively. This short mixed
+window used 5.493/5.028 s CPU. Process peaks were 2,886/1,896 MiB
+with 4 GiB heaps. No valid standalone concurrent comparison or
+causal speedup estimate follows. Keep the semantic correction and
+bounded traversal. Loading, construction where affected, query latency
+and independent CPU and peak limits remain subject to formal controls.
