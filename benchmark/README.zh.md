@@ -174,7 +174,7 @@ bash .github/scripts/benchmark/submit-local.sh "$evidence" origin
 
 查询延迟的上限为 `limit(t) = t + max(100 ms, 0.05 × t)`。设 H 和 B 分别为候选版和基线的六组观测值。
 这条规则适用于并发和隔离采样的各分位数、每例首次请求以及 `throughFirstUse.wallMs`
-（从服务器启动到首轮最后一条响应读取完毕）。
+（从服务器启动到首轮最后一条响应校验完毕）。
 
 | 判定 | 条件 | CI 处理 |
 | --- | --- | --- |

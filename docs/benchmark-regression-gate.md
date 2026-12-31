@@ -23,7 +23,7 @@ server startup. The historical oracle-stage wall clock started after startup.
 If every reference pressure p50 for a case is below 50 ms, use isolated p95
 for its tail. Pressure p95 then has only a collision bound of
 `max(2 × P, P + 250 ms)`, where P is the largest reference pressure p95.
-All six candidate blocks over the bound fail. A partial overrun is indeterminate.
+Only an overrun in all six candidate blocks fails. A partial overrun is indeterminate.
 
 Loading and pressure wall times keep zero tolerance between ranges. CPU and peak
 RSS means each have a separate 5% limit on increases. Missing, stale or
@@ -48,8 +48,7 @@ The files lack load-only wall time.
 
 The selected policy also reported 9 indeterminate timings in the eight pairs
 and 4–9 per balanced subset. These 16 subsets overlap. They check for false
-positives on one historical
-control. They do not establish sensitivity to every slowdown or qualify as
+positives on one historical control. They do not establish sensitivity to every slowdown or qualify as
 fresh PR evidence. A single outlier can make a real change indeterminate.
 Retain the paired differences and assess such cases before claiming recovery.
 

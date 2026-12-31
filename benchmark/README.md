@@ -231,7 +231,7 @@ and the observed ranges.
 For query latency, let `limit(t) = t + max(100 ms, 0.05 × t)`. Compare the six
 candidate values H with the six reference values B. Apply this rule to each
 pressure and isolated percentile, each case's first request and
-`throughFirstUse.wallMs` (server launch through the last first-use response).
+`throughFirstUse.wallMs` (server launch through validation of the final first-use response).
 
 | Verdict | Condition | CI action |
 | --- | --- | --- |
