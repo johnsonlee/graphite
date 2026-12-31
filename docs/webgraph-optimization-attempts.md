@@ -30762,3 +30762,34 @@ platform skip. Both Detekt and both 100% coverage gates passed.
 The affected loading, construction and repeated-query latency and
 resource comparisons still require fresh matched measurement.
 Failed controls cannot supply a valid pressure baseline.
+
+### Attempt397 — choose a dense offset table from samples (2026-12-31)
+
+**Hypothesis.** On contiguous ranges, reading selected prefix offsets
+might avoid an extra indirection for every lookup. Limit the dense
+payload to 1 MiB less 32 bytes. Trial on 4e0f122e755b653a7babb626335a7d16e4c5dd54
+before the storage split, JVM artifact SHA-256
+85897d5f07f4afc132f04ef69f816671b5fd24c62edbca83c0b048b0829b97f1.
+
+**Verification.** The two four-JAR real64 corpora used the legacy
+and current formats. All 413 screen responses and five 4 GiB heap
+checks passed. Four readers verified 260,221 selected incident edges
+in each of mapped and eager mode on the current 64 graphs.
+Quarter samples still accept four edges evenly spaced across 80,000
+contiguous IDs. Only four of twenty blocks could need the full table.
+
+**Daily evidence.** Only the candidate ran. Two historical observations
+are shown separately. On the current 64 graphs the four-client
+aggregate32 p50 was 17,624 / 16,140 to 16,499 ms and p95 was
+21,147 / 18,852 to 16,846 ms. The same pressure window's page and
+typed p50 went from 4.63 / 4.85 to 5.50 and 5.27 / 5.42 to 6.30 ms.
+The original workload had a different isolation phase, so its process
+CPU and peak RSS cannot be compared. For the matched common schedule
+the current warmup CPU rose from 1.232 / 1.249 to 1.532 s and peak
+process RSS was 1,847 / 1,857 to 1,844 MiB. Legacy startup peak rose
+from 724 / 773 to 816 MiB. Readiness also improved on legacy inputs
+where the new dense branch was never selected.
+
+**Decision.** Leave the trial out. No causal gain established, no
+construction test and no formal acceptance. Preserve the sparse
+counterexample for any future admission rule.
