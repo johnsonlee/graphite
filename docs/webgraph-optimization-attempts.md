@@ -31253,3 +31253,40 @@ rose 217.544 ms against main (interval +11.826 to +423.261) and
 the cap in two and four blocks respectively, RSS in four and two.
 Across all phases 28 of 84 resource comparisons missed. All processes
 finished and responses matched. No CPU recovery or formal acceptance.
+
+### Attempt414 — consume a pending mapped edge without another probe (2027-01-01)
+
+**Hypothesis.** Let `next()` use the edge buffered by `hasNext()`.
+Probe only when the buffer is empty. Require all four previously seen
+C2 root families in the guarded first-response window and fewer
+`readArc` parse sites both through `next()` and across those roots.
+
+**Candidate.** Attempt412 on `153dbf058075` plus `795285e3195b`,
+cumulative patch `3fa265ab94d4`. Detekt, 18 focused and 656 module
+tests passed, with 9,574 of 9,574 lines covered. The functional checks
+verified 102 responses. Separate budget and ordering probes on both
+builds covered 128 directed iterators and 14,342 edges across all 64
+shared-v3 JAR shards.
+
+[Hashes](query-performance-evidence/attempt414/sources.csv) ·
+[Compilation counts](query-performance-evidence/attempt414/mechanism.csv)
+
+**Interruption.** Inventory verification stopped the first compiler
+run before recording. All 1,472 sealed files matched, but 192 backward
+index files were present in addition. Preserve the failed check.
+Use a separate read-only copy of the sealed inventory for one JDK 17
+G1 4 GiB S0 recording. All 43 complete responses passed. Compare
+compilation trees with the earlier parent trace using a 25 ms boundary
+guard. These separate traces support structural inspection only.
+
+| First-window observation | Parent | Candidate |
+|:---|---:|---:|
+| Required root families present | 4 | 2 |
+| Focused parse sites via next | 5 | 0 |
+| Focused parse sites in total | 21 | 2 |
+| All readArc parse sites | 29 | 3 |
+
+**Decision.** Remove the change. The first window lacked
+`SequenceBuilderIterator.hasNext` and `WorkTrackingSequence.next`.
+Late parse sites rose from five to six. Missing roots prevent a matched
+comparison. No latency, CPU or RSS inference.
