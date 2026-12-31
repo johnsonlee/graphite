@@ -30799,3 +30799,56 @@ or establish repeatability. No general loading or construction gain
 is claimed. Keep the failures. Require fresh interleaved main and
 stable controls on shared inputs and separate field comparisons
 before any acceptance decision.
+
+### Attempt405 — reuse the checked offset buffer across graph loads (2026-12-31)
+
+**Hypothesis.** Every field-bearing graph validates its node offsets. A separate
+64 KiB buffer for each of 64 sequential opens accounts for about 4 MiB of
+allocation. The earlier instrumented screen saw 4.327 MiB extra by readiness.
+Try retaining one idle buffer. A concurrent or nested check owns a separate
+buffer. Keep the descriptor open from header through mapping, check every
+offset and release the scratch space on exceptional exits.
+
+**Scope.** The measured JVM patch applies to
+`870634babade173e18cacb2624121e7052216f9f`, runtime SHA-256
+`a8f4d28bf197ee803158ddaaa04b0e261f476fbb6bb17bb656ba1e894fa3f50d`.
+Daily candidate only. No matching instrumented cache entry for main
+`e5ac88c02b7850ba1b6bd5e4cf2c667b701e7694` or v2.19.0
+`70f908cf6acf4b80ce74d038cecba07f119a544b`. Neither comparison is claimed.
+The Rust archive change in the parent did not participate in this JVM screen.
+
+**Method.** The same 64 Android, Hive, Kotlin and Tika shards as Attempt403,
+pre-read in every arm. A is S0, B is S1. Both return native values with zero
+field reads. Six blocks ran AABB, BABA, ABBA, BAAB, ABAB and BBAA, one new
+4 GiB G1 JDK 17 process per slot. Each client consumed the first response, two
+warmups and 40 isolated requests covering all 64 graphs. Check every response
+against the oracle and the original bytes. Report equally weighted block means
+of per-process nearest-rank percentiles. Pair the first A with the first B and
+the second A with the second B in each block. Process peak is from wait4.
+Allocation counters exclude the sampling thread. Keep every host observation,
+including a busy background process. Instrumentation can change scheduling.
+
+[Process measurements](query-performance-evidence/attempt405/real64.csv) ·
+[Request samples](query-performance-evidence/attempt405/requests.csv)
+
+| Metric | S0 | S1 | S1 minus S0 |
+|:---|---:|---:|---:|
+| Allocation through ready MiB | 413.416 | 413.864 | +0.448 |
+| Ready ms | 968.203 | 1,000.211 | +32.008 |
+| First response ms | 2,506.847 | 2,510.814 | +3.967 |
+| Query p50 ms | 22.236 | 22.671 | +0.435 |
+| Query p95 ms | 25.688 | 25.675 | −0.012 |
+| Query CPU ms | 1,779.050 | 1,806.234 | +27.184 |
+| Process CPU ms | 11,481.412 | 11,724.476 | +243.064 |
+| Peak RSS MiB | 1,647.395 | 1,773.681 | +126.286 |
+
+**Decision.** Keep the bounded scratch buffer. All six ready allocation
+differences were between 0.361 and 0.557 MiB, below the predeclared 1 MiB
+target. The 28 focused tests, 648 module tests and Detekt passed. One Linux
+procfs test was skipped on macOS. All 5,051,914 entries, 64 digests and 1,032
+complete responses matched. No OOM. Peak RSS exceeded +5% in seven of twelve
+pairs. Mean block difference +126.286 MiB (approximate 95% t interval +69.987
+to +182.586 MiB). CPU misses also remain, including three first responses,
+four warmups, one query phase and one whole process. The original formal
+S1 isolated peak misses at 870634ba (+159.109 and +219.656 MiB) still stand.
+No claim for construction, concurrent queries, S2 or formal acceptance.

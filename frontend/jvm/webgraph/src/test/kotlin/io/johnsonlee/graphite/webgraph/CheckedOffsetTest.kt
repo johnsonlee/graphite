@@ -4,6 +4,8 @@ import java.io.DataOutputStream
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -52,5 +54,44 @@ class CheckedOffsetTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `nested and concurrent scans cannot overwrite unread offsets`() {
+        val outer = folder.newFile().toPath()
+        val inner = folder.newFile().toPath()
+        write(outer, 8)
+        write(inner, 16)
+        fun scanInner(): Long = MappedNodeOffsetIndex.loadChecked(inner) { id, offset ->
+            assertEquals(if (id == 0) -1L else id + 16L, offset)
+        }.offset(8192)
+
+        val offsets = MappedNodeOffsetIndex.loadChecked(outer) { id, offset ->
+            if (id == 1) assertEquals(8208L, scanInner())
+            if (id == 2) {
+                val task = FutureTask { scanInner() }
+                Thread(task).start()
+                assertEquals(8208L, task.get(10, TimeUnit.SECONDS))
+            }
+            assertEquals(if (id == 0) -1L else id + 8L, offset)
+        }
+        assertEquals(8200L, offsets.offset(8192))
+    }
+
+    @Test
+    fun `aborted scan leaves the next validation at the first row`() {
+        val path = folder.newFile().toPath()
+        write(path, 8)
+        assertFailsWith<GraphIntegrityException> {
+            MappedNodeOffsetIndex.loadChecked(path) { id, _ ->
+                if (id == 4095) throw GraphIntegrityException("invalid offset")
+            }
+        }
+        var seen = 0
+        MappedNodeOffsetIndex.loadChecked(path) { id, offset ->
+            assertEquals(seen++, id)
+            assertEquals(if (id == 0) -1L else id + 8L, offset)
+        }
+        assertEquals(8193, seen)
     }
 }

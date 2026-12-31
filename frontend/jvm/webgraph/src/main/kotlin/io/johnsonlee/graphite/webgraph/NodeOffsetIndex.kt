@@ -11,6 +11,7 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.util.Arrays
+import java.util.concurrent.atomic.AtomicReference
 
 internal fun interface OffsetCheck {
     fun check(id: Int, offset: Long)
@@ -92,6 +93,9 @@ internal class MappedNodeOffsetIndex private constructor(
 
         private const val CHECK_BYTES = 64 * 1024
 
+        // Keep at most one idle block. Nested or concurrent scans never share a live cursor.
+        private val idleBlock = AtomicReference<ByteBuffer>()
+
         /** Validate every slot without faulting the entire retained mapping into this process. */
         fun loadChecked(path: Path, check: OffsetCheck): MappedNodeOffsetIndex =
             FileChannel.open(path, StandardOpenOption.READ, NOFOLLOW_LINKS).use { channel ->
@@ -113,13 +117,17 @@ internal class MappedNodeOffsetIndex private constructor(
             }
 
         private fun checkRows(input: DataInputStream, count: Int, check: OffsetCheck) {
-            val block = ByteBuffer.allocate(CHECK_BYTES)
-            var id = 0
-            while (id < count) {
-                val rows = minOf(count - id, CHECK_BYTES / Long.SIZE_BYTES)
-                input.readFully(block.array(), 0, rows * Long.SIZE_BYTES)
-                block.rewind()
-                repeat(rows) { check.check(id++, block.long - 1L) }
+            val block = idleBlock.getAndSet(null) ?: ByteBuffer.allocate(CHECK_BYTES)
+            try {
+                var id = 0
+                while (id < count) {
+                    val rows = minOf(count - id, CHECK_BYTES / Long.SIZE_BYTES)
+                    input.readFully(block.array(), 0, rows * Long.SIZE_BYTES)
+                    block.rewind()
+                    repeat(rows) { check.check(id++, block.long - 1L) }
+                }
+            } finally {
+                idleBlock.compareAndSet(null, block)
             }
         }
 
