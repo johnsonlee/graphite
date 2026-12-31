@@ -35,6 +35,7 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
     io.johnsonlee.graphite.graph.MethodGapAttestationSource {
     override var importHeader: String? = null
     private val forward = edges.forward
+    private val forwardLookup = ForwardLookup(forward)
     private val backward = edges.backward
     private val nodesById = nodes.nodesById
     private val nodeDataVersion = nodes.nodeDataVersion
@@ -112,7 +113,7 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
     }
 
     private fun forwardIndex(from: Int, to: Int): Int {
-        val pos = java.util.Arrays.binarySearch(forward.snapshotSuccessors(from), to)
+        val pos = forwardLookup.position(from, to)
         return if (pos >= 0) cumulativeOutdeg[from] + pos else -1
     }
 

@@ -43,7 +43,7 @@ internal fun MappedGraphContext.lookupForwardLabel(from: Int, to: Int): Int {
 }
 
 private fun MappedGraphContext.forwardIndex(from: Int, to: Int): Int {
-    val pos = java.util.Arrays.binarySearch(forward.snapshotSuccessors(from), to)
+    val pos = forwardLookup.position(from, to)
     return if (pos >= 0) cumulativeOutdeg[from] + pos else -1
 }
 

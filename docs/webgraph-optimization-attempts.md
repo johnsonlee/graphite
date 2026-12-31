@@ -30793,3 +30793,38 @@ where the new dense branch was never selected.
 **Decision.** Leave the trial out. No causal gain established, no
 construction test and no formal acceptance. Preserve the sparse
 counterexample for any future admission rule.
+
+### Attempt398 — reuse one forward list during incoming walks (2026-12-31)
+
+**Hypothesis.** A reverse walk reads the forward list to locate the
+edge label. Repeatedly decoding the same high-degree source can
+allocate and contend on every destination. Retain one immutable
+4–64 KiB list per graph, published with its source ID. Other lists
+still decode under the graph monitor and do not evict this entry.
+The product base is 53cc1f5568641ab7432c97d7eeb9d2693a9c916a.
+The JVM candidate built from this patch has SHA-256
+fa4815528c45fcb88c7f7fa5c96bad2b48c9c70f764fe1f7f1557ebd95b564fa.
+
+**Correctness.** Two access-count regressions failed before reuse.
+Both limits, misses, graph isolation, eviction under concurrent
+readers, reused decoder scratch and exact lazy edge sequences passed.
+Webgraph passed 617 tests with one platform skip, Detekt and
+9,118/9,118 coverage. The two real four-JAR 64-graph sets (v3 and
+v4) passed all 96 four-client HTTP checks against the forward oracle.
+
+**Diagnostic.** Four readers of all 64 v4 graphs each checked 13,722
+ordered incident rows. Allocated bytes fell from 540,289,360 to
+240,478,592. Contended entries rose from 930 to 1,340. Total blocked
+time fell from 1,078.780 to 391.056 ms and maximum from 17.103 to
+3.507 ms. Neither is client latency. The instrumented candidate used
+16.19 s user and 0.82 s system CPU with peak RSS 1,235,124,224 bytes
+under a 4 GiB heap. Matching process measurements were unavailable
+for the earlier diagnostic.
+
+**Limits.** Both 32-edge cold pages passed, but the subsequent
+WITH LIMIT 256 aggregates timed out at 60 seconds. After separately
+correcting the JVM intermediate limit and traversal in the query
+worktree, all 36 combined responses passed. That combination cannot
+establish standalone latency or availability. Keep the allocation
+improvement. Construction, loading, repeated query p50/p95 and
+independent CPU and RSS comparisons still require the formal controls.

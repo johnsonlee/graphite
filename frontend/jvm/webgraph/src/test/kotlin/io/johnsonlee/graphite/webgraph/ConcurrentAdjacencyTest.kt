@@ -58,6 +58,39 @@ class ConcurrentAdjacencyTest {
         assertContentEquals(intArrayOf(0, 2), first)
     }
 
+    @Test
+    fun `lazy edge views survive alternating large lists on eager and mapped graphs`() {
+        val builder = DefaultGraph.Builder()
+        for (id in 0..2050) builder.addNode(IntConstant(NodeId(id), id))
+        val even = (2..2048 step 2).map {
+            DataFlowEdge(NodeId(0), NodeId(it), DataFlowKind.PARAMETER_PASS)
+        }
+        val odd = (3..2049 step 2).map {
+            DataFlowEdge(NodeId(1), NodeId(it), DataFlowKind.RETURN_VALUE)
+        }
+        val extra = CallEdge(NodeId(0), NodeId(2), isVirtual = true, isDynamic = false)
+        (even + odd + extra).forEach(builder::addEdge)
+        val dir = folder.root.toPath().resolve("alternating")
+        GraphStore.save(builder.build(), dir)
+        for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
+            val graph = GraphStore.load(dir, mode)
+            try {
+                val before = graph.outgoing(NodeId(0))
+                val incoming = graph.incoming(NodeId(2))
+                val it = incoming.iterator()
+                assertEquals(even.first(), it.next())
+                assertEquals(listOf(odd.last()), graph.incoming(NodeId(2049)).toList())
+                assertEquals(listOf(extra), it.asSequence().toList())
+                assertEquals(listOf(even.first(), extra), incoming.toList())
+                assertEquals(listOf(odd.first()), graph.incoming(NodeId(3)).toList())
+                assertEquals(listOf(even.first(), extra) + even.drop(1), before.toList())
+                assertEquals(odd, graph.outgoing(NodeId(1)).toList())
+            } finally {
+                (graph as? AutoCloseable)?.close()
+            }
+        }
+    }
+
     private fun checkReaders(mode: GraphStore.LoadMode) {
         val dir = folder.root.toPath().resolve("graph")
         val builder = DefaultGraph.Builder()
