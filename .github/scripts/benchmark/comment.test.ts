@@ -265,9 +265,10 @@ test('missing report produces an explicit failure fallback, never invented measu
   await h.invoke();
   assert.equal(h.calls.creates.length, 1);
   const body = h.calls.creates[0]!.body;
-  assert.match(body, /Correctness\/OOM execution: \*\*failure\*\*/);
+  assert.match(body, /Benchmark workflow: \*\*failure\*\*/);
   assert.match(body, /No complete report was produced/);
-  assert.match(body, /Timings are informational/);
+  assert.match(body, /Hosted timings are informational/);
+  assert.match(body, /benchmark-local-evidence/);
   assert.ok(!body.includes('Measured base/head timings'));
   assert.ok(!body.includes('/artifacts/'));
 });
@@ -346,6 +347,18 @@ test('an existing legacy benchmark bot report is migrated in place', async t => 
   assert.ok(h.calls.updates[0]!.body.startsWith(MARKER));
 });
 
+
+test('a local-only retry preserves the verified hosted report on the same run and head', async t => {
+  const h = harness(t, {
+    comments: [{ id: 50, user: { login: 'github-actions[bot]' },
+      body: bodyFor('hosted report', { ...run, run_attempt: 1 }, 'b'.repeat(40), run.html_url) }],
+    artifacts: [{ id: 49, name: 'benchmark-report-9-1', expired: false },
+      { id: 51, name: `local-benchmark-${run.head_sha}-2`, expired: false }],
+  });
+  await h.invoke();
+  assert.equal(h.calls.creates.length + h.calls.updates.length, 0);
+  assert.match(h.calls.info[0]!, /Keeping the hosted report/);
+});
 
 test('a retry never reads an artifact from an earlier attempt', async t => {
   const h = harness(t, { artifacts: [{ id: 49, name: 'benchmark-report-9-1', expired: false }] });

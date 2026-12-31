@@ -3,8 +3,8 @@
 English · [简体中文](README.zh.md)
 
 Workflows wire together checks, artifacts and publishing. Benchmark execution lives in
-[`benchmark/`](../../benchmark/README.md); TypeScript CI helpers and their Bun version
-configuration live in [`.github/scripts/`](../scripts/README.md).
+[`benchmark/`](../../benchmark/README.md). CI helpers and the local evidence checker
+live in [`.github/scripts/`](../scripts/README.md).
 
 ## Workflow index
 
@@ -12,7 +12,7 @@ configuration live in [`.github/scripts/`](../scripts/README.md).
 | --- | --- | --- |
 | [`build.yml`](build.yml) — Run unit tests | Branch pushes matching `*`, PRs targeting `**`, `repository_dispatch: test` | Check TypeScript helpers, test Explorer web state, run Gradle checks, enforce 100% application line coverage on PRs, and update coverage/CI status comments. |
 | [`rust.yml`](rust.yml) — Rust | Branch pushes matching `*`, PRs targeting `**` | Format, lint, build and test Rust; check static Linux binaries and container startup; exercise real JVM construction, persisted graphs and Kotlin/Rust response parity. Also compile-check the workspace on Windows. |
-| [`benchmark.yml`](benchmark.yml) — Benchmark correctness and OOM | PRs targeting `**` | Compare the product merge-base and exact PR head on one runner. Gate correctness, execution completeness and OOM; report timing differences without thresholds. |
+| [`benchmark.yml`](benchmark.yml) — Benchmark correctness and OOM | PRs targeting `**` | Check hosted correctness, completion and OOM. Require regression-free local real64 results against main and the latest stable release. |
 | [`benchmark-comment.yml`](benchmark-comment.yml) — Update benchmark report comment | Completion of Benchmark correctness and OOM; only PR-originated runs are published | Validate report provenance and update one benchmark comment for the current PR head. |
 | [`benchmark-pages.yml`](benchmark-pages.yml) — Benchmark Pages | PRs and `main` pushes touching report inputs or the workflow, or manual dispatch on `main` | Test and render both languages. Only `main` can publish the generated site. |
 | [`publish.yml`](publish.yml) — Publish | `v*` tag pushes, `repository_dispatch: publish`, or manual dispatch | Build release assets and publish them, or rehearse the release with manual dry-run mode. Jobs are restricted to the `johnsonlee` repository owner. |
@@ -29,12 +29,11 @@ The correctness workflows run independently. Their job names are:
 | --- | --- |
 | JVM and CI scripts | `run-unit-test` |
 | Rust | `rust-build-test`, `rust-check-windows` |
-| Benchmark | `benchmark-harness-tests` → `benchmark-base-head` → `benchmark-regression-gate` |
+| Benchmark | `benchmark-harness-tests`, `benchmark-base-head` and `benchmark-local-evidence` must all pass for `benchmark-regression-gate` |
 
 `rust-check-windows` runs `cargo check`; it is not a Windows execution test suite.
-`benchmark-regression-gate` retains its historical name for branch protection, but
-performance changes never determine its result. Required-check selection is managed
-in repository branch protection/rulesets, separately from these YAML files.
+Keep `benchmark-regression-gate` required in the repository's branch protection
+or ruleset. The workflow determines its result for every PR, including documentation changes.
 
 `build.yml` keeps one marked CI status comment per PR. The first failure creates it;
 subsequent failures replace its log excerpt and run link. A later successful run
@@ -43,16 +42,19 @@ status comment. Existing GitHub Actions failure comments are reused during migra
 The publisher checks the current PR head and run/attempt ordering, and ignores human
 comments. Superseded PR runs are cancelled to limit concurrent writes; push runs are not cancelled.
 
-The benchmark workflow has three jobs:
+The benchmark workflow has four jobs.
 
-1. **Harness:** resolve the comparison merge-base, then build and test the controller
-   from the trusted target branch tip. Upload that binary for the comparison job.
-2. **Comparison:** check out base, head and the same trusted harness, then invoke one
+1. **Harness** resolves the comparison merge-base, builds and tests the controller
+   from the trusted target branch tip, then uploads that binary for the comparison job.
+2. **Comparison** checks out base, head and the same trusted harness, then invokes one
    `graphite-benchmark run` command. Rust owns preparation, JMH build/save, production
    Rust server load/query, source identities and artifact paths. An independent
    `always()` report step re-renders available evidence even if the controller is killed.
-3. **Gate:** require both upstream jobs to succeed. Missing preparation, incomplete
-   execution, failed correctness checks and OOM evidence cannot become a passing report.
+3. **Local evidence** checks the [formal three-revision submission](../../benchmark/README.md#submit-local-evidence)
+   from the PR source repository's `benchmark-evidence/<full-head-SHA>` branch.
+   It verifies revisions and recomputes the metrics against each baseline separately.
+4. **Gate** requires all three jobs to succeed. Missing or stale evidence, incomplete
+   execution, correctness failures, OOM and local regressions block the check.
 
 Build/save validation uses the JVM frontend's JMH harness. Load/query uses production
 Rust servers and the real64 multi-graph workload. JAR benchmarks use a fixed 4 GiB
@@ -60,7 +62,7 @@ maximum JVM heap. The APK policy is 8 GiB, but APK fixture integration is deferr
 the current four fixtures are JARs. The separate production CLI-default check in
 `rust.yml` tests its 8 GiB default and a 2 GiB user override through Java MXBeans.
 
-Hosted timings are observations, not performance acceptance. Reports compare base/head
+Hosted timings remain informational. Reports compare base/head
 values and retain unavailable or failed measurements explicitly. See the
 [benchmark protocol](../../benchmark/README.md) for sampling, workload and heap details.
 
@@ -87,8 +89,8 @@ bootstrap because its base predates the Rust controller. The exact exception is 
 Update the public data in [`benchmark/pages/data/`](../../benchmark/pages/data/) through
 a PR. Changes anywhere under `benchmark/pages/` or to `benchmark-pages.yml` trigger the
 same tests and static build. PRs run with read-only access and skip the Pages upload
-and deployment. The report uses existing measurements and leaves the benchmark gates
-unchanged.
+and deployment. The report uses existing measurements. Every Pages PR still needs
+fresh local evidence for the benchmark gate.
 
 After merge, the `main` workflow uploads only the generated `_site/` directory. A
 separate job deploys to the `github-pages` environment after verifying that the report
@@ -102,6 +104,7 @@ directory and workflow still match `main`. To republish the latest data, choose
 | Actions job summary | Compact Markdown benchmark report | With the workflow run |
 | `benchmark-report-<PR>-<attempt>` | `summary.md`, full Markdown/HTML and `report.json`; consumed by the comment publisher | 30 days |
 | `benchmark-evidence-<PR>-<attempt>` | Raw suite/request data, logs, heap receipts, preparation identities and `execution.json` | 14 days |
+| `local-benchmark-<head>-<attempt>` | Submitted local evidence and comparison results | 14 days |
 | `benchmark-controller` | Trusted compiled controller, reused by downstream-job retries | 30 days |
 | `failed-test-diagnostics` | JVM test XML and Gradle build output | 7 days |
 
@@ -150,9 +153,9 @@ resolving SNAPSHOT filenames from repository metadata. It does not substitute
 
 ## Maintaining workflows
 
-Keep workload settings and acceptance rules in the benchmark controller/JVM code,
-not in workflow inputs. Keep reusable CI logic in the TypeScript helpers; workflows
-should describe dependencies, environments and artifact movement.
+Keep workload settings in the benchmark controller/JVM code and local evidence
+rules in the checker. Keep reusable CI logic in the helpers. Workflows describe
+dependencies, environments and artifact movement.
 
 All of `.github/` is covered by [`CODEOWNERS`](../CODEOWNERS). Keep owner-review and
 required-check rules enabled in repository settings, and preserve check names referenced

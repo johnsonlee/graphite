@@ -4,12 +4,13 @@ English · [简体中文](README.zh.md)
 
 `graphite-benchmark` is a development-only Cargo workspace binary. It runs the same
 base/head workload on one machine and emits one result model as JSON, Markdown and HTML.
-Correctness, complete coverage and OOM failures block the PR. Timing differences never do.
+The hosted run gates correctness, complete coverage and OOM. Its timings are informational.
+Every PR also needs [local evidence](#submit-local-evidence) with no regression.
 There are no CLI/environment overrides for fixture identities, heap ceilings, sample counts,
 concurrency or acceptance rules; change the reviewed Rust/JMH source to change the protocol.
 
-The [bilingual APK report](pages/README.md) compares three revisions from a separate
-local multi-graph experiment. Its Pages build reads one public JSON file.
+The [bilingual Pages reports](pages/README.md) show separate multi-graph experiments.
+Those measurements cannot qualify a PR.
 
 ## Pipeline
 
@@ -187,6 +188,50 @@ sign-off or replace correctness, stability, construction, live replacement,
 pre-regression controls or hosted CI. Exit success denotes completed collection.
 See [the acceptance rules](../AGENTS.md#performance-regression-tradeoffs).
 
+## Submit local evidence
+
+Every PR, including documentation changes, needs a fresh [formal series](#local-baseline-cache)
+on the shared real64 corpus with `--workload regression --formal`. Keep the entire run
+directory. Use a full clone at the tested PR head with the upstream main commit and
+stable tag available, Python 3.10+ and an authenticated GitHub CLI. Set `run` to the
+directory containing the printed `report.json` and replace `origin` with the remote
+that hosts the PR source branch.
+
+```sh
+run=/path/to/run-directory
+out=$(mktemp -d)
+evidence="$out/real64.json.gz"
+python3 .github/scripts/benchmark/local_export.py "$run" "$evidence"
+python3 .github/scripts/benchmark/local_gate.py "$evidence" --output "$out/comparisons.json"
+# Review the export for public sharing before uploading.
+bash .github/scripts/benchmark/submit-local.sh "$evidence" origin
+```
+
+The export retains request timings and resource measurements, hashes host and
+runner conditions, and omits local paths and response bodies. Publish only public
+data. CI checks the submitted evidence and recomputes comparisons. It cannot
+independently verify who ran the test or the conditions on the machine.
+
+Submit before pushing the PR branch. The script publishes only `real64.json.gz` in
+a separate commit on `benchmark-evidence/<full-PR-head-SHA>` in the source repository.
+Updates to that evidence branch fast-forward it. The measured commit stays unchanged.
+Link the evidence and both comparisons in the PR. For a late submission on the
+same head, rerun failed jobs. A change to
+HEAD, upstream main or the selected release requires a fresh series.
+
+`benchmark-local-evidence` checks all 18 runs in order. It compares the equally
+weighted means of the six blocks separately against main and stable.
+
+- Each case's nearest-rank p50 and p95 must stay flat or decrease under four-client
+  pressure and, where sampled, in isolation. The same rule applies to each case's
+  first request, loading wall time, startup through first use and pressure wall time.
+- Each user-plus-system CPU and peak RSS metric may increase by at most 5%.
+  A gain elsewhere cannot cover a regression.
+- Missing, failed, stale or incomparable evidence blocks the gate. This includes
+  mismatched isolated workloads. Daily cache results cannot qualify.
+
+Keep separate evidence for construction and any other affected workloads.
+
 ## Local saved-graph query diagnostics
 
 See the [query path matrix](query-paths/README.md) for per-case dispatch evidence and
@@ -311,9 +356,9 @@ on the base. This prevents a feature PR from changing its own benchmark policy t
 `benchmark/` or frontend harness edits. Workflow changes remain subject to owner review. It is
 not a sandbox against hostile build scripts and does not claim cryptographic proof of execution.
 
-The workflow runs the paired pipeline. The existing required
-check name, `benchmark-regression-gate`, is retained for branch protection, but its decision is
-correctness/OOM only. Existing JVM unit tests and native tests/differential checks remain in
+The required check `benchmark-regression-gate` combines the hosted paired pipeline
+and the [local evidence check](#submit-local-evidence).
+Existing JVM unit tests and native tests/differential checks remain in
 `build.yml` and `rust.yml`.
 
 `benchmark-comment.yml` runs `.github/scripts/benchmark/comment.ts` with the pinned Bun
@@ -326,8 +371,8 @@ replace the latest report. No PR checkout is executed with its write token. The 
 
 The old scheduled, main-branch and release-tag performance workflows and their comparator
 scripts are retired. Historical measurements in `backend/bench/` and optimization logs remain
-unchanged; their original scripts are available from Git history. Recent-release comparisons,
-local attestation and private fixture distribution are deferred.
+unchanged. Their original scripts are available from Git history. Local attestation
+and private fixture distribution are deferred.
 
 Shared JVM validation lives in `benchmark/jvm/`: `src/main/kotlin` contains the
 whole-corpus assertions reused by frontend JUnit and JMH, and `src/main/java`

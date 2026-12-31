@@ -71,11 +71,11 @@ JVM 前端从**编译后的字节码**出发：方法描述符、字段引用和
 
 延迟统计来自生产环境的混合查询流，其中大部分为跨图查询。针对类、方法或常量的精确查询可通过字符串索引在毫秒级返回；P95 对应的是遍历每个节点所有属性的宽泛查询。通过 `--metrics`，你也可以在自己的部署中查看相同指标，包括 `http_server_requests_seconds` 和 Cypher 系列指标。
 
-要在本地复现性能对比，可使用 [benchmark 工具](benchmark/README.zh.md)：它从四个公开 JAR 语料构建
-64 张不同的图，在同一台机器上对比两个版本。这是公开测试工作负载，不代表图数量上限。
-工具通过生产 Rust 服务执行跨图查询，并分别报告各类查询的
-p50/p95。[CI benchmark 检查](docs/benchmark-regression-gate.md)验证正确性、执行完整性及 OOM 情况；
-仅有耗时观测不能证明性能验收通过。
+[benchmark 工具](benchmark/README.zh.md) 从四个公开 JAR 语料构建 64 张不同的图，
+通过生产 Rust 服务执行跨图查询，并分别报告每个用例的 p50/p95。这里的图数量仅描述测试负载。
+[CI benchmark 检查](docs/benchmark-regression-gate.md)验证正确性、执行完整性及 OOM 情况。
+每个 PR 还需[提交本地压测结果](benchmark/README.zh.md#提交本地压测证据)，
+相对 main 和最近发布的稳定版均不得回退。
 
 ## 本地试用
 

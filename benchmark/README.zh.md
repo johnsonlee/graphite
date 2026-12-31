@@ -4,12 +4,12 @@
 
 `graphite-benchmark` 是 Cargo 工作区中仅供开发使用的二进制程序。它在同一台机器上对 base/head
 执行相同的工作负载，并将统一的结果模型输出为 JSON、Markdown 和 HTML。
-正确性、覆盖完整性和 OOM 失败会阻止 PR 通过；耗时差异不会。
+托管任务检查正确性、覆盖完整性和 OOM，计时仅供参考。
+每个 PR 还需[提交本地压测证据](#提交本地压测证据)，与两条基线相比均不得回退。
 夹具身份、堆上限、采样次数、并发度和验收规则均不支持通过 CLI 或环境变量覆盖；
 修改协议必须修改经过审查的 Rust/JMH 源码。
 
-[APK 双语报告](pages/README.md#更新中文报告) 以一份公开 JSON 数据生成三版本对照表。
-这组数据来自单独的本地多图压测。
+[Pages 双语报告](pages/README.md#更新中文报告) 展示独立的多图实验，不能作为 PR 的验收证据。
 
 ## 执行流程
 
@@ -141,6 +141,40 @@ target 目录、相同的主机目标和默认特性。允许复用校验过的�
 该入口覆盖加载和已保存图查询。成功退出仅表示已完成采集，不代表通过[性能验收](../AGENTS.md#performance-regression-tradeoffs)。
 正确性、稳定性、构建、在线换图、退化前基线与托管 CI 等原有门禁仍需独立验证。
 
+## 提交本地压测证据
+
+每个 PR（包括纯文档改动）都要在三版共用的 real64 数据上，用
+`--workload regression --formal` [重新完成正式测量](#本地基线缓存)。
+保留整个运行目录。使用包含上游 main 提交和稳定版标签的完整克隆，检出实测的 PR head。
+需要 Python 3.10 或更高版本及已登录的 GitHub CLI。将 `run` 设为命令输出的
+`report.json` 所在目录，将 `origin` 换成 PR 源分支所在的远端。
+
+```sh
+run=/path/to/run-directory
+out=$(mktemp -d)
+evidence="$out/real64.json.gz"
+python3 .github/scripts/benchmark/local_export.py "$run" "$evidence"
+python3 .github/scripts/benchmark/local_gate.py "$evidence" --output "$out/comparisons.json"
+# 上传前确认导出内容可以公开。
+bash .github/scripts/benchmark/submit-local.sh "$evidence" origin
+```
+
+导出文件保留请求耗时和资源记录，主机和运行条件只保留哈希，省去本地路径和响应体。
+只上传可以公开的数据。CI 校验提交的数据并重新计算各项对比结果，无法独立核实执行者和机器的实际运行条件。
+
+先提交证据，再推送 PR 分支。脚本只将 `real64.json.gz` 单独提交到源仓库的
+`benchmark-evidence/<PR head 完整 SHA>` 分支，以快进方式更新该分支，保持实测提交不变。在 PR 中链接证据，
+列出两组对比。若同一 head 稍后才补交，可重跑失败的 job。HEAD、上游 main 或所选稳定版发生变化时必须重新测量。
+
+`benchmark-local-evidence` 按顺序检查全部 18 次运行，计算六组等权均值，分别与 main 和稳定版作比较。
+
+- 每个用例的四客户端并发压测和按规则触发的隔离采样，均按最近秩计算 p50 和 p95，两项都不能增加。
+  每例首次请求、加载、从启动到首轮请求完成，以及压测阶段的耗时也不能增加。
+- 每项 CPU（用户态与内核态之和）及峰值 RSS 增幅均不得超过 5%，不能用其他指标的改善抵消回退。
+- 证据缺失、失败、过期或不可比较（含隔离用例不一致）均阻止通过。日常筛查缓存不能替代正式测量。
+
+构图和其他受影响的工作负载仍需单独验证。
+
 ## 本地已保存图查询诊断
 
 [查询路径矩阵](query-paths/README.md) 列出逐例执行路径证据。独立的 real64
@@ -242,8 +276,8 @@ main 新增后代提交本身不要求重新固定 snapshot；若目标分支已
 或前端测试框架来改变自己的 benchmark 策略。workflow 变更仍需所有者审查。
 这不是针对恶意构建脚本的沙箱，也不声称提供执行过程的密码学证明。
 
-workflow 执行配对流程。现有必需检查名 `benchmark-regression-gate` 保持不变，以兼容分支保护，
-但它仅依据正确性和 OOM 作出判断。现有 JVM 单元测试、原生测试及差分检查仍由
+必需检查 `benchmark-regression-gate` 同时要求托管配对流程和[本地压测证据检查](#提交本地压测证据)
+通过。现有 JVM 单元测试、原生测试及差分检查仍由
 `build.yml` 和 `rust.yml` 执行。
 
 `benchmark-comment.yml` 从可信默认分支 workflow 使用固定版本的 Bun 运行时执行
@@ -256,7 +290,7 @@ PR 评论使用 `summary.md`；`report.md`、`report.json`、`report.html`、原
 
 原有的定时、主分支及 release tag 性能 workflow，以及它们的比较脚本均已退役。
 `backend/bench/` 中的历史测量及优化日志保持不变；原脚本可从 Git 历史中获取。
-最近发布版本的对比、本地证明及私有夹具分发暂不实施。
+本地运行环境认证和私有夹具分发暂不实施。
 
 共享 JVM 校验代码位于 `benchmark/jvm/`：`src/main/kotlin` 包含前端 JUnit 和 JMH
 复用的完整语料断言，`src/main/java` 包含 fork JVM 的堆检查及 CLI 默认配置检查。

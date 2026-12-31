@@ -467,6 +467,7 @@ jobs:
     - name: Benchmark harness tests (fail-closed sampling and warmup)
       run: |
         python3 -m unittest discover -s backend/bench -p 'test_*.py' -v
+        python3 -m unittest discover -s .github/scripts/benchmark -p 'test_local*.py' -v
     # The same persisted graph served by both servers, every parity check compared.
     - name: Kotlin-vs-Rust differential over the fixture
       run: |

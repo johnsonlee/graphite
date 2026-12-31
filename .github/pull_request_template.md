@@ -4,8 +4,9 @@
 
 ## Verification
 
-<!-- Keep this proportional to the change; use N/A for unaffected operations.
-Link existing CI reports or benchmark comments instead of copying their tables.
+<!-- Every PR including docs needs a fresh local real64 series. Follow
+benchmark/README.md#submit-local-evidence for the tested HEAD. Link the evidence
+and hosted report here. N/A applies only to unaffected additional operations.
 See CONVENTIONS.md, especially "Verification feedback and reuse". -->
 
 - CI / evidence links:
@@ -13,7 +14,8 @@ See CONVENTIONS.md, especially "Verification feedback and reuse". -->
 - Query performance:
 - Graph loading:
 - Graph construction:
-- Baseline / workload (where performance is affected):
+- Local real64 evidence (PR HEAD, tested SHA, main SHA, stable tag and SHA):
+- Results against main and stable separately (including any other affected workloads):
 - Acceptance status / pending proof or blockers:
 
 <!-- Give separate conclusions for each affected operation, including remaining
