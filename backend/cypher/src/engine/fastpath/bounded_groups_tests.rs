@@ -7,6 +7,20 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+#[test]
+fn early_growth_is_bounded_by_observed_keys_and_the_local_domains() {
+    assert_eq!(reservation_target(0, 0), None);
+    assert_eq!(reservation_target(41, 10), None);
+    assert_eq!(reservation_target(41, 11), Some(41));
+    assert_eq!(reservation_target(41, 41), None);
+    assert_eq!(reservation_target(usize::MAX, 100), None);
+    assert_eq!(
+        reservation_target(usize::MAX, MAX_GROUP_RESERVATION / 4),
+        Some(MAX_GROUP_RESERVATION)
+    );
+    assert_eq!(reservation_target(usize::MAX, MAX_GROUP_RESERVATION), None);
+}
+
 fn fixture() -> Option<Arc<Graph>> {
     let Some(path) = std::env::var_os("GRAPHITE_INDEX_FIXTURE") else {
         assert!(std::env::var_os("GRAPHITE_REQUIRE_ALL_TYPES_FIXTURES").is_none());

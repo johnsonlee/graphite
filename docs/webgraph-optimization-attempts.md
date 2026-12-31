@@ -30402,3 +30402,72 @@ improved on main in both orders and had no consistent penalty against
 the parent. Retain every adverse observation. The evidence supports
 the loading, live deep and memory gains, without establishing uniform
 query improvements. No benchmark, power, heap or gate changes.
+
+### Attempt382 — bound early growth of certified string groups (2026-12-30)
+
+**Reason.** Parent 25cab487f. In the four fixture JARs above the 64
+certified callee-class indexes contain 372,571 local groups and 124,987
+global keys. Both leading pressure queries aggregate this domain twice
+during warmup. Kernel time accounts for about 15 of the extra 19.634 ms
+of warmup CPU. Test whether avoiding late table reallocations reduces
+work. This attribution remains a hypothesis.
+
+**Change.** Read the existing CSR bounds during certification. Once
+observed keys reach one quarter of the capped estimate, try reserving
+the entry vector once, up to 131,072 entries. Ignore a failed hint and
+keep normal growth. The bound applies to speculation only. Count every
+group, charge the same work and keep all ordering and provenance rules.
+The iterator advertises no lower bound on an uncertified index.
+
+**Protocol.** Repeat the preceding fresh six orders and paired current
+graph controls on the same inputs and settings. Inspect warmup user and
+system CPU, per-case pressure and isolated p50/p95, total CPU and peak
+RSS. Verify the production field resaves and both mixed oracles before
+considering acceptance. Preserve all adverse observations. Keep build
+and save separate. No change to any gate.
+
+**Evidence.** Candidate 25ec9fdaa8d80e9cd4e15c1f6b5b41673055b4d9,
+main e5ac88c02b7850ba1b6bd5e4cf2c667b701e7694 and v2.19.0
+70f908cf6acf4b80ce74d038cecba07f119a544b. Same protocol as Attempt381,
+fresh controls. [All 376 metrics by block](query-performance-evidence/attempt382/real64.csv).
+Ten fixture-backed grouping tests passed. All four opt-in native
+tests passed, including mixed storage oracles and 84 exact dispatches.
+The 73 typed answer sets agreed on the lossless graphs and field
+resaves. [Hosted evidence](https://github.com/johnsonlee/graphite/actions/runs/52781779788)
+passed correctness and OOM checks. Hosted timings are report-only.
+Loading CPU rose 0.75 s (+12.42%), build peak RSS rose 364.410 MiB
+(+9.23%) and Count and WITH pressure p95 rose 14.382 and 7.203 ms.
+
+| Metric | Stable | Main | Candidate | Δ Main | Δ Stable |
+|:---|---:|---:|---:|---:|---:|
+| Ready ms | 15048.164 | 11226.193 | 8476.043 | −2750.150 | −6572.122 |
+| Through first pass ms | 15385.987 | 11476.046 | 8675.536 | −2800.510 | −6710.451 |
+| Ready CPU s | 16.103 | 14.029 | 14.542 | +0.513 | −1.561 |
+| Load peak MiB | 3799.021 | 3802.146 | 3821.526 | +19.380 | +22.505 |
+| Query process CPU s | 48.248 | 26.100 | 26.419 | +0.319 | −21.830 |
+| Query peak MiB | 5002.240 | 4991.794 | 5004.393 | +12.599 | +2.154 |
+| Warmup CPU ms | 1003.634 | 357.478 | 336.051 | −21.427 | −667.584 |
+| Pressure CPU s | 10.149 | 3.543 | 3.475 | −0.068 | −6.674 |
+| WITH p50 ms | 41.168 | 26.755 | 25.844 | −0.911 | −15.324 |
+| WITH p95 ms | 45.304 | 27.798 | 26.918 | −0.880 | −18.386 |
+| Count p50 ms | 40.239 | 26.711 | 25.505 | −1.206 | −14.734 |
+| Count p95 ms | 43.568 | 27.505 | 27.006 | −0.499 | −16.562 |
+| Build/save ms | 266013.022 | 218288.923 | 220715.730 | +2426.807 | −45297.292 |
+| Build fork CPU s | 398.270 | 314.397 | 322.297 | +7.900 | −75.973 |
+| Build peak MiB | 2889.109 | 2841.703 | 2799.750 | −41.953 | −89.359 |
+
+**Decision.** Retain. Readiness improved in all blocks, within 2354.832
+to 2931.029 ms of savings vs main. No shared CPU or RSS pair exceeded
++5%. Count p95 paired deltas span −1.646 to +0.429 ms. WITH p95 spans
+−1.621 to −0.458 ms. Preserve the 60/73 pressure p50 and 59/73 p95
+increases vs main (largest +0.0393 and +0.1251 ms). Build data are
+separate macOS JMH diagnostics, SMH and HMS, single-shot through usable
+save on all four JARs after whole-JAR correctness checks. The 4 GiB
+fork CPU and peak RSS include setup and validation. The two increases
+in wall time vs main were 2650.134 and 2203.479 ms.
+
+On v4 the 20-request mixed pilot had higher deep p95 by 1.444 ms vs
+main. With 100 complete pressure requests per case, both AB and BA
+improved, averaging 7.511 → 7.383 ms. Fanout 360.798 → 360.013 ms,
+skew 444.289 → 445.771 ms. Load CPU 3.467 → 3.665 s (+5.71%, +6.53%
+and +4.92% by order) blocks sign-off. v2.19.0 cannot read these graphs.

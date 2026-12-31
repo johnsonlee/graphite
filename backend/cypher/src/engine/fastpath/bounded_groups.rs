@@ -5,6 +5,17 @@ use std::collections::BinaryHeap;
 
 const MAX_GROUPED_OUTPUT_ROWS: usize = 65_536;
 
+// Bound speculative allocation per request. On 64-bit hosts 128K hashed
+// (&str, Group) entries take 6 MiB, plus the map's bucket index.
+const MAX_GROUP_RESERVATION: usize = 128 * 1024;
+
+fn reservation_target(local_groups: usize, observed: usize) -> Option<usize> {
+    let target = local_groups.min(MAX_GROUP_RESERVATION);
+    // Repeated or overlapping sources can have far fewer distinct keys than
+    // the sum of their CSR lengths. Wait for evidence before growing early.
+    (observed >= target.div_ceil(4) && observed < target).then_some(target)
+}
+
 #[derive(Clone, Copy)]
 struct Group {
     count: i64,
@@ -51,13 +62,19 @@ pub(in crate::engine) fn bounded_call_site_groups(
         };
         total = sum;
     }
+    let mut local_groups = 0usize;
     for source in &ex.sources {
         ex.cancel.check()?;
-        if source.graph.count_by_tag(TAG_CALL_SITE_NODE) != 0
-            && ex.ordered_call_site_index(&source.graph, field)?.is_none()
-        {
-            return Ok(None);
+        if source.graph.count_by_tag(TAG_CALL_SITE_NODE) == 0 {
+            continue;
         }
+        let Some(index) = ex.ordered_call_site_index(&source.graph, field)? else {
+            return Ok(None);
+        };
+        let Some(values) = index.property_values(field, false) else {
+            return Ok(None);
+        };
+        local_groups = local_groups.saturating_add(values.size_hint().1.unwrap_or(0));
     }
     // Keep the hash beside each borrowed key across table growth. Selection
     // below ranks complete groups by count and first encounter independently
@@ -74,6 +91,11 @@ pub(in crate::engine) fn bounded_call_site_groups(
         let Some(values) = index.property_values(field, false) else {
             return Ok(None);
         };
+        if let Some(target) = reservation_target(local_groups, groups.len()) {
+            // One attempt only. A failed hint leaves ordinary growth intact.
+            let _ = groups.try_reserve_exact(target - groups.len());
+            local_groups = 0;
+        }
         for (sid, nodes) in values {
             ex.tick()?;
             let Some(first_node) = nodes.first() else {
