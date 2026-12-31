@@ -31508,3 +31508,80 @@ include zero. There were 15 misses across 56 resource comparisons.
 The parent comparison cannot identify a specific constituent or
 replace fresh interleaved main and stable measurements. No formal
 acceptance for any of these isolated S0 diagnostics.
+
+### Attempt420 — index erased signatures by dense ID during validation (2027-01-01)
+
+**Hypothesis.** The first response loads declared types on every graph.
+GTY05 validates every method signature and then indexes references to
+it. Replace its boxed hash buckets and per-hash lists with temporary
+open-addressed slots and one hash per dense signature ID. Reuse those
+hashes until member indexing ends. Check descriptor bounds once before
+hashing, retain the initial raw-row checks and compare full shapes on
+hash collisions. Keep all three file integrity checks, cancellation,
+graph scope and response boundaries unchanged.
+
+**Attribution.** A separate JFR diagnostic on Attempt412 used the
+private shared-v3 S0 copy with all 64 graphs per request. All 17
+functional and 43 diagnostic responses matched. In the first complete
+response, 571 of 602 execution samples on the query thread included
+declared type loading. Of those, 322 included file digests. The
+signature reader accounted for 213.4 MiB of weighted allocation samples
+including about 72.8 MiB at the bucket creation and insertion sites.
+These are sampled stacks and allocation weights. They cannot measure
+exact CPU, peak RSS or the difference from a control.
+
+**Candidate.** Attempt412 plus patch `5f623d70365a` on the same base
+`153dbf0580755a102775c8f5b35ad1dbaa07aa0f`. The cumulative patch
+is `603ceba76971af7bfc77d532bc11b5f58518b8a40b794da09e01d681e7ab4ff1`
+and its runtime fingerprint is
+`21cf9671b5fbcf64823cb3e1dc61807dbbb5247327913788338f2070a8de625a`.
+Only classes from the erased descriptor source changed in the runtime
+archive. The 57 focused tests passed on both sides, including distinct
+colliding descriptors and duplicates of either member with a different
+raw type ID. Detekt passed, 657 module tests passed, one test requiring
+Linux procfs was skipped, and 9,581 of 9,581 lines were covered. All
+17 concurrent and serial correctness responses on the new implementation
+matched the oracle and retained response bytes.
+
+**Method.** Use Attempt412's 64 shared-v3 JARs and isolated S0 protocol
+with main `a71c28e7f0e74cc82f5bf5877b74b685c42c875f` and stable v2.19.0
+`70f908cf6acf4b80ce74d038cecba07f119a544b`. No JFR during measurement.
+Interleave MVH, HVM, VHM, MHV, HMV, VMH in a fresh session. Each 4 GiB
+G1 process serves one initial response, two warmups and 40 repeated
+requests with full consumption. The target is first-response CPU at
+most 105% of each control in each block. Keep the same independent
+limit for each CPU phase and process peak RSS. Report nearest-rank
+p50 and p95 per JVM and equal-weight block means with descriptive
+paired t intervals. There is no incremental parent arm.
+
+[Revisions](query-performance-evidence/attempt420/sources.csv) ·
+[Processes](query-performance-evidence/attempt420/processes.csv) ·
+[Requests](query-performance-evidence/attempt420/requests.csv) ·
+[Pairs](query-performance-evidence/attempt420/paired.csv) ·
+[Summary](query-performance-evidence/attempt420/summary.csv)
+
+| Metric | Main | Stable | H | H minus main | H minus stable | Misses M/V |
+|:---|---:|---:|---:|---:|---:|---:|
+| First CPU ms | 6,412.390 | 6,444.431 | 6,137.417 | -274.973 | -307.014 | 0/0 |
+| First response ms | 2,495.296 | 2,512.826 | 2,439.870 | -55.426 | -72.955 | — |
+| Ready CPU ms | 8,649.469 | 8,784.788 | 8,910.961 | +261.491 | +126.173 | 3/1 |
+| CPU through first ms | 15,063.256 | 15,230.452 | 15,049.876 | -13.381 | -180.577 | 0/0 |
+| Warmup CPU ms | 214.786 | 248.169 | 332.407 | +117.621 | +84.239 | 4/4 |
+| Query p50 ms | 18.008 | 17.667 | 15.512 | -2.496 | -2.155 | — |
+| Query p95 ms | 23.631 | 23.048 | 21.698 | -1.933 | -1.350 | — |
+| Query CPU ms | 1,802.390 | 1,769.486 | 1,799.910 | -2.480 | +30.424 | 2/2 |
+| Process CPU ms | 17,252.301 | 17,343.621 | 17,331.517 | +79.216 | -12.104 | 0/0 |
+| Peak RSS MiB | 4,092.247 | 4,066.393 | 4,091.870 | -0.378 | +25.477 | 2/1 |
+
+**Decision.** Retain this candidate for further validation. All 774
+responses matched across the 18 processes. The first CPU change was
+−274.973 ms relative to main (95% interval −372.867 to −177.079)
+and −307.014 ms relative to stable (−434.509 to −179.519). All 12
+comparisons met the first CPU bound. Recomputed resource counters
+still show 19 misses in 84 comparisons. Both controls had four warmup
+misses each. The second block used 519.300 ms more warmup CPU and
+417.547 MiB more peak RSS than main. Repeated p95 increased by
+0.494 ms against main in the fifth block. Keep every miss. These data
+do not distinguish delayed compiler work from other process activity.
+The next investigation targets warmup CPU. Full acceptance including
+pressure, S1/S2 and the other workloads remains open.

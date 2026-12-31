@@ -260,12 +260,12 @@ internal class ErasedDeclaredTypePlan private constructor(
 internal data class ErasedMethodSignature(val parameters: List<Int>, val returns: Int)
 
 /** Validated signature offsets and raw expression access; no retained rendered descriptor strings. */
-internal class ErasedDeclaredTypeContext(
+internal class ErasedDeclaredTypeContext private constructor(
     private val bytes: ByteBuffer, private val raw: ErasedDeclaredTypes, private val signatureOffsets: IntArray
 ) {
     // Reuse descriptor hashes while constructing member indexes, then release these primitive-only caches.
     private var fieldHashes: Int2IntOpenHashMap? = Int2IntOpenHashMap()
-    private var methodHashes: Int2IntOpenHashMap? = Int2IntOpenHashMap()
+    private var methodHashes: IntArray? = null
 
     fun field(id: Int): String = raw.descriptor(id)
     fun method(id: Int): String = buildString { characters(id, method = true) { append(it) } }
@@ -281,15 +281,43 @@ internal class ErasedDeclaredTypeContext(
     }
 
     fun hash(id: Int, method: Boolean): Int {
-        val cache = if (method) methodHashes else fieldHashes
-        val hash = if (cache != null && cache.containsKey(id)) cache.get(id) else {
-            utf8Length(id, method)
-            var value = 0
-            characters(id, method) { value = HASH_MULTIPLIER * value + it.code }
-            cache?.put(id, value)
-            value
+        val cache = fieldHashes
+        return when {
+            method -> methodHashes?.getOrNull(id) ?: descriptorHash(id, method = true)
+            cache != null && cache.containsKey(id) -> cache.get(id)
+            else -> descriptorHash(id, method = false).also { cache?.put(id, it) }
         }
-        return hash
+    }
+
+    private fun descriptorHash(id: Int, method: Boolean): Int {
+        // Reject an oversized expansion before visiting any descriptor characters.
+        utf8Length(id, method)
+        var value = 0
+        characters(id, method) { value = HASH_MULTIPLIER * value + it.code }
+        return value
+    }
+
+    /** Every signature is checked once, in ID order. Only its hash is needed by the member index. */
+    private fun indexSignatures() {
+        if (signatureCount == 0) return
+        val hashes = IntArray(signatureCount)
+        // Each signature takes at least eight bytes, so twice the count fits in an Int.
+        val capacity = Integer.highestOneBit(signatureCount * 2 - 1) shl 1
+        val slots = IntArray(capacity)
+        for (id in signatureOffsets.indices) {
+            val hash = descriptorHash(id, method = true)
+            hashes[id] = hash
+            var slot = WireIo.hashSlot(hash, capacity)
+            while (slots[slot] != 0) {
+                val previous = slots[slot] - 1
+                require(hashes[previous] != hash || !equivalentMethods(previous, id)) {
+                    "Duplicate erased method signature"
+                }
+                slot = (slot + 1) and (capacity - 1)
+            }
+            slots[slot] = id + 1
+        }
+        methodHashes = hashes
     }
 
     /** The erased parameter rows of signature [id], then its return row. */
@@ -375,15 +403,7 @@ internal class ErasedDeclaredTypeContext(
                 repeat(parameters) { raw.length(bytes.int, utf8 = true) }
                 raw.length(bytes.int, utf8 = true, allowVoid = true)
             }
-            val context = ErasedDeclaredTypeContext(bytes, raw, offsets)
-            val seen = HashMap<Int, MutableList<Int>>()
-            offsets.indices.forEach { id ->
-                context.utf8Length(id, method = true)
-                val sameHash = seen.getOrPut(context.hash(id, method = true)) { ArrayList() }
-                require(sameHash.none { context.equivalent(it, id, method = true) }) { "Duplicate erased method signature" }
-                sameHash.add(id)
-            }
-            return context
+            return ErasedDeclaredTypeContext(bytes, raw, offsets).also { it.indexSignatures() }
         }
     }
 }
