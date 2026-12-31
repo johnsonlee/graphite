@@ -182,3 +182,59 @@ fn generic_unwind_group_output_charges_each_emitted_group() {
         }
     }
 }
+
+#[test]
+fn shared_deadline_preserves_the_first_reason_across_workers() {
+    for cancel_first in [false, true] {
+        let token = CancelToken::with_timeout(0);
+        if cancel_first {
+            token.cancel();
+        }
+        let expected = if cancel_first {
+            CypherError::Cancelled
+        } else {
+            CypherError::Timeout(0)
+        };
+        let child = CancelToken::child_with_limits(token.clone(), 0, 0);
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    start.wait();
+                    assert_eq!(child.check().unwrap_err(), expected);
+                    assert_eq!(child.check_wait().unwrap_err(), expected);
+                    token.cancel();
+                    assert_eq!(token.check().unwrap_err(), expected);
+                });
+            }
+        });
+        assert_eq!(
+            child
+                .work
+                .as_ref()
+                .unwrap()
+                .consumed
+                .load(Ordering::Relaxed),
+            0
+        );
+        assert!(!child.is_cancelled());
+    }
+}
+
+#[test]
+fn unrepresentable_deadline_keeps_the_immediate_timeout_fallback() {
+    let ms = u64::MAX;
+    let representable = Instant::now()
+        .checked_add(std::time::Duration::from_millis(ms))
+        .is_some();
+    for token in [
+        CancelToken::with_timeout(ms),
+        CancelToken::child_with_limits(CancelToken::new(), ms, 1),
+    ] {
+        if representable {
+            token.check().unwrap();
+        } else {
+            assert_eq!(token.check(), Err(CypherError::Timeout(ms)));
+        }
+    }
+}

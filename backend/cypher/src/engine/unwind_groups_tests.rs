@@ -276,7 +276,7 @@ fn bounded_tokens_keep_original_charges_and_cancelled_tokens_never_succeed() {
             .is_none()
     );
     for token in [CancelToken::new(), CancelToken::with_timeout(0)] {
-        if token.deadline.lock().is_none() {
+        if token.deadline.is_none() {
             token.cancel();
         }
         let ex = Executor::new(vec![], true).with_cancel(token);
