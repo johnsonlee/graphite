@@ -30547,3 +30547,64 @@ The two leading pressure p95s rose against the parent while isolated
 p95s fell. No pooling. Repeat the full three-version protocol on the
 common v3 graphs, the mixed 100-request comparison and the field
 workload. No sign-off from this incremental evidence.
+
+### Attempt401 — check offsets before touching the long-lived mapping (2026-12-31)
+
+**Reason.** On 7fdeb96a, validation of a field directory brought the
+whole node offset mapping into the process. Check every offset in
+64 KiB blocks through the same open file before retaining the mapping.
+Keep explicit rechecks and bounds, including sparse IDs, short final
+blocks and length changes. Candidate tree 821c98e75d7ca7a2060764e7f675ccea38dd1303.
+The Mac region inventory did not give reliable process totals. Instead,
+sweeping 19,438,163 offsets across 64 real Android, Hive, Kotlin and Tika
+shards added 149.281 MiB on plain files and 0.375 MiB on extended files
+in the original diagnostic. With this change the same sweep added
+149.328 and 149.234 MiB. Both checksums matched. All bytes are checked
+at load. A later lookup can still bring mapped pages into memory.
+
+**Incremental evidence.** Separate HEAD-only screen, JDK 17, G1, 4 GiB,
+file pre-read, same 64 v4 sources resaved with and without five families
+of fields. S0 reads native data from plain graphs, S1 reads native data
+from extended graphs and S2 reads stored fields from the same files.
+Each state used a new process per workload. After first use and two
+warmups, take nearest ranks over 80 fully consumed responses at four
+clients or 40 at one client. All 378 responses matched the independent
+oracle. CPU includes user and system. Peaks are lifetime process RSS.
+
+| Metric | S0 | S1 | S2 |
+|:---|---:|---:|---:|
+| Ready ms | 912.921 | 971.371 | 981.632 |
+| Ready CPU ms | 2287.547 | 2288.273 | 2413.036 |
+| Startup peak MiB | 765.031 | 762.266 | 763.672 |
+| First before pressure ms | 2480.212 | 2424.766 | 1393.000 |
+| Pressure p50 / p95 ms | 27.529 / 32.300 | 28.028 / 37.248 | 25.691 / 34.099 |
+| Pressure CPU ms | 3485.478 | 3856.929 | 2799.818 |
+| Pressure process peak MiB | 3292.250 | 3305.313 | 2922.047 |
+| Isolated p50 / p95 ms | 21.074 / 24.140 | 21.966 / 26.074 | 19.567 / 23.241 |
+| Isolated CPU ms | 1708.124 | 1880.980 | 1627.866 |
+| Isolated process peak MiB | 1695.578 | 1696.109 | 1898.125 |
+
+**Decision.** Keep the startup residency improvement for further
+validation. The earlier screen recorded startup peaks of 768.719,
+914.063 and 913.109 MiB. These separate screens cannot establish
+paired latency or resource acceptance. S1 pressure and isolated CPU
+exceeded S0 by over 5%, and both percentiles rose. S2 isolated peak
+exceeded S1 by over 5%. The first response before pressure sampled
+1495.391 MiB on S2 versus 963.313 MiB on S1, a lower bound within
+that phase. Trace column validation before drawing conclusions.
+Webgraph passed 639 tests with one platform skip, full line coverage
+and Detekt. No construction speed claim. Fresh interleaved controls
+and compatible workload checks remain required.
+
+The production and regression candidate tree above is relative to
+7fdeb96a. The separate test harness in 1e1a4315 ran with those same
+source bytes. The JVM completed all 192 saves and an extra changed
+cell. Rust independently recovered 5,051,914 CallSite and 19,235,335
+DataFlow rows, all three smaller families and the full reverse tuple
+multiset including 64 reopened containers. An additional all-graph
+diagnostic moved a 148.9 MiB RSS increase from the node step to an
+earlier offset sweep. Reading the node column still added 374.1 MiB
+and reading the edge column added 228.2 MiB. The roughly 149 MiB
+increase at the third field coincided with a collection in either
+order, even when metadata moved first and added only 8.1 MiB.
+These are process observations. They do not assign pages to a field.

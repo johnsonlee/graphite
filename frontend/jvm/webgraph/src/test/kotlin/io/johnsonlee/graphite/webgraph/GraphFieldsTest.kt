@@ -332,4 +332,28 @@ class GraphFieldsTest {
         assertContains(assertFailsWith<GraphIntegrityException> { GraphStore.loadMapped(dir) }.message.orEmpty(), "outside core")
         assertContains(GraphStore.verify(dir).single(), "outside core")
     }
+
+    @Test
+    fun `the last unreferenced slot is checked on initial load and repeated verification`() {
+        save()
+        val fields = assertNotNull(manifest().fields)
+        val path = dir.resolve(NODE_OFFSETS_FILE)
+        val initial = Files.readAllBytes(path)
+        val count = 8193
+        val expanded = initial.copyOf(8 + count * Long.SIZE_BYTES)
+        ByteBuffer.wrap(expanded).putInt(4, count)
+        Files.write(path, expanded)
+        fields.checkOffsets()
+        assertEquals(-1L, fields.nodeOffsets.offset(count - 1))
+        for (bad in listOf(-1L, Long.MIN_VALUE, 1L, fields.coreEnd + 1)) {
+            java.io.RandomAccessFile(path.toFile(), "rw").use {
+                it.seek(expanded.size.toLong() - Long.SIZE_BYTES)
+                it.writeLong(bad)
+            }
+            for (table in listOf(fields, assertNotNull(manifest().fields))) {
+                val failure = assertFailsWith<GraphIntegrityException> { table.checkOffsets() }
+                assertContains(failure.message.orEmpty(), "outside core for 8192")
+            }
+        }
+    }
 }

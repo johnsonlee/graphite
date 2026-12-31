@@ -33,14 +33,18 @@ internal class GraphFieldDirectory private constructor(
     private val entries: Map<GraphFieldKey, FieldEntry>
 ) {
     val keys = Collections.unmodifiableSet(entries.keys)
-    private val nodes by lazy { FieldNodeRows(dir, coreEnd) }
+    private val nodeRows = lazy { FieldNodeRows(dir, coreEnd) }
+    private val nodes by nodeRows
 
     // The mapped loader uses the very same mappings whose bounds have already been checked.
     val nodeOffsets: NodeOffsetIndex get() = nodes.offsets
     val mappedCore: MappedByteBuffer get() = nodes.core.single()
 
     /** Validate every offset once, even the nodes without a field. A column can never be a node record. */
-    fun checkOffsets() = nodes.checkOffsets()
+    fun checkOffsets() {
+        // The first open checks the full stream. Explicit rechecks must still detect in-place changes.
+        if (nodeRows.isInitialized()) nodes.recheckOffsets() else nodeRows.value
+    }
 
     fun read(key: GraphFieldKey): FieldColumn =
         FileChannel.open(dir.resolve(GraphStore.NODE_DATA_FILE), READ, NOFOLLOW_LINKS).use { channel ->
@@ -177,15 +181,11 @@ internal class GraphFieldWriter(
 private class FieldNodeRows(dir: Path, private val coreEnd: Long) : FieldNodeCheck {
     val offsets = dir.resolve(NODE_OFFSETS_FILE).let { path ->
         checkGraphIntegrity(Files.isRegularFile(path, NOFOLLOW_LINKS)) { "Missing or unsafe $path" }
-        val length = Files.size(path)
-        checkGraphIntegrity(length in HEADER_BYTES..Int.MAX_VALUE.toLong()) { "Invalid size of $path" }
-        val index = try {
-            MappedNodeOffsetIndex.load(path)
+        try {
+            MappedNodeOffsetIndex.loadChecked(path, ::checkOffset)
         } catch (invalid: IllegalArgumentException) {
             throw GraphIntegrityException("Invalid $path: ${invalid.message}", invalid)
         }
-        checkGraphIntegrity(index.size.toLong() * Long.SIZE_BYTES + HEADER_BYTES == length) { "Bad offset count in $path" }
-        index
     }
     // Use one mapping for ordinary graphs, and split only when the native data exceeds ByteBuffer's limit.
     // The small overlap keeps a node header crossing a segment boundary available in the preceding block.
@@ -199,12 +199,13 @@ private class FieldNodeRows(dir: Path, private val coreEnd: Long) : FieldNodeChe
         }
     }
 
-    fun checkOffsets() {
-        for (id in 0 until offsets.size) {
-            val position = offsets.offset(id)
-            checkGraphIntegrity(position == -1L || position in HEADER_BYTES..(coreEnd - NODE_HEADER_BYTES)) {
-                "Node offset outside core for $id"
-            }
+    fun recheckOffsets() {
+        for (id in 0 until offsets.size) checkOffset(id, offsets.offset(id))
+    }
+
+    private fun checkOffset(id: Int, position: Long) {
+        checkGraphIntegrity(position == -1L || position in HEADER_BYTES..(coreEnd - NODE_HEADER_BYTES)) {
+            "Node offset outside core for $id"
         }
     }
 

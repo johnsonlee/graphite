@@ -2,11 +2,19 @@ package io.johnsonlee.graphite.webgraph
 
 import java.io.BufferedInputStream
 import java.io.DataInputStream
+import java.io.EOFException
+import java.nio.ByteBuffer
 import java.nio.MappedByteBuffer
+import java.nio.channels.Channels
 import java.nio.channels.FileChannel
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.util.Arrays
+
+internal fun interface OffsetCheck {
+    fun check(id: Int, offset: Long)
+}
 
 internal interface NodeOffsetIndex {
     val size: Int
@@ -81,6 +89,39 @@ internal class MappedNodeOffsetIndex private constructor(
         private const val DATA_START = Int.SIZE_BYTES + Int.SIZE_BYTES
         private const val MISSING_OFFSET_STORED = 0L
         private const val MISSING_OFFSET = -1L
+
+        private const val CHECK_BYTES = 64 * 1024
+
+        /** Validate every slot without faulting the entire retained mapping into this process. */
+        fun loadChecked(path: Path, check: OffsetCheck): MappedNodeOffsetIndex =
+            FileChannel.open(path, StandardOpenOption.READ, NOFOLLOW_LINKS).use { channel ->
+                val length = channel.size()
+                checkGraphIntegrity(length in DATA_START.toLong()..Int.MAX_VALUE.toLong()) { "Invalid size of $path" }
+                val input = DataInputStream(Channels.newInputStream(channel))
+                val count = try {
+                    NodeSerializer.readHeader(input, NodeSerializer.MAGIC_NODEOFFSETS)
+                    val size = input.readInt()
+                    require(size >= 0) { "Invalid mapped node offset count: $size" }
+                    checkGraphIntegrity(size.toLong() * Long.SIZE_BYTES + DATA_START == length) { "Bad offset count in $path" }
+                    checkRows(input, size, check)
+                    size
+                } catch (truncated: EOFException) {
+                    throw GraphIntegrityException("Truncated offsets in $path", truncated)
+                }
+                checkGraphIntegrity(channel.size() == length) { "Offset length changed in $path" }
+                MappedNodeOffsetIndex(channel.map(FileChannel.MapMode.READ_ONLY, 0, length), count)
+            }
+
+        private fun checkRows(input: DataInputStream, count: Int, check: OffsetCheck) {
+            val block = ByteBuffer.allocate(CHECK_BYTES)
+            var id = 0
+            while (id < count) {
+                val rows = minOf(count - id, CHECK_BYTES / Long.SIZE_BYTES)
+                input.readFully(block.array(), 0, rows * Long.SIZE_BYTES)
+                block.rewind()
+                repeat(rows) { check.check(id++, block.long - 1L) }
+            }
+        }
 
         fun load(path: Path): MappedNodeOffsetIndex {
             val count = DataInputStream(BufferedInputStream(path.toFile().inputStream())).use { dis ->
