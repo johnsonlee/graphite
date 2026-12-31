@@ -30449,3 +30449,73 @@ all six prior parent ready times and CPU totals. Those earlier blocks
 are context only. The independent warmup CPU and Linux construction
 RSS findings remain open. Require fresh interleaved comparisons with
 main and the latest stable release on supported inputs before sign-off.
+
+### Attempt388 — decode a complete zeta-3 residual from one word (2026-12-31)
+
+**Reason.** Linux run 52809833465 recorded 5.78 → 6.08 s load CPU
+(+5.19%) despite faster readiness. Process counters changed from 489
+to 536 user ticks and 89 to 72 system ticks at 100 Hz. A hosted pair
+does not establish a cause. The existing residual decoder examines
+adjacent bytes twice for the unary prefix and the payload. On parent
+71c3fee9 a counter across 64 current graphs found 18,699,610 of
+18,699,871 codes fit in one unaligned word. The plain resaves gave
+the same counts. Legacy had 18,699,597 of 18,699,857.
+
+**Change.** For k=3 only, inspect one bounded big-endian word.
+A prefix with h zeros permits either 4(h+1) bits or one fewer in
+total. Commit only the bits belonging to this value. Leave the cursor
+untouched for incomplete words or longer codes and use the prior
+decoder for them and every other k.
+
+**Verification.** Source delta 12fc69ea6556, release 954edab1546a.
+The new path test failed with the shortcut absent. Bit-writer tests
+cover every alignment, the short/long split, exact cursor, next
+value, truncated windows and alternative k. Across four real sets
+of 64 graphs each, independent parent and candidate digests of all
+forward and backward CSR offsets, targets and labels matched.
+All 251 storage tests, strict lint, formatting and 1,298 workspace
+tests passed with the test-local curl settings recorded in Attempt387.
+The four explicit opt-ins, 84 dispatches and 15 interop tests passed.
+
+**Daily screen.** Fresh candidate processes only, AC host, same
+trusted controller, pre-read, same 73-case protocol as Attempt385.
+All 14,016 responses including smokes matched complete typed oracles.
+No observed service failure. Per-case percentiles are repeated
+request ranks. The group count shown is one case.
+
+| Metric | Legacy v3 | Current v4 | Extended resave |
+|---|---:|---:|---:|
+| Ready ms | 5567.227 | 1420.660 | 1428.083 |
+| Through first use ms | 5987.017 | 1736.375 | 1619.590 |
+| Load CPU s / peak MiB | 11.738 / 3824.563 | 3.422 / 1202.172 | 3.468 / 1201.688 |
+| First pass / warmup CPU s | 0.883 / 0.245 | 0.890 / 0.270 | 0.748 / 0.276 |
+| Pressure CPU s / wall ms | 2.396 / 634.009 | 2.548 / 852.357 | 2.583 / 829.269 |
+| Group count pressure p50 / p95 ms | 25.004 / 26.478 | 24.975 / 26.762 | 25.323 / 26.136 |
+| Query CPU s / peak MiB | 19.843 / 4996.609 | 11.829 / 2520.891 | 11.869 / 2082.766 |
+
+**Decision.** Retain for matched verification. Earlier 4c2dd141
+current v4 observations were 1535.158 and 1524.767 ms with 3.541
+and 3.540 s load CPU. Through first use and field warmup remain
+independent checks. The older observations cannot establish paired
+gains, eliminate the hosted finding or certify query percentiles.
+No construction code changed.
+
+**Matched follow-up on 4dbdc85e.** All six orders of fresh v3
+servers against main e5ac88c0 and stable v2.19.0 (70f908cf) passed
+both resource caps on each recorded boundary. The 73-case workload
+used all 64 real shards per request, four pressure clients, a first
+pass, two warmups, 20 pressure and 40 isolated samples per case.
+Mean readiness was 11,288.085 / 15,186.662 → 5,736.998 ms, load
+CPU 14.096 / 16.196 → 11.806 s. Pressure wall increased by 2.881 ms
+against main. Relationship histogram pressure p95 rose 2.470 →
+2.655 ms. With the historical eight-case mixed oracle, 100 per case,
+skew pressure p50/p95 fell from 418.305/440.022 to 376.183/397.588 ms.
+Fanout p50 rose 2.086 ms, p95 rose in five blocks despite a lower
+mean. A stale binary-path check stopped before the first mixed v3
+arm. The continuation verified the current three binaries and all
+1,472 historical entries, then collected only the outstanding arms.
+The replay verified 82,782 standard, 14,832 mixed and 90,199 separate
+v4, field and incremental responses. Two warmup CPU misses remain
+below. Hosted run 52823909690 passed 15/15. Linux load CPU changed
+from 5.83 to 5.77 s, build peak 4,204.54 to 3,836.93 MiB and build
+wall +702.311 ms. Hosted timing is diagnostic only.
