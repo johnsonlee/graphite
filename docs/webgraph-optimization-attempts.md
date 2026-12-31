@@ -30852,3 +30852,52 @@ to +182.586 MiB). CPU misses also remain, including three first responses,
 four warmups, one query phase and one whole process. The original formal
 S1 isolated peak misses at 870634ba (+159.109 and +219.656 MiB) still stand.
 No claim for construction, concurrent queries, S2 or formal acceptance.
+
+### Attempt406 — reuse bounded decoding space for mapped point reads (2026-12-31)
+
+**Hypothesis.** The same native point reads execute on both plain graphs and
+graphs carrying unrequested fields. Allocation samples from the 64-graph
+projection located substantial temporary character storage under StringTable.get.
+Give each active point read its own decoder. Keep at most one idle decoder per
+mapped context, only when its backing array has at most 4,096 characters.
+Return immutable strings. Preserve the scan path and avoid a result cache.
+
+**Candidate.** JVM changes from Attempt405 plus this change on
+`870634babade173e18cacb2624121e7052216f9f`, runtime SHA-256
+`173f9572012d16d74e8aa85fc65e382b3b3626745e66a69351e44b6dfc367a24`.
+Use the Attempt405 protocol in a separate daily session with the same 64
+Android, Hive, Kotlin and Tika shards, six orders, 24 fresh 4 GiB G1 JVMs
+and full consumption. No matching instrumented cache entry for main
+`e5ac88c02b7850ba1b6bd5e4cf2c667b701e7694` or stable v2.19.0
+`70f908cf6acf4b80ce74d038cecba07f119a544b`. No cross-session pairs.
+
+[Process measurements](query-performance-evidence/attempt406/real64.csv) ·
+[Request samples](query-performance-evidence/attempt406/requests.csv)
+
+| Metric | S0 | S1 | S1 minus S0 |
+|:---|---:|---:|---:|
+| Ready ms | 976.863 | 1,021.157 | +44.294 |
+| First response ms | 2,527.070 | 2,531.899 | +4.829 |
+| Query p50 ms | 19.414 | 19.718 | +0.304 |
+| Query p95 ms | 24.541 | 24.440 | −0.101 |
+| Query CPU ms | 1,697.598 | 1,693.944 | −3.654 |
+| Process CPU ms | 11,897.943 | 11,955.864 | +57.920 |
+| Allocation over 40 requests MiB | 1,272.920 | 1,269.275 | −3.644 |
+| Peak RSS MiB | 1,323.479 | 1,376.781 | +53.302 |
+
+**Decision.** Keep the allocation improvement for further validation.
+The 40-request totals (1,264.80–1,293.25 MiB) and last ten (315.87–323.01
+MiB) were below the prior observed ranges for both inputs. All 1,032 responses,
+5,051,914 point/stream values and 64 digests matched. All 650 applicable
+module tests and Detekt passed. Tests covered nested, concurrent, long and
+non-ASCII reads and recovery after invalid indexes. One Linux procfs test
+was skipped on macOS. No OOM.
+
+The approximate 95% t interval on the mean block peak difference was
+−29.879 to +136.483 MiB. Five of twelve pairs breached +5%, with the
+largest at +20.892%. CPU also exceeded the cap in two first responses,
+six warmups, one query phase and two whole processes. In slots 18 and 19
+both young collections left 463 MiB of live heap, yet the first post-pause
+resident heap readings were 770.297 and 952.859 MiB. Previously touched
+pages can stay resident. No peak recovery, construction, S2, concurrency or
+formal acceptance claim.

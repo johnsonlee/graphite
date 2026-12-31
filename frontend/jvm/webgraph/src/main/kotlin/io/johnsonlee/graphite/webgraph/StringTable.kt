@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * A string table backed by [FrontCodedStringList] (LAW/dsiutils).
@@ -28,7 +29,8 @@ internal class StringTable private constructor(
     private val indexMap: Map<String, Int>?,
     contentIdentity: ByteArray?,
     serializedDigest: Lazy<ByteArray>?,
-    private val scan: ScanStrings? = null
+    private val scan: ScanStrings? = null,
+    private val scratch: MutableString? = null
 ) {
 
     /** SHA-256 of the serialized file, available when the table was built or loaded for a shared-string type table. */
@@ -73,7 +75,28 @@ internal class StringTable private constructor(
     /**
      * Returns the string at the given [index].
      */
-    fun get(index: Int): String = scan?.get(index) ?: list.get(index).toString()
+    fun get(index: Int): String {
+        val target = scratch ?: return scan?.get(index) ?: list.get(index).toString()
+        list.get(index, target)
+        return target.toString()
+    }
+
+    /** One exclusive decoder per mapped point read. Only immutable Strings escape the record. */
+    internal class PointReader(private val source: StringTable) {
+        private val idle = AtomicReference<StringTable>()
+
+        internal inline fun <T> read(decode: (StringTable) -> T): T {
+            val table = idle.getAndSet(null) ?: source.pointView()
+            return try {
+                decode(table)
+            } finally {
+                if (checkNotNull(table.scratch).array().size <= MAX_POINT_CHARS) idle.compareAndSet(null, table)
+            }
+        }
+    }
+
+    private fun pointView(): StringTable =
+        StringTable(list, null, null, null, scratch = MutableString())
 
     /** A private view for one iterator. Never store it on the graph or the reusable sequence. */
     internal fun forScan(): StringTable =
@@ -115,6 +138,7 @@ internal class StringTable private constructor(
 
     companion object {
 
+        private const val MAX_POINT_CHARS = 4096
         private const val SCAN_SIZE = 256
         private const val DIGEST_ALGORITHM = "SHA-256"
         private const val FILE_NAME = "graph.strings"

@@ -16,7 +16,7 @@ import io.johnsonlee.graphite.graph.propertyTextFragment
 import java.util.concurrent.CancellationException
 import java.util.function.IntPredicate
 
-internal fun MappedGraphContext.node(id: NodeId): Node? = node(id, stringTable)
+internal fun MappedGraphContext.node(id: NodeId): Node? = pointReader.read { node(id, it) }
 
 private fun MappedGraphContext.node(id: NodeId, strings: StringTable): Node? {
     val nodeId = id.value

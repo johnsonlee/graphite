@@ -1,0 +1,71 @@
+package io.johnsonlee.graphite.webgraph
+
+import io.johnsonlee.graphite.core.CallSiteNode
+import io.johnsonlee.graphite.core.MethodDescriptor
+import io.johnsonlee.graphite.core.NodeId
+import io.johnsonlee.graphite.core.StringConstant
+import io.johnsonlee.graphite.core.TypeDescriptor
+import io.johnsonlee.graphite.graph.DefaultGraph
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+
+class PointStringDecodeTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    @Test
+    fun `independent concurrent mapped reads preserve short long and non ASCII strings`() {
+        val values = listOf("", "a", "é\u0000終", "😀", "prefix".repeat(1024), "prefix", "\uD800", "z")
+        val owner = TypeDescriptor("example.调用者")
+        val caller = MethodDescriptor(owner, "source", listOf(owner, TypeDescriptor("int")), owner)
+        val callee = MethodDescriptor(TypeDescriptor("example.Target"), "sink", emptyList(), TypeDescriptor("void"))
+        val call = CallSiteNode(NodeId(values.size), caller, callee, 10, null, emptyList())
+        val builder = DefaultGraph.Builder()
+        values.forEachIndexed { i, text -> builder.addNode(StringConstant(NodeId(i), text)) }
+        val dir = folder.newFolder().toPath()
+        GraphStore.save(builder.addNode(call).build(), dir)
+        val graph = GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph
+        try {
+            val barrier = CyclicBarrier(4)
+            val readers = List(4) { reader ->
+                FutureTask {
+                    barrier.await(10, TimeUnit.SECONDS)
+                    repeat(16) { pass ->
+                        val saved = graph.node(call.id) as CallSiteNode
+                        for (i in values.indices) {
+                            val index = (i + pass + reader) % values.size
+                            assertEquals(values[index], (graph.node(NodeId(index)) as StringConstant).value)
+                        }
+                        assertEquals(caller, saved.caller)
+                        assertEquals(callee, saved.callee)
+                    }
+                }
+            }
+            readers.forEach { Thread(it).start() }
+            readers.forEach { it.get(20, TimeUnit.SECONDS) }
+        } finally {
+            graph.close()
+        }
+    }
+
+    @Test
+    fun `nested reads and invalid indices preserve the next decoded value`() {
+        val values = listOf("", "first", "first-long", "終")
+        val table = StringTable.build(values, folder.newFolder().toPath())
+        val reader = StringTable.PointReader(table)
+        for (id in listOf(-1, values.size)) {
+            assertFailsWith<IndexOutOfBoundsException> { reader.read { it.get(id) } }
+            reader.read { outer ->
+                val saved = outer.get(2)
+                assertEquals("終", reader.read { it.get(3) })
+                assertEquals("", outer.get(0))
+                assertEquals("first-long", saved)
+            }
+        }
+    }
+}
