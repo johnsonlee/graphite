@@ -31017,3 +31017,65 @@ exceeded +5% once at readiness, twice at first response, three times in
 warmup, once during queries and twice for the full process. No RSS or CPU
 recovery claim. Construction, pressure, actual field reads and formal
 comparisons remain separate.
+
+### Attempt409 — iterate mapped adjacency without suspending per arc (2027-01-01)
+
+**Hypothesis.** The first complete shared-v3 S0 response spends extra
+CPU compiling iterator and coroutine paths. Replace suspension in both
+mapped directions with a per-cursor Kotlin `AbstractIterator`. Preserve
+lazy parallel expansion and incoming label lookup.
+
+**Candidate.** Local patch `42ffa6d28191` on parent P
+`153dbf0580755a102775c8f5b35ad1dbaa07aa0f`. Subsequent trials through Attempt412 use that
+parent, main M `a71c28e7f0e74cc82f5bf5877b74b685c42c875f` and stable V
+v2.19.0 `70f908cf6acf4b80ce74d038cecba07f119a544b`. Each patch ID below
+identifies the cumulative local diff against P.
+
+**Method.** Each isolated request covers all 64 shared-v3 Android,
+Hive, Kotlin and Tika JAR shards. Pre-read the sealed inventory before
+each fresh JDK 17 process with 4 GiB G1. Use AC power and 30 quiet
+observations. One client consumes the first response, two warmups and
+40 repeats, checking complete bytes and five values per graph. Compute
+nearest-rank p50 and p95 within each JVM. Compare equal-weight block
+means with descriptive paired 95% Student intervals. Check process CPU
+(user plus system) for each phase and peak RSS separately against +5%
+in every pair. Sampled C2 CPU estimates compiler activity only.
+
+Slots and blocks in the CSVs are zero-based. Blank cells indicate
+unavailable comparisons or instrumentation. Independent checks verified the
+public files and recomputed statistics from per-process aggregates.
+
+The candidate-only screen recorded 6,259.410 ms first CPU. Keep all
+screens separate from paired diagnostics. For C versus P, M and V use
+CPVM, PMCV, MVPC, VCMP and those blocks in reverse. Apply identical
+JIT, GC and thread probes to all arms. Require lower mean first CPU
+and first C2, each lower in at least six of eight blocks against P,
+a changed compilation path and lower observed lifetime C2.
+
+| Metric | P | Main | Stable | C |
+|:---|---:|---:|---:|---:|
+| First response ms | 2,527.795 | 2,511.384 | 2,575.665 | 2,554.763 |
+| First CPU ms | 6,903.539 | 6,366.091 | 6,486.701 | 6,553.191 |
+| First C2 ms | 4,005.250 | 3,404.546 | 3,456.935 | 3,582.813 |
+| Query p50 ms | 15.820 | 18.857 | 17.889 | 15.555 |
+| Query p95 ms | 21.375 | 24.009 | 23.224 | 22.071 |
+| Process CPU ms | 18,000.459 | 17,317.752 | 17,159.813 | 17,596.377 |
+| Peak RSS MiB | 4,237.426 | 4,073.578 | 4,033.020 | 4,199.486 |
+
+**Decision.** Preserve the mechanism for correction. The outgoing
+coroutine disappeared. Both first CPU and first C2 fell in seven blocks
+against P, by 350.348 ms on average (interval −770.059 to +69.363 ms)
+and 422.438 ms respectively. Observed lifetime C2 fell 415.225 ms.
+The last block reversed by +844.723 ms first CPU including +474.305 ms
+C2. GC shifted between the first request and warmup. First CPU exceeded
++5% in 1/3/2 pairs against P/M/V and RSS in 2/3/3. All 1,376 responses
+matched. Detekt passed, 654 tests passed and all 9,564 lines were covered.
+Each module run here skipped one Linux procfs test on macOS. Expanded
+corruption checks later exposed two failures. Supersede this implementation
+with Attempt411 and keep these timings specific to Attempt409.
+
+[Revisions](query-performance-evidence/attempt409/sources.csv) ·
+[Processes](query-performance-evidence/attempt409/processes.csv) ·
+[Requests](query-performance-evidence/attempt409/requests.csv) ·
+[Summary](query-performance-evidence/attempt409/summary.csv) ·
+[Failures](query-performance-evidence/attempt409/failures.csv)
