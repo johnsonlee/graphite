@@ -30593,3 +30593,56 @@ and readiness remain visible. The scalar route was absent from the
 original-to-extended resave warmup overruns on 4c2dd141 (+17.57%,
 +19.70%) remain unresolved. Require fresh controls for each supported
 workload. No change to construction or persistence.
+
+### Attempt389 — plan sparse indexed string batches locally (2026-12-31)
+
+**Evidence.** On 4dbdc85e, CPU between first use and pressure on
+the original v4 versus field resaves increased 261.208 → 315.025
+and 267.054 → 305.043 ms. The plain and extended resaves share
+node indexes. Both preserve the 19,438,099 ID/tag pairs in stable
+tag order, unlike the original ID order. The first ordering script
+included file offsets and could not check within-tag order. The
+corrected comparison excludes offsets. The three 84-case traces
+had identical dispatch and posting counts. A separate complete
+73-case thread trace on each found no new warmup workers. Sixteen
+existing workers used 86.45 / 80.39 / 99.91 ms system CPU across
+original, plain and extended graphs. This does not identify the
+cause of the difference.
+
+**Change.** Ten targeted shapes each sent ten graphs to the pool
+for one literal. The smallest lists across eleven surviving sources
+totalled just 16 dictionary IDs. Use a bounded hint on already warm
+indexes when every source has a list short enough to skip further
+intersections. Keep each full plan, its checks and ordered sweep.
+An equal division of the cutoff across graphs failed to avoid any
+of those handoffs. A restricted diagnostic correctly failed the
+full catalog length assertion. The retained per-source cutoff
+removed all ten handoffs on both complete real64 dispatch probes.
+
+**Checks.** Base 4dbdc85e, screened delta e42ce2b6, binary 0fa76dc90909.
+Final delta c0e0ed7f only adjusts test fixture selection and formatting.
+The new scheduling assertion failed before the change and passed
+with full and limited ordered results, cold and mixed-source guards.
+All 1,299 workspace tests, four explicit opt-ins, 15 interop checks,
+formatting and strict lint passed. The unchanged controller verified
+292 smoke and 18,396 measured responses. No observed instability.
+Same daily protocol as Attempt388, adding the plain resave, with
+complete results and per-case nearest ranks.
+
+| Metric | Legacy v3 | Original v4 | Plain resave | Extended resave |
+|---|---:|---:|---:|---:|
+| Ready ms | 5601.383 | 1408.651 | 1428.996 | 1393.266 |
+| Through first use ms | 6012.755 | 1718.226 | 1621.986 | 1631.335 |
+| Load CPU s / peak MiB | 11.751 / 3816.125 | 3.430 / 1204.500 | 3.423 / 1195.109 | 3.477 / 1202.563 |
+| First pass / warmup CPU s | 0.910 / 0.237 | 0.878 / 0.242 | 0.719 / 0.263 | 0.728 / 0.281 |
+| Pressure CPU s / wall ms | 2.192 / 848.046 | 2.183 / 839.088 | 2.179 / 831.987 | 2.094 / 847.777 |
+| Group count pressure p50 / p95 ms | 25.597 / 27.167 | 24.761 / 27.053 | 25.516 / 27.324 | 25.139 / 26.799 |
+| Query CPU s / peak MiB | 18.978 / 5006.141 | 10.593 / 2516.234 | 10.433 / 2072.391 | 10.453 / 2082.062 |
+
+**Decision.** Retain for cumulative verification. Compared with
+the prior session references, warmup system CPU fell 45.254 and
+33.990 ms on plain and extended resaves. Pressure CPU fell by
+341–442 ms across inputs. Group count pressure p95 rose by
+0.367–0.887 ms, and the original-to-extended warmup gap persists.
+Isolated group p95 fell on the three v4 inputs but rose on v3.
+No paired acceptance from this screen. Build/save unchanged.
