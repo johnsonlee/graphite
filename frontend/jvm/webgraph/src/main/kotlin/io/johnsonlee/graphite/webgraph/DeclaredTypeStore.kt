@@ -639,7 +639,7 @@ internal object DeclaredTypeStore {
         fun text(): String = strings?.text(int()) ?: readDeclaredTypeText(bytes)
         private fun skipText() {
             val pool = strings
-            if (pool == null) text() else pool.validateId(int())
+            if (pool == null) readDeclaredTypeText(bytes) else pool.validateId(int())
         }
         fun key(method: Boolean = false): MemberTypeKey {
             val owner = text()

@@ -31148,3 +31148,53 @@ clearance or transfer of Attempt409's gains.
 [Requests](query-performance-evidence/attempt411/requests.csv) ·
 [Summary](query-performance-evidence/attempt411/summary.csv) ·
 [Failures](query-performance-evidence/attempt411/failures.csv)
+
+### Attempt412 — decode inline declaration text directly during validation (2027-01-01)
+
+**Hypothesis.** Simplify the compiled validation path by calling
+`readDeclaredTypeText(bytes)` directly after establishing that no
+string pool exists. Retain eager UTF-8 checks and pooled ID validation.
+
+**Candidate.** Attempt411 plus the reader change and regression test,
+cumulative patch `143828584e91`. Only the reader changed among 422
+production classes. Tests cover versions 1–5, malformed inline text,
+invalid references, bounds, truncation and rereads. Detekt and all
+656 applicable tests passed with 9,574 of 9,574 lines covered. Each
+of Attempts409–412 also verified 102 functional responses across
+shared v3, S0/S1/S2 and changed S1/S2 inputs.
+
+**Method.** Use the external RSS observer without extra
+JVM logging. Run MVH, HVM, VHM, MHV, HMV, VMH with H the cumulative
+candidate. Require first CPU within +5% in all 12 pairs and retain
+each independent phase and RSS limit. The first run stopped in
+slot zero when multiple observers targeted one RSS file. Preserve it
+as invalid. Move host checks outside observation, verify a single
+target PID and start an independent series with no reused slots.
+
+| Metric | Main | Stable | H |
+|:---|---:|---:|---:|
+| Ready ms | 7,364.881 | 7,334.282 | 7,341.325 |
+| First response ms | 2,494.245 | 2,515.283 | 2,520.488 |
+| First CPU ms | 6,352.265 | 6,316.930 | 6,467.180 |
+| Query p50 ms | 18.400 | 17.769 | 15.612 |
+| Query p95 ms | 24.015 | 23.054 | 21.976 |
+| Query CPU ms | 1,927.937 | 1,775.768 | 1,858.737 |
+| Process CPU ms | 17,307.761 | 17,316.136 | 17,206.214 |
+| Peak RSS MiB | 4,122.070 | 4,186.677 | 4,107.964 |
+
+**Decision.** Retain for investigation. All 774 responses matched.
+First CPU rose 114.915 ms against main (interval −131.228 to +361.058)
+and 150.251 ms against stable (−101.605 to +402.107). In zero-based
+block 3 the candidate used 6,640.214 ms versus 6,254.618 and 6,030.948,
+up 385.596 ms (+6.165%) and 609.266 ms (+10.102%). Against each
+control, warmup CPU missed once, query CPU three times and peak RSS
+twice. Readiness, launch through first and lifetime CPU stayed within
+limits. No parent arm isolates this increment. The earlier crash remains
+unresolved. These single-client S0 diagnostics cannot establish formal
+acceptance for loading, pressure, S1/S2, construction or saving.
+
+[Revisions](query-performance-evidence/attempt412/sources.csv) ·
+[Processes](query-performance-evidence/attempt412/processes.csv) ·
+[Requests](query-performance-evidence/attempt412/requests.csv) ·
+[Summary](query-performance-evidence/attempt412/summary.csv) ·
+[Failures](query-performance-evidence/attempt412/failures.csv)
