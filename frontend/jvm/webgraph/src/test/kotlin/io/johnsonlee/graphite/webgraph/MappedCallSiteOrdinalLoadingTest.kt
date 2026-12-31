@@ -2,6 +2,7 @@ package io.johnsonlee.graphite.webgraph
 
 import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.IntConstant
+import io.johnsonlee.graphite.core.LocalVariable
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
@@ -9,11 +10,13 @@ import io.johnsonlee.graphite.core.StringConstant
 import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.cypher.query
 import io.johnsonlee.graphite.graph.DefaultGraph
+import java.io.EOFException
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
@@ -171,6 +174,64 @@ class MappedCallSiteOrdinalLoadingTest {
                 assertEquals(-1, calls[1].caller.declarationHandle)
                 assertEquals(ordinary, graph.node(ordinary.id))
             }
+        }
+    }
+
+    @Test
+    fun `mixed scans share short local strings but never pin long names`() {
+        val unusual = "長".repeat(257)
+        val local = LocalVariable(NodeId(4), unusual, TypeDescriptor("int"), caller)
+        val other = local.copy(id = NodeId(5))
+        withStored(listOf(integer, local, other, ordinary)) { dir ->
+            (GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph).use { graph ->
+                val all = graph.nodes(Node::class.java)
+                val locals = all.filterIsInstance<LocalVariable>().toList()
+                assertEquals(listOf(local, other), locals.sortedBy { it.id.value })
+                assertSame(locals[0].type.className, locals[1].type.className)
+                assertSame(locals[0].method.name, locals[1].method.name)
+                assertNotSame(locals[0].name, locals[1].name)
+                val fresh = all.filterIsInstance<LocalVariable>().first()
+                assertNotSame(fresh.method.name, locals[0].method.name)
+                locals[0].method.declarationHandle = 23
+                assertEquals(-1, locals[1].method.declarationHandle)
+                assertEquals(-1, fresh.method.declarationHandle)
+            }
+        }
+    }
+
+    @Test
+    fun `a long colliding string neither occupies nor displaces a bounded scan slot`() {
+        val dir = Files.createTempDirectory("bounded-scan")
+        try {
+            val short = "a".repeat(256)
+            val long = "z".repeat(257)
+            val table = StringTable.build(listOf(short) + (1..255).map { "b$it" } + long, dir).forScan(mixed = true)
+            val original = table.get(0)
+            assertEquals(short, original)
+            val decoded = table.get(256)
+            assertEquals(long, decoded)
+            assertNotSame(decoded, table.get(256))
+            assertSame(original, table.get(0))
+            assertFails { table.get(512) }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a truncated mixed scan header still fails before reading ordinals`() = withStored(listOf(integer, ordinary)) { dir ->
+        (GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph).use { graph ->
+            val data = graph.context.mappedNodeData
+            val limit = data.limit()
+            val offset = graph.context.nodeOffsets.offset(ordinary.id.value).toInt()
+            try {
+                data.limit(offset + Int.SIZE_BYTES)
+                assertFailsWith<EOFException> { graph.nodes(Node::class.java).toList() }
+                assertFalse(graph.isCallSiteOrdinalsInitialized())
+            } finally {
+                data.limit(limit)
+            }
+            assertEquals(ordinary, graph.nodes(Node::class.java).filterIsInstance<CallSiteNode>().single())
         }
     }
 

@@ -30611,3 +30611,67 @@ still exceeds both limits at +5.580% CPU and +15.328% peak RSS.
 The iterator can hold up to 256 cached strings until released.
 The diagnostic measured neither readiness nor query p50/p95.
 Fresh matched controls and affected JVM queries remain necessary.
+
+### Attempt394 — bound string reuse for locals in mixed mapped scans (2026-12-31)
+
+**Hypothesis.** LocalVariable records accounted for 17.470 GB of
+sampled string allocation weight at the two mixed verification
+sites in Attempt393. Reuse short local names, types and method
+strings in that same private table. In mixed scans a string longer
+than 256 UTF-16 units bypasses the cache and cannot evict a shorter
+entry. The 256 slots can therefore retain at most 128 KiB of character
+data per iterator, plus object and table overhead. Typed iterators keep
+their prior policy. No persisted grammar change.
+
+**Correctness.** Parent acf8924f, trial tree 2f42d70e before this
+record, JMH jar SHA-256 prefix 1d203bbb55a7. Two new tests first failed
+on the parent. The first implementation exceeded Detekt's return
+count. A conditional insert passed lint. Eleven focused tests passed,
+including long non-ASCII names, same-slot collisions, independent
+mutable handles, truncated headers, ordinal laziness and recovery.
+All 19,438,099 nodes matched point reads, including the expected
+5,051,914 CallSites in typed order. All 64 manifests matched Attempt393
+byte for byte.
+
+**Daily diagnostic.** One new HEAD trace on the same macOS host and
+four pinned Android, Tika, Hive and Kotlin compiler JARs. Same
+e5ac88c0 real64 controller, 16 shards each, JDK 17 G1, 4 GiB heap
+and JFR profile. All six heap receipts passed.
+
+| Measure | Attempt393 | Trial |
+|---|---:|---:|
+| Build through mapped verification, ms | 219850.903 | 209486.161 |
+| Fork CPU, s | 342.467 | 319.867 |
+| Peak process RSS, MiB | 2789.016 | 2973.906 |
+| Maximum observed heap after GC, MiB | 1172.597 | 1625.387 |
+| Mixed string allocation sample weight, GB | 23.284 | 7.087 |
+| LocalVariable string weight, GB | 17.470 | 1.103 |
+| CallSite string weight, GB | 1.011 | 1.154 |
+| LocalVariable string execution samples | 557 | 76 |
+
+**Decision.** Retain for matched evaluation of the allocation reduction.
+Peak RSS increased 184.891 MiB (+6.63%) against the previous instrumented
+run. This exceeds 5%. The change in post-GC maximum also warrants
+attention. Only 0.082% of sampled allocation weight within two seconds
+of the sampled peak involved StringTable.get. This does not measure
+retention or rule out an effect on GC timing. Neither trace establishes
+acceptance. Preserve the prior main-relative misses. These construction
+diagnostics do not measure readiness or query p50/p95.
+
+**Availability hold.** Webgraph and query had 704 passes, one platform
+skip, both coverage gates at 100% and clean Detekt. In a separate
+JVM Explore availability check on all 64 stable v3 graphs, the trial,
+main e5ac88c0 and v2.19.0 each returned the correct first three full
+HTTP responses, then exited with Java heap space at four clients.
+Only three of twelve planned concurrent responses completed on each.
+The checksum query used WITH n LIMIT 32 and a final LIMIT 1. Without
+the final limit, a separate control found all three versions applied
+an outer two-row bound to the intermediate input. Preserve that
+existing failure separately. No query semantics changed.
+
+The JVM retains matches before WITH. After full GC in the trial
+diagnostic there were 1,418,276 linked hash maps and one scan cache.
+Separately, startup alone allocated 2,718,337,560 bytes in 64 integer
+arrays at loadCumulativeOutdeg. These results motivate examining
+storage residency before any service timing. Keep this increment local
+for composition. Availability and cumulative acceptance remain open.

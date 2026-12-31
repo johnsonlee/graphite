@@ -31,7 +31,7 @@ internal fun <T : Node> MappedGraphContext.nodes(type: Class<T>): Sequence<T> {
         return ids.mapNotNull { node(NodeId(it)) as? T }
     }
     return Sequence {
-        val strings = stringTable.forScan()
+        val strings = stringTable.forScan(mixed = type == Node::class.java)
         ids.mapNotNull { node(NodeId(it), strings) as? T }.iterator()
     }
 }
@@ -171,12 +171,16 @@ internal fun MappedGraphContext.rawCallSiteStringPropertyId(nodeId: Int, propert
 private fun MappedGraphContext.readNodeAt(offset: Long, strings: StringTable): Node {
     val position = offset.toInt()
     // A malformed header still goes through the serializer's EOF/unknown-tag validation.
-    val isCallSite =
-        position >= 0 &&
-            position <= mappedNodeData.limit() - NODE_HEADER_BYTES &&
-            mappedNodeData.get(position + Int.SIZE_BYTES).toInt() == NodeSerializer.TAG_CALL_SITE_NODE
-    val ordinals = if (isCallSite) callSiteOrdinals.value else CallSiteOrdinals.EMPTY
+    val tag = if (position >= 0 && position <= mappedNodeData.limit() - NODE_HEADER_BYTES) {
+        mappedNodeData.get(position + Int.SIZE_BYTES).toInt()
+    } else {
+        null
+    }
+    val ordinals = if (tag == NodeSerializer.TAG_CALL_SITE_NODE) callSiteOrdinals.value else CallSiteOrdinals.EMPTY
     val input = ByteBufferDataInput(mappedNodeData, position)
-    // A mixed scan can visit large string constants. Only CallSite records use the iterator memo.
-    return readGraphNode(input, if (isCallSite) strings else stringTable, nodeDataVersion, ordinals)
+    val table = when (tag) {
+        NodeSerializer.TAG_CALL_SITE_NODE, NodeSerializer.TAG_LOCAL_VARIABLE -> strings
+        else -> stringTable
+    }
+    return readGraphNode(input, table, nodeDataVersion, ordinals)
 }
