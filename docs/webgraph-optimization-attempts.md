@@ -31404,3 +31404,55 @@ Peak RSS missed twice against stable. Launch through first response
 took 126.569 and 107.123 ms longer respectively. Stable p95 was faster
 in two blocks. Overall, 21 of 84 resource pairs missed. Without an
 Attempt412 arm, the timing deltas cannot isolate the bitmap change.
+
+### Attempt418 — resolve the projection offset once per type (2027-01-01)
+
+**Hypothesis.** Compute the checked type offset after projection
+selection and before entering the field loop. Share the renderer
+with the existing negative-token path. Require a single offset site
+outside the loop, none in the renderer and unchanged published data.
+
+**Candidate.** Attempt412 on `153dbf058075` plus `dba9796589f7`,
+cumulative patch `b19e99bf43d1`, without Attempt417. Detekt and 76
+focused tests passed, including the prior 65 cases. The module passed
+657 tests with 9,576 of 9,576 lines covered. All 254,144 summary words
+and the 17 functional and 43 trace responses matched.
+
+[Hashes](query-performance-evidence/attempt418/sources.csv) ·
+[Compilation sites](query-performance-evidence/attempt418/mechanism.csv) ·
+[Requests](query-performance-evidence/attempt418/requests.csv) ·
+[Processes](query-performance-evidence/attempt418/processes.csv) ·
+[Summary](query-performance-evidence/attempt418/summary.csv)
+
+**Compilation.** Four first-window C2 roots met the offset criterion.
+Three inlined the renderer. The fourth declined because a large
+method was already compiled. Loop exit and character access traps
+remained. A separate ANTLR compilation failed during concurrent
+class loading. Static counts cannot establish dynamic instruction
+savings.
+
+**Timing.** Repeat Attempt413's isolated protocol in an independent
+six-order series on identical read-only copies of the 64 shared-v3
+JAR shards. Fresh main `a71c28e7f0e7` and v2.19.0 `70f908cf6acf`
+are the controls. Retain the independent +5% CPU and peak RSS checks
+per pair. All 18 processes completed and all 774 responses matched.
+The host recorded background work. No observations were excluded.
+
+| Metric | Main | Stable | H |
+|:---|---:|---:|---:|
+| First response ms | 2,511.576 | 2,507.051 | 2,527.764 |
+| First CPU ms | 6,475.853 | 6,370.865 | 6,741.796 |
+| Query p50 ms | 18.414 | 17.914 | 15.423 |
+| Query p95 ms | 24.079 | 23.250 | 21.453 |
+| Process CPU ms | 17,410.033 | 17,239.185 | 17,845.975 |
+| Peak RSS MiB | 4,193.258 | 4,115.872 | 4,096.818 |
+
+**Decision.** Keep the simplification evidence separately. First CPU
+increased in every pair, averaging +265.943 ms against main (interval
++53.668 to +478.217) and +370.931 ms against stable (+95.432 to
++646.430). User CPU accounted for +261.255 and +382.100 ms respectively.
+One first CPU pair against main and three against stable exceeded +5%.
+Stable also had one RSS miss of +467.969 MiB (+12.081%). Launch through
+first response rose 183.209 and 14.127 ms respectively. There were 21
+misses across 84 resource pairs. No incremental parent arm, host cause
+or formal recovery established.
