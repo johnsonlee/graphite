@@ -30901,3 +30901,57 @@ both young collections left 463 MiB of live heap, yet the first post-pause
 resident heap readings were 770.297 and 952.859 MiB. Previously touched
 pages can stay resident. No peak recovery, construction, S2, concurrency or
 formal acceptance claim.
+
+### Attempt407 — size method parameter lists from bounded arity (2026-12-31)
+
+**Hypothesis.** Native point reads allocate a range and excess parameter
+slots in the descriptor decoder. Replace the range mapping with a counted
+loop over an ArrayList. Limit initial capacity to the wire count clamped
+to 0–10. Keep the original number of reads, including on malformed inputs.
+
+**Candidate.** Attempt406 JVM changes plus this decoder on
+`870634babade173e18cacb2624121e7052216f9f`. Cumulative diff SHA-256
+`e2e39c072e3c2e4dce0b91af31c4233ec085f602cf28305e2629eca4fc8d5995`,
+runtime SHA-256
+`bceef2e5155f8ed0ce7ad571272bef5614db20ee70432e072e2ef748e855e9fd`.
+Repeat the Attempt405 instrumented protocol in a new daily session on the
+same 64 Android, Hive, Kotlin and Tika shards. Use all six orders, 24 fresh
+4 GiB G1 processes and fully consumed single-client requests. No matching
+instrumented cache for main `e5ac88c02b7850ba1b6bd5e4cf2c667b701e7694`
+or v2.19.0 `70f908cf6acf4b80ce74d038cecba07f119a544b`. No cross-session
+pairs. Before measuring, require both the 40-request and final ten allocation
+ranges to fall below the prior observed ranges on each input to keep the change.
+
+[Process measurements](query-performance-evidence/attempt407/real64.csv) ·
+[Request samples](query-performance-evidence/attempt407/requests.csv)
+
+| Metric | S0 | S1 | S1 minus S0 |
+|:---|---:|---:|---:|
+| Ready ms | 987.217 | 1,019.334 | +32.116 |
+| First response ms | 2,523.962 | 2,539.747 | +15.785 |
+| Query p50 ms | 19.812 | 20.078 | +0.266 |
+| Query p95 ms | 24.732 | 24.854 | +0.123 |
+| Query CPU ms | 1,767.762 | 1,748.170 | −19.591 |
+| Process CPU ms | 10,885.995 | 10,830.672 | −55.323 |
+| Allocation over 40 requests MiB | 1,234.838 | 1,226.372 | −8.466 |
+| Peak RSS MiB | 1,241.370 | 1,252.082 | +10.712 |
+
+**Decision.** Keep this experiment isolated. Both S1 allocation ranges
+cleared the screen. S0 slot 1 reached 1,270.70 and 317.23 MiB, overlapping
+the prior minima of 1,264.80 and 315.87 MiB. Keep the samples and leave
+the experimental decoder out of the branch. All 652 applicable module
+tests and Detekt passed with one Linux procfs skip on macOS. Tests included
+parameter ordering, exact record boundaries and truncated extreme arities.
+All 64 digests, 5,051,914 point/stream values and 1,032 responses matched.
+No OOM.
+
+The approximate 95% t interval on the block peak difference was −15.878
+to +37.302 MiB. Two of twelve pairs exceeded +5%. Slots 1 and 3 went
+from 1,276.53 to 1,357.91 MiB (+81.38 MiB, +6.375%) despite 46.63 MiB
+less allocation. The sampled resident heap high rose from 870.19 to
+969.67 MiB. Slots 23 and 21 went from 1,191.28 to 1,258.69 MiB
+(+67.41 MiB, +5.658%) with 0.31 MiB more allocation. CPU exceeded +5%
+at readiness once, first response twice, warmup four times, query once
+and whole process once. Host activity occurred during the series. No
+samples excluded. No claim for concurrent requests, S2, construction or
+formal acceptance.
