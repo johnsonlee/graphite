@@ -31198,3 +31198,58 @@ acceptance for loading, pressure, S1/S2, construction or saving.
 [Requests](query-performance-evidence/attempt412/requests.csv) ·
 [Summary](query-performance-evidence/attempt412/summary.csv) ·
 [Failures](query-performance-evidence/attempt412/failures.csv)
+
+### Attempt413 — reuse the declaration loader's buffer on a text miss (2027-01-01)
+
+**Hypothesis.** Reuse the existing scratch buffer after a cache miss.
+Copy its contents to an immutable string before caching. Require fewer
+allocated bytes on misses and no extra allocation on hits.
+
+**Candidate.** Attempt412 (`143828584e91`) on `153dbf058075` plus
+`249a150a1056`, cumulative patch `afada5c70557`. The first class check
+rejected extra changed class files. Inspection distinguished source
+mapping changes from the statistics reader change. Tests cover alternating
+lengths, malformed UTF-16 retries, hit identity and concurrent reads
+after publication. Detekt, 35 focused tests and 657 module tests passed,
+with 9,576 of 9,576 lines covered. One Linux procfs test was skipped on
+macOS. The same skip applies to subsequent completed module runs here.
+All 102 functional responses matched.
+
+[Hashes](query-performance-evidence/attempt413/sources.csv) ·
+[Allocation](query-performance-evidence/attempt413/mechanism.csv) ·
+[Requests](query-performance-evidence/attempt413/requests.csv) ·
+[Processes](query-performance-evidence/attempt413/processes.csv) ·
+[Summary](query-performance-evidence/attempt413/summary.csv)
+
+**Allocation.** One fresh JVM per build, one thread and all 64
+shared-v3 graphs per batch. For 208,446 independently selected strings,
+the thread counter fell from 53,737,728 to 26,194,200 bytes on misses.
+Hit allocation was zero on both builds and the string digests agreed.
+The 27,543,528-byte difference applies only to that batch.
+
+**Timing.** Run a separate isolated S0 diagnostic on 64 Android, Hive,
+Kotlin and Tika JAR shards. M is main `a71c28e7f0e7`, V is v2.19.0
+`70f908cf6acf` and H is the candidate. Pre-read the sealed inventory.
+After 30 quiet AC observations, run MVH, HVM, VHM, MHV, HMV, VMH in
+fresh JDK 17 G1 processes with 4 GiB heaps. One client fully consumes
+one first response, two warmups and 40 repeats per JVM. Check all
+774 responses against bytes and the typed oracle. Compute nearest-rank
+latencies per JVM, equal-weight paired means and descriptive 95% Student
+intervals. Cap each phase's user plus system CPU and process peak RSS
+independently at +5% per pair. No parent arm isolates this increment.
+
+| Metric | Main | Stable | H |
+|:---|---:|---:|---:|
+| First response ms | 2,486.423 | 2,491.688 | 2,495.329 |
+| First CPU ms | 6,341.645 | 6,232.767 | 6,559.188 |
+| Query p50 ms | 18.118 | 18.435 | 15.422 |
+| Query p95 ms | 23.719 | 23.616 | 22.973 |
+| Process CPU ms | 17,311.755 | 17,163.926 | 17,633.810 |
+| Peak RSS MiB | 4,064.826 | 4,091.305 | 4,228.164 |
+
+**Decision.** Preserve the allocation result separately. First CPU
+rose 217.544 ms against main (interval +11.826 to +423.261) and
+326.421 ms against stable (+20.115 to +632.727). First CPU exceeded
+the cap in two and four blocks respectively, RSS in four and two.
+Across all phases 28 of 84 resource comparisons missed. All processes
+finished and responses matched. No CPU recovery or formal acceptance.
