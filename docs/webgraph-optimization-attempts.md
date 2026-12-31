@@ -31079,3 +31079,35 @@ with Attempt411 and keep these timings specific to Attempt409.
 [Requests](query-performance-evidence/attempt409/requests.csv) ·
 [Summary](query-performance-evidence/attempt409/summary.csv) ·
 [Failures](query-performance-evidence/attempt409/failures.csv)
+
+### Attempt410 — simplify point and scan string reader dispatch (2027-01-01)
+
+**Hypothesis.** A smaller `StringTable.get(int)` should improve inlining.
+Require actual improved inlining before screening, then check whether
+the third `SharedDeclaredTypeTextStats.add` invalidation disappears and
+compiler work falls. The statistics path calls a different overload.
+
+**Candidate.** Attempt409 plus separate point and scan decoders,
+cumulative patch `0c64594a372a`. Private helpers corrected an initial
+visibility error in inline code. The method shrank from 65 to 35 bytes.
+Across separate 17-response compilation traces, lower-tier inlines
+rose from zero to 20 and hot C2 inlines from five to 17.
+
+| Metric | Candidate-only screen |
+|:---|---:|
+| First response / CPU ms | 2,523.383 / 6,313.811 |
+| First / observed lifetime C2 ms | 3,473.336 / 4,915.800 |
+| Query p50 / p95 ms | 15.554 / 27.101 |
+| Process CPU ms | 17,689.880 |
+| Peak RSS MiB | 4,345.359 |
+
+**Decision.** Remove this increment. The third invalidation persisted
+1,984.910 ms into the first response. One process with 43 correct
+responses provides no paired estimate. Detekt passed, 655 tests passed
+and all 9,569 lines were covered.
+
+[Revisions](query-performance-evidence/attempt410/sources.csv) ·
+[Processes](query-performance-evidence/attempt410/processes.csv) ·
+[Requests](query-performance-evidence/attempt410/requests.csv) ·
+[Summary](query-performance-evidence/attempt410/summary.csv) ·
+[Failures](query-performance-evidence/attempt410/failures.csv)

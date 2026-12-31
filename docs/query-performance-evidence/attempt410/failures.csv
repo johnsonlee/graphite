@@ -1,0 +1,3 @@
+attempt,stage,slot,arm,outcome,disposition
+410,initial compile,,,internal inline code referenced a private implementation,corrected with private helpers before screen
+410,screen,0,H,third compiler invalidation persisted,dispatch change removed

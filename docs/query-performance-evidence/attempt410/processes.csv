@@ -1,0 +1,2 @@
+session,slot,block,arm,responses,clients,ready_ms,ready_cpu_ms,first_ms,first_cpu_ms,warmup_cpu_ms,query_cpu_ms,lifetime_cpu_ms,peak_MiB,p50_ms,p95_ms,max_ms,through_cpu_ms,first_c2_ms,observed_c2_ms
+410-screen,0,0,H,43,1,7656.437583,8959.893375,2523.38275,6313.811333333334,251.066375,1985.055250000002,17689.879999999997,4345.359375,15.55425,27.1005,41.445458,15273.71625,3473.336,4915.8
