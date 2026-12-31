@@ -58,7 +58,7 @@ jobs:
           # Only this migration uses a fixed snapshot, with the same evidence requirement.
           test "$GITHUB_REPOSITORY" = johnsonlee/graphite
           test "$PR_NUMBER" = 301
-          policy=ba6e269c9ef9c517b0b20bbf7bbcd1a6239bd846
+          policy=27775b6829374ae295d09f1bb719db6df4dde152
           git merge-base --is-ancestor "$policy" "$PR_HEAD"
         fi
         mkdir "$RUNNER_TEMP/policy"
