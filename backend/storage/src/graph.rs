@@ -1319,12 +1319,6 @@ impl Graph {
         read_call_site_scalar_strings(&self.nodedata, self.node_offset(id)?)
     }
 
-    /// Whether this generation already has a complete CallSite scalar proof.
-    /// Consulting it neither starts validation nor waits for another reader.
-    pub fn has_validated_call_site_scalars(&self) -> bool {
-        self.call_site_scalar_validity.get() == Some(&true)
-    }
-
     /// Prove the complete CallSite scalar domain before a query omits later rows.
     /// This certificate belongs to an immutable loaded graph, not its path/name.
     /// A malformed record declines the optimization, keeping the eager evaluator's
@@ -2226,10 +2220,6 @@ fn build_forward_csr(bv: &BvGraph, labels: &[u8]) -> Result<Csr, GraphError> {
     let mut buf = Vec::new();
     offsets.push(0u32);
     for node in 0..n {
-        if bv.is_empty_gamma_row(node) {
-            offsets.push(offsets[node]);
-            continue;
-        }
         bv.successors_into_with_prefix(node, &mut buf, &offsets, &targets);
         let end = csr_offset(targets.len() as u64 + buf.len() as u64)?;
         targets.extend_from_slice(&buf);

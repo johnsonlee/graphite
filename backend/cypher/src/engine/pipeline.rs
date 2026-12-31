@@ -108,21 +108,17 @@ pub fn add_provenance_id(row: &mut Row, gid: Arc<str>) {
     // The list is kept sorted by id, so a new id goes in at its sorted position,
     // in place when the row owns the list.
     if let Some(Value::List(ids)) = crate::semantics::short_get_mut(row, INTERNAL_PROVENANCE_KEY) {
-        insert_provenance_id(ids, gid);
+        let at = ids.partition_point(|x| x.as_str() < Some(&gid));
+        if ids.get(at).and_then(|x| x.as_str()) == Some(&gid) {
+            return;
+        }
+        Arc::make_mut(ids).insert(at, Value::Str(gid));
         return;
     }
     row.insert(
         INTERNAL_PROVENANCE_KEY.to_string(),
         Value::list(vec![Value::Str(gid)]),
     );
-}
-
-fn insert_provenance_id(ids: &mut Arc<Vec<Value>>, gid: Arc<str>) {
-    let at = ids.partition_point(|x| x.as_str() < Some(&gid));
-    if ids.get(at).and_then(|x| x.as_str()) == Some(&gid) {
-        return;
-    }
-    Arc::make_mut(ids).insert(at, Value::Str(gid));
 }
 
 /// Whether a row's provenance is a list of ids in strictly ascending order, or absent:

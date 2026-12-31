@@ -793,7 +793,6 @@ impl ScanPlan {
             ex.cancel.check()?;
             let plans: Vec<SourcePlan> = if batch.len() > 1
                 && !(inline && batch.iter().all(|&s| usable_index(ex.graph(s)).is_some()))
-                && !inline_sparse_contains(ex, batch, self.tests, leaves)
             {
                 batch
                     .par_iter()
@@ -1231,32 +1230,13 @@ impl<'a> CallSiteStream<'a> {
             if self.done {
                 return Ok(false);
             }
-            let mut continuation = false;
             let chunk: &[u32] = match self.slice {
                 Some(ids) => {
                     if self.offset >= ids.len() {
                         self.done = true;
                         return Ok(false);
                     }
-                    // Dense bitset hits can satisfy LIMIT from a small serial
-                    // prefix. Keep the original logical chunk boundaries for
-                    // the parallel remainder and for work accounting.
-                    let end = match self.offset {
-                        // A late malformed record must still surface on an
-                        // unverified source, even for a short LIMIT.
-                        0 if !self.indexed
-                            && !self.sp.no_prefilter
-                            && self.graph.has_validated_call_site_scalars() =>
-                        {
-                            SWEEP_PREFIX
-                        }
-                        SWEEP_PREFIX => {
-                            continuation = true;
-                            SWEEP_CHUNK
-                        }
-                        start => start + SWEEP_CHUNK,
-                    }
-                    .min(ids.len());
+                    let end = (self.offset + SWEEP_CHUNK).min(ids.len());
                     let c = &ids[self.offset..end];
                     self.offset = end;
                     c
@@ -1277,12 +1257,7 @@ impl<'a> CallSiteStream<'a> {
                     &self.merged[..]
                 }
             };
-            if continuation {
-                // The first slice already paid for this chunk.
-                ex.cancel.check_wait()?;
-            } else {
-                ex.cancel.check()?;
-            }
+            ex.cancel.check()?;
             self.hits.clear();
             self.hit_pos = 0;
             if self.indexed || self.sp.no_prefilter {
@@ -1487,8 +1462,6 @@ impl TypeStream<'_> {
 
 /// Candidates are examined in chunks this large, so a satisfied LIMIT stops the sweep.
 const SWEEP_CHUNK: usize = 65_536;
-/// One local block before handing a dense sweep to the worker pool.
-const SWEEP_PREFIX: usize = 4096;
 /// The lazy merge's first chunk; each following chunk doubles, up to `SWEEP_CHUNK`.
 const MERGE_FIRST_CHUNK: usize = 256;
 
@@ -4319,42 +4292,6 @@ fn collect_property_sets(
     }
 }
 
-// A single indexed CONTAINS test can serve several properties. When one
-// trigram per source is already small enough to skip further posting-list
-// intersections, plan locally instead of waking the pool for each batch.
-// Probe only warm tables and bound the hint itself. A miss changes
-// scheduling only: every source still runs its complete plan and checks.
-fn inline_sparse_contains(
-    ex: &Executor,
-    batch: &[SourceIdx],
-    tests: usize,
-    leaves: &[StringPredicate],
-) -> bool {
-    if tests != 1
-        || !(2..=TRIGRAM_INTERSECT_FLOOR).contains(&batch.len())
-        || !(1..=CALL_SITE_PROPS.len()).contains(&leaves.len())
-        || !leaves.iter().all(|p| {
-            p.shape == LeafShape::Text
-                && p.op == PushOp::Contains
-                && CALL_SITE_PROPS.contains(&p.prop())
-        })
-    {
-        return false;
-    }
-    let Some(trigrams) = leaves[0].trigrams.as_ref() else {
-        return false;
-    };
-    batch.iter().all(|&source| {
-        usable_index(ex.graph(source)).is_some_and(|idx| {
-            idx.trigram_table_is_ready()
-                && trigrams
-                    .iter()
-                    .take(TRIGRAM_INTERSECT_FLOOR)
-                    .any(|&t| idx.trigram_string_ids(t).len() <= TRIGRAM_INTERSECT_FLOOR)
-        })
-    })
-}
-
 // A plain indexed equality seeks at most one dictionary key. Keep these
 // short plans off the shared pool when a concurrent edge sweep occupies it.
 // Preserve the batch boundaries, cancellation checks and source-local plans.
@@ -4577,81 +4514,7 @@ mod tests {
     }
 
     #[test]
-    fn sparse_contains_uses_only_warm_source_local_indexes() {
-        let Some(dir) = std::env::var_os("GRAPHITE_INDEX_FIXTURE") else {
-            return;
-        };
-        let graph = std::sync::Arc::new(Graph::load(std::path::Path::new(&dir)).unwrap());
-        let cold = std::sync::Arc::new(Graph::load(std::path::Path::new(&dir)).unwrap());
-        let sources = ["z", "b", "a", "cold"].map(|id| super::super::Source {
-            id: id.into(),
-            graph: if id == "cold" {
-                cold.clone()
-            } else {
-                graph.clone()
-            },
-        });
-        let ex = Executor::new(sources.to_vec(), true);
-        let idx = usable_index(&graph).unwrap();
-        let name = idx
-            .property_values(3, false)
-            .unwrap()
-            .map(|(sid, _)| graph.str(sid))
-            .find(|n| {
-                n.len() >= 3
-                    && n.bytes().all(|b| b.is_ascii_alphanumeric())
-                    && graphite_storage::callsite_index::literal_trigrams(n)
-                        .unwrap()
-                        .iter()
-                        .take(TRIGRAM_INTERSECT_FLOOR)
-                        .any(|&t| {
-                            let rows = idx.trigram_string_ids(t);
-                            (1..=8).contains(&rows.len())
-                        })
-            })
-            .unwrap();
-        let PredTree::Leaf(p) = leaf("callee_name", PushOp::Contains, name) else {
-            unreachable!()
-        };
-        let preds = [p.clone()];
-        assert!(!inline_sparse_contains(&ex, &[2, 3], 1, &preds));
-        assert!(!usable_index(&cold).unwrap().trigram_table_is_ready());
-        assert!(inline_sparse_contains(&ex, &[2, 0, 1], 1, &preds));
-        assert!(!inline_sparse_contains(&ex, &[], 1, &preds));
-        let mut other = preds.clone();
-        other[0].op = PushOp::Equals;
-        assert!(!inline_sparse_contains(&ex, &[2, 0, 1], 1, &other));
-        assert!(!inline_sparse_contains(&ex, &[2, 0, 1], 2, &preds));
-        assert!(!inline_sparse_contains(
-            &ex,
-            &[2; TRIGRAM_INTERSECT_FLOOR + 1],
-            1,
-            &preds
-        ));
-        let query = format!(
-            "MATCH (n:CallSite) WHERE n.callee_name CONTAINS '{name}' RETURN n.graphId AS g, id(n) AS i"
-        );
-        let full = ex.execute(&query, None).unwrap();
-        assert!(!full.rows.is_empty());
-        let plain = ex
-            .execute(
-                &query.replace("callee_name CONTAINS", "callee_name + '' CONTAINS"),
-                None,
-            )
-            .unwrap();
-        assert_eq!(
-            ordered_test_rows(&full.rows),
-            ordered_test_rows(&plain.rows)
-        );
-        let limited = ex.execute(&format!("{query} LIMIT 2"), None).unwrap();
-        assert_eq!(
-            ordered_test_rows(&limited.rows),
-            ordered_test_rows(&full.rows[..2])
-        );
-    }
-
-    #[test]
-    fn inline_equality_requires_direct_indexed_text() {
+    fn only_direct_indexed_text_equality_plans_inline() {
         let Some(dir) = std::env::var_os("GRAPHITE_INDEX_FIXTURE") else {
             return;
         };
@@ -6096,69 +5959,6 @@ mod tests {
         assert_eq!(u32_text(0, &mut buf), "0");
         assert_eq!(u32_text(105873, &mut buf), "105873");
         assert_eq!(u32_text(u32::MAX, &mut buf), "4294967295");
-    }
-
-    #[test]
-    fn dense_sweep_stops_early_but_preserves_order_and_logical_chunk_charges() {
-        use super::super::{CancelToken, CypherError};
-        let graph = Graph::load(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../storage/fixtures/importer-graph"),
-        )
-        .unwrap();
-        assert_eq!(graph.ids_by_tag(TAG_CALL_SITE_NODE), &[3, 10]);
-        let mut callers = StringBitset::new(graph.strings().len());
-        let fields = read_call_site_strings(graph.nodedata(), graph.node_offset(3).unwrap());
-        callers.set(fields.caller_class as usize);
-        let plan = SourcePlan {
-            source: 0,
-            call_site: vec![[Some(callers), None, None, None]],
-            call_site_candidates: None,
-            call_site_exact: true,
-            no_prefilter: false,
-        };
-        let executor = |limit| {
-            Executor::new(vec![], false).with_cancel(CancelToken::child_with_limits(
-                CancelToken::new(),
-                60_000,
-                limit,
-            ))
-        };
-        // Only the first and last ids of this logical chunk have records.
-        let mut ids = vec![u32::MAX; SWEEP_CHUNK + 1];
-        ids[0] = 3;
-        ids[SWEEP_CHUNK - 1] = 10;
-        ids[SWEEP_CHUNK] = 3;
-        let stream = || {
-            let mut s = CallSiteStream::new(&graph, &plan).unwrap();
-            s.slice = Some(ids.as_slice());
-            s
-        };
-        // Never stop short of an unchecked late record.
-        let mut cold = stream();
-        assert_eq!(cold.next(&executor(1)).unwrap(), Some(3));
-        assert_eq!(cold.offset, SWEEP_CHUNK);
-        assert!(graph
-            .call_site_scalar_records_valid(|| Ok::<_, ()>(()))
-            .unwrap());
-
-        let mut s = stream();
-        let one = executor(1);
-        assert_eq!(s.next(&one).unwrap(), Some(3));
-        assert!(s.offset < SWEEP_CHUNK);
-        assert_eq!(s.next(&one).unwrap(), Some(10));
-        assert!(matches!(s.next(&one), Err(CypherError::BudgetExceeded(1))));
-
-        let mut s = stream();
-        let two = executor(2);
-        for id in [Some(3), Some(10), Some(3), None] {
-            assert_eq!(s.next(&two).unwrap(), id);
-        }
-        let mut s = stream();
-        let cancelled = executor(1);
-        assert_eq!(s.next(&cancelled).unwrap(), Some(3));
-        cancelled.cancel.cancel();
-        assert!(matches!(s.next(&cancelled), Err(CypherError::Cancelled)));
     }
 
     #[test]

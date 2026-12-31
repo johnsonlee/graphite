@@ -109,37 +109,7 @@ impl<'a> BitReader<'a> {
     }
 
     #[inline]
-    fn try_zeta3(&mut self) -> Option<u64> {
-        let byte = (self.pos >> 3) as usize;
-        let bytes = self.data.get(byte..byte + 8)?;
-        let shift = (self.pos & 7) as u32;
-        let word = u64::from_be_bytes(bytes.try_into().unwrap()) << shift;
-        let h = word.leading_zeros();
-        // The unary prefix takes h+1 bits. The payload uses 3h+2
-        // bits or one more. Only commit once both forms fit.
-        let width = 4 * (h + 1);
-        if width + shift > 64 {
-            return None;
-        }
-        let left = 1u64 << (3 * h);
-        let payload = (word << (h + 1)) >> (64 - 3 * (h + 1));
-        let short = payload >> 1;
-        if short < left {
-            self.pos += u64::from(width - 1);
-            Some(short + left - 1)
-        } else {
-            self.pos += u64::from(width);
-            Some(payload - 1)
-        }
-    }
-
-    #[inline]
     pub fn read_zeta(&mut self, k: u32) -> u64 {
-        if k == 3 {
-            if let Some(value) = self.try_zeta3() {
-                return value;
-            }
-        }
         let h = self.read_unary() as u32;
         let left = 1u64 << (h * k);
         let m = self.read_int(h * k + k - 1);
@@ -219,53 +189,6 @@ mod tests {
                 self.int(x1 - left, h * k + k - 1);
             } else {
                 self.int(x1, h * k + k);
-            }
-        }
-    }
-
-    #[test]
-    fn zeta_three_preserves_both_payload_lengths_and_the_next_bit() {
-        for alignment in 0..8 {
-            for h in 0..21 {
-                let left = 1u64 << (3 * h);
-                for plus_one in [left, 2 * left - 1, 2 * left, 2 * left + 1, 8 * left - 1] {
-                    let mut w = W::new();
-                    w.int(0xff, alignment);
-                    w.zeta(plus_one - 1, 3);
-                    let end = w.nbits as u64;
-                    w.int(0xface, 16);
-                    w.int(0, 64);
-                    let mut r = BitReader::new(&w.bytes, alignment as u64);
-                    let mut short = r.clone();
-                    if alignment + 4 * (h + 1) <= 64 {
-                        assert_eq!(short.try_zeta3(), Some(plus_one - 1));
-                        assert_eq!(short.position(), end);
-                    } else {
-                        assert_eq!(short.try_zeta3(), None);
-                        assert_eq!(short.position(), alignment as u64);
-                    }
-                    assert_eq!(r.read_zeta(3), plus_one - 1);
-                    assert_eq!(r.position(), end);
-                    assert_eq!(r.read_int(16), 0xface);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn short_buffers_and_other_zeta_parameters_keep_the_original_cursor() {
-        for k in 1..=6 {
-            for alignment in 0..8 {
-                for value in 0..128 {
-                    let mut w = W::new();
-                    w.int(0, alignment);
-                    w.zeta(value, k);
-                    let mut r = BitReader::new(&w.bytes, alignment as u64);
-                    assert_eq!(r.try_zeta3(), None);
-                    assert_eq!(r.position(), alignment as u64);
-                    assert_eq!(r.read_zeta(k), value);
-                    assert_eq!(r.position(), w.nbits as u64);
-                }
             }
         }
     }

@@ -315,20 +315,10 @@ impl StringTable {
 
     /// Binary search (strings are sorted by Java `String.compareTo`, i.e. UTF-16 order).
     pub fn index_of(&self, s: &str) -> Option<usize> {
-        // At the first difference from an ASCII key, any non-ASCII scalar
-        // sorts after it in both UTF-8 and UTF-16. Only the key needs checking.
-        // Bound that extra scan for long, potentially user-supplied literals.
-        let ascii = s.len() <= 256 && s.is_ascii();
         let (mut lo, mut hi) = (0usize, self.len());
         while lo < hi {
             let mid = (lo + hi) / 2;
-            let value = self.get(mid);
-            let order = if ascii {
-                value.cmp(s)
-            } else {
-                java_cmp(value, s)
-            };
-            match order {
+            match java_cmp(self.get(mid), s) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
                 std::cmp::Ordering::Equal => return Some(mid),
@@ -495,49 +485,6 @@ mod tests {
             identity: None,
             serialized_digest: std::sync::OnceLock::new(),
         }
-    }
-
-    #[test]
-    fn dictionary_seeks_preserve_java_order_for_mixed_keys_and_prefixes() {
-        let alphabet = [
-            "",
-            "\0",
-            "A",
-            "a",
-            "\u{7f}",
-            "é",
-            "中",
-            "\u{d7ff}",
-            "\u{10000}",
-            "😀",
-            "\u{e000}",
-            "\u{ffff}",
-        ];
-        let mut keys = Vec::new();
-        for a in alphabet {
-            for b in alphabet {
-                keys.push(format!("{a}{b}"));
-            }
-        }
-        for n in [255, 256, 257, 4096] {
-            for suffix in alphabet {
-                keys.push(format!("{}{suffix}", "x".repeat(n)));
-            }
-        }
-        keys.sort_by_cached_key(|s| s.encode_utf16().collect::<Vec<_>>());
-        keys.dedup();
-        for stride in 1..=4 {
-            let selected: Vec<_> = keys.iter().step_by(stride).map(String::as_str).collect();
-            let dictionary = table(&selected);
-            for key in &keys {
-                assert_eq!(
-                    dictionary.index_of(key),
-                    selected.iter().position(|s| s == key),
-                    "{key:?}"
-                );
-            }
-        }
-        assert_eq!(table(&[]).index_of("x"), None);
     }
 
     #[test]

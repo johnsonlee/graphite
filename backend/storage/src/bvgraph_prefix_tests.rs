@@ -241,27 +241,3 @@ fn malformed_references_and_truncated_stream_keep_inherited_behavior() {
     truncated.successors_into_with_prefix(0, &mut out, &[0], &[]);
     assert!(out.is_empty());
 }
-
-#[test]
-fn empty_gamma_rows_require_the_actual_degree_bit() {
-    let mut rows = vec![vec![G(0)]; 17];
-    rows.push(vec![G(1), G(0)]);
-    rows.extend(vec![vec![G(0)]; 13]);
-    let mut graph = encoded(0, 0, &rows);
-    for node in 0..rows.len() {
-        assert_eq!(graph.is_empty_gamma_row(node), node != 17);
-        assert_eq!(
-            graph.successors(node),
-            if node == 17 { vec![17] } else { vec![] }
-        );
-    }
-    // A short offset interval alone must never hide a nonempty row.
-    graph.offsets[18] = graph.offsets[17] + 1;
-    assert!(!graph.is_empty_gamma_row(17));
-    assert_eq!(graph.successors(17), vec![17]);
-    graph.offsets[0] = graph.graph.len() as u64 * 8;
-    assert!(!graph.is_empty_gamma_row(0));
-    // Other encodings can start with a one and still have successors.
-    graph.props.outdegree_code = Code::Nibble;
-    assert!(!graph.is_empty_gamma_row(1));
-}
