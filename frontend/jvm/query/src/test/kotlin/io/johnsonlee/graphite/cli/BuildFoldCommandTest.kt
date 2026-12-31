@@ -59,7 +59,7 @@ class BuildFoldCommandTest {
         assertEquals(0, result, "fixture compiles")
     }
 
-    private fun run(vararg arguments: String): Triple<String, String, Int> {
+    private fun run(vararg arguments: String, input: Path = classes): Triple<String, String, Int> {
         val out = ByteArrayOutputStream()
         val err = ByteArrayOutputStream()
         val previousOut = System.out
@@ -67,12 +67,23 @@ class BuildFoldCommandTest {
         System.setOut(PrintStream(out))
         System.setErr(PrintStream(err))
         val code = try {
-            CommandLine(BuildCommand()).execute(classes.toString(), "-o", output.toString(), "--include", "sample.gate", *arguments)
+            CommandLine(BuildCommand()).execute(input.toString(), "-o", output.toString(), "--include", "sample.gate", *arguments)
         } finally {
             System.setOut(previousOut)
             System.setErr(previousErr)
         }
         return Triple(out.toString(), err.toString(), code)
+    }
+
+    @Test
+    fun `APK mapping cannot bypass the field preservation check`() {
+        val apk = Files.write(root.resolve("app.apk"), byteArrayOf(1))
+        val mapping = Files.writeString(root.resolve("mapping.txt"), "sample.App -> a:\n")
+        assertRebuildRefused(output, true) {
+            val (_, err, code) = run("--mapping", mapping.toString(), input = apk)
+            assertFalse(err.contains("Loading bytecode"))
+            err to code
+        }
     }
 
     @Test
