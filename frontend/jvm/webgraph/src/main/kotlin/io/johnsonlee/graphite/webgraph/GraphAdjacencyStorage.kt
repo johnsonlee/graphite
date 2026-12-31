@@ -5,6 +5,7 @@ import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.MmapGraph
 import it.unimi.dsi.webgraph.ImmutableGraph
+import it.unimi.dsi.webgraph.LazyIntIterators
 import java.nio.file.Path
 import java.util.Arrays
 
@@ -85,11 +86,22 @@ internal fun buildForwardGraphData(
     return GraphStore.PrecomputedAdjacency(numNodes, targets, offsets) to labels
 }
 
+/**
+ * BVGraph shares a mutable bit stream and cached degree/pointer across random reads. Finish decoding under
+ * one monitor and give lazy edge consumers their own exact slice. Never hold the monitor across a yield.
+ */
+internal fun ImmutableGraph.snapshotSuccessors(node: Int): IntArray = synchronized(this) {
+    val result = IntArray(outdegree(node))
+    check(LazyIntIterators.unwrap(successors(node), result) == result.size) { "Incomplete adjacency for node $node" }
+    result
+}
+
 /** Build backward adjacency from forward BVGraph; [identity] is the manifest digest the graph was loaded with. */
 internal fun loadBackwardGraph(dir: Path, forward: ImmutableGraph, identity: String?): ImmutableGraph =
     loadPersistedBackwardGraph(dir, identity)
         ?: run {
-            val backward = buildBackwardGraphFromForward(forward)
+            // Transposition scans every node twice. Give it an independent BVGraph cursor.
+            val backward = buildBackwardGraphFromForward(forward.copy())
             persistAndLoadBackwardGraph(dir, backward, identity) ?: compressAndLoadTransientBackwardGraph(backward) ?: backward
         }
 

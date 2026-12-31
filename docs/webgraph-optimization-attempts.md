@@ -30718,3 +30718,47 @@ skip. Both coverage gates reached 100% and both Detekt tasks passed.
 This check gives no loading, construction, repeated-query p50/p95
 or resource acceptance. The original CPU and RSS misses remain in
 the record pending new matched measurement.
+
+### Attempt396 — give each compressed adjacency read its own result (2026-12-31)
+
+**Failure.** The Attempt395 matched JVM Explore series stopped during
+the first main e5ac88c0 arm on 64 stable graphs. Of 59 complete
+responses, three returned HTTP 200 with wrong relationship targets.
+The oracle enumerated the forward graph sequentially, with the raw
+label stream, parallel records and type-index order. It did not use
+random access or the new label offsets. A directed four-client
+reproduction failed on both 1ce69508 and v2.19.0. On each, three
+requests returned 400 and the other returned incorrect rows. Preserve
+all bodies. The aborted run supports no latency or resource conclusion.
+
+**Mechanism.** WebGraph 3.6.12 uses a shared outdegree bit stream
+and caches the node, degree and successor pointer on BVGraph.
+Two random reads can mix a degree and pointer from different nodes.
+Decode the entire list into an owned array inside one monitor on the
+specific adjacency instance. Release it before lazy edge expansion or
+any access to the other direction. Both readers also use this snapshot
+for the forward position search on reverse reads. A first transpose
+build scans a separate BVGraph copy with its own cursor, outside the
+reader monitor. No lock across a yield, global lock or per-thread
+reference retaining a graph.
+
+**Independent verification.** Both eager and mapped four-reader
+regressions first threw indexing exceptions. With the fix, concurrent
+same-node and different-node reads, interleaved sequences, exact edges
+in both directions and a reused scratch array passed. All 96
+four-client HTTP responses across 64 v3 and 64 v4 graphs matched
+the independent oracle, including each of the 2,048 grouped and
+flattened rows per response. A separate four-reader check on a private
+copy of all 64 current graphs selected boundary, middle and parallel
+arcs directly from the forward iterator. All incoming and outgoing
+endpoints, encoded labels, multiplicities and order agreed, covering
+260,221 incident edges per mode including parallel edges on all 64.
+The 4 GiB process shut down cleanly.
+
+**Decision.** Retain for correctness. Seventy additional full HTTP
+responses across both formats passed mixed queries and the earlier
+four-client heap case. Webgraph and query passed 710 tests with one
+platform skip. Both Detekt and both 100% coverage gates passed.
+The affected loading, construction and repeated-query latency and
+resource comparisons still require fresh matched measurement.
+Failed controls cannot supply a valid pressure baseline.

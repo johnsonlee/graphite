@@ -13,10 +13,9 @@ internal fun MappedGraphContext.edgeCount(): Long = edgeCount
 internal fun MappedGraphContext.outgoing(id: NodeId): Sequence<Edge> {
     val nodeIdx = id.value
     if (nodeIdx >= forward.numNodes()) return emptySequence()
-    val succs = forward.successorArray(nodeIdx)
-    val outdeg = forward.outdegree(nodeIdx)
+    val succs = forward.snapshotSuccessors(nodeIdx)
     val labelStart = cumulativeOutdeg[nodeIdx]
-    return (0 until outdeg).asSequence().flatMap { i ->
+    return succs.indices.asSequence().flatMap { i ->
         val to = succs[i]
         val label = forwardLabels[labelStart + i].toInt() and BYTE_MASK
         val comparison = comparisonForEdge(label, nodeIdx, to, nodeDataVersion, comparisonLookup)
@@ -28,9 +27,8 @@ internal fun MappedGraphContext.incoming(id: NodeId): Sequence<Edge> {
     val nodeIdx = id.value
     val backwardGraph = backward.value
     if (nodeIdx >= backwardGraph.numNodes()) return emptySequence()
-    val preds = backwardGraph.successorArray(nodeIdx)
-    val indeg = backwardGraph.outdegree(nodeIdx)
-    return (0 until indeg).asSequence().flatMap { i ->
+    val preds = backwardGraph.snapshotSuccessors(nodeIdx)
+    return preds.indices.asSequence().flatMap { i ->
         val from = preds[i]
         val index = forwardIndex(from, nodeIdx)
         val label = forwardLabels[index].toInt() and BYTE_MASK
@@ -45,7 +43,7 @@ internal fun MappedGraphContext.lookupForwardLabel(from: Int, to: Int): Int {
 }
 
 private fun MappedGraphContext.forwardIndex(from: Int, to: Int): Int {
-    val pos = java.util.Arrays.binarySearch(forward.successorArray(from), 0, forward.outdegree(from), to)
+    val pos = java.util.Arrays.binarySearch(forward.snapshotSuccessors(from), to)
     return if (pos >= 0) cumulativeOutdeg[from] + pos else -1
 }
 
