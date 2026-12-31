@@ -31456,3 +31456,55 @@ Stable also had one RSS miss of +467.969 MiB (+12.081%). Launch through
 first response rose 183.209 and 14.127 ms respectively. There were 21
 misses across 84 resource pairs. No incremental parent arm, host cause
 or formal recovery established.
+
+### Attempt419 — check the three declaration changes together (2027-01-01)
+
+**Hypothesis.** Test whether the allocation reduction in Attempt413,
+bitmap removal in Attempt417 and offset reuse in Attempt418 combine
+to reduce first-response CPU. Require a negative paired mean, at least
+six declines in eight blocks, lower means in both orders and no increase
+in mean CPU through the first response or over the full process.
+Each CPU phase and peak RSS must independently stay within +5% per pair.
+
+**Candidate.** P is Attempt412 on `153dbf058075` with patch
+`143828584e91` and runtime `9ac82b8706f7`. C adds exactly those three
+changes, cumulative patch `3cff657d606b`, runtime `5fae2028b90d`.
+All 21 checked edge and serializer classes matched. Detekt, 93 focused
+and 660 module tests passed with 9,580 of 9,580 lines covered. All
+254,144 summary words and 17 functional responses matched.
+
+[Hashes](query-performance-evidence/attempt419/sources.csv) ·
+[Requests](query-performance-evidence/attempt419/requests.csv) ·
+[Processes](query-performance-evidence/attempt419/processes.csv) ·
+[Summary](query-performance-evidence/attempt419/summary.csv)
+
+**Method.** One independent series in PC, CP, CP, PC, CP, PC, PC, CP
+order on 64 shared-v3 Android, Hive, Kotlin and Tika JAR shards.
+Pre-read the same 1,472 verified files per process. Use 16 fresh JDK
+17 G1 JVMs with 4 GiB heaps, one client, one first response, two
+warmups and 40 fully consumed S0 repeats. Use within-process nearest
+ranks and equal-weight paired means with descriptive 95% Student
+intervals. All 688 responses matched bytes and the typed oracle.
+All 16 JVMs exited successfully. Keep all host activity and samples.
+
+| Metric | P | C | C minus P | Pairs over +5% |
+|:---|---:|---:|---:|---:|
+| First response ms | 2,553.902 | 2,510.801 | −43.101 | — |
+| Ready CPU ms | 8,947.623 | 9,046.558 | +98.934 | 2 |
+| First CPU ms | 6,131.557 | 6,153.849 | +22.292 | 2 |
+| CPU through first ms | 15,079.635 | 15,201.166 | +121.531 | 0 |
+| Warmup CPU ms | 189.586 | 194.399 | +4.813 | 4 |
+| Query p50 ms | 15.568 | 15.713 | +0.145 | — |
+| Query p95 ms | 21.256 | 21.175 | −0.082 | — |
+| Query CPU ms | 1,709.957 | 1,843.335 | +133.377 | 5 |
+| Process CPU ms | 17,150.539 | 17,388.970 | +238.431 | 0 |
+| Peak RSS MiB | 4,072.998 | 4,128.166 | +55.168 | 2 |
+
+**Decision.** Reject the combination and restore P. Preserve the
+individual findings. First CPU declined in three of eight pairs.
+The paired mean rose 22.292 ms (interval −265.718 to +310.302).
+PC averaged −128.205 ms and CP +172.789 ms. All 14 metric intervals
+include zero. There were 15 misses across 56 resource comparisons.
+The parent comparison cannot identify a specific constituent or
+replace fresh interleaved main and stable measurements. No formal
+acceptance for any of these isolated S0 diagnostics.
