@@ -28,7 +28,13 @@ Pick whichever is available, in this order:
    `graphite build app.jar -o app.graphite --include com.example`
    (`--include`/`--exclude` take package prefixes; `--include-libs` adds
    `WEB-INF/lib`/`BOOT-INF/lib` jars or Android platform classes; APKs need
-   `--android-sdk` or `ANDROID_HOME`). Then either query with the CLI or
+   `--android-sdk` or `ANDROID_HOME`). For an obfuscated APK, use the R8 or
+   ProGuard mapping from that exact build, for example
+   `graphite build app-release.apk --mapping mapping.txt --include com.example -o app.graphite`.
+   Package filters, `--fold` rules and queries use the original names stored in the
+   graph. Unmapped names and surviving method prototypes follow the DEX. The
+   mapping cannot recover removed or inlined code.
+   Then either query with the CLI or
    `graphite serve --id app app.graphite --port 8080` for HTTP + MCP at `/mcp`.
    Large inputs (for example `android-all`) need a larger heap; set it through
    `JAVA_OPTS`, e.g. `JAVA_OPTS=-Xmx16g graphite build ...`.
