@@ -30402,3 +30402,50 @@ improved on main in both orders and had no consistent penalty against
 the parent. Retain every adverse observation. The evidence supports
 the loading, live deep and memory gains, without establishing uniform
 query improvements. No benchmark, power, heap or gate changes.
+
+### Attempt385 — recognize empty gamma rows during forward CSR construction (2026-12-31)
+
+**Hypothesis.** The shared legacy corpus has 679,584,038 rows for
+21,081,153 arcs. Attempt374's bit walk counted 665,540,440 empty rows.
+On parent cb79fcddb the last common-format ready CPU pair exceeded
+main by 6.78%. Check the actual first bit of a gamma degree before
+calling the successor decoder. A one proves zero. Append the same
+checked CSR offset for that row. All other rows and other encodings
+go through the existing decoder. No inference from adjacent offsets.
+
+**Verification.** Parent cb79fcddb plus patch SHA-256 1ddd0525bcbb,
+locked release 15e6768c4a24. The regression covers byte boundaries,
+a false offset interval, a missing bit and a non-gamma encoding.
+The 18 prefix and CSR checks and all 249 storage tests passed, as
+did strict storage Clippy. Both 73-case smokes and both full screens
+matched the parent's complete typed oracles. All 9,344 response
+records, hashes and lengths checked. No missing or failed response.
+
+**Screening only.** M3 Max on AC, trusted e5ac88c02 controller,
+one fresh candidate arm each on the 64 Android, Tika, Hive and
+Kotlin shards in shared v3 and plain JVM v4 resave form. File pre-read,
+four clients, all 64 graphs per request, nearest ranks per case from
+20 pressure and 40 isolated responses after first use and two warmups.
+A macOS security task was active. These observations cannot establish
+paired recovery. No baseline was run during screening.
+
+| Metric | v3 | Plain v4 |
+|---|---:|---:|
+| Ready ms | 5766.419 | 1514.515 |
+| Ready CPU s | 11.871 | 3.512 |
+| Load lifetime CPU s | 11.901 | 3.522 |
+| Load peak MiB | 3812.719 | 1194.219 |
+| Through first use ms | 6079.651 | 1742.498 |
+| First pass CPU s | 0.899 | 0.746 |
+| Warmup CPU s | 0.309 | 0.364 |
+| Pressure CPU s | 3.361 | 3.289 |
+| Pressure wall ms | 845.310 | 850.406 |
+| Group count pressure p50/p95 ms | 26.040 / 27.089 | 25.198 / 26.425 |
+| Query lifetime CPU s | 23.719 | 15.345 |
+| Query peak MiB | 4997.625 | 2071.109 |
+
+**Decision.** Keep for cumulative verification. The v3 result is below
+all six prior parent ready times and CPU totals. Those earlier blocks
+are context only. The independent warmup CPU and Linux construction
+RSS findings remain open. Require fresh interleaved comparisons with
+main and the latest stable release on supported inputs before sign-off.
