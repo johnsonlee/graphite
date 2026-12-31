@@ -5,6 +5,7 @@ import io.johnsonlee.graphite.bytecode.ProguardMapping
 import java.nio.file.Path
 import java.util.Optional
 import java.util.stream.Stream
+import org.jf.dexlib2.iface.ClassDef
 import org.jf.dexlib2.rewriter.DexRewriter
 import sootup.apk.frontend.Util.DexUtil
 import sootup.apk.frontend.dexpler.DexFileProvider
@@ -33,15 +34,16 @@ internal class MappedApkLocation(
     init {
         // Follow ApkAnalysisInputLocation and DexLibWrapper's multidex order (last definition wins).
         DexUtil.setAndroidVersionInfo(version)
-        val rewriter = DexRewriter(MappedDexRewriter(mapping)).classDefRewriter
-        val rawTypes = HashMap<String, String>()
+        // DEX references are rewritten lazily, after every class in every DEX has been indexed.
+        val rawClasses = HashMap<String, ClassDef>()
+        val rewriter = DexRewriter(MappedDexRewriter(mapping, rawClasses)).classDefRewriter
         for (dex in DexFileProvider.getInstance().getDexFromSource(path.toFile(), version.api_version)) {
             for (raw in dex.base.dexFile.classes) {
                 val definition = rewriter.rewrite(raw)
                 val name = DexUtil.dottedClassName(definition.type)
-                val previous = rawTypes.put(name, raw.type)
-                require(previous == null || previous == raw.type) {
-                    "--mapping would merge DEX classes $previous and ${raw.type} into $name"
+                val previous = rawClasses.put(raw.type, raw)
+                require(previous != null || name !in definitions) {
+                    "--mapping would merge distinct DEX classes into $name"
                 }
                 definitions[name] = ClassInformation(dex.base, definition)
             }

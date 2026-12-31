@@ -1,11 +1,16 @@
 package io.johnsonlee.graphite.sootup
 
 import io.johnsonlee.graphite.bytecode.ProguardMapping
+import io.johnsonlee.graphite.graph.MemberTypeKey
+import java.util.concurrent.ConcurrentHashMap
 import org.jf.dexlib2.Opcode
 import org.jf.dexlib2.ReferenceType
 import org.jf.dexlib2.base.reference.BaseFieldReference
 import org.jf.dexlib2.base.reference.BaseMethodReference
 import org.jf.dexlib2.dexbacked.instruction.DexBackedInstruction35c
+import org.jf.dexlib2.iface.ClassDef
+import org.jf.dexlib2.iface.Field
+import org.jf.dexlib2.iface.Method
 import org.jf.dexlib2.iface.debug.DebugItem
 import org.jf.dexlib2.iface.instruction.DualReferenceInstruction
 import org.jf.dexlib2.iface.instruction.Instruction
@@ -21,7 +26,12 @@ import org.jf.dexlib2.rewriter.Rewriters
 import org.jf.dexlib2.rewriter.TypeRewriter
 
 /** Declarations and instructions share the same reference rewriters. Look up each name with its original DEX key. */
-internal class MappedDexRewriter(private val mapping: ProguardMapping) : RewriterModule() {
+internal class MappedDexRewriter(
+    private val mapping: ProguardMapping,
+    private val rawClasses: Map<String, ClassDef>
+) : RewriterModule() {
+    private val inheritedNames = ConcurrentHashMap<MemberTypeKey, String>()
+
     override fun getTypeRewriter(rewriters: Rewriters): Rewriter<String> = object : TypeRewriter() {
         override fun rewriteUnwrappedType(type: String): String = if (type.startsWith('L')) mapping.originalType(type) else type
     }
@@ -30,7 +40,7 @@ internal class MappedDexRewriter(private val mapping: ProguardMapping) : Rewrite
         object : BaseFieldReference() {
             override fun getDefiningClass(): String = rewriters.typeRewriter.rewrite(field.definingClass)
             override fun getType(): String = rewriters.typeRewriter.rewrite(field.type)
-            override fun getName(): String = mapping.originalMember(field.definingClass, field.name, field.type)
+            override fun getName(): String = memberName(field.definingClass, field.name, field.type, field is Field)
         }
     }
 
@@ -39,12 +49,43 @@ internal class MappedDexRewriter(private val mapping: ProguardMapping) : Rewrite
             override fun getDefiningClass(): String = rewriters.typeRewriter.rewrite(method.definingClass)
             override fun getReturnType(): String = rewriters.typeRewriter.rewrite(method.returnType)
             override fun getParameterTypes(): List<String> = method.parameterTypes.map { rewriters.typeRewriter.rewrite(it.toString()) }
-            override fun getName(): String {
-                val descriptor = method.parameterTypes.joinToString("", "(", ")${method.returnType}")
-                return mapping.originalMember(method.definingClass, method.name, descriptor)
-            }
+            override fun getName(): String = memberName(method.definingClass, method.name, method.descriptor(), method is Method)
         }
     }
+
+    private fun memberName(owner: String, name: String, descriptor: String, declaration: Boolean): String {
+        val original = mapping.originalMember(owner, name, descriptor)
+        if (declaration || original != name || owner !in rawClasses) return original
+        return inheritedNames.computeIfAbsent(MemberTypeKey(owner, name, descriptor), ::inheritedName)
+    }
+
+    // An instruction can spell Child.b even though only Base declares b. Resolve the name
+    // before rewriting the hierarchy, retaining the instruction owner for Graphite's normal
+    // method, static field and instance field resolution. An unmapped declaration hides its parents.
+    private fun inheritedName(key: MemberTypeKey): String {
+        val method = key.descriptor.startsWith('(')
+        val visited = HashSet<String>()
+        val pending = ArrayDeque<String>()
+        pending.add(key.owner)
+        while (pending.isNotEmpty()) {
+            val owner = pending.removeFirst()
+            val type = rawClasses[owner]
+            if (type == null || !visited.add(owner)) continue
+            val declares = if (method) {
+                type.methods.any { it.name == key.name && it.descriptor() == key.descriptor }
+            } else {
+                type.fields.any { it.name == key.name && it.type == key.descriptor }
+            }
+            if (declares) return mapping.originalMember(owner, key.name, key.descriptor)
+            // Methods search superclasses first. Fields search direct superinterfaces
+            // recursively in declaration order before the superclass.
+            type.superclass?.let(pending::addFirst)
+            if (method) pending.addAll(type.interfaces) else type.interfaces.asReversed().forEach(pending::addFirst)
+        }
+        return key.name
+    }
+
+    private fun MethodReference.descriptor(): String = parameterTypes.joinToString("", "(", ")$returnType")
 
     override fun getDebugItemRewriter(rewriters: Rewriters): Rewriter<DebugItem> {
         // SootUp's DexBody only recognizes the immutable local-variable debug items.

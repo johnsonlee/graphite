@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.sootup
 
+import io.johnsonlee.graphite.bytecode.ProguardMapping
 import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.ClassConstant
 import io.johnsonlee.graphite.core.DataFlowEdge
@@ -17,9 +18,24 @@ import io.johnsonlee.graphite.graph.nodes
 import io.johnsonlee.graphite.graph.outgoing
 import io.johnsonlee.graphite.input.LoaderConfig
 import io.johnsonlee.graphite.sootup.testfixture.minimalAndroidSdk
+import org.jf.dexlib2.AccessFlags
 import org.jf.dexlib2.DexFileFactory
+import org.jf.dexlib2.Opcode
 import org.jf.dexlib2.Opcodes
+import org.jf.dexlib2.iface.instruction.Instruction
+import org.jf.dexlib2.immutable.ImmutableClassDef
 import org.jf.dexlib2.immutable.ImmutableDexFile
+import org.jf.dexlib2.immutable.ImmutableField
+import org.jf.dexlib2.immutable.ImmutableMethod
+import org.jf.dexlib2.immutable.ImmutableMethodImplementation
+import org.jf.dexlib2.immutable.instruction.ImmutableInstruction11n
+import org.jf.dexlib2.immutable.instruction.ImmutableInstruction11x
+import org.jf.dexlib2.immutable.instruction.ImmutableInstruction21c
+import org.jf.dexlib2.immutable.instruction.ImmutableInstruction22c
+import org.jf.dexlib2.immutable.instruction.ImmutableInstruction35c
+import org.jf.dexlib2.immutable.reference.ImmutableFieldReference
+import org.jf.dexlib2.immutable.reference.ImmutableMethodReference
+import org.jf.dexlib2.rewriter.DexRewriter
 import org.jf.dexlib2.writer.io.MemoryDataStore
 import org.jf.dexlib2.writer.pool.DexPool
 import java.nio.file.Files
@@ -56,6 +72,20 @@ class ApkMappingTest {
     private fun withApk(config: LoaderConfig, input: Path = apk, verify: (Graph) -> Unit) {
         val graph = JavaProjectLoader(config, useMmapBuilder = false).load(input)
         (graph.resources as? AutoCloseable).use { verify(graph) }
+    }
+
+    private fun writeApk(file: String, vararg entries: Pair<String, ImmutableDexFile>): Path {
+        val path = sdk.resolve(file)
+        ZipOutputStream(Files.newOutputStream(path)).use { output ->
+            for ((name, dex) in entries) {
+                val store = MemoryDataStore()
+                DexPool.writeTo(store, dex)
+                output.putNextEntry(ZipEntry(name))
+                output.write(store.data)
+                output.closeEntry()
+            }
+        }
+        return path
     }
 
     @Test
@@ -124,16 +154,11 @@ class ApkMappingTest {
         val source = DexFileFactory.loadDexFile(apk.toFile(), Opcodes.getDefault())
         val (secondary, primary) = source.classes.partition { it.type == workerType }
         assertEquals(workerType, secondary.single().type)
-        val multi = sdk.resolve("multidex.apk")
-        ZipOutputStream(Files.newOutputStream(multi)).use { output ->
-            for ((name, classes) in listOf("classes.dex" to primary, "classes2.dex" to secondary)) {
-                val store = MemoryDataStore()
-                DexPool.writeTo(store, ImmutableDexFile(source.opcodes, classes))
-                output.putNextEntry(ZipEntry(name))
-                output.write(store.data)
-                output.closeEntry()
-            }
-        }
+        val multi = writeApk(
+            "multidex.apk",
+            "classes.dex" to ImmutableDexFile(source.opcodes, primary),
+            "classes2.dex" to ImmutableDexFile(source.opcodes, secondary)
+        )
         Files.writeString(mapping, """
             $original -> $dexClass:
                 java.lang.String launch(java.lang.String) -> virtualCall
@@ -151,6 +176,100 @@ class ApkMappingTest {
             assertEquals("$original.describe(Ljava/lang/String;I)Ljava/lang/String;", describe.identity)
             assertEquals(AnalysisStatus.ANALYZED, graph.analysisStatus(describe))
         }
+    }
+
+    @Test
+    fun `DEX references through a child resolve the mapped parent method and inherited fields`() {
+        val parent = "Lx/a;"
+        val child = "Lx/b;"
+        val access = AccessFlags.PUBLIC.value
+        fun method(owner: String, name: String, vararg instructions: Instruction) = ImmutableMethod(
+            owner, name, emptyList(), "I", access, emptySet(), emptySet(),
+            ImmutableMethodImplementation(2, instructions.asList(), emptyList(), emptyList())
+        )
+        val field = ImmutableField(parent, "a", "I", access or AccessFlags.STATIC.value, null, emptySet(), emptySet())
+        val instance = ImmutableField(parent, "b", "I", access, null, emptySet(), emptySet())
+        val compute = method(parent, "a", ImmutableInstruction11n(Opcode.CONST_4, 0, 1), ImmutableInstruction11x(Opcode.RETURN, 0))
+        val base = ImmutableClassDef(
+            parent, access, "Ljava/lang/Object;", emptyList(), null, emptySet(), listOf(field, instance), listOf(compute)
+        )
+
+        // All references name the child even though the members are declared only by its parent.
+        val inherited = ImmutableMethodReference(child, "a", emptyList(), "I")
+        val slot = ImmutableFieldReference(child, "a", "I")
+        val value = ImmutableFieldReference(child, "b", "I")
+        val run = method(
+            child, "run",
+            ImmutableInstruction35c(Opcode.INVOKE_VIRTUAL, 1, 1, 0, 0, 0, 0, inherited),
+            ImmutableInstruction11x(Opcode.MOVE_RESULT, 0),
+            ImmutableInstruction22c(Opcode.IPUT, 0, 1, value),
+            ImmutableInstruction22c(Opcode.IGET, 0, 1, value),
+            ImmutableInstruction21c(Opcode.SPUT, 0, slot),
+            ImmutableInstruction21c(Opcode.SGET, 0, slot),
+            ImmutableInstruction11x(Opcode.RETURN, 0)
+        )
+        val derived = ImmutableClassDef(child, access, parent, emptyList(), null, emptySet(), emptyList(), listOf(run))
+        val input = writeApk("inherited.apk", "classes.dex" to ImmutableDexFile(Opcodes.getDefault(), listOf(base, derived)))
+        Files.writeString(mapping, """
+            sample.release.Parent -> x.a:
+                int count -> a
+                int value -> b
+                int compute() -> a
+            sample.release.Child -> x.b:
+        """.trimIndent())
+
+        withApk(mappedConfig(), input) { graph ->
+            val call = graph.nodes<CallSiteNode>().single()
+            assertEquals("sample.release.Child.run()I", call.caller.identity)
+            assertEquals("sample.release.Parent.compute()I", call.callee.identity)
+            assertEquals(AnalysisStatus.ANALYZED, graph.analysisStatus(call.callee))
+            val fields = graph.nodes<FieldNode>().toList()
+            val count = fields.single { it.isStatic }
+            assertEquals(FieldDescriptor(TypeDescriptor("sample.release.Parent"), "count", TypeDescriptor("int")), count.descriptor)
+            val alias = fields.single { it.descriptor.declaringClass.className == "sample.release.Child" }
+            assertEquals(FieldDescriptor(TypeDescriptor("sample.release.Child"), "value", TypeDescriptor("int")), alias.descriptor)
+            assertFalse(alias.isStatic)
+            val declared = graph.declaredTypes().fields
+            val key = MemberTypeKey("sample.release.Parent", "value", "I")
+            assertEquals(declared.getValue(key), declared.getValue(key.copy(owner = "sample.release.Child")))
+            for (node in listOf(count, alias)) {
+                assertTrue(graph.incoming<DataFlowEdge>(node.id).any { it.kind == DataFlowKind.FIELD_STORE })
+                assertTrue(graph.outgoing<DataFlowEdge>(node.id).any { it.kind == DataFlowKind.FIELD_LOAD })
+            }
+        }
+    }
+
+    @Test
+    fun `raw interface lookup respects unmapped overrides and hidden fields`() {
+        val publicAccess = AccessFlags.PUBLIC.value
+        val abstractAccess = publicAccess or AccessFlags.ABSTRACT.value
+        val constant = publicAccess or AccessFlags.FINAL.value or AccessFlags.STATIC.value
+        fun owner(type: String, flags: Int, interfaces: List<String>, declares: Boolean): ImmutableClassDef =
+            ImmutableClassDef(
+                type, flags, "Ljava/lang/Object;", interfaces, null, emptySet(),
+                if (declares) listOf(ImmutableField(type, "x", "I", constant, null, emptySet(), emptySet())) else emptyList(),
+                if (declares) {
+                    listOf(ImmutableMethod(type, "b", emptyList(), "V", abstractAccess, emptySet(), emptySet(), null))
+                } else {
+                    emptyList()
+                }
+            )
+        val contract = owner("Li;", abstractAccess or AccessFlags.INTERFACE.value, emptyList(), true)
+        val child = owner("Lc;", abstractAccess, listOf(contract.type), false)
+        val shadow = owner("Ls;", abstractAccess, listOf(contract.type), true)
+        Files.writeString(mapping, """
+            sample.Contract -> i:
+                int SIZE -> x
+                void run() -> b
+        """.trimIndent())
+        val classes = listOf(contract, child, shadow).associateBy { it.type }
+        val rewriter = DexRewriter(MappedDexRewriter(ProguardMapping.read(mapping), classes))
+        fun method(type: String) = rewriter.methodReferenceRewriter.rewrite(ImmutableMethodReference(type, "b", emptyList(), "V"))
+        fun field(type: String) = rewriter.fieldReferenceRewriter.rewrite(ImmutableFieldReference(type, "x", "I"))
+        assertEquals("run", method(child.type).name)
+        assertEquals("SIZE", field(child.type).name)
+        assertEquals("b", method(shadow.type).name)
+        assertEquals("x", field(shadow.type).name)
     }
 
     @Test
