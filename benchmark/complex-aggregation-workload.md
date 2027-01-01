@@ -1,12 +1,12 @@
-# Complex aggregation candidate workload
+# Complex aggregation workload
 
-This candidate workload adapts the **query shapes** of analytical graph workloads to Graphite's code graphs. Its target is the P95 latency of slow queries and complex aggregations under representative multi-graph load, especially the production observation of tens-of-seconds P95 with 50+ graphs. It is not a verbatim LDBC implementation, an official LDBC result, or a reproduction of that production incident.
+This workload adapts the **query shapes** of analytical graph workloads to Graphite's code graphs. Its target is the P95 latency of slow queries and complex aggregations under representative multi-graph load, especially the production observation of tens-of-seconds P95 with 50+ graphs. It is not a verbatim LDBC implementation, an official LDBC result, or a reproduction of that production incident.
 
 The inspiration is [LDBC SNB BI](https://ldbcouncil.org/benchmarks/snb/bi/), which stresses aggregation and joins over large portions of a graph; its [public Cypher implementation](https://github.com/ldbc/ldbc_snb_bi) is a reference for workload design. The six queries here are original adaptations to CallSite properties and physical DATAFLOW edges, not translations with an asserted one-to-one mapping to numbered LDBC queries.
 
 ## Status and execution boundary
 
-[`complex_aggregation_queries.json`](complex_aggregation_queries.json) is a separate candidate catalog, **not yet part of the trusted 73-case controller or its acceptance claims**. Entries contain `id`, `query`, `shape`, and `purpose`. Keeping this stage separate avoids turning uncharacterized analytical queries into an unbounded CI critical path. The existing catalog and historical measurements remain unchanged.
+[Formal local query evidence](README.md#local-baseline-cache) requires all six entries in [`complex_aggregation_queries.json`](complex_aggregation_queries.json) on the same 64 graphs as regression. Each entry contains `id`, `query`, `shape`, and `purpose`. The hosted CI catalog remains at 73 cases. Its results alone cannot cover complex queries.
 
 All six queries put `LIMIT 100` only on final ordered output. None truncates the input or intermediate rows before the essential aggregate, join, or DISTINCT. This bounds transport volume, not computation. A query's shape does not establish that it is slow on a particular dataset: actual degree, cardinality, skew, overlap and concurrent interference determine its cost.
 
@@ -49,15 +49,15 @@ Run the deterministic semantic checks with:
 cargo test --locked -p graphite-cypher --test complex_aggregation_workload
 ```
 
-## Admission to the P95 workload
+## Additional requirements for hosted catalog admission
 
-Before adding these entries to the trusted controller:
+The following applies to a future change to the hosted catalog. Local formal comparisons already require both p50 and p95 for every case.
 
 1. Validate their real-data meaning on the chosen production-representative source set. Record graph/node/edge/CallSite counts, maximum and distribution of degrees, group cardinality, same-name overlap, and response sizes. Preserve zero-result cases, but do not treat them as evidence of exercising an expensive join.
 2. Establish a complete result oracle or independently verified expectations, including ordering, duplicates, absent/null fields and provenance. The tiny fixture proves semantics; HTTP success on two real shards does not replace this oracle.
 3. Run a fast correctness-only producer-to-consumer handoff before a costly run: restore prepared inputs, load them, execute all candidates and consume complete responses. Reuse unchanged reviewed artifacts and identify the source closure being reused. Do not change graph formats or build/save just to add query cases.
 4. Declare the workload and protocol before measurement: every request covers multiple real graphs; include the slow cases regardless of P50; fix concurrency, arrival pattern, sampling, cache state, parameter/graph set, timeouts and resource settings. Keep cold, warm and changed-workset observations separate. The existing four-worker test has validation gaps and must not be relabeled sustained saturation.
-5. Evaluate **P95 absolute milliseconds and uncertainty per case**, with matched baseline/candidate runs, full results and all failures retained. P50 is diagnostic only. A faster P50, mean or overall pipeline cannot compensate for worse P95. Profile separately to avoid counting profiling overhead in acceptance samples. Do not sum stage P95 values to estimate total P95.
+5. Evaluate **P95 absolute milliseconds and uncertainty per case**, with matched baseline/candidate runs, full results and all failures retained. Keep P50 as a separate latency criterion. A faster P50, mean or overall pipeline cannot compensate for worse P95. Profile separately to avoid counting profiling overhead in acceptance samples. Do not sum stage P95 values to estimate total P95.
 6. Keep correctness, availability, cancellation/recovery and the CPU/RSS constraints: each resource may increase at most 5% against the matching baseline unless the user has explicitly approved a scoped exception. The separate local-query controller now records CPU and kernel peak RSS with the boundaries documented in `README.md`; the trusted CI controller's correctness/OOM gate does not establish those performance limits. Keep those local observations separate from any future official policy change. JAR JVM settings remain 4 GiB, with the hard 8 GiB ceiling on all JVMs.
 7. Change the reviewed controller catalog, case counts, protocol coverage assertions, documentation and meaningful tests together. Per `README.md`, a PR cannot replace its own trusted target-base harness; new official workload policy becomes effective after landing through that workflow. Required CI correctness/OOM checks and production-representative performance acceptance are separate results.
 
