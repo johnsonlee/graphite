@@ -32339,3 +32339,98 @@ and parent bytes across shared v3, S0/S1/S2 and both change controls.
 Keep the correctness fix. Fresh p50/p95, end-to-end, CPU and peak
 RSS comparisons for this revision remain open, including production
 workloads and build through save. The parent results cover only H.
+
+**Follow-up on 2ae64b1529d562324780a14f508186ef3b317c06.**
+The shared v3 JVM recordings showed no deoptimization in the old
+outgoing array unwrap in any of four processes. All 332 responses
+matched. Point reads still had deoptimizations at the onset of
+concurrency. No latency conclusion comes from the recordings.
+An earlier preflight had incorrectly compared v4 and v3 oracle
+digests. It stopped before launching any service. Check the two
+digests separately and match all 64 graph IDs and v3 results.
+
+**Fresh formal field projection.** Same 64 real graphs per request
+and [measurement protocol](../benchmark/field-evolution/README.md#supplemental-measurements)
+as above. M was main `a71c28e7f0e74cc82f5bf5877b74b685c42c875f`.
+V was the most recently published stable release v2.19.0,
+`70f908cf6acf4b80ce74d038cecba07f119a544b`. H was 2ae64b152.
+The local run used 120 fresh JDK 17 G1 JVMs at 4 GiB. All 5,040
+responses matched. Five deferrals happened before starting a JVM.
+Keep all observations, including background activity. The full
+suite passed 671 tests, with one Linux-only skip and 9,611 of
+9,611 lines covered. All 153 control responses matched.
+
+| Shared v3, ms | M | V | H | H − M ± paired SD | H − V ± paired SD |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Startup to ready | 7,440.69 | 7,439.86 | 7,377.72 | −62.97 ± 236.65 | −62.13 ± 228.40 |
+| Four clients p50 | 28.19 | 23.47 | 19.43 | −8.76 ± 5.97 | −4.04 ± 1.90 |
+| Four clients p95 | 39.58 | 34.79 | 32.28 | −7.30 ± 6.64 | −2.51 ± 6.88 |
+| One client p50 | 18.56 | 18.28 | 13.29 | −5.28 ± 0.84 | −4.99 ± 0.97 |
+| One client p95 | 24.64 | 25.45 | 19.45 | −5.19 ± 2.18 | −6.00 ± 3.04 |
+
+Concurrent p95 paired 95% intervals were [−14.26, −0.33] against
+M and [−9.73, +4.72] against V. Native v4 p50/p95 was 19.15/30.15
+ms versus M's 26.86/30.59 (−7.71/−0.44 ms). The two p95 deltas
+ranged from −7.39 to +6.50 ms. V rejects v4. All 34 shared v3
+and 17 native v4 resource mean comparisons met their limits.
+
+Four-client p50/p95 was 20.55/27.25 ms for S0, 20.12/27.80 for
+S1 and 20.36/27.73 for S2. The S1 and S2 p95 increases against
+S0 were 0.55 and 0.48 ms, paired SD 3.49 and 2.17. Single-client
+p50/p95 was 14.65/19.48, 14.16/18.69 and 13.75/18.22 ms.
+Eight of 51 field resource comparisons exceeded 5%, all CPU.
+The table lists every such mean and its paired sample SD over
+six blocks. The private report for 2ae64b15 retains all samples.
+
+| Process and CPU boundary, ms | Reference | Other state | Change ± SD | Change |
+| --- | ---: | ---: | ---: | ---: |
+| Startup to ready | S0 2,363.60 | S1 2,483.33 | +119.73 ± 87.44 | +5.07% |
+| Startup to ready | S0 2,363.60 | S2 2,485.68 | +122.08 ± 44.15 | +5.17% |
+| Pressure to ready | S0 2,378.15 | S1 2,510.95 | +132.80 ± 53.94 | +5.58% |
+| Isolated to ready | S0 2,353.00 | S1 2,483.04 | +130.04 ± 51.12 | +5.53% |
+| Pressure warmup | S0 158.07 | S1 188.11 | +30.04 ± 45.28 | +19.01% |
+| Pressure warmup | S0 158.07 | S2 178.23 | +20.16 ± 16.34 | +12.75% |
+| Isolated warmup | S0 179.12 | S2 213.26 | +34.13 ± 51.73 | +19.06% |
+| Isolated warmup | S1 181.75 | S2 213.26 | +31.51 ± 64.92 | +17.34% |
+
+### Attempt426 — read offset blocks directly during field validation (2027-01-01)
+
+**Hypothesis.** The 64 marked graphs contain 19,438,163 offset
+slots. On JDK 17, each heap-buffer read through the file channel
+copies the data from a temporary direct buffer. Remove the extra
+155,505,304 bytes of payload copies in the serial validation path.
+Keep every check before mapping the original descriptor. Lend one
+64 KiB direct buffer across all graphs. Concurrent or nested reads
+use private heap buffers. The candidate is 2ae64b152 plus patch
+`72320c2dfcca7e8e2001ecbd790c985317aedb7c2ce4148206a6278ea78be8ab`.
+
+**Correctness.** 37 focused tests and 673 applicable webgraph tests
+passed. One Linux-only skip on macOS. Detekt passed and Kover
+covered 9,615 of 9,615 lines. Tests exercise empty, exact and short
+blocks, interruption and reuse, concurrent and nested reads, file
+replacement, length changes and late invalid slots. The 102 complete
+64-graph responses matched the independent oracle and parent bytes,
+including changed metadata controls.
+
+**Startup screen.** Candidate only, on all 64 graphs, same real
+inputs as Attempt425. Six permutations of S0/S1/S2, one new 4 GiB
+JDK 17 G1 process per state in each block. Both extended states
+open the same files. No requests during this startup measurement.
+Compare equal-weight means and paired sample SD. The control
+revisions above cannot read the marked files. No historical timings
+or cross-session pairs enter the screen.
+
+| Metric | S0 | S1 | S2 | S1 − S0 ± SD | S2 − S0 ± SD |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ready ms | 919.89 | 959.90 | 957.70 | +40.00 ± 7.83 | +37.81 ± 10.60 |
+| Ready CPU ms | 2,351.75 | 2,435.46 | 2,447.38 | +83.71 ± 90.65 | +95.63 ± 50.33 |
+| Lifetime CPU ms | 2,607.50 | 2,696.56 | 2,699.38 | +89.06 ± 92.25 | +91.88 ± 59.94 |
+| Peak RSS MiB | 765.16 | 770.58 | 770.13 | +5.41 ± 10.24 | +4.96 ± 7.56 |
+
+**Decision.** Keep the eliminated copy. Startup CPU mean increases
+through readiness were 3.56% and 4.07%, with paired 95% intervals
+for the absolute differences [−11.42, +178.84] and [+42.82, +148.45]
+ms. Peak RSS rose 0.71% and 0.65%. This screen cannot establish
+a causal latency change or clear the prior misses. Formal service
+readiness, warmup CPU, query latency, end-to-end, production
+workloads and build through save remain open.

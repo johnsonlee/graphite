@@ -93,8 +93,11 @@ internal class MappedNodeOffsetIndex private constructor(
 
         private const val CHECK_BYTES = 64 * 1024
 
-        // Keep at most one idle block. Nested or concurrent scans never share a live cursor.
-        private val idleBlock = AtomicReference<ByteBuffer>()
+        // Initialize only for graphs with fields. A direct destination avoids the extra
+        // copy from FileChannel's temporary native buffer on the ordinary serial path.
+        private object OffsetScan {
+            val available = AtomicReference<ByteBuffer?>(ByteBuffer.allocateDirect(CHECK_BYTES))
+        }
 
         /** Validate every slot without faulting the entire retained mapping into this process. */
         fun loadChecked(path: Path, check: OffsetCheck): MappedNodeOffsetIndex =
@@ -107,7 +110,7 @@ internal class MappedNodeOffsetIndex private constructor(
                     val size = input.readInt()
                     require(size >= 0) { "Invalid mapped node offset count: $size" }
                     checkGraphIntegrity(size.toLong() * Long.SIZE_BYTES + DATA_START == length) { "Bad offset count in $path" }
-                    checkRows(input, size, check)
+                    checkRows(channel, size, check)
                     size
                 } catch (truncated: EOFException) {
                     throw GraphIntegrityException("Truncated offsets in $path", truncated)
@@ -116,19 +119,28 @@ internal class MappedNodeOffsetIndex private constructor(
                 MappedNodeOffsetIndex(channel.map(FileChannel.MapMode.READ_ONLY, 0, length), count)
             }
 
-        private fun checkRows(input: DataInputStream, count: Int, check: OffsetCheck) {
-            val block = idleBlock.getAndSet(null) ?: ByteBuffer.allocate(CHECK_BYTES)
+        private fun checkRows(channel: FileChannel, count: Int, check: OffsetCheck) {
+            // Nested and concurrent scans keep their own cursors without retaining more direct memory.
+            val borrowed = OffsetScan.available.getAndSet(null)
+            val block = borrowed ?: ByteBuffer.allocate(CHECK_BYTES)
             try {
                 var id = 0
                 while (id < count) {
                     val rows = minOf(count - id, CHECK_BYTES / Long.SIZE_BYTES)
-                    input.readFully(block.array(), 0, rows * Long.SIZE_BYTES)
-                    block.rewind()
+                    readBlock(channel, block, rows)
                     repeat(rows) { check.check(id++, block.long - 1L) }
                 }
             } finally {
-                idleBlock.compareAndSet(null, block)
+                if (borrowed != null) OffsetScan.available.set(borrowed)
             }
+        }
+
+        private fun readBlock(channel: FileChannel, block: ByteBuffer, rows: Int) {
+            block.clear().limit(rows * Long.SIZE_BYTES)
+            while (block.hasRemaining()) {
+                if (channel.read(block) < 0) throw EOFException()
+            }
+            block.flip()
         }
 
         fun load(path: Path): MappedNodeOffsetIndex {
