@@ -84,16 +84,58 @@ class GraphFieldInteropTest {
         assertTrue(assertNotNull(GraphManifest.read(target)).entries.keys.none { it.startsWith("graph.ext.") })
     }
 
+    private fun fixtureFields() = listOf(
+        GraphField.sparse(column, mapOf(3L to 0, 10L to 5)),
+        GraphField.sparse(endColumn, mapOf(10L to 17)),
+        GraphField.sparse(flow, mapOf(3L to 42)),
+        GraphField.bytes(metadata, 2, "graph".toByteArray()),
+        GraphField.bytes(type, 2, byteArrayOf()),
+        GraphField.bytes(index, 99, byteArrayOf(0, -1, 3))
+    )
+
+    @Test
+    fun `adding one optional field at a time keeps the first directory format and file set`() {
+        val dir = root.resolve("incremental")
+        val fields = fixtureFields()
+        read(copyFixture("importer-graph"), GraphStore.LoadMode.EAGER) { graph ->
+            GraphStore.saveWithFields(graph, dir, fields.take(1), 1, false)
+        }
+        val first = assertNotNull(GraphManifest.read(dir))
+        val nodeFile = dir.resolve(GraphStore.NODE_DATA_FILE)
+        val header = Files.readAllBytes(nodeFile).take(4)
+        assertEquals("3", first.attributes[GraphManifest.STORAGE_FORMAT])
+        assertEquals(2, first.sections.getValue(GraphStore.NODE_DATA_FILE).version)
+        for (field in fields.drop(1)) {
+            // Rewriting a mapped graph can itself reorder records. Compare both saves of the same graph.
+            val control = root.resolve("control-${field.key.family}")
+            read(dir, GraphStore.LoadMode.MAPPED) { graph ->
+                assertNull(GraphStore.field(graph, field.key))
+                GraphStore.save(graph, control, 1, false)
+                GraphStore.saveWithFields(graph, dir, listOf(field), 1, false)
+            }
+            val next = assertNotNull(GraphManifest.read(dir))
+            assertEquals(first.entries.keys, next.entries.keys)
+            assertEquals("3", next.attributes[GraphManifest.STORAGE_FORMAT])
+            assertEquals(2, next.sections.getValue(GraphStore.NODE_DATA_FILE).version)
+            assertEquals(header, Files.readAllBytes(nodeFile).take(4))
+            assertSameCore(control, dir)
+        }
+        read(dir, GraphStore.LoadMode.EAGER) { assertFields(it, 0) }
+    }
+
+    private fun assertSameCore(control: Path, dir: Path) {
+        val first = assertNotNull(GraphManifest.read(control)?.fields)
+        val second = assertNotNull(GraphManifest.read(dir)?.fields)
+        assertEquals(first.coreEnd, second.coreEnd)
+        fun core(path: Path) = Files.readAllBytes(path.resolve(GraphStore.NODE_DATA_FILE)).copyOf(first.coreEnd.toInt())
+        fun offsets(path: Path) = Files.readAllBytes(path.resolve("graph.nodeoffsets"))
+        assertContentEquals(core(control), core(dir))
+        assertContentEquals(offsets(control), offsets(dir))
+    }
+
     @Test
     fun `the live writer matches the shared golden file without adding a member or moving core records`() {
-        val fields = listOf(
-            GraphField.sparse(column, mapOf(3L to 0, 10L to 5)),
-            GraphField.sparse(endColumn, mapOf(10L to 17)),
-            GraphField.sparse(flow, mapOf(3L to 42)),
-            GraphField.bytes(metadata, 2, "graph".toByteArray()),
-            GraphField.bytes(type, 2, byteArrayOf()),
-            GraphField.bytes(index, 99, byteArrayOf(0, -1, 3))
-        )
+        val fields = fixtureFields()
         val legacy = root.resolve("legacy")
         val target = root.resolve("written")
         read(copyFixture("importer-graph"), GraphStore.LoadMode.EAGER) { graph ->

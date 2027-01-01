@@ -9,6 +9,14 @@ understand this directory can skip later optional fields. The first use of the
 directory needs a capability check. The [merge criteria](#6-merge-criteria) still
 apply to the exact revision under test.
 
+Once a graph uses the directory, **adding another optional field needs a new
+field ID and no version bump**. The [incremental save test](../frontend/jvm/webgraph/src/test/kotlin/io/johnsonlee/graphite/webgraph/GraphFieldInteropTest.kt)
+starts with one field and adds five more, one per save. The storage format stays
+at 3, the node section at 2, and the node header and file set stay fixed. Each
+step compares the core bytes and node offsets with an ordinary save of the
+same graph. Changing how a graph is loaded can itself change the record order
+on save. Readers that predate the directory cannot read the marked file.
+
 ## 1. What stays fixed
 
 In a `CallSite` record, the receiver ID follows the line number. Inserting a source
