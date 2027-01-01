@@ -154,8 +154,8 @@ Keep both run directories beside the final `*-query-pair.json` file.
 Run `graphite-benchmark verify-query-pair /path/to/run-ID-query-pair.json`
 to check the sealed pair offline. The manifest is written only after both
 collections pass the completeness, comparability and resource checks.
-For query execution or reader changes, the two workloads require 36 runs
-instead of 18. Documentation-only PRs do not require this local measurement.
+Formal local query acceptance requires evidence from both workloads,
+increasing the total from 18 to 36 runs.
 A formal component needs its pair manifest. Single-workload three-way diagnostics
 set `formal=false` and `diagnostic=true` in the plan and report. They refresh
 screening references without making the candidate eligible for promotion.
