@@ -62,13 +62,13 @@ impl Entry {
         );
         let saved: Report = serde_json::from_slice(&fs::read(dir.join("report.json"))?)?;
         ensure!(
-            saved.formal
+            (saved.formal ^ saved.diagnostic)
                 && saved.identity == identity
                 && [Head, Main, Stable].iter().all(|role| saved
                     .products
                     .get(role)
                     .is_some_and(|p| p.blocks.len() == BLOCKS.len())),
-            "Unmatched or incomplete formal series"
+            "Unmatched or incomplete three-way series"
         );
         Ok(saved)
     }
@@ -124,6 +124,9 @@ impl Index {
         }
         self.main = reference(&report.pins.main);
         self.stable = reference(&report.pins.stable);
+        if report.diagnostic {
+            return;
+        }
         self.pending.remove(&report.pins.head);
         if eligible(report) {
             self.pending.insert(report.pins.head.clone(), entry);
@@ -152,6 +155,7 @@ impl Index {
 
 fn eligible(report: &Report) -> bool {
     report.formal
+        && !report.diagnostic
         && [Main, Stable].iter().all(|role| {
             report
                 .comparisons
@@ -253,7 +257,7 @@ fn screen(
     report: &Report,
     role: Role,
 ) -> Result<Value> {
-    let reference = reference.context("No compatible formal baseline")?;
+    let reference = reference.context("No compatible three-way baseline")?;
     let revision = role.revision(&report.pins);
     ensure!(revision == reference.revision, "Baseline revision changed");
     let saved = evidence.get(&reference.entry)?;
@@ -326,7 +330,7 @@ pub(super) fn finish(
     let path = root.join(format!("{}.json", report.identity));
     let before = snapshot(&path)?;
     let mut index = decode_index(before.as_deref(), dir)?;
-    if report.formal {
+    if report.formal || report.diagnostic {
         // Stage the versions actually measured. Later readers check the exact
         // revisions and cannot substitute these samples for moved references.
         write_json(&dir.join("report.json"), &json!(report))?;
@@ -397,6 +401,7 @@ mod tests {
                 tag: "v1".into(),
             },
             formal: true,
+            diagnostic: false,
             performance_acceptance: false,
             identity: "settings".into(),
             oracle_sha256: "typed".into(),
@@ -456,6 +461,32 @@ mod tests {
             seal: entry.seal
         })
         .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn diagnostic_refreshes_both_references_without_promotion() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("runs/run-diagnostic");
+        fs::create_dir_all(&dir)?;
+        let mut report = series();
+        report.formal = false;
+        report.diagnostic = true;
+        let entry = finish(root.path(), &dir, root.path(), &mut report)?.unwrap();
+        let saved = entry.load(root.path(), "settings")?;
+        assert!(saved.diagnostic && !saved.formal && !eligible(&saved));
+        let mut index: Index =
+            serde_json::from_slice(&fs::read(root.path().join("settings.json"))?)?;
+        assert_eq!(index.main.as_ref().unwrap().revision, report.pins.main);
+        assert_eq!(index.stable.as_ref().unwrap().revision, report.pins.stable);
+        assert!(index.pending.is_empty());
+        assert!(index.promote(&report.pins, &entry, "merged", 4).is_err());
+
+        let mut legacy = json!(series());
+        legacy.as_object_mut().unwrap().remove("diagnostic");
+        write_json(&dir.join("report.json"), &legacy)?;
+        let historical = Entry::record(&dir)?.load(root.path(), "settings")?;
+        assert!(historical.formal && !historical.diagnostic);
         Ok(())
     }
 

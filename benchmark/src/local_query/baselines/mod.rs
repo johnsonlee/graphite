@@ -96,6 +96,9 @@ struct Report {
     #[serde(default)]
     observed_refs: Value,
     formal: bool,
+    // Older screening archives predate the single-workload diagnostic flag.
+    #[serde(default)]
+    diagnostic: bool,
     performance_acceptance: bool,
     identity: String,
     oracle_sha256: String,
@@ -182,12 +185,14 @@ fn collect(
     write_json(
         &dir.join("plan.json"),
         &json!({"pins":pins, "products":products,
-        "querySession":session, "settings":settings, "schedule":plan, "formal":paired, "performanceAcceptance":false}),
+        "querySession":session, "settings":settings, "schedule":plan, "formal":args.formal,
+        "diagnostic":args.diagnostic, "performanceAcceptance":false}),
     )?;
     let mut report = Report {
         pins,
         observed_refs: Value::Null,
-        formal: paired,
+        formal: args.formal,
+        diagnostic: args.diagnostic,
         performance_acceptance: false,
         identity: String::new(),
         oracle_sha256: String::new(),
@@ -322,7 +327,7 @@ fn run_series(
         }
         let entry = cache::finish(root, &dir, builds, &mut report)?;
         for (role, comparison) in &report.comparisons {
-            if report.formal {
+            if report.formal || report.diagnostic {
                 let resource_status = if metrics::resources_within_limits(comparison) {
                     "paired CPU and RSS means within limits"
                 } else {

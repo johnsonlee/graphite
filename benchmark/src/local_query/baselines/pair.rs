@@ -57,7 +57,9 @@ impl Pair {
             let report: Report = serde_json::from_slice(&fs::read(dir.join("report.json"))?)?;
             ensure!(
                 plan["formal"] == true
+                    && plan["diagnostic"] == false
                     && report.formal
+                    && !report.diagnostic
                     && !report.performance_acceptance
                     && report.observed_refs["changed"] == false
                     && plan["pins"] == json!(report.pins)
@@ -281,7 +283,7 @@ mod tests {
         )?;
         write_json(
             &dir.join("plan.json"),
-            &json!({"formal":true,"querySession":"run-reg","pins":pins,"products":products,"schedule":schedule(true),
+            &json!({"formal":true,"diagnostic":false,"querySession":"run-reg","pins":pins,"products":products,"schedule":schedule(true),
             "settings":{"environment":"same","workload":workload,"catalogSha256":catalog}}),
         )?;
         let mut actual = products;
@@ -290,7 +292,7 @@ mod tests {
         }
         write_json(
             &dir.join("report.json"),
-            &json!({"formal":true,"performanceAcceptance":false,"identity":"id","oracleSha256":oracle,
+            &json!({"formal":true,"diagnostic":false,"performanceAcceptance":false,"identity":"id","oracleSha256":oracle,
             "pins":pins,"products":actual,"observedRefs":{"changed":false},"comparisons":{"main":comparison,"stable":comparison}}),
         )?;
         write_json(&dir.join("0-Main/queries.json"), &json!(queries))?;
@@ -330,6 +332,10 @@ mod tests {
         let cx = series(runs, "run-cx", Workload::Complex)?;
         let r = Entry::record(&reg)?;
         for (file, key, value) in [
+            ("report.json", "/diagnostic", json!(true)),
+            ("plan.json", "/diagnostic", json!(true)),
+            ("plan.json", "/formal", json!(false)),
+            ("report.json", "/formal", json!(false)),
             ("plan.json", "/querySession", json!("run-other")),
             ("plan.json", "/settings/workload", json!("mixed")),
             ("plan.json", "/settings/environment", json!("other")),

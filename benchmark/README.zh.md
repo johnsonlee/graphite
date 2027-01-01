@@ -125,7 +125,9 @@ graphite-benchmark local-baseline --manifest /data/real64/graphs.tsv \
 
 将两个完整运行目录和最终的 `*-query-pair.json` 清单一起保留。
 运行 `graphite-benchmark verify-query-pair /path/to/run-ID-query-pair.json` 离线核对两组证据。
-只有两组数据均完整、可比且资源检查通过，才会生成清单。单份报告的 `formal` 只表示采用六组采样。
+只有两组数据均完整、可比且资源检查通过，才会生成清单。涉及查询执行或图读取的改动，从原来的 18 次运行增加到 36 次。纯文档 PR 无需这项本地测量。
+单份正式报告仍须配对清单。三方单负载诊断在计划和报告中写入 `formal=false`、`diagnostic=true`，
+可刷新筛查基线，候选结果不能晋升。日常筛查的两个标志均为 false。
 仍需独立审核延迟、主机条件和其他门槛，不能凭清单或命令成功判定验收通过。
 
 保留相同的原始持久化数据和来源清单，准确记录主机条件。工具无法排除后台竞争、电源切换和休眠，
