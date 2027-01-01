@@ -15,6 +15,8 @@ import io.johnsonlee.graphite.graph.FullGraphBuilder
 import io.johnsonlee.graphite.graph.MmapGraphBuilder
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -86,6 +88,13 @@ class ParallelRoundTripTest {
 
     private fun checkIteration(edges: Sequence<Edge>, expected: List<Edge>) {
         val cursor = edges.iterator()
+        if (expected.isNotEmpty()) {
+            // Leave the primary edge buffered and its parallel group open during the other traversal.
+            assertTrue(cursor.hasNext())
+            val replay = FutureTask { edges.toList() }
+            Thread(replay, "mapped-edge-replay").start()
+            assertEquals(expected, replay.get(20, TimeUnit.SECONDS))
+        }
         val direct = edges.iterator()
         for (edge in expected) {
             assertTrue(cursor.hasNext())

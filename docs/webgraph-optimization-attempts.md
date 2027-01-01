@@ -31585,3 +31585,91 @@ misses each. The second block used 519.300 ms more warmup CPU and
 do not distinguish delayed compiler work from other process activity.
 The next investigation targets warmup CPU. Full acceptance including
 pressure, S1/S2 and the other workloads remains open.
+
+### Attempt421 — bound collision work in the erased signature index (2027-01-01)
+
+**Hypothesis.** Attempt420 used the declared signature count to reserve
+the complete hash and slot arrays. Different full hashes with the same
+initial slot also allowed unbounded linear probing. Keep the dense hashes
+but limit the initial buffers to 2 MiB of hashes and 4 MiB of slots.
+Grow the hash list with actual rows. After 32 probes, use a tree ordered
+by full hash and exact erased method shape. The original signature
+offsets still scale with the row count. Large valid tables can still
+grow beyond the initial reservation.
+
+**Candidate.** On `2769b6bff30b3d949eac85a78215bddf8017edde`, test
+patch `78a411d90f7bb788ec6826611cebdfe2ee8064c7b71236ab54495cc2997da2a3`
+with runtime `6873a9204f3cc922a40d1cb1f60a4659184d18ba3c4874ab61493fece53ef9b2`.
+All 62 focused tests and Detekt passed. The module passed 662 tests,
+skipped one Linux procfs test and covered all 9,592 lines. Tests exercise
+wrapped slots, distinct hashes in one cluster, 128 equal hashes, aliases
+on both paths, early rejection, exact shapes, cache release and concurrent
+readers. The 102 full candidate responses covered shared v3 and native
+S0, S1, S2 with unchanged and changed fields. All matched expected bytes.
+The three applicable native control checks matched in 51 responses.
+
+**Attribution.** Three separate, instrumented parent JVMs each ran one
+first response, two warmups and 40 isolated requests on the same 64
+shared-v3 JAR graphs. All 129 responses matched. The two warmups used
+198.21, 189.37 and 159.19 ms of process CPU. Estimated C2 activity
+was 109.69, 101.56 and 72.82 ms. No GC pause overlapped these warmups.
+JFR showed compilation of the node reader during all three windows.
+That observation cannot establish a difference from either control.
+Keep this series separate from the following uninstrumented JVMs.
+
+**Method.** Isolate warmup CPU on shared v3 S0 using all 64 graphs per
+request. Interleave main `a71c28e7f0e74cc82f5bf5877b74b685c42c875f`,
+stable v2.19.0 `70f908cf6acf4b80ce74d038cecba07f119a544b` and the candidate
+in MVH, HVM, VHM, MHV, HMV, VMH order. Each fresh 4 GiB G1 process
+serves a first request, two warmups and 40 serial requests. Consume
+each full response and check its typed values and bytes. Keep all
+six block pairs per control. Each CPU boundary and process peak RSS
+must independently stay within +5% per comparison. Report nearest-rank
+p50 and p95 per JVM, equal-weight means and paired descriptive 95%
+intervals across blocks. Sample thread counters and RSS externally
+on all arms. Overlap-weighted thread estimates can miss short events
+and cannot identify a specific method or GC event. This diagnostic
+does not compare the parent directly or replace the full protocol.
+
+[Revisions](query-performance-evidence/attempt421/sources.csv) ·
+[Processes](query-performance-evidence/attempt421/processes.csv) ·
+[Requests](query-performance-evidence/attempt421/requests.csv) ·
+[Pairs](query-performance-evidence/attempt421/paired.csv) ·
+[Summary](query-performance-evidence/attempt421/summary.csv)
+
+| Metric | Main | Stable | H | H minus main | H minus stable | Misses M/V |
+|:---|---:|---:|---:|---:|---:|---:|
+| First CPU ms | 6,426.937 | 6,299.556 | 6,241.607 | -185.330 | -57.949 | 0/1 |
+| First response ms | 2,511.414 | 2,515.022 | 2,458.881 | -52.533 | -56.141 | — |
+| Ready CPU ms | 8,872.148 | 8,865.963 | 8,739.501 | -132.648 | -126.463 | 1/0 |
+| CPU through first ms | 15,299.320 | 15,166.177 | 14,981.969 | -317.352 | -184.208 | 0/0 |
+| Warmup CPU ms | 244.748 | 277.857 | 267.609 | +22.860 | -10.248 | 3/2 |
+| Query p50 ms | 18.524 | 18.582 | 15.641 | -2.884 | -2.941 | — |
+| Query p95 ms | 24.054 | 23.786 | 22.583 | -1.470 | -1.202 | — |
+| Query CPU ms | 1,884.638 | 1,773.266 | 1,828.197 | -56.441 | +54.932 | 2/2 |
+| Process CPU ms | 17,582.989 | 17,286.613 | 17,260.782 | -322.208 | -25.832 | 0/0 |
+| Peak RSS MiB | 4,134.865 | 4,061.005 | 4,125.943 | -8.922 | +64.938 | 2/2 |
+
+**Decision.** Retain the signature validation safeguards. All 18
+processes and 774 responses passed. The independently recomputed 84
+resource checks include 15 misses. Warmup CPU missed five of 12
+comparisons. The paired intervals were −161.436 to +207.156 ms against
+main and −156.224 to +135.727 ms against stable. Mean p50 improved
+against both, but p95 increased in two pairs against main and one
+against stable. Peak RSS exceeded the limit four times. No sign-off.
+
+[Warmup counters](query-performance-evidence/attempt421/warmup.csv)
+show two distinct contributors. In HVM the excess over main and
+stable was 213.57 and 135.39 ms. C2 workers contributed an estimated
+205.95 and 135.84 ms more respectively. In MHV the 54.41 ms excess
+over main included about 39.40 ms of additional C2 activity. In HMV
+the candidate used 180.49 and 170.79 ms more than the controls while
+GC workers used 182.08 and 205.30 ms more. GC activity also spiked
+on main in VHM. The maximum warmup sample gap was 4.55 ms and the
+largest absolute process residual was 8.99 ms. Columns ending in
+`_min` and `_max` include only fully enclosed intervals or any
+overlap respectively. CPU and wall times are ms, sampled RSS change
+is MiB and blocks start at zero. The next check is to identify the
+compiler tasks and collections at those boundaries on all three arms.
+Pressure, all field states and the remaining workloads still need
+fresh acceptance measurements.

@@ -107,7 +107,17 @@ class ErasedDeclaredTypeStoreTest {
         val context = checkNotNull(structural.erased)
         val raw = context.javaClass.getDeclaredField("raw").apply { isAccessible = true }.get(context)
         assertNull(raw.javaClass.getDeclaredField("loadingShapes").apply { isAccessible = true }.get(raw))
+        fun assertHashCachesReleased() {
+            for (name in listOf("fieldHashes", "methodHashes")) {
+                val field = context.javaClass.getDeclaredField(name).apply { isAccessible = true }
+                assertNull(field.get(context), name)
+            }
+        }
+        assertHashCachesReleased()
+        assertEquals("[[I".hashCode(), context.hash(4, method = false))
+        assertEquals(objectBridge.descriptor.hashCode(), context.hash(0, method = true))
         verify(table, loaded)
+        assertHashCachesReleased()
     }
 
     @Test
