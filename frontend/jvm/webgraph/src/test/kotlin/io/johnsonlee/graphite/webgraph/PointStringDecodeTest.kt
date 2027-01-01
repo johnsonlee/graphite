@@ -133,4 +133,60 @@ class PointStringDecodeTest {
             }
         }
     }
+
+    @Test
+    fun `overlapping reads reuse four distinct views and never retain an overflow view`() {
+        val reader = StringTable.PointReader(StringTable.build(listOf("value"), folder.newFolder().toPath()))
+        val first = borrow(reader, 5)
+        val next = borrow(reader, 5)
+        for (views in listOf(first, next)) {
+            for (i in views.indices) for (j in 0 until i) assertNotSame(views[i], views[j])
+        }
+        repeat(4) { assertSame(first[it], next[it]) }
+        assertNotSame(first.last(), next.last())
+        // A different worker can reuse the first slot when the previous borrower has finished.
+        val read = FutureTask { reader.read { it } }
+        Thread(read).start()
+        assertSame(first.first(), read.get(10, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun `a failed read returns its view but an oversized read drops only its own view`() {
+        val long = "終".repeat(4097)
+        val reader = StringTable.PointReader(StringTable.build(listOf("a", long), folder.newFolder().toPath()))
+        val before = borrow(reader, 4)
+        reader.read { outer ->
+            assertFailsWith<IndexOutOfBoundsException> { reader.read { it.get(2) } }
+            reader.read { inner ->
+                assertSame(before[1], inner)
+                assertEquals(long, inner.get(1))
+            }
+            assertEquals("a", outer.get(0))
+        }
+        val after = borrow(reader, 4)
+        assertNotSame(before[1], after[1])
+        for (i in listOf(0, 2, 3)) assertSame(before[i], after[i])
+    }
+
+    @Test
+    fun `closing with every slot borrowed prevents refilling any slot`() {
+        val reader = StringTable.PointReader(StringTable.build(listOf("a"), folder.newFolder().toPath()))
+        val borrowed = borrow(reader, 4) {
+            reader.close()
+            reader.close()
+        }
+        val after = borrow(reader, 4)
+        for (view in after) for (original in borrowed) assertNotSame(original, view)
+        for (view in borrow(reader, 4)) for (original in after) assertNotSame(original, view)
+    }
+
+    // Keep the outer views on loan until the innermost read completes. Only compare identities afterward.
+    private fun borrow(reader: StringTable.PointReader, depth: Int, action: () -> Unit = {}): List<StringTable> =
+        reader.read { view ->
+            val saved = view.get(0)
+            if (depth == 1) action()
+            val nested = if (depth > 1) borrow(reader, depth - 1, action) else emptyList()
+            assertSame(saved, view.get(0))
+            listOf(view) + nested
+        }
 }

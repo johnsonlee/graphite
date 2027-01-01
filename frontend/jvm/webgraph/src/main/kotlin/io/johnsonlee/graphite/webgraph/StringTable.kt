@@ -11,7 +11,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicReferenceArray
 
 /**
  * A string table backed by [FrontCodedStringList] (LAW/dsiutils).
@@ -78,24 +78,28 @@ internal class StringTable private constructor(
 
     /** One exclusive decoder per mapped point read. Only immutable Strings escape the record. */
     internal class PointReader(private val source: StringTable) {
-        private val idle = AtomicReference<StringTable>()
+        // A slot is empty (null), borrowed (this), closed (source) or holds one idle view.
+        // Start at zero so serial readers share a single view even when the executor changes threads.
+        private val slots = AtomicReferenceArray<Any?>(POINT_READERS)
 
         internal inline fun <T> read(decode: (StringTable) -> T): T {
-            val cached = idle.get()
-            val table = if (cached != null && cached !== source && idle.compareAndSet(cached, null)) {
-                cached
-            } else {
-                source.pointView()
+            for (i in 0 until slots.length()) {
+                val cached = slots.get(i)
+                if (cached === this || cached === source || !slots.compareAndSet(i, cached, this)) continue
+                var view = cached as StringTable?
+                try {
+                    return decode(view ?: source.pointView().also { view = it })
+                } finally {
+                    slots.compareAndSet(i, this, view?.takeIf { it.canReusePointView() })
+                }
             }
-            return try {
-                decode(table)
-            } finally {
-                if (table.canReusePointView()) idle.compareAndSet(null, table)
-            }
+            return decode(source.pointView())
         }
 
-        // The source is never a borrowed view. Mark the slot so an in-flight read cannot refill it.
-        fun close() = idle.set(source)
+        fun close() {
+            // Returning a loan can only replace the borrowed marker, never a closed slot.
+            for (i in 0 until slots.length()) slots.set(i, source)
+        }
     }
 
     private fun canReusePointView(): Boolean = checkNotNull(recent?.scratch).array().size <= MAX_POINT_CHARS
@@ -155,6 +159,7 @@ internal class StringTable private constructor(
     companion object {
 
         private const val MAX_POINT_CHARS = 4096
+        private const val POINT_READERS = 4
         private const val SCAN_SIZE = 256
         private const val POINT_SIZE = 32
         private const val MAX_CACHED_POINT_CHARS = 128
