@@ -173,7 +173,12 @@ private fun MappedGraphContext.readNodeAt(offset: Long, strings: StringTable): N
         position >= 0 &&
             position <= mappedNodeData.limit() - NODE_HEADER_BYTES &&
             mappedNodeData.get(position + Int.SIZE_BYTES).toInt() == NodeSerializer.TAG_CALL_SITE_NODE
-    val ordinals = if (isCallSite) callSiteOrdinals.value else CallSiteOrdinals.EMPTY
-    val input = ByteBufferDataInput(mappedNodeData, position)
-    return readGraphNode(input, strings, nodeDataVersion, ordinals)
+    if (isCallSite) {
+        // The tag is known. Use the same generated payload reader and the ID stored in the header.
+        val ordinals = callSiteOrdinals.value
+        val id = NodeId(mappedNodeData.getInt(position))
+        val payload = ByteBufferDataInput(mappedNodeData, position + NODE_HEADER_BYTES)
+        return readCallSiteNode(id, payload, strings, ordinals)
+    }
+    return readGraphNode(ByteBufferDataInput(mappedNodeData, position), strings, nodeDataVersion, CallSiteOrdinals.EMPTY)
 }

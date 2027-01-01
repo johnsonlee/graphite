@@ -32434,3 +32434,102 @@ ms. Peak RSS rose 0.71% and 0.65%. This screen cannot establish
 a causal latency change or clear the prior misses. Formal service
 readiness, warmup CPU, query latency, end-to-end, production
 workloads and build through save remain open.
+
+**Follow-up on b4883ce0aa7fd08c7ccd407705c95f0a90f07b01.**
+The fresh 64-graph field projection used the same six permutations,
+both native orders, measurement boundaries and 4 GiB G1 setup as
+Attempt425. M was main a71c28e7f0e74cc82f5bf5877b74b685c42c875f.
+V was the most recently published stable release v2.19.0,
+70f908cf6acf4b80ce74d038cecba07f119a544b. V cannot read v4.
+All 153 controls and all 5,040 responses across 120 JVMs matched.
+Two launches waited for resource availability. No discarded requests.
+The CI cache lock test failed on the first attempt and passed on
+the same commit. The hosted gate passed. CI timing has no local
+acceptance standing.
+
+| Shared v3, ms | M | V | H | H − M ± paired SD | H − V ± paired SD |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ready | 7,285.55 | 7,420.95 | 7,315.99 | +30.44 ± 147.14 | −104.96 ± 62.11 |
+| Through first before pressure | 9,822.01 | 9,941.98 | 9,898.09 | +76.09 ± 339.18 | −43.89 ± 55.82 |
+| Four clients p50 | 23.16 | 23.04 | 18.09 | −5.06 ± 1.03 | −4.94 ± 0.57 |
+| Four clients p95 | 30.85 | 30.70 | 33.36 | +2.51 ± 6.69 | +2.66 ± 7.86 |
+| One client p50 | 18.46 | 17.63 | 13.35 | −5.12 ± 0.33 | −4.28 ± 0.51 |
+| One client p95 | 24.19 | 22.74 | 18.78 | −5.42 ± 1.54 | −3.96 ± 1.77 |
+
+Paired 95% intervals on concurrent p95 were [−4.51, +9.53] ms
+against M and [−5.59, +10.91] against V. Native v4 concurrent
+p50/p95 was 27.00/29.91 ms on M and 20.21/26.09 on H. Concurrent
+p95 was 29.54, 27.97 and 27.72 ms on S0, S1 and S2. The corresponding
+isolated p95 values were 18.22, 18.62 and 18.85 ms.
+
+On plain, ignored and projected fields, the CPU means at startup
+readiness were 2,328.59, 2,307.59 and 2,327.86 ms. Startup RSS
+was 763.60, 767.50 and 766.98 MiB. Every readiness CPU and peak
+RSS comparison met its cap. The largest readiness increase was
+110.05 ms (+4.92%) on isolated S2 against S0. Readiness wall time
+was 934.23, 969.49 and 968.85 ms. Retain the direct block.
+Three of 102 resource comparisons missed, all CPU during the
+two serial warmups. Keep all samples. Production queries,
+mixed traffic and construction through save remain open.
+
+| Warmup CPU, ms | Reference | Compared | Difference | Paired 95% interval or observed range |
+| --- | ---: | ---: | ---: | ---: |
+| Shared v3 before isolated | M 197.09 | H 215.69 | +18.59 (+9.43%) | [−107.10, +144.29] |
+| Native v4 before pressure | M 162.69 | H 195.60 | +32.91 (+20.23%) | −14.23 to +80.04 |
+| Fields before pressure | S0 193.20 | S1 211.82 | +18.62 (+9.64%) | [−28.88, +66.11] |
+
+**Warmup attribution.** In a separate six-permutation HEAD diagnostic
+on the same 64 graphs, 18 JVMs served 1,494 verified responses.
+Sampled thread CPU during both warmup requests gave S1 − S0
++21.71 ms for C2, +1.08 for C1, −2.35 for query workers and +0.11 for
+GC. Total process CPU differed by +22.81 ms with paired SD 44.09 ms.
+Maximum sample gap was 3.34 ms rounded up. Maximum absolute residual
+was 10.57 ms. The estimates point to compilation as a contributor.
+They do not identify a particular method or replace the formal results.
+
+### Attempt427 — reuse the mapped CallSite tag (2027-01-01)
+
+**Diagnosis.** In a separate JFR diagnostic on b4883ce0a, use the
+six S0/S1/S2 permutations of the real 64-graph projection.
+Each of 18 fresh 4 GiB G1 JDK 17 processes served one full request,
+two serial warmups and four clients issuing 20 requests each.
+All 1,494 responses matched. Each JVM reported a deoptimization
+at the 17-way node tag switch (bytecode index 41) during the first
+request and another C2 compilation of readGraphNode overlapping
+warmup. Summed overlap across processes was 503.19 ms with a clock
+envelope below 0.014 ms per process. Overlap measures elapsed time
+inside a sampling window. It cannot establish compiler CPU or which
+specific tag triggered recompilation.
+
+**Hypothesis.** Mapped reads already check for a CallSite before
+opening its ordinal table. For this known tag, invoke the generated
+CallSite payload reader with the ID from the actual record and the
+cursor after the five-byte header. This avoids decoding the tag twice
+and sends fewer records through general dispatch. The same generated
+body still handles both eager and mapped reads. Keep every other tag
+and short header on the existing decoder. No format change.
+
+**Correctness.** On b4883ce0a, patch
+`1a5dd6f6afb1df97fb5af5a50580d7c0b15a93e7b53da33ca61ce52d221766e9`.
+All 53 schema tests passed and 13 generated files matched. The 58
+focused tests passed on both the control and candidate, including
+truncated headers, missing payload, delayed ordinal initialization and
+an offset referring to a different record ID. Detekt passed. The
+candidate passed 675 module tests with one Linux-only skip and
+9,618 of 9,618 covered lines. All 102 control responses matched
+the independent typed values and the original bytes on shared v3,
+S0/S1/S2 and both change controls. Another build was briefly visible
+during the untimed v3 check. No performance evidence came from it.
+
+**Decision.** Keep the use of the previously validated tag. In an
+independent 18-process recording with the same schedule, the general
+dispatch deoptimization and overlapping recompilation occurred in
+six processes. In twelve it was absent, meeting the prespecified
+mechanism check of at least nine. No C2 compilation of the CallSite
+payload reader or mapped readNodeAt overlapped the warmup window.
+All 1,494 responses matched. Within this diagnostic only, S0/S1/S2
+warmup CPU was 150.70/155.03/270.24 ms, including an estimated
+0.01/0.00/76.09 ms on GC threads. No timing comparisons across
+recordings. These counts cannot establish latency or resource
+recovery. Fresh interleaved query p50/p95, end-to-end, CPU, peak
+RSS and construction through usable save remain open.

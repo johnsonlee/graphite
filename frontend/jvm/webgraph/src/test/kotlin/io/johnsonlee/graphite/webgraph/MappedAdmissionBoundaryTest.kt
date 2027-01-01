@@ -41,6 +41,20 @@ class MappedAdmissionBoundaryTest : GraphStoreTestFixture() {
     }
 
     @Test
+    fun `mapped decoding takes the tag and id from the record at the given offset`() = withContext { original ->
+        val swapped = object : NodeOffsetIndex by original.nodeOffsets {
+            override fun offset(nodeId: Int): Long = original.nodeOffsets.offset(1 - nodeId)
+        }
+        val context = contextWithNodes(original, original.nodeTypeIndex, swapped)
+        try {
+            assertEquals(original.node(NodeId(1)), context.node(NodeId(0)))
+            assertEquals(original.node(NodeId(0)), context.node(NodeId(1)))
+        } finally {
+            context.close()
+        }
+    }
+
+    @Test
     fun `a missing record offset cannot become a raw property match`() = withContext { original ->
         val missing = object : NodeOffsetIndex by original.nodeOffsets {
             override fun offset(nodeId: Int): Long = if (nodeId == 1) -1L else original.nodeOffsets.offset(nodeId)

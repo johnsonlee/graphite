@@ -420,7 +420,9 @@ def kotlin_reader(kinds, bindings, table, what, source, extra, sidecar):
         declared, passed = parameters(body, [(source[0], source[1])] + extra)
         signature = ", ".join(x for x in ("id: NodeId", declared) if x)
         arguments = ", ".join(x for x in ("id", passed) if x)
-        functions.append(f"private fun read{kind.model}({signature}): {kind.model} {{\n{indent(body, '    ')}\n}}")
+        # Mapped reads already check this tag to open the ordinal sidecar lazily.
+        visibility = "internal" if sidecar and kind.model == "CallSiteNode" else "private"
+        functions.append(f"{visibility} fun read{kind.model}({signature}): {kind.model} {{\n{indent(body, '    ')}\n}}")
         branches.append((kind, f"read{kind.model}({arguments})"))
     return functions, branches
 
