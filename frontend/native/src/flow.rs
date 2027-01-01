@@ -187,6 +187,23 @@ fn x86(bytes: &[u8], end: u64, regs: &mut Registers) -> Transfer {
         };
         end.wrapping_add_signed(offset)
     };
+    // A prefix on a PC-relative jump does not make it a register or memory
+    // jump. Use the end of the entire instruction as the displacement base.
+    // Strip prefixes only for branches, since they can change operand widths
+    // and addressing modes for writes.
+    let mut branch = bytes;
+    while let [0x26 | 0x2e | 0x36 | 0x3e | 0x40..=0x4f | 0x64..=0x67 | 0xf2 | 0xf3, rest @ ..] =
+        branch
+    {
+        branch = rest;
+    }
+    match branch {
+        [0xe9, rel @ ..] if rel.len() == 4 => return Branch(relative(rel), false),
+        [0xeb, rel] => return Branch(relative(&[*rel]), false),
+        [0x70..=0x7f | 0xe0..=0xe3, rel] => return Branch(relative(&[*rel]), true),
+        [0x0f, 0x80..=0x8f, rel @ ..] if rel.len() == 4 => return Branch(relative(rel), true),
+        _ => {}
+    }
     let write = |regs: &mut Registers, id, value: Option<Value>| {
         let Some(index) = AMD64.iter().position(|&r| r == id) else {
             return Other;
@@ -197,10 +214,6 @@ fn x86(bytes: &[u8], end: u64, regs: &mut Registers) -> Transfer {
     match op {
         [0xe8, rel @ ..] if rel.len() == 4 => Call(Some(relative(rel))),
         [0xff, mode, ..] if mode & 0x38 == 0x10 => Call(None),
-        [0xe9, rel @ ..] if rel.len() == 4 => Branch(relative(rel), false),
-        [0xeb, rel] => Branch(relative(&[*rel]), false),
-        [0x70..=0x7f | 0xe0..=0xe3, rel] => Branch(relative(&[*rel]), true),
-        [0x0f, 0x80..=0x8f, rel @ ..] if rel.len() == 4 => Branch(relative(rel), true),
         [0x8d, m, rel @ ..] if rex & 8 != 0 && m & 0xc7 == 5 && rel.len() == 4 => {
             let id = ((m >> 3) & 7) | ((rex & 4) << 1);
             write(regs, id, Some(Value::Address(relative(rel))))
@@ -438,9 +451,11 @@ mod tests {
         // contains FF E0 (JMP RAX) inside the instruction.
         let arm = [0x1400_0001, 0xd280_6122, 0xd63f_0360, 0xd65f_03c0].map(u32::to_le_bytes);
         let x86 = [0xeb, 0, 0xb9, 0xff, 0xe0, 0, 0, 0xff, 0xd0, 0xc3];
+        let prefixed = [0x2e, 0xeb, 0, 0xb9, 0xff, 0xe0, 0, 0, 0xff, 0xd0, 0xc3];
         for (arch, code, target, call, value) in [
             ("arm64", arm.as_flattened(), 4, 8, 777),
             ("amd64", &x86, 2, 7, 0xe0ff),
+            ("amd64", &prefixed, 3, 8, 0xe0ff),
         ] {
             let mut branches = Vec::new();
             let mut calls = Vec::new();
@@ -489,6 +504,14 @@ mod tests {
         assert!(matches!(
             x86(&[0x75, 0xf4], 0x102, &mut r),
             Transfer::Branch(0xf6, true)
+        ));
+        assert!(matches!(
+            x86(&[0x3e, 0x0f, 0x85, 0xf9, 0xff, 0xff, 0xff], 0x107, &mut r),
+            Transfer::Branch(0x100, true)
+        ));
+        assert!(matches!(
+            x86(&[0xf2, 0xe9, 4, 0, 0, 0], 0x106, &mut r),
+            Transfer::Branch(0x10a, false)
         ));
         assert!(matches!(
             arm(0x1400_0002, 0x100, &mut r),
