@@ -32040,13 +32040,17 @@ and two orders for native v4. V rejects v4.
 The paired 95% intervals for concurrent p95 on shared v3 included
 zero against each control. Of the five slowest requests in each P
 batch, 29 of 30 were the first or second request by that client.
-The other was the client's twelfth. P exceeded 99 of 544 separate
-+5% limits for CPU and peak RSS, with 95 CPU and four RSS failures.
-Shared v3 accounted for 35 of 204 checks, native v4 for two of 34
-and the S0/S1/S2 comparisons for 62 of 306. Background activity
+The other was the client's twelfth. On P, 99 of 544 individual
+pairs were above 1.05 times the baseline (95 CPU, four RSS).
+These are diagnostic flags. The project compares equal-weight block
+means independently for each resource, workload and control. Five of
+102 mean comparisons exceeded 5%, all CPU. The misses were shared v3
+pressure warmup against V, both native v4 warmups against M, S2
+pressure batch against S1, and S1 serial readiness against S0.
+Background activity
 coincided with some processes. Keep all observations.
 [Parent results](query-performance-evidence/attempt424/parent-scope.csv)
-and [breaches by block](query-performance-evidence/attempt424/parent-misses.csv)
+and [flags by block](query-performance-evidence/attempt424/parent-misses.csv)
 use H for the then-current tip P.
 
 **Hypothesis.** Always trying slot zero first lets overlapping readers
@@ -32259,11 +32263,79 @@ The paired p50 and p95 intervals all include zero.
 **Decision.** Keep the reduction in transfers and decoding, with
 the additional 118 retained views in the probe. Batch CPU was
 lower than M's in all six blocks. H used less CPU over the process
-lifetime than P in five. These benefits do not settle the p95
-question or offset resource misses. There were 20 CPU and seven
-peak RSS breaches, 9/42 total against M, 7/42 against V and 11/42
-against P. In VMHP peak RSS rose from 3,997.906 to 4,338.469 MiB
-against P (+340.563 MiB, +8.52%). Batch CPU exceeded P's limit
-in VHPM and VMHP. Keep all observations. Formal S0/S1/S2 and
-serial comparisons, standard 73-case and mixed loads, and build
-through save remain open. No performance sign-off.
+lifetime than P in five. The p95 question remained open. Individual blocks flagged
+20 CPU and seven peak RSS differences above 5% (9/42 against M,
+7/42 against V and 11/42 against P). In VMHP peak RSS rose from
+3,997.906 to 4,338.469 MiB against P (+340.563 MiB, +8.52%).
+Batch CPU was more than 5% above P in VHPM and VMHP. Across the
+six blocks, all seven resource means per control met the 5% limit
+in this diagnostic. Keep every sample. The project rule is in
+[the benchmark comparator](../benchmark/src/local_query/baselines/metrics.rs).
+The separate formal run follows below.
+
+**Formal projection on H.** The measured commit was
+`8bfe0b7a61911700e85e22681746b1fb2891b1ec`, with M and V as
+above. An interrupted series retained 1,512 verified responses
+separately. The complete local series followed the
+[three schedules](../benchmark/field-evolution/README.md#supplemental-measurements)
+on 64 real JAR graphs with 120 fresh 4 GiB G1 JVMs. All 5,040
+complete responses matched. Keep the local samples and the
+192 comparisons in the private report for 8bfe0b7a.
+
+| Shared v3, ms | M | V | H | H − M | H − V |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Startup to ready | 7,582.089 | 7,499.205 | 7,443.972 | −138.117 | −55.233 |
+| Four clients p50 | 24.837 | 23.482 | 22.125 | −2.711 | −1.357 |
+| Four clients p95 | 35.097 | 31.869 | 41.371 | +6.274 | +9.502 |
+| One client p50 | 20.891 | 19.225 | 14.166 | −6.725 | −5.059 |
+| One client p95 | 26.820 | 24.748 | 20.898 | −5.923 | −3.851 |
+
+The six paired concurrent p95 differences had sample SD 11.313 ms
+against M and 8.501 ms against V. The descriptive 95% intervals
+were [−5.598, +18.146] and [+0.581, +18.423] ms respectively.
+All 30 H requests at or above their batch's p95 occurred in the
+first two requests per client. This observation motivates inspection
+of the transition to concurrent reads. It does not identify a cause.
+
+On native v4 the four-client p50/p95 was 22.124/29.559 ms on H
+against 28.167/30.923 on M (−6.043/−1.364 ms). V rejects v4.
+On the same H binary, S0, S1 and S2 four-client p50/p95 were
+21.481/29.772, 22.287/33.059 and 21.821/34.969 ms respectively.
+All peak RSS means and all shared v3 and native v4 CPU means met
+the 5% cap. Three field CPU comparisons exceeded it. In the isolated
+service process, readiness used 2,392.519 ms in S0, 2,537.457 in S1
+(+144.938 ms, +6.06%) and 2,553.794 in S2 (+161.276 ms, +6.74%).
+Pressure warmup used 197.541 ms in S0 and 211.125 in S1 (+13.584 ms,
++6.88%, paired SD 92.895 ms). No performance sign-off.
+
+### Attempt425 — isolate compressed adjacency readers (2027-01-01)
+
+**Finding.** During the shared v3 investigation on 8bfe0b7a, four
+recordings of the 64-graph workload showed deoptimizations in
+`LazyIntIterators.unwrap` on the mapped outgoing path during the
+first two requests per client. All 332 responses matched. These
+recordings locate a path and provide no latency verdict. Inspecting
+it exposed an independent correctness problem. BVGraph caches the
+last node, degree and input position. Another reader can overwrite
+them between a degree lookup and traversal. Both eager and mapped
+tests threw array bounds exceptions on the parent.
+
+**Candidate.** Apply webgraph patch
+`c7ac6e655b8874718b44e747cb76c4adddae3c47a6640a2b614d49cf03ccf462`
+to the parent. Commit 043025e44 separately adds a field test and
+documentation only. Share compressed data, give each traversal its
+own read position, and isolate forward label lookups on reverse
+walks. Mapped traversal consumes successors on demand. Reader
+allocation per traversal may have a cost.
+
+**Correctness and decision.** Four workers checked the complete
+ordered incoming and outgoing edges of different vertices. Both
+regressions passed. The module ran 670 applicable tests with one
+Linux-only skip and covered 9,611 of 9,611 lines. Detekt passed.
+The subsequent 32 focused tests include shared-sequence iteration
+in both modes and successive optional fields across five families.
+All 102 full responses on 64 graphs matched the independent values
+and parent bytes across shared v3, S0/S1/S2 and both change controls.
+Keep the correctness fix. Fresh p50/p95, end-to-end, CPU and peak
+RSS comparisons for this revision remain open, including production
+workloads and build through save. The parent results cover only H.

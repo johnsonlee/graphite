@@ -5,6 +5,7 @@ import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.graph.MethodPattern
+import it.unimi.dsi.webgraph.ImmutableGraph
 
 internal fun MappedGraphContext.stringPropertyNodeOrder(node: Node): Long = nodeOffsets.offset(node.id.value)
 
@@ -13,29 +14,28 @@ internal fun MappedGraphContext.edgeCount(): Long = edgeCount
 internal fun MappedGraphContext.outgoing(id: NodeId): Sequence<Edge> {
     val nodeIdx = id.value
     if (nodeIdx >= forward.numNodes()) return emptySequence()
-    val succs = forward.successorArray(nodeIdx)
-    val outdeg = forward.outdegree(nodeIdx)
-    val labelStart = cumulativeOutdeg[nodeIdx]
-    return adjacentEdges(nodeIdx, succs, outdeg, labelStart)
+    return adjacentEdges(nodeIdx, forward, cumulativeOutdeg[nodeIdx])
 }
 
 internal fun MappedGraphContext.incoming(id: NodeId): Sequence<Edge> {
     val nodeIdx = id.value
     val backwardGraph = backward.value
     if (nodeIdx >= backwardGraph.numNodes()) return emptySequence()
-    val preds = backwardGraph.successorArray(nodeIdx)
-    val indeg = backwardGraph.outdegree(nodeIdx)
-    return adjacentEdges(nodeIdx, preds, indeg, null)
+    return adjacentEdges(nodeIdx, backwardGraph, null)
 }
 
 // Outgoing arcs have contiguous labels. Incoming arcs resolve each label on the forward graph.
 // Keep iterator state private and decode only the next requested relationship.
 private fun MappedGraphContext.adjacentEdges(
     node: Int,
-    neighbors: IntArray,
-    degree: Int,
+    adjacency: ImmutableGraph,
     labelStart: Int?
 ): Sequence<Edge> = Sequence {
+    // A sequence can be iterated concurrently. Never share BVGraph's mutable read position.
+    val reader = adjacency.copy()
+    val degree = reader.outdegree(node)
+    val neighbors = reader.successors(node)
+    val reverseIndex = if (labelStart == null) ForwardArcIndex(forward, cumulativeOutdeg) else null
     object : Iterator<Edge> {
         private var position = 0
         private var group: Iterator<Edge>? = null
@@ -67,11 +67,12 @@ private fun MappedGraphContext.adjacentEdges(
                 position == degree -> null
                 else -> {
                     val i = position++
-                    val neighbor = neighbors[i]
-                    if (labelStart == null) {
-                        readArc(neighbor, node, forwardIndex(neighbor, node))
+                    val neighbor = neighbors.nextInt()
+                    check(neighbor >= 0) { "Missing neighbor $i of $degree for node $node" }
+                    if (reverseIndex != null) {
+                        readArc(neighbor, node, reverseIndex.find(neighbor, node))
                     } else {
-                        readArc(node, neighbor, labelStart + i)
+                        readArc(node, neighbor, checkNotNull(labelStart) + i)
                     }
                 }
             }
@@ -89,13 +90,8 @@ private fun MappedGraphContext.adjacentEdges(
 }
 
 internal fun MappedGraphContext.lookupForwardLabel(from: Int, to: Int): Int {
-    val index = forwardIndex(from, to)
+    val index = ForwardArcIndex(forward, cumulativeOutdeg).find(from, to)
     return if (index >= 0) forwardLabels[index].toInt() and BYTE_MASK else 0
-}
-
-private fun MappedGraphContext.forwardIndex(from: Int, to: Int): Int {
-    val pos = java.util.Arrays.binarySearch(forward.successorArray(from), 0, forward.outdegree(from), to)
-    return if (pos >= 0) cumulativeOutdeg[from] + pos else -1
 }
 
 @Suppress("UNCHECKED_CAST")

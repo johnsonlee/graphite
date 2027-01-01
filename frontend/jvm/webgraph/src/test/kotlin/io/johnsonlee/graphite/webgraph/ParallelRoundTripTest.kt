@@ -58,7 +58,7 @@ class ParallelRoundTripTest {
     }
 
     @Test
-    fun `mapped iterators preserve lookahead direct next and exhaustion across parallel and ordinary arcs`() {
+    fun `eager and mapped iterators preserve lookahead direct next and exhaustion across parallel and ordinary arcs`() {
         val dir = folder.newFolder().toPath()
         val builder = DefaultGraph.Builder()
         for (id in 0..2) builder.addNode(IntConstant(NodeId(id), id))
@@ -68,14 +68,16 @@ class ParallelRoundTripTest {
         val other = first.copy(from = NodeId(2))
         listOf(first, extra, last, other).forEach { builder.addEdge(it) }
         GraphStore.save(builder.build(), dir)
-        val graph = GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph
-        try {
-            checkIteration(graph.outgoing(first.from), listOf(first, extra, last))
-            checkIteration(graph.incoming(first.to), listOf(first, extra, other))
-            checkIteration(graph.outgoing(first.to), emptyList())
-            checkIteration(graph.incoming(first.from), emptyList())
-        } finally {
-            graph.close()
+        for (mode in listOf(GraphStore.LoadMode.MAPPED, GraphStore.LoadMode.EAGER)) {
+            val graph = GraphStore.load(dir, mode)
+            try {
+                checkIteration(graph.outgoing(first.from), listOf(first, extra, last))
+                checkIteration(graph.incoming(first.to), listOf(first, extra, other))
+                checkIteration(graph.outgoing(first.to), emptyList())
+                checkIteration(graph.incoming(first.from), emptyList())
+            } finally {
+                (graph as? AutoCloseable)?.close()
+            }
         }
     }
 
@@ -92,7 +94,7 @@ class ParallelRoundTripTest {
             // Leave the primary edge buffered and its parallel group open during the other traversal.
             assertTrue(cursor.hasNext())
             val replay = FutureTask { edges.toList() }
-            Thread(replay, "mapped-edge-replay").start()
+            Thread(replay, "edge-replay").start()
             assertEquals(expected, replay.get(20, TimeUnit.SECONDS))
         }
         val direct = edges.iterator()

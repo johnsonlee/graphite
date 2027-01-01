@@ -87,8 +87,9 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
     override fun outgoing(id: NodeId): Sequence<Edge> {
         val nodeIdx = id.value
         if (nodeIdx >= forward.numNodes()) return emptySequence()
-        val succs = forward.successorArray(nodeIdx)
-        val outdeg = forward.outdegree(nodeIdx)
+        val reader = forward.copy()
+        val succs = reader.successorArray(nodeIdx)
+        val outdeg = reader.outdegree(nodeIdx)
         val labelStart = cumulativeOutdeg[nodeIdx]
         return (0 until outdeg).asSequence().flatMap { i ->
             val to = succs[i]
@@ -102,20 +103,20 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
         val nodeIdx = id.value
         val backwardGraph = backward.value
         if (nodeIdx >= backwardGraph.numNodes()) return emptySequence()
-        val preds = backwardGraph.successorArray(nodeIdx)
-        val indeg = backwardGraph.outdegree(nodeIdx)
-        return (0 until indeg).asSequence().flatMap { i ->
-            val from = preds[i]
-            val index = forwardIndex(from, nodeIdx)
-            val label = forwardLabels[index].toInt() and BYTE_MASK
-            val comparison = comparisonForEdge(label, from, nodeIdx, nodeDataVersion, comparisonLookup)
-            parallel.expand(index, NodeSerializer.decodeEdge(label, NodeId(from), NodeId(nodeIdx), comparison, nodeDataVersion))
+        val reader = backwardGraph.copy()
+        val preds = reader.successorArray(nodeIdx)
+        val indeg = reader.outdegree(nodeIdx)
+        return sequence {
+            val labels = ForwardArcIndex(forward, cumulativeOutdeg)
+            for (i in 0 until indeg) {
+                val from = preds[i]
+                val index = labels.find(from, nodeIdx)
+                val label = forwardLabels[index].toInt() and BYTE_MASK
+                val comparison = comparisonForEdge(label, from, nodeIdx, nodeDataVersion, comparisonLookup)
+                val primary = NodeSerializer.decodeEdge(label, NodeId(from), NodeId(nodeIdx), comparison, nodeDataVersion)
+                yieldAll(parallel.expand(index, primary))
+            }
         }
-    }
-
-    private fun forwardIndex(from: Int, to: Int): Int {
-        val pos = java.util.Arrays.binarySearch(forward.successorArray(from), 0, forward.outdegree(from), to)
-        return if (pos >= 0) cumulativeOutdeg[from] + pos else -1
     }
 
     @Suppress("UNCHECKED_CAST")
