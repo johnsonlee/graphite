@@ -80,6 +80,7 @@ impl Decoder {
         // Only instruction lengths are needed to replay the decoded boundaries.
         let mut widths = Vec::new();
         let mut targets = Vec::new();
+        let mut unknown_targets = false;
         let mut registers = [None; 16];
         while let Some(insn) = instructions.next() {
             let bytes = insn.bytes();
@@ -87,8 +88,13 @@ impl Decoder {
                 return Err("invalid ARM64 width".into());
             }
             widths.push(bytes.len() as u8);
-            if let Transfer::Branch(target, _) = decode(bytes, insn.address(), &mut registers) {
-                targets.push(target);
+            match decode(bytes, insn.address(), &mut registers) {
+                Transfer::Branch(target, _) => targets.push(target),
+                // Jump tables can enter a block after an assignment, even
+                // before the dispatch PC. Suppress only register observations
+                // for this function. Keep calls, branches and decode coverage.
+                Transfer::Other if unresolved_jump(arch, insn.id()) => unknown_targets = true,
+                _ => {}
             }
         }
         targets.sort_unstable();
@@ -108,7 +114,11 @@ impl Decoder {
                 Transfer::Call(target) => emit(Event::Call {
                     pc,
                     target,
-                    registers: &registers,
+                    registers: if unknown_targets {
+                        &[None; 16]
+                    } else {
+                        &registers
+                    },
                 })?,
                 Transfer::Branch(target, conditional) => emit(Event::Branch {
                     pc,
@@ -121,6 +131,26 @@ impl Decoder {
             registers.fill(None);
         }
         Ok(decoded_end)
+    }
+}
+
+// Called after direct branches have been handled. Capstone recognizes
+// register and memory jumps even with x86 instruction prefixes.
+fn unresolved_jump(arch: &str, id: InsnId) -> bool {
+    use arch::arm64::Arm64Insn::*;
+    use arch::x86::X86Insn::*;
+    if arch == "amd64" {
+        id.0 == X86_INS_JMP as u32 || id.0 == X86_INS_LJMP as u32
+    } else {
+        [
+            ARM64_INS_BR,
+            ARM64_INS_BRAA,
+            ARM64_INS_BRAAZ,
+            ARM64_INS_BRAB,
+            ARM64_INS_BRABZ,
+        ]
+        .iter()
+        .any(|&op| id.0 == op as u32)
     }
 }
 
@@ -351,6 +381,90 @@ mod tests {
             })
             .unwrap();
         assert_eq!(values, [None]);
+    }
+
+    #[test]
+    fn jump_tables_can_bypass_assignments_in_either_direction() {
+        // Go 1.22 main.pick dispatches case 1 to MOV $777 and case 2 past
+        // it to the shared record call. A jump table can enter at the
+        // call itself, including from a dispatch later in the function.
+        let arm_call = [0xd280_6122, 0x9400_0001].map(u32::to_le_bytes);
+        let x86_call = [0xb9, 9, 3, 0, 0, 0xe8, 0, 0, 0, 0];
+        for (arch, call, jump) in [
+            (
+                "arm64",
+                arm_call.as_flattened(),
+                &0xd61f_0360u32.to_le_bytes()[..],
+            ), // BR X27
+            ("amd64", &x86_call, &[0xff, 0x24, 0xc2]), // JMP [RDX+RAX*8]
+            ("amd64", &x86_call, &[0x3e, 0x41, 0xff, 0xe3]), // NOTRACK JMP R11
+        ] {
+            let decoder = Decoder::new(arch).unwrap();
+            for dispatch in [jump, &[][..]] {
+                let code = [call, dispatch, call].concat();
+                let mut calls = Vec::new();
+                let end = decoder
+                    .scan_code(arch, &code, 0x100, |event| {
+                        if let Event::Call {
+                            pc,
+                            target,
+                            registers,
+                        } = event
+                        {
+                            calls.push((pc, target, registers[2]));
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+                let value = dispatch.is_empty().then_some(Value::Integer(777));
+                let first = 0x100 + call.len() as u64;
+                let width = if arch == "amd64" { 5 } else { 4 };
+                assert_eq!(end, 0x100 + code.len() as u64);
+                assert_eq!(
+                    calls,
+                    [
+                        (first - width, Some(first), value),
+                        (end - width, Some(end), value)
+                    ],
+                    "{arch} dispatch {dispatch:x?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn direct_jumps_indirect_calls_and_returns_keep_register_evidence() {
+        // Jump to MOV, call through a register, return. The x86 immediate
+        // contains FF E0 (JMP RAX) inside the instruction.
+        let arm = [0x1400_0001, 0xd280_6122, 0xd63f_0360, 0xd65f_03c0].map(u32::to_le_bytes);
+        let x86 = [0xeb, 0, 0xb9, 0xff, 0xe0, 0, 0, 0xff, 0xd0, 0xc3];
+        for (arch, code, target, call, value) in [
+            ("arm64", arm.as_flattened(), 4, 8, 777),
+            ("amd64", &x86, 2, 7, 0xe0ff),
+        ] {
+            let mut branches = Vec::new();
+            let mut calls = Vec::new();
+            Decoder::new(arch)
+                .unwrap()
+                .scan_code(arch, code, 0, |event| {
+                    match event {
+                        Event::Branch {
+                            pc,
+                            target,
+                            fallthrough,
+                        } => branches.push((pc, target, fallthrough)),
+                        Event::Call {
+                            pc,
+                            target,
+                            registers,
+                        } => calls.push((pc, target, registers[2])),
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(branches, [(0, target, None)]);
+            assert_eq!(calls, [(call, None, Some(Value::Integer(value)))]);
+        }
     }
 
     #[test]

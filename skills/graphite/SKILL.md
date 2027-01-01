@@ -75,6 +75,7 @@ LIMIT 20
   cannot establish which target ran.
 - `call-register` slots describe registers. Treat `utf8_candidate` as a hint. Avoid
   inferring source parameter positions, signatures or data flow from these values.
+  Functions with unresolved jumps, including jump tables, omit register observations.
 - Inlining and dead code elimination can remove standalone functions. See the
   [Go binary guide](https://github.com/johnsonlee/graphite/blob/main/docs/go-binaries.md)
   for module, branch and optional runtime type records.

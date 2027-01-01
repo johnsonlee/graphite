@@ -95,7 +95,10 @@ unknown. Symbols such as `main.main.func1` retain their linked names.
 
 Register records report selected constant materializations immediately before a
 call. Tracking resets at known branch targets, calls, transfers and unmodeled
-instructions. Register slots cannot establish source parameter positions, stack
+instructions. A jump table can bypass an assignment from either direction.
+If a function contains an unresolved jump, Graphite omits its register records
+but still reports calls and direct branches. An indirect call alone does not
+cause this omission. Register slots cannot establish source parameter positions, stack
 arguments or values on every execution path. A pointer followed by a length of
 1–4096 bytes may designate readable UTF-8, including a byte slice. Treat the
 candidate as a clue. Graphs can contain paths, module names, tags and embedded
