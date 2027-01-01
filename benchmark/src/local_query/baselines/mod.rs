@@ -13,9 +13,11 @@ use std::path::{Path, PathBuf};
 mod build;
 mod cache;
 mod metrics;
+mod pair;
+pub use pair::verify_pair;
 mod source;
 
-#[derive(Debug, clap::Args)]
+#[derive(Clone, Debug, clap::Args)]
 pub struct Args {
     /// Existing trusted 64-graph manifest, with fixture-provenance.tsv alongside.
     #[arg(long)]
@@ -25,9 +27,12 @@ pub struct Args {
     /// Identify fixed runner conditions including power policy and background load.
     #[arg(long)]
     conditions: String,
-    /// Collect all six permutations in one fresh series. Default measures only HEAD.
-    #[arg(long)]
+    /// Collect both regression and stock complex in one fresh formal session.
+    #[arg(long, conflicts_with_all = ["workload", "diagnostic"])]
     formal: bool,
+    /// Collect six fresh permutations for one explicit workload, for diagnosis only.
+    #[arg(long, requires = "workload")]
+    diagnostic: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -139,16 +144,18 @@ fn collect(
     builds: &Path,
     pins: Pins,
     environment: &Value,
+    session: Option<&str>,
 ) -> Result<Report> {
     let manifest = read_manifest(&args.manifest)?;
     let provenance = source_inputs(&args.manifest, &manifest.graphs)?;
     let cases = args.workload.queries(&manifest)?;
-    let plan = schedule(args.formal);
+    let paired = args.formal || args.diagnostic;
+    let plan = schedule(paired);
     let controller = build::binary(builds, &source::tree(&pins.main)?, true)?;
     let mut binaries = BTreeMap::new();
     let mut products = BTreeMap::new();
     for role in [Head, Main, Stable] {
-        if !args.formal && role != Head {
+        if !paired && role != Head {
             continue;
         }
         let tree = source::tree(role.revision(&pins))?;
@@ -175,12 +182,12 @@ fn collect(
     write_json(
         &dir.join("plan.json"),
         &json!({"pins":pins, "products":products,
-        "settings":settings, "schedule":plan, "formal":args.formal, "performanceAcceptance":false}),
+        "querySession":session, "settings":settings, "schedule":plan, "formal":paired, "performanceAcceptance":false}),
     )?;
     let mut report = Report {
         pins,
         observed_refs: Value::Null,
-        formal: args.formal,
+        formal: paired,
         performance_acceptance: false,
         identity: String::new(),
         oracle_sha256: String::new(),
@@ -228,7 +235,7 @@ fn collect(
         build::environment()? == *environment && file_sha(&controller)? == controller_sha,
         "Runner or controller changed"
     );
-    if args.formal {
+    if paired {
         for role in [Main, Stable] {
             let rows = metrics::compare(
                 &report.products[&Head].blocks,
@@ -252,18 +259,60 @@ pub fn run(args: &Args) -> Result<()> {
     let root = source::cache_root()?;
     fs::create_dir_all(root.join("runs"))?;
     let _guard = cache::lock(&root)?;
+    let paired = args.formal || args.diagnostic;
+    let pins = source::pin(paired)?;
+    let environment = build::environment()?;
+    let builds = root.join("builds").join(digest(&environment)?);
+    fs::create_dir_all(&builds)?;
+    let mut entries = Vec::new();
+    let workloads = if args.formal {
+        &pair::REQUIRED[..]
+    } else {
+        eprintln!("Single workload only. Ineligible for formal query acceptance.");
+        std::slice::from_ref(&args.workload)
+    };
+    for &workload in workloads {
+        let options = Args {
+            workload,
+            ..args.clone()
+        };
+        if let Some(entry) = run_series(
+            &options,
+            &root,
+            &builds,
+            &pins,
+            &environment,
+            entries.first(),
+        )? {
+            entries.push(entry);
+        }
+    }
+    if args.formal {
+        pair::publish(&root.join("runs"), entries)?;
+    }
+    Ok(())
+}
+
+fn run_series(
+    args: &Args,
+    root: &Path,
+    builds: &Path,
+    pins: &Pins,
+    environment: &Value,
+    first: Option<&cache::Entry>,
+) -> Result<Option<cache::Entry>> {
     let dir = tempfile::Builder::new()
         .prefix("run-")
         .tempdir_in(root.join("runs"))?
         .keep();
     eprintln!("Retaining local baseline evidence in {}", dir.display());
-    let result = (|| -> Result<()> {
-        let pins = source::pin(args.formal)?;
+    let result = (|| -> Result<Option<cache::Entry>> {
         write_json(&dir.join("pins.json"), &json!(pins))?;
-        let environment = build::environment()?;
-        let builds = root.join("builds").join(digest(&environment)?);
-        fs::create_dir_all(&builds)?;
-        let mut report = collect(args, &dir, &builds, pins, &environment)?;
+        let session = args
+            .formal
+            .then(|| pair::session(first, &dir))
+            .transpose()?;
+        let mut report = collect(args, &dir, builds, pins.clone(), environment, session)?;
         report.observed_refs = source::observe(&report.pins);
         if report.observed_refs["changed"] != false {
             eprintln!(
@@ -271,7 +320,7 @@ pub fn run(args: &Args) -> Result<()> {
                 report.observed_refs
             );
         }
-        cache::finish(&root, &dir, &builds, &mut report)?;
+        let entry = cache::finish(root, &dir, builds, &mut report)?;
         for (role, comparison) in &report.comparisons {
             if report.formal {
                 let resource_status = if metrics::resources_within_limits(comparison) {
@@ -289,7 +338,7 @@ pub fn run(args: &Args) -> Result<()> {
         }
         eprintln!("Collection only. Review per-case deltas and all required gates separately.");
         println!("{}", dir.join("report.json").display());
-        Ok(())
+        Ok(entry)
     })();
     if let Err(error) = &result {
         write_json(
@@ -321,5 +370,51 @@ mod tests {
             roles.sort();
             assert_eq!(roles, [Main, Stable, Head]);
         }
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: Args,
+    }
+    #[test]
+    fn formal_cannot_be_narrowed_to_one_workload() {
+        use clap::Parser;
+        let parse = |extra: &[&str]| {
+            Cli::try_parse_from(
+                [
+                    "local-baseline",
+                    "--manifest",
+                    "graphs.tsv",
+                    "--conditions",
+                    "quiet",
+                ]
+                .into_iter()
+                .chain(extra.iter().copied()),
+            )
+        };
+        for name in [
+            "regression",
+            "complex",
+            "mixed",
+            "complex-wide-distinct",
+            "complex-dense-distinct",
+        ] {
+            assert!(
+                parse(&["--formal", "--workload", name]).is_err(),
+                "{name} bypassed the pair"
+            );
+            assert!(parse(&["--workload", name]).is_ok());
+            let diag = parse(&["--workload", name, "--diagnostic"]).unwrap().args;
+            assert!(diag.diagnostic && !diag.formal);
+            assert_eq!(json!(diag.workload), name);
+        }
+        assert!(parse(&["--formal"]).unwrap().args.formal);
+        assert!(parse(&["--formal", "--diagnostic"]).is_err());
+        assert!(parse(&["--diagnostic"]).is_err());
     }
 }

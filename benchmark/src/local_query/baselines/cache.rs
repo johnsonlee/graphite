@@ -14,13 +14,13 @@ pub(super) fn lock(root: &Path) -> Result<File> {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-struct Entry {
-    run: String,
+pub(super) struct Entry {
+    pub(super) run: String,
     seal: String,
 }
 
 impl Entry {
-    fn record(dir: &Path) -> Result<Self> {
+    pub(super) fn record(dir: &Path) -> Result<Self> {
         let mut paths = Vec::new();
         super::super::files(dir, &mut paths)?;
         paths.sort();
@@ -39,6 +39,9 @@ impl Entry {
     }
 
     fn directory(&self, root: &Path) -> Result<PathBuf> {
+        self.in_runs(&root.join("runs"))
+    }
+    pub(super) fn in_runs(&self, runs: &Path) -> Result<PathBuf> {
         ensure!(
             self.run.starts_with("run-")
                 && self
@@ -47,7 +50,7 @@ impl Entry {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
             "Invalid cache run name"
         );
-        let dir = root.join("runs").join(&self.run);
+        let dir = runs.join(&self.run);
         ensure!(!dir.is_symlink(), "Invalid evidence directory");
         Ok(dir)
     }
@@ -314,7 +317,12 @@ fn mark_ancestry(comparison: &mut Value, pins: &Pins) {
     }
 }
 
-pub(super) fn finish(root: &Path, dir: &Path, builds: &Path, report: &mut Report) -> Result<()> {
+pub(super) fn finish(
+    root: &Path,
+    dir: &Path,
+    builds: &Path,
+    report: &mut Report,
+) -> Result<Option<Entry>> {
     let path = root.join(format!("{}.json", report.identity));
     let before = snapshot(&path)?;
     let mut index = decode_index(before.as_deref(), dir)?;
@@ -322,9 +330,10 @@ pub(super) fn finish(root: &Path, dir: &Path, builds: &Path, report: &mut Report
         // Stage the versions actually measured. Later readers check the exact
         // revisions and cannot substitute these samples for moved references.
         write_json(&dir.join("report.json"), &json!(report))?;
-        index.stage(Entry::record(dir)?, report);
+        let entry = Entry::record(dir)?;
+        index.stage(entry.clone(), report);
         commit(&path, before, &index, || true)?;
-        return Ok(());
+        return Ok(Some(entry));
     }
 
     let identity = report.identity.clone();
@@ -368,7 +377,7 @@ pub(super) fn finish(root: &Path, dir: &Path, builds: &Path, report: &mut Report
             .all(|row| row["cache"]["status"] != "oracle-mismatch"),
         "Complete typed responses differ from cached baseline"
     );
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]
