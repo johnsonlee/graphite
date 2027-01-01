@@ -31673,3 +31673,145 @@ is MiB and blocks start at zero. The next check is to identify the
 compiler tasks and collections at those boundaries on all three arms.
 Pressure, all field states and the remaining workloads still need
 fresh acceptance measurements.
+
+### Attempt422 — reuse short immutable strings on mapped point reads (2027-01-01)
+
+**Hypothesis.** Repeatedly decoding the same caller and callee names
+can add work to the two warmup requests. In an archived 64-graph
+Attempt412 profile, 15 of 64 warmup allocation samples and 31 of
+180 repeated-request samples came through point string decoding
+under the single-hop path. Their sampling weights were 3.267 of
+11.867 MiB and 155.713 of 1,034.560 MiB respectively. These are
+sample estimates. They do not measure cache hits or CPU savings.
+
+**Prior diagnostic.** Use the clean Attempt421 parent P
+`3715cf62249cc9fd27815da2d7ecb8ab8d419fed`. A separate symmetric
+JFR session used the shared v3 S0 projection in MVH, HVM, VHM, MHV,
+HMV and VMH order, where H in those files means P. All 18 processes
+and 774 responses passed the correctness checks. Warmup CPU averaged
+185.230 ms on main, 256.665 ms on stable and 156.846 ms on P.
+P used 28.384 and 99.819 ms less respectively. No warmup pair exceeded
+the cap. Eight of the 84 resource comparisons still failed. P had no
+collection overlapping warmup in the recordings. The next young
+collections began 65.956 to 114.949 ms after the first batch ended.
+Recording can shift both GC and compiler work. The prior five of
+twelve uninstrumented warmup misses stand. No cross-session pairs.
+
+[Instrumented processes](query-performance-evidence/attempt422/jfr-processes.csv) ·
+[Requests](query-performance-evidence/attempt422/jfr-requests.csv) ·
+[Pairs](query-performance-evidence/attempt422/jfr-paired.csv) ·
+[Summary](query-performance-evidence/attempt422/jfr-summary.csv)
+
+**Candidate.** On P, apply webgraph patch
+`7ad1fcbfebf26eea5986d6e9155a9a1627c4aa57af7941ce8b82805b428270e3`.
+Give each exclusive point decoder 32 direct-mapped slots. Check
+the full ID and publish only successfully decoded immutable strings
+of at most 128 UTF-16 units. Keep at most one idle view per graph
+with at most 4,096 cached units plus the existing bounded scratch
+space. Closing a graph drops that view and prevents late publication.
+Scan iterators still own separate 256-slot caches. Preserve fresh
+method descriptors, lists and records.
+
+**Correctness.** All 64 focused tests passed. Detekt passed.
+The module passed 664 tests and covered all 9,599 lines. One Linux
+procfs test skipped on macOS. Tests include collisions, invalid IDs,
+the length boundary, concurrent and nested reads and closure during
+a read. All 102 candidate and 51 control responses matched the
+expected values and bytes on shared v3 and the applicable v4 S0,
+S1, S2 and changed-field cases. An untimed check on each of P and H
+compared all 5,051,914 CallSite point reads with scans and sparse
+argument counts across 64 graphs and verified 64 digests. Of 9,143,724
+equal adjacent nonempty caller class or method names, P reused no
+instances and H reused 7,600,770 (83.13%). This exceeds the prespecified
+50% mechanism threshold. It does not estimate the query hit rate.
+
+**Method.** Each request targets all 64 persisted JAR graphs. Use
+the same shared v3 S0 projection in 24 fresh JDK 17 G1 JVMs with
+4 GiB initial and maximum heap. Use main M
+`a71c28e7f0e74cc82f5bf5877b74b685c42c875f` and latest published
+stable V v2.19.0 `70f908cf6acf4b80ce74d038cecba07f119a544b`.
+Place P next to the candidate H in MVPH, HPVM, VHPM, MPHV, PHMV and
+VMHP order. P measures the increment only. Pre-read and verify 1,472
+files before and after each process. No in-process profiler. Sample
+RSS and thread counters externally. Consume one first response, two
+warmups and 40 serial requests in full per JVM. Check all typed values
+and bytes. Nearest-rank p50 and p95 within each JVM, equal-weight
+means across blocks, descriptive paired 95% t intervals. Throughput
+includes validation gaps. Each CPU boundary and wait4 peak RSS must
+separately stay within +5% of each matched baseline in every block.
+
+[Revisions](query-performance-evidence/attempt422/sources.csv) ·
+[Processes](query-performance-evidence/attempt422/processes.csv) ·
+[Requests](query-performance-evidence/attempt422/requests.csv) ·
+[Pairs](query-performance-evidence/attempt422/paired.csv) ·
+[Summary](query-performance-evidence/attempt422/summary.csv) ·
+[Windows](query-performance-evidence/attempt422/windows.csv) ·
+[Warmup threads](query-performance-evidence/attempt422/warmup.csv)
+
+| Metric | Main | Stable | P | H | H minus main | H minus stable | H minus P | Misses M/V/P |
+|:---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Ready ms | 7,489.848 | 7,477.119 | 7,556.967 | 7,553.121 | +63.272 | +76.002 | -3.846 | — |
+| Ready CPU ms | 8,625.558 | 8,791.588 | 8,940.172 | 8,891.577 | +266.019 | +99.989 | -48.595 | 2/2/0 |
+| First response ms | 2,574.015 | 2,638.768 | 2,516.330 | 2,503.024 | -70.991 | -135.744 | -13.306 | — |
+| First CPU ms | 6,341.646 | 6,100.063 | 5,882.855 | 6,172.330 | -169.315 | +72.267 | +289.476 | 0/2/2 |
+| Launch through first ms | 10,064.470 | 10,116.526 | 10,073.908 | 10,056.724 | -7.746 | -59.802 | -17.184 | — |
+| CPU through first ms | 14,968.033 | 14,891.997 | 14,823.302 | 15,064.300 | +96.266 | +172.303 | +240.997 | 0/3/0 |
+| Warmup CPU ms | 194.483 | 274.910 | 270.089 | 225.691 | +31.208 | -49.219 | -44.397 | 4/2/2 |
+| Query p50 ms | 18.840 | 18.770 | 16.031 | 13.635 | -5.205 | -5.135 | -2.396 | — |
+| Query p95 ms | 23.702 | 23.806 | 23.883 | 21.021 | -2.682 | -2.785 | -2.863 | — |
+| Query CPU ms | 1,842.428 | 1,822.425 | 2,160.972 | 1,839.242 | -3.185 | +16.817 | -321.730 | 2/3/0 |
+| Process CPU ms | 17,166.034 | 17,078.103 | 17,420.480 | 17,318.399 | +152.366 | +240.297 | -102.081 | 0/2/0 |
+| Peak RSS MiB | 3,963.854 | 4,093.932 | 4,184.154 | 4,194.365 | +230.510 | +100.432 | +10.211 | 3/1/2 |
+
+**Decision.** Keep the bounded reuse for further validation. All 24
+processes exited successfully and all 1,032 complete responses matched
+(66,048 rows and 330,240 projected values). We independently recomputed
+the 252 comparisons. No second Java workload was observed. The host
+also ran background indexing and media analysis. No samples excluded.
+
+Against P, H reduced query p50 and repeated CPU in every block.
+The paired intervals were −3.452 to −1.340 ms and −565.515 to
+−77.945 ms respectively. Mean throughput in requests/s was 48.56
+on M, 48.72 on V, 53.90 on P and 62.53 on H. Query p95 increased
+once against P and once against M. All six first-response CPU deltas
+against P were positive, from 53.934 to 913.851 ms. Peak RSS changed
+by −156.927 MiB with P first and +177.349 MiB with H first. Both
+orders improved mean repeated CPU. The independent resource checks
+failed 11/42 against M and 15/42 against V, including four peak RSS
+misses overall. Six of 42 incremental checks against P also missed.
+
+**Warmup.** Six of 12 baseline pairs exceeded +5%. The mean paired
+CPU difference intervals were −63.386 to +125.803 ms against M,
+−163.279 to +64.842 ms against V and −148.368 to +59.573 ms against P.
+Estimated query worker CPU fell in every block against P, from 59.20
+to 49.66 ms on average. Whole-process CPU includes compiler and
+collection work. Relative to M, extra C2 activity was visible in
+HPVM and VHPM, both C2 and GC in MPHV and GC in PHMV.
+Relative to V, MPHV included 84.44 ms extra GC activity. No single
+family explained the MVPH miss within the sampling uncertainty.
+
+[Thread windows](query-performance-evidence/attempt422/threads.csv)
+give times in ms relative to the end of the first batch. Interpolate
+thread counters by midpoint interval overlap. Minimum and maximum
+use wholly included intervals and any overlap respectively. The
+largest warmup gap was 3.79 ms and absolute residual 9.67 ms.
+These estimates cannot attribute CPU to a particular compiled
+method or GC event. The first response used an estimated 3,326.83 ms
+of C2 CPU on H and 3,028.99 ms on P. The 40 subsequent isolated
+requests used 839.98 and 1,018.40 ms respectively. Keep these
+boundaries separate.
+
+**Actual point reads.** A separate untimed probe counted completed
+point lookups and buffered front-coded list decodes in test-only
+copies of P and H. [All 86 responses](query-performance-evidence/attempt422/reuse.csv)
+matched the original bytes and typed values. Each request returned
+104,525 strings through point lookups, totaling 2,541,454 UTF-16
+units in each version. P decoded them all. H avoided 68,051 decodes
+on the first request (65.11%) and 68,410 on each warmup and subsequent
+request (65.45%). The table pairs the two observations by request
+number starting at zero. No timings from this probe enter the results.
+
+No performance sign-off. Check which compilation tasks span first
+response and warmup on the same P and H paths before another change.
+Fresh full S0/S1/S2, pressure, regular and mixed queries and build/save
+remain outstanding.

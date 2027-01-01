@@ -29,8 +29,7 @@ internal class StringTable private constructor(
     private val indexMap: Map<String, Int>?,
     contentIdentity: ByteArray?,
     serializedDigest: Lazy<ByteArray>?,
-    private val scan: ScanStrings? = null,
-    private val scratch: MutableString? = null
+    private val recent: RecentStrings? = null
 ) {
 
     /** SHA-256 of the serialized file, available when the table was built or loaded for a shared-string type table. */
@@ -75,44 +74,61 @@ internal class StringTable private constructor(
     /**
      * Returns the string at the given [index].
      */
-    fun get(index: Int): String {
-        val target = scratch ?: return scan?.get(index) ?: list.get(index).toString()
-        list.get(index, target)
-        return target.toString()
-    }
+    fun get(index: Int): String = recent?.get(index) ?: list.get(index).toString()
 
     /** One exclusive decoder per mapped point read. Only immutable Strings escape the record. */
     internal class PointReader(private val source: StringTable) {
         private val idle = AtomicReference<StringTable>()
 
         internal inline fun <T> read(decode: (StringTable) -> T): T {
-            val table = idle.getAndSet(null) ?: source.pointView()
+            val cached = idle.get()
+            val table = if (cached != null && cached !== source && idle.compareAndSet(cached, null)) {
+                cached
+            } else {
+                source.pointView()
+            }
             return try {
                 decode(table)
             } finally {
-                if (checkNotNull(table.scratch).array().size <= MAX_POINT_CHARS) idle.compareAndSet(null, table)
+                if (table.canReusePointView()) idle.compareAndSet(null, table)
             }
         }
+
+        // The source is never a borrowed view. Mark the slot so an in-flight read cannot refill it.
+        fun close() = idle.set(source)
     }
 
+    private fun canReusePointView(): Boolean = checkNotNull(recent?.scratch).array().size <= MAX_POINT_CHARS
+
     private fun pointView(): StringTable =
-        StringTable(list, null, null, null, scratch = MutableString())
+        StringTable(list, null, null, null, RecentStrings(list, MutableString()))
 
     /** A private view for one iterator. Never store it on the graph or the reusable sequence. */
     internal fun forScan(): StringTable =
-        StringTable(list, indexMap, persistedContentIdentity, serializedIdentity, ScanStrings(list))
+        StringTable(list, indexMap, persistedContentIdentity, serializedIdentity, RecentStrings(list))
 
-    private class ScanStrings(private val source: FrontCodedStringList) {
-        private val ids = IntArray(SCAN_SIZE)
-        private val values = arrayOfNulls<String>(SCAN_SIZE)
+    /**
+     * Scans own their cache for one iterator. An exclusive point decoder may outlive the read, so
+     * retain only short immutable strings, at most 4,096 UTF-16 units in addition to its scratch.
+     */
+    private class RecentStrings(private val source: FrontCodedStringList, val scratch: MutableString? = null) {
+        private val ids = IntArray(if (scratch == null) SCAN_SIZE else POINT_SIZE)
+        private val values = arrayOfNulls<String>(ids.size)
 
         fun get(index: Int): String {
-            val slot = index and (SCAN_SIZE - 1)
+            val slot = index and (ids.size - 1)
             val value = values[slot]
             if (value != null && ids[slot] == index) return value
-            val decoded = source.get(index).toString()
-            ids[slot] = index
-            values[slot] = decoded
+            val decoded = if (scratch == null) {
+                source.get(index).toString()
+            } else {
+                source.get(index, scratch)
+                scratch.toString()
+            }
+            if (scratch == null || decoded.length <= MAX_CACHED_POINT_CHARS) {
+                ids[slot] = index
+                values[slot] = decoded
+            }
             return decoded
         }
     }
@@ -140,6 +156,8 @@ internal class StringTable private constructor(
 
         private const val MAX_POINT_CHARS = 4096
         private const val SCAN_SIZE = 256
+        private const val POINT_SIZE = 32
+        private const val MAX_CACHED_POINT_CHARS = 128
         private const val DIGEST_ALGORITHM = "SHA-256"
         private const val FILE_NAME = "graph.strings"
         internal const val CONTENT_IDENTITY_FILE_NAME = "graph.strings.identity"

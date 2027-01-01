@@ -21,6 +21,46 @@ class PointStringDecodeTest {
     @get:Rule val folder = TemporaryFolder()
 
     @Test
+    fun `closing during a point read releases retained values and prevents later publication`() {
+        val text = "shared.变量"
+        val reader = StringTable.PointReader(StringTable.build(listOf(text), folder.newFolder().toPath()))
+        val other = StringTable.PointReader(StringTable.build(listOf("different"), folder.newFolder().toPath()))
+        val first = reader.read { view ->
+            val saved = view.get(0)
+            assertEquals("different", other.read { it.get(0) })
+            assertEquals(text, saved)
+            reader.close()
+            assertSame(saved, view.get(0))
+            saved
+        }
+        val second = reader.read { it.get(0) }
+        assertEquals(text, second)
+        assertNotSame(first, second)
+        assertNotSame(second, reader.read { it.get(0) })
+    }
+
+    @Test
+    fun `point decoder keeps only short immutable values and checks the full id on a hit`() {
+        val values = List(64) { id -> id.toString().padStart(2, '0') + "終".repeat(if (id == 1) 127 else 126) }
+        val reader = StringTable.PointReader(StringTable.build(values, folder.newFolder().toPath()))
+        val first = reader.read { it.get(0) }
+        assertEquals(values.first(), first)
+        reader.read { view ->
+            assertSame(first, view.get(0))
+            val long = view.get(1)
+            assertEquals(values[1], long)
+            assertNotSame(long, view.get(1))
+            assertFailsWith<IndexOutOfBoundsException> { view.get(-32) }
+            assertFailsWith<IndexOutOfBoundsException> { view.get(values.size) }
+            assertSame(first, view.get(0))
+            assertEquals(values[32], view.get(32))
+            assertEquals(values.first(), view.get(0))
+            assertNotSame(first, view.get(0))
+        }
+        assertEquals(values.first(), first)
+    }
+
+    @Test
     fun `point reads reuse small scratch space and discard oversized buffers`() {
         val long = "z".repeat(4097)
         val table = StringTable.build(listOf("a", long), folder.newFolder().toPath())
@@ -70,6 +110,9 @@ class PointStringDecodeTest {
             }
             readers.forEach { Thread(it).start() }
             readers.forEach { it.get(20, TimeUnit.SECONDS) }
+            val idle = graph.context.pointReader.read { it }
+            graph.close()
+            assertNotSame(idle, graph.context.pointReader.read { it })
         } finally {
             graph.close()
         }
