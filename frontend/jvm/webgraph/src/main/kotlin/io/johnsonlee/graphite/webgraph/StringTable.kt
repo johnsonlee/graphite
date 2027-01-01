@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReferenceArray
 
 /**
@@ -78,19 +79,26 @@ internal class StringTable private constructor(
 
     /** One exclusive decoder per mapped point read. Only immutable Strings escape the record. */
     internal class PointReader(private val source: StringTable) {
-        // A slot is empty (null), borrowed (this), closed (source) or holds one idle view.
-        // Start at zero so serial readers share a single view even when the executor changes threads.
+        // Only a live loan holds the worker. Returning it replaces that marker with the view.
         private val slots = AtomicReferenceArray<Any?>(POINT_READERS)
 
+        @Volatile
+        private var shared = false
+
         internal inline fun <T> read(decode: (StringTable) -> T): T {
-            for (i in 0 until slots.length()) {
+            val worker = Thread.currentThread()
+            // Serial access, including a change of worker, still starts at the first slot.
+            val start = if (shared) preferredSlot.get() else 0
+            for (offset in 0 until slots.length()) {
+                val i = (start + offset) and (POINT_READERS - 1)
                 val cached = slots.get(i)
-                if (cached === this || cached === source || !slots.compareAndSet(i, cached, this)) continue
+                if (cached is Thread && cached !== worker && !shared) shared = true
+                if (cached is Thread || cached === source || !slots.compareAndSet(i, cached, worker)) continue
                 var view = cached as StringTable?
                 try {
                     return decode(view ?: source.pointView().also { view = it })
                 } finally {
-                    slots.compareAndSet(i, this, view?.takeIf { it.canReusePointView() })
+                    slots.compareAndSet(i, worker, view?.takeIf { it.canReusePointView() })
                 }
             }
             return decode(source.pointView())
@@ -160,6 +168,10 @@ internal class StringTable private constructor(
 
         private const val MAX_POINT_CHARS = 4096
         private const val POINT_READERS = 4
+
+        // A worker keeps only a slot number shared across graphs. Collisions fall through to the next slot.
+        private val nextSlot = AtomicInteger()
+        private val preferredSlot = ThreadLocal.withInitial { nextSlot.getAndIncrement() and (POINT_READERS - 1) }
         private const val SCAN_SIZE = 256
         private const val POINT_SIZE = 32
         private const val MAX_CACHED_POINT_CHARS = 128

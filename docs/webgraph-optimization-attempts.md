@@ -32013,3 +32013,257 @@ CPU and RSS misses remain open. Investigate the first two requests
 per client without adding warmups or discarding samples. This S0
 diagnostic leaves formal S0/S1/S2, serial queries, the standard
 73 cases, mixed workloads and construction through save outstanding.
+
+### Attempt424 — prefer a repeatable point decoder after contention (2027-01-01)
+
+**Previous results.** P is the preceding PR tip
+`03c226d96017d2390e3c3c7a83a3e1c102254a8d`. M is main
+`a71c28e7f0e74cc82f5bf5877b74b685c42c875f`. V is v2.19.0
+`70f908cf6acf4b80ce74d038cecba07f119a544b`, the most recently
+published stable release when selected. The local field projection on
+P used 120 fresh JDK 17 G1 processes at 4 GiB, with all 64 real JAR
+graphs per request. All 5,040 responses matched the independent
+typed and byte checks. Start each service with one first request and
+two serial warmups. Then issue 20 complete requests from each of four
+clients or 40 from one, using separate processes for each workload and
+another for startup alone. Average each JVM's nearest ranks equally
+over six interleaved orders per shared v3 or field-state comparison,
+and two orders for native v4. V rejects v4.
+
+| Shared v3, ms | M | V | P | P − M | P − V |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Four clients p50 | 25.626 | 26.279 | 20.497 | −5.129 | −5.782 |
+| Four clients p95 | 35.293 | 37.948 | 37.666 | +2.373 | −0.282 |
+| One client p50 | 19.903 | 19.972 | 14.014 | −5.890 | −5.958 |
+| One client p95 | 25.432 | 26.023 | 19.633 | −5.799 | −6.389 |
+
+The paired 95% intervals for concurrent p95 on shared v3 included
+zero against each control. Of the five slowest requests in each P
+batch, 29 of 30 were the first or second request by that client.
+The other was the client's twelfth. P exceeded 99 of 544 separate
++5% limits for CPU and peak RSS, with 95 CPU and four RSS failures.
+Shared v3 accounted for 35 of 204 checks, native v4 for two of 34
+and the S0/S1/S2 comparisons for 62 of 306. Background activity
+coincided with some processes. Keep all observations.
+[Parent results](query-performance-evidence/attempt424/parent-scope.csv)
+and [breaches by block](query-performance-evidence/attempt424/parent-misses.csv)
+use H for the then-current tip P.
+
+**Hypothesis.** Always trying slot zero first lets overlapping readers
+repeatedly move an idle decoder from one worker to another. The
+attempt423 counters showed 37,540 changes of worker over the first
+57,504 point reads by the four clients. Prefer the same starting slot
+across reads after observing a live loan to a different worker. Check
+whether this reduces decoder transfers and repeated string decoding,
+and measure the effect on the transition to concurrent reads.
+Two separate instrumented timing diagnostics stopped early during
+host contention after seven and thirteen of 24 processes respectively.
+Preserve both incomplete series, with 581 and 1,079 verified responses.
+Neither series supports a paired performance conclusion.
+
+**Candidate.** H is P plus the webgraph and test patch
+`974d7646a598abc2a534d98885a350bd045e259f72e6e38353c63a22c7ab6a68`.
+Start at zero before contention. Use a per-thread slot number from
+zero to three for a shared reader. Only the slot number stays in the
+thread-local value, shared across graphs. Try other slots on collision,
+then use a transient view if all four are busy. A thread in a slot
+denotes an active loan. Returning a loan or closing the reader removes
+that reference. Keep the existing limits on scratch and cached strings.
+After contention, later serial readers may retain more views than P.
+
+**Correctness.** The new cross-worker regression failed on P. H passed
+68 focused tests and 668 applicable webgraph tests, with one Linux-only
+skip on macOS. Detekt passed. Kover covered 9,606 of 9,606 lines.
+All 102 uninstrumented projection responses matched the expected typed
+values and P's bytes across v3, v4 S0/S1/S2 and both changed-field
+controls. Point reads matched scans and 64 independent digests across
+5,051,914 CallSites. P and H reused 7,600,770 immutable instances across
+9,143,724 adjacent equal nonempty caller names.
+
+**Untimed work counts.** An instrumented copy of each implementation
+handled the shared v3 S0 workload described below. All 166 responses
+matched. Both servers reached four simultaneous executions. A transfer
+means the previous loan of that view went to another worker. The
+[per-request counters](query-performance-evidence/attempt424/point-reads.csv)
+include all requests. Totals below exclude the first request and
+two serial warmups.
+
+| Count | P | H | H − P |
+| --- | ---: | ---: | ---: |
+| Point reads | 1,150,080 | 1,150,080 | 0 |
+| String lookups | 8,362,000 | 8,362,000 | 0 |
+| Transfers, first two requests per client | 44,107 | 489 | −43,618 |
+| Transfers, all 80 | 426,697 | 1,505 | −425,192 |
+| Decodes, first two requests per client | 322,399 | 289,445 | −32,954 |
+| Decodes, all 80 | 3,375,242 | 2,890,254 | −484,988 |
+| New views | 72 | 190 | +118 |
+| Discarded views | 0 | 0 | 0 |
+| Idle views at end | 136 | 254 | +118 |
+
+Both started pressure with 64 idle views. H retained nearly all of
+its 256 available views. Measure peak RSS separately.
+
+**Interrupted pressure diagnostic.** The first uninstrumented
+application series stopped before launching process 21 of 24.
+The prelaunch host load exceeded the limit of 12. The five completed
+blocks were MVPH, HPVM, VHPM, MPHV and PHMV under the method below.
+Keep their 1,660 matched responses and all 19 of 105 resource
+failures separate from any new series. In those five blocks mean
+p95 in milliseconds was 36.760 on M, 31.779 on V, 42.506 on P and
+31.921 on H. One P batch reached 70.029 ms. Concurrent background
+activity was present during some processes. Each H warmup exceeded
+M's CPU limit. H used 291.377 ms on average against M's 190.112 ms.
+The change in CPU estimated from external thread counters included
++84.48 ms in GC, +28.10 ms in C2 and −10.86 ms on query workers.
+Samples can miss work at either end of a window. These observations
+do not attribute an effect to a method or establish a performance result.
+[Partial comparisons](query-performance-evidence/attempt424/interrupted-pairs.csv)
+use zero-based blocks. The corresponding
+[warmup estimates](query-performance-evidence/attempt424/interrupted-warm.csv)
+use one-based blocks and milliseconds, with separate bounds for timing
+uncertainty. No process is paired across sessions.
+
+In those five blocks the mean time of the four clients' second
+requests was lower on H than P in each block, averaging 28.377 ms
+vs 39.554 ms. Comparing the same
+client number within each block gives 17 lower observations and
+three higher ones. The client numbers label request sequences in
+different processes. [Onset](query-performance-evidence/attempt424/interrupted-onset.csv)
+reports which request in the client sequence set p95 in each
+process, the means for the first four requests, the
+second four and the remaining 72, then each second request.
+
+In the [first 100 ms](query-performance-evidence/attempt424/interrupted-first100.csv)
+of those pressure batches, H completed 12, 12, 8, 12 and 12 HTTP
+responses. P completed 10, 4, 8, 5 and 9. Compare cumulative work
+within that interval cautiously. The number of completed and
+in-flight requests differs across processes. This is a retrospective
+observation within the interrupted run.
+
+A second diagnostic recorded only the
+[main process](query-performance-evidence/attempt424/interrupted-main.csv).
+An unrelated build began during startup. The next process was
+blocked before launch. All 83 responses matched. There is no pair.
+
+The following preflight stopped under a host capacity hold before
+any JVM launch. It produced no timed samples.
+
+**Method.** For the uninstrumented application, repeat the shared v3
+S0 field projection across all 64 persisted JAR graphs per request.
+Pin M, V, P and H as above. Run six orders MVPH, HPVM, VHPM, MPHV,
+PHMV and VMHP. Each of the 24 fresh JDK 17 G1 JVMs used a fixed
+4 GiB heap. Make one first request and two serial warmups before
+four clients each issue 20 requests. Use the full HTTP response as
+the request boundary. Batch wall time includes validation between
+requests. Compute throughput per batch as 80 divided by that time in
+seconds. This workload does not measure saturation. Use nearest ranks
+40 and 76 of 80 per JVM, then average the six equally weighted blocks.
+Report descriptive paired 95% t intervals with five degrees of freedom.
+Check each block separately for user plus system CPU and for peak RSS
+from wait4, each limited to +5%. P measures the incremental effect.
+Retain every observation and every breach against each control.
+
+**Results.** All 24 processes exited successfully. Each batch reached
+four overlapping requests. All 1,992 complete HTTP responses matched
+the five-family typed oracle and the expected bytes for 64 graphs.
+The final column counts limit breaches separately against M, V and P.
+
+[Sources](query-performance-evidence/attempt424/sources.csv) ·
+[Processes](query-performance-evidence/attempt424/processes.csv) ·
+[Requests](query-performance-evidence/attempt424/requests.csv) ·
+[Paired deltas](query-performance-evidence/attempt424/paired.csv) ·
+[Summary](query-performance-evidence/attempt424/summary.csv) ·
+[Throughput](query-performance-evidence/attempt424/throughput.csv) ·
+[Tail](query-performance-evidence/attempt424/tail.csv) ·
+[CPU windows](query-performance-evidence/attempt424/windows.csv)
+
+| Metric | Main | Stable | P | H | H minus main | H minus stable | H minus P | Misses M/V/P |
+|:---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Query p50 ms | 27.426 | 28.361 | 23.013 | 22.470 | -4.956 | -5.891 | -0.543 | — |
+| Query p95 ms | 38.107 | 39.441 | 37.628 | 36.651 | -1.456 | -2.790 | -0.976 | — |
+| Mean batch maximum ms | 56.825 | 50.019 | 58.522 | 48.450 | -8.375 | -1.569 | -10.072 | — |
+| Batch wall ms | 621.652 | 627.415 | 547.694 | 515.420 | -106.232 | -111.995 | -32.274 | — |
+| Requests/s | 129.483 | 131.107 | 148.530 | 157.924 | +28.441 | +26.817 | +9.394 | — |
+| Batch CPU ms | 3,691.436 | 3,569.973 | 3,319.710 | 3,224.079 | -467.356 | -345.894 | -95.631 | 0/0/2 |
+| Peak RSS MiB | 4,064.203 | 4,018.708 | 4,052.078 | 4,047.495 | -16.708 | +28.786 | -4.583 | 2/2/3 |
+| Process CPU ms | 18,914.945 | 18,503.612 | 18,645.544 | 18,197.391 | -717.554 | -306.221 | -448.153 | 0/0/0 |
+| Ready ms | 7,578.168 | 7,537.097 | 7,576.592 | 7,486.293 | -91.875 | -50.804 | -90.299 | — |
+| Ready CPU ms | 8,873.856 | 8,700.834 | 8,928.601 | 8,644.690 | -229.166 | -56.145 | -283.911 | 1/0/1 |
+| First response ms | 2,687.081 | 2,710.911 | 2,559.320 | 2,598.602 | -88.479 | -112.309 | +39.282 | — |
+| First CPU ms | 5,892.774 | 5,734.599 | 5,892.168 | 5,888.158 | -4.616 | +153.559 | -4.011 | 2/3/2 |
+| Launch through first ms | 10,265.892 | 10,248.602 | 10,136.610 | 10,085.492 | -180.400 | -163.110 | -51.117 | — |
+| CPU through first ms | 14,767.324 | 14,436.293 | 14,821.095 | 14,533.144 | -234.180 | +96.851 | -287.951 | 1/1/1 |
+| Warmup CPU ms | 187.098 | 239.092 | 193.759 | 177.485 | -9.613 | -61.607 | -16.274 | 3/1/2 |
+
+| Paired H delta, ms | Main | Stable | P |
+|:---|---:|---:|---:|
+| Query p50 | -11.627 to +1.715 (1/6 higher) | -15.053 to +3.271 (2/6 higher) | -7.713 to +6.627 (3/6 higher) |
+| Query p95 | -15.188 to +12.276 (3/6 higher) | -18.335 to +12.755 (3/6 higher) | -14.490 to +12.537 (3/6 higher) |
+| Batch CPU | -723.191 to -211.522 (0/6 higher) | -1023.259 to +331.471 (2/6 higher) | -554.195 to +362.933 (2/6 higher) |
+| Warmup CPU | -48.739 to +29.513 (3/6 higher) | -193.463 to +70.249 (1/6 higher) | -87.481 to +54.932 (3/6 higher) |
+
+Include every request at or above its process p95, including ties.
+Each request may meet several of these conditions.
+
+| Arm | Tail requests | First per client | First two per client | Started in first 100 ms | Overlapped another tail request |
+|:---|---:|---:|---:|---:|---:|
+| M | 30 | 24 | 26 | 27 | 25 |
+| V | 30 | 22 | 27 | 28 | 26 |
+| P | 30 | 24 | 27 | 27 | 24 |
+| H | 30 | 17 | 28 | 30 | 27 |
+
+The thread windows use external samples at about 2 ms intervals.
+Estimate CPU by prorating each observed increment over its overlap
+with the window. The lower and upper estimates exclude or include
+whole boundary increments. Thread names group work and cannot identify
+the cause of a slow request. Residuals compare process CPU with sampled
+thread CPU for complete phases. The first 100 ms of the pressure
+batch and the remaining subwindow have no separate process counters.
+
+**Environment.** The real64 fixture has 16 shards each of Android,
+Tika, Hive and Kotlin compiler JARs. Verify all 1,472 shared graph
+files before each process. After 30 quiet checks three seconds apart,
+the [admission log](query-performance-evidence/attempt424/admission.csv)
+records two delays before launch. Slot 7 (zero-based) waited
+8.48 s for background work. Slot 14 waited 11.47 s for a fresh
+capacity check. Both repeated the full input read before starting.
+In 27 host samples that included a server PID, covering all 24
+processes, the busiest other process reached 57% of one core.
+Sampling at roughly ten-second intervals can miss short overlaps.
+
+**Interpretation.** Separate the first request after launch from
+each client's first request after the serial warmups. The former
+took 39.282 ms longer on H than P on average. Launch through that
+response was 51.117 ms faster. For the latter, H's four-client
+mean was lower than P's in every block. This observation and
+the grouping below are exploratory.
+
+| Mean request latency in pressure, ms | M | V | P | H |
+|:---|---:|---:|---:|---:|
+| First per client | 54.814 | 47.970 | 57.051 | 44.128 |
+| Second per client | 33.414 | 36.592 | 32.754 | 36.053 |
+| Third through twentieth | 27.429 | 28.140 | 22.958 | 22.127 |
+
+In VHPM, MPHV and VMHP the second requests averaged 22.076,
+0.976 and 24.823 ms longer on H than P. These were also the three
+blocks with higher p95. In each, estimated query worker CPU was
+already higher during [serial warmup](query-performance-evidence/attempt424/warmup.csv),
+including under both boundary estimates. That phase precedes the
+transition to shared decoding. The other three showed the reverse.
+In the [first 100 ms](query-performance-evidence/attempt424/first100.csv)
+of VMHP, GC threads used an estimated 324.8 ms of CPU on H and
+88.8 on P. In VHPM those values were 14.7 and 118.8 ms. Neither
+GC CPU nor the decoder transfer count explains both slowdowns.
+The paired p50 and p95 intervals all include zero.
+
+**Decision.** Keep the reduction in transfers and decoding, with
+the additional 118 retained views in the probe. Batch CPU was
+lower than M's in all six blocks. H used less CPU over the process
+lifetime than P in five. These benefits do not settle the p95
+question or offset resource misses. There were 20 CPU and seven
+peak RSS breaches, 9/42 total against M, 7/42 against V and 11/42
+against P. In VMHP peak RSS rose from 3,997.906 to 4,338.469 MiB
+against P (+340.563 MiB, +8.52%). Batch CPU exceeded P's limit
+in VHPM and VMHP. Keep all observations. Formal S0/S1/S2 and
+serial comparisons, standard 73-case and mixed loads, and build
+through save remain open. No performance sign-off.

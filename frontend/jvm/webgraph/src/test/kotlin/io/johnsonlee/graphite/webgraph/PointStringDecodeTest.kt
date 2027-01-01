@@ -7,6 +7,7 @@ import io.johnsonlee.graphite.core.StringConstant
 import io.johnsonlee.graphite.core.TypeDescriptor
 import io.johnsonlee.graphite.graph.DefaultGraph
 import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
@@ -148,6 +149,34 @@ class PointStringDecodeTest {
         val read = FutureTask { reader.read { it } }
         Thread(read).start()
         assertSame(first.first(), read.get(10, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun `workers prefer their own point decoder after contention and share until then`() {
+        val reader = StringTable.PointReader(StringTable.build(listOf("shared.終"), folder.newFolder().toPath()))
+        val workers = List(4) { Executors.newSingleThreadExecutor() }
+        fun read(index: Int): StringTable = workers[index].submit<StringTable> {
+            reader.read { view ->
+                assertEquals("shared.終", view.get(0))
+                view
+            }
+        }.get(10, TimeUnit.SECONDS)
+
+        try {
+            assertSame(read(0), read(1))
+            reader.read { held ->
+                assertNotSame(held, read(2))
+                assertEquals("shared.終", held.get(0))
+            }
+            // Issue calls in sequence so every slot is free when each worker chooses a decoder.
+            val views = workers.indices.map(::read)
+            for (i in views.indices) {
+                for (j in 0 until i) assertNotSame(views[i], views[j])
+            }
+            for (i in views.indices.reversed()) assertSame(views[i], read(i))
+        } finally {
+            workers.forEach { it.shutdownNow() }
+        }
     }
 
     @Test

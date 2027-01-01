@@ -1,0 +1,2 @@
+slot,arm,workload,ready_ms,ready_cpu_ms,lifetime_cpu_ms,peak_MiB,first_ms,first_cpu_ms,warmup_cpu_ms,query_cpu_ms,p50_ms,p95_ms,max_ms,simultaneous
+0,M0,pressure,7892.232666,9556.528208333333,20424.614999999998,4011.0,2645.07775,6731.930666666666,171.7695,3817.628541666666,24.15175,32.270792,42.497292,4
