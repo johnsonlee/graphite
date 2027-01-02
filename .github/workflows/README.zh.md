@@ -61,8 +61,7 @@ server 和真实 64 图负载。JAR benchmark 的最大 JVM 堆固定为 4 GiB�
 中另有生产 CLI 默认参数检查，通过 Java MXBean 验证其 8 GiB 默认值以及用户
 显式指定的 2 GiB 覆盖值。
 
-托管 runner 上的计时仅供参考。报告比较 base/head 数值，并明确
-保留不可用或失败的测量。采样、负载和堆配置的详细说明见
+托管 CI 不发布性能对比。采样、负载和堆配置的详细说明见
 [benchmark 协议](../../benchmark/README.zh.md)。
 
 ## 为什么 benchmark 评论使用独立 workflow
@@ -96,9 +95,9 @@ PR 只使用读取权限，跳过 Pages 上传与部署。报告根据已有的�
 
 | 产物或输出 | 内容 | 保留时间 |
 | --- | --- | --- |
-| Actions job summary | 精简 Markdown benchmark 报告 | 随 workflow run 保留 |
-| `benchmark-report-<PR>-<attempt>` | `summary.md`、完整 Markdown/HTML 和 `report.json`；由评论发布程序读取 | 30 天 |
-| `benchmark-evidence-<PR>-<attempt>` | 原始 suite/request 数据、日志、堆校验收据、准备阶段身份信息和 `execution.json` | 14 天 |
+| Actions job summary | 正确性和 OOM 检查结果 | 随 workflow run 保留 |
+| `benchmark-report-<PR>-<attempt>` | `summary.md`、仅记录两个提交和通过状态的 `report.json` | 30 天 |
+| `benchmark-evidence-<PR>-<attempt>` | 分项检查和原始请求数据、日志、堆校验收据、准备阶段身份信息和 `execution.json` | 14 天 |
 | `local-benchmark-<head>-<attempt>` | 提交的本地证据及对比结果 | 14 天 |
 | `benchmark-controller` | 可信控制器二进制，下游 job 重试时复用 | 30 天 |
 | `failed-test-diagnostics` | JVM 测试 XML 与 Gradle 构建输出 | 7 天 |

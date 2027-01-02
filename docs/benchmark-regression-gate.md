@@ -73,10 +73,10 @@ APK is not a member of the existing four-JAR real64 corpus.
 Controller policy and frontend harness come from the trusted target base tip; exact reviewed
 semantic transitions allow intentional result changes without relaxing unrelated checks.
 
-One Markdown performance report comment is created per PR and updated for subsequent commits.
-It includes source SHAs, correctness/OOM results, base/head timing values, absolute and percentage
-changes, sample counts and links to complete raw evidence. Missing or failed work remains visible.
-Hosted timings are informational. The local gate evaluates only the submitted measurements.
+The PR comment and job summary report correctness, completion and OOM status.
+The comment identifies both commits and links to the workflow. The gate artifact contains
+only the verdict and commit identities. Raw diagnostics remain available for failures.
+Performance comparisons belong in controlled local runs.
 
 See the [controller documentation](../benchmark/README.md) for commands, exact measurement
 boundaries, sampling protocol, heap checks, artifacts and the comment publication model.

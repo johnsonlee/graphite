@@ -64,8 +64,7 @@ maximum JVM heap. The APK policy is 8 GiB, but APK fixture integration is deferr
 the current four fixtures are JARs. The separate production CLI-default check in
 `rust.yml` tests its 8 GiB default and a 2 GiB user override through Java MXBeans.
 
-Hosted timings remain informational. Reports compare base/head
-values and retain unavailable or failed measurements explicitly. See the
+Hosted CI publishes no performance comparisons. See the
 [benchmark protocol](../../benchmark/README.md) for sampling, workload and heap details.
 
 ## Why the benchmark comment has its own workflow
@@ -103,9 +102,9 @@ directory and workflow still match `main`. To republish the latest data, choose
 
 | Artifact/output | Contents | Retention |
 | --- | --- | --- |
-| Actions job summary | Compact Markdown benchmark report | With the workflow run |
-| `benchmark-report-<PR>-<attempt>` | `summary.md`, full Markdown/HTML and `report.json`; consumed by the comment publisher | 30 days |
-| `benchmark-evidence-<PR>-<attempt>` | Raw suite/request data, logs, heap receipts, preparation identities and `execution.json` | 14 days |
+| Actions job summary | Correctness and OOM verdict | With the workflow run |
+| `benchmark-report-<PR>-<attempt>` | `summary.md` with the verdict and `report.json` with the two SHAs and pass flag | 30 days |
+| `benchmark-evidence-<PR>-<attempt>` | Per-suite checks and raw request data, logs, heap receipts, preparation identities and `execution.json` | 14 days |
 | `local-benchmark-<head>-<attempt>` | Submitted local evidence and comparison results | 14 days |
 | `benchmark-controller` | Trusted compiled controller, reused by downstream-job retries | 30 days |
 | `failed-test-diagnostics` | JVM test XML and Gradle build output | 7 days |

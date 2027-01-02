@@ -50,24 +50,14 @@ export function isStale(comment: Pick<Comment, 'body'> | undefined, run: Pick<Ru
     (BigInt(match[1]!) === BigInt(run.id) && Number(match[2]) >= run.run_attempt)));
 }
 
-export function bodyFor(markdown: string, run: Pick<Run, 'id' | 'run_attempt' | 'head_sha' | 'html_url'>, baseSha: string, artifactUrl: string): string {
+export function bodyFor(run: Pick<Run, 'id' | 'run_attempt' | 'head_sha' | 'html_url' | 'conclusion'>,
+  baseSha: string, artifactUrl?: string): string {
   const identity = `<!-- graphite-benchmark-run:${run.id}:${run.run_attempt}:${run.head_sha} -->`;
-  const provenance = `Base: \`${baseSha}\` · Head: \`${run.head_sha}\`\n\n` +
-    `[Workflow and raw evidence](${run.html_url}) · [Full report](${artifactUrl})\n\n`;
-  const prefix = `${MARKER}\n${identity}\n## Benchmark report\n\n${provenance}` +
-    'This report covers the hosted comparison. For product changes, see `benchmark-local-evidence` ' +
-    'for the separate local comparisons against main and stable.\n\n';
-  // UTF-16 length is conservative for GitHub's character limit, even for emoji.
-  // Retain complete rows only; a single oversized line is omitted entirely.
-  const budget = Math.max(0, 58000 - prefix.length);
-  let text = markdown;
-  if (text.length > budget) {
-    const cut = text.slice(0, budget);
-    const newline = cut.lastIndexOf('\n');
-    text = newline < 0 ? '' : cut.slice(0, newline);
-    text += '\n\nThe comment is abbreviated; the full report and every measurement are retained in the linked artifact.\n';
-  }
-  return prefix + text;
+  const evidence = artifactUrl ? `[Gate result](${artifactUrl})` : 'No complete report was produced.';
+  return `${MARKER}\n${identity}\n## Correctness and OOM\n\n` +
+    `Base: \`${baseSha}\` · Head: \`${run.head_sha}\`\n\n` +
+    `Correctness/OOM execution: **${run.conclusion ?? 'unknown'}**.\n\n` +
+    `[Workflow and raw evidence](${run.html_url}) · ${evidence}\n`;
 }
 
 function readArtifact(filename: string, description: string): string {
@@ -92,7 +82,7 @@ export async function publish({ github, payload, directory, info = console.log }
     const artifact = artifacts.find(item => item.name === artifactName && !item.expired);
     const recordedBaseTip = association.base?.sha;
     let comparisonBase: string | undefined;
-    let markdown = `Benchmark workflow: **${run.conclusion}**.\n\nNo complete report was produced. See the workflow diagnostics.\n\nHosted timings are informational.\n`;
+    let resultUrl: string | undefined;
     const nestedDirectory = path.join(directory, artifactName);
     // download-artifact v8 extracts a single pattern match directly into `path`.
     // Only accept that flat layout when GitHub identifies exactly this report;
@@ -100,7 +90,7 @@ export async function publish({ github, payload, directory, info = console.log }
     const reportDirectory = !fs.existsSync(nestedDirectory) && artifact &&
       reportArtifacts.length === 1 && reportArtifacts[0]!.id === artifact.id
       ? directory : nestedDirectory;
-    const filename = path.join(reportDirectory, 'summary.md');
+    const filename = path.join(reportDirectory, 'report.json');
     if (recordedBaseTip) {
       try {
         comparisonBase = await github.mergeBase(recordedBaseTip, run.head_sha);
@@ -113,12 +103,13 @@ export async function publish({ github, payload, directory, info = console.log }
     }
     if (artifact && fs.existsSync(filename)) {
       const identity: { baseSha?: string; headSha?: string } = JSON.parse(
-        readArtifact(path.join(reportDirectory, 'report.json'), 'report identity'));
+        readArtifact(filename, 'report identity'));
       if (typeof identity?.baseSha !== 'string' || !SHA.test(identity.baseSha) || identity.headSha !== run.head_sha ||
           !comparisonBase || identity.baseSha !== comparisonBase) {
         throw new Error('Report does not describe this workflow run');
       }
-      markdown = readArtifact(filename, 'benchmark Markdown artifact');
+      // Older attempts can carry performance tables. Never copy artifact prose into a PR.
+      resultUrl = `${run.html_url}/artifacts/${artifact.id}`;
     }
     if (recordedBaseTip && recordedBaseTip !== pull.base.sha) {
       info(`Ignoring run ${run.id}/${run.run_attempt}: PR base has changed`);
@@ -126,20 +117,11 @@ export async function publish({ github, payload, directory, info = console.log }
     }
     const existing = existingReport(await github.comments(pull.number));
     if (isStale(existing, run)) { info(`Ignoring superseded run ${run.id}/${run.run_attempt}`); continue; }
-    // A failed-jobs retry can upload local evidence without rerunning the hosted comparison.
-    const prior = existing?.body?.match(IDENTITY);
-    if (!artifact && prior?.[1] === String(run.id) && prior[3] === run.head_sha &&
-        artifacts.some(item => item.name === `local-benchmark-${run.head_sha}-${run.run_attempt}`) &&
-        reportArtifacts.some(item => item.name === `benchmark-report-${pull.number}-${prior[2]}`)) {
-      info('Keeping the hosted report on a local evidence retry');
-      continue;
-    }
     // Recheck immediately before publishing so a slow run cannot replace a new head/base.
     const latest = await github.pull(pull.number);
     if (latest.state !== 'open' || latest.head.sha !== run.head_sha) continue;
     if (recordedBaseTip && latest.base.sha !== recordedBaseTip) continue;
-    const body = bodyFor(markdown, run, comparisonBase || 'unavailable',
-      artifact ? `${run.html_url}/artifacts/${artifact.id}` : run.html_url);
+    const body = bodyFor(run, comparisonBase || 'unavailable', resultUrl);
     if (existing) await github.update(existing.id, body);
     else await github.create(pull.number, body);
   }

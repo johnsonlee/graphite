@@ -228,7 +228,7 @@ jobs:
       with:
         name: benchmark-controller
         path: controller
-    - name: Run matched base/head correctness, OOM and timing report
+    - name: Check base and head for correctness, completion and OOM
       id: benchmark
       run: |
         df -h .
@@ -239,16 +239,35 @@ jobs:
     - name: Finalize retained evidence even after an interrupted controller
       if: always() && steps.benchmark.outcome != 'skipped'
       run: controller/graphite-benchmark report --run benchmark-run
-    - name: Publish Markdown summary
+    - name: Publish only the correctness and OOM verdict
       if: always()
+      shell: bash
       run: |
-        if test -f benchmark-run/report/summary.md; then cat benchmark-run/report/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
-    - name: Retain report for the PR comment
+        set -euo pipefail
+        mkdir gate-result
+        if [[ ! -f benchmark-run/report/report.json ]]; then
+          echo 'Correctness and OOM checks did not complete.' >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+        fi
+        # Keep the controller's local performance reports out of both publication paths.
+        jq -se 'if length != 1 then error("Expected one gate result") else .[0] end |
+               if (.passed | type) == "boolean" and
+                  (.baseSha | test("^[0-9a-f]{40}$")) and (.headSha | test("^[0-9a-f]{40}$"))
+               then {baseSha, headSha, passed} else error("Invalid gate result") end' \
+          benchmark-run/report/report.json > verdict.json
+        mv verdict.json gate-result/report.json
+        # Preserve the individual checks without uploading derived suite comparisons.
+        jq '[.suites[] | {suite, checks}]' benchmark-run/report/report.json > benchmark-run/checks.json
+        jq -r 'if .passed then "Correctness and OOM checks passed."
+               else "Correctness or OOM checks failed." end' gate-result/report.json \
+          | tee gate-result/summary.md >> "$GITHUB_STEP_SUMMARY"
+        jq -e .passed gate-result/report.json > /dev/null
+    - name: Retain the gate result for the PR comment
       if: always()
       uses: actions/upload-artifact@v7
       with:
         name: benchmark-report-${{ github.event.pull_request.number }}-${{ github.run_attempt }}
-        path: benchmark-run/report/
+        path: gate-result/
         if-no-files-found: warn
         retention-days: 30
     - name: Retain raw evidence and failures
@@ -257,8 +276,10 @@ jobs:
       with:
         name: benchmark-evidence-${{ github.event.pull_request.number }}-${{ github.run_attempt }}
         path: |
-          benchmark-run/results/**/suite.json
+          benchmark-run/checks.json
           benchmark-run/results/**/*.json
+          !benchmark-run/results/**/suite.json
+          !benchmark-run/results/**/report.json
           benchmark-run/results/**/*.log
           benchmark-run/results/**/*.receipt
           benchmark-run/results/**/*.tsv

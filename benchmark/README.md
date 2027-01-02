@@ -4,7 +4,7 @@ English · [简体中文](README.zh.md)
 
 `graphite-benchmark` is a development-only Cargo workspace binary. It runs the same
 base/head workload on one machine and emits one result model as JSON, Markdown and HTML.
-The hosted run gates correctness, complete coverage and OOM. Its timings are informational.
+The hosted run reports only correctness, complete coverage and OOM.
 Changes affecting construction, loading or queries also need [local evidence](#submit-local-evidence).
 There are no CLI/environment overrides for fixture identities, heap ceilings, sample counts,
 concurrency or acceptance rules; change the reviewed Rust/JMH source to change the protocol.
@@ -103,10 +103,9 @@ are retained as client-cycle diagnostics outside that latency. Report registry-r
 startup through the first complete oracle pass separately so deferred initialization stays visible.
 The JMH construction result includes its complete usable-save/readback boundary.
 
-Every comparison shows base/head milliseconds, absolute difference, percentage, method and
+Local reports show base/head milliseconds, absolute difference, percentage, method and
 sample count. A zero baseline has no defined percentage change. Missing or incomparable values
-are `UNAVAILABLE`, never zero. Hosted-runner timings are observations affected by environment
-noise; they do not establish performance regression acceptance or recovery.
+are `UNAVAILABLE`, never zero. Hosted CI reports only correctness, completion and OOM status.
 
 ### Linux stage resource receipts
 
@@ -438,8 +437,8 @@ runtime from the trusted default-branch workflow. CI helpers are organized by re
 under [`.github/scripts/`](../.github/scripts/README.md); benchmark execution remains in Rust.
 It reads artifacts as data and updates one bot comment identified by a hidden marker. It checks
 the current PR head/base and run/attempt identity before updating, so a superseded run cannot
-replace the latest report. No PR checkout is executed with its write token. The PR comment uses
-`summary.md`; `report.md`, `report.json`, `report.html`, raw requests and logs remain artifacts.
+replace the latest report. No PR checkout is executed with its write token. The comment uses the workflow conclusion and verified commit identities.
+CI publishes a verdict and retains raw diagnostics separately. Performance reports stay local.
 
 The old scheduled, main-branch and release-tag performance workflows and their comparator
 scripts are retired. Historical measurements in `backend/bench/` and optimization logs remain
