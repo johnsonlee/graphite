@@ -1,0 +1,111 @@
+# Permanent keys for persisted fields. A key is (family, kind, field).
+# The numbers belong to the schema, regardless of which file carries the data.
+# Allocate by appending. Never recycle a number, even after retirement.
+#
+#   <family> <kind> <name> <number>:<field>:<encoding> ...
+#       The native fields of a record, in layout order. IDs 1..65535 are
+#       reserved for native data. A ? in the encoding denotes
+#       absence as defined by the corresponding codec. A repeated or nested
+#       encoding names that structure rather than a fixed byte offset.
+#       utf is Java modified UTF. utf8 has an i32 byte count. An embedded
+#       dictionary or protobuf message keeps its own field numbers.
+#   column <family> <kind> <number> <field> <wire>
+#       Optional additions use IDs from 65536. A missing column has no values.
+#       sparse_i32 distinguishes a missing row from every signed value.
+#   retire <family> <kind> <number>
+#       Leave the column allocation in place. Preserve its name and old wire
+#       for older graphs, but stop generating the public field constant.
+#
+# The native codecs still define how to read each physical representation.
+# The generator checks the node record order, carried fields and label families
+# against node-records.txt and edge-labels.txt. New columns go below, without
+# extending positional records.
+
+node 0 IntConstant 1:id:i32 2:tag:u8 3:value:i32
+node 1 StringConstant 1:id:i32 2:tag:u8 3:value:sid
+node 2 LongConstant 1:id:i32 2:tag:u8 3:value:i64
+node 3 FloatConstant 1:id:i32 2:tag:u8 3:value:f32
+node 4 DoubleConstant 1:id:i32 2:tag:u8 3:value:f64
+node 5 BooleanConstant 1:id:i32 2:tag:u8 3:value:bool
+node 6 NullConstant 1:id:i32 2:tag:u8
+node 7 EnumConstant 1:id:i32 2:tag:u8 3:enum_type:type 4:name:sid 5:args:values
+node 8 LocalVariable 1:id:i32 2:tag:u8 3:name:sid 4:type:type 5:method:method
+node 9 Field 1:id:i32 2:tag:u8 3:class:type 4:name:sid 5:type:type 6:is_static:bool
+node 10 Parameter 1:id:i32 2:tag:u8 3:index:i32 4:type:type 5:method:method
+node 11 Return 1:id:i32 2:tag:u8 3:method:method 4:actual_type:type?
+node 12 CallSite 1:id:i32 2:tag:u8 3:caller:method 4:callee:method 5:line:i32? 6:receiver:id? 7:arguments:ids 8:ordinal:carried.i32?min 9:origin:carried.id?
+node 13 Annotation 1:id:i32 2:tag:u8 3:name:sid 4:class:sid 5:member:sid 6:values:pairs
+node 14 ResourceValue 1:id:i32 2:tag:u8 3:path:sid 4:key:sid 5:value:value 6:format:sid 7:profile:sid?
+node 15 ResourceFile 1:id:i32 2:tag:u8 3:path:sid 4:source:sid 5:format:sid 6:profile:sid?
+node 16 ClassConstant 1:id:i32 2:tag:u8 3:value:sid
+
+edge 0 DataFlow 1:source:node 2:target:node 3:family:bits 4:kind:bits
+edge 1 Call 1:source:node 2:target:node 3:family:bits 4:virtual:bit 5:dynamic:bit
+edge 2 Type 1:source:node 2:target:node 3:family:bits 4:kind:bits
+edge 3 ControlFlow 1:source:node 2:target:node 3:family:bits 4:kind:bits 5:comparison:comparison?
+edge 4 Resource 1:source:node 2:target:node 3:family:bits 4:kind:bits
+
+# graph.metadata and the data bound to it. Composite values retain the
+# contracts of their existing native or protobuf codecs.
+metadata 0 Graph 1:methods:methods 2:supertypes:hierarchy 3:subtypes:hierarchy 4:enum_values:enums 5:class_origins:origins 6:artifact_dependencies:dependencies 7:member_annotations:annotations 8:branch_scopes:scopes 9:fact_inventory:protobuf? 10:branch_definitions:sha256? 11:synthetic_identities:identities? 12:call_site_ordinals:sha256?
+metadata 1 Method 1:declaring_class:sid 2:name:sid 3:parameter_types:ids 4:return_type:sid
+metadata 2 Hierarchy 1:type:sid 2:members:ids
+metadata 3 Enum 1:key:sid 2:values:values
+metadata 4 ClassOrigin 1:class_name:sid 2:source:sid
+metadata 5 ArtifactDependency 1:from:sid 2:to:sid 3:weight:i32
+metadata 6 MemberAnnotation 1:member:sid 2:name:sid 3:attributes:pairs
+metadata 7 BranchScope 1:condition_node:i32 2:method:method 3:operator:i32 4:comparand:i32 5:true_branch:ids 6:false_branch:ids
+metadata 8 SyntheticIdentity 1:member:sid 2:fingerprint:bytes16
+metadata 9 Resource 1:path:utf8 2:source:utf8 3:content:bytes
+metadata 10 Completeness 1:scope:scope 2:status_names:strings 3:role_names:strings 4:gap_names:strings 5:artifacts:artifacts 6:classes:classes 7:methods:methods 8:duplicate_classes:duplicates 9:call_site_gaps:gaps
+metadata 11 Scope 1:include_packages:strings 2:exclude_packages:strings 3:include_libraries:bool 4:library_filters:strings 5:platform_sha256:utf? 6:dependency_artifacts:strings 7:dependency_packages:strings 8:dependency_reachable:i32? 9:dependency_roots:strings
+metadata 12 Artifact 1:name:utf 2:role:u8 3:multi_release:bool
+metadata 13 ClassStatus 1:name:utf 2:origin:utf? 3:status:u8
+metadata 14 MethodStatus 1:identity:utf 2:status:u8 3:message:utf?
+metadata 15 DuplicateClass 1:name:utf 2:sources:strings
+metadata 16 CallSiteGap 1:id:i32 2:gap:u8
+metadata 17 ParallelEdge 1:primary_index:i32 2:label:u8 3:operator:i8? 4:comparand:i32?
+metadata 18 Manifest 1:producer:text 2:storage_format:decimal 3:import_header:base64? 4:sections:declarations 5:field_directory:sha256? 6:entries:entries 7:seal:sha256
+metadata 19 FieldEntry 1:family:u8 2:wire:u8 3:requirement:u8 4:reserved:u8 5:kind:u32 6:field:u32 7:padding:u32 8:offset:u64 9:length:u64 10:digest:sha256
+metadata 20 FieldFooter 1:magic:bytes4 2:count:u32 3:core_end:u64 4:directory_start:u64
+metadata 21 Comparison 1:edge:i64 2:operator:i32 3:comparand:i32
+metadata 22 BranchDefinitions 1:payload_length:i32 2:digest:sha256 3:scopes:branches 4:locals:definitions
+metadata 23 ScopeDefinitions 1:true_definitions:ints 2:false_definitions:ints
+metadata 24 LocalDefinitions 1:id:i32 2:definitions:ints
+metadata 25 Value 1:tag:u8 2:payload:tagged
+metadata 26 ManifestEntry 1:digest:sha256 2:size:decimal 3:name:text
+metadata 27 Section 1:name:text 2:requirement:text 3:version:decimal
+
+# graph.types. Keys, scopes and descriptors have multiple physical forms
+# in supported versions. Their logical IDs stay the same for every decoder.
+type 0 Declared 1:kind:kind 2:variance:variance 3:scope:scope 4:name:text? 5:target:i32? 6:owner:i32? 7:component:i32? 8:arguments:ids
+type 1 Table 1:metadata:sha256 2:strings:dictionary 3:types:types 4:erased_signatures:signatures? 5:fields:fields 6:methods:methods 7:classes:classes
+type 2 MemberKey 1:owner:text 2:name:text 3:descriptor:descriptor
+type 3 Field 1:key:member_key 2:type:i32
+type 4 Method 1:key:member_key 2:parameter_types:ids 3:return_type:i32 4:type_parameters:parameters
+type 5 Class 1:name:text 2:type_parameters:parameters 3:super_type:i32? 4:interfaces:ids
+type 6 Parameter 1:name:text 2:scope:scope 3:bounds:ids
+type 7 ErasedSignature 1:parameter_types:ids 2:return_type:i32
+
+# Physical lookup tables and derived indexes. Their validity still depends
+# on the bindings enforced by each codec.
+index 0 Node 1:id:i32 2:tag:u8 3:offset:i64
+index 1 NodeOffsets 1:capacity:i32 2:positions:offsets64
+index 2 TypeIndex 1:tag:u8 2:count:i32 3:offset:i64 4:nodes:ids
+index 3 LabelPrefix 1:cumulative_outdegree:ints
+index 4 ClassOverview 1:call_site_count:i32 2:class_counts:counts 3:class_edges:edges
+index 5 Strings 1:strings:front_coded 2:identity:sha256
+index 6 CallSiteStrings 1:version:i32 2:string_count:i32 3:call_site_count:i32 4:content_identity:sha256 5:property_counts:ints 6:posting_count:i32 7:retained_bytes:i64 8:properties:csr 9:signatures:longs 10:postings:longs 11:checksum:i64
+index 7 CallSiteOrdinals 1:digest:sha256 2:count:i32 3:derived_count:i32 4:heads:ints 5:block_digests:digests 6:ordinals:pairs32 7:origins:pairs32
+index 8 DeclaredKeys 1:types:sha256 2:node_layout:sha256 3:field_count:i64 4:method_count:i64 5:partitions:partitions 6:digest:sha256
+index 9 DeclaredPresence 1:types:sha256 2:node_layout:sha256 3:nodes:bitmap 4:methods:bytes 5:digest:sha256
+index 10 Adjacency 1:successors:bvgraph 2:offsets:compressed 3:properties:properties
+index 11 Transpose 1:successors:bvgraph 2:offsets:compressed 3:properties:properties 4:graph_identity:sha256
+index 12 DeclaredPartition 1:present:bool 2:first:i32 3:count:i64
+index 13 CallSiteProperty 1:used_ids:ints 2:ends:ints 3:nodes:ints
+index 14 ClassCount 1:name:sid 2:count:i32
+index 15 ClassEdge 1:source:sid 2:target:sid 3:count:i32
+
+# Additions in the shared directory. Unknown optional fields survive a save.
+column node 12 65536 column sparse_i32
+column node 12 65537 end_column sparse_i32

@@ -45,6 +45,40 @@ class DeclaredTypeDictionaryTest {
     )
 
     @Test
+    fun `formal validation consumes inline text or pooled IDs before checking bounds`() = directory { dir ->
+        val key = MemberTypeKey(owner, "call", "()Ljava/lang/Object;")
+        val formal = TypeParameter("名😀", "method:$owner#call()Ljava/lang/Object;", listOf(0))
+        val method = MethodTypes(emptyList(), 0, listOf(formal))
+        val expected = DeclaredTypeTable(listOf(types.first()), emptyMap(), mapOf(key to method), emptyMap())
+        for (version in 1..5) {
+            DeclaredTypeWireFixture.write(dir, expected, version)
+            assertEquals(expected, DeclaredTypeStore.load(dir))
+            val bytes = Files.readAllBytes(dir.resolve(DeclaredTypeStore.FILE_NAME))
+            // The final parameter precedes one bound count, its ID and the empty classes count.
+            val scope = bytes.size - 12 - when (version) {
+                1 -> 4 + formal.scope.toByteArray().size
+                2, 3 -> 4
+                else -> 8
+            }
+            val name = scope - 4 - if (version == 1) formal.name.toByteArray().size else 0
+            if (version == 1) {
+                for (offset in listOf(name, scope)) {
+                    replace(dir, bytes.clone().apply { this[offset + 4] = -1 })
+                    assertFailsWith<CharacterCodingException> { DeclaredTypeStore.load(dir) }
+                }
+            }
+            for (offset in listOf(name, bytes.size - 8)) {
+                replace(dir, bytes.clone().apply { ByteBuffer.wrap(this).putInt(offset, Int.MAX_VALUE) })
+                assertFailsWith<IllegalArgumentException> { DeclaredTypeStore.load(dir) }
+            }
+            replace(dir, bytes.copyOf(bytes.size - 1))
+            assertFailsWith<IllegalArgumentException> { DeclaredTypeStore.load(dir) }
+            replace(dir, bytes)
+            assertEquals(method, DeclaredTypeStore.load(dir).methods[key])
+        }
+    }
+
+    @Test
     fun `legacy and pooled declarations preserve all structure and migrate without changing type IDs`() = directory { dir ->
         for (version in 1..2) {
             DeclaredTypeWireFixture.write(dir, table, version)

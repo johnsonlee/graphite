@@ -1,5 +1,7 @@
 # WebGraph Storage Format
 
+[Section design and migration](graph-section-design.md) · [中文设计](graph-section-design.zh.md)
+
 ## File Layout
 
 ```
@@ -10,7 +12,7 @@ graph-dir/
 ├── graph.strings.identity SHA-256 semantic identity of the ordered string dictionary
 ├── graph.labels       byte[] edge type labels (1 byte per arc)
 ├── graph.labelprefix  int[] cumulative outdegree values for label lookup
-├── graph.nodedata     Sequential node records
+├── graph.nodedata     Sequential node records and optional shared field directory
 ├── graph.nodeindex    Legacy/compat Node ID -> offset index
 ├── graph.nodeoffsets  Mmap Node ID -> offset lookup
 ├── graph.typeindex    Mmap node type -> Node ID ranges lookup
@@ -59,9 +61,129 @@ rewritten in place. `GraphStore.save` writes the whole directory into a sibling 
 directory and swaps it in, so no file of an earlier graph survives beside a new one. A
 target that cannot be renamed (a mount point) is refused and keeps its graph: emptying it
 and moving files in one by one would delete the earlier graph first, and a directory left
-half way would have no manifest and read as a legacy graph. A new
-persisted file therefore needs no deletion list, only its writer, its readers, and a name
-in `OPTIONAL_ENTRIES` (`graphite-storage`'s list of graph file names).
+half way would have no manifest and read as a legacy graph.
+
+### Adding a field to an existing record
+
+Start with the [field registry](../backend/storage/schema/field-ids.txt).
+Every key consists of a family, a record kind within that family and a permanent
+field number. The families are node, edge, metadata, type and index. Their native
+fields retain the existing encodings and fast paths. Reserve 1 through 65535 for
+these fields. Append a new optional field from 65536 upward, run
+`python3 backend/storage/schema/generate.py` and check in both readers' generated
+constants. Retire an allocation in the registry when it goes out of use.
+Never change an allocated type or reuse a number.
+
+For example, to store a source column for CallSite 3 on a graph that contains
+that ID, the JVM caller can write to a fresh destination.
+
+```kotlin
+val key = GraphFieldKey(GraphFieldIds.NODE, GraphFieldIds.NODE_CALL_SITE, GraphFieldIds.NODE_CALL_SITE_COLUMN)
+val field = GraphField.sparse(key, mapOf(3L to 0))
+GraphStore.saveWithFields(graph, output, listOf(field))
+```
+
+The Rust reader obtains a checked view without rebuilding the native records.
+
+```rust
+use graphite_storage::field_ids::{NODE, NODE_CALL_SITE, NODE_CALL_SITE_COLUMN};
+use graphite_storage::fields::{FieldKey, GraphFields};
+
+let key = FieldKey::new(NODE, NODE_CALL_SITE, NODE_CALL_SITE_COLUMN);
+if let Some(column) = graph.field(key)? {
+    assert_eq!(column.get_i32(3)?, Some(0));
+    assert_eq!(column.get_i32(10)?, None);
+}
+```
+
+Use `interchange::import_json_with_fields` and `FieldColumn::sparse_i32` to create
+the same field during Rust import. On the JVM use `GraphStore.field(graph, key)`
+and `value(row)`. The first use checks the payload and its row keys. Reuse the
+view for further lookups. A missing field, a missing row, a zero and an empty
+byte sequence are distinct. This API stores supplied data. It cannot reconstruct
+source locations from bytecode that lacks them.
+
+Only graphs with fields set bit 7 of the node version byte and declare
+`@section.graph.nodedata required 2`, `@storage-format 3` and
+`@field-directory <sha256>`. Reject a mismatch. The native decoder sees the
+low seven bits and only the original record range. All five families share the
+remaining bytes of `graph.nodedata`. The [wire layout and evolution rules](graph-section-design.md)
+define a 64-byte entry per field and one 24-byte footer. No new archive entry,
+record tag or per-node dispatch is needed to add the next optional field.
+The full file participates in the graph identity. Ordinary graphs have no field
+directory and use their existing node header.
+
+A JVM save of a loaded graph retains unmentioned fields, including unknown wire
+types. Keep the immutable source available until completion. Use a new number
+for a different encoding. A fresh analysis may assign different node IDs and
+must use a fresh path when a rebuild would discard fields. All existing save
+limits apply, including the bound on sparse node IDs. Unknown required fields
+are rejected before query execution. Introduce a required decoder in both
+implementations before writing a field that changes existing answers.
+
+### Independently versioned sections
+
+A section is a named file in the same sealed inventory. The name identifies its
+type. The entry gives its length and SHA-256. The byte range begins at zero for a
+directory file and at the validated, page-aligned ZIP payload offset for a packed
+graph. No second copy of the bytes or offsets is needed. A declaration precedes
+the entry list, for example
+
+```text
+@storage-format 3
+@section.graph.metadata required 1
+@section.graph.nodedata required 1
+@section.graph.ext.source-spans optional 2
+```
+
+The last number is the local codec version. For native sections, codec 1 delegates
+to the existing file header. Node and metadata records keep their own v3 or v4
+encoding and can be mapped in place. A graph with parallel relations also declares
+`@section.graph.parallel required 1`. Never encode information needed for correct
+queries as an optional hint.
+
+| Graph | New readers | Earlier readers |
+|---|---|---|
+| Legacy directory or archive without section declarations | Existing record readers, including v3 and v4 | Unchanged, subject to their own file versions |
+| New native files only | Manifest format 1, or 2 with parallel relationships | Readers of those formats ignore the extra attributes |
+| One or more extensions | Manifest format 3 for all such graphs, independent of the number of extensions and their versions | Format 1/2 readers reject the graph before they can discard unfamiliar data |
+| Unknown required section, missing declaration or unsupported native codec | Refuse before use | Older readers must never receive a new required feature under a legacy format |
+
+An archive can have a valid inventory even when its graph requires a newer
+decoder. For example, an archive with `section.graph.metadata required 2`
+and no external extensions can still be listed, verified and unpacked.
+Unpacking verifies the archive and the graph seal before writing any files.
+Graph loading and repacking still reject the unknown codec. Malformed codec
+declarations and missing required entries remain errors. An unsupported codec
+cannot authorize extraction of a reserved `graph.ext.*` file.
+
+Group fields that are read and updated together in the same payload. See the
+[placement criteria](graph-section-design.md#where-to-put-a-new-field).
+The `graph.ext.<id>` namespace is reserved for independent payloads.
+IDs match `[a-z][a-z0-9-]{0,62}`. Versions are decimal integers from 1 to
+2147483647 without leading zeros. Public APIs read and preserve existing
+opaque sections. They cannot add, replace or delete them. Storage format 3
+protects manifest-aware readers that predate section negotiation. Deploy
+compatible readers before opening these graphs. A future required feature
+needs a decoder and a capability check in both readers.
+
+Use `GraphManifest.readExtension(dir, id)` for a verified in-memory copy
+on the JVM. In Rust, import `manifest::GraphSections` and
+call `source.optional_section(id)` for a checked, mapped slice. Check the returned
+version before using the data. Each call verifies the payload. Retain the checked
+slice for the same immutable generation if several requests use it.
+Missing data is distinct from an empty payload.
+
+Both loaders check the size of an unused extension. Access, explicit verification and republication check its digest.
+An unsealed extension, linked extension, inconsistent inventory or failed digest
+prevents use. Packing and unpacking preserve the original bytes. Saving a loaded
+graph on the JVM preserves its opaque sections or refuses the operation if their
+source changed. Rebuilding a different graph in place does not authorize deleting
+unknown data. JVM `build` and `import` check the manifest for fields and optional
+extensions before reading bytecode or IR. Publication checks the destination
+again. Use a fresh output for such a rebuild.
+
+### Derived indexes
 
 The following query-index and backward-adjacency behavior describes the JVM reader.
 The Rust reader builds forward/backward CSR in memory, does not use `backward.*` or
@@ -262,7 +384,7 @@ hashes or does not is a load error for the presence question, never a different 
 ordinal index also contains hashes for its entry blocks; the diagram shows the file-level binding
 rather than those internal blocks.
 
-`graph.completeness` (JVM reader) is the build's completeness evidence, see
+`graph.completeness` is the build's completeness evidence, see
 [Dependency Bodies and Completeness Evidence](analysis-completeness.md): the analysis scope,
 every artifact with its role, every class of the view with its status, every method not analysed
 completely, and the duplicate class definitions. It names classes and methods, never node ids,
@@ -271,8 +393,8 @@ so it carries the node-layout binding and its own SHA-256 trailer, which the sav
 wrote it; the payload between them is gzip-compressed, since it is mostly class names.
 A file whose trailer is not the one recorded, or that carries another node layout, reads as absent; a bound file that does not hash, inflate or
 parse is a load error for the evidence, never an answer. Status and role codes index a name table
-in the file, so a value added by a later writer still reads as itself. It is read on the first
-`Graph.analysisCompleteness()` call and never before; the Rust reader ignores it.
+in the file, so a value added by a later writer still reads as itself. The JVM reads it on the first
+`Graph.analysisCompleteness()` call. The Rust reader also decodes the evidence on demand.
 
 ## Binary Format
 
@@ -284,7 +406,7 @@ in the file, so a value added by a later writer still reads as itself. It is rea
 |------|-------|--------|
 | graph.types | `GTY` | `0x47545905` (structural version 5; legacy fallback writes v4/v3; readers also accept v1–v4) |
 | graph.metadata | `GRM` | `0x47524D03`, or `0x47524D04` when it holds a fact inventory (trailer `GRX` `0x47525801`, synthetic identities `GRS` `0x47525301`, ordinal binding `GRB` `0x47524202`, last) |
-| graph.nodedata | `GRN` | `0x47524E03`, or `0x47524E04` when the graph holds a class literal |
+| graph.nodedata | `GRN` | `0x47524E03`, or `0x47524E04` when the graph holds a class literal. A sealed field directory adds `0x80` to the last byte |
 | graph.nodeindex | `GRI` | `0x47524903` |
 | graph.nodeoffsets | `GRL` | `0x47524C03` |
 | graph.typeindex | `GRT` | `0x47525403` |
@@ -879,6 +1001,6 @@ they spell out (`NodeRecordSchemaTest`, `node_schema_tests.rs`), so the generate
 the schema line itself are checked rather than trusted. A field a node carries that the record
 leaves to a sidecar is a `carried` line: the build spill keeps it, and `graph.nodedata`'s
 reader takes it from the expression its `sidecar` binding names.
-A change of layout is a change of storage format: bump
-`NodeSerializer.FORMAT_VERSION` and the version the Rust reader accepts, and keep reading the
-earlier one.
+If the bytes of the node record itself must change, update the node-specific
+`NodeSerializer.FORMAT_VERSION` and the supported node versions in Rust. Keep reading
+earlier records. For independent additions, use the section mechanism above.

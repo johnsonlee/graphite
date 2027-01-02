@@ -171,9 +171,20 @@ impl CallSiteStringIndex {
         string_of: &dyn Fn(usize) -> String,
         call_sites: &mut dyn Iterator<Item = (u32, [u32; PROPERTY_COUNT])>,
     ) -> Result<CallSiteStringIndex, IndexError> {
+        Self::try_build(string_count, string_of, call_sites.map(Ok))
+    }
+
+    /// A malformed stored record must fail the rebuild before a partial
+    /// index becomes visible. Collect each checked row exactly once.
+    pub(crate) fn try_build(
+        string_count: usize,
+        string_of: &dyn Fn(usize) -> String,
+        call_sites: impl Iterator<Item = Result<(u32, [u32; PROPERTY_COUNT]), IndexError>>,
+    ) -> Result<CallSiteStringIndex, IndexError> {
         let mut nodes: Vec<u32> = Vec::new();
         let mut fields: Vec<[u32; PROPERTY_COUNT]> = Vec::new();
-        for (node, f) in call_sites {
+        for row in call_sites {
+            let (node, f) = row?;
             nodes.push(node);
             fields.push(f);
         }

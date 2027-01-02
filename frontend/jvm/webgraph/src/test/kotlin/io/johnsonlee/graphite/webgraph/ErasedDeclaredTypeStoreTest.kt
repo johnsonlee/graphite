@@ -58,6 +58,41 @@ class ErasedDeclaredTypeStoreTest {
     }
 
     @Test
+    fun `signature collisions keep distinct descriptors but reject aliases anywhere in the bucket`() {
+        val rows = listOf("Aa", "BB", "Aa", "BB").map { DeclaredType("class", it) }
+        fun read(vararg returns: Int): ErasedDeclaredTypeContext {
+            val input = ByteBuffer.allocate((1 + 2 * returns.size) * Int.SIZE_BYTES).apply {
+                putInt(returns.size)
+                for (id in returns) {
+                    putInt(0)
+                    putInt(id)
+                }
+                flip()
+            }
+            return ErasedDeclaredTypeContext.read(input, ErasedDeclaredTypes(rows.size, type = rows::get))
+        }
+
+        val context = read(0, 1)
+        assertEquals("()LAa;", context.method(0))
+        assertEquals("()LBB;", context.method(1))
+        assertEquals("()LAa;".hashCode(), context.hash(0, method = true))
+        assertEquals(context.hash(0, method = true), context.hash(1, method = true))
+        for (id in listOf(-1, 2)) {
+            assertEquals("Invalid erased signature reference", assertFailsWith<IllegalArgumentException> {
+                context.hash(id, method = true)
+            }.message)
+        }
+        for (alias in listOf(2, 3)) {
+            assertEquals("Duplicate erased method signature", assertFailsWith<IllegalArgumentException> {
+                read(0, 1, alias)
+            }.message)
+        }
+        context.finishIndexing()
+        assertEquals("()LBB;".hashCode(), context.hash(1, method = true))
+        assertEquals(0, read().signatureCount)
+    }
+
+    @Test
     fun `v5 shares erased signatures and preserves bridge return identity without descriptor strings`() = directory { dir ->
         save(dir, table)
         assertEquals(0x47545905, bytes(dir).getInt(0))
@@ -72,7 +107,17 @@ class ErasedDeclaredTypeStoreTest {
         val context = checkNotNull(structural.erased)
         val raw = context.javaClass.getDeclaredField("raw").apply { isAccessible = true }.get(context)
         assertNull(raw.javaClass.getDeclaredField("loadingShapes").apply { isAccessible = true }.get(raw))
+        fun assertHashCachesReleased() {
+            for (name in listOf("fieldHashes", "methodHashes")) {
+                val field = context.javaClass.getDeclaredField(name).apply { isAccessible = true }
+                assertNull(field.get(context), name)
+            }
+        }
+        assertHashCachesReleased()
+        assertEquals("[[I".hashCode(), context.hash(4, method = false))
+        assertEquals(objectBridge.descriptor.hashCode(), context.hash(0, method = true))
         verify(table, loaded)
+        assertHashCachesReleased()
     }
 
     @Test

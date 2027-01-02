@@ -202,12 +202,12 @@ class GraphDirectorySafetyTest : GraphStoreTestFixture() {
         val entries = requiredEntries()
         val body = Files.readString(path).substringBeforeLast("@${GraphManifest.SEAL} ")
         val newer =
-            body.replace("@storage-format 1", "@storage-format 3").replace(Regex("@producer [^\\n]*"), "@producer graphite-jvm 9.0.0")
+            body.replace("@storage-format 1", "@storage-format 4").replace(Regex("@producer [^\\n]*"), "@producer graphite-jvm 9.0.0")
         Files.writeString(path, sealed(newer))
         assertEquals(
-            "$path: storage format 3 was written by graphite-jvm 9.0.0; this reader supports format 2",
+            "$path: storage format 4 was written by graphite-jvm 9.0.0; this reader supports format 3",
             assertFailsWith<GraphIntegrityException> { GraphStore.load(dir) }.message)
-        Files.writeString(path, sealed("${GraphManifest.HEADER}\n@storage-format 3\n"))
+        Files.writeString(path, sealed("${GraphManifest.HEADER}\n@storage-format 4\n"))
         assertContains(assertFailsWith<GraphIntegrityException> { GraphStore.load(dir) }.message!!, "written by an unknown producer")
         Files.writeString(path, sealed("not a manifest\n"))
         assertContains(assertFailsWith<GraphIntegrityException> { GraphStore.load(dir) }.message!!, "does not start with")

@@ -36,7 +36,7 @@ internal fun <T> joinGraphLoad(future: CompletableFuture<T>): T =
 
 /** Load all nodes eagerly into JVM heap. Best for graphs < 1M nodes. */
 internal fun loadEagerGraph(dir: Path, manifest: GraphManifest.Manifest?): Graph {
-    val (nodeDataVersion, nodeCount) = readGraphNodeDataHeader(dir)
+    val (nodeDataVersion, nodeCount) = readGraphNodeDataHeader(dir, manifest)
     val forwardFuture = CompletableFuture.supplyAsync { BVGraph.load(dir.resolve(GraphStore.FORWARD_GRAPH).toString()) }
     val stringTableFuture = CompletableFuture.supplyAsync { StringTable.load(dir, DeclaredTypeStore.needsSerializedStrings(dir)) }
     val labelsFuture = CompletableFuture.supplyAsync { BinIO.loadBytes(dir.resolve(GraphStore.LABELS_FILE).toString()) }
@@ -47,7 +47,7 @@ internal fun loadEagerGraph(dir: Path, manifest: GraphManifest.Manifest?): Graph
 
     val cumulativeOutdeg = loadCumulativeOutdeg(dir, forward)
     // The generation this load reads: the transpose is derived from it, whatever the directory holds when it is first asked for.
-    val identity = GraphManifest.identity(dir)
+    val identity = manifest?.digest
     val backward = lazy { loadBackwardGraph(dir, forward, identity) }
 
     // Not a required file (graph-files.txt): a writer with no branch comparison to record writes none, as the importer of
@@ -60,8 +60,11 @@ internal fun loadEagerGraph(dir: Path, manifest: GraphManifest.Manifest?): Graph
 
     val callSiteOrdinals = bindCallSiteOrdinals(dir).value
     val nodesById = mutableMapOf<Int, Node>()
-    DataInputStream(BufferedInputStream(dir.resolve(GraphStore.NODE_DATA_FILE).toFile().inputStream())).use { dis ->
-        NodeSerializer.readHeader(dis, NodeSerializer.MAGIC_NODEDATA)
+    val coreEnd = manifest?.fields?.coreEnd
+    val stream = dir.resolve(GraphStore.NODE_DATA_FILE).toFile().inputStream()
+    val core = if (coreEnd == null) stream else NodeRecordInput(stream, coreEnd)
+    DataInputStream(BufferedInputStream(core)).use { dis ->
+        NodeSerializer.readHeader(dis, NodeSerializer.MAGIC_NODEDATA, coreEnd != null)
         val count = dis.readInt()
         repeat(count) {
             val node = readGraphNode(dis, stringTable, nodeDataVersion, callSiteOrdinals)
@@ -89,32 +92,33 @@ internal fun loadEagerGraph(dir: Path, manifest: GraphManifest.Manifest?): Graph
             lazy { DeclaredTypeStore.load(dir, stringTable) },
             evidence.evidence)
             .also { it.evidenceBinding = evidence::binding })
+        .also { graph -> graph.savedOrigin = manifest?.let { SavedGraphOrigin(dir, it) } }
 }
 
 @Suppress("TooGenericExceptionCaught")
 internal fun loadMappedGraph(
     dir: Path,
-    prepareCallSiteStringIndex: Boolean,
-    persistentCallSiteStringIndex: Boolean,
+    prepareCallSiteStringIndex: Boolean = mappedCallSiteStringIndexPreparationEnabled(),
+    persistentCallSiteStringIndex: Boolean = mappedCallSiteStringIndexPersistenceEnabled(),
     closedMappings: ClosedGraphMappings = ClosedGraphMappings.process,
-    manifest: GraphManifest.Manifest? = GraphManifest.read(dir)
+    manifest: GraphManifest.Manifest? = GraphManifest.checkSizes(dir)
 ): Graph {
     require(Files.isDirectory(dir)) { graphNotDirectoryMessage(dir) }
 
-    val (nodeDataVersion, nodeCount) = readGraphNodeDataHeader(dir)
+    val (nodeDataVersion, nodeCount) = readGraphNodeDataHeader(dir, manifest)
     val metadataFile = dir.resolve(GraphStore.METADATA_FILE)
     val forwardFuture = CompletableFuture.supplyAsync { BVGraph.load(dir.resolve(GraphStore.FORWARD_GRAPH).toString()) }
     val stringTableFuture = CompletableFuture.supplyAsync { StringTable.load(dir, DeclaredTypeStore.needsSerializedStrings(dir)) }
-    val nodeIndexFuture = CompletableFuture.supplyAsync { readMappedNodeIndex(dir) }
+    val nodeIndexFuture = CompletableFuture.supplyAsync { readMappedNodeIndex(dir, manifest?.fields?.nodeOffsets) }
     val labelsFuture = CompletableFuture.supplyAsync { BinIO.loadBytes(dir.resolve(GraphStore.LABELS_FILE).toString()) }
     val methodCountFuture = CompletableFuture.supplyAsync { readPersistedMetadataMethodCount(metadataFile) }
     val holdsFactInventory = metadataHoldsFactInventory(metadataFile)
     val comparisonFuture = CompletableFuture.supplyAsync { MappedBranchComparisonLookup.load(dir.resolve(GraphStore.COMPARISONS_FILE)) }
 
     val nodeDataPath = dir.resolve(GraphStore.NODE_DATA_FILE)
-    val channel = FileChannel.open(nodeDataPath, StandardOpenOption.READ)
-    val mappedBuffer = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size())
-    channel.close()
+    val mappedBuffer = manifest?.fields?.mappedCore ?: FileChannel.open(nodeDataPath, StandardOpenOption.READ).use { channel ->
+        channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size())
+    }
 
     val forward = joinGraphLoad(forwardFuture)
     val labelBytes = joinGraphLoad(labelsFuture)
@@ -123,7 +127,7 @@ internal fun loadMappedGraph(
     val methodCount = joinGraphLoad(methodCountFuture)
     val comparisonLookup = joinGraphLoad(comparisonFuture)
     // The generation this load reads: the transpose is derived from it, whatever the directory holds when it is first asked for.
-    val identity = GraphManifest.identity(dir)
+    val identity = manifest?.digest
     val backward = lazy { loadBackwardGraph(dir, forward, identity) }
     val cumulativeOutdeg = loadMappedLabelOffsets(dir, forward)
     // Pin format-4 metadata to this generation without decoding methods, annotations or facts at startup.
@@ -181,6 +185,7 @@ internal fun loadMappedGraph(
         graph.close()
         throw error
     }
+    graph.savedOrigin = manifest?.let { SavedGraphOrigin(dir, it) }
     return graph
 }
 

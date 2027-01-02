@@ -13,6 +13,10 @@
 //! ([`REQUIRED_FILES`]). A manifest cut short at a line boundary, down to its header,
 //! therefore fails instead of certifying the fewer files it still names.
 
+mod sections;
+pub(crate) use sections::extension_namespace;
+pub use sections::{is_extension_file, GraphSections, EXTENSION_PREFIX};
+
 use crate::source::GraphSource;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -29,7 +33,7 @@ pub const SEAL: &str = "seal";
 /// One list with the container's: `backend/storage/schema/graph-files.txt` defines it.
 pub const REQUIRED_FILES: [&str; 9] = crate::container::REQUIRED_ENTRIES;
 /// The storage format this reader understands; a later one is refused by name.
-pub const CURRENT_STORAGE_FORMAT: u32 = 2;
+pub const CURRENT_STORAGE_FORMAT: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -52,6 +56,18 @@ pub fn producer() -> String {
 
 impl GraphManifest {
     pub fn parse(bytes: &[u8]) -> Result<GraphManifest, String> {
+        let (manifest, unsupported) = Self::parse_for_container(bytes)?;
+        match unsupported {
+            Some(error) => Err(error),
+            None => Ok(manifest),
+        }
+    }
+
+    /// A newer payload may still have an independently verifiable inventory.
+    /// Only container diagnostics can use this view. Graph decoders use parse.
+    pub(crate) fn parse_for_container(
+        bytes: &[u8],
+    ) -> Result<(GraphManifest, Option<String>), String> {
         let text = std::str::from_utf8(bytes).map_err(|_| format!("{FILE_NAME} is not UTF-8"))?;
         let body = unseal(text)?;
         let mut lines = body.lines();
@@ -66,7 +82,16 @@ impl GraphManifest {
             }
             if let Some(attribute) = line.strip_prefix('@') {
                 let (key, value) = attribute.split_once(' ').unwrap_or((attribute, ""));
-                attributes.insert(key.to_string(), value.to_string());
+                if key.is_empty()
+                    || key == SEAL
+                    || attributes
+                        .insert(key.to_string(), value.to_string())
+                        .is_some()
+                {
+                    return Err(format!(
+                        "{FILE_NAME}: invalid or duplicate attribute {key:?}"
+                    ));
+                }
                 continue;
             }
             let mut parts = line.splitn(3, "  ");
@@ -82,6 +107,14 @@ impl GraphManifest {
             let (Some(size), true) = (size, digest_ok) else {
                 return Err(format!("{FILE_NAME}: malformed line {line:?}"));
             };
+            if name.is_empty()
+                || name == "."
+                || name == ".."
+                || name.contains(['/', '\\', '\0', '\r'])
+                || entries.contains_key(name)
+            {
+                return Err(format!("{FILE_NAME}: invalid or duplicate entry {name:?}"));
+            }
             entries.insert(
                 name.to_string(),
                 Entry {
@@ -94,38 +127,50 @@ impl GraphManifest {
             .get(STORAGE_FORMAT)
             .map(|v| {
                 v.parse::<u32>()
-                    .map_err(|_| format!("{FILE_NAME}: storage format {v:?}"))
+                    .ok()
+                    .filter(|n| *n > 0 && v == &n.to_string())
+                    .ok_or_else(|| format!("{FILE_NAME}: storage format {v:?}"))
             })
             .transpose()?
             .unwrap_or(1);
-        if format > CURRENT_STORAGE_FORMAT {
-            return Err(format!(
+        let unsupported = if format > CURRENT_STORAGE_FORMAT {
+            Some(format!(
                 "storage format {format} was written by {}; this reader supports format {CURRENT_STORAGE_FORMAT}",
                 attributes
                     .get(PRODUCER)
                     .map(String::as_str)
                     .unwrap_or("an unknown producer")
-            ));
-        }
-        if (format == 2) != entries.contains_key("graph.parallel") {
-            return Err("graph.parallel and storage format disagree".into());
-        }
+            ))
+        } else {
+            sections::validate(format, &attributes, &entries)?
+        };
         let missing: Vec<&str> = REQUIRED_FILES
             .iter()
             .copied()
             .filter(|name| !entries.contains_key(*name))
             .collect();
         if !missing.is_empty() {
+            if let Some(why) = unsupported {
+                return Err(why);
+            }
             return Err(format!(
                 "{FILE_NAME} does not list {}; it is not the inventory of a complete graph",
                 missing.join(", ")
             ));
         }
-        Ok(GraphManifest {
-            attributes,
-            entries,
-            digest: hex(&Sha256::digest(bytes)),
-        })
+        Ok((
+            GraphManifest {
+                attributes,
+                entries,
+                digest: hex(&Sha256::digest(bytes)),
+            },
+            unsupported,
+        ))
+    }
+
+    /// Embedded fields require explicit preservation during any rewrite.
+    pub fn has_fields(&self) -> bool {
+        self.attributes.contains_key(crate::fields::DIRECTORY)
     }
 
     pub fn producer(&self) -> Option<&str> {
@@ -158,38 +203,128 @@ impl GraphManifest {
 
     /// Seals `dir`: lists every regular file in it, then writes the manifest.
     pub fn write_dir(dir: &Path) -> std::io::Result<GraphManifest> {
+        Self::seal_dir(dir, &BTreeMap::new())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn write_dir_with_extensions(
+        dir: &Path,
+        extensions: &BTreeMap<String, u32>,
+    ) -> std::io::Result<GraphManifest> {
+        Self::seal_dir(dir, extensions)
+    }
+
+    fn seal_dir(dir: &Path, extensions: &BTreeMap<String, u32>) -> std::io::Result<GraphManifest> {
         let mut entries = BTreeMap::new();
+        let mut buffer = vec![0; 64 * 1024];
+        let mut fields = None;
+        let mut previous = None;
         for item in std::fs::read_dir(dir)? {
             let item = item?;
             let name = item.file_name().to_string_lossy().into_owned();
-            if name == FILE_NAME || !item.file_type()?.is_file() {
+            let regular = item.file_type()?.is_file();
+            if name == FILE_NAME && !regular {
+                return Err(std::io::Error::other("refusing non-regular graph.manifest"));
+            }
+            if extension_namespace(&name) && !regular {
+                return Err(std::io::Error::other(format!(
+                    "invalid extension file {name}"
+                )));
+            }
+            if name == FILE_NAME {
+                let bytes = std::fs::read(item.path())?;
+                previous = Some(GraphManifest::parse(&bytes).map_err(std::io::Error::other)?);
                 continue;
             }
-            let bytes = std::fs::read(item.path())?;
-            entries.insert(
-                name,
-                Entry {
-                    size: bytes.len() as u64,
-                    sha256: hex(&Sha256::digest(&bytes)),
-                },
-            );
+            if !regular {
+                continue;
+            }
+            let (entry, prefix) = hash_file(&item.path(), &mut buffer, |_| {})?;
+            if name == "graph.nodedata" && crate::fields::marked(&prefix) {
+                let src = GraphSource::Dir(dir.to_owned());
+                let read = |file| src.require(file).map_err(|(_, e)| e);
+                fields = Some(
+                    crate::fields::validate_all(
+                        &read("graph.nodedata")?,
+                        &read("graph.nodeoffsets")?,
+                        None,
+                    )
+                    .map_err(std::io::Error::other)?,
+                );
+            }
+            entries.insert(name, entry);
         }
-        let attributes = BTreeMap::from([
-            (PRODUCER.to_string(), producer()),
-            (
-                STORAGE_FORMAT.to_string(),
-                if entries.contains_key("graph.parallel") {
-                    "2"
-                } else {
-                    "1"
-                }
-                .to_string(),
-            ),
-        ]);
+        if previous.as_ref().is_some_and(|old| {
+            old.entries
+                .keys()
+                .any(|name| is_extension_file(name) && !extensions.contains_key(name))
+        }) {
+            return Err(std::io::Error::other(
+                "refusing to discard a sealed graph extension",
+            ));
+        }
+        let attributes =
+            sections::attributes(&entries, extensions, fields).map_err(std::io::Error::other)?;
         let text = GraphManifest::render(&attributes, &entries);
-        std::fs::write(dir.join(FILE_NAME), &text)?;
-        GraphManifest::parse(text.as_bytes()).map_err(std::io::Error::other)
+        let manifest = GraphManifest::parse(text.as_bytes()).map_err(std::io::Error::other)?;
+        // A field can address a row in any file of the original generation.
+        // Adding a separately sealed optional section is safe, but even a
+        // same-size change to a core file could silently rebind those rows.
+        if let Some(old) = previous.filter(GraphManifest::has_fields) {
+            if old.attributes.get(crate::fields::DIRECTORY)
+                != manifest.attributes.get(crate::fields::DIRECTORY)
+                || old
+                    .entries
+                    .iter()
+                    .any(|(name, entry)| manifest.entries.get(name) != Some(entry))
+                || manifest
+                    .entries
+                    .keys()
+                    .any(|name| !old.entries.contains_key(name) && !is_extension_file(name))
+            {
+                return Err(std::io::Error::other(
+                    "refusing to rebind embedded fields to a different graph",
+                ));
+            }
+        }
+        crate::container::write_unpacked(&dir.join(FILE_NAME), text.as_bytes(), false)?;
+        Ok(manifest)
     }
+}
+
+/// Capture the header while hashing, including across short reads. Packing
+/// can compute the ZIP CRC on the same pass. Ordinary files need no reread.
+pub(crate) fn hash_file(
+    path: &Path,
+    buffer: &mut [u8],
+    mut visit: impl FnMut(&[u8]),
+) -> std::io::Result<(Entry, [u8; 4])> {
+    use std::io::Read;
+    let mut input = std::fs::File::open(path)?;
+    let mut prefix = [0; 4];
+    let mut digest = Sha256::new();
+    let mut size = 0u64;
+    loop {
+        let n = input.read(buffer)?;
+        if n == 0 {
+            break;
+        }
+        if size < 4 {
+            let start = size as usize;
+            let count = n.min(4 - start);
+            prefix[start..start + count].copy_from_slice(&buffer[..count]);
+        }
+        visit(&buffer[..n]);
+        digest.update(&buffer[..n]);
+        size += n as u64;
+    }
+    Ok((
+        Entry {
+            size,
+            sha256: hex(&digest.finalize()),
+        },
+        prefix,
+    ))
 }
 
 /// Environment switch: hash every listed file on load, not only check sizes.
@@ -201,15 +336,25 @@ pub fn verify_on_load() -> bool {
 
 /// The manifest of `src`, `None` for a graph written before manifests existed.
 pub fn read(src: &GraphSource) -> Result<Option<GraphManifest>, String> {
-    match src.bytes(FILE_NAME) {
-        Ok(Some(bytes)) => GraphManifest::parse(&bytes).map(Some),
-        Ok(None) => Ok(None),
-        Err((path, e)) => Err(format!("{path}: {e}")),
+    let dir = match src {
+        GraphSource::Container(c) => return Ok(c.try_graph_manifest()?.cloned()),
+        GraphSource::Dir(dir) => dir,
+    };
+    if dir.join(FILE_NAME).is_symlink() {
+        return Err(format!("refusing linked {FILE_NAME}"));
     }
+    let manifest = src
+        .bytes(FILE_NAME)
+        .map_err(|(path, e)| format!("{path}: {e}"))?
+        .map(|b| GraphManifest::parse(&b))
+        .transpose()?;
+    sections::check_directory(dir, manifest.as_ref())?;
+    Ok(manifest)
 }
 
 /// Refuses a graph whose listed files are missing or not the size the manifest
-/// records. Cheap enough for every load.
+/// records. Opaque bytes are verified on access, during full verification,
+/// and before being republished. Ignoring a hint must not read its payload.
 pub fn check_sizes(src: &GraphSource) -> Result<Option<GraphManifest>, String> {
     let Some(manifest) = read(src)? else {
         return Ok(None);
@@ -248,6 +393,14 @@ pub fn verify(src: &GraphSource) -> Result<Vec<String>, String> {
     for (name, entry) in &manifest.entries {
         match src.bytes(name) {
             Ok(Some(bytes)) => {
+                if name == "graph.nodedata" {
+                    if let Err(e) = crate::fields::verify(&bytes, Some(&manifest), || {
+                        src.require("graph.nodeoffsets")
+                            .map_err(|(p, e)| format!("{p}: {e}"))
+                    }) {
+                        failures.push(e);
+                    }
+                }
                 let digest = hex(&Sha256::digest(&bytes[..]));
                 if bytes.len() as u64 != entry.size || digest != entry.sha256 {
                     failures.push(format!(
@@ -435,12 +588,12 @@ mod tests {
     #[test]
     fn a_newer_storage_format_is_refused_by_producer_name() {
         let text = sealed(&format!(
-            "{HEADER}\n@producer graphite-jvm 9.0.0\n@storage-format 3\n"
+            "{HEADER}\n@producer graphite-jvm 9.0.0\n@storage-format 4\n"
         ));
         let err = GraphManifest::parse(text.as_bytes()).unwrap_err();
         assert_eq!(
             err,
-            "storage format 3 was written by graphite-jvm 9.0.0; this reader supports format 2"
+            "storage format 4 was written by graphite-jvm 9.0.0; this reader supports format 3"
         );
     }
 

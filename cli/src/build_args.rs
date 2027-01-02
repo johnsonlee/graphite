@@ -95,6 +95,7 @@ fn build_option(value: &OsStr) -> bool {
                 | b"--fold-strict"
                 | b"--interprocedural"
                 | b"--include-libs"
+                | b"--call-site-columns"
         )
 }
 

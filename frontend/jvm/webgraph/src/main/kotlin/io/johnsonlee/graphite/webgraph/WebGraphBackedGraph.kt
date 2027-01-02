@@ -30,10 +30,10 @@ import io.johnsonlee.graphite.graph.MethodPattern
 // The implementation exposes Graph's stable capability contract; private responsibilities remain small.
 @Suppress("TooManyFunctions")
 internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStorage, sidecars: EagerGraphSidecars) :
-    Graph, EnumValueIndexSource, FactInventorySource, CheckedFactInventorySource, ImportSourceCarrier,
+    Graph, EnumValueIndexSource, FactInventorySource, CheckedFactInventorySource, GraphManifestCarrier,
     io.johnsonlee.graphite.graph.TypeHierarchyEntrySource,
     io.johnsonlee.graphite.graph.MethodGapAttestationSource {
-    override var importHeader: String? = null
+    override var savedOrigin: SavedGraphOrigin? = null
     private val forward = edges.forward
     private val forwardLookup = ForwardLookup(forward)
     private val backward = edges.backward

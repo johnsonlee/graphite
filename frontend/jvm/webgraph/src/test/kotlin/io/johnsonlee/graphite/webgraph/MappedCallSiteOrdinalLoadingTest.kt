@@ -34,6 +34,28 @@ class MappedCallSiteOrdinalLoadingTest {
     private val nodes: List<Node> = listOf(integer, text, ordinary, derived, unknown)
 
     @Test
+    fun `truncated CallSite headers and payloads fail before publishing a node`() = withStored(nodes) { dir ->
+        (GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph).use { graph ->
+            val data = graph.context.mappedNodeData
+            val start = graph.context.nodeOffsets.offset(derived.id.value).toInt()
+            val limit = data.limit()
+            try {
+                for (bytes in 0 until NODE_HEADER_BYTES) {
+                    data.limit(start + bytes)
+                    assertFailsWith<EOFException> { graph.node(derived.id) }
+                    assertFalse(graph.isCallSiteOrdinalsInitialized())
+                }
+                data.limit(start + NODE_HEADER_BYTES)
+                assertFailsWith<EOFException> { graph.node(derived.id) }
+                assertTrue(graph.isCallSiteOrdinalsInitialized())
+            } finally {
+                data.limit(limit)
+            }
+            assertEquals(derived, graph.node(derived.id))
+        }
+    }
+
+    @Test
     fun `first CallSite read uses the ordinal generation opened by each reader`() {
         for ((before, after) in listOf(3 to 8, null to 8, 3 to null)) {
             withStored(listOf(integer, call(7, before))) { dir ->

@@ -75,6 +75,10 @@ kover {
     }
 }
 
+tasks.processTestResources {
+    from(rootProject.file("backend/storage/fixtures/sections-jvm")) { into("sections-jvm") }
+}
+
 tasks.test {
     systemProperty("graphite.version", project.version.toString())
     doFirst {

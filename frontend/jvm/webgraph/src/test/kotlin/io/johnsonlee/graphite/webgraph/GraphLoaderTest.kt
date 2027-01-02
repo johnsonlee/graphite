@@ -192,6 +192,9 @@ class GraphLoaderTest : GraphStoreTestFixture() {
             val indexFile = dir.resolve("graph.nodeindex")
             assertTrue(Files.exists(indexFile), "Index file should exist after save")
             val sizeAfterSave = Files.size(indexFile)
+            val permissions = if (Files.getFileStore(indexFile).supportsFileAttributeView("posix")) {
+                Files.getPosixFilePermissions(indexFile)
+            } else null
 
             // Call ensureNodeIndex -- should be a no-op since index already exists
             GraphStore.ensureNodeIndex(dir)
@@ -205,6 +208,42 @@ class GraphLoaderTest : GraphStoreTestFixture() {
             assertTrue(Files.exists(indexFile), "Index file should be rebuilt")
             val sizeAfterRebuild = Files.size(indexFile)
             assertEquals(sizeAfterSave, sizeAfterRebuild, "Rebuilt index should have same size")
+            if (permissions != null) assertEquals(permissions, Files.getPosixFilePermissions(indexFile))
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `rebuilt index cannot grant access beyond private node data`() {
+        val dir = Files.createTempDirectory("webgraph-private-index")
+        try {
+            org.junit.Assume.assumeTrue(Files.getFileStore(dir).supportsFileAttributeView("posix"))
+            GraphStore.save(buildTestGraph(), dir)
+            val data = dir.resolve(GraphStore.NODE_DATA_FILE)
+            val index = dir.resolve("graph.nodeindex")
+            val privateMode = java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")
+            Files.setPosixFilePermissions(data, privateMode)
+            Files.delete(index)
+            GraphStore.ensureNodeIndex(dir)
+            assertEquals(privateMode, Files.getPosixFilePermissions(index))
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `index rebuilding works on a non POSIX file system`() {
+        val dir = Files.createTempDirectory("webgraph-zip-index")
+        try {
+            GraphStore.save(buildTestGraph(), dir)
+            java.nio.file.FileSystems.newFileSystem(dir.resolve("index.zip"), mapOf("create" to "true")).use { zip ->
+                val data = zip.getPath("/graph.nodedata")
+                val index = zip.getPath("/graph.nodeindex")
+                Files.copy(dir.resolve(GraphStore.NODE_DATA_FILE), data)
+                buildGraphNodeIndex(data, index, StringTable.load(dir))
+                assertEquals(-1L, Files.mismatch(dir.resolve("graph.nodeindex"), index))
+            }
         } finally {
             dir.toFile().deleteRecursively()
         }

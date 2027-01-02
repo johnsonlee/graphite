@@ -23,22 +23,31 @@ import java.nio.file.StandardCopyOption
  * Readers opening several files across an exchange still need to coordinate with the writer for a consistent snapshot.
  */
 internal object GraphDirectoryPublication {
-    fun <T> publish(dir: Path, reports: GraphStore.FoldReports? = null, write: (Path) -> T): T {
+    fun <T> publish(
+        dir: Path,
+        reports: GraphStore.FoldReports? = null,
+        source: SavedGraphOrigin? = null,
+        write: (Path) -> T
+    ): T {
         val target = graphSaveTarget(dir)
         val name = requireNotNull(target.fileName) { "Cannot save a graph as the file system root: $dir" }.toString()
         val parent = checkNotNull(target.parent)
         Files.createDirectories(parent)
-        val previous = if (Files.notExists(target, NOFOLLOW_LINKS)) null else GraphDirectoryContents.inspect(target, reports)
+        val previous = if (Files.notExists(target, NOFOLLOW_LINKS)) null else GraphDirectoryContents.inspect(target, reports, source)
+        source?.requireCurrent()
         val owned = GraphSaveStage(parent, name)
         val stage = owned.path
         var published = false
         try {
             val result = write(stage)
             owned.requireOwned()
+            // Recheck the source generation after copying all retained payloads.
+            source?.requireCurrent(verifyContents = true)
             if (previous == null) {
                 require(Files.notExists(target, NOFOLLOW_LINKS)) { "Target appeared during save: $target" }
                 Files.move(stage, target, StandardCopyOption.ATOMIC_MOVE)
             } else {
+                previous.requirePreserved(stage)
                 previous.requireUnchanged(target)
                 swap(stage, target)
             }

@@ -126,3 +126,25 @@ test('overflowing emitted literals remain numeric actuals through direct calls a
   assert.equal(ids.size,3);
   assert.ok(!g.nodes.some(n => n.kind === 'NullConstant' || n.kind === 'DoubleConstant'));
 });
+
+test('opt-in call columns count UTF-16 units on the same emitted line', t => {
+  const output = temp(t);
+  const input = path.join(path.dirname(output), 'app.js');
+  fs.writeFileSync(input, 'function f() {}\r\n/*😀*/ f(); f();\r\n');
+  const run = (...flags) => spawnSync(process.execPath,
+    ['dist/cli.js', 'build', input, '--output', output, ...flags], { encoding: 'utf8' });
+  const read = (...flags) => {
+    const result = run(...flags);
+    assert.equal(result.status, 0, result.stderr);
+    const graph = JSON.parse(fs.readFileSync(output, 'utf8'));
+    fs.unlinkSync(output);
+    return graph;
+  };
+  const original = read();
+  assert.ok(!('callSiteColumns' in original));
+  const { callSiteColumns, ...graph } = read('--call-site-columns');
+  assert.deepEqual(graph, original);
+  assert.deepEqual(callSiteColumns, [[1, 8], [2, 13]]);
+  assert.deepEqual(graph.nodes.filter(n => n.kind === 'CallSite').map(n => [n.id, n.line]), [[1, 2], [2, 2]]);
+  assert.match(run('--call-site-columns', '--call-site-columns').stderr, /specified more than once/);
+});

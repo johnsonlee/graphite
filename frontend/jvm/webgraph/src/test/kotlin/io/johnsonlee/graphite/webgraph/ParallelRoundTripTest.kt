@@ -15,11 +15,182 @@ import io.johnsonlee.graphite.graph.FullGraphBuilder
 import io.johnsonlee.graphite.graph.MmapGraphBuilder
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 
 class ParallelRoundTripTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    @Test
+    fun `a failed primary decode cannot skip a corrupt arc and resume on the next edge`() {
+        val dir = folder.newFolder().toPath()
+        val builder = DefaultGraph.Builder()
+        for (id in 0..2) builder.addNode(IntConstant(NodeId(id), id))
+        val first = DataFlowEdge(NodeId(0), NodeId(1), DataFlowKind.ASSIGN)
+        builder.addEdge(first).addEdge(first.copy(to = NodeId(2))).addEdge(first.copy(from = NodeId(2)))
+        GraphStore.save(builder.build(), dir)
+        for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
+            val graph = GraphStore.load(dir, mode)
+            try {
+                // Inject only after validation, without exposing mutable storage to callers.
+                val labels = when (graph) {
+                    is MappedWebGraphBackedGraph -> graph.context.forwardLabels
+                    is WebGraphBackedGraph -> graph.edgeStorage("forwardLabels") as ByteArray
+                    else -> error("Unexpected reader for $mode")
+                }
+                checkCorruptPrimary(graph.outgoing(first.from), labels, first)
+                checkCorruptPrimary(graph.incoming(first.to), labels, first)
+            } finally {
+                (graph as? AutoCloseable)?.close()
+            }
+        }
+    }
+
+    private fun WebGraphBackedGraph.edgeStorage(name: String): Any =
+        javaClass.getDeclaredField(name).apply { isAccessible = true }.get(this)
+
+    private fun checkCorruptPrimary(edges: Sequence<Edge>, labels: ByteArray, first: Edge) {
+        val valid = labels[0]
+        labels[0] = 0xff.toByte()
+        val cursor = edges.iterator()
+        assertFailsWith<IllegalArgumentException> { cursor.next() }
+        checkFailed(cursor)
+        val lookahead = edges.iterator()
+        assertFailsWith<IllegalArgumentException> { lookahead.hasNext() }
+        checkFailed(lookahead)
+        labels[0] = valid
+        assertEquals(first, edges.iterator().next())
+        checkFailed(cursor)
+        checkFailed(lookahead)
+    }
+
+    @Test
+    fun `eager and mapped iterators preserve lookahead direct next and exhaustion across parallel and ordinary arcs`() {
+        val dir = folder.newFolder().toPath()
+        val builder = DefaultGraph.Builder()
+        for (id in 0..2) builder.addNode(IntConstant(NodeId(id), id))
+        val first = DataFlowEdge(NodeId(0), NodeId(1), DataFlowKind.ASSIGN)
+        val extra = first.copy(kind = DataFlowKind.PARAMETER_PASS)
+        val last = first.copy(to = NodeId(2))
+        val other = first.copy(from = NodeId(2))
+        listOf(first, extra, last, other).forEach { builder.addEdge(it) }
+        GraphStore.save(builder.build(), dir)
+        for (mode in listOf(GraphStore.LoadMode.MAPPED, GraphStore.LoadMode.EAGER)) {
+            val graph = GraphStore.load(dir, mode)
+            try {
+                checkIteration(graph.outgoing(first.from), listOf(first, extra, last))
+                checkIteration(graph.incoming(first.to), listOf(first, extra, other))
+                checkIteration(graph.outgoing(first.to), emptyList())
+                checkIteration(graph.incoming(first.from), emptyList())
+            } finally {
+                (graph as? AutoCloseable)?.close()
+            }
+        }
+    }
+
+    private fun checkFailed(cursor: Iterator<Edge>) {
+        repeat(2) {
+            assertFailsWith<IllegalStateException> { cursor.next() }
+            assertFailsWith<IllegalStateException> { cursor.hasNext() }
+        }
+    }
+
+    private fun checkIteration(edges: Sequence<Edge>, expected: List<Edge>) {
+        val cursor = edges.iterator()
+        if (expected.isNotEmpty()) {
+            // Leave the primary edge buffered and its parallel group open during the other traversal.
+            assertTrue(cursor.hasNext())
+            val replay = FutureTask { edges.toList() }
+            Thread(replay, "edge-replay").start()
+            assertEquals(expected, replay.get(20, TimeUnit.SECONDS))
+        }
+        val direct = edges.iterator()
+        for (edge in expected) {
+            assertTrue(cursor.hasNext())
+            assertTrue(cursor.hasNext())
+            assertEquals(edge, direct.next())
+            assertEquals(edge, cursor.next())
+        }
+        assertFalse(cursor.hasNext())
+        assertFalse(cursor.hasNext())
+        assertFailsWith<NoSuchElementException> { cursor.next() }
+        assertFailsWith<NoSuchElementException> { direct.next() }
+        assertEquals(expected, edges.toList())
+    }
+
+    @Test
+    fun `stopping at the primary edge leaves an invalid parallel label unread in both directions`() {
+        val dir = folder.newFolder().toPath()
+        val edge = DataFlowEdge(NodeId(0), NodeId(1), DataFlowKind.ASSIGN)
+        val builder = DefaultGraph.Builder()
+        for (id in 0..1) builder.addNode(IntConstant(NodeId(id), id))
+        GraphStore.save(builder.addEdge(edge).build(), dir)
+        for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
+            val graph = GraphStore.load(dir, mode)
+            try {
+                val parallel = when (graph) {
+                    is MappedWebGraphBackedGraph -> graph.context.parallel
+                    is WebGraphBackedGraph -> graph.edgeStorage("parallel") as ParallelEdges
+                    else -> error("Unexpected reader for $mode")
+                }
+                parallel.add(0, 0xff, null)
+                checkCorruptParallel(graph.outgoing(edge.from), edge)
+                checkCorruptParallel(graph.incoming(edge.to), edge)
+            } finally {
+                (graph as? AutoCloseable)?.close()
+            }
+        }
+    }
+
+    private fun checkCorruptParallel(edges: Sequence<Edge>, edge: Edge) {
+        assertEquals(listOf(edge), edges.take(1).toList())
+        val cursor = edges.iterator()
+        assertEquals(edge, cursor.next())
+        val failure = assertFailsWith<IllegalArgumentException> { cursor.next() }
+        assertEquals("Unknown edge family: 7", failure.message)
+        checkFailed(cursor)
+        val fresh = edges.iterator()
+        assertEquals(edge, fresh.next())
+        assertFailsWith<IllegalArgumentException> { fresh.hasNext() }
+        checkFailed(fresh)
+        assertEquals(edge, edges.first())
+    }
+
+    @Test
+    fun `mapped parallel arcs remain ordered across early exits and interleaved iterators`() {
+        val root = folder.newFolder().toPath()
+        val builder = DefaultGraph.Builder()
+        for (id in 0..3) builder.addNode(IntConstant(NodeId(id), id))
+        val first = DataFlowEdge(NodeId(0), NodeId(1), DataFlowKind.ASSIGN)
+        val second = first.copy(to = NodeId(2))
+        val extra = second.copy(kind = DataFlowKind.PARAMETER_PASS)
+        val last = first.copy(to = NodeId(3))
+        val other = second.copy(from = NodeId(1))
+        val expected = listOf(first, second, extra, last)
+        (expected + other).forEach { builder.addEdge(it) }
+        GraphStore.save(builder.build(), root)
+        val loaded = GraphStore.loadMapped(root) as MappedWebGraphBackedGraph
+        try {
+            val outgoing = loaded.outgoing(NodeId(0))
+            val cursor = outgoing.iterator()
+            assertEquals(first, cursor.next())
+            assertEquals(expected.take(2), outgoing.take(2).toList())
+            assertEquals(listOf(second, extra, other), loaded.incoming(NodeId(2)).toList())
+            assertEquals(expected.drop(1), cursor.asSequence().toList())
+            assertEquals(expected, outgoing.toList())
+            assertEquals(emptyList(), loaded.outgoing(NodeId(3)).toList())
+        } finally {
+            loaded.close()
+        }
+    }
+
     @Test
     fun roundTrips() {
         val root = Files.createTempDirectory("parallel-round-trip")

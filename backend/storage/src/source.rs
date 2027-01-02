@@ -57,8 +57,14 @@ impl GraphSource {
     /// The file's bytes, `None` when it is absent. A directory file is mapped; a
     /// container entry is a slice of the container's one map.
     pub fn bytes(&self, name: &str) -> Result<Option<Bytes>, IoAt> {
+        Ok(self.open_bytes(name)?.map(|(bytes, _)| bytes))
+    }
+
+    // Keep the original handle available to callers that need a separate
+    // sequential view. Never reopen a path that may have been replaced.
+    fn open_bytes(&self, name: &str) -> Result<Option<(Bytes, Option<File>)>, IoAt> {
         match self {
-            GraphSource::Container(c) => Ok(c.bytes(name)),
+            GraphSource::Container(c) => Ok(c.bytes(name).map(|bytes| (bytes, None))),
             GraphSource::Dir(d) => {
                 let path = d.join(name);
                 let file = match File::open(&path) {
@@ -72,12 +78,12 @@ impl GraphSource {
                     .len();
                 if len == 0 {
                     // An empty file cannot be mapped on every platform.
-                    return Ok(Some(Bytes::owned(Vec::new())));
+                    return Ok(Some((Bytes::owned(Vec::new()), None)));
                 }
                 // SAFETY: read-only mapping of a file we do not modify.
                 let map =
                     unsafe { Mmap::map(&file) }.map_err(|e| (path.display().to_string(), e))?;
-                Ok(Some(Bytes::whole(map)))
+                Ok(Some((Bytes::whole(map), Some(file))))
             }
         }
     }
@@ -100,18 +106,57 @@ impl GraphSource {
 
     /// The file's bytes; an absent file is a not-found error naming it.
     pub fn require(&self, name: &str) -> Result<Bytes, IoAt> {
-        self.bytes(name)?.ok_or_else(|| {
+        self.require_open(name).map(|(bytes, _)| bytes)
+    }
+
+    fn require_open(&self, name: &str) -> Result<(Bytes, Option<File>), IoAt> {
+        self.open_bytes(name)?.ok_or_else(|| {
             (
                 self.describe(name),
                 std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"),
             )
         })
     }
+
+    /// The offset integrity pass visits every entry. Let the pages it touches
+    /// leave the process after validation, without discarding query pages.
+    /// Packed inputs already share a single map. If a second view cannot be
+    /// mapped the caller must do the very same checks on the retained view.
+    pub(crate) fn offsets_for_scan(&self) -> Result<(Bytes, Option<Mmap>), IoAt> {
+        let (bytes, file) = self.require_open("graph.nodeoffsets")?;
+        // SAFETY: same open immutable file and read-only access as open_bytes.
+        let scan = file.and_then(|file| unsafe { Mmap::map(&file) }.ok());
+        Ok((bytes, scan))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offset_views_keep_the_same_generation_after_directory_replacement() {
+        let dir = std::env::temp_dir().join(format!("graphite-offsets-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("graph.nodeoffsets");
+        let source = GraphSource::open(&dir).unwrap();
+        assert!(source.offsets_for_scan().is_err());
+        std::fs::write(&path, []).unwrap();
+        let (empty, scan) = source.offsets_for_scan().unwrap();
+        assert!(empty.is_empty() && scan.is_none());
+        std::fs::write(&path, b"same handle").unwrap();
+        let (retained, scan) = source.offsets_for_scan().unwrap();
+        #[cfg(unix)]
+        {
+            std::fs::rename(&path, dir.join("old")).unwrap();
+            std::fs::write(&path, b"replacement").unwrap();
+        }
+        assert_eq!(scan.as_deref().unwrap(), b"same handle");
+        drop(scan);
+        assert_eq!(&*retained, b"same handle");
+        drop(retained);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// With a real graph directory at hand, its container answers exactly as it does.
     #[test]

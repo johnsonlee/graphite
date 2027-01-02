@@ -62,14 +62,22 @@ impl Publication {
         }
         let verify = || -> Result<String, String> {
             let container = graphite_storage::Container::open(output).map_err(|e| e.to_string())?;
-            use graphite_storage::io::{check_header, read_i32_at, MAGIC_NODEDATA};
-            if !container.bytes("graph.nodedata").is_some_and(|bytes| {
-                bytes.len() >= 8
-                    && matches!(
-                        check_header(read_i32_at(&bytes, 0), MAGIC_NODEDATA),
-                        Some(1..=3)
-                    )
-            }) {
+            if let Some(extension) = container
+                .entries()
+                .find(|entry| graphite_storage::manifest::is_extension_file(&entry.name))
+            {
+                return Err(format!(
+                    "rebuilding would discard {}; choose a new output",
+                    extension.name
+                ));
+            }
+            if container
+                .try_graph_manifest()?
+                .is_some_and(|m| m.has_fields())
+            {
+                return Err("rebuilding would discard graph fields; choose a new output".into());
+            }
+            if !container.has_supported_node_header() {
                 return Err("missing or unsupported Graphite node-data header".into());
             }
             let report = container.verify().map_err(|e| e.to_string())?;
@@ -260,6 +268,37 @@ impl Drop for Stage {
     }
 }
 
+/// Model a foreign writer without exposing a section creation API in the product.
+#[cfg(test)]
+pub(crate) fn seal_fixture_section(dir: &Path, name: &str, version: u32) {
+    use graphite_storage::manifest::{Entry, GraphManifest, FILE_NAME, STORAGE_FORMAT};
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let path = dir.join(FILE_NAME);
+    let mut graph = GraphManifest::parse(&std::fs::read(&path).unwrap()).unwrap();
+    let bytes = std::fs::read(dir.join(name)).unwrap();
+    graph.attributes.insert(STORAGE_FORMAT.into(), "3".into());
+    graph
+        .attributes
+        .insert(format!("section.{name}"), format!("optional {version}"));
+    let mut sha256 = String::with_capacity(64);
+    for byte in Sha256::digest(&bytes) {
+        write!(&mut sha256, "{byte:02x}").unwrap();
+    }
+    graph.entries.insert(
+        name.into(),
+        Entry {
+            size: bytes.len() as u64,
+            sha256,
+        },
+    );
+    std::fs::write(
+        path,
+        GraphManifest::render(&graph.attributes, &graph.entries),
+    )
+    .unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,6 +309,98 @@ mod tests {
         graphite_storage::interchange::import_json(input.to_string().as_bytes(), &stage.graph())
             .unwrap();
         stage
+    }
+
+    #[test]
+    fn rebuilding_either_representation_cannot_discard_inline_fields() {
+        use graphite_storage::fields::{FieldColumn, FieldKey};
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path().join("input");
+        let archive = scratch.path().join("input.graphite");
+        let payload = FieldColumn::raw(FieldKey::new(3, 0, 65536), 2, b"keep".to_vec()).unwrap();
+        graphite_storage::interchange::import_json_with_fields(
+            include_bytes!("../../backend/storage/fixtures/importer-graph.json").as_slice(),
+            &dir,
+            &[payload],
+        )
+        .unwrap();
+        graphite_storage::container::pack(&dir, &archive).unwrap();
+        let original = std::fs::read(&archive).unwrap();
+        let seal = std::fs::read(dir.join("graph.manifest")).unwrap();
+        let directory_error = DirectoryPublication::inspect(&dir).unwrap_err();
+        let archive_error = Publication::inspect(&archive)
+            .unwrap()
+            .verify_rebuild(&archive)
+            .unwrap_err();
+        for error in [directory_error, archive_error] {
+            assert!(error.contains("would discard graph fields"), "{error}");
+        }
+        assert_eq!(std::fs::read(dir.join("graph.manifest")).unwrap(), seal);
+        assert_eq!(std::fs::read(&archive).unwrap(), original);
+    }
+
+    #[test]
+    fn packed_rebuild_accepts_real_v4_nodes_but_not_opaque_sections_or_bad_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("v4.graphite");
+        let src = dir.path().join("source");
+        graphite_storage::interchange::import_json(
+            br#"{"version":1,"methods":[],"nodes":[{"id":0,"kind":"ClassConstant","value":"[I"}],"edges":[]}"#.as_slice(),
+            &src,
+        ).unwrap();
+        graphite_storage::container::pack(&src, &output).unwrap();
+        assert_eq!(
+            graphite_storage::Graph::load(&output)
+                .unwrap()
+                .node_version(),
+            4
+        );
+        let rebuild =
+            || stage_value(&output, "next").pack(&output, Publication::inspect(&output).unwrap());
+        rebuild().unwrap();
+        assert_eq!(
+            graphite_storage::Graph::load(&output)
+                .unwrap()
+                .node_version(),
+            3
+        );
+
+        let refuse = |reason| {
+            // An opaque output is itself protected against later pack calls.
+            // Give every invalid input a fresh destination.
+            let scratch = tempfile::tempdir_in(dir.path()).unwrap();
+            let output = scratch.path().join("protected.graphite");
+            let digest = graphite_storage::container::digest_path(&output);
+            graphite_storage::container::pack(&src, &output).unwrap();
+            let original = std::fs::read(&output).unwrap();
+            let original_digest = std::fs::read(&digest).unwrap();
+            let error = stage_value(&output, "next")
+                .pack(&output, Publication::inspect(&output).unwrap())
+                .unwrap_err();
+            assert!(error.contains(reason), "{error}");
+            assert_eq!(std::fs::read(&output).unwrap(), original);
+            assert_eq!(std::fs::read(&digest).unwrap(), original_digest);
+        };
+        use graphite_storage::manifest::GraphManifest;
+        let name = "graph.ext.vendor";
+        std::fs::write(src.join(name), b"keep").unwrap();
+        seal_fixture_section(&src, name, 4);
+        refuse("rebuilding would discard graph.ext.vendor");
+        std::fs::remove_file(src.join(name)).unwrap();
+        assert!(GraphManifest::write_dir(&src).is_err());
+        std::fs::remove_file(src.join(graphite_storage::manifest::FILE_NAME)).unwrap();
+
+        let path = src.join("graph.nodedata");
+        for header in [
+            b"GRN\x04".as_slice(),
+            b"GRN\x00\0\0\0\0",
+            b"GRN\x05\0\0\0\0",
+            b"GRM\x04\0\0\0\0",
+        ] {
+            std::fs::write(&path, header).unwrap();
+            GraphManifest::write_dir(&src).unwrap();
+            refuse("unsupported Graphite node-data header");
+        }
     }
 
     #[test]

@@ -131,13 +131,16 @@ internal object NodeSerializer {
     }
 
     /** Read and validate the 4-byte file header. Returns the format version. */
-    fun readHeader(dis: DataInput, expectedMagic: Int): Int {
+    fun readHeader(dis: DataInput, expectedMagic: Int, hasFields: Boolean = false): Int {
         val h = dis.readInt()
         val prefix = h and HEADER_MAGIC_MASK
         require(prefix == expectedMagic) {
             "Invalid file magic: expected 0x${expectedMagic.toString(HEX_RADIX)}, got 0x${prefix.toString(HEX_RADIX)}"
         }
-        val version = h and BYTE_MASK
+        if (expectedMagic == MAGIC_NODEDATA) {
+            checkGraphIntegrity((h and FIELD_MARKER != 0) == hasFields) { "Inconsistent node field marker" }
+        }
+        val version = h and BYTE_MASK xor (if (hasFields) FIELD_MARKER else 0)
         validateVersion(version, expectedMagic)
         return version
     }

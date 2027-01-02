@@ -42,7 +42,9 @@ class ImportSourceManifestTest {
             .putOptions("source_dataflow", "bound-parameters,direct-call-returns")
             .build()
 
-    private val writer = listOf(GraphManifest.PRODUCER, GraphManifest.STORAGE_FORMAT)
+    private val writer = listOf(
+        GraphManifest.PRODUCER, GraphManifest.STORAGE_FORMAT, "section.graph.nodedata", "section.graph.metadata"
+    )
 
     private fun graph(): Graph = DefaultGraph.Builder().apply { addNode(IntConstant(NodeId(1), 7)) }.build()
 

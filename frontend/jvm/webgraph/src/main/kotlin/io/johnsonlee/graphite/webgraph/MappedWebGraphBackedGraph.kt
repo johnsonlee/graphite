@@ -49,9 +49,9 @@ internal class MappedWebGraphBackedGraph private constructor(internal val contex
     WorkAwareStreamingStringPropertyProjection by context.projectionCapabilities,
     StringPropertyDisjunctionDistinctProjection by context.projectionCapabilities,
     ReleasableStringPropertyDisjunctionCache by context.cacheCapabilities,
-    ImportSourceCarrier,
+    GraphManifestCarrier,
     Closeable {
-    override var importHeader: String? = null
+    override var savedOrigin: SavedGraphOrigin? = null
 
     internal constructor(
         nodes: MappedNodeStorage,

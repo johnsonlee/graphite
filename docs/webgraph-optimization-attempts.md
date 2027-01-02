@@ -31310,3 +31310,2140 @@ individual gains for separate investigation. Construction and save
 were unchanged. Attempt400 remains a separate JVM change. These native
 results apply only to the withdrawn revision and cannot qualify its
 successor for acceptance or baseline promotion.
+
+The two branches independently numbered different experiments Attempt401.
+The entries below retain the field evolution branch’s original numbering.
+
+- [PR #305](https://github.com/johnsonlee/graphite/pull/305) · [Attempt401 — withdraw the combined native query changes (2027-01-02)](#attempt401--withdraw-the-combined-native-query-changes-2027-01-02)
+- [PR #302](https://github.com/johnsonlee/graphite/pull/302) · [Attempt401 — check offsets before touching the long-lived mapping (2026-12-31)](#attempt401--check-offsets-before-touching-the-long-lived-mapping-2026-12-31)
+
+### Attempt381 — overlap content identification and decoding before readiness (2026-12-30)
+
+**Reason.** The earlier section-only candidate 57f83079b took 14,107.070 ms
+to load the common 64 v3 graphs. Main e5ac88c0 took 13,365.805 ms
+(+741.265 ms) and stable v2.19.0 at 70f908cf took 18,054.951 ms
+(−3,947.880 ms). These historical block means motivate a new run.
+Do not pair those samples with the field implementation.
+
+**Change.** Parent 2a1246e1e. The registry used to finish decoding before
+hashing all directory members. Start the existing bounded fingerprint
+operation alongside decoding after the source checks. Join it before
+publishing. For archives use the same open container for both operations.
+Keep the single-worker fallback, full verification option and non-serving
+load path. No application work moves to the first request.
+
+**Checks.** The directory and packed versions of the same graph return
+the same fingerprint. An equal-length edit changes the directory fingerprint.
+A broken graph cannot become ready. Run the checks with the default pool,
+one Rayon worker and strict verification.
+
+**Protocol.** The four pinned Android, Tika, Hive and Kotlin compiler JARs
+provide 64 distinct real class shards. Compare against the latest main and
+published stable in all six orders on the same common v3 snapshots. Use
+the trusted regression workload, 73 fully consumed cases, concurrent and
+isolated request distributions, equal-weight block means and paired
+ranges. Assess CPU and peak process RSS independently, including the
+loading and query lifetimes. A changed workload or a missing value cannot
+qualify the attempt. Retain the candidate for measurement pending evidence.
+
+**Evidence.** Tested 25cab487f69448854128329c1c2294caa76c9151 against
+main e5ac88c02b7850ba1b6bd5e4cf2c667b701e7694 and latest published stable
+v2.19.0 70f908cf6acf4b80ce74d038cecba07f119a544b on an AC-powered M3 Max
+with 64 GiB. [Per-arm metrics](query-performance-evidence/attempt381/real64.csv)
+use zero-based blocks MSH, HSM, SHM, MHS, HMS, SMH. Each arm pre-read the
+files and used fresh servers. Four clients consumed every result. Each
+case has 20 pressure requests and 40 isolated requests when pressure p50
+was below 100 ms. Use nearest ranks within each case and arm. The first
+main-only arm was interrupted by competing builds and excluded before
+restarting all six blocks. In the fresh series one host observation
+during stable block 2 showed other Java activity at 116.4% CPU. Preserve
+this limitation and all 18 arms.
+
+| Metric | Stable | Main | Candidate | Δ Main | Δ Stable |
+|:---|---:|---:|---:|---:|---:|
+| Ready ms | 14980.957 | 11180.817 | 8464.019 | −2716.798 | −6516.938 |
+| Through first pass ms | 15393.037 | 11483.040 | 8705.197 | −2777.843 | −6687.840 |
+| Ready CPU s | 16.046 | 13.986 | 14.532 | +0.546 | −1.513 |
+| Load peak MiB | 3799.135 | 3804.758 | 3823.596 | +18.839 | +24.461 |
+| Query process CPU s | 48.135 | 26.050 | 26.570 | +0.520 | −21.565 |
+| Query peak MiB | 5000.919 | 4992.716 | 4996.198 | +3.482 | −4.721 |
+| Warmup CPU ms | 985.786 | 335.851 | 355.485 | +19.634 | −630.301 |
+| Pressure CPU s | 10.098 | 3.487 | 3.512 | +0.025 | −6.585 |
+| WITH p50 ms | 40.897 | 26.888 | 26.881 | −0.007 | −14.016 |
+| WITH p95 ms | 44.603 | 27.752 | 28.174 | +0.422 | −16.429 |
+| Count p50 ms | 40.375 | 26.685 | 26.724 | +0.039 | −13.651 |
+| Count p95 ms | 43.604 | 27.480 | 27.824 | +0.344 | −15.780 |
+
+All 73 typed oracles also matched on the 64 current graphs after adding
+fields. Both current-format orders completed. Stable rejects this input.
+Ready time fell from 2285.416 to 1588.651 ms, ready CPU rose 0.140 s
+and peak RSS rose 30.648 MiB. In the separate eight-case mixed pilot,
+deep traversal p95 moved from 8.775 to 7.894 ms, fanout from 356.041
+to 358.309 ms and skew from 442.980 to 434.768 ms. No pooling.
+
+**Decision.** Retain the readiness gain in every block. Warmup CPU
+rose 5.846% against main, exceeding the cap in four blocks. First-use
+CPU exceeded it in one block. The paired readiness changes against main
+span −2836.728 to −2356.861 ms. The pressure count p95 changes span
+−0.330 to +0.865 ms. Hosted correctness and OOM passed, hosted loading
+CPU rose above 5%. Build/save remains a separate measurement. No
+performance sign-off.
+
+### Attempt383 — release the offset validation view before serving (2026-12-30)
+
+**Reason.** Parent 25ec9fdaa. Add one local measurement field on the
+64 real current-format graphs. The JVM saved the actual argument counts
+of all 5,051,914 CallSites at an unregistered optional address. Rust
+compared each value to the original node (sum 4,854,134). The field
+has no Cypher meaning. With the same server on original and rewritten
+graphs in PF and FP order, load peak RSS rose 1210.703 → 1358.570 MiB
+(+12.21%). The offset tables total 148.302 MiB. The complete validation
+walk touches every page in the long-lived mappings. Warmup CPU rose
+342.771 → 362.525 ms (+5.76%). Query peak RSS fell 435.547 MiB. These
+are whole-resave effects. The older readers reject the field marker.
+
+**Change.** Validate the same offsets, with the same error paths, through
+a short-lived read-only view from the same open file. Keep the original
+mapping for queries. Packed inputs or an unavailable second map still
+validate through the retained bytes. No file is reopened, no validation
+is deferred, and no unmarked graph needs a second view.
+
+**Evidence and decision.** Storage patch SHA-256 prefix 22096e450d2f,
+binary da04cd6470eb vs parent a991c2b0bd68. Same controller and 73-case
+protocol as Attempt382. AB and BA on argument-count resaves after
+a full oracle smoke. Load peak 1351.602 → 1206.484 MiB (−145.117 MiB,
+−10.65% and −10.83% by pair). Load CPU 3.708 → 3.704 s, readiness
+1629.837 → 1590.239 ms. Query lifetime CPU 15.402 → 15.307 s, peak
+2075.266 → 2089.211 MiB. First-use CPU 0.757 → 0.760 s. The first
+shape-order-by rose 57.897 → 65.267 ms. Its pressure p50/p95 rose
+0.435/0.493 → 0.442/0.498 ms. Pressure Count p95 fell 0.110 ms
+and WITH rose 0.077 ms. Isolated WITH p95 rose 1.288 ms. Keep the RSS
+gain and retain the query costs. In separate PF and FP checks with
+this binary, original vs resaved input had load peak 1207.719 →
+1202.180 MiB, ready 1619.382 → 1580.422 ms, load CPU 3.654 → 3.693 s,
+warmup CPU 0.359 → 0.373 s and query peak 2526.297 → 2085.211 MiB.
+Both orders completed and typed responses agreed. Unit, mapped-view
+generation, interop, workspace and lint checks passed. Incremental
+evidence only. Recheck the cumulative candidate against both controls.
+
+### Attempt384 — limit concurrent directory read buffers (2026-12-30)
+
+**Reason.** The full mixed diagnostic on 25ec9fdaa exceeded the
+loading CPU ceiling. On a directory load two digest lanes and the
+decoder can stream files concurrently. Keep the lanes and full-byte
+checks, reduce each scratch window from 1 MiB to 128 KiB, and keep
+the existing ZIP writer size. This tests a smaller working set rather
+than reusing a directory-wide buffer as in Attempt359. Parent 5e4d109d6,
+patch SHA-256 prefix 0206b4726f71, program 33dd7a45de0a.
+
+**Incremental evidence.** Same sealed 64 current-format JAR shards,
+73 fully consumed cases after smoke. MH, HI, IH, HM where M is main
+e5ac88c02, I the parent, H the trial. Use the same per-case nearest
+ranks and equal means as Attempt382. The v2.19.0 reader cannot decode
+these snapshots. Both orders passed, including all 73 typed oracles.
+Directory tests, interop, all workspace tests, format and lint passed.
+
+| Metric | Parent | Trial paired with parent | Main | Trial paired with main |
+|:---|---:|---:|---:|---:|
+| Ready ms | 1522.089 | 1513.630 | 2276.356 | 1526.877 |
+| Load CPU s | 3.646 | 3.610 | 3.507 | 3.616 |
+| Load peak MiB | 1205.500 | 1201.086 | 1178.539 | 1205.258 |
+| Query process CPU s | 15.390 | 15.462 | 15.564 | 15.426 |
+| Query peak MiB | 2523.336 | 2529.914 | 2495.055 | 2524.398 |
+| Pressure CPU s | 3.326 | 3.473 | 3.506 | 3.423 |
+| Count pressure p95 ms | 26.417 | 27.157 | 27.473 | 26.502 |
+| WITH pressure p95 ms | 26.447 | 27.148 | 27.602 | 26.492 |
+
+**Decision.** Keep for cumulative measurement. Loading CPU fell 0.985%
+and 0.989% against the parent. Pressure CPU rose 3.72% and 5.17%
+in that comparison. Both corresponding main comparisons improved.
+The two leading pressure p95s rose against the parent while isolated
+p95s fell. No pooling. Repeat the full three-version protocol on the
+common v3 graphs, the mixed 100-request comparison and the field
+workload. No sign-off from this incremental evidence.
+
+### Attempt401 — check offsets before touching the long-lived mapping (2026-12-31)
+
+**Reason.** On 7fdeb96a, validation of a field directory brought the
+whole node offset mapping into the process. Check every offset in
+64 KiB blocks through the same open file before retaining the mapping.
+Keep explicit rechecks and bounds, including sparse IDs, short final
+blocks and length changes. Candidate tree 821c98e75d7ca7a2060764e7f675ccea38dd1303.
+The Mac region inventory did not give reliable process totals. Instead,
+sweeping 19,438,163 offsets across 64 real Android, Hive, Kotlin and Tika
+shards added 149.281 MiB on plain files and 0.375 MiB on extended files
+in the original diagnostic. With this change the same sweep added
+149.328 and 149.234 MiB. Both checksums matched. All bytes are checked
+at load. A later lookup can still bring mapped pages into memory.
+
+**Incremental evidence.** Separate HEAD-only screen, JDK 17, G1, 4 GiB,
+file pre-read, same 64 v4 sources resaved with and without five families
+of fields. S0 reads native data from plain graphs, S1 reads native data
+from extended graphs and S2 reads stored fields from the same files.
+Each state used a new process per workload. After first use and two
+warmups, take nearest ranks over 80 fully consumed responses at four
+clients or 40 at one client. All 378 responses matched the independent
+oracle. CPU includes user and system. Peaks are lifetime process RSS.
+
+| Metric | S0 | S1 | S2 |
+|:---|---:|---:|---:|
+| Ready ms | 912.921 | 971.371 | 981.632 |
+| Ready CPU ms | 2287.547 | 2288.273 | 2413.036 |
+| Startup peak MiB | 765.031 | 762.266 | 763.672 |
+| First before pressure ms | 2480.212 | 2424.766 | 1393.000 |
+| Pressure p50 / p95 ms | 27.529 / 32.300 | 28.028 / 37.248 | 25.691 / 34.099 |
+| Pressure CPU ms | 3485.478 | 3856.929 | 2799.818 |
+| Pressure process peak MiB | 3292.250 | 3305.313 | 2922.047 |
+| Isolated p50 / p95 ms | 21.074 / 24.140 | 21.966 / 26.074 | 19.567 / 23.241 |
+| Isolated CPU ms | 1708.124 | 1880.980 | 1627.866 |
+| Isolated process peak MiB | 1695.578 | 1696.109 | 1898.125 |
+
+**Decision.** Keep the startup residency improvement for further
+validation. The earlier screen recorded startup peaks of 768.719,
+914.063 and 913.109 MiB. These separate screens cannot establish
+paired latency or resource acceptance. S1 pressure and isolated CPU
+exceeded S0 by over 5%, and both percentiles rose. S2 isolated peak
+exceeded S1 by over 5%. The first response before pressure sampled
+1495.391 MiB on S2 versus 963.313 MiB on S1, a lower bound within
+that phase. Trace column validation before drawing conclusions.
+Webgraph passed 639 tests with one platform skip, full line coverage
+and Detekt. No construction speed claim. Fresh interleaved controls
+and compatible workload checks remain required.
+
+The production and regression candidate tree above is relative to
+7fdeb96a. The separate test harness in 1e1a4315 ran with those same
+source bytes. The JVM completed all 192 saves and an extra changed
+cell. Rust independently recovered 5,051,914 CallSite and 19,235,335
+DataFlow rows, all three smaller families and the full reverse tuple
+multiset including 64 reopened containers. An additional all-graph
+diagnostic moved a 148.9 MiB RSS increase from the node step to an
+earlier offset sweep. Reading the node column still added 374.1 MiB
+and reading the edge column added 228.2 MiB. The roughly 149 MiB
+increase at the third field coincided with a collection in either
+order, even when metadata moved first and added only 8.1 MiB.
+These are process observations. They do not assign pages to a field.
+
+### Attempt402 — validate large sparse fields before reading mapped pages (2026-12-31)
+
+**Reason.** An edge lookup faulted almost the entire field into the
+server's retained mapping. Across the 64 Android, Hive, Kotlin and
+Tika shards, the payload is 230,824,020 bytes. Reading that family
+after nodes or last added 228 or 221 MiB to sampled
+process RSS. A separate 149 MiB jump followed the third family in
+either order. Do not assign that jump to the metadata payload.
+
+**Trial.** Base e30fc98c5364101663855d951673739f674c8f33, trial tree 8d0f26c1cd7b9e6e1dcdf229e349864423c4778a.
+Read large sparse non-node columns in 4,096-row windows. Keep an
+ordered-key check across windows and compute the digest over the
+same bytes. A digest mismatch still precedes any bad row. Map the
+same open file only after validation. Uninitialized directories
+retain the original node-offset checks. Keep ordinary node checks,
+opaque encodings, full graph verification and copying unchanged.
+
+**Independent check.** A 4 GiB JVM opened all 64 extended graphs.
+Read the first, middle and final physical keys and a missing key.
+Then consume all 19,235,335 sorted rows and check every payload
+against its directory digest. The two runs agreed at every point.
+Below are instantaneous RSS samples in MiB at the same barriers.
+They do not establish CPU, lifetime peak or elapsed-time recovery.
+
+| Boundary | e30fc98c | Trial |
+|:---|---:|---:|
+| Graphs open | 494.328 | 485.609 |
+| First point | 722.500 | 504.453 |
+| Other points | 722.516 | 512.172 |
+| Full streams consumed | 726.188 | 723.281 |
+
+The entire field is still read and checked on first access. Later
+scans can fault the mapped pages. Preserve both boundaries.
+
+**Correctness.** Check the whole row stream before returning a
+handle. Tests cover a duplicate or decrease across windows, negative
+keys, truncated input, same-length replacement, an open handle across
+rename, missing keys, unchanged channel position, cache behavior and
+bad node offsets on direct directory access. WebGraph passed 643
+tests, one platform skip, 9,510/9,510 lines. The first lint check
+flagged a repeated message. The shared diagnostic passed Detekt.
+All 85 HTTP responses matched, including the changed field. A
+separate Rust reader checked 192 saved states and 64 containers.
+The five families matched the reference on 5,051,914 node rows,
+19,235,335 edge rows, 64 metadata, 64 type and 192 index rows.
+
+**Daily screen.** Candidate only, 64 real graphs from four JARs,
+JDK 17 G1 4 GiB, pre-read inputs. S0 is native on plain saves,
+S1 native on extended saves, S2 reads the five fields on those
+same extended saves. One process per state and workload. Separate
+first pass, two warmups, then 80 requests at four clients or 40
+isolated. Nearest-rank p50 and p95 over complete responses.
+All 378 responses, 24,192 rows and 120,960 values matched.
+
+| Metric | S0 | S1 | S2 |
+|:---|---:|---:|---:|
+| Ready ms | 917.665 | 980.019 | 976.263 |
+| Ready CPU ms | 2,389.111 | 2,544.477 | 2,427.163 |
+| Startup CPU ms | 2,622.878 | 2,785.957 | 2,681.154 |
+| Startup peak MiB | 761.859 | 789.203 | 760.219 |
+| First ms, four-client process | 2,442.712 | 2,437.834 | 1,389.638 |
+| Four-client p50 ms | 26.979 | 26.736 | 25.110 |
+| Four-client p95 ms | 30.780 | 31.792 | 28.726 |
+| Four-client phase CPU ms | 3,600.480 | 3,415.925 | 3,204.176 |
+| Four-client lifetime CPU ms | 13,480.829 | 12,937.149 | 10,205.929 |
+| Four-client peak MiB | 3,303.047 | 3,282.766 | 3,540.922 |
+| Isolated p50 ms | 20.947 | 20.466 | 17.712 |
+| Isolated p95 ms | 24.028 | 24.850 | 23.589 |
+| Isolated phase CPU ms | 1,721.243 | 1,706.766 | 1,675.414 |
+| Isolated lifetime CPU ms | 11,181.976 | 11,358.433 | 7,880.517 |
+| Isolated peak MiB | 1,735.609 | 1,687.531 | 1,647.578 |
+
+**Disposition.** Retain the verified point-read improvement. S2
+pressure peak exceeded S0 and S1 by 237.875 and 258.156 MiB.
+S1 startup CPU exceeded S0 by 163.079 ms. Both exceed 5%.
+Warmup CPU was 259.186 / 165.704 / 251.366 ms under pressure
+and 219.654 / 214.422 / 212.944 ms in isolation. Keep the
+increases, including S2 vs S1 under pressure and S1 p95 vs S0.
+One run cannot establish causality. The changed path is direct
+field access. No construction or general startup gain is claimed.
+The screen establishes neither sustained capacity nor formal
+acceptance against main and stable. Investigate the separate node
+validation cost and require fresh interleaved comparisons.
+The independent value table for the lossless v4 resaves has SHA-256
+2e31b63231634a43110b79ee04197c88cff791f2e6366770ae5665c7c8c96be2.
+Across 5,051,914 node keys, the raw header check covered 19,684
+distinct 16 KiB pages across the 64 files. With no collections between
+barriers, sampled process RSS increased by 149.000 MiB on all offsets,
+322.969 MiB on the headers and 66.172 MiB on opening the node fields.
+The samples motivate a separate node-read check. Peak ownership remains uncertain.
+
+### Attempt403 — validate sparse node keys with a bounded header window (2026-12-31)
+
+**Reason.** The 402 screen still showed a 3,540.922 MiB process peak
+for stored queries, against 3,282.766 MiB for native queries on the
+same extended files. The first pass also had a larger footprint.
+On 64 shards of the Android, Hive, Kotlin and Tika JARs, 5,051,914
+CallSite keys reached 19,684 distinct 16 KiB core pages. An independent
+read checked each physical ID and tag. After an offset-only sweep,
+reading the headers raised resident memory by 322.969 MiB with no GC.
+This identifies pages touched, not ownership of the later peak.
+
+**Trial.** Parent 5e5884228cbd6e8127eb35a9d2e759a7d5055e82,
+tested tree 6f22a161365c447d18ac26aa5c1958285305e9f3.
+For a large sparse node field, use a private 64 KiB window on the
+column's open file. Check the actual five-byte ID and tag at the
+checked offset, never the type index. Read no header beyond the
+core. Keep the mapped check for distant or backwards offsets, for
+a path whose file key differs and when file identity is unavailable.
+Check the generation again after streaming. Preserve checksum error
+priority, sorted order, the original uninitialized-directory check
+and the existing full verification and copy paths.
+
+**Independent check.** One 4 GiB JVM per version, all 64 extended
+graphs held open. Compare first, middle, last and absent keys, then
+consume all 5,051,914 rows in order and verify each field digest.
+These are process RSS readings in MiB at barriers, not lifetime peaks.
+
+| Boundary | 5e588422 | Trial |
+|:---|---:|---:|
+| Graphs open | 493.500 | 508.016 |
+| First point | 1015.578 | 677.375 |
+| Other points | 1015.578 | 683.125 |
+| Full streams consumed | 1019.109 | 877.031 |
+
+**Correctness and stability.** The 64 graph directories survived
+three saves each. The independent Rust reader checked directory and
+packed graphs for all five field families. The value table was
+byte-identical to Attempt402, including 19,235,335 DataFlow edges.
+All 85 HTTP mutation checks passed. WebGraph passed 646 tests with
+one platform skip. Explore passed 270 tests, Rust storage 248 and
+the controller nine. Coverage, Detekt, formatting and Clippy passed.
+Tests exercise a replaced file, non-monotonic offsets and late
+invalid IDs and tags. The file key checks do not guarantee exclusion
+of unrelated writers that swap a path away and back between checks.
+
+**Candidate screen.** JDK 17 with a 4 GiB G1 heap, same real64
+lossless inputs, pre-read for each arm. S0 computes the values on
+plain files. S1 computes them on extended files without reading a
+field. S2 reads all five on the same extended files. Each arm used
+fresh processes for startup, four clients and one client. After
+first use and two warmups, nearest-rank p50 and p95 include the
+complete response for each of 80 concurrent or 40 isolated calls.
+All 378 responses, 24,192 rows and 120,960 values matched.
+
+| Metric | S0 | S1 | S2 |
+|:---|---:|---:|---:|
+| Startup ready ms | 908.976 | 965.185 | 983.312 |
+| Startup ready CPU ms | 2,327.771 | 2,368.338 | 2,409.088 |
+| Startup lifetime CPU ms | 2,587.531 | 2,641.423 | 2,675.026 |
+| Startup peak MiB | 761.641 | 762.672 | 769.750 |
+| Four clients ready ms | 924.347 | 958.758 | 965.324 |
+| Four clients ready CPU ms | 2,400.313 | 2,389.731 | 2,315.997 |
+| Four clients first ms | 2,462.304 | 2,468.573 | 1,390.289 |
+| Four clients first CPU ms | 6,679.046 | 6,756.600 | 3,666.223 |
+| Four clients warmup CPU ms | 171.314 | 222.342 | 277.913 |
+| Four clients p50 ms | 27.159 | 27.570 | 25.912 |
+| Four clients p95 ms | 29.761 | 31.379 | 28.110 |
+| Four clients query CPU ms | 3,590.862 | 3,585.459 | 3,578.771 |
+| Four clients lifetime CPU ms | 13,167.435 | 13,257.204 | 10,108.755 |
+| Four clients peak MiB | 3,294.141 | 3,299.375 | 2,921.562 |
+| Isolated ready ms | 938.737 | 970.530 | 985.968 |
+| Isolated ready CPU ms | 2,359.655 | 2,510.204 | 2,410.847 |
+| Isolated first ms | 2,485.061 | 2,440.289 | 1,404.454 |
+| Isolated first CPU ms | 6,757.031 | 6,589.627 | 3,691.466 |
+| Isolated warmup CPU ms | 206.928 | 169.229 | 269.535 |
+| Isolated p50 ms | 19.627 | 21.267 | 17.647 |
+| Isolated p95 ms | 23.526 | 24.177 | 22.680 |
+| Isolated query CPU ms | 1,705.974 | 1,681.578 | 1,653.718 |
+| Isolated lifetime CPU ms | 11,319.187 | 11,258.601 | 8,258.783 |
+| Isolated peak MiB | 1,546.359 | 1,725.969 | 1,389.688 |
+
+**Decision.** Keep the bounded lookup. The independent barrier after
+the first point fell by 338.203 MiB. First-use sampled RSS before
+pressure was 962.828 / 963.578 / 1,009.594 MiB. The S2 pressure
+process peak was 377.813 MiB below S1. S2 first use and repeated
+p50 and p95 improved against both native states in this screen.
+
+S1 was slower than S0 on startup and both repeated percentiles
+in both workloads. Its isolated peak rose 179.609 MiB (+11.615%)
+and ready CPU in that process rose 150.550 ms (+6.380%). Warmup
+CPU before pressure rose 51.028 ms for S1 and 106.599 ms for S2
+against S0. S2 warmup also exceeded S1 by 55.571 ms before pressure
+and 100.306 ms in isolation. These exceed the independent 5% bounds.
+The full query CPU measurements do not clear those phase misses.
+One process per cell cannot separate compilation, GC and scheduling
+or establish repeatability. No general loading or construction gain
+is claimed. Keep the failures. Require fresh interleaved main and
+stable controls on shared inputs and separate field comparisons
+before any acceptance decision.
+
+### Attempt405 — reuse the checked offset buffer across graph loads (2026-12-31)
+
+**Hypothesis.** Every field-bearing graph validates its node offsets. A separate
+64 KiB buffer for each of 64 sequential opens accounts for about 4 MiB of
+allocation. The earlier instrumented screen saw 4.327 MiB extra by readiness.
+Try retaining one idle buffer. A concurrent or nested check owns a separate
+buffer. Keep the descriptor open from header through mapping, check every
+offset and release the scratch space on exceptional exits.
+
+**Scope.** The measured JVM patch applies to
+`870634babade173e18cacb2624121e7052216f9f`, runtime SHA-256
+`a8f4d28bf197ee803158ddaaa04b0e261f476fbb6bb17bb656ba1e894fa3f50d`.
+Daily candidate only. No matching instrumented cache entry for main
+`e5ac88c02b7850ba1b6bd5e4cf2c667b701e7694` or v2.19.0
+`70f908cf6acf4b80ce74d038cecba07f119a544b`. Neither comparison is claimed.
+The Rust archive change in the parent did not participate in this JVM screen.
+
+**Method.** The same 64 Android, Hive, Kotlin and Tika shards as Attempt403,
+pre-read in every arm. A is S0, B is S1. Both return native values with zero
+field reads. Six blocks ran AABB, BABA, ABBA, BAAB, ABAB and BBAA, one new
+4 GiB G1 JDK 17 process per slot. Each client consumed the first response, two
+warmups and 40 isolated requests covering all 64 graphs. Check every response
+against the oracle and the original bytes. Report equally weighted block means
+of per-process nearest-rank percentiles. Pair the first A with the first B and
+the second A with the second B in each block. Process peak is from wait4.
+Allocation counters exclude the sampling thread. Keep every host observation,
+including a busy background process. Instrumentation can change scheduling.
+
+[Process measurements](query-performance-evidence/attempt405/real64.csv) ·
+[Request samples](query-performance-evidence/attempt405/requests.csv)
+
+| Metric | S0 | S1 | S1 minus S0 |
+|:---|---:|---:|---:|
+| Allocation through ready MiB | 413.416 | 413.864 | +0.448 |
+| Ready ms | 968.203 | 1,000.211 | +32.008 |
+| First response ms | 2,506.847 | 2,510.814 | +3.967 |
+| Query p50 ms | 22.236 | 22.671 | +0.435 |
+| Query p95 ms | 25.688 | 25.675 | −0.012 |
+| Query CPU ms | 1,779.050 | 1,806.234 | +27.184 |
+| Process CPU ms | 11,481.412 | 11,724.476 | +243.064 |
+| Peak RSS MiB | 1,647.395 | 1,773.681 | +126.286 |
+
+**Decision.** Keep the bounded scratch buffer. All six ready allocation
+differences were between 0.361 and 0.557 MiB, below the predeclared 1 MiB
+target. The 28 focused tests, 648 module tests and Detekt passed. One Linux
+procfs test was skipped on macOS. All 5,051,914 entries, 64 digests and 1,032
+complete responses matched. No OOM. Peak RSS exceeded +5% in seven of twelve
+pairs. Mean block difference +126.286 MiB (approximate 95% t interval +69.987
+to +182.586 MiB). CPU misses also remain, including three first responses,
+four warmups, one query phase and one whole process. The original formal
+S1 isolated peak misses at 870634ba (+159.109 and +219.656 MiB) still stand.
+No claim for construction, concurrent queries, S2 or formal acceptance.
+
+### Attempt406 — reuse bounded decoding space for mapped point reads (2026-12-31)
+
+**Hypothesis.** The same native point reads execute on both plain graphs and
+graphs carrying unrequested fields. Allocation samples from the 64-graph
+projection located substantial temporary character storage under StringTable.get.
+Give each active point read its own decoder. Keep at most one idle decoder per
+mapped context, only when its backing array has at most 4,096 characters.
+Return immutable strings. Preserve the scan path and avoid a result cache.
+
+**Candidate.** JVM changes from Attempt405 plus this change on
+`870634babade173e18cacb2624121e7052216f9f`, runtime SHA-256
+`173f9572012d16d74e8aa85fc65e382b3b3626745e66a69351e44b6dfc367a24`.
+Use the Attempt405 protocol in a separate daily session with the same 64
+Android, Hive, Kotlin and Tika shards, six orders, 24 fresh 4 GiB G1 JVMs
+and full consumption. No matching instrumented cache entry for main
+`e5ac88c02b7850ba1b6bd5e4cf2c667b701e7694` or stable v2.19.0
+`70f908cf6acf4b80ce74d038cecba07f119a544b`. No cross-session pairs.
+
+[Process measurements](query-performance-evidence/attempt406/real64.csv) ·
+[Request samples](query-performance-evidence/attempt406/requests.csv)
+
+| Metric | S0 | S1 | S1 minus S0 |
+|:---|---:|---:|---:|
+| Ready ms | 976.863 | 1,021.157 | +44.294 |
+| First response ms | 2,527.070 | 2,531.899 | +4.829 |
+| Query p50 ms | 19.414 | 19.718 | +0.304 |
+| Query p95 ms | 24.541 | 24.440 | −0.101 |
+| Query CPU ms | 1,697.598 | 1,693.944 | −3.654 |
+| Process CPU ms | 11,897.943 | 11,955.864 | +57.920 |
+| Allocation over 40 requests MiB | 1,272.920 | 1,269.275 | −3.644 |
+| Peak RSS MiB | 1,323.479 | 1,376.781 | +53.302 |
+
+**Decision.** Keep the allocation improvement for further validation.
+The 40-request totals (1,264.80–1,293.25 MiB) and last ten (315.87–323.01
+MiB) were below the prior observed ranges for both inputs. All 1,032 responses,
+5,051,914 point/stream values and 64 digests matched. All 650 applicable
+module tests and Detekt passed. Tests covered nested, concurrent, long and
+non-ASCII reads and recovery after invalid indexes. One Linux procfs test
+was skipped on macOS. No OOM.
+
+The approximate 95% t interval on the mean block peak difference was
+−29.879 to +136.483 MiB. Five of twelve pairs breached +5%, with the
+largest at +20.892%. CPU also exceeded the cap in two first responses,
+six warmups, one query phase and two whole processes. In slots 18 and 19
+both young collections left 463 MiB of live heap, yet the first post-pause
+resident heap readings were 770.297 and 952.859 MiB. Previously touched
+pages can stay resident. No peak recovery, construction, S2, concurrency or
+formal acceptance claim.
+
+### Attempt407 — size method parameter lists from bounded arity (2026-12-31)
+
+**Hypothesis.** Native point reads allocate a range and excess parameter
+slots in the descriptor decoder. Replace the range mapping with a counted
+loop over an ArrayList. Limit initial capacity to the wire count clamped
+to 0–10. Keep the original number of reads, including on malformed inputs.
+
+**Candidate.** Attempt406 JVM changes plus this decoder on
+`870634babade173e18cacb2624121e7052216f9f`. Cumulative diff SHA-256
+`e2e39c072e3c2e4dce0b91af31c4233ec085f602cf28305e2629eca4fc8d5995`,
+runtime SHA-256
+`bceef2e5155f8ed0ce7ad571272bef5614db20ee70432e072e2ef748e855e9fd`.
+Repeat the Attempt405 instrumented protocol in a new daily session on the
+same 64 Android, Hive, Kotlin and Tika shards. Use all six orders, 24 fresh
+4 GiB G1 processes and fully consumed single-client requests. No matching
+instrumented cache for main `e5ac88c02b7850ba1b6bd5e4cf2c667b701e7694`
+or v2.19.0 `70f908cf6acf4b80ce74d038cecba07f119a544b`. No cross-session
+pairs. Before measuring, require both the 40-request and final ten allocation
+ranges to fall below the prior observed ranges on each input to keep the change.
+
+[Process measurements](query-performance-evidence/attempt407/real64.csv) ·
+[Request samples](query-performance-evidence/attempt407/requests.csv)
+
+| Metric | S0 | S1 | S1 minus S0 |
+|:---|---:|---:|---:|
+| Ready ms | 987.217 | 1,019.334 | +32.116 |
+| First response ms | 2,523.962 | 2,539.747 | +15.785 |
+| Query p50 ms | 19.812 | 20.078 | +0.266 |
+| Query p95 ms | 24.732 | 24.854 | +0.123 |
+| Query CPU ms | 1,767.762 | 1,748.170 | −19.591 |
+| Process CPU ms | 10,885.995 | 10,830.672 | −55.323 |
+| Allocation over 40 requests MiB | 1,234.838 | 1,226.372 | −8.466 |
+| Peak RSS MiB | 1,241.370 | 1,252.082 | +10.712 |
+
+**Decision.** Keep this experiment isolated. Both S1 allocation ranges
+cleared the screen. S0 slot 1 reached 1,270.70 and 317.23 MiB, overlapping
+the prior minima of 1,264.80 and 315.87 MiB. Keep the samples and leave
+the experimental decoder out of the branch. All 652 applicable module
+tests and Detekt passed with one Linux procfs skip on macOS. Tests included
+parameter ordering, exact record boundaries and truncated extreme arities.
+All 64 digests, 5,051,914 point/stream values and 1,032 responses matched.
+No OOM.
+
+The approximate 95% t interval on the block peak difference was −15.878
+to +37.302 MiB. Two of twelve pairs exceeded +5%. Slots 1 and 3 went
+from 1,276.53 to 1,357.91 MiB (+81.38 MiB, +6.375%) despite 46.63 MiB
+less allocation. The sampled resident heap high rose from 870.19 to
+969.67 MiB. Slots 23 and 21 went from 1,191.28 to 1,258.69 MiB
+(+67.41 MiB, +5.658%) with 0.31 MiB more allocation. CPU exceeded +5%
+at readiness once, first response twice, warmup four times, query once
+and whole process once. Host activity occurred during the series. No
+samples excluded. No claim for concurrent requests, S2, construction or
+formal acceptance.
+
+### Attempt408 — emit ordinary mapped arcs without a singleton sequence (2026-12-31)
+
+**Hypothesis.** The native path for S0 and S1 repeatedly decodes mapped
+arcs. Allocation sampling attributed 41–51 MiB to singleton arrays and
+sequence wrappers in the 40-request window. Yield a primary edge directly
+unless there are parallel relationships. Keep ordered, lazy expansion for
+those groups in both directions. Leave the Cypher engine untouched.
+
+**Candidate.** Attempt406 JVM changes plus this increment on
+`870634babade173e18cacb2624121e7052216f9f`. No Attempt407 decoder.
+Cumulative diagnostic patch SHA-256
+`866adf254c421d0c7eacb7b0441efce852a1ec716f80433ef2ee51972b1ae992`,
+runtime SHA-256
+`ba9419b483a69ffbbc9342e41d8a70b969f5f51129384aec8ec37fe94352c026`.
+The rebuilt point-only archive had a different fingerprint from the
+earlier session. Compared with that fresh build, only the mapped edge
+access and parallel expansion classes changed. Production webgraph
+sources match this increment on `ed58143bc`. The updated branch has
+additional tests and a newer main. It requires a separate full validation.
+
+Use the Attempt405 single-client diagnostic protocol on 64 real Android,
+Hive, Kotlin and Tika shards, six orders, 24 fresh 4 GiB G1 processes,
+one initial response, two warmups and 40 repeated complete responses.
+No matching instrumented cache for main
+`a71c28e7f0e74cc82f5bf5877b74b685c42c875f` or stable v2.19.0
+`70f908cf6acf4b80ce74d038cecba07f119a544b`. No cross-session pairing.
+Before measurement, require all 40-request and final ten allocation
+totals below 1,264.803 and 315.865 MiB respectively on both inputs
+for a useful allocation signal. Evaluate RSS separately.
+
+[Process measurements](query-performance-evidence/attempt408/real64.csv) ·
+[Request samples](query-performance-evidence/attempt408/requests.csv)
+
+| Metric | S0 | S1 | S1 minus S0 |
+|:---|---:|---:|---:|
+| Ready ms | 997.373 | 1,019.463 | +22.090 |
+| First response ms | 2,545.015 | 2,543.099 | −1.917 |
+| Query p50 ms | 18.700 | 18.959 | +0.259 |
+| Query p95 ms | 24.099 | 24.193 | +0.094 |
+| Query CPU ms | 1,660.798 | 1,680.623 | +19.825 |
+| Process CPU ms | 11,249.437 | 11,376.463 | +127.027 |
+| Allocation over 40 requests MiB | 1,179.578 | 1,180.615 | +1.037 |
+| Peak RSS MiB | 1,270.012 | 1,235.292 | −34.720 |
+
+**Decision.** Retain for cumulative validation. All 40-request totals
+were 1,178.70–1,180.86 MiB and final ten totals 294.36–294.91 MiB.
+All 651 applicable module tests and Detekt passed, with one Linux procfs
+skip on macOS. All 64 digests, 5,051,914 values and 1,032 responses matched.
+Separate tests on both archived builds verified that early exit skips a
+bad extra label and continuing raises the expected error. No OOM.
+
+The approximate 95% t interval on the block peak difference was −86.556
+to +17.116 MiB. One of twelve RSS pairs still exceeded +5%. Slots 0 and
+2 rose from 1,156.84 to 1,233.53 MiB (+76.69 MiB, +6.629%) despite
+0.02 MiB less allocation. The sampled resident heap high before the last
+young collection rose 46.19 MiB. The two S0 peaks in this block differed
+by 394.98 MiB. Host activity was recorded. Preserve every sample. CPU
+exceeded +5% once at readiness, twice at first response, three times in
+warmup, once during queries and twice for the full process. No RSS or CPU
+recovery claim. Construction, pressure, actual field reads and formal
+comparisons remain separate.
+
+### Attempt409 — iterate mapped adjacency without suspending per arc (2027-01-01)
+
+**Hypothesis.** The first complete shared-v3 S0 response spends extra
+CPU compiling iterator and coroutine paths. Replace suspension in both
+mapped directions with a per-cursor Kotlin `AbstractIterator`. Preserve
+lazy parallel expansion and incoming label lookup.
+
+**Candidate.** Local patch `42ffa6d28191` on parent P
+`153dbf0580755a102775c8f5b35ad1dbaa07aa0f`. Subsequent trials through Attempt412 use that
+parent, main M `a71c28e7f0e74cc82f5bf5877b74b685c42c875f` and stable V
+v2.19.0 `70f908cf6acf4b80ce74d038cecba07f119a544b`. Each patch ID below
+identifies the cumulative local diff against P.
+
+**Method.** Each isolated request covers all 64 shared-v3 Android,
+Hive, Kotlin and Tika JAR shards. Pre-read the sealed inventory before
+each fresh JDK 17 process with 4 GiB G1. Use AC power and 30 quiet
+observations. One client consumes the first response, two warmups and
+40 repeats, checking complete bytes and five values per graph. Compute
+nearest-rank p50 and p95 within each JVM. Compare equal-weight block
+means with descriptive paired 95% Student intervals. Check process CPU
+(user plus system) for each phase and peak RSS separately against +5%
+in every pair. Sampled C2 CPU estimates compiler activity only.
+
+Slots and blocks in the CSVs are zero-based. Blank cells indicate
+unavailable comparisons or instrumentation. Independent checks verified the
+public files and recomputed statistics from per-process aggregates.
+
+The candidate-only screen recorded 6,259.410 ms first CPU. Keep all
+screens separate from paired diagnostics. For C versus P, M and V use
+CPVM, PMCV, MVPC, VCMP and those blocks in reverse. Apply identical
+JIT, GC and thread probes to all arms. Require lower mean first CPU
+and first C2, each lower in at least six of eight blocks against P,
+a changed compilation path and lower observed lifetime C2.
+
+| Metric | P | Main | Stable | C |
+|:---|---:|---:|---:|---:|
+| First response ms | 2,527.795 | 2,511.384 | 2,575.665 | 2,554.763 |
+| First CPU ms | 6,903.539 | 6,366.091 | 6,486.701 | 6,553.191 |
+| First C2 ms | 4,005.250 | 3,404.546 | 3,456.935 | 3,582.813 |
+| Query p50 ms | 15.820 | 18.857 | 17.889 | 15.555 |
+| Query p95 ms | 21.375 | 24.009 | 23.224 | 22.071 |
+| Process CPU ms | 18,000.459 | 17,317.752 | 17,159.813 | 17,596.377 |
+| Peak RSS MiB | 4,237.426 | 4,073.578 | 4,033.020 | 4,199.486 |
+
+**Decision.** Preserve the mechanism for correction. The outgoing
+coroutine disappeared. Both first CPU and first C2 fell in seven blocks
+against P, by 350.348 ms on average (interval −770.059 to +69.363 ms)
+and 422.438 ms respectively. Observed lifetime C2 fell 415.225 ms.
+The last block reversed by +844.723 ms first CPU including +474.305 ms
+C2. GC shifted between the first request and warmup. First CPU exceeded
++5% in 1/3/2 pairs against P/M/V and RSS in 2/3/3. All 1,376 responses
+matched. Detekt passed, 654 tests passed and all 9,564 lines were covered.
+Each module run here skipped one Linux procfs test on macOS. Expanded
+corruption checks later exposed two failures. Supersede this implementation
+with Attempt411 and keep these timings specific to Attempt409.
+
+[Revisions](query-performance-evidence/attempt409/sources.csv) ·
+[Processes](query-performance-evidence/attempt409/processes.csv) ·
+[Requests](query-performance-evidence/attempt409/requests.csv) ·
+[Summary](query-performance-evidence/attempt409/summary.csv) ·
+[Failures](query-performance-evidence/attempt409/failures.csv)
+
+### Attempt410 — simplify point and scan string reader dispatch (2027-01-01)
+
+**Hypothesis.** A smaller `StringTable.get(int)` should improve inlining.
+Require actual improved inlining before screening, then check whether
+the third `SharedDeclaredTypeTextStats.add` invalidation disappears and
+compiler work falls. The statistics path calls a different overload.
+
+**Candidate.** Attempt409 plus separate point and scan decoders,
+cumulative patch `0c64594a372a`. Private helpers corrected an initial
+visibility error in inline code. The method shrank from 65 to 35 bytes.
+Across separate 17-response compilation traces, lower-tier inlines
+rose from zero to 20 and hot C2 inlines from five to 17.
+
+| Metric | Candidate-only screen |
+|:---|---:|
+| First response / CPU ms | 2,523.383 / 6,313.811 |
+| First / observed lifetime C2 ms | 3,473.336 / 4,915.800 |
+| Query p50 / p95 ms | 15.554 / 27.101 |
+| Process CPU ms | 17,689.880 |
+| Peak RSS MiB | 4,345.359 |
+
+**Decision.** Remove this increment. The third invalidation persisted
+1,984.910 ms into the first response. One process with 43 correct
+responses provides no paired estimate. Detekt passed, 655 tests passed
+and all 9,569 lines were covered.
+
+[Revisions](query-performance-evidence/attempt410/sources.csv) ·
+[Processes](query-performance-evidence/attempt410/processes.csv) ·
+[Requests](query-performance-evidence/attempt410/requests.csv) ·
+[Summary](query-performance-evidence/attempt410/summary.csv) ·
+[Failures](query-performance-evidence/attempt410/failures.csv)
+
+### Attempt411 — preserve terminal failure on a mapped cursor (2027-01-01)
+
+**Hypothesis.** A private pending edge and failure flag can preserve
+the original sequence's exception and retry behavior without restoring
+suspension. Mark the cursor failed before decoding and clear only on
+normal return. Reject retries after a corrupt primary or parallel label.
+
+**Candidate.** Cumulative patch `fd209ef2fe5b` replaces Attempt409's
+iterator and excludes Attempt410. Five focused tests passed on P and
+the corrected candidate. The earlier iterator failed two. Simplifying
+`readNext` resolved Detekt's return count finding. All 655 applicable
+tests passed with 9,574 of 9,574 lines covered. The separate screen
+recorded 6,287.012 ms first CPU. Repeat Attempt409's eight-block
+protocol and criteria from scratch.
+
+| Metric, only complete block | P | Main | Stable | C |
+|:---|---:|---:|---:|---:|
+| First CPU ms | 6,867.765 | 6,440.112 | 6,418.234 | 6,347.199 |
+| Query p50 ms | 15.478 | 19.995 | 18.811 | 15.407 |
+| Query p95 ms | 21.479 | 23.941 | 24.488 | 20.189 |
+| Peak RSS MiB | 4,387.906 | 4,031.438 | 4,302.453 | 4,242.359 |
+
+**Decision.** Keep the correctness fix. Stop the comparison. After
+172 verified responses, the unmodified parent crashed in slot 4
+before its first reply. OpenJDK 17.0.21 reported SIGSEGV in
+`BoolNode::Ideal` during C2 compilation of the declared method
+validator. The implicated reader bytecode matched across arms. The
+crash site alone cannot establish causality. Peak RSS exceeded main
+by 210.922 MiB in the completed block. No paired inference, stability
+clearance or transfer of Attempt409's gains.
+
+[Revisions](query-performance-evidence/attempt411/sources.csv) ·
+[Processes](query-performance-evidence/attempt411/processes.csv) ·
+[Requests](query-performance-evidence/attempt411/requests.csv) ·
+[Summary](query-performance-evidence/attempt411/summary.csv) ·
+[Failures](query-performance-evidence/attempt411/failures.csv)
+
+### Attempt412 — decode inline declaration text directly during validation (2027-01-01)
+
+**Hypothesis.** Simplify the compiled validation path by calling
+`readDeclaredTypeText(bytes)` directly after establishing that no
+string pool exists. Retain eager UTF-8 checks and pooled ID validation.
+
+**Candidate.** Attempt411 plus the reader change and regression test,
+cumulative patch `143828584e91`. Only the reader changed among 422
+production classes. Tests cover versions 1–5, malformed inline text,
+invalid references, bounds, truncation and rereads. Detekt and all
+656 applicable tests passed with 9,574 of 9,574 lines covered. Each
+of Attempts409–412 also verified 102 functional responses across
+shared v3, S0/S1/S2 and changed S1/S2 inputs.
+
+**Method.** Use the external RSS observer without extra
+JVM logging. Run MVH, HVM, VHM, MHV, HMV, VMH with H the cumulative
+candidate. Require first CPU within +5% in all 12 pairs and retain
+each independent phase and RSS limit. The first run stopped in
+slot zero when multiple observers targeted one RSS file. Preserve it
+as invalid. Move host checks outside observation, verify a single
+target PID and start an independent series with no reused slots.
+
+| Metric | Main | Stable | H |
+|:---|---:|---:|---:|
+| Ready ms | 7,364.881 | 7,334.282 | 7,341.325 |
+| First response ms | 2,494.245 | 2,515.283 | 2,520.488 |
+| First CPU ms | 6,352.265 | 6,316.930 | 6,467.180 |
+| Query p50 ms | 18.400 | 17.769 | 15.612 |
+| Query p95 ms | 24.015 | 23.054 | 21.976 |
+| Query CPU ms | 1,927.937 | 1,775.768 | 1,858.737 |
+| Process CPU ms | 17,307.761 | 17,316.136 | 17,206.214 |
+| Peak RSS MiB | 4,122.070 | 4,186.677 | 4,107.964 |
+
+**Decision.** Retain for investigation. All 774 responses matched.
+First CPU rose 114.915 ms against main (interval −131.228 to +361.058)
+and 150.251 ms against stable (−101.605 to +402.107). In zero-based
+block 3 the candidate used 6,640.214 ms versus 6,254.618 and 6,030.948,
+up 385.596 ms (+6.165%) and 609.266 ms (+10.102%). Against each
+control, warmup CPU missed once, query CPU three times and peak RSS
+twice. Readiness, launch through first and lifetime CPU stayed within
+limits. No parent arm isolates this increment. The earlier crash remains
+unresolved. These single-client S0 diagnostics cannot establish formal
+acceptance for loading, pressure, S1/S2, construction or saving.
+
+[Revisions](query-performance-evidence/attempt412/sources.csv) ·
+[Processes](query-performance-evidence/attempt412/processes.csv) ·
+[Requests](query-performance-evidence/attempt412/requests.csv) ·
+[Summary](query-performance-evidence/attempt412/summary.csv) ·
+[Failures](query-performance-evidence/attempt412/failures.csv)
+
+### Attempt413 — reuse the declaration loader's buffer on a text miss (2027-01-01)
+
+**Hypothesis.** Reuse the existing scratch buffer after a cache miss.
+Copy its contents to an immutable string before caching. Require fewer
+allocated bytes on misses and no extra allocation on hits.
+
+**Candidate.** Attempt412 (`143828584e91`) on `153dbf058075` plus
+`249a150a1056`, cumulative patch `afada5c70557`. The first class check
+rejected extra changed class files. Inspection distinguished source
+mapping changes from the statistics reader change. Tests cover alternating
+lengths, malformed UTF-16 retries, hit identity and concurrent reads
+after publication. Detekt, 35 focused tests and 657 module tests passed,
+with 9,576 of 9,576 lines covered. One Linux procfs test was skipped on
+macOS. The same skip applies to subsequent completed module runs here.
+All 102 functional responses matched.
+
+[Hashes](query-performance-evidence/attempt413/sources.csv) ·
+[Allocation](query-performance-evidence/attempt413/mechanism.csv) ·
+[Requests](query-performance-evidence/attempt413/requests.csv) ·
+[Processes](query-performance-evidence/attempt413/processes.csv) ·
+[Summary](query-performance-evidence/attempt413/summary.csv)
+
+**Allocation.** One fresh JVM per build, one thread and all 64
+shared-v3 graphs per batch. For 208,446 independently selected strings,
+the thread counter fell from 53,737,728 to 26,194,200 bytes on misses.
+Hit allocation was zero on both builds and the string digests agreed.
+The 27,543,528-byte difference applies only to that batch.
+
+**Timing.** Run a separate isolated S0 diagnostic on 64 Android, Hive,
+Kotlin and Tika JAR shards. M is main `a71c28e7f0e7`, V is v2.19.0
+`70f908cf6acf` and H is the candidate. Pre-read the sealed inventory.
+After 30 quiet AC observations, run MVH, HVM, VHM, MHV, HMV, VMH in
+fresh JDK 17 G1 processes with 4 GiB heaps. One client fully consumes
+one first response, two warmups and 40 repeats per JVM. Check all
+774 responses against bytes and the typed oracle. Compute nearest-rank
+latencies per JVM, equal-weight paired means and descriptive 95% Student
+intervals. Cap each phase's user plus system CPU and process peak RSS
+independently at +5% per pair. No parent arm isolates this increment.
+
+| Metric | Main | Stable | H |
+|:---|---:|---:|---:|
+| First response ms | 2,486.423 | 2,491.688 | 2,495.329 |
+| First CPU ms | 6,341.645 | 6,232.767 | 6,559.188 |
+| Query p50 ms | 18.118 | 18.435 | 15.422 |
+| Query p95 ms | 23.719 | 23.616 | 22.973 |
+| Process CPU ms | 17,311.755 | 17,163.926 | 17,633.810 |
+| Peak RSS MiB | 4,064.826 | 4,091.305 | 4,228.164 |
+
+**Decision.** Preserve the allocation result separately. First CPU
+rose 217.544 ms against main (interval +11.826 to +423.261) and
+326.421 ms against stable (+20.115 to +632.727). First CPU exceeded
+the cap in two and four blocks respectively, RSS in four and two.
+Across all phases 28 of 84 resource comparisons missed. All processes
+finished and responses matched. No CPU recovery or formal acceptance.
+
+### Attempt414 — consume a pending mapped edge without another probe (2027-01-01)
+
+**Hypothesis.** Let `next()` use the edge buffered by `hasNext()`.
+Probe only when the buffer is empty. Require all four previously seen
+C2 root families in the guarded first-response window and fewer
+`readArc` parse sites both through `next()` and across those roots.
+
+**Candidate.** Attempt412 on `153dbf058075` plus `795285e3195b`,
+cumulative patch `3fa265ab94d4`. Detekt, 18 focused and 656 module
+tests passed, with 9,574 of 9,574 lines covered. The functional checks
+verified 102 responses. Separate budget and ordering probes on both
+builds covered 128 directed iterators and 14,342 edges across all 64
+shared-v3 JAR shards.
+
+[Hashes](query-performance-evidence/attempt414/sources.csv) ·
+[Compilation counts](query-performance-evidence/attempt414/mechanism.csv)
+
+**Interruption.** Inventory verification stopped the first compiler
+run before recording. All 1,472 sealed files matched, but 192 backward
+index files were present in addition. Preserve the failed check.
+Use a separate read-only copy of the sealed inventory for one JDK 17
+G1 4 GiB S0 recording. All 43 complete responses passed. Compare
+compilation trees with the earlier parent trace using a 25 ms boundary
+guard. These separate traces support structural inspection only.
+
+| First-window observation | Parent | Candidate |
+|:---|---:|---:|
+| Required root families present | 4 | 2 |
+| Focused parse sites via next | 5 | 0 |
+| Focused parse sites in total | 21 | 2 |
+| All readArc parse sites | 29 | 3 |
+
+**Decision.** Remove the change. The first window lacked
+`SequenceBuilderIterator.hasNext` and `WorkTrackingSequence.next`.
+Late parse sites rose from five to six. Missing roots prevent a matched
+comparison. No latency, CPU or RSS inference.
+
+### Attempt415 — combine primary edge decoding and comparison lookup (2027-01-01)
+
+**Hypothesis.** Read the storage version once and dispatch the edge
+family once. Resolve a control-flow comparison before decoding its
+kind, preserving lookup failures. Check the resulting bytecode and
+require the new decoder under `readArc` in C2, with all four previous
+root families for comparison.
+
+**Candidate.** Attempt412 on `153dbf058075` plus `1a16efb95fd3`,
+cumulative patch `be19f3b053d0`. The class inventory check stopped
+on removal of the file facade for the old helper. The follow-up check
+allowed exactly that removal. The independent decoder test spans all
+256 labels in versions 1–3, including invalid kinds, keys and throwing
+lookups. Detekt, 24 focused and 657 module tests passed with 9,577 of
+9,577 lines covered. All 17 validation and 43 compiler-trace responses
+matched across the 64 shared-v3 shards.
+
+[Hashes](query-performance-evidence/attempt415/sources.csv) ·
+[Compilation counts](query-performance-evidence/attempt415/mechanism.csv)
+
+| First-window observation | Parent trace | Candidate trace |
+|:---|---:|---:|
+| Required root families present | 4 | 3 |
+| readArc parse sites | 29 | 53 |
+| Version reads in those sites | 58 | 53 |
+| Separate comparison dispatches | 29 | 0 |
+| Hot decoder inlines | 27 | 0 |
+
+**Decision.** Set aside. The version read count fell to one per site,
+but C2 rejected the 486-byte decoder at all 53 sites for excessive
+size. The first window lacked `FilteringSequence.calcNext`. One
+compiler task failed in the candidate trace. That recording gives no
+paired estimate of latency, CPU or RSS.
+
+### Attempt416 — split primary decoding by storage version (2027-01-01)
+
+**Hypothesis.** Try one short dispatcher and two private specializations
+to address Attempt415's inlining refusals. Require fewer than 35 bytes
+in the dispatcher and fewer than 325 bytes per specialization before
+checking actual compilation behavior.
+
+**Candidate.** Independent variant on Attempt412 and `153dbf058075`,
+increment `3ee1e1356708`, cumulative patch `569afb865246`.
+
+[Hashes](query-performance-evidence/attempt416/sources.csv) ·
+[Static checks](query-performance-evidence/attempt416/mechanism.csv)
+
+| Check | Observed | Maximum |
+|:---|---:|---:|
+| NodeSerializer functions | 21 | 20 |
+| Dispatcher bytes | 36 | 34 |
+| V2 / V3 bytes | 201 / 258 | 324 each |
+
+**Decision.** Revert at the static screen. Detekt rejected the function
+count and the dispatcher exceeded its size target. No suppression.
+The planned label tests, full module, 64-graph shared-v3 S0 checks and
+compiler recording did not run. No accepted runtime, correctness
+clearance or resource measurements.
+
+### Attempt417 — omit the discarded GTY05 text bitmap (2027-01-01)
+
+**Hypothesis.** Erased tables rebuild their published summary from
+projection roots. Skip the initial bitmap and snapshot only for GTY05.
+Preserve eager validation, statistics, character-level interruption
+checks and the final summary. Require identical published words and
+no observed symbol trap through the text statistics path.
+
+**Candidate.** Attempt412 on `153dbf058075` plus `58ebd2d1f703`,
+cumulative patch `6d3914fc5faa`. The five-version checks passed on both
+builds. Detekt, 67 focused and 659 module tests passed with 9,576 of
+9,576 lines covered. Across 64 tables with 521,562 rows, all 254,144
+published words matched. Omitting two 3,971-word arrays per table
+removes 4,066,304 bytes of transient payload across the load. This
+calculation measures neither resident memory nor total allocation.
+
+[Hashes](query-performance-evidence/attempt417/sources.csv) ·
+[Mechanism](query-performance-evidence/attempt417/mechanism.csv) ·
+[Requests](query-performance-evidence/attempt417/requests.csv) ·
+[Processes](query-performance-evidence/attempt417/processes.csv) ·
+[Summary](query-performance-evidence/attempt417/summary.csv)
+
+**Compilation.** All 17 functional and 43 trace responses matched.
+The earlier parent trace contained one symbol trap through
+`SharedDeclaredTypeTextStats.add` and the candidate contained none.
+A symbol trap outside that path remained. Both traces showed four
+compilations of the statistics root and three invalidations. The
+candidate still trapped on the UTF-8 branch. One separate ANTLR
+compilation failed during concurrent class loading.
+
+**Timing.** Run the Attempt413 six-order S0 diagnostic independently
+with the same read-only copies of the 64 shared-v3 JAR shards on all
+arms. Compare H with fresh main `a71c28e7f0e7` and v2.19.0
+`70f908cf6acf`. Preserve the separate +5% limits for each CPU phase
+and peak RSS per pair. All 18 processes completed, all 774 responses
+matched and all 1,472 file digests were checked.
+
+| Metric | Main | Stable | H |
+|:---|---:|---:|---:|
+| First response ms | 2,514.468 | 2,518.216 | 2,489.794 |
+| First CPU ms | 6,282.028 | 6,333.582 | 6,564.063 |
+| Query p50 ms | 18.309 | 17.564 | 15.423 |
+| Query p95 ms | 24.157 | 22.945 | 21.907 |
+| Process CPU ms | 17,434.805 | 17,169.230 | 17,533.438 |
+| Peak RSS MiB | 4,301.378 | 4,069.010 | 4,105.156 |
+
+**Decision.** Preserve the bounded work reduction separately. First
+CPU rose 282.035 ms against main (interval −140.754 to +704.824) and
+230.480 ms against stable (−128.861 to +589.822). Four CPU pairs
+against main and two against stable missed the first-response cap.
+Peak RSS missed twice against stable. Launch through first response
+took 126.569 and 107.123 ms longer respectively. Stable p95 was faster
+in two blocks. Overall, 21 of 84 resource pairs missed. Without an
+Attempt412 arm, the timing deltas cannot isolate the bitmap change.
+
+### Attempt418 — resolve the projection offset once per type (2027-01-01)
+
+**Hypothesis.** Compute the checked type offset after projection
+selection and before entering the field loop. Share the renderer
+with the existing negative-token path. Require a single offset site
+outside the loop, none in the renderer and unchanged published data.
+
+**Candidate.** Attempt412 on `153dbf058075` plus `dba9796589f7`,
+cumulative patch `b19e99bf43d1`, without Attempt417. Detekt and 76
+focused tests passed, including the prior 65 cases. The module passed
+657 tests with 9,576 of 9,576 lines covered. All 254,144 summary words
+and the 17 functional and 43 trace responses matched.
+
+[Hashes](query-performance-evidence/attempt418/sources.csv) ·
+[Compilation sites](query-performance-evidence/attempt418/mechanism.csv) ·
+[Requests](query-performance-evidence/attempt418/requests.csv) ·
+[Processes](query-performance-evidence/attempt418/processes.csv) ·
+[Summary](query-performance-evidence/attempt418/summary.csv)
+
+**Compilation.** Four first-window C2 roots met the offset criterion.
+Three inlined the renderer. The fourth declined because a large
+method was already compiled. Loop exit and character access traps
+remained. A separate ANTLR compilation failed during concurrent
+class loading. Static counts cannot establish dynamic instruction
+savings.
+
+**Timing.** Repeat Attempt413's isolated protocol in an independent
+six-order series on identical read-only copies of the 64 shared-v3
+JAR shards. Fresh main `a71c28e7f0e7` and v2.19.0 `70f908cf6acf`
+are the controls. Retain the independent +5% CPU and peak RSS checks
+per pair. All 18 processes completed and all 774 responses matched.
+The host recorded background work. No observations were excluded.
+
+| Metric | Main | Stable | H |
+|:---|---:|---:|---:|
+| First response ms | 2,511.576 | 2,507.051 | 2,527.764 |
+| First CPU ms | 6,475.853 | 6,370.865 | 6,741.796 |
+| Query p50 ms | 18.414 | 17.914 | 15.423 |
+| Query p95 ms | 24.079 | 23.250 | 21.453 |
+| Process CPU ms | 17,410.033 | 17,239.185 | 17,845.975 |
+| Peak RSS MiB | 4,193.258 | 4,115.872 | 4,096.818 |
+
+**Decision.** Keep the simplification evidence separately. First CPU
+increased in every pair, averaging +265.943 ms against main (interval
++53.668 to +478.217) and +370.931 ms against stable (+95.432 to
++646.430). User CPU accounted for +261.255 and +382.100 ms respectively.
+One first CPU pair against main and three against stable exceeded +5%.
+Stable also had one RSS miss of +467.969 MiB (+12.081%). Launch through
+first response rose 183.209 and 14.127 ms respectively. There were 21
+misses across 84 resource pairs. No incremental parent arm, host cause
+or formal recovery established.
+
+### Attempt419 — check the three declaration changes together (2027-01-01)
+
+**Hypothesis.** Test whether the allocation reduction in Attempt413,
+bitmap removal in Attempt417 and offset reuse in Attempt418 combine
+to reduce first-response CPU. Require a negative paired mean, at least
+six declines in eight blocks, lower means in both orders and no increase
+in mean CPU through the first response or over the full process.
+Each CPU phase and peak RSS must independently stay within +5% per pair.
+
+**Candidate.** P is Attempt412 on `153dbf058075` with patch
+`143828584e91` and runtime `9ac82b8706f7`. C adds exactly those three
+changes, cumulative patch `3cff657d606b`, runtime `5fae2028b90d`.
+All 21 checked edge and serializer classes matched. Detekt, 93 focused
+and 660 module tests passed with 9,580 of 9,580 lines covered. All
+254,144 summary words and 17 functional responses matched.
+
+[Hashes](query-performance-evidence/attempt419/sources.csv) ·
+[Requests](query-performance-evidence/attempt419/requests.csv) ·
+[Processes](query-performance-evidence/attempt419/processes.csv) ·
+[Summary](query-performance-evidence/attempt419/summary.csv)
+
+**Method.** One independent series in PC, CP, CP, PC, CP, PC, PC, CP
+order on 64 shared-v3 Android, Hive, Kotlin and Tika JAR shards.
+Pre-read the same 1,472 verified files per process. Use 16 fresh JDK
+17 G1 JVMs with 4 GiB heaps, one client, one first response, two
+warmups and 40 fully consumed S0 repeats. Use within-process nearest
+ranks and equal-weight paired means with descriptive 95% Student
+intervals. All 688 responses matched bytes and the typed oracle.
+All 16 JVMs exited successfully. Keep all host activity and samples.
+
+| Metric | P | C | C minus P | Pairs over +5% |
+|:---|---:|---:|---:|---:|
+| First response ms | 2,553.902 | 2,510.801 | −43.101 | — |
+| Ready CPU ms | 8,947.623 | 9,046.558 | +98.934 | 2 |
+| First CPU ms | 6,131.557 | 6,153.849 | +22.292 | 2 |
+| CPU through first ms | 15,079.635 | 15,201.166 | +121.531 | 0 |
+| Warmup CPU ms | 189.586 | 194.399 | +4.813 | 4 |
+| Query p50 ms | 15.568 | 15.713 | +0.145 | — |
+| Query p95 ms | 21.256 | 21.175 | −0.082 | — |
+| Query CPU ms | 1,709.957 | 1,843.335 | +133.377 | 5 |
+| Process CPU ms | 17,150.539 | 17,388.970 | +238.431 | 0 |
+| Peak RSS MiB | 4,072.998 | 4,128.166 | +55.168 | 2 |
+
+**Decision.** Reject the combination and restore P. Preserve the
+individual findings. First CPU declined in three of eight pairs.
+The paired mean rose 22.292 ms (interval −265.718 to +310.302).
+PC averaged −128.205 ms and CP +172.789 ms. All 14 metric intervals
+include zero. There were 15 misses across 56 resource comparisons.
+The parent comparison cannot identify a specific constituent or
+replace fresh interleaved main and stable measurements. No formal
+acceptance for any of these isolated S0 diagnostics.
+
+### Attempt420 — index erased signatures by dense ID during validation (2027-01-01)
+
+**Hypothesis.** The first response loads declared types on every graph.
+GTY05 validates every method signature and then indexes references to
+it. Replace its boxed hash buckets and per-hash lists with temporary
+open-addressed slots and one hash per dense signature ID. Reuse those
+hashes until member indexing ends. Check descriptor bounds once before
+hashing, retain the initial raw-row checks and compare full shapes on
+hash collisions. Keep all three file integrity checks, cancellation,
+graph scope and response boundaries unchanged.
+
+**Attribution.** A separate JFR diagnostic on Attempt412 used the
+private shared-v3 S0 copy with all 64 graphs per request. All 17
+functional and 43 diagnostic responses matched. In the first complete
+response, 571 of 602 execution samples on the query thread included
+declared type loading. Of those, 322 included file digests. The
+signature reader accounted for 213.4 MiB of weighted allocation samples
+including about 72.8 MiB at the bucket creation and insertion sites.
+These are sampled stacks and allocation weights. They cannot measure
+exact CPU, peak RSS or the difference from a control.
+
+**Candidate.** Attempt412 plus patch `5f623d70365a` on the same base
+`153dbf0580755a102775c8f5b35ad1dbaa07aa0f`. The cumulative patch
+is `603ceba76971af7bfc77d532bc11b5f58518b8a40b794da09e01d681e7ab4ff1`
+and its runtime fingerprint is
+`21cf9671b5fbcf64823cb3e1dc61807dbbb5247327913788338f2070a8de625a`.
+Only classes from the erased descriptor source changed in the runtime
+archive. The 57 focused tests passed on both sides, including distinct
+colliding descriptors and duplicates of either member with a different
+raw type ID. Detekt passed, 657 module tests passed, one test requiring
+Linux procfs was skipped, and 9,581 of 9,581 lines were covered. All
+17 concurrent and serial correctness responses on the new implementation
+matched the oracle and retained response bytes.
+
+**Method.** Use Attempt412's 64 shared-v3 JARs and isolated S0 protocol
+with main `a71c28e7f0e74cc82f5bf5877b74b685c42c875f` and stable v2.19.0
+`70f908cf6acf4b80ce74d038cecba07f119a544b`. No JFR during measurement.
+Interleave MVH, HVM, VHM, MHV, HMV, VMH in a fresh session. Each 4 GiB
+G1 process serves one initial response, two warmups and 40 repeated
+requests with full consumption. The target is first-response CPU at
+most 105% of each control in each block. Keep the same independent
+limit for each CPU phase and process peak RSS. Report nearest-rank
+p50 and p95 per JVM and equal-weight block means with descriptive
+paired t intervals. There is no incremental parent arm.
+
+[Revisions](query-performance-evidence/attempt420/sources.csv) ·
+[Processes](query-performance-evidence/attempt420/processes.csv) ·
+[Requests](query-performance-evidence/attempt420/requests.csv) ·
+[Pairs](query-performance-evidence/attempt420/paired.csv) ·
+[Summary](query-performance-evidence/attempt420/summary.csv)
+
+| Metric | Main | Stable | H | H minus main | H minus stable | Misses M/V |
+|:---|---:|---:|---:|---:|---:|---:|
+| First CPU ms | 6,412.390 | 6,444.431 | 6,137.417 | -274.973 | -307.014 | 0/0 |
+| First response ms | 2,495.296 | 2,512.826 | 2,439.870 | -55.426 | -72.955 | — |
+| Ready CPU ms | 8,649.469 | 8,784.788 | 8,910.961 | +261.491 | +126.173 | 3/1 |
+| CPU through first ms | 15,063.256 | 15,230.452 | 15,049.876 | -13.381 | -180.577 | 0/0 |
+| Warmup CPU ms | 214.786 | 248.169 | 332.407 | +117.621 | +84.239 | 4/4 |
+| Query p50 ms | 18.008 | 17.667 | 15.512 | -2.496 | -2.155 | — |
+| Query p95 ms | 23.631 | 23.048 | 21.698 | -1.933 | -1.350 | — |
+| Query CPU ms | 1,802.390 | 1,769.486 | 1,799.910 | -2.480 | +30.424 | 2/2 |
+| Process CPU ms | 17,252.301 | 17,343.621 | 17,331.517 | +79.216 | -12.104 | 0/0 |
+| Peak RSS MiB | 4,092.247 | 4,066.393 | 4,091.870 | -0.378 | +25.477 | 2/1 |
+
+**Decision.** Retain this candidate for further validation. All 774
+responses matched across the 18 processes. The first CPU change was
+−274.973 ms relative to main (95% interval −372.867 to −177.079)
+and −307.014 ms relative to stable (−434.509 to −179.519). All 12
+comparisons met the first CPU bound. Recomputed resource counters
+still show 19 misses in 84 comparisons. Both controls had four warmup
+misses each. The second block used 519.300 ms more warmup CPU and
+417.547 MiB more peak RSS than main. Repeated p95 increased by
+0.494 ms against main in the fifth block. Keep every miss. These data
+do not distinguish delayed compiler work from other process activity.
+The next investigation targets warmup CPU. Full acceptance including
+pressure, S1/S2 and the other workloads remains open.
+
+### Attempt421 — bound collision work in the erased signature index (2027-01-01)
+
+**Hypothesis.** Attempt420 used the declared signature count to reserve
+the complete hash and slot arrays. Different full hashes with the same
+initial slot also allowed unbounded linear probing. Keep the dense hashes
+but limit the initial buffers to 2 MiB of hashes and 4 MiB of slots.
+Grow the hash list with actual rows. After 32 probes, use a tree ordered
+by full hash and exact erased method shape. The original signature
+offsets still scale with the row count. Large valid tables can still
+grow beyond the initial reservation.
+
+**Candidate.** On `2769b6bff30b3d949eac85a78215bddf8017edde`, test
+patch `78a411d90f7bb788ec6826611cebdfe2ee8064c7b71236ab54495cc2997da2a3`
+with runtime `6873a9204f3cc922a40d1cb1f60a4659184d18ba3c4874ab61493fece53ef9b2`.
+All 62 focused tests and Detekt passed. The module passed 662 tests,
+skipped one Linux procfs test and covered all 9,592 lines. Tests exercise
+wrapped slots, distinct hashes in one cluster, 128 equal hashes, aliases
+on both paths, early rejection, exact shapes, cache release and concurrent
+readers. The 102 full candidate responses covered shared v3 and native
+S0, S1, S2 with unchanged and changed fields. All matched expected bytes.
+The three applicable native control checks matched in 51 responses.
+
+**Attribution.** Three separate, instrumented parent JVMs each ran one
+first response, two warmups and 40 isolated requests on the same 64
+shared-v3 JAR graphs. All 129 responses matched. The two warmups used
+198.21, 189.37 and 159.19 ms of process CPU. Estimated C2 activity
+was 109.69, 101.56 and 72.82 ms. No GC pause overlapped these warmups.
+JFR showed compilation of the node reader during all three windows.
+That observation cannot establish a difference from either control.
+Keep this series separate from the following uninstrumented JVMs.
+
+**Method.** Isolate warmup CPU on shared v3 S0 using all 64 graphs per
+request. Interleave main `a71c28e7f0e74cc82f5bf5877b74b685c42c875f`,
+stable v2.19.0 `70f908cf6acf4b80ce74d038cecba07f119a544b` and the candidate
+in MVH, HVM, VHM, MHV, HMV, VMH order. Each fresh 4 GiB G1 process
+serves a first request, two warmups and 40 serial requests. Consume
+each full response and check its typed values and bytes. Keep all
+six block pairs per control. Each CPU boundary and process peak RSS
+must independently stay within +5% per comparison. Report nearest-rank
+p50 and p95 per JVM, equal-weight means and paired descriptive 95%
+intervals across blocks. Sample thread counters and RSS externally
+on all arms. Overlap-weighted thread estimates can miss short events
+and cannot identify a specific method or GC event. This diagnostic
+does not compare the parent directly or replace the full protocol.
+
+[Revisions](query-performance-evidence/attempt421/sources.csv) ·
+[Processes](query-performance-evidence/attempt421/processes.csv) ·
+[Requests](query-performance-evidence/attempt421/requests.csv) ·
+[Pairs](query-performance-evidence/attempt421/paired.csv) ·
+[Summary](query-performance-evidence/attempt421/summary.csv)
+
+| Metric | Main | Stable | H | H minus main | H minus stable | Misses M/V |
+|:---|---:|---:|---:|---:|---:|---:|
+| First CPU ms | 6,426.937 | 6,299.556 | 6,241.607 | -185.330 | -57.949 | 0/1 |
+| First response ms | 2,511.414 | 2,515.022 | 2,458.881 | -52.533 | -56.141 | — |
+| Ready CPU ms | 8,872.148 | 8,865.963 | 8,739.501 | -132.648 | -126.463 | 1/0 |
+| CPU through first ms | 15,299.320 | 15,166.177 | 14,981.969 | -317.352 | -184.208 | 0/0 |
+| Warmup CPU ms | 244.748 | 277.857 | 267.609 | +22.860 | -10.248 | 3/2 |
+| Query p50 ms | 18.524 | 18.582 | 15.641 | -2.884 | -2.941 | — |
+| Query p95 ms | 24.054 | 23.786 | 22.583 | -1.470 | -1.202 | — |
+| Query CPU ms | 1,884.638 | 1,773.266 | 1,828.197 | -56.441 | +54.932 | 2/2 |
+| Process CPU ms | 17,582.989 | 17,286.613 | 17,260.782 | -322.208 | -25.832 | 0/0 |
+| Peak RSS MiB | 4,134.865 | 4,061.005 | 4,125.943 | -8.922 | +64.938 | 2/2 |
+
+**Decision.** Retain the signature validation safeguards. All 18
+processes and 774 responses passed. The independently recomputed 84
+resource checks include 15 misses. Warmup CPU missed five of 12
+comparisons. The paired intervals were −161.436 to +207.156 ms against
+main and −156.224 to +135.727 ms against stable. Mean p50 improved
+against both, but p95 increased in two pairs against main and one
+against stable. Peak RSS exceeded the limit four times. No sign-off.
+
+[Warmup counters](query-performance-evidence/attempt421/warmup.csv)
+show two distinct contributors. In HVM the excess over main and
+stable was 213.57 and 135.39 ms. C2 workers contributed an estimated
+205.95 and 135.84 ms more respectively. In MHV the 54.41 ms excess
+over main included about 39.40 ms of additional C2 activity. In HMV
+the candidate used 180.49 and 170.79 ms more than the controls while
+GC workers used 182.08 and 205.30 ms more. GC activity also spiked
+on main in VHM. The maximum warmup sample gap was 4.55 ms and the
+largest absolute process residual was 8.99 ms. Columns ending in
+`_min` and `_max` include only fully enclosed intervals or any
+overlap respectively. CPU and wall times are ms, sampled RSS change
+is MiB and blocks start at zero. The next check is to identify the
+compiler tasks and collections at those boundaries on all three arms.
+Pressure, all field states and the remaining workloads still need
+fresh acceptance measurements.
+
+### Attempt422 — reuse short immutable strings on mapped point reads (2027-01-01)
+
+**Hypothesis.** Repeatedly decoding the same caller and callee names
+can add work to the two warmup requests. In an archived 64-graph
+Attempt412 profile, 15 of 64 warmup allocation samples and 31 of
+180 repeated-request samples came through point string decoding
+under the single-hop path. Their sampling weights were 3.267 of
+11.867 MiB and 155.713 of 1,034.560 MiB respectively. These are
+sample estimates. They do not measure cache hits or CPU savings.
+
+**Prior diagnostic.** Use the clean Attempt421 parent P
+`3715cf62249cc9fd27815da2d7ecb8ab8d419fed`. A separate symmetric
+JFR session used the shared v3 S0 projection in MVH, HVM, VHM, MHV,
+HMV and VMH order, where H in those files means P. All 18 processes
+and 774 responses passed the correctness checks. Warmup CPU averaged
+185.230 ms on main, 256.665 ms on stable and 156.846 ms on P.
+P used 28.384 and 99.819 ms less respectively. No warmup pair exceeded
+the cap. Eight of the 84 resource comparisons still failed. P had no
+collection overlapping warmup in the recordings. The next young
+collections began 65.956 to 114.949 ms after the first batch ended.
+Recording can shift both GC and compiler work. The prior five of
+twelve uninstrumented warmup misses stand. No cross-session pairs.
+
+[Instrumented processes](query-performance-evidence/attempt422/jfr-processes.csv) ·
+[Requests](query-performance-evidence/attempt422/jfr-requests.csv) ·
+[Pairs](query-performance-evidence/attempt422/jfr-paired.csv) ·
+[Summary](query-performance-evidence/attempt422/jfr-summary.csv)
+
+**Candidate.** On P, apply webgraph patch
+`7ad1fcbfebf26eea5986d6e9155a9a1627c4aa57af7941ce8b82805b428270e3`.
+Give each exclusive point decoder 32 direct-mapped slots. Check
+the full ID and publish only successfully decoded immutable strings
+of at most 128 UTF-16 units. Keep at most one idle view per graph
+with at most 4,096 cached units plus the existing bounded scratch
+space. Closing a graph drops that view and prevents late publication.
+Scan iterators still own separate 256-slot caches. Preserve fresh
+method descriptors, lists and records.
+
+**Correctness.** All 64 focused tests passed. Detekt passed.
+The module passed 664 tests and covered all 9,599 lines. One Linux
+procfs test skipped on macOS. Tests include collisions, invalid IDs,
+the length boundary, concurrent and nested reads and closure during
+a read. All 102 candidate and 51 control responses matched the
+expected values and bytes on shared v3 and the applicable v4 S0,
+S1, S2 and changed-field cases. An untimed check on each of P and H
+compared all 5,051,914 CallSite point reads with scans and sparse
+argument counts across 64 graphs and verified 64 digests. Of 9,143,724
+equal adjacent nonempty caller class or method names, P reused no
+instances and H reused 7,600,770 (83.13%). This exceeds the prespecified
+50% mechanism threshold. It does not estimate the query hit rate.
+
+**Method.** Each request targets all 64 persisted JAR graphs. Use
+the same shared v3 S0 projection in 24 fresh JDK 17 G1 JVMs with
+4 GiB initial and maximum heap. Use main M
+`a71c28e7f0e74cc82f5bf5877b74b685c42c875f` and latest published
+stable V v2.19.0 `70f908cf6acf4b80ce74d038cecba07f119a544b`.
+Place P next to the candidate H in MVPH, HPVM, VHPM, MPHV, PHMV and
+VMHP order. P measures the increment only. Pre-read and verify 1,472
+files before and after each process. No in-process profiler. Sample
+RSS and thread counters externally. Consume one first response, two
+warmups and 40 serial requests in full per JVM. Check all typed values
+and bytes. Nearest-rank p50 and p95 within each JVM, equal-weight
+means across blocks, descriptive paired 95% t intervals. Throughput
+includes validation gaps. Each CPU boundary and wait4 peak RSS must
+separately stay within +5% of each matched baseline in every block.
+
+[Revisions](query-performance-evidence/attempt422/sources.csv) ·
+[Processes](query-performance-evidence/attempt422/processes.csv) ·
+[Requests](query-performance-evidence/attempt422/requests.csv) ·
+[Pairs](query-performance-evidence/attempt422/paired.csv) ·
+[Summary](query-performance-evidence/attempt422/summary.csv) ·
+[Windows](query-performance-evidence/attempt422/windows.csv) ·
+[Warmup threads](query-performance-evidence/attempt422/warmup.csv)
+
+| Metric | Main | Stable | P | H | H minus main | H minus stable | H minus P | Misses M/V/P |
+|:---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Ready ms | 7,489.848 | 7,477.119 | 7,556.967 | 7,553.121 | +63.272 | +76.002 | -3.846 | — |
+| Ready CPU ms | 8,625.558 | 8,791.588 | 8,940.172 | 8,891.577 | +266.019 | +99.989 | -48.595 | 2/2/0 |
+| First response ms | 2,574.015 | 2,638.768 | 2,516.330 | 2,503.024 | -70.991 | -135.744 | -13.306 | — |
+| First CPU ms | 6,341.646 | 6,100.063 | 5,882.855 | 6,172.330 | -169.315 | +72.267 | +289.476 | 0/2/2 |
+| Launch through first ms | 10,064.470 | 10,116.526 | 10,073.908 | 10,056.724 | -7.746 | -59.802 | -17.184 | — |
+| CPU through first ms | 14,968.033 | 14,891.997 | 14,823.302 | 15,064.300 | +96.266 | +172.303 | +240.997 | 0/3/0 |
+| Warmup CPU ms | 194.483 | 274.910 | 270.089 | 225.691 | +31.208 | -49.219 | -44.397 | 4/2/2 |
+| Query p50 ms | 18.840 | 18.770 | 16.031 | 13.635 | -5.205 | -5.135 | -2.396 | — |
+| Query p95 ms | 23.702 | 23.806 | 23.883 | 21.021 | -2.682 | -2.785 | -2.863 | — |
+| Query CPU ms | 1,842.428 | 1,822.425 | 2,160.972 | 1,839.242 | -3.185 | +16.817 | -321.730 | 2/3/0 |
+| Process CPU ms | 17,166.034 | 17,078.103 | 17,420.480 | 17,318.399 | +152.366 | +240.297 | -102.081 | 0/2/0 |
+| Peak RSS MiB | 3,963.854 | 4,093.932 | 4,184.154 | 4,194.365 | +230.510 | +100.432 | +10.211 | 3/1/2 |
+
+**Decision.** Keep the bounded reuse for further validation. All 24
+processes exited successfully and all 1,032 complete responses matched
+(66,048 rows and 330,240 projected values). We independently recomputed
+the 252 comparisons. No second Java workload was observed. The host
+also ran background indexing and media analysis. No samples excluded.
+
+Against P, H reduced query p50 and repeated CPU in every block.
+The paired intervals were −3.452 to −1.340 ms and −565.515 to
+−77.945 ms respectively. Mean throughput in requests/s was 48.56
+on M, 48.72 on V, 53.90 on P and 62.53 on H. Query p95 increased
+once against P and once against M. All six first-response CPU deltas
+against P were positive, from 53.934 to 913.851 ms. Peak RSS changed
+by −156.927 MiB with P first and +177.349 MiB with H first. Both
+orders improved mean repeated CPU. The independent resource checks
+failed 11/42 against M and 15/42 against V, including four peak RSS
+misses overall. Six of 42 incremental checks against P also missed.
+
+**Warmup.** Six of 12 baseline pairs exceeded +5%. The mean paired
+CPU difference intervals were −63.386 to +125.803 ms against M,
+−163.279 to +64.842 ms against V and −148.368 to +59.573 ms against P.
+Estimated query worker CPU fell in every block against P, from 59.20
+to 49.66 ms on average. Whole-process CPU includes compiler and
+collection work. Relative to M, extra C2 activity was visible in
+HPVM and VHPM, both C2 and GC in MPHV and GC in PHMV.
+Relative to V, MPHV included 84.44 ms extra GC activity. No single
+family explained the MVPH miss within the sampling uncertainty.
+
+[Thread windows](query-performance-evidence/attempt422/threads.csv)
+give times in ms relative to the end of the first batch. Interpolate
+thread counters by midpoint interval overlap. Minimum and maximum
+use wholly included intervals and any overlap respectively. The
+largest warmup gap was 3.79 ms and absolute residual 9.67 ms.
+These estimates cannot attribute CPU to a particular compiled
+method or GC event. The first response used an estimated 3,326.83 ms
+of C2 CPU on H and 3,028.99 ms on P. The 40 subsequent isolated
+requests used 839.98 and 1,018.40 ms respectively. Keep these
+boundaries separate.
+
+**Actual point reads.** A separate untimed probe counted completed
+point lookups and buffered front-coded list decodes in test-only
+copies of P and H. [All 86 responses](query-performance-evidence/attempt422/reuse.csv)
+matched the original bytes and typed values. Each request returned
+104,525 strings through point lookups, totaling 2,541,454 UTF-16
+units in each version. P decoded them all. H avoided 68,051 decodes
+on the first request (65.11%) and 68,410 on each warmup and subsequent
+request (65.45%). The table pairs the two observations by request
+number starting at zero. No timings from this probe enter the results.
+
+No performance sign-off. Check which compilation tasks span first
+response and warmup on the same P and H paths before another change.
+Fresh full S0/S1/S2, pressure, regular and mixed queries and build/save
+remain outstanding.
+
+### Attempt423 — reuse exclusive point decoders during overlapping reads (2027-01-01)
+
+**Reason for the experiment.** The preceding point-reader implementation
+kept a single decoder per mapped graph. When a second reader needed
+the same graph, it allocated another view and could lose its cache
+when returning it. Measure the transition from two serial warmups
+to four concurrent clients. Preserve the serial gains and release
+all cached data on close.
+
+**Previous results.** On the parent P
+`12fd93d7338512c84165a567863ec0ca1c428647`, the local projection
+session covered 64 persisted JAR graphs in every request, 120 fresh
+JDK 17 G1 processes at 4 GiB, and 5,040 complete responses.
+M was main `a71c28e7f0e74cc82f5bf5877b74b685c42c875f`.
+V was the latest published stable release by publication time,
+v2.19.0 `70f908cf6acf4b80ce74d038cecba07f119a544b`.
+Start a separate process for startup and each service workload.
+Include one first request, two warmups, then 40 serial requests
+or four clients with 20 requests each. Use nearest ranks within
+each JVM and equal-weight means across the six interleaved orders
+MVP, PVM, VPM, MPV, PMV and VMP. Keep every limit per block.
+
+| Shared v3, ms | M | V | P | P − M | P − V |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Pressure p50 | 23.416 | 22.419 | 20.375 | −3.041 | −2.044 |
+| Pressure p95 | 32.771 | 30.915 | 35.697 | +2.927 | +4.782 |
+| Serial p50 | 18.390 | 18.985 | 13.125 | −5.265 | −5.860 |
+| Serial p95 | 24.356 | 23.872 | 19.626 | −4.730 | −4.246 |
+
+The pressure p95 differences had descriptive paired 95% t intervals
+of −5.24 to +11.09 ms against M and −1.83 to +11.39 ms against V.
+Resource checks failed 29/204 on shared v3, 4/34 on native v4 and
+42/306 on the candidate-only S0/S1/S2 comparisons. Of 75 failures
+70 were CPU and five were peak RSS. Both native v4 orders MP and PM
+missed warmup CPU in both workloads. V cannot load v4. An external
+process overlapped the final S0 field block. Retain all samples.
+No pairing with this session in the experiment below.
+
+A separate symmetric compiler recording on 24 JVMs did not reproduce
+the previous warmup misses on P but still missed 11/84 resource checks
+against M and V. A P-only inline trace found no inlining of any of the
+four StringTable.get calls by the hot method descriptor compilation in
+four JVMs. All 172 responses matched. These diagnostics cannot isolate
+the cause of the uninstrumented CPU or p95 changes.
+
+**Candidate.** Apply patch
+`46e6b6598e8db99db06db0afcf6c2357e4aaa4969e5f220f42a8c00777623421`
+to P. Try up to four slots in order. Reserve one with compare-and-set
+before creating or reusing a private view. Give a reader that cannot
+claim a slot a transient view without blocking. On return publish only
+into the reserved slot. Close replaces each slot with a permanent
+marker, including slots held by active readers. Keep the limit of
+32 immutable strings of at most 128 UTF-16 units plus a scratch buffer
+of at most 4,096 units per retained view. Four fully populated slots
+per graph could retain up to 3 MiB more character payload across
+64 graphs, in addition to object overhead. Scans remain independent.
+
+**Correctness.** Two new tests failed on P. The candidate passed
+all 67 focused tests, 667 applicable module tests and Detekt. The
+Linux procfs check skipped on macOS. Kover covered 9,600/9,600
+lines. The tests exercise four simultaneous loans by nesting, a fifth
+transient loan, reuse between threads, exception recovery, discarding
+one oversize buffer and closing with all slots borrowed. All 102
+candidate v3 and v4 projection responses, including both changed-field
+checks, matched the expected values and P's bytes. Point reads matched
+scans, sparse counts and 64 independent digests across 5,051,914
+CallSites. Both revisions reused 7,600,770 of 9,143,724 adjacent
+equal nonempty caller names on the serial traversal.
+
+**Untimed diagnostic.** Separate instrumented copies of P and H
+ran one full request, two warmups and four clients with 20 requests
+each on the same 64 shared v3 graphs. Both reached four overlapping
+server executions. All 166 responses passed independent typed and byte
+checks. [Per-request counters](query-performance-evidence/attempt423/point-reads.csv)
+use one-based client and round numbers. A borrow covers a point
+read. Each point lookup returns one string and may hit an existing
+immutable value. Pressure totals follow.
+
+| Count | P | H | H − P |
+| --- | ---: | ---: | ---: |
+| Borrows | 1,150,080 | 1,150,080 | 0 |
+| String lookups | 8,362,000 | 8,362,000 | 0 |
+| Newly allocated views | 371,305 | 71 | −371,234 |
+| Discarded views | 371,305 | 0 | −371,305 |
+| Actual string decodes | 4,613,660 | 3,093,833 | −1,519,827 |
+| Idle views at end | 64 | 135 | +71 |
+
+No views were allocated by either serial warmup. On P, churn
+continued after the initial requests. Average allocations per request
+were 5,035.75 in round one, 3,122 in round two and 4,703.81 in rounds
+three to twenty. On H they were 10, zero and 0.43 respectively.
+The probes can alter interleaving. The 32.94% reduction in actual
+decodes does not establish latency recovery or explain which workers
+caused earlier slow responses.
+
+**Method.** For the uninstrumented application, repeat the shared v3
+S0 field projection across all 64 persisted JAR graphs per request.
+Pin M, V, P and H as above. Run six orders MVPH, HPVM, VHPM, MPHV,
+PHMV and VMHP. Each of the 24 fresh JDK 17 G1 JVMs used a fixed
+4 GiB heap. Make one first request and two serial warmups before
+four clients each issue 20 requests. Use the full HTTP response as
+the request boundary. Batch wall time includes validation between
+requests. Compute throughput per batch as 80 divided by that time in
+seconds. This workload does not measure saturation. Use nearest ranks
+40 and 76 of 80 per JVM, then average the six equally weighted blocks.
+Report descriptive paired 95% t intervals with five degrees of freedom.
+Check each block separately for user plus system CPU and for peak RSS
+from wait4, each limited to +5%. P measures the incremental effect.
+Retain every observation and every breach against each control.
+
+**Results.** All 24 processes exited successfully. Each batch reached
+four overlapping requests. All 1,992 complete HTTP responses matched
+the five-family typed oracle and the expected bytes for 64 graphs.
+The final column counts limit breaches separately against M, V and P.
+
+[Sources](query-performance-evidence/attempt423/sources.csv) ·
+[Processes](query-performance-evidence/attempt423/processes.csv) ·
+[Requests](query-performance-evidence/attempt423/requests.csv) ·
+[Paired deltas](query-performance-evidence/attempt423/paired.csv) ·
+[Summary](query-performance-evidence/attempt423/summary.csv) ·
+[Throughput](query-performance-evidence/attempt423/throughput.csv) ·
+[Tail](query-performance-evidence/attempt423/tail.csv) ·
+[CPU windows](query-performance-evidence/attempt423/windows.csv)
+
+| Metric | Main | Stable | P | H | H minus main | H minus stable | H minus P | Misses M/V/P |
+|:---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Query p50 ms | 24.727 | 24.403 | 21.565 | 20.295 | -4.432 | -4.109 | -1.270 | — |
+| Query p95 ms | 32.758 | 33.402 | 33.316 | 37.250 | +4.492 | +3.848 | +3.933 | — |
+| Mean batch maximum ms | 51.211 | 46.243 | 56.729 | 53.632 | +2.421 | +7.390 | -3.096 | — |
+| Batch wall ms | 563.979 | 549.157 | 508.216 | 487.535 | -76.443 | -61.621 | -20.681 | — |
+| Requests/s | 141.950 | 145.800 | 157.989 | 164.877 | +22.927 | +19.077 | +6.888 | — |
+| Batch CPU ms | 3,793.088 | 3,693.503 | 3,572.721 | 3,554.270 | -238.818 | -139.233 | -18.451 | 1/1/2 |
+| Peak RSS MiB | 4,082.451 | 4,142.023 | 4,163.286 | 4,027.346 | -55.104 | -114.677 | -135.940 | 1/1/1 |
+| Process CPU ms | 19,638.107 | 19,215.066 | 18,918.813 | 19,007.408 | -630.699 | -207.658 | +88.595 | 0/0/0 |
+| Ready ms | 7,589.657 | 7,499.391 | 7,563.900 | 7,554.666 | -34.991 | +55.274 | -9.234 | — |
+| Ready CPU ms | 8,952.723 | 8,740.457 | 8,830.945 | 8,732.469 | -220.254 | -7.988 | -98.476 | 1/1/0 |
+| First response ms | 2,644.495 | 2,586.145 | 2,566.538 | 2,528.103 | -116.392 | -58.042 | -38.435 | — |
+| First CPU ms | 6,514.134 | 6,365.842 | 6,159.071 | 6,328.861 | -185.272 | -36.981 | +169.791 | 0/1/2 |
+| Launch through first ms | 10,234.764 | 10,086.188 | 10,131.063 | 10,083.447 | -151.317 | -2.741 | -47.615 | — |
+| CPU through first ms | 15,467.369 | 15,106.787 | 14,991.029 | 15,061.903 | -405.466 | -44.884 | +70.874 | 0/0/1 |
+| Warmup CPU ms | 223.281 | 322.037 | 209.675 | 224.107 | +0.826 | -97.930 | +14.431 | 3/1/4 |
+
+| Paired H delta, ms | Main | Stable | P |
+|:---|---:|---:|---:|
+| Query p50 | -6.246 to -2.619 (0/6 higher) | -5.628 to -2.590 (0/6 higher) | -3.121 to +0.581 (2/6 higher) |
+| Query p95 | -6.650 to +15.634 (3/6 higher) | -7.076 to +14.772 (4/6 higher) | -9.787 to +17.654 (3/6 higher) |
+| Batch CPU | -656.156 to +178.520 (1/6 higher) | -520.892 to +242.426 (2/6 higher) | -515.522 to +478.621 (2/6 higher) |
+| Warmup CPU | -40.848 to +42.500 (3/6 higher) | -235.796 to +39.935 (2/6 higher) | -50.684 to +79.546 (4/6 higher) |
+
+Include every request at or above its process p95, including ties.
+Each request may meet several of these conditions.
+
+| Arm | Tail requests | First per client | First two per client | Started in first 100 ms | Overlapped another tail request |
+|:---|---:|---:|---:|---:|---:|
+| M | 30 | 23 | 29 | 30 | 28 |
+| V | 30 | 24 | 30 | 30 | 26 |
+| P | 30 | 22 | 30 | 30 | 27 |
+| H | 30 | 23 | 30 | 30 | 26 |
+
+The thread windows use external samples at about 2 ms intervals.
+Estimate CPU by prorating each observed increment over its overlap
+with the window. The lower and upper estimates exclude or include
+whole boundary increments. Thread names group work and cannot identify
+the cause of a slow request. Residuals compare process CPU with sampled
+thread CPU for complete phases. The first 100 ms of the pressure
+batch and the remaining subwindow have no separate process counters.
+
+**Interpretation.** All 120 tail requests across the four versions
+started within the first 100 ms of the concurrent batch. In the VHPM
+block H's p95 was 56.389 ms vs 32.237 ms on P. In that first 100 ms,
+C2 compiler threads used an estimated 594.4 vs 241.5 ms of CPU and
+GC threads used 32.2 vs 323.7 ms. In VMHP, p95 was 38.616 vs 26.384 ms
+and the pattern reversed. C2 used 252.5 vs 413.6 ms and GC used 407.6
+vs 39.0 ms. Neither family alone explains the slower requests.
+Over the full batch, H averaged 64.77 ms less application worker CPU
+and 83.75 ms less GC CPU than P, alongside 118.19 ms more C2 CPU.
+Process CPU through shutdown increased by 88.595 ms on average.
+
+H missed 6/42 resource limits against M, 5/42 against V and 10/42
+against P. Of these 21 misses, 18 were CPU and three were RSS.
+PHMV peak RSS was 4,270.42 MiB vs 3,904.83 on M and 3,880.94 on V
+(+365.59 MiB or 9.36%, +389.48 MiB or 10.04%). VMHP used 4,323.11 MiB
+vs 3,890.19 on P (+432.92 MiB or 11.13%). These are process peaks.
+They cannot be attributed to the extra retained text alone. One
+preflight detected an unrelated build before the first sample.
+Preserve that abort. After the build exited a fresh preflight
+passed all 30 quiet checks. There was one timed session.
+
+**Decision.** Keep the reduction in disposable decoders and redundant
+decoding as an incremental improvement. Concurrent p50 was lower
+in all six blocks against both M and V. Against P, p50 and overall
+batch wall time improved in four blocks each. The paired intervals
+against P include zero for both p50 and p95. The higher mean p95,
+CPU and RSS misses remain open. Investigate the first two requests
+per client without adding warmups or discarding samples. This S0
+diagnostic leaves formal S0/S1/S2, serial queries, the standard
+73 cases, mixed workloads and construction through save outstanding.
+
+### Attempt424 — prefer a repeatable point decoder after contention (2027-01-01)
+
+**Previous results.** P is the preceding PR tip
+`03c226d96017d2390e3c3c7a83a3e1c102254a8d`. M is main
+`a71c28e7f0e74cc82f5bf5877b74b685c42c875f`. V is v2.19.0
+`70f908cf6acf4b80ce74d038cecba07f119a544b`, the most recently
+published stable release when selected. The local field projection on
+P used 120 fresh JDK 17 G1 processes at 4 GiB, with all 64 real JAR
+graphs per request. All 5,040 responses matched the independent
+typed and byte checks. Start each service with one first request and
+two serial warmups. Then issue 20 complete requests from each of four
+clients or 40 from one, using separate processes for each workload and
+another for startup alone. Average each JVM's nearest ranks equally
+over six interleaved orders per shared v3 or field-state comparison,
+and two orders for native v4. V rejects v4.
+
+| Shared v3, ms | M | V | P | P − M | P − V |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Four clients p50 | 25.626 | 26.279 | 20.497 | −5.129 | −5.782 |
+| Four clients p95 | 35.293 | 37.948 | 37.666 | +2.373 | −0.282 |
+| One client p50 | 19.903 | 19.972 | 14.014 | −5.890 | −5.958 |
+| One client p95 | 25.432 | 26.023 | 19.633 | −5.799 | −6.389 |
+
+The paired 95% intervals for concurrent p95 on shared v3 included
+zero against each control. Of the five slowest requests in each P
+batch, 29 of 30 were the first or second request by that client.
+The other was the client's twelfth. On P, 99 of 544 individual
+pairs were above 1.05 times the baseline (95 CPU, four RSS).
+These are diagnostic flags. The project compares equal-weight block
+means independently for each resource, workload and control. Five of
+102 mean comparisons exceeded 5%, all CPU. The misses were shared v3
+pressure warmup against V, both native v4 warmups against M, S2
+pressure batch against S1, and S1 serial readiness against S0.
+Background activity
+coincided with some processes. Keep all observations.
+[Parent results](query-performance-evidence/attempt424/parent-scope.csv)
+and [flags by block](query-performance-evidence/attempt424/parent-misses.csv)
+use H for the then-current tip P.
+
+**Hypothesis.** Always trying slot zero first lets overlapping readers
+repeatedly move an idle decoder from one worker to another. The
+attempt423 counters showed 37,540 changes of worker over the first
+57,504 point reads by the four clients. Prefer the same starting slot
+across reads after observing a live loan to a different worker. Check
+whether this reduces decoder transfers and repeated string decoding,
+and measure the effect on the transition to concurrent reads.
+Two separate instrumented timing diagnostics stopped early during
+host contention after seven and thirteen of 24 processes respectively.
+Preserve both incomplete series, with 581 and 1,079 verified responses.
+Neither series supports a paired performance conclusion.
+
+**Candidate.** H is P plus the webgraph and test patch
+`974d7646a598abc2a534d98885a350bd045e259f72e6e38353c63a22c7ab6a68`.
+Start at zero before contention. Use a per-thread slot number from
+zero to three for a shared reader. Only the slot number stays in the
+thread-local value, shared across graphs. Try other slots on collision,
+then use a transient view if all four are busy. A thread in a slot
+denotes an active loan. Returning a loan or closing the reader removes
+that reference. Keep the existing limits on scratch and cached strings.
+After contention, later serial readers may retain more views than P.
+
+**Correctness.** The new cross-worker regression failed on P. H passed
+68 focused tests and 668 applicable webgraph tests, with one Linux-only
+skip on macOS. Detekt passed. Kover covered 9,606 of 9,606 lines.
+All 102 uninstrumented projection responses matched the expected typed
+values and P's bytes across v3, v4 S0/S1/S2 and both changed-field
+controls. Point reads matched scans and 64 independent digests across
+5,051,914 CallSites. P and H reused 7,600,770 immutable instances across
+9,143,724 adjacent equal nonempty caller names.
+
+**Untimed work counts.** An instrumented copy of each implementation
+handled the shared v3 S0 workload described below. All 166 responses
+matched. Both servers reached four simultaneous executions. A transfer
+means the previous loan of that view went to another worker. The
+[per-request counters](query-performance-evidence/attempt424/point-reads.csv)
+include all requests. Totals below exclude the first request and
+two serial warmups.
+
+| Count | P | H | H − P |
+| --- | ---: | ---: | ---: |
+| Point reads | 1,150,080 | 1,150,080 | 0 |
+| String lookups | 8,362,000 | 8,362,000 | 0 |
+| Transfers, first two requests per client | 44,107 | 489 | −43,618 |
+| Transfers, all 80 | 426,697 | 1,505 | −425,192 |
+| Decodes, first two requests per client | 322,399 | 289,445 | −32,954 |
+| Decodes, all 80 | 3,375,242 | 2,890,254 | −484,988 |
+| New views | 72 | 190 | +118 |
+| Discarded views | 0 | 0 | 0 |
+| Idle views at end | 136 | 254 | +118 |
+
+Both started pressure with 64 idle views. H retained nearly all of
+its 256 available views. Measure peak RSS separately.
+
+**Interrupted pressure diagnostic.** The first uninstrumented
+application series stopped before launching process 21 of 24.
+The prelaunch host load exceeded the limit of 12. The five completed
+blocks were MVPH, HPVM, VHPM, MPHV and PHMV under the method below.
+Keep their 1,660 matched responses and all 19 of 105 resource
+failures separate from any new series. In those five blocks mean
+p95 in milliseconds was 36.760 on M, 31.779 on V, 42.506 on P and
+31.921 on H. One P batch reached 70.029 ms. Concurrent background
+activity was present during some processes. Each H warmup exceeded
+M's CPU limit. H used 291.377 ms on average against M's 190.112 ms.
+The change in CPU estimated from external thread counters included
++84.48 ms in GC, +28.10 ms in C2 and −10.86 ms on query workers.
+Samples can miss work at either end of a window. These observations
+do not attribute an effect to a method or establish a performance result.
+[Partial comparisons](query-performance-evidence/attempt424/interrupted-pairs.csv)
+use zero-based blocks. The corresponding
+[warmup estimates](query-performance-evidence/attempt424/interrupted-warm.csv)
+use one-based blocks and milliseconds, with separate bounds for timing
+uncertainty. No process is paired across sessions.
+
+In those five blocks the mean time of the four clients' second
+requests was lower on H than P in each block, averaging 28.377 ms
+vs 39.554 ms. Comparing the same
+client number within each block gives 17 lower observations and
+three higher ones. The client numbers label request sequences in
+different processes. [Onset](query-performance-evidence/attempt424/interrupted-onset.csv)
+reports which request in the client sequence set p95 in each
+process, the means for the first four requests, the
+second four and the remaining 72, then each second request.
+
+In the [first 100 ms](query-performance-evidence/attempt424/interrupted-first100.csv)
+of those pressure batches, H completed 12, 12, 8, 12 and 12 HTTP
+responses. P completed 10, 4, 8, 5 and 9. Compare cumulative work
+within that interval cautiously. The number of completed and
+in-flight requests differs across processes. This is a retrospective
+observation within the interrupted run.
+
+A second diagnostic recorded only the
+[main process](query-performance-evidence/attempt424/interrupted-main.csv).
+An unrelated build began during startup. The next process was
+blocked before launch. All 83 responses matched. There is no pair.
+
+The following preflight stopped under a host capacity hold before
+any JVM launch. It produced no timed samples.
+
+**Method.** For the uninstrumented application, repeat the shared v3
+S0 field projection across all 64 persisted JAR graphs per request.
+Pin M, V, P and H as above. Run six orders MVPH, HPVM, VHPM, MPHV,
+PHMV and VMHP. Each of the 24 fresh JDK 17 G1 JVMs used a fixed
+4 GiB heap. Make one first request and two serial warmups before
+four clients each issue 20 requests. Use the full HTTP response as
+the request boundary. Batch wall time includes validation between
+requests. Compute throughput per batch as 80 divided by that time in
+seconds. This workload does not measure saturation. Use nearest ranks
+40 and 76 of 80 per JVM, then average the six equally weighted blocks.
+Report descriptive paired 95% t intervals with five degrees of freedom.
+Check each block separately for user plus system CPU and for peak RSS
+from wait4, each limited to +5%. P measures the incremental effect.
+Retain every observation and every breach against each control.
+
+**Results.** All 24 processes exited successfully. Each batch reached
+four overlapping requests. All 1,992 complete HTTP responses matched
+the five-family typed oracle and the expected bytes for 64 graphs.
+The final column counts limit breaches separately against M, V and P.
+
+[Sources](query-performance-evidence/attempt424/sources.csv) ·
+[Processes](query-performance-evidence/attempt424/processes.csv) ·
+[Requests](query-performance-evidence/attempt424/requests.csv) ·
+[Paired deltas](query-performance-evidence/attempt424/paired.csv) ·
+[Summary](query-performance-evidence/attempt424/summary.csv) ·
+[Throughput](query-performance-evidence/attempt424/throughput.csv) ·
+[Tail](query-performance-evidence/attempt424/tail.csv) ·
+[CPU windows](query-performance-evidence/attempt424/windows.csv)
+
+| Metric | Main | Stable | P | H | H minus main | H minus stable | H minus P | Misses M/V/P |
+|:---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Query p50 ms | 27.426 | 28.361 | 23.013 | 22.470 | -4.956 | -5.891 | -0.543 | — |
+| Query p95 ms | 38.107 | 39.441 | 37.628 | 36.651 | -1.456 | -2.790 | -0.976 | — |
+| Mean batch maximum ms | 56.825 | 50.019 | 58.522 | 48.450 | -8.375 | -1.569 | -10.072 | — |
+| Batch wall ms | 621.652 | 627.415 | 547.694 | 515.420 | -106.232 | -111.995 | -32.274 | — |
+| Requests/s | 129.483 | 131.107 | 148.530 | 157.924 | +28.441 | +26.817 | +9.394 | — |
+| Batch CPU ms | 3,691.436 | 3,569.973 | 3,319.710 | 3,224.079 | -467.356 | -345.894 | -95.631 | 0/0/2 |
+| Peak RSS MiB | 4,064.203 | 4,018.708 | 4,052.078 | 4,047.495 | -16.708 | +28.786 | -4.583 | 2/2/3 |
+| Process CPU ms | 18,914.945 | 18,503.612 | 18,645.544 | 18,197.391 | -717.554 | -306.221 | -448.153 | 0/0/0 |
+| Ready ms | 7,578.168 | 7,537.097 | 7,576.592 | 7,486.293 | -91.875 | -50.804 | -90.299 | — |
+| Ready CPU ms | 8,873.856 | 8,700.834 | 8,928.601 | 8,644.690 | -229.166 | -56.145 | -283.911 | 1/0/1 |
+| First response ms | 2,687.081 | 2,710.911 | 2,559.320 | 2,598.602 | -88.479 | -112.309 | +39.282 | — |
+| First CPU ms | 5,892.774 | 5,734.599 | 5,892.168 | 5,888.158 | -4.616 | +153.559 | -4.011 | 2/3/2 |
+| Launch through first ms | 10,265.892 | 10,248.602 | 10,136.610 | 10,085.492 | -180.400 | -163.110 | -51.117 | — |
+| CPU through first ms | 14,767.324 | 14,436.293 | 14,821.095 | 14,533.144 | -234.180 | +96.851 | -287.951 | 1/1/1 |
+| Warmup CPU ms | 187.098 | 239.092 | 193.759 | 177.485 | -9.613 | -61.607 | -16.274 | 3/1/2 |
+
+| Paired H delta, ms | Main | Stable | P |
+|:---|---:|---:|---:|
+| Query p50 | -11.627 to +1.715 (1/6 higher) | -15.053 to +3.271 (2/6 higher) | -7.713 to +6.627 (3/6 higher) |
+| Query p95 | -15.188 to +12.276 (3/6 higher) | -18.335 to +12.755 (3/6 higher) | -14.490 to +12.537 (3/6 higher) |
+| Batch CPU | -723.191 to -211.522 (0/6 higher) | -1023.259 to +331.471 (2/6 higher) | -554.195 to +362.933 (2/6 higher) |
+| Warmup CPU | -48.739 to +29.513 (3/6 higher) | -193.463 to +70.249 (1/6 higher) | -87.481 to +54.932 (3/6 higher) |
+
+Include every request at or above its process p95, including ties.
+Each request may meet several of these conditions.
+
+| Arm | Tail requests | First per client | First two per client | Started in first 100 ms | Overlapped another tail request |
+|:---|---:|---:|---:|---:|---:|
+| M | 30 | 24 | 26 | 27 | 25 |
+| V | 30 | 22 | 27 | 28 | 26 |
+| P | 30 | 24 | 27 | 27 | 24 |
+| H | 30 | 17 | 28 | 30 | 27 |
+
+The thread windows use external samples at about 2 ms intervals.
+Estimate CPU by prorating each observed increment over its overlap
+with the window. The lower and upper estimates exclude or include
+whole boundary increments. Thread names group work and cannot identify
+the cause of a slow request. Residuals compare process CPU with sampled
+thread CPU for complete phases. The first 100 ms of the pressure
+batch and the remaining subwindow have no separate process counters.
+
+**Environment.** The real64 fixture has 16 shards each of Android,
+Tika, Hive and Kotlin compiler JARs. Verify all 1,472 shared graph
+files before each process. After 30 quiet checks three seconds apart,
+the [admission log](query-performance-evidence/attempt424/admission.csv)
+records two delays before launch. Slot 7 (zero-based) waited
+8.48 s for background work. Slot 14 waited 11.47 s for a fresh
+capacity check. Both repeated the full input read before starting.
+In 27 host samples that included a server PID, covering all 24
+processes, the busiest other process reached 57% of one core.
+Sampling at roughly ten-second intervals can miss short overlaps.
+
+**Interpretation.** Separate the first request after launch from
+each client's first request after the serial warmups. The former
+took 39.282 ms longer on H than P on average. Launch through that
+response was 51.117 ms faster. For the latter, H's four-client
+mean was lower than P's in every block. This observation and
+the grouping below are exploratory.
+
+| Mean request latency in pressure, ms | M | V | P | H |
+|:---|---:|---:|---:|---:|
+| First per client | 54.814 | 47.970 | 57.051 | 44.128 |
+| Second per client | 33.414 | 36.592 | 32.754 | 36.053 |
+| Third through twentieth | 27.429 | 28.140 | 22.958 | 22.127 |
+
+In VHPM, MPHV and VMHP the second requests averaged 22.076,
+0.976 and 24.823 ms longer on H than P. These were also the three
+blocks with higher p95. In each, estimated query worker CPU was
+already higher during [serial warmup](query-performance-evidence/attempt424/warmup.csv),
+including under both boundary estimates. That phase precedes the
+transition to shared decoding. The other three showed the reverse.
+In the [first 100 ms](query-performance-evidence/attempt424/first100.csv)
+of VMHP, GC threads used an estimated 324.8 ms of CPU on H and
+88.8 on P. In VHPM those values were 14.7 and 118.8 ms. Neither
+GC CPU nor the decoder transfer count explains both slowdowns.
+The paired p50 and p95 intervals all include zero.
+
+**Decision.** Keep the reduction in transfers and decoding, with
+the additional 118 retained views in the probe. Batch CPU was
+lower than M's in all six blocks. H used less CPU over the process
+lifetime than P in five. The p95 question remained open. Individual blocks flagged
+20 CPU and seven peak RSS differences above 5% (9/42 against M,
+7/42 against V and 11/42 against P). In VMHP peak RSS rose from
+3,997.906 to 4,338.469 MiB against P (+340.563 MiB, +8.52%).
+Batch CPU was more than 5% above P in VHPM and VMHP. Across the
+six blocks, all seven resource means per control met the 5% limit
+in this diagnostic. Keep every sample. The project rule is in
+[the benchmark comparator](../benchmark/src/local_query/baselines/metrics.rs).
+The separate formal run follows below.
+
+**Formal projection on H.** The measured commit was
+`8bfe0b7a61911700e85e22681746b1fb2891b1ec`, with M and V as
+above. An interrupted series retained 1,512 verified responses
+separately. The complete local series followed the
+[three schedules](../benchmark/field-evolution/README.md#supplemental-measurements)
+on 64 real JAR graphs with 120 fresh 4 GiB G1 JVMs. All 5,040
+complete responses matched. Keep the local samples and the
+192 comparisons in the private report for 8bfe0b7a.
+
+| Shared v3, ms | M | V | H | H − M | H − V |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Startup to ready | 7,582.089 | 7,499.205 | 7,443.972 | −138.117 | −55.233 |
+| Four clients p50 | 24.837 | 23.482 | 22.125 | −2.711 | −1.357 |
+| Four clients p95 | 35.097 | 31.869 | 41.371 | +6.274 | +9.502 |
+| One client p50 | 20.891 | 19.225 | 14.166 | −6.725 | −5.059 |
+| One client p95 | 26.820 | 24.748 | 20.898 | −5.923 | −3.851 |
+
+The six paired concurrent p95 differences had sample SD 11.313 ms
+against M and 8.501 ms against V. The descriptive 95% intervals
+were [−5.598, +18.146] and [+0.581, +18.423] ms respectively.
+All 30 H requests at or above their batch's p95 occurred in the
+first two requests per client. This observation motivates inspection
+of the transition to concurrent reads. It does not identify a cause.
+
+On native v4 the four-client p50/p95 was 22.124/29.559 ms on H
+against 28.167/30.923 on M (−6.043/−1.364 ms). V rejects v4.
+On the same H binary, S0, S1 and S2 four-client p50/p95 were
+21.481/29.772, 22.287/33.059 and 21.821/34.969 ms respectively.
+All peak RSS means and all shared v3 and native v4 CPU means met
+the 5% cap. Three field CPU comparisons exceeded it. In the isolated
+service process, readiness used 2,392.519 ms in S0, 2,537.457 in S1
+(+144.938 ms, +6.06%) and 2,553.794 in S2 (+161.276 ms, +6.74%).
+Pressure warmup used 197.541 ms in S0 and 211.125 in S1 (+13.584 ms,
++6.88%, paired SD 92.895 ms). No performance sign-off.
+
+### Attempt425 — isolate compressed adjacency readers (2027-01-01)
+
+**Finding.** During the shared v3 investigation on 8bfe0b7a, four
+recordings of the 64-graph workload showed deoptimizations in
+`LazyIntIterators.unwrap` on the mapped outgoing path during the
+first two requests per client. All 332 responses matched. These
+recordings locate a path and provide no latency verdict. Inspecting
+it exposed an independent correctness problem. BVGraph caches the
+last node, degree and input position. Another reader can overwrite
+them between a degree lookup and traversal. Both eager and mapped
+tests threw array bounds exceptions on the parent.
+
+**Candidate.** Apply webgraph patch
+`c7ac6e655b8874718b44e747cb76c4adddae3c47a6640a2b614d49cf03ccf462`
+to the parent. Commit 043025e44 separately adds a field test and
+documentation only. Share compressed data, give each traversal its
+own read position, and isolate forward label lookups on reverse
+walks. Mapped traversal consumes successors on demand. Reader
+allocation per traversal may have a cost.
+
+**Correctness and decision.** Four workers checked the complete
+ordered incoming and outgoing edges of different vertices. Both
+regressions passed. The module ran 670 applicable tests with one
+Linux-only skip and covered 9,611 of 9,611 lines. Detekt passed.
+The subsequent 32 focused tests include shared-sequence iteration
+in both modes and successive optional fields across five families.
+All 102 full responses on 64 graphs matched the independent values
+and parent bytes across shared v3, S0/S1/S2 and both change controls.
+Keep the correctness fix. Fresh p50/p95, end-to-end, CPU and peak
+RSS comparisons for this revision remain open, including production
+workloads and build through save. The parent results cover only H.
+
+**Follow-up on 2ae64b1529d562324780a14f508186ef3b317c06.**
+The shared v3 JVM recordings showed no deoptimization in the old
+outgoing array unwrap in any of four processes. All 332 responses
+matched. Point reads still had deoptimizations at the onset of
+concurrency. No latency conclusion comes from the recordings.
+An earlier preflight had incorrectly compared v4 and v3 oracle
+digests. It stopped before launching any service. Check the two
+digests separately and match all 64 graph IDs and v3 results.
+
+**Fresh formal field projection.** Same 64 real graphs per request
+and [measurement protocol](../benchmark/field-evolution/README.md#supplemental-measurements)
+as above. M was main `a71c28e7f0e74cc82f5bf5877b74b685c42c875f`.
+V was the most recently published stable release v2.19.0,
+`70f908cf6acf4b80ce74d038cecba07f119a544b`. H was 2ae64b152.
+The local run used 120 fresh JDK 17 G1 JVMs at 4 GiB. All 5,040
+responses matched. Five deferrals happened before starting a JVM.
+Keep all observations, including background activity. The full
+suite passed 671 tests, with one Linux-only skip and 9,611 of
+9,611 lines covered. All 153 control responses matched.
+
+| Shared v3, ms | M | V | H | H − M ± paired SD | H − V ± paired SD |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Startup to ready | 7,440.69 | 7,439.86 | 7,377.72 | −62.97 ± 236.65 | −62.13 ± 228.40 |
+| Four clients p50 | 28.19 | 23.47 | 19.43 | −8.76 ± 5.97 | −4.04 ± 1.90 |
+| Four clients p95 | 39.58 | 34.79 | 32.28 | −7.30 ± 6.64 | −2.51 ± 6.88 |
+| One client p50 | 18.56 | 18.28 | 13.29 | −5.28 ± 0.84 | −4.99 ± 0.97 |
+| One client p95 | 24.64 | 25.45 | 19.45 | −5.19 ± 2.18 | −6.00 ± 3.04 |
+
+Concurrent p95 paired 95% intervals were [−14.26, −0.33] against
+M and [−9.73, +4.72] against V. Native v4 p50/p95 was 19.15/30.15
+ms versus M's 26.86/30.59 (−7.71/−0.44 ms). The two p95 deltas
+ranged from −7.39 to +6.50 ms. V rejects v4. All 34 shared v3
+and 17 native v4 resource mean comparisons met their limits.
+
+Four-client p50/p95 was 20.55/27.25 ms for S0, 20.12/27.80 for
+S1 and 20.36/27.73 for S2. The S1 and S2 p95 increases against
+S0 were 0.55 and 0.48 ms, paired SD 3.49 and 2.17. Single-client
+p50/p95 was 14.65/19.48, 14.16/18.69 and 13.75/18.22 ms.
+Eight of 51 field resource comparisons exceeded 5%, all CPU.
+The table lists every such mean and its paired sample SD over
+six blocks. The private report for 2ae64b15 retains all samples.
+
+| Process and CPU boundary, ms | Reference | Other state | Change ± SD | Change |
+| --- | ---: | ---: | ---: | ---: |
+| Startup to ready | S0 2,363.60 | S1 2,483.33 | +119.73 ± 87.44 | +5.07% |
+| Startup to ready | S0 2,363.60 | S2 2,485.68 | +122.08 ± 44.15 | +5.17% |
+| Pressure to ready | S0 2,378.15 | S1 2,510.95 | +132.80 ± 53.94 | +5.58% |
+| Isolated to ready | S0 2,353.00 | S1 2,483.04 | +130.04 ± 51.12 | +5.53% |
+| Pressure warmup | S0 158.07 | S1 188.11 | +30.04 ± 45.28 | +19.01% |
+| Pressure warmup | S0 158.07 | S2 178.23 | +20.16 ± 16.34 | +12.75% |
+| Isolated warmup | S0 179.12 | S2 213.26 | +34.13 ± 51.73 | +19.06% |
+| Isolated warmup | S1 181.75 | S2 213.26 | +31.51 ± 64.92 | +17.34% |
+
+### Attempt426 — read offset blocks directly during field validation (2027-01-01)
+
+**Hypothesis.** The 64 marked graphs contain 19,438,163 offset
+slots. On JDK 17, each heap-buffer read through the file channel
+copies the data from a temporary direct buffer. Remove the extra
+155,505,304 bytes of payload copies in the serial validation path.
+Keep every check before mapping the original descriptor. Lend one
+64 KiB direct buffer across all graphs. Concurrent or nested reads
+use private heap buffers. The candidate is 2ae64b152 plus patch
+`72320c2dfcca7e8e2001ecbd790c985317aedb7c2ce4148206a6278ea78be8ab`.
+
+**Correctness.** 37 focused tests and 673 applicable webgraph tests
+passed. One Linux-only skip on macOS. Detekt passed and Kover
+covered 9,615 of 9,615 lines. Tests exercise empty, exact and short
+blocks, interruption and reuse, concurrent and nested reads, file
+replacement, length changes and late invalid slots. The 102 complete
+64-graph responses matched the independent oracle and parent bytes,
+including changed metadata controls.
+
+**Startup screen.** Candidate only, on all 64 graphs, same real
+inputs as Attempt425. Six permutations of S0/S1/S2, one new 4 GiB
+JDK 17 G1 process per state in each block. Both extended states
+open the same files. No requests during this startup measurement.
+Compare equal-weight means and paired sample SD. The control
+revisions above cannot read the marked files. No historical timings
+or cross-session pairs enter the screen.
+
+| Metric | S0 | S1 | S2 | S1 − S0 ± SD | S2 − S0 ± SD |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ready ms | 919.89 | 959.90 | 957.70 | +40.00 ± 7.83 | +37.81 ± 10.60 |
+| Ready CPU ms | 2,351.75 | 2,435.46 | 2,447.38 | +83.71 ± 90.65 | +95.63 ± 50.33 |
+| Lifetime CPU ms | 2,607.50 | 2,696.56 | 2,699.38 | +89.06 ± 92.25 | +91.88 ± 59.94 |
+| Peak RSS MiB | 765.16 | 770.58 | 770.13 | +5.41 ± 10.24 | +4.96 ± 7.56 |
+
+**Decision.** Keep the eliminated copy. Startup CPU mean increases
+through readiness were 3.56% and 4.07%, with paired 95% intervals
+for the absolute differences [−11.42, +178.84] and [+42.82, +148.45]
+ms. Peak RSS rose 0.71% and 0.65%. This screen cannot establish
+a causal latency change or clear the prior misses. Formal service
+readiness, warmup CPU, query latency, end-to-end, production
+workloads and build through save remain open.
+
+**Follow-up on b4883ce0aa7fd08c7ccd407705c95f0a90f07b01.**
+The fresh 64-graph field projection used the same six permutations,
+both native orders, measurement boundaries and 4 GiB G1 setup as
+Attempt425. M was main a71c28e7f0e74cc82f5bf5877b74b685c42c875f.
+V was the most recently published stable release v2.19.0,
+70f908cf6acf4b80ce74d038cecba07f119a544b. V cannot read v4.
+All 153 controls and all 5,040 responses across 120 JVMs matched.
+Two launches waited for resource availability. No discarded requests.
+The CI cache lock test failed on the first attempt and passed on
+the same commit. The hosted gate passed. CI timing has no local
+acceptance standing.
+
+| Shared v3, ms | M | V | H | H − M ± paired SD | H − V ± paired SD |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ready | 7,285.55 | 7,420.95 | 7,315.99 | +30.44 ± 147.14 | −104.96 ± 62.11 |
+| Through first before pressure | 9,822.01 | 9,941.98 | 9,898.09 | +76.09 ± 339.18 | −43.89 ± 55.82 |
+| Four clients p50 | 23.16 | 23.04 | 18.09 | −5.06 ± 1.03 | −4.94 ± 0.57 |
+| Four clients p95 | 30.85 | 30.70 | 33.36 | +2.51 ± 6.69 | +2.66 ± 7.86 |
+| One client p50 | 18.46 | 17.63 | 13.35 | −5.12 ± 0.33 | −4.28 ± 0.51 |
+| One client p95 | 24.19 | 22.74 | 18.78 | −5.42 ± 1.54 | −3.96 ± 1.77 |
+
+Paired 95% intervals on concurrent p95 were [−4.51, +9.53] ms
+against M and [−5.59, +10.91] against V. Native v4 concurrent
+p50/p95 was 27.00/29.91 ms on M and 20.21/26.09 on H. Concurrent
+p95 was 29.54, 27.97 and 27.72 ms on S0, S1 and S2. The corresponding
+isolated p95 values were 18.22, 18.62 and 18.85 ms.
+
+On plain, ignored and projected fields, the CPU means at startup
+readiness were 2,328.59, 2,307.59 and 2,327.86 ms. Startup RSS
+was 763.60, 767.50 and 766.98 MiB. Every readiness CPU and peak
+RSS comparison met its cap. The largest readiness increase was
+110.05 ms (+4.92%) on isolated S2 against S0. Readiness wall time
+was 934.23, 969.49 and 968.85 ms. Retain the direct block.
+Three of 102 resource comparisons missed, all CPU during the
+two serial warmups. Keep all samples. Production queries,
+mixed traffic and construction through save remain open.
+
+| Warmup CPU, ms | Reference | Compared | Difference | Paired 95% interval or observed range |
+| --- | ---: | ---: | ---: | ---: |
+| Shared v3 before isolated | M 197.09 | H 215.69 | +18.59 (+9.43%) | [−107.10, +144.29] |
+| Native v4 before pressure | M 162.69 | H 195.60 | +32.91 (+20.23%) | −14.23 to +80.04 |
+| Fields before pressure | S0 193.20 | S1 211.82 | +18.62 (+9.64%) | [−28.88, +66.11] |
+
+**Warmup attribution.** In a separate six-permutation HEAD diagnostic
+on the same 64 graphs, 18 JVMs served 1,494 verified responses.
+Sampled thread CPU during both warmup requests gave S1 − S0
++21.71 ms for C2, +1.08 for C1, −2.35 for query workers and +0.11 for
+GC. Total process CPU differed by +22.81 ms with paired SD 44.09 ms.
+Maximum sample gap was 3.34 ms rounded up. Maximum absolute residual
+was 10.57 ms. The estimates point to compilation as a contributor.
+They do not identify a particular method or replace the formal results.
+
+### Attempt427 — reuse the mapped CallSite tag (2027-01-01)
+
+**Diagnosis.** In a separate JFR diagnostic on b4883ce0a, use the
+six S0/S1/S2 permutations of the real 64-graph projection.
+Each of 18 fresh 4 GiB G1 JDK 17 processes served one full request,
+two serial warmups and four clients issuing 20 requests each.
+All 1,494 responses matched. Each JVM reported a deoptimization
+at the 17-way node tag switch (bytecode index 41) during the first
+request and another C2 compilation of readGraphNode overlapping
+warmup. Summed overlap across processes was 503.19 ms with a clock
+envelope below 0.014 ms per process. Overlap measures elapsed time
+inside a sampling window. It cannot establish compiler CPU or which
+specific tag triggered recompilation.
+
+**Hypothesis.** Mapped reads already check for a CallSite before
+opening its ordinal table. For this known tag, invoke the generated
+CallSite payload reader with the ID from the actual record and the
+cursor after the five-byte header. This avoids decoding the tag twice
+and sends fewer records through general dispatch. The same generated
+body still handles both eager and mapped reads. Keep every other tag
+and short header on the existing decoder. No format change.
+
+**Correctness.** On b4883ce0a, patch
+`1a5dd6f6afb1df97fb5af5a50580d7c0b15a93e7b53da33ca61ce52d221766e9`.
+All 53 schema tests passed and 13 generated files matched. The 58
+focused tests passed on both the control and candidate, including
+truncated headers, missing payload, delayed ordinal initialization and
+an offset referring to a different record ID. Detekt passed. The
+candidate passed 675 module tests with one Linux-only skip and
+9,618 of 9,618 covered lines. All 102 control responses matched
+the independent typed values and the original bytes on shared v3,
+S0/S1/S2 and both change controls. Another build was briefly visible
+during the untimed v3 check. No performance evidence came from it.
+
+**Decision.** Keep the use of the previously validated tag. In an
+independent 18-process recording with the same schedule, the general
+dispatch deoptimization and overlapping recompilation occurred in
+six processes. In twelve it was absent, meeting the prespecified
+mechanism check of at least nine. No C2 compilation of the CallSite
+payload reader or mapped readNodeAt overlapped the warmup window.
+All 1,494 responses matched. Within this diagnostic only, S0/S1/S2
+warmup CPU was 150.70/155.03/270.24 ms, including an estimated
+0.01/0.00/76.09 ms on GC threads. No timing comparisons across
+recordings. These counts cannot establish latency or resource
+recovery. Fresh interleaved query p50/p95, end-to-end, CPU, peak
+RSS and construction through usable save remain open.

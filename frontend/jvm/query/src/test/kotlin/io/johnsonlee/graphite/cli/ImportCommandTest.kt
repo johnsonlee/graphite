@@ -90,6 +90,30 @@ class ImportCommandTest {
     }
 
     @Test
+    fun `refuse to replace extensions before reading input`() {
+        val dir = Files.createTempDirectory("import-cmd-test")
+        try {
+            val ir = writeIr(dir)
+            val output = dir.resolve("graph")
+            assertRebuildRefused(output, false) { run(ir.toString(), "-o", output.toString()) }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `refuse to replace fields before reading input`() {
+        val dir = Files.createTempDirectory("import-cmd-test")
+        try {
+            val ir = writeIr(dir)
+            val output = dir.resolve("graph")
+            assertRebuildRefused(output, true) { run(ir.toString(), "-o", output.toString()) }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun `import saves a graph the store can load back`() {
         val dir = Files.createTempDirectory("import-cmd-test")
         try {
@@ -143,7 +167,17 @@ class ImportCommandTest {
         // The storage writer is still the producer of the files; the frontend is the source of what they hold.
         assertTrue(manifest.producer!!.startsWith("graphite-jvm "), manifest.producer)
         assertEquals(
-            listOf(GraphManifest.PRODUCER, GraphManifest.STORAGE_FORMAT, GraphManifest.IMPORT_HEADER), manifest.attributes.keys.toList())
+            listOf(
+                GraphManifest.PRODUCER,
+                GraphManifest.STORAGE_FORMAT,
+                "section.graph.nodedata",
+                "section.graph.metadata",
+                GraphManifest.IMPORT_HEADER
+            ),
+            manifest.attributes.keys.toList()
+        )
+        assertEquals("required 1", manifest.attributes["section.graph.nodedata"])
+        assertEquals("required 1", manifest.attributes["section.graph.metadata"])
         // Written out by hand: the header's portable fields, each as written.
         val expected =
             Header.newBuilder()
@@ -197,6 +231,27 @@ class ImportCommandTest {
             val (err, code) = run(dir.resolve("nope.graphite-ir").toString(), "-o", dir.resolve("graph").toString())
             assertEquals(1, code)
             assertTrue(err.contains("Input is not a file"), err)
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `import reports a damaged target manifest before reading IR and prints details only when verbose`() {
+        val dir = Files.createTempDirectory("import-cmd-test")
+        try {
+            val ir = writeIr(dir)
+            val output = Files.createDirectory(dir.resolve("graph"))
+            val manifest = Files.writeString(output.resolve("graph.manifest"), "truncated")
+            val (err, code) = run(ir.toString(), "-o", output.toString())
+            assertEquals(1, code)
+            assertTrue(err.trimEnd().lines().single().startsWith("Error: $manifest:"), err)
+            val (verbose, verboseCode) = run(ir.toString(), "-o", output.toString(), "-v")
+            assertEquals(1, verboseCode)
+            assertTrue(verbose.startsWith(err), verbose)
+            assertTrue("GraphIntegrityException" in verbose && "\tat " in verbose, verbose)
+            assertEquals("truncated", Files.readString(manifest))
+            assertEquals(listOf(manifest), Files.list(output).use { it.toList() })
         } finally {
             dir.toFile().deleteRecursively()
         }

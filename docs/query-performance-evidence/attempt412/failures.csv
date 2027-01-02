@@ -1,0 +1,3 @@
+attempt,stage,slot,arm,outcome,disposition
+412,triad,0,M,RSS observer file collision,invalid session retained separately without paired inference
+412,triad2,10,H,first CPU over both controls in zero-based block 3,no acceptance

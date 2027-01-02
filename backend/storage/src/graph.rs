@@ -376,6 +376,7 @@ pub struct Graph {
     completeness_source: Result<Option<crate::completeness::Bound>, String>,
     /// The inventory the writer sealed the graph with; `None` for a graph written before it.
     manifest: Option<crate::manifest::GraphManifest>,
+    fields: Option<Box<crate::fields::FieldSet>>,
 }
 
 /// One type a hierarchy walk reached: its name, its level, and the type it was reached from.
@@ -388,27 +389,79 @@ pub struct CompletenessIndex {
     methods_in_graph: std::collections::HashSet<String>,
 }
 
+impl crate::fields::GraphFields for Graph {
+    fn field_keys(&self) -> impl Iterator<Item = crate::fields::FieldKey> {
+        self.fields.iter().flat_map(|fields| fields.keys())
+    }
+
+    fn field(
+        &self,
+        key: crate::fields::FieldKey,
+    ) -> Result<Option<&dyn crate::fields::Field>, String> {
+        match &self.fields {
+            Some(fields) => fields.get(key, &self.nodedata, &self.node_offsets),
+            None => Ok(None),
+        }
+    }
+}
+
 impl Graph {
     /// Load a graph from its directory or from a `.graphite` container file.
     pub fn load(path: &Path) -> Result<Graph, GraphError> {
-        let dir = path.to_path_buf();
         let src = GraphSource::open(path)?;
+        Self::decode(&src, Self::check_source(&src)?)
+    }
+
+    /// Finish both decoding and content identification before the server
+    /// publishes this generation. As in the registry, failure to fingerprint
+    /// an otherwise valid directory leaves just that diagnostic unavailable.
+    pub fn load_with_fingerprint(path: &Path) -> Result<(Graph, Option<String>), GraphError> {
+        let src = GraphSource::open(path)?;
+        let manifest = Self::check_source(&src)?;
+        let decode = || Self::decode(&src, manifest);
+        let identify = || match &src {
+            GraphSource::Dir(dir) => crate::container::fingerprint_of(dir).ok(),
+            GraphSource::Container(c) => Some(c.fingerprint().unwrap_or_else(|| c.file_sha256())),
+        };
+        if src.is_container() || rayon::current_num_threads() == 1 {
+            return Ok((decode()?, identify()));
+        }
+        // Keep the decoder on its original thread. The two hash lanes use the
+        // existing pool and never hold the registry lock. Even an error joins
+        // both lanes before returning to the caller.
+        let mut fingerprint = None;
+        let graph = rayon::in_place_scope(|scope| {
+            scope.spawn(|_| fingerprint = identify());
+            decode()
+        })?;
+        Ok((graph, fingerprint))
+    }
+
+    fn check_source(
+        src: &GraphSource,
+    ) -> Result<Option<crate::manifest::GraphManifest>, GraphError> {
         // Before anything is decoded: a file the manifest lists at another size is not the
         // file that was saved, and decoding it would answer from the wrong bytes.
-        let manifest = crate::manifest::check_sizes(&src).map_err(GraphError::Integrity)?;
+        let manifest = crate::manifest::check_sizes(src).map_err(GraphError::Integrity)?;
         // Same-size damage needs every byte hashed: opt in where startup time allows it.
         if crate::manifest::verify_on_load() {
-            let failures = crate::manifest::verify(&src).map_err(GraphError::Integrity)?;
+            let failures = crate::manifest::verify(src).map_err(GraphError::Integrity)?;
             if !failures.is_empty() {
                 return Err(GraphError::Integrity(failures.join("; ")));
             }
         }
+        Ok(manifest)
+    }
+
+    fn decode(
+        src: &GraphSource,
+        manifest: Option<crate::manifest::GraphManifest>,
+    ) -> Result<Graph, GraphError> {
+        let dir = src.location().to_path_buf();
         let io = |(path, e)| GraphError::Io(path, e);
         // Parallel-ish: strings and bvgraph are the heavy ones.
-        let (strings, bv) = rayon::join(
-            || StringTable::load(&src),
-            || BvGraph::load(&src, "forward"),
-        );
+        let (strings, bv) =
+            rayon::join(|| StringTable::load(src), || BvGraph::load(src, "forward"));
         let strings = strings?;
         let bv = bv?;
 
@@ -416,15 +469,30 @@ impl Graph {
         if nodedata.len() < 8 {
             return Err(GraphError::BadHeader("graph.nodedata"));
         }
+        // Keep all existing random and sequential decoders inside the core,
+        // including reads reached indirectly through a derived index.
+        let (nodedata, fields) =
+            crate::fields::open(nodedata, manifest.as_ref()).map_err(GraphError::Integrity)?;
         let node_version = check_header(read_i32_at(&nodedata, 0), MAGIC_NODEDATA)
-            .ok_or(GraphError::BadHeader("graph.nodedata"))?;
+            .ok_or(GraphError::BadHeader("graph.nodedata"))?
+            & !crate::fields::MARKER;
         // A newer format holds a kind this reader does not know (`schema/node-records.txt`).
         if !(1..=crate::node::NEWEST_NODE_FORMAT).contains(&node_version) {
             return Err(GraphError::BadVersion(node_version, "graph.nodedata"));
         }
         let node_count = read_i32_at(&nodedata, 4).max(0) as usize;
 
-        let node_offsets = src.require("graph.nodeoffsets").map_err(io)?;
+        let (node_offsets, scan) = if fields.is_some() {
+            src.offsets_for_scan().map_err(io)?
+        } else {
+            (src.require("graph.nodeoffsets").map_err(io)?, None)
+        };
+        if node_offsets.len() < 8 {
+            return Err(GraphError::Integrity(format!(
+                "graph.nodeoffsets holds {} bytes, expected at least 8 for the header",
+                node_offsets.len()
+            )));
+        }
         check_header(read_i32_at(&node_offsets, 0), MAGIC_NODEOFFSETS)
             .ok_or(GraphError::BadHeader("graph.nodeoffsets"))?;
         let node_capacity = read_i32_at(&node_offsets, 4).max(0) as usize;
@@ -435,6 +503,12 @@ impl Graph {
             )));
         }
 
+        if let Some(fields) = &fields {
+            fields
+                .check_offsets(&nodedata, scan.as_deref().unwrap_or(&node_offsets))
+                .map_err(GraphError::Integrity)?;
+        }
+        drop(scan);
         let (type_index, type_order) =
             load_type_index(&src.require("graph.typeindex").map_err(io)?)?;
 
@@ -492,7 +566,7 @@ impl Graph {
             .flatten()
             .and_then(|b| <[u8; 32]>::try_from(&b[..]).ok());
         let call_site_index = crate::callsite_index::CallSiteStringIndex::load_from(
-            &src,
+            src,
             strings.len(),
             content_identity.as_ref(),
         )
@@ -516,8 +590,8 @@ impl Graph {
         // rewritten table, or copied under another graph with the same table and other node ids,
         // names a digest the directory no longer has, and is read as absent, as the ordinal
         // sidecar is. Its own trailing digest refuses a parsable bit flip.
-        let types_digest = crate::types::DeclaredTypes::bound_digest(&src)?;
-        let layout_digest = crate::types::DeclaredTypes::node_layout_binding(&src)?;
+        let types_digest = crate::types::DeclaredTypes::bound_digest(src)?;
+        let layout_digest = crate::types::DeclaredTypes::node_layout_binding(src)?;
         let declared_keys = match (types_digest, layout_digest) {
             (Some(types), Some(layout)) => src
                 .bytes("graph.declared-keys")
@@ -556,8 +630,9 @@ impl Graph {
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
             completeness: std::sync::OnceLock::new(),
-            completeness_source: crate::completeness::bind(&src),
+            completeness_source: crate::completeness::bind(src),
             manifest,
+            fields,
         };
         // A summary that is bound but does not describe these nodes (a partition count that is
         // not the tag's node count, a first id no node of the tag has) is refused, and the
@@ -573,19 +648,25 @@ impl Graph {
             let mut ids: Vec<NodeId> = graph.ids_by_tag(TAG_CALL_SITE_NODE).to_vec();
             ids.sort_unstable();
             let data = &graph.nodedata;
-            let mut call_sites = ids.iter().filter_map(|&id| {
-                let off = graph.node_offset(id)?;
-                let s = read_call_site_strings(data, off);
-                Some((
+            let call_sites = ids.iter().map(|&id| {
+                let s = graph
+                    .node_offset(id)
+                    .and_then(|off| read_call_site_scalar_strings(data, off))
+                    .ok_or_else(|| {
+                        crate::callsite_index::IndexError::Mismatch(format!(
+                            "invalid CallSite {id} in graph.nodedata"
+                        ))
+                    })?;
+                Ok((
                     id,
                     [s.caller_class, s.caller_name, s.callee_class, s.callee_name],
                 ))
             });
             let strings = &graph.strings;
-            let built = crate::callsite_index::CallSiteStringIndex::build(
+            let built = crate::callsite_index::CallSiteStringIndex::try_build(
                 strings.len(),
                 &|i| strings.get(i).to_string(),
-                &mut call_sites,
+                call_sites,
             )
             .map_err(|e| GraphError::CallSiteIndex(e.to_string()))?;
             graph.call_site_index = Some(built);
@@ -1174,6 +1255,10 @@ impl Graph {
             .as_ref()
             .map_or(0, |i| i.mapped_bytes());
         self.nodedata.len() as u64
+            + self
+                .fields
+                .as_ref()
+                .map_or(0, |fields| fields.mapped as u64)
             + self.node_offsets.len() as u64
             + index
             + self.call_site_ordinals.mapped_bytes()

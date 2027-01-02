@@ -1,5 +1,6 @@
 //! Offline replacement of an existing directory. Never expose a partially saved graph.
 use super::Stage;
+use graphite_storage::fields::GraphFields;
 use same_file::Handle;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -21,6 +22,7 @@ pub(crate) struct Snapshot {
     permissions: fs::Permissions,
     files: BTreeMap<PathBuf, (Handle, [u8; 32])>,
     metadata_directory: Option<Handle>,
+    has_fields: bool,
 }
 
 impl DirectoryPublication {
@@ -46,6 +48,28 @@ impl DirectoryPublication {
         }
         let snapshot = Snapshot::read(path)
             .map_err(|e| format!("refusing to replace {}: {e}", path.display()))?;
+        // A valid seal grants read access to an opaque section. Rebuilding
+        // cannot safely regenerate it or copy it onto a different graph.
+        if let Some(name) = snapshot
+            .files
+            .keys()
+            .filter_map(|p| p.to_str())
+            .find(|name| graphite_storage::manifest::is_extension_file(name))
+        {
+            return Err(format!(
+                "refusing to replace {}: rebuilding would discard {name}; choose a new output",
+                path.display()
+            ));
+        }
+        // A valid field declaration alone rules out a rebuild, even on
+        // platforms without shared directory locks. Keep the locked decode
+        // below for every candidate that could proceed to publication.
+        if snapshot.has_fields {
+            return Err(format!(
+                "refusing to replace {}: rebuilding would discard graph fields; choose a new output",
+                path.display()
+            ));
+        }
         snapshot
             .directory
             .as_file()
@@ -63,6 +87,9 @@ impl DirectoryPublication {
             // corrupt old graph must remain untouched even if that reader panics.
             std::panic::catch_unwind(|| {
                 let graph = graphite_storage::Graph::load(path).map_err(|e| e.to_string())?;
+                if graph.field_keys().next().is_some() {
+                    return Err("rebuilding would discard graph fields; choose a new output".into());
+                }
                 if let Some(error) = graph.declared_types_error() {
                     return Err(error.to_string());
                 }
@@ -144,11 +171,9 @@ impl Snapshot {
         let mut metadata_directory = None;
         // A sealed directory names its own files; an unparsable manifest names none, and the
         // load check below refuses the directory.
-        let sealed: Vec<String> = fs::read(path.join(graphite_storage::manifest::FILE_NAME))
+        let sealed = fs::read(path.join(graphite_storage::manifest::FILE_NAME))
             .ok()
-            .and_then(|bytes| graphite_storage::manifest::GraphManifest::parse(&bytes).ok())
-            .map(|m| m.entries.into_keys().collect())
-            .unwrap_or_default();
+            .and_then(|bytes| graphite_storage::manifest::GraphManifest::parse(&bytes).ok());
         for item in fs::read_dir(path)? {
             let item = item?;
             if item.file_name() == "META-INF" {
@@ -166,7 +191,11 @@ impl Snapshot {
             } else {
                 let name = item.file_name();
                 let name_text = name.to_str().unwrap_or("");
-                if !known_graph_file(name_text) && !sealed.iter().any(|n| n == name_text) {
+                if !known_graph_file(name_text)
+                    && !sealed
+                        .as_ref()
+                        .is_some_and(|m| m.entries.contains_key(name_text))
+                {
                     return Err(unrelated(&item.path()));
                 }
                 files.insert(PathBuf::from(name), fingerprint(&item.path())?);
@@ -181,6 +210,7 @@ impl Snapshot {
             permissions,
             files,
             metadata_directory,
+            has_fields: sealed.is_some_and(|m| m.has_fields()),
         })
     }
 
@@ -352,6 +382,28 @@ mod tests {
     }
 
     #[test]
+    fn rebuilding_does_not_own_an_opaque_extension_even_when_sealed() {
+        let root = tempfile::tempdir().unwrap();
+        let out = root.path().join("graph");
+        create(&out, "old");
+        let name = "graph.ext.vendor";
+        let extension = out.join(name);
+        fs::write(&extension, b"keep").unwrap();
+        // Matching the reserved prefix alone cannot authorize deletion.
+        assert!(DirectoryPublication::inspect(&out)
+            .unwrap_err()
+            .contains("unrelated"));
+        crate::build_output::seal_fixture_section(&out, name, 2);
+        assert_eq!(value(&out), "old");
+        assert!(DirectoryPublication::inspect(&out)
+            .unwrap_err()
+            .contains("rebuilding would discard graph.ext.vendor"));
+        fs::remove_file(out.join(graphite_storage::manifest::FILE_NAME)).unwrap();
+        assert!(DirectoryPublication::inspect(&out).is_err());
+        assert_eq!(fs::read(extension).unwrap(), b"keep");
+    }
+
+    #[test]
     fn unrelated_files_links_and_incomplete_graphs_are_never_authorized() {
         let root = tempfile::tempdir().unwrap();
         let out = root.path().join("graph");
@@ -414,12 +466,12 @@ mod tests {
             "{sealed}"
         );
         before.require_unchanged(&out).unwrap();
-        // A directory written before manifests reaches the reader, whose panic is contained.
+        // An unsealed legacy directory reaches the reader, which rejects the short header.
         fs::remove_file(out.join(graphite_storage::manifest::FILE_NAME)).unwrap();
         let before = Snapshot::read(&out).unwrap();
         let legacy = DirectoryPublication::inspect(&out).unwrap_err();
         assert!(
-            legacy.contains("could not be decoded") || legacy.contains("graph.nodeoffsets holds"),
+            legacy.contains("graph.nodeoffsets holds 1 bytes, expected at least 8 for the header"),
             "{legacy}"
         );
         before.require_unchanged(&out).unwrap();
