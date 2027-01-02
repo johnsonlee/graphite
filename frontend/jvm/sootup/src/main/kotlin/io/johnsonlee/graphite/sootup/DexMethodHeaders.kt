@@ -9,7 +9,7 @@ import org.jf.dexlib2.iface.MultiDexContainer
 import sootup.apk.frontend.Util.DexUtil
 import sootup.apk.frontend.dexpler.DexClassSource
 import sootup.apk.frontend.dexpler.DexMethod
-import sootup.apk.frontend.dexpler.DexResolver
+import sootup.apk.frontend.dexpler.selectedDefinition
 import sootup.core.frontend.BodySource
 import sootup.core.jimple.basic.NoPositionInformation
 import sootup.core.model.Body
@@ -29,9 +29,8 @@ import sootup.java.core.JavaSootMethod
  * its body, through the same interceptors, only when the body is asked for ([DexBodyLedger]).
  */
 internal fun DexClassSource.methodHeaders(): List<JavaSootMethod> {
-    // The definition the source itself was read from: the same cached wrapper and multidex selection.
-    val information = DexResolver.getInstance().initializeDexFile(sourcePath.toFile()).getClassInformation(classType)
-        ?: return emptyList()
+    // The source owns its mapped view. Looking up its new name in the raw DEX cache would miss it.
+    val information = selectedDefinition() ?: return emptyList()
     val factory = view.identifierFactory
     return information.classDefinition.methods.map { method ->
         val signature = factory.getMethodSignature(
