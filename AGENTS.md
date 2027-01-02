@@ -59,4 +59,4 @@ If no candidate meets these constraints, report the remaining regression and con
 
 ## Conventions
 
-Specific conventions (git workflow, naming, code style) are in [CONVENTIONS.md](CONVENTIONS.md).
+Naming and code style conventions are in [CONVENTIONS.md](CONVENTIONS.md).
