@@ -36,25 +36,39 @@ class ParallelRoundTripTest {
         val first = DataFlowEdge(NodeId(0), NodeId(1), DataFlowKind.ASSIGN)
         builder.addEdge(first).addEdge(first.copy(to = NodeId(2))).addEdge(first.copy(from = NodeId(2)))
         GraphStore.save(builder.build(), dir)
-        val graph = GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph
-        try {
-            val valid = graph.context.forwardLabels[0]
-            graph.context.forwardLabels[0] = 0xff.toByte()
-            for (edges in listOf(graph.outgoing(first.from), graph.incoming(first.to))) {
-                val cursor = edges.iterator()
-                assertFailsWith<IllegalArgumentException> { cursor.next() }
-                checkFailed(cursor)
-                val lookahead = edges.iterator()
-                assertFailsWith<IllegalArgumentException> { lookahead.hasNext() }
-                checkFailed(lookahead)
-                graph.context.forwardLabels[0] = valid
-                assertEquals(first, edges.iterator().next())
-                checkFailed(cursor)
-                graph.context.forwardLabels[0] = 0xff.toByte()
+        for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
+            val graph = GraphStore.load(dir, mode)
+            try {
+                // Inject only after validation, without exposing mutable storage to callers.
+                val labels = when (graph) {
+                    is MappedWebGraphBackedGraph -> graph.context.forwardLabels
+                    is WebGraphBackedGraph -> graph.edgeStorage("forwardLabels") as ByteArray
+                    else -> error("Unexpected reader for $mode")
+                }
+                checkCorruptPrimary(graph.outgoing(first.from), labels, first)
+                checkCorruptPrimary(graph.incoming(first.to), labels, first)
+            } finally {
+                (graph as? AutoCloseable)?.close()
             }
-        } finally {
-            graph.close()
         }
+    }
+
+    private fun WebGraphBackedGraph.edgeStorage(name: String): Any =
+        javaClass.getDeclaredField(name).apply { isAccessible = true }.get(this)
+
+    private fun checkCorruptPrimary(edges: Sequence<Edge>, labels: ByteArray, first: Edge) {
+        val valid = labels[0]
+        labels[0] = 0xff.toByte()
+        val cursor = edges.iterator()
+        assertFailsWith<IllegalArgumentException> { cursor.next() }
+        checkFailed(cursor)
+        val lookahead = edges.iterator()
+        assertFailsWith<IllegalArgumentException> { lookahead.hasNext() }
+        checkFailed(lookahead)
+        labels[0] = valid
+        assertEquals(first, edges.iterator().next())
+        checkFailed(cursor)
+        checkFailed(lookahead)
     }
 
     @Test
@@ -118,26 +132,35 @@ class ParallelRoundTripTest {
         val builder = DefaultGraph.Builder()
         for (id in 0..1) builder.addNode(IntConstant(NodeId(id), id))
         GraphStore.save(builder.addEdge(edge).build(), dir)
-        val graph = GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph
-        try {
-            // Inject after loading so this exercises lazy iteration independently of file validation.
-            graph.context.parallel.add(0, 0xff, null)
-            for (edges in listOf(graph.outgoing(edge.from), graph.incoming(edge.to))) {
-                assertEquals(listOf(edge), edges.take(1).toList())
-                val cursor = edges.iterator()
-                assertEquals(edge, cursor.next())
-                val failure = assertFailsWith<IllegalArgumentException> { cursor.next() }
-                assertEquals("Unknown edge family: 7", failure.message)
-                checkFailed(cursor)
-                val fresh = edges.iterator()
-                assertEquals(edge, fresh.next())
-                assertFailsWith<IllegalArgumentException> { fresh.hasNext() }
-                checkFailed(fresh)
-                assertEquals(edge, edges.first())
+        for (mode in listOf(GraphStore.LoadMode.EAGER, GraphStore.LoadMode.MAPPED)) {
+            val graph = GraphStore.load(dir, mode)
+            try {
+                val parallel = when (graph) {
+                    is MappedWebGraphBackedGraph -> graph.context.parallel
+                    is WebGraphBackedGraph -> graph.edgeStorage("parallel") as ParallelEdges
+                    else -> error("Unexpected reader for $mode")
+                }
+                parallel.add(0, 0xff, null)
+                checkCorruptParallel(graph.outgoing(edge.from), edge)
+                checkCorruptParallel(graph.incoming(edge.to), edge)
+            } finally {
+                (graph as? AutoCloseable)?.close()
             }
-        } finally {
-            graph.close()
         }
+    }
+
+    private fun checkCorruptParallel(edges: Sequence<Edge>, edge: Edge) {
+        assertEquals(listOf(edge), edges.take(1).toList())
+        val cursor = edges.iterator()
+        assertEquals(edge, cursor.next())
+        val failure = assertFailsWith<IllegalArgumentException> { cursor.next() }
+        assertEquals("Unknown edge family: 7", failure.message)
+        checkFailed(cursor)
+        val fresh = edges.iterator()
+        assertEquals(edge, fresh.next())
+        assertFailsWith<IllegalArgumentException> { fresh.hasNext() }
+        checkFailed(fresh)
+        assertEquals(edge, edges.first())
     }
 
     @Test

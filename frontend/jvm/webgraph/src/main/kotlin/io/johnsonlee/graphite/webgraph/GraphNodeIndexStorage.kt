@@ -8,6 +8,7 @@ import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFileAttributeView
 
 /**
  * Ensure the `graph.nodeindex` file exists for the given graph directory. If it doesn't exist, scans `graph.nodedata` to build it. This
@@ -27,7 +28,9 @@ internal fun buildGraphNodeIndex(nodeDataPath: Path, nodeIndexPath: Path, string
         val version = NodeSerializer.readHeader(input, NodeSerializer.MAGIC_NODEDATA, fields != null)
         val count = input.readInt()
         // Publish only a complete index. In particular a truncated final record must not consume the first field.
-        val staging = Files.createTempFile(nodeIndexPath.toAbsolutePath().parent, "graph.nodeindex", ".tmp")
+        // Keep the incomplete index inside a private directory while normal file creation applies the umask.
+        val stage = Files.createTempDirectory(nodeIndexPath.toAbsolutePath().parent, ".nodeindex-")
+        val staging = stage.resolve(NODE_INDEX_FILE)
         try {
             DataOutputStream(BufferedOutputStream(Files.newOutputStream(staging))).use { output ->
                 NodeSerializer.writeHeader(output, NodeSerializer.MAGIC_NODEINDEX)
@@ -40,9 +43,15 @@ internal fun buildGraphNodeIndex(nodeDataPath: Path, nodeIndexPath: Path, string
                     output.writeLong(offset)
                 }
             }
+            val source = Files.getFileAttributeView(nodeDataPath, PosixFileAttributeView::class.java)
+            if (source != null) {
+                val allowed = Files.getPosixFilePermissions(staging) intersect source.readAttributes().permissions()
+                Files.setPosixFilePermissions(staging, allowed)
+            }
             Files.move(staging, nodeIndexPath, StandardCopyOption.ATOMIC_MOVE)
         } finally {
             Files.deleteIfExists(staging)
+            Files.deleteIfExists(stage)
         }
     }
 }

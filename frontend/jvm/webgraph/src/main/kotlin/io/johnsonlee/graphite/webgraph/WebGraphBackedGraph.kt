@@ -91,11 +91,16 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
         val succs = reader.successorArray(nodeIdx)
         val outdeg = reader.outdegree(nodeIdx)
         val labelStart = cumulativeOutdeg[nodeIdx]
-        return (0 until outdeg).asSequence().flatMap { i ->
-            val to = succs[i]
-            val label = forwardLabels[labelStart + i].toInt() and BYTE_MASK
-            val comparison = comparisonForEdge(label, nodeIdx, to, nodeDataVersion, comparisonLookup)
-            parallel.expand(labelStart + i, NodeSerializer.decodeEdge(label, NodeId(nodeIdx), NodeId(to), comparison, nodeDataVersion))
+        // A failed decode must terminate this iterator, even if the caller retries next().
+        return sequence {
+            for (i in 0 until outdeg) {
+                val to = succs[i]
+                val index = labelStart + i
+                val label = forwardLabels[index].toInt() and BYTE_MASK
+                val comparison = comparisonForEdge(label, nodeIdx, to, nodeDataVersion, comparisonLookup)
+                val primary = NodeSerializer.decodeEdge(label, id, NodeId(to), comparison, nodeDataVersion)
+                yieldAll(parallel.expand(index, primary))
+            }
         }
     }
 
