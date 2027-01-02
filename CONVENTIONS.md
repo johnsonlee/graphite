@@ -47,6 +47,17 @@
 - Existing historical reports and experiment records remain historical evidence with their original limitations. A report-only hosted timing improvement is not formal performance acceptance.
 - See `benchmark/README.md` for the fixed workload, measurement protocol and execution commands.
 
+### Pull request review
+
+Before recommending or merging any PR, answer the five questions in the
+[PR template](.github/pull_request_template.md) together, including for existing
+PRs and submissions that bypass the template. Check the claimed outcome, existing
+behavior, operation coverage, comparability and user impact against the actual
+diff and evidence. Explain exclusions. Link existing results instead of copying
+tables. Recheck the head, base, required checks and unresolved reviews at merge
+time. Hold the change for a real regression, a failed requirement or missing
+evidence needed to decide. A completed template alone proves none of these.
+
 ### Local benchmark baselines
 
 1. Pin the upstream `main` tip and the previous stable release. Keep each PR's `HEAD` results separate. For formal measurements, if the PR head lacks the pinned tip, merge it into a temporary local copy of the branch before measuring. Record the original head and the tested merge SHA. Use the same candidate for both comparisons.
