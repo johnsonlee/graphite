@@ -37,6 +37,7 @@ fn a_separate_output_value_cannot_consume_another_option() {
             ["-o", "-h"],
             ["-o", "--version"],
             ["-o", "--android-sdk"],
+            ["-o", "--mapping"],
             ["-o", "--fold-strict"],
             ["-o", "-v"],
             ["--output=", "--help"],

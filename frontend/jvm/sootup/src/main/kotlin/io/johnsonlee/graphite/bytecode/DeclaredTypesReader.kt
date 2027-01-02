@@ -27,7 +27,9 @@ internal data class ClassDeclarations(
     val enclosingMethod: MemberTypeKey?,
     val isEnum: Boolean,
     val enclosingInstance: Boolean? = null,
-    val hasInnerClassMetadata: Boolean = false
+    val hasInnerClassMetadata: Boolean = false,
+    /** DEX Signature annotations contain raw class names, even when the erased descriptors have been remapped. */
+    val signatureClassName: ((String) -> String)? = null
 ) {
     companion object {
         /** Keep malformed-class rejection at parse time without retaining snapshots. */
@@ -150,7 +152,7 @@ internal class DeclaredTypesReader(private val declarations: Map<String, ClassDe
             mode: MemberParseMode
         ) {
             declaration.fields.forEach { field ->
-                val generic = retryUndeclared(mode) { parseField(field, scope, environment, it) }
+                val generic = retryUndeclared(mode) { parseField(declaration, field, scope, environment, it) }
                 fields[MemberTypeKey(declaration.name, field.name, field.descriptor)] = generic
                     ?: Parser(field.descriptor, scope, emptyMap()).completeType()
             }
@@ -198,7 +200,7 @@ internal class DeclaredTypesReader(private val declarations: Map<String, ClassDe
         }
         val signature = declaration.signature ?: return ParsedClassTypes(raw())
         val checkpoint = types.size
-        val parser = Parser(signature, scope, env, allowUnresolvedVariables)
+        val parser = Parser(signature, scope, env, allowUnresolvedVariables, declaration.signatureClassName)
         val parameters = try {
             optional(signature, checkpoint) { parser.formals() }
         } catch (_: UndeclaredTypeVariableException) {
@@ -236,12 +238,13 @@ internal class DeclaredTypesReader(private val declarations: Map<String, ClassDe
     }
 
     private fun parseField(
+        declaration: ClassDeclarations,
         field: MemberDeclaration,
         scope: String,
         env: Map<String, String>,
         allowUnresolvedVariables: Boolean
     ): Int? = optional(field.signature) {
-        Parser(it, scope, env, allowUnresolvedVariables).completeType().also { type ->
+        Parser(it, scope, env, allowUnresolvedVariables, declaration.signatureClassName).completeType().also { type ->
             require(erasesTo(
                 type,
                 field.descriptor,
@@ -259,7 +262,7 @@ internal class DeclaredTypesReader(private val declarations: Map<String, ClassDe
         descriptor: MethodTypes,
         allowUnresolvedVariables: Boolean
     ): MethodTypes? = optional(method.signature) {
-        val generic = Parser(it, scope, env, allowUnresolvedVariables).method()
+        val generic = Parser(it, scope, env, allowUnresolvedVariables, declaration.signatureClassName).method()
         // Constructors may omit synthetic enclosing-instance/enum arguments in Signature.
         val missing = descriptor.parameterTypes.size - generic.parameterTypes.size
         require(missing == 0 || method.name == "<init>" && missing > 0)
@@ -518,7 +521,8 @@ internal class DeclaredTypesReader(private val declarations: Map<String, ClassDe
         private val text: String,
         private val scope: String,
         private val env: Map<String, String>,
-        private val allowUnresolvedVariables: Boolean = false
+        private val allowUnresolvedVariables: Boolean = false,
+        private val signatureClassName: ((String) -> String)? = null
     ) {
         private var position = 0
         private var depth = 0
@@ -599,7 +603,8 @@ internal class DeclaredTypesReader(private val declarations: Map<String, ClassDe
                 val segment = text.substring(start, position).replace('/', '.')
                 require(segment.isNotEmpty())
                 binaryName = if (owner == null) segment else "$binaryName\$$segment"
-                owner = intern(DeclaredType(CLASS_TYPE_KIND, binaryName, owner = owner, arguments = arguments()))
+                val name = signatureClassName?.invoke(binaryName) ?: binaryName
+                owner = intern(DeclaredType(CLASS_TYPE_KIND, name, owner = owner, arguments = arguments()))
                 if (text[position++] == ';') return owner
             }
         }

@@ -71,11 +71,12 @@ pub const INTERPROCEDURAL: &str = "--interprocedural";
 
 /// The options that decide which classes a build reads, and so which calls its graph has:
 /// `fold plan` takes the same ones, so the plan's provenance names the build the keys are for.
-const ANALYSIS_VALUE_OPTIONS: [&str; 8] = [
+const ANALYSIS_VALUE_OPTIONS: [&str; 9] = [
     "--include",
     "--exclude",
     "--lib-filter",
     "--android-sdk",
+    "--mapping",
     "--dependency-artifacts",
     "--dependency-packages",
     "--dependency-reachable",
@@ -599,6 +600,23 @@ mod tests {
         );
         assert!(output_of(&os(&["-o", "a", "--output=b"])).is_err());
         assert!(staging_args(&os(&["app", "-o", "a", "--output=b"]), Path::new("stage")).is_err());
+    }
+
+    #[test]
+    fn apk_mapping_is_forwarded_to_the_plan_and_both_builds() {
+        for mapping in [
+            os(&["--mapping", "release build/mapping.txt"]),
+            os(&["--mapping=release build/mapping.txt"]),
+        ] {
+            let mut args = mapping.clone();
+            args.extend(os(&["app.apk", "--fold=rules.yml", "-o", "out"]));
+            assert_eq!(input_of(&args), Some("app.apk".into()));
+            assert_eq!(analysis_options(&args), mapping);
+            let staged = staging_args(&args, Path::new("stage")).unwrap();
+            assert_eq!(analysis_options(&staged), mapping);
+            let resolved = with_fold_file(&args, Path::new("plan.json"));
+            assert_eq!(analysis_options(&resolved), mapping);
+        }
     }
 
     #[test]

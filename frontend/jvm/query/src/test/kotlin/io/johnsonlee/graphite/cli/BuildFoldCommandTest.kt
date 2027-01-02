@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.cli
 
+import com.google.gson.Gson
 import com.google.gson.JsonParser
 import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.cypher.CypherExecutor
@@ -371,15 +372,60 @@ class BuildFoldCommandTest {
     }
 
     @Test
+    fun `select rules are invalidated when APK mapping contents change or the mapping is omitted`() {
+        val apk = Files.write(root.resolve("app.apk"), byteArrayOf(1))
+        val mapping = Files.writeString(root.resolve("mapping.txt"), "sample.App -> a:\n")
+        val config = LoaderConfig(mappingFile = mapping)
+        val provenance = FoldConfig.provenance(apk, config)
+        assertEquals(InputDigest.sha256(apk), provenance.inputSha256)
+        assertEquals(InputDigest.sha256(mapping), provenance.mappingSha256)
+        assertEquals(provenance.copy(mappingSha256 = null), SelectionProvenance.of(apk))
+        val copy = Files.copy(mapping, root.resolve("copy.txt"))
+        assertEquals(provenance, FoldConfig.provenance(apk, config.copy(mappingFile = copy)))
+        val folds = Files.writeString(
+            root.resolve("mapped.json"),
+            """{"version":1,"folds":[{"select":"MATCH (cs:CallSite) RETURN cs","selected":[],"value":false,
+              "provenance":${Gson().toJson(provenance.toDocument())}}]}"""
+        )
+        val rules = FoldConfig.load(folds)
+        assertEquals(null, FoldConfig.stale(folds, rules, apk, config))
+        Files.writeString(mapping, "sample.Other -> a:\n")
+        for (current in listOf(config, LoaderConfig())) {
+            val stale = FoldConfig.stale(folds, rules, apk, current)
+            assertTrue(stale.orEmpty().contains("mapping_sha256 ${provenance.mappingSha256} vs "), stale)
+            val warnings = mutableListOf<String>()
+            val plan = JsonParser.parseString(FoldConfig.plan(folds, apk, current, warnings::add)).asJsonObject
+            assertTrue(warnings.single().contains("mapping_sha256"))
+            assertTrue(plan["folds"].asJsonArray.single().asJsonObject["selected"].isJsonNull)
+        }
+    }
+
+    @Test
+    fun `fold plan rejects a non-APK input or missing mapping before hashing`() {
+        val apk = Files.createFile(root.resolve("app.apk"))
+        val missing = root.resolve("missing.txt")
+        val config = LoaderConfig(mappingFile = missing)
+        assertEquals(
+            "$classes: --mapping requires an APK input",
+            assertFailsWith<FoldConfigException> { FoldConfig.provenance(classes, config) }.message
+        )
+        assertEquals(
+            "$missing: --mapping requires a readable file",
+            assertFailsWith<FoldConfigException> { FoldConfig.provenance(apk, config) }.message
+        )
+    }
+
+    @Test
     fun `fold plan takes the build's analysis options as build does`() {
         val command = FoldPlanCommand()
         CommandLine(command).parseArgs(
-            "folds.yml", "--input", "app.jar", "--include", "a,b", "--exclude", "a.x", "--include-libs",
+            "folds.yml", "--input", "app.apk", "--mapping=release/mapping.txt", "--include", "a,b", "--exclude", "a.x", "--include-libs",
             "--lib-filter", "*.jar", "--android-sdk", "/sdk", "--dependency-artifacts", "dep-*.jar,util-*.jar",
             "--dependency-packages", "kotlin.text."
         )
         assertEquals(Path.of("folds.yml"), command.file)
-        assertEquals(Path.of("app.jar"), command.input)
+        assertEquals(Path.of("app.apk"), command.input)
+        assertEquals(Path.of("release/mapping.txt"), command.mappingFile)
         assertEquals(listOf("a", "b"), command.includePackages)
         assertEquals(listOf("a.x"), command.excludePackages)
         assertTrue(command.includeLibs)
@@ -518,10 +564,11 @@ class BuildFoldCommandTest {
         val command = BuildCommand()
         CommandLine(command).parseArgs(
             "app.apk", "-o", "graph", "--android-sdk", "/sdk", "--fold", "rules.yml",
-            "--fold-strict", "--interprocedural"
+            "--fold-strict", "--interprocedural", "--mapping", "release build/mapping.txt"
         )
         assertEquals(Path.of("/sdk"), command.androidSdk)
         assertEquals(Path.of("rules.yml"), command.foldFile)
+        assertEquals(Path.of("release build/mapping.txt"), command.mappingFile)
         assertTrue(command.foldStrict)
         assertTrue(command.interprocedural)
         val plan = FoldPlanCommand()

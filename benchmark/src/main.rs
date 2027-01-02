@@ -23,6 +23,9 @@ enum Commands {
     /// Screen HEAD against local real64 baselines or collect fresh interleaved comparisons.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     LocalBaseline(graphite_benchmark::native::local_query::baselines::Args),
+    /// Verify a retained regression + complex pair without running a benchmark.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    VerifyQueryPair { evidence: PathBuf },
     /// Re-render retained evidence, including after an interrupted run.
     Report {
         #[arg(long)]
@@ -39,6 +42,10 @@ fn execute() -> Result<()> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Commands::LocalBaseline(args) => {
             return graphite_benchmark::native::local_query::baselines::run(&args)
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Commands::VerifyQueryPair { evidence } => {
+            return graphite_benchmark::native::local_query::baselines::verify_pair(&evidence)
         }
         Commands::Report { run } => pipeline::render(&run)?,
     };
