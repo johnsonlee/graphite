@@ -136,9 +136,38 @@ graphite-benchmark local-baseline --manifest /data/real64/graphs.tsv \
   --conditions 'runner A, AC, fixed power policy, no competing jobs' --formal
 ```
 
-Both commands default to `--workload regression` (73 cases). Choose one of the
-other fixed [local workloads](#local-saved-graph-query-diagnostics) for a separate
-series. Use an unchanged corpus with its original provenance. Keep the conditions
+Daily screening defaults to regression. **Formal query evidence requires both**
+the 73 regression cases and the six original complex queries. Run `--formal`
+without `--workload`. Each workload gets its own six permutations under one
+lock with the same revisions, builds, runner and 64 graphs. Both use four workers,
+one complete first pass and two warmups per case. Pressure uses 20 requests per
+regression case and 100 per complex case. Only regression adds 40 isolated requests
+when pressure p50 is below 100 ms.
+
+To refresh a single workload's screening references, replace the previous
+`--formal --workload NAME` syntax with the following diagnostic command.
+It supports regression, complex, mixed and both distinct variants.
+
+```sh
+graphite-benchmark local-baseline --manifest /data/real64/graphs.tsv \
+  --conditions 'runner A, AC, fixed power policy, no competing jobs' \
+  --diagnostic --workload complex
+```
+
+Keep both run directories beside the final `*-query-pair.json` file.
+Run `graphite-benchmark verify-query-pair /path/to/run-ID-query-pair.json`
+to check the sealed pair offline. The manifest is written only after both
+collections pass the completeness, comparability and resource checks.
+Formal local query acceptance requires evidence from both workloads,
+increasing the total from 18 to 36 runs.
+A formal component needs its pair manifest. Single-workload three-way diagnostics
+set `formal=false` and `diagnostic=true` in the plan and report. They refresh
+screening references without making the candidate eligible for promotion.
+Daily screening sets both flags to false.
+Neither the manifest nor command success grants performance acceptance.
+Review latency, host conditions and all other gates independently.
+
+Use an unchanged corpus with its original provenance. Keep the conditions
 description accurate. Host and toolchain checks cannot rule out competing work,
 power changes or a sleep during the series. Keep such evidence separate.
 
@@ -511,11 +540,9 @@ The existing JVM contracts remain covered by the required `build.yml` unit-test 
 The deleted `cypher-capacity` JMH job was advisory. These behavioral tests stay required;
 there is no JVM query timing substitute for the Rust multi-graph report.
 
-## Complex aggregation candidates
+## Complex aggregation
 
-The [complex aggregation candidate workload](complex-aggregation-workload.md) contains six
-code-graph query shapes inspired by analytical graph benchmarks, with deterministic semantic
-tests. It targets slow-query P95 on real multi-graph inputs. This separate candidate catalog is
-not yet included in the trusted 73-case protocol; its two-graph execution smoke is correctness
-only and supplies no performance evidence. The workload document defines the remaining oracle,
-resource, production-representativeness and trusted-harness admission checks.
+[Stock complex](complex-aggregation-workload.md) is required alongside regression
+for [formal local query evidence](#local-baseline-cache). Its six analytical cases
+run on all 64 graphs. The hosted catalog stays at 73 cases. The two-graph smoke
+checks semantics only.

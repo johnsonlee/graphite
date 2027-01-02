@@ -8,6 +8,7 @@ import io.johnsonlee.graphite.sootup.androidPlatformJar
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
+import kotlin.io.path.extension
 import kotlin.io.path.isDirectory
 
 /**
@@ -57,14 +58,26 @@ internal object SelectionProvenance {
     /**
      * The provenance a key read off a graph of [input] built by this frontend with [config]
      * carries: the input's digest, the frontend's version and the options that decide which
-     * classes the build reads (package filters, libraries, and the platform jar an APK build
-     * reads, by content).
+     * classes the build reads and their names (package filters, libraries, and the platform
+     * jar and mapping file an APK build reads, by content).
      */
-    fun of(input: Path, config: LoaderConfig = LoaderConfig()): FoldProvenance = FoldProvenance(
-        InputDigest.sha256(input),
-        GraphiteVersionProvider().version.single().removePrefix("graphite "),
-        AnalysisIdentity.of(config, androidPlatformJar(input, config)?.let(InputDigest::sha256))
-    )
+    fun of(input: Path, config: LoaderConfig = LoaderConfig()): FoldProvenance {
+        val mappingSha256 = config.mappingFile?.let { path ->
+            if (!input.extension.equals("apk", ignoreCase = true) || input.isDirectory()) {
+                throw FoldConfigException(input, "--mapping requires an APK input")
+            }
+            if (!Files.isRegularFile(path) || !Files.isReadable(path)) {
+                throw FoldConfigException(path, "--mapping requires a readable file")
+            }
+            InputDigest.sha256(path)
+        }
+        return FoldProvenance(
+            InputDigest.sha256(input),
+            GraphiteVersionProvider().version.single().removePrefix("graphite "),
+            AnalysisIdentity.of(config, androidPlatformJar(input, config)?.let(InputDigest::sha256)),
+            mappingSha256
+        )
+    }
 
     /**
      * Why the keys of a resolved [fold] cannot be folded on the build [current] describes, or

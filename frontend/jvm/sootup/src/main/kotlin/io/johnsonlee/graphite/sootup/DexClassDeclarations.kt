@@ -72,7 +72,8 @@ internal object DexClassDeclarations {
         classes: Sequence<ClassDef>,
         classNames: Set<String>,
         warning: (String) -> Unit = {},
-        stringIndexField: Field? = dexStringIndexField
+        stringIndexField: Field? = dexStringIndexField,
+        signatureClassName: ((String) -> String)? = null
     ): Map<String, ClassDeclarations> {
         if (stringIndexField == null) {
             warning("DEX raw string allocation guard is unavailable; using the post-decode signature budget")
@@ -92,7 +93,7 @@ internal object DexClassDeclarations {
         }
         return definitions.mapNotNull { (name, definition) ->
             try {
-                name to from(definition, stringIndexField)
+                name to from(definition, stringIndexField, signatureClassName)
             } catch (failure: Exception) {
                 warning("Skipping DEX declarations for $name: ${failure.dexDeclarationSummary()}")
                 null
@@ -103,7 +104,7 @@ internal object DexClassDeclarations {
     internal fun resourceClasses(resources: ResourceAccessor, includeNonDexNames: Boolean, warning: (String) -> Unit): Sequence<ClassDef> =
         dexResourceClasses(resources, includeNonDexNames, warning)
 
-    private fun from(definition: ClassDef, stringIndexField: Field?): ClassDeclarations {
+    private fun from(definition: ClassDef, stringIndexField: Field?, signatureClassName: ((String) -> String)?): ClassDeclarations {
         val name = definition.type.dexClassName()
         val superName = definition.superclass?.dexClassName()
         val interfaces = definition.interfaces.map { it.dexClassName() }
@@ -146,7 +147,8 @@ internal object DexClassDeclarations {
                 enclosingMethod == null && innerName != null && innerAccess != null -> true
                 else -> null
             },
-            hasInnerClassMetadata = hasInnerClassMetadata
+            hasInnerClassMetadata = hasInnerClassMetadata,
+            signatureClassName = signatureClassName
         )
     }
 

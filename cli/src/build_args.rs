@@ -21,6 +21,7 @@ const VALUE_OPTIONS: &[&str] = &[
     "--include",
     "--exclude",
     "--android-sdk",
+    "--mapping",
     "--lib-filter",
     "--dependency-artifacts",
     "--dependency-packages",
@@ -333,6 +334,7 @@ mod tests {
             "--include",
             "--exclude",
             "--android-sdk",
+            "--mapping",
             "--lib-filter",
             "--fold",
         ] {

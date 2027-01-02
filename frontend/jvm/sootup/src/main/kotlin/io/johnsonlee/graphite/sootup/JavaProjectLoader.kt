@@ -1,5 +1,6 @@
 package io.johnsonlee.graphite.sootup
 
+import io.johnsonlee.graphite.bytecode.ProguardMapping
 import io.johnsonlee.graphite.input.ObservedJavaLoad
 import io.johnsonlee.graphite.input.BodyInterceptionEvidence
 
@@ -107,6 +108,7 @@ private fun createApkInputLocations(
     log: (String) -> Unit,
     tracking: BodyInterceptionTracking?
 ): InputLocations {
+    val mapping = config.mappingFile?.let(ProguardMapping::read)
     val platforms = resolveAndroidPlatformsPath(config)
     // Dex registers hold unrelated values over time: split them before functional dispatch.
     // TypeAssigner also needs the Android platform hierarchy, which APK-only views omit.
@@ -126,11 +128,11 @@ private fun createApkInputLocations(
         tracking?.onAttempt ?: {}
     )
     val androidVersion = AndroidVersionInfo(path, platforms.toString())
-    val apkLocation = ApkAnalysisInputLocation(
-        path,
-        androidVersion,
-        listOf(guarded)
-    )
+    val apkLocation = if (mapping == null) {
+        ApkAnalysisInputLocation(path, androidVersion, listOf(guarded))
+    } else {
+        MappedApkLocation(path, androidVersion, listOf(guarded), mapping)
+    }
     val locations = mutableListOf<AnalysisInputLocation>(apkLocation)
     val sources = mutableMapOf<AnalysisInputLocation, String>(apkLocation to path.fileName.toString())
     var platformSource: String? = null
@@ -476,6 +478,9 @@ class JavaProjectLoader(
     private fun createInputLocations(
         path: Path, folding: ConstantFolding?, tracking: BodyInterceptionTracking?
     ): InputLocations {
+        require(config.mappingFile == null || (path.extension.equals(APK_EXTENSION_NAME, ignoreCase = true) && !path.isDirectory())) {
+            "--mapping requires an APK input: $path"
+        }
         return when {
             path.isDirectory() -> createDirectoryInputLocations(path)
             path.extension.lowercase() == APK_EXTENSION_NAME -> createApkInputLocations(

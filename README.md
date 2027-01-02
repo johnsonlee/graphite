@@ -402,6 +402,23 @@ Graphite searches in this order:
    - Windows: `%USERPROFILE%\AppData\Local\Android\Sdk`
 3. SDK roots inferred from `adb`, `emulator`, or `sdkmanager` on `PATH`.
 
+#### Obfuscated release APKs
+
+Pass the R8 or ProGuard `mapping.txt` from the **same build** as the APK.
+Use the original package name for `--include`.
+
+```bash
+graphite build app-release.apk --mapping app/build/outputs/mapping/release/mapping.txt \
+  --include com.example -o app-release.graphite
+```
+
+Graphite restores class, method and field names before applying `--include`,
+`--exclude` and `--fold`. The CLI reruns cached `select` rules if the mapping
+content changes or you omit the file. The saved graph contains the restored names, so queries
+need no mapping file. Unmapped names stay as they appear in the DEX.
+Method parameters and return types follow the surviving DEX prototypes.
+Mapping cannot reconstruct code removed or inlined by the optimizer.
+
 ### The Apple frontend: Swift and Objective-C
 
 Swift inputs go to the **Apple frontend**, `graphite-frontend-apple`, a Swift binary
