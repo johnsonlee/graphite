@@ -1,5 +1,5 @@
 //! Local real64 baseline management. Only the trusted main controller measures
-//! products. No measured result from this module can make a CI check pass.
+//! products. CI separately verifies exported evidence.
 use super::{file_sha, read_manifest, sha, source_inputs, write_json, Case, Mode, Workload};
 use anyhow::{ensure, Context, Result};
 use metrics::Metrics;
@@ -357,6 +357,47 @@ fn run_series(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn both_local_protocols_match_the_pinned_gate() -> Result<()> {
+        use super::super::{run as run_query, LocalQueryArgs, Order};
+        // A missing manifest stops execution just after protocol declaration.
+        let tmp = tempfile::tempdir()?;
+        let args = LocalQueryArgs {
+            base: tmp.path().join("unused"),
+            candidate: None,
+            manifest: tmp.path().join("missing.tsv"),
+            output: tmp.path().join("output"),
+            mode: Mode::Measure,
+            order: Order::Ab,
+            workload: Workload::Regression,
+        };
+        assert!(!run_query(&args)?);
+        let declared = read(&args.output.join("protocol.json"))?;
+        let protocol = &declared["protocol"];
+        assert_eq!(protocol["isolatedPerCase"], 40);
+        assert_eq!(protocol.get("isolatedThresholdMs"), Some(&json!(100)));
+        assert_eq!(
+            digest(protocol)?,
+            "12cdb022aea5120efc2edf7210a7fc7e0470393f4eb731d529ab8f4bc2760900"
+        );
+        let stock = LocalQueryArgs {
+            workload: Workload::Complex,
+            output: tmp.path().join("complex"),
+            ..args
+        };
+        assert!(!run_query(&stock)?);
+        let declared = read(&stock.output.join("protocol.json"))?;
+        let protocol = &declared["protocol"];
+        assert_eq!(protocol["cases"], 6);
+        assert_eq!(protocol["pressurePerCase"], 100);
+        assert_eq!(protocol["isolatedPerCase"], 0);
+        assert_eq!(
+            digest(protocol)?,
+            "0c2e63ddd989214d7fc59f89a6b5d6f3352935a1697c10c2104c5252b60b3c2f"
+        );
+        Ok(())
+    }
+
     #[test]
     fn daily_runs_only_head_and_every_formal_block_has_fresh_controls() {
         assert_eq!(schedule(false), [(0, Head)]);

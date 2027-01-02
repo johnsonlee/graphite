@@ -112,14 +112,13 @@ milliseconds; the P95 is the broad shapes that search every property of every
 node. `--metrics` exposes the same figures for your own deployment as
 `http_server_requests_seconds` and the Cypher families.
 
-For reproducible local comparisons, the [benchmark runner](benchmark/README.md)
-builds 64 distinct graphs from four public JAR corpora and compares two revisions
-on the same machine. This is a public test workload, not a graph-count limit.
-It measures cross-graph queries through the production Rust
-server and reports p50/p95 for each query case. The
-[CI benchmark gate](docs/benchmark-regression-gate.md) checks correctness,
-complete execution and OOM failures; timing observations alone do not establish
-performance acceptance.
+The [benchmark runner](benchmark/README.md) builds 64 distinct graphs from four
+public JAR corpora and reports per-case p50/p95 for cross-graph queries on the
+production Rust server. The 64-graph setting applies only to this test workload.
+The [CI benchmark gate](docs/benchmark-regression-gate.md) checks correctness,
+complete execution and OOM. Changes affecting construction, loading or queries also need a
+[local comparison](benchmark/README.md#submit-local-evidence) showing no regression
+against either main or the latest published stable release.
 
 ## Try It Locally
 

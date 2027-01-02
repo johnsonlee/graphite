@@ -4,9 +4,13 @@ English · [简体中文](README.zh.md)
 
 `graphite-benchmark` is a development-only Cargo workspace binary. It runs the same
 base/head workload on one machine and emits one result model as JSON, Markdown and HTML.
-Correctness, complete coverage and OOM failures block the PR. Timing differences never do.
+The hosted run reports only correctness, complete coverage and OOM.
+Changes affecting construction, loading or queries also need [local evidence](#submit-local-evidence).
 There are no CLI/environment overrides for fixture identities, heap ceilings, sample counts,
 concurrency or acceptance rules; change the reviewed Rust/JMH source to change the protocol.
+
+The [bilingual Pages reports](pages/README.md) show separate multi-graph experiments.
+Those measurements cannot qualify a PR.
 
 ## Pipeline
 
@@ -84,7 +88,7 @@ always re-renders retained evidence in a separate step, so a killed controller c
 accidentally produce a passing report. No signing key, service or separate
 benchmark machine is required.
 
-## Timing protocol
+## Hosted timing protocol
 
 The current main-branch catalog contains 73 multi-graph cases. Each revision uses a fresh server,
 one complete oracle pass, two warmups per case and twenty measured requests per case at four
@@ -153,6 +157,12 @@ Keep both run directories beside the final `*-query-pair.json` file.
 Run `graphite-benchmark verify-query-pair /path/to/run-ID-query-pair.json`
 to check the sealed pair offline. The manifest is written only after both
 collections pass the completeness, comparability and resource checks.
+If both collections finish but the pair check rejects them, open the two
+`report.json` paths printed by the controller. In each, inspect
+`comparisons.main.metrics` and `comparisons.stable.metrics`. Rows marked
+`comparable: false` carry the block values and reason without a delta.
+No pair manifest means no formal export or CI receipt.
+
 Formal local query acceptance requires evidence from both workloads,
 increasing the total from 18 to 36 runs.
 A formal component needs its pair manifest. Single-workload three-way diagnostics
@@ -189,7 +199,13 @@ subtract the reference from HEAD. Each case uses nearest-rank p50 and p95 within
 each arm, then equally weighted block means, paired differences and their range.
 The range describes observed variation. Individual first-use times are separate
 from warm requests. Report pressure CPU, launch and query process peaks separately.
-Different isolated task sets leave affected comparisons unavailable.
+For each reference independently, keep all six block values. A regression
+case receives 40 isolated requests only when its pressure p50 is below 100 ms.
+If isolation differs across arms, report the affected isolated percentiles and
+query-process lifetime CPU and RSS as incomparable, with missing values shown
+as null. Preserve the other comparisons, including pressure and load-only metrics.
+Never select a subset of blocks. The retained reports allow diagnosis even when
+the controller refuses to seal the formal pair.
 
 The report keeps the original pins and records the refs observed at completion
 in `observedRefs`. A moved ref leaves the pinned results intact. Review their
@@ -211,6 +227,81 @@ These commands cover loading and saved-graph queries. They cannot grant performa
 sign-off or replace correctness, stability, construction, live replacement,
 pre-regression controls or hosted CI. Exit success denotes completed collection.
 See [the acceptance rules](../AGENTS.md#performance-regression-tradeoffs).
+
+## Submit local evidence
+
+Hosted checks always run. CI examines the full diff against the target tip,
+including deleted paths. Only recognized documentation and benchmark tooling
+changes are exempt from local product measurements. Unknown paths require
+evidence. Missing or stale ancestry blocks the check.
+
+For product changes run a fresh [formal pair](#local-baseline-cache) with
+`--formal` and no workload override. Retain both directories and the final manifest.
+Use a full clone at the tested head with upstream main and the stable tag available,
+Python 3.10+, an authenticated GitHub CLI and the trusted `graphite-benchmark` on PATH.
+Replace `origin` with the remote hosting the PR source branch.
+
+```sh
+pair=/path/to/run-ID-query-pair.json
+out=$(mktemp -d)
+evidence="$out/real64.json.gz"
+python3 .github/scripts/benchmark/local_export.py "$pair" "$evidence"
+python3 .github/scripts/benchmark/local_gate.py "$evidence" --output "$out/comparisons.json"
+# Review the export for public sharing before uploading.
+bash .github/scripts/benchmark/submit-local.sh "$evidence" origin
+```
+
+The export retains request timings and resource measurements, hashes host and
+runner conditions, and omits local paths and response bodies. Publish only public
+data. CI checks the submitted evidence and recomputes comparisons. It cannot
+independently verify who ran the test or the conditions on the machine.
+
+Submit before pushing the PR branch. The script publishes only `real64.json.gz` in
+a separate commit on `benchmark-evidence/<full-PR-head-SHA>` in the source repository.
+Updates to that evidence branch fast-forward it. The measured commit stays unchanged.
+Link the evidence and both comparisons in the PR. For a late submission on the
+same head, rerun failed jobs. A change to
+HEAD, upstream main or the selected release requires a fresh series.
+
+`benchmark-local-evidence` checks all 36 runs against main and stable separately.
+The six stock complex queries each use 100 four-client pressure requests per arm
+and no isolated stage. Report these results separately from regression.
+For each of the 73 cases, calculate nearest-rank p50 and p95 within each block
+from 20 four-client pressure requests and, when eligible, 40 single-client
+isolated requests separately. `comparisons.json` retains equal-weight means, paired differences
+and the observed ranges.
+
+The following CI interval labels are separate from the 100 ms sampling cutoff.
+The receipt sets `performanceAcceptance` to false. Review individual block
+values, paired differences and ranges even when no interval fails. An increase
+in the mean alone cannot establish a regression. An indeterminate interval
+cannot establish recovery.
+
+For query latency, let `limit(t) = t + max(100 ms, 0.05 × t)`. Compare the six
+candidate values H with the six reference values B. Apply this rule to each
+pressure and isolated percentile, each case's first request and
+`throughFirstUse.wallMs` (server launch through validation of the final first-use response).
+
+| Verdict | Condition | CI action |
+| --- | --- | --- |
+| PASS | `max(H) ≤ limit(min(B))` | Within tolerance |
+| FAIL | `min(H) > limit(max(B))` | Block the PR |
+| INDETERMINATE | Otherwise | Warn separately without blocking or claiming improvement |
+
+- When all six reference pressure p50s for a regression case are below 50 ms, use isolated
+  p95 for its tail. Check pressure p95 only for collisions with slower requests.
+  With `P` the largest reference pressure p95, the bound is `max(2 × P, P + 250 ms)`.
+  The check fails if all six candidate values exceed the bound, warns if only
+  some exceed it and passes if none do. This classification leaves sampling unchanged.
+- Loading and pressure wall times retain zero tolerance. A candidate minimum
+  above the reference maximum fails. Identical series or `max(H) ≤ min(B)`
+  pass. Other results are indeterminate.
+- Each user-plus-system CPU and peak RSS mean may increase by at most 5%.
+  Overlap, latency gains and other resource savings cannot offset an overrun.
+- Missing, failed, stale or incomparable evidence blocks the gate. This includes
+  mismatched isolated workloads. Daily cache results cannot qualify.
+
+Keep separate evidence for construction and any other affected workloads.
 
 ## Local saved-graph query diagnostics
 
@@ -336,9 +427,9 @@ on the base. This prevents a feature PR from changing its own benchmark policy t
 `benchmark/` or frontend harness edits. Workflow changes remain subject to owner review. It is
 not a sandbox against hostile build scripts and does not claim cryptographic proof of execution.
 
-The workflow runs the paired pipeline. The existing required
-check name, `benchmark-regression-gate`, is retained for branch protection, but its decision is
-correctness/OOM only. Existing JVM unit tests and native tests/differential checks remain in
+The required check `benchmark-regression-gate` combines the hosted paired pipeline
+and the [local evidence check](#submit-local-evidence).
+Existing JVM unit tests and native tests/differential checks remain in
 `build.yml` and `rust.yml`.
 
 `benchmark-comment.yml` runs `.github/scripts/benchmark/comment.ts` with the pinned Bun
@@ -351,8 +442,8 @@ CI publishes a verdict and retains raw diagnostics separately. Performance repor
 
 The old scheduled, main-branch and release-tag performance workflows and their comparator
 scripts are retired. Historical measurements in `backend/bench/` and optimization logs remain
-unchanged; their original scripts are available from Git history. Recent-release comparisons,
-local attestation and private fixture distribution are deferred.
+unchanged. Their original scripts are available from Git history. Local attestation
+and private fixture distribution are deferred.
 
 Shared JVM validation lives in `benchmark/jvm/`: `src/main/kotlin` contains the
 whole-corpus assertions reused by frontend JUnit and JMH, and `src/main/java`

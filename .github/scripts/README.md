@@ -14,7 +14,7 @@ binary-inspection tools, with no runtime npm dependencies.
 
 | Directory | Responsibility |
 | --- | --- |
-| `benchmark/` | Publish the single benchmark report comment after validating the workflow and product identities. |
+| `benchmark/` | Export, submit and verify [local real64 evidence](../../benchmark/README.md#submit-local-evidence). Validate workflow and product identities before publishing the hosted report comment. |
 | `checks/` | Check actual CLI/JVM launch behavior and static Linux release binaries. |
 | `release/` | Parse release tags and publish immutable releases with resumable draft uploads. |
 
@@ -29,6 +29,7 @@ bun install --frozen-lockfile
 bun run check
 bun test
 python3 -m unittest discover -s . -p test_check_coverage.py -v
+python3 -m unittest discover -s benchmark -p 'test_local_*.py' -v
 ```
 
 Type checking is separate from runtime execution. Tests use temporary fixtures and

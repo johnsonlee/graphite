@@ -1,0 +1,101 @@
+name: Benchmark Pages
+
+on:
+  pull_request:
+    paths:
+      - 'benchmark/pages/**'
+      - '.github/scripts/benchmark/*pages_archive.py'
+      - '.github/workflows/benchmark-pages.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'benchmark/pages/**'
+      - '.github/scripts/benchmark/*pages_archive.py'
+      - '.github/workflows/benchmark-pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    name: render-benchmark-pages
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - name: Test report generation and archive recovery
+      run: |
+        python3 -m unittest discover -s benchmark/pages -p 'test_*.py'
+        python3 -m unittest discover -s .github/scripts/benchmark -p 'test_*pages_archive.py'
+    - name: Build English and Chinese reports
+      env:
+        PUBLISH: ${{ github.repository == 'johnsonlee/graphite' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+      run: |
+        args=()
+        if [ "$PUBLISH" = true ]; then
+          python3 .github/scripts/benchmark/fetch_pages_archive.py "$RUNNER_TEMP/archive.html"
+          args=(--archive "$RUNNER_TEMP/archive.html")
+        fi
+        python3 benchmark/pages/build.py --output _site "${args[@]}"
+        if [ "$PUBLISH" = true ]; then
+          cmp "$RUNNER_TEMP/archive.html" _site/archive/index.html
+        fi
+        test -s _site/index.html
+        test -s _site/zh/index.html
+        test -s _site/native.csv
+        test -s _site/data/native.json
+        test -z "$(find _site -type l -print -quit)"
+    - name: Upload the generated site
+      if: >-
+        github.repository == 'johnsonlee/graphite' &&
+        github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      uses: actions/upload-pages-artifact@v5
+      with:
+        path: _site
+        retention-days: 1
+
+  deploy:
+    name: deploy-benchmark-pages
+    needs: render
+    if: >-
+      github.repository == 'johnsonlee/graphite' &&
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+    - name: Reject outdated reports while allowing unrelated main commits
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        report_inputs() {
+          gh api "repos/$GITHUB_REPOSITORY/git/trees/$1?recursive=1" |
+            jq -ce 'select(.truncated == false) |
+              [.tree[] | select(.path == "benchmark/pages" or
+                .path == ".github/scripts/benchmark/fetch_pages_archive.py" or
+                .path == ".github/scripts/benchmark/test_fetch_pages_archive.py" or
+                .path == ".github/workflows/benchmark-pages.yml") |
+                [.path, .sha]] | select(length == 4)'
+        }
+        rendered=$(report_inputs "$GITHUB_SHA")
+        current=$(report_inputs main)
+        if [ "$rendered" != "$current" ]; then
+          echo "::error::Report inputs changed on main. Run Benchmark Pages on the latest main."
+          exit 1
+        fi
+    - name: Deploy the generated site
+      id: deployment
+      uses: actions/deploy-pages@v5

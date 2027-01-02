@@ -1,0 +1,33 @@
+{
+  "revision": "e5ac88c02b7850ba1b6bd5e4cf2c667b701e7694",
+  "tests": [
+    {
+      "family": "dex",
+      "id": "aegis",
+      "classesInPayload": 3839,
+      "exitCode": 1,
+      "nodes": null
+    },
+    {
+      "family": "dex",
+      "id": "amaze",
+      "classesInPayload": 7988,
+      "exitCode": 1,
+      "nodes": null
+    },
+    {
+      "family": "aar",
+      "id": "lottie",
+      "classesInPayload": 271,
+      "exitCode": 0,
+      "nodes": 0
+    },
+    {
+      "family": "aar",
+      "id": "picasso",
+      "classesInPayload": 77,
+      "exitCode": 0,
+      "nodes": 0
+    }
+  ]
+}
