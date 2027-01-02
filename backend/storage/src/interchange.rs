@@ -120,6 +120,9 @@ struct InputGraph {
     version: u32,
     methods: Vec<Method>,
     nodes: Vec<Record>,
+    /// Optional pairs of CallSite node ID and one-based UTF-16 column in emitted JS.
+    #[serde(default)]
+    call_site_columns: Vec<(u64, i32)>,
     edges: Vec<InputEdge>,
     #[serde(default)]
     class_origins: Vec<ClassOrigin>,
@@ -368,6 +371,17 @@ fn validate(g: &InputGraph) -> Result<(), ImportError> {
             _ => {}
         }
     }
+    for &(id, column) in &g.call_site_columns {
+        let node = usize::try_from(id).ok().and_then(|i| g.nodes.get(i));
+        if column < 1
+            || !matches!(
+                node.map(|r| &r.node),
+                Some(InputNode::CallSite { line: Some(_), .. })
+            )
+        {
+            return Err(invalid(format!("invalid source column for call site {id}")));
+        }
+    }
     let mut pairs = HashMap::new();
     for (index, e) in g.edges.iter().enumerate() {
         if !valid_id(e.from) || !valid_id(e.to) {
@@ -534,7 +548,16 @@ fn encode(
     // a reader that predates one of them refuses the graph instead of skipping its records.
     let present = (0..tags.len()).filter(|&tag| !tags[tag].is_empty());
     data[3] = crate::node::node_format_of(present.map(|tag| tag as u8));
-    crate::fields::append(&mut data, &offsets, fields).map_err(invalid)?;
+    let column = if g.call_site_columns.is_empty() {
+        None
+    } else {
+        use crate::field_ids::{NODE, NODE_CALL_SITE, NODE_CALL_SITE_COLUMN};
+        use crate::fields::{FieldColumn, FieldKey};
+        let key = FieldKey::new(NODE, NODE_CALL_SITE, NODE_CALL_SITE_COLUMN);
+        Some(FieldColumn::sparse_i32(key, &g.call_site_columns).map_err(invalid)?)
+    };
+    crate::fields::append(&mut data, &offsets, fields.iter().chain(column.as_ref()))
+        .map_err(invalid)?;
     let mut type_index = header(MAGIC_TYPEINDEX, tags.len());
     let mut at = 8 + tags.len() * 13;
     for (tag, ids) in tags.iter().enumerate() {
@@ -802,6 +825,41 @@ mod tests {
             {"from":3,"to":0,"kind":"ASSIGN"},
             {"from":3,"to":4,"kind":"ASSIGN"}]})
     }
+    #[test]
+    fn call_site_columns_require_unique_located_calls_and_a_free_field_key() {
+        use crate::fields::{FieldColumn, FieldKey, GraphFields};
+        let temp = Temp::new();
+        let path = temp.0.join("graph");
+        let mut g = fixture();
+        for rows in [
+            json!([[0, 8]]),
+            json!([[10, 8]]),
+            json!([[3, 0]]),
+            json!([[3, -1]]),
+            json!([[3, 8], [3, 13]]),
+        ] {
+            g["callSiteColumns"] = rows;
+            assert!(import_json(g.to_string().as_bytes(), &path).is_err());
+            assert!(!path.exists());
+        }
+        g["callSiteColumns"] = json!([[3, 8]]);
+        g["nodes"][3]["line"] = json!(null);
+        assert!(import_json(g.to_string().as_bytes(), &path).is_err());
+        assert!(!path.exists());
+        g["nodes"][3]["line"] = json!(17);
+        let input = g.to_string();
+        let key = FieldKey::new(1, 12, 65536);
+        let other = FieldColumn::sparse_i32(key, &[(3, 13)]).unwrap();
+        assert!(import_json_with_fields(input.as_bytes(), &path, &[other]).is_err());
+        assert!(!path.exists());
+        import_json(input.as_bytes(), &path).unwrap();
+        let graph = Graph::load(&path).unwrap();
+        assert_eq!(
+            graph.field(key).unwrap().unwrap().get_i32(3).unwrap(),
+            Some(8)
+        );
+    }
+
     /// The graph directory committed beside the crate is what the importer writes today, so the
     /// JVM test that reads that directory (`ImporterGraphInteropTest.kt`) reads the importer's
     /// real output and not a copy that went stale. `GRAPHITE_UPDATE_IMPORTER_FIXTURE=1`

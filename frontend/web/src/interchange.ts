@@ -72,6 +72,7 @@ function writeRecords(fd: number, graph: SourceGraph): void {
   emit(`{"version":${graph.version}`);
   array('methods', graph.methods, JSON.stringify);
   array('nodes', graph.nodes, encodeNode);
+  if (graph.callSiteColumns?.length) array('callSiteColumns', graph.callSiteColumns, JSON.stringify);
   array('edges', graph.edges, JSON.stringify);
   array('classOrigins', graph.classOrigins, JSON.stringify);
   emit(',"completeness":{');

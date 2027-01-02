@@ -386,19 +386,19 @@ pub(crate) fn validate_all(
 
 /// Finalize before calculating graph layout bindings. A graph with no
 /// extensions keeps the exact legacy header, records and offsets.
-pub(crate) fn append(
+pub(crate) fn append<'a>(
     data: &mut Vec<u8>,
     offsets: &[u8],
-    fields: &[FieldColumn],
+    columns: impl IntoIterator<Item = &'a FieldColumn>,
 ) -> Result<(), String> {
+    let mut fields: Vec<_> = columns.into_iter().take(MAX_FIELDS + 1).collect();
     if fields.is_empty() {
         return Ok(());
     }
     if fields.len() > MAX_FIELDS {
         return Err("too many graph fields".into());
     }
-    let mut sorted: Vec<_> = fields.iter().collect();
-    sorted.sort_unstable_by_key(|f| f.key);
+    fields.sort_unstable_by_key(|f| f.key);
     let core = data.len();
     // A small column on a very large core should not double the backing buffer.
     let directory_bytes = ENTRY * fields.len();
@@ -413,7 +413,7 @@ pub(crate) fn append(
     let mut directory = Vec::with_capacity(directory_bytes);
     data[3] |= MARKER;
     let mut previous = None;
-    for column in sorted {
+    for column in &fields {
         let key = column.key;
         if previous == Some(key) {
             return Err(format!("duplicate field {key:?}"));

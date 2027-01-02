@@ -47,6 +47,11 @@ graphite query /tmp/project.graphite \
 graphite serve --graph project:/tmp/project.graphite
 ```
 
+Add `--call-site-columns` to record each call's starting column in the emitted
+JavaScript, counting UTF-16 code units from 1. Read the optional `CallSite.column`
+field (ID 65536) through the Rust or JVM field API. Graphs containing this field
+require a field-aware reader. Omit the flag for compatibility with older readers.
+
 Place `--lang` before or after the input, but before the `--` end-of-options separator. `js`, `javascript`, `es`, `ts` and
 `typescript` select the same frontend. With no selector, the existing JVM build
 path is preserved. Discovery uses `GRAPHITE_FRONTEND_JS`, then its compatibility

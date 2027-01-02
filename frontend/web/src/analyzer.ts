@@ -31,6 +31,7 @@ export interface CallArguments {
 export interface SourceGraph {
   version: 1 | 2;
   callArguments?: CallArguments[];
+  callSiteColumns?: [nodeId: number, column: number][];
   methods: Method[];
   nodes: GraphNode[];
   edges: GraphEdge[];
@@ -203,9 +204,9 @@ function visitTree(root: ts.Node, context: Context, visit: (n: ts.Node, scope: C
 }
 
 /** A flow-insensitive value graph of emitted JS. No artifacts or build scripts are executed. */
-export function analyze(input: string, warn: (message: string) => void = console.warn): SourceGraph {
+export function analyze(input: string, warn: (message: string) => void = console.warn, callSiteColumns = false): SourceGraph {
   const { program, root, sources, unparsed } = project(input, warn);
-  return new Analyzer(program, root, sources, warn, unparsed).run();
+  return new Analyzer(program, root, sources, warn, unparsed, callSiteColumns).run();
 }
 
 class Analyzer {
@@ -248,7 +249,8 @@ class Analyzer {
   private methodKeys = new Set<string>();
   private sources: ts.SourceFile[];
   constructor(private program: ts.Program, private root: string, sources: ts.SourceFile[], private warn: (message: string) => void,
-              private unparsed: readonly string[] = []) {
+              private unparsed: readonly string[] = [], callSiteColumns = false) {
+    if (callSiteColumns) this.graph.callSiteColumns = [];
     this.checker = program.getTypeChecker();
     this.sources = sources.sort((a, b) => a.fileName.localeCompare(b.fileName, 'en'));
   }
@@ -1102,9 +1104,11 @@ class Analyzer {
           });
         }
       } else {
+        const start = n.getSourceFile().getLineAndCharacterOfPosition(n.getStart());
         id = this.node('CallSite', { caller: context.method, callee: target.method,
-          line: n.getSourceFile().getLineAndCharacterOfPosition(n.getStart()).line + 1,
+          line: start.line + 1,
           ...(receiver === undefined ? {} : { receiver }), arguments: args });
+        this.graph.callSiteColumns?.push([id, start.character + 1]);
         const effective = target.context?.declaration ? args : undefined;
         const facts = { callSite: id, explicit, effective };
         if (explicit !== undefined || effective !== undefined) {
