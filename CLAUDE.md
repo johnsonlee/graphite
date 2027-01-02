@@ -15,6 +15,12 @@ The user retains decisions that change the goal, relax acceptance criteria or ex
 - Delivery means the requested outcome is available where the user expects it. When the goal is a merged PR, GitHub's merged state is decisive.
 - The [project standards](CONVENTIONS.md) apply. Every JVM module requires 100% line coverage with zero missed lines. Weaker checks or narrower coverage cannot establish an improvement.
 
+## Pull request review
+
+Open a separate PR for documentation-only changes. Skip local benchmark gates for those changes and merge directly once required repository checks pass. Changes to executable examples, workflows or product behavior need their own verification.
+
+For every PR, answer the [five review questions](.github/pull_request_template.md) together before recommending or merging it. Did it solve the stated problem? Did existing behavior change? Which affected operations were verified? Are the comparisons fair? Do the benefits justify the costs within the required limits?
+
 ## Performance regression tradeoffs
 
 Correctness, availability and stability are mandatory. Among solutions that preserve all three, server query p50 and p95 take priority over end-to-end time and build performance. A lower mean cannot offset a slower tail.
