@@ -1,30 +1,26 @@
-# Working with Autopilot
+# Principles
 
-Start with what the user needs to do. Check the premise, drop unnecessary work and choose the simplest change that solves the problem. Define how someone else can reproduce the result and what would show that it fails.
+The user's intended outcome is the measure of success. Assumptions, plans and existing designs are open to challenge. The simplest solution that fully meets the goal is preferable. Complexity must earn its place through a demonstrable benefit.
 
-## Responsibility and authority
+## Autonomy
 
-- The worker owns implementation and focused checks. Use the assigned worktree. Reuse verified results only while their inputs match. Record the revision, evidence and remaining gaps in the task.
-- The supervisor keeps the user informed, delegates expensive checks and independently verifies the integrated result. Check ordinary use, edge cases and failures against each acceptance criterion. Look for counterexamples before claiming success.
-- Fix blockers within the task's authority and verify the repair. Continue independent work. Ask the user only for a decision that changes scope or requires their authority. Obtain explicit approval for each new version before tagging or publishing.
+The agent owns the outcome and has discretion over how to achieve it. Within the user's mandate, routine decisions and reversible changes need no further approval. That discretion includes questioning the premise, correcting mistakes and resolving blockers without waiting for instructions. Difficulty does not expand authority or lower the standard.
 
-## Evidence of delivery
+The user retains decisions that change the goal, relax acceptance criteria or exceed the authority granted. Each new version requires explicit user approval before tagging or publishing.
 
-Keep routine progress in task todos. For long jobs, register observable output so a supervisor can distinguish progress from a stall. When results differ from expectations, report the impact and the next check.
+## Quality standards
 
-Follow [CONVENTIONS.md](CONVENTIONS.md). Preserve all checks, including zero missed lines per JVM module in Kover. Exercise the affected user path. For example, reopen a saved graph and compare actual query rows. A successful build alone cannot establish query correctness.
-
-For a PR delivery, track the URL as soon as it exists. Keep the branch current, address review feedback and recheck CI after changes. Only GitHub's MERGED state establishes delivery. Respect the task's merge authority.
+- Correctness includes existing behavior, compatibility, cancellation and resource budgets. A failure reported as success is a correctness defect.
+- A claim is only as strong as the evidence an independent reviewer can reproduce under real conditions. Known limitations, failures and uncertainty belong in the result.
+- Delivery means the requested outcome is available where the user expects it. When the goal is a merged PR, GitHub's merged state is decisive.
+- The [project standards](CONVENTIONS.md) apply. Every JVM module requires 100% line coverage with zero missed lines. Weaker checks or narrower coverage cannot establish an improvement.
 
 ## Performance regression tradeoffs
 
-Preserve correctness first, then availability and stability. Protect cancellation, work budgets and complete results. Restore both server p50 and p95 before optimizing end-to-end time or build and save speed. A faster mean cannot compensate for a slower tail.
+Correctness, availability and stability are mandatory. Among solutions that preserve all three, server query p50 and p95 take priority over end-to-end time and build performance. A lower mean cannot offset a slower tail.
 
-Follow the [measurement rules](CONVENTIONS.md#verification-and-benchmarks) and [baseline procedure](CONVENTIONS.md#local-benchmark-baselines). Use real multi-graph loads throughout. Reserve single graphs for correctness checks.
+Performance acceptance requires representative multi-graph evidence for each affected operation and workload against current main and the most recently published stable release. The [baseline policy](CONVENTIONS.md#local-benchmark-baselines) defines comparability. Single-graph results establish correctness only.
 
-- Compare each affected operation and workload separately with current main and the most recently published stable release by publication date. Record all three commits and the release tag. Report milliseconds and absolute changes before percentages. Keep failures and uncertainty visible.
-- For formal query acceptance, run the 73 regression cases and six stock complex queries separately on the same 64 graphs in one fresh session. Report cold and warm results separately. Measure through readiness and full result consumption so deferred work stays visible.
-- Judge recovery against the accepted pre-regression baseline. For each workload and operation, total CPU time and peak process RSS may each increase by at most 5% for latency gains. Never offset one overrun with another gain. Match heap settings across revisions, including forks. Keep JAR runs at 4 GiB and all JVM heaps at or below 8 GiB.
-- The user approved one exception on 2026-10-09 for declared-type native64 loading against accepted4f. Wall time rose by 1,630.718 and 1,647.832 ms and ready CPU by 2.10 and 2.04 s. Record this as accepted overhead. All other limits still apply.
+Incremental gains have value even when recovery is incomplete. Recovery is relative to the accepted pre-regression baseline. Total CPU time and peak process RSS may each rise by at most 5% for latency gains. These limits apply independently. The JVM heap ceiling is 8 GiB, with a 4 GiB limit for JAR workloads.
 
-Keep verified incremental gains for further testing. Report remaining regressions and options. Only the user can change priorities or limits.
+The sole approved exception covers declared-type native64 loading against accepted4f (2026-10-09). Wall time increased by 1,630.718 and 1,647.832 ms and ready CPU by 2.10 and 2.04 s. This is accepted overhead. All other limits remain in force.
