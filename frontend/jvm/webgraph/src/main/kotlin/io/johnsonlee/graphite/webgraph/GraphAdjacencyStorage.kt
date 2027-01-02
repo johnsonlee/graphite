@@ -1,6 +1,7 @@
 package io.johnsonlee.graphite.webgraph
 
 import io.johnsonlee.graphite.core.BranchComparison
+import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.MmapGraph
@@ -93,6 +94,13 @@ internal fun ImmutableGraph.snapshotSuccessors(node: Int): IntArray = synchroniz
     val result = IntArray(outdegree(node))
     check(LazyIntIterators.unwrap(successors(node), result) == result.size) { "Incomplete adjacency for node $node" }
     result
+}
+
+/** A failed decode must terminate this iterator. flatMap advances past the bad arc before decoding it. */
+internal fun IntArray.expandEdges(decode: (Int, Int) -> Sequence<Edge>): Sequence<Edge> = sequence {
+    for (i in indices) {
+        for (edge in decode(i, this@expandEdges[i])) yield(edge)
+    }
 }
 
 /** Build backward adjacency from forward BVGraph; [identity] is the manifest digest the graph was loaded with. */

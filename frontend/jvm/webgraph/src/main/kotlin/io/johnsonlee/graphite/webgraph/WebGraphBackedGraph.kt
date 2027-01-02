@@ -90,8 +90,7 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
         if (nodeIdx >= forward.numNodes()) return emptySequence()
         val succs = forward.snapshotSuccessors(nodeIdx)
         val labelStart = cumulativeOutdeg[nodeIdx]
-        return succs.indices.asSequence().flatMap { i ->
-            val to = succs[i]
+        return succs.expandEdges { i, to ->
             val label = forwardLabels[labelStart + i].toInt() and BYTE_MASK
             val comparison = comparisonForEdge(label, nodeIdx, to, nodeDataVersion, comparisonLookup)
             parallel.expand(labelStart + i, NodeSerializer.decodeEdge(label, NodeId(nodeIdx), NodeId(to), comparison, nodeDataVersion))
@@ -103,8 +102,7 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
         val backwardGraph = backward.value
         if (nodeIdx >= backwardGraph.numNodes()) return emptySequence()
         val preds = backwardGraph.snapshotSuccessors(nodeIdx)
-        return preds.indices.asSequence().flatMap { i ->
-            val from = preds[i]
+        return preds.expandEdges { _, from ->
             val index = forwardIndex(from, nodeIdx)
             val label = forwardLabels[index].toInt() and BYTE_MASK
             val comparison = comparisonForEdge(label, from, nodeIdx, nodeDataVersion, comparisonLookup)
