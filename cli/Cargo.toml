@@ -9,6 +9,7 @@ name = "graphite"
 path = "src/main.rs"
 
 [dependencies]
+graphite-native = { path = "../frontend/native" }
 graphite-storage = { path = "../backend/storage" }
 graphite-cypher = { path = "../backend/cypher" }
 graphite-explore = { path = "../backend/explore" }

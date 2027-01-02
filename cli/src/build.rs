@@ -1,7 +1,8 @@
 //! `graphite build` and `graphite import`: shells over the frontends.
 //!
 //! The shell dispatches JVM artifacts, explicitly selected JavaScript artifacts,
-//! and Swift packages or Xcode apps. An app directory resolves to its workspace or project.
+//! Go executables, and Swift packages or Xcode apps. An app directory resolves
+//! to its workspace or project.
 //! Apple frontends write protobuf IR, which the JVM importer persists.
 //!
 //! Build output is a `.graphite` archive: the shell appends the extension when needed,
@@ -101,6 +102,7 @@ pub fn invocation_for(
     }
     passthrough.extend_from_slice(&args[start..]);
     match &fe.launch {
+        Launch::BuiltIn(_) => Err("the built-in frontend runs in process".into()),
         Launch::Executable(exe) => {
             if profile {
                 return Err(
@@ -196,17 +198,21 @@ fn select_frontend(args: &[OsString]) -> Result<(Choice, Vec<OsString>), (i32, S
     } else if frontend.is_some() {
         "apple"
     } else {
-        match crate::build_args::walk(&forwarded).find(|opt| opt.positional) {
-            Some(input)
-                if resolve_apple_input(Path::new(input.raw))
-                    .map_err(|e| (1, e))?
-                    .is_some() =>
-            {
-                "apple"
-            }
+        let input = crate::build_args::walk(&forwarded)
+            .find(|opt| opt.positional)
+            .map(|arg| Path::new(arg.raw));
+        match input {
+            Some(path) if resolve_apple_input(path).map_err(|e| (1, e))?.is_some() => "apple",
+            Some(path) if path.is_file() && graphite_native::is_go_binary(path) => "go",
             _ => "jvm",
         }
     };
+    if frontend.is_some() && lang == "go" {
+        return Err((
+            2,
+            "--frontend cannot replace the built-in Go frontend".into(),
+        ));
+    }
     if frontend.is_some() && lang == "js" {
         return Err((
             2,
@@ -534,6 +540,7 @@ fn run_selected(env: &Env, args: &[OsString]) -> i32 {
     print_frontend_help_notice("build", &args);
     match choice.lang {
         "js" => crate::build_ts::run(env, &args),
+        "go" => crate::build_go::run(&args, output.as_deref()),
         "apple" => run_apple(env, &choice, &args),
         _ => {
             if let Some(path) = choice.frontend {
@@ -1169,6 +1176,21 @@ mod tests {
             .contains("unknown frontend"));
         assert!(choose(&os(&["--lang"])).unwrap_err().contains("requires"));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn go_selection_respects_explicit_language_and_requires_binary_evidence_for_detection() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("service.exe");
+        std::fs::write(&input, b"\xff Go buildinf:").unwrap();
+        let path = input.to_str().unwrap();
+        assert_eq!(choose(&os(&[path])).unwrap().lang, "jvm");
+        assert_eq!(choose(&os(&[path, "--lang=golang"])).unwrap().lang, "go");
+        let override_apple = os(&["--lang", "go", "App.xcodeproj"]);
+        assert_eq!(choose(&override_apple).unwrap().lang, "go");
+        assert_eq!(choose(&os(&["--", "--lang=go"])).unwrap().lang, "jvm");
+        let option_value = os(&["--include", "--lang=go", path]);
+        assert_eq!(choose(&option_value).unwrap().lang, "jvm");
     }
 
     #[test]

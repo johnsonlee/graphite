@@ -107,6 +107,9 @@ jobs:
     - name: Build
       run: cargo build --release --locked
 
+    - name: Check compiled Go inputs with and without symbols
+      run: python3 frontend/native/test/binary.py target/release/graphite
+
     - name: Unit tests
       run: cargo test --release --locked
 

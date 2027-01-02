@@ -95,6 +95,10 @@ fn build_and_import_help_explain_different_output_and_frontend_contracts() {
     assert!(build.contains("options reported by the installed frontend"));
     assert!(build.contains("graphite unpack app.graphite app/"));
     assert!(!build.contains("--pack"));
+    assert!(build.contains("built-in Go frontend"));
+    let go = help(&["build", "--lang=golang", "--help"]);
+    assert!(go.contains("Usage: graphite build [--lang go] <BINARY> -o <OUTPUT>"));
+    assert!(go.contains("without running it"));
 
     let import = help(&["help", "import"]);
     assert!(import.contains("<INPUT.graphite-ir> -o <OUTPUT>"));

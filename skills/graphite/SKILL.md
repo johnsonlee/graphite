@@ -1,14 +1,13 @@
 ---
 name: graphite
-description: Investigate a codebase through a Graphite program graph (Cypher over a graph built from compiled artifacts, via the graphite MCP server or the graphite CLI). Use when asked to find entry points or system boundaries, trace call chains or control flow, trace where a value comes from or goes to, find where configuration keys, environment variables or resource files are read, find existing A/B test or feature flag touch points, or assess the blast radius of a change, and a Graphite graph (.graphite file, saved graph directory, or graphite MCP tools) is available or can be built.
+description: Investigate a codebase through a Graphite program graph (Cypher over compiled artifacts including Go executables, via the graphite MCP server or the graphite CLI). Use when asked to find entry points or system boundaries, trace call chains or control flow, trace where a value comes from or goes to, find where configuration keys, environment variables or resource files are read, find existing A/B test or feature flag touch points, or assess the blast radius of a change, and a Graphite graph (.graphite file, saved graph directory, or graphite MCP tools) is available or can be built.
 ---
 
 # Graphite: answering code questions from the program graph
 
-Graphite turns compiled artifacts into a graph of values, call sites, fields,
-parameters, returns, annotations and packaged resources, and answers Cypher over it.
-Each language has a frontend that builds the graph (`graphite frontend list`); the
-storage, Cypher engine and MCP tools are shared.
+Graphite answers Cypher queries over compiled artifacts. Each frontend decides
+which nodes, edges and fact records to emit. The storage, Cypher engine and MCP
+tools are shared.
 Use it to get **evidence** (exact call sites, constants, signatures) quickly, then
 read source only where the graph points.
 
@@ -22,7 +21,7 @@ Pick whichever is available, in this order:
    and `outgoing` require it.
 2. **CLI**: `graphite query --format json <graph> "<cypher>"`, where `<graph>` is a
    `.graphite` file or saved graph directory.
-3. **Build one**: `graphite frontend list` shows the installed frontends and
+3. **Build one**: `graphite frontend list` shows the available frontends and
    `graphite frontend describe <name>` the inputs each accepts. With the JVM
    frontend (JAR/WAR/APK/class directory, needs Java 17+):
    `graphite build app.jar -o app.graphite --include com.example`
@@ -42,7 +41,46 @@ Pick whichever is available, in this order:
 A graph reflects the artifact it was built from, not your working tree. If the
 question concerns uncommitted code, say so or rebuild.
 
-## 1. Always start with the schema
+## 1. Check the available data
+
+### Go executables
+
+The built-in Rust frontend recognizes Go build info in a single Go 1.18+ ELF,
+thin Mach-O or PE executable for little-endian amd64 or arm64. Use `--lang go`
+(alias `golang`) to force selection. Stripped binaries still need build info and
+`pclntab`. Analysis never runs the program and requires no source, Go toolchain or JVM.
+
+```sh
+graphite build --lang go ./service -o service.graphite
+graphite verify service.graphite
+graphite query service.graphite \
+  "UNWIND facts('go', 'binary', 1) AS g RETURN g.graphId, g.coverage, g.records"
+```
+
+An empty node schema is expected. Use `facts()` in the Graphite dialect.
+`ABSENT` means that graph lacks the family. `UNKNOWN` makes no completeness claim.
+To see calls from `main.main`, query the `call-site` family.
+
+```cypher
+UNWIND facts('go', 'call-site', 1) AS g
+UNWIND g.records AS c
+WITH g, c WHERE c.caller.key.symbol = 'main.main'
+RETURN g.graphId, c.pc, c.kind, c.callee.key.symbol AS callee, c.file, c.line
+LIMIT 20
+```
+
+- Join resolved calls to `function` records within the same `graphId` using
+  `factKey(c.callee.key) = factKey(f)`. The key includes entry address and symbol.
+  Indirect calls leave the callee unknown. An `implementation` record alone
+  cannot establish which target ran.
+- `call-register` slots describe registers. Treat `utf8_candidate` as a hint. Avoid
+  inferring source parameter positions, signatures or data flow from these values.
+  Functions with unresolved jumps, including jump tables, omit register observations.
+- Inlining and dead code elimination can remove standalone functions. See the
+  [Go binary guide](https://github.com/johnsonlee/graphite/blob/main/docs/go-binaries.md)
+  for module, branch and optional runtime type records.
+
+### Node and relationship graphs
 
 Call the `schema` tool (or `GET /api/graphs/{id}/schema`) before writing Cypher.
 It returns every label set with counts and property keys, every relationship type
@@ -51,7 +89,7 @@ milliseconds. Graphs differ by builder version and input: for example
 `ResourceValue` nodes and some `CONTROL_FLOW` kinds may be absent. Do not assume a
 label exists because this skill mentions it.
 
-## 2. What `schema` does not tell you
+## 2. What `schema` omits on JVM graphs
 
 `schema` lists labels, property keys, relationship types and patterns. It omits:
 
@@ -169,9 +207,10 @@ JVM frontend specifics (javac/kotlinc output):
 
 Read the reference for the task at hand; each has verified query recipes.
 The recipes name JVM APIs and frameworks (Spring, `System.getenv`,
-`java.sql`, ...) as examples. The query shapes carry over to other frontends:
-substitute that platform's APIs, found with the outbound grouping query in
-`references/entrypoints-and-boundaries.md`.
+`java.sql`, ...) as examples. Reuse them only where the graph exposes the same
+node and relationship patterns. Use the outbound grouping query in
+`references/entrypoints-and-boundaries.md` to find platform APIs. For Go, use
+the fact queries in section 1.
 
 | Task | Reference |
 |---|---|
@@ -185,8 +224,9 @@ substitute that platform's APIs, found with the outbound grouping query in
 ## 6. Reporting
 
 - Separate **graph facts** (rows returned, with the query) from **inference**.
-- Cite each finding as `caller_signature` → `callee_signature` (plus value/key),
-  so it can be opened in source.
+- For Go, cite the binary SHA-256, caller symbol, call PC and any resolved callee.
+  Include file and line when available. For JVM calls, cite `caller_signature` →
+  `callee_signature` and any relevant value or key.
 - State coverage limits when they matter: only the code the graph was built from
   (for the JVM frontend, the packages passed to `--include`) was analyzed; reflection, dependency injection wiring, dynamic class loading,
   remote configuration and code generated at runtime can leave relationships

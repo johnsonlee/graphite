@@ -114,7 +114,7 @@ struct ClassOrigin {
     origin: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct InputGraph {
     version: u32,
@@ -292,7 +292,29 @@ struct TypeSupertypes {
 pub fn import_json(reader: impl Read, output: &Path) -> Result<(), ImportError> {
     let graph: InputGraph = serde_json::from_reader(reader)?;
     validate(&graph)?;
-    let files = encode(&graph)?;
+    let facts = graph
+        .facts
+        .as_deref()
+        .map(|facts| crate::facts::encode_json(facts, &|id| (id as usize) < graph.nodes.len()))
+        .transpose()
+        .map_err(|error| invalid(error.to_string()))?;
+    persist(&graph, facts, output)
+}
+
+/// Persist a native frontend's typed IR facts without a JSON round trip. A facts-only
+/// graph has no node IDs, so every node reference must fail the usual validation.
+pub fn import_facts(
+    inventory: crate::facts::wire::FactInventory,
+    output: &Path,
+) -> Result<(), ImportError> {
+    let facts = crate::facts::encode_inventory(&inventory, &|_| false)
+        .map_err(|error| invalid(error.to_string()))?;
+    drop(inventory);
+    persist(&InputGraph::default(), Some(facts), output)
+}
+
+fn persist(graph: &InputGraph, facts: Option<Vec<u8>>, output: &Path) -> Result<(), ImportError> {
+    let files = encode(graph, facts)?;
     std::fs::create_dir(output)?;
     let result = files
         .into_iter()
@@ -497,7 +519,7 @@ fn encode_dictionary(
 // `input_tag` and `encode_input_fields`: the record of each `InputNode`, generated from the schema.
 include!("interchange_generated.rs");
 
-fn encode(g: &InputGraph) -> Result<EncodedFiles, ImportError> {
+fn encode(g: &InputGraph, facts: Option<Vec<u8>>) -> Result<EncodedFiles, ImportError> {
     let (dictionary, string_file) = encode_dictionary(graph_strings(g))?;
     let sid = |out: &mut Vec<u8>, s: &str| int(out, dictionary[s]);
     let mut data = header(MAGIC_NODEDATA, g.nodes.len());
@@ -565,9 +587,7 @@ fn encode(g: &InputGraph) -> Result<EncodedFiles, ImportError> {
     for _ in 0..3 {
         int(&mut metadata, 0);
     } // artifact dependencies, annotations, branches
-    if let Some(facts) = &g.facts {
-        let bytes = crate::facts::encode_json(facts, &|id| (id as usize) < g.nodes.len())
-            .map_err(|error| invalid(error.to_string()))?;
+    if let Some(bytes) = facts {
         let length =
             i32::try_from(bytes.len()).map_err(|_| invalid("fact inventory is too large"))?;
         metadata[3] = crate::metadata::FACT_INVENTORY_VERSION;
@@ -1443,6 +1463,21 @@ mod tests {
                 .collect::<Vec<_>>(),
             [Some(NodeValue(1)), Some(NodeValue(1))]
         );
+        // The same node references are invalid without the graph they came from.
+        let standalone = tmp.0.join("standalone");
+        let inventory = crate::facts::wire::FactInventory {
+            contract_version: 1,
+            families: vec![family.into_owned()],
+        };
+        let error = import_facts(inventory, &standalone)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("call_site") && error.contains("does not hold"),
+            "{error}"
+        );
+        assert!(!standalone.exists());
+
         let mut unknown_field = input.clone();
         unknown_field["facts"]["families"][0]["records"][0]["unknownField"] = json!(5);
         let mut missing_node = input.clone();

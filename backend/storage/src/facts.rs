@@ -226,7 +226,6 @@ pub(crate) fn encode_json(
     json: &serde_json::value::RawValue,
     has_node: &dyn Fn(u32) -> bool,
 ) -> Result<Vec<u8>, FactError> {
-    use prost::Message;
     let inventory: FactInventory = {
         let message = DynamicMessage::deserialize(
             inventory_descriptor().clone(),
@@ -239,7 +238,15 @@ pub(crate) fn encode_json(
             .transcode_to()
             .map_err(|error| FactError::Invalid(format!("not a FactInventory message: {error}")))?
     };
-    validate_inventory(&inventory, has_node, &mut || Ok(()))?;
+    encode_inventory(&inventory, has_node)
+}
+
+pub(crate) fn encode_inventory(
+    inventory: &FactInventory,
+    has_node: &dyn Fn(u32) -> bool,
+) -> Result<Vec<u8>, FactError> {
+    use prost::Message;
+    validate_inventory(inventory, has_node, &mut || Ok(()))?;
     Ok(inventory.encode_to_vec())
 }
 

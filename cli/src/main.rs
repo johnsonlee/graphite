@@ -18,6 +18,7 @@
 
 mod build;
 mod build_args;
+mod build_go;
 mod build_output;
 mod build_ts;
 mod fold;
@@ -62,10 +63,10 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Build a .graphite archive with a JVM, JavaScript, or Apple frontend
+    /// Build a .graphite archive from JVM, JavaScript, Apple or Go artifacts
     #[command(
         override_usage = "graphite build [--lang <LANG>] [FRONTEND_ARGS]... -o <OUTPUT>",
-        after_help = "Build writes a .graphite archive and its .sha256 sidecar, appending .graphite to -o when needed. -o app and -o app.graphite both write app.graphite. Existing verified archives are rebuilt in place. A trailing directory separator is rejected; use graphite unpack for directory output. When appending the suffix, build reports the archive path and warns if the old directory still exists.\n\nUse --lang js (aliases: javascript, ts, typescript, es) for compiled JavaScript artifacts. A Swift package, .xcodeproj, or .xcworkspace selects apple (aliases: swift, ios, macos). Other inputs default to jvm (aliases: java, kotlin, android). Use --frontend <PATH> to select a JVM JAR/launcher or Apple executable explicitly; pair it with --lang jvm for JVM. Place --lang and --profile before the -- separator. Arguments after -- are frontend inputs.\n\n  graphite build app.jar -o app\n  graphite build --lang js dist -o app.graphite\n  graphite build --profile -o app.graphite -- app.jar\n\nThis is shell help. For options reported by the installed frontend, run graphite build --help (JVM) or graphite build --lang js --help. Direct frontend commands keep their own output format; use graphite unpack app.graphite app/ to obtain a graph directory."
+        after_help = "Build writes a .graphite archive and its .sha256 sidecar, appending .graphite to -o when needed. -o app and -o app.graphite both write app.graphite. Existing verified archives are rebuilt in place. A trailing directory separator is rejected; use graphite unpack for directory output. When appending the suffix, build reports the archive path and warns if the old directory still exists.\n\nUse --lang js (aliases: javascript, ts, typescript, es) for compiled JavaScript artifacts. A Swift package, .xcodeproj, or .xcworkspace selects apple (aliases: swift, ios, macos). Go executables select the built-in Go frontend automatically. Use --lang go or --lang golang to select it explicitly. Other inputs default to jvm (aliases: java, kotlin, android). Use --frontend <PATH> to select a JVM JAR/launcher or Apple executable explicitly; pair it with --lang jvm for JVM. Place --lang and --profile before the -- separator. Arguments after -- are frontend inputs.\n\n  graphite build app.jar -o app\n  graphite build --lang go ./bin/service -o service\n  graphite build --lang js dist -o app.graphite\n  graphite build --profile -o app.graphite -- app.jar\n\nThis is shell help. For options reported by the installed frontend, run graphite build --help (JVM) or graphite build --lang js --help. Direct frontend commands keep their own output format; use graphite unpack app.graphite app/ to obtain a graph directory."
     )]
     Build(BuildArgs),
     /// Import a Graph IR written by a language frontend (.graphite-ir) and save the graph
@@ -128,12 +129,12 @@ enum FrontendCommand {
     List,
     /// Describe a frontend as JSON: kind, path, version, accepted inputs
     Describe {
-        /// Language: jvm (java/kotlin/android), js (javascript/ts/typescript/es), apple (swift/ios/macos)
+        /// Language: jvm (java/kotlin/android), js (javascript/ts/typescript/es), apple (swift/ios/macos), go (golang)
         lang: String,
     },
-    /// Download a frontend from a GitHub release into ~/.graphite/frontends
+    /// Download a frontend into ~/.graphite/frontends. Go is built into this CLI.
     Install {
-        /// Language: jvm (java/kotlin/android), js (javascript/ts/typescript/es), apple (swift/ios/macos)
+        /// Language: jvm (java/kotlin/android), js (javascript/ts/typescript/es), apple (swift/ios/macos), go (golang, built in)
         lang: String,
         /// Release version to install (default: this CLI's version)
         #[arg(long)]
@@ -215,10 +216,10 @@ fn frontend_command(env: &frontend::Env, command: FrontendCommand) -> Result<(),
         FrontendCommand::List => {
             for lang in frontend::LANGS {
                 let name = lang.name();
-                let aliases = if lang == frontend::Lang::Js {
-                    "; aliases: ts, es"
-                } else {
-                    ""
+                let aliases = match lang {
+                    frontend::Lang::Js => "; aliases: ts, es",
+                    frontend::Lang::Go => "; alias: golang",
+                    _ => "",
                 };
                 match frontend::locate(env, lang) {
                     Some(fe) => println!(
@@ -258,7 +259,9 @@ fn frontend_command(env: &frontend::Env, command: FrontendCommand) -> Result<(),
             let lang = frontend::Lang::parse(&lang)?;
             let version = match version {
                 Some(v) => v.trim_start_matches('v').to_string(),
-                None if option_env!("GRAPHITE_VERSION").is_some() => VERSION.to_string(),
+                None if lang == frontend::Lang::Go || option_env!("GRAPHITE_VERSION").is_some() => {
+                    VERSION.to_string()
+                }
                 None => {
                     return Err(
                         "this is a development build with no release version; pass --version"
@@ -266,7 +269,7 @@ fn frontend_command(env: &frontend::Env, command: FrontendCommand) -> Result<(),
                     )
                 }
             };
-            install::install(env, lang, &version, skip_checksum).map(|_| ())
+            install::install(env, lang, &version, skip_checksum)
         }
     }
 }
@@ -274,6 +277,9 @@ fn frontend_command(env: &frontend::Env, command: FrontendCommand) -> Result<(),
 /// The frontend's own version: `--version` for the jar (`graphite 2.4.8`), `version` for
 /// a protocol frontend (`0.1.0`).
 fn frontend_version(env: &frontend::Env, fe: &frontend::Frontend) -> Option<String> {
+    if matches!(fe.launch, frontend::Launch::BuiltIn(_)) {
+        return Some(VERSION.to_string());
+    }
     let mut cmd = fe.command(env).ok()?;
     // A JVM started only to print its version needs no 8 GiB reservation.
     let out = cmd
