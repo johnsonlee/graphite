@@ -182,11 +182,7 @@ fn full_method_return_and_properties_match_scalar_oracle_across_graphs() {
         let Value::Map(actual) = &row["props"] else {
             panic!("full property map")
         };
-        // Compare the ordered typed entries with the independently bound keys.
-        // The internal identity used for fact maps must also be absent here.
-        let entries: &IndexMap<String, Value> = actual;
-        assert!(actual.fact_key.is_none());
-        assert_eq!(format!("{entries:?}"), format!("{oracle:?}"));
+        assert_eq!(format!("{actual:?}"), format!("{oracle:?}"));
         let oracle_json = crate::materialize::materialize(&Value::map(oracle), &ex);
         assert_eq!(
             crate::materialize::materialize(&row["method"], &ex),

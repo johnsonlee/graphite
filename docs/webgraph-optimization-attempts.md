@@ -31253,3 +31253,60 @@ with 4 GiB heaps. No valid standalone concurrent comparison or
 causal speedup estimate follows. Keep the semantic correction and
 bounded traversal. Loading, construction where affected, query latency
 and independent CPU and peak limits remain subject to formal controls.
+
+### Attempt401 — withdraw the combined native query changes (2027-01-02)
+
+**Hypothesis.** The gains in Attempts 382, 386, 387, 389, 391 and 392
+could coexist without slowing complex queries. Test the combination on
+HEAD `a5a0a870488271962e6645c8bda0325a5ce9ee0c` against main
+`d73aa13694fc20e4a3fa537ed4f36b7d82d8de45` and v2.19.0
+`70f908cf6acf4b80ce74d038cecba07f119a544b`.
+
+**Protocol.** Apple M3 Max on AC. Each request consumed the full response
+across 64 persisted v3 Android, Hive, Kotlin and Tika graphs, manifest
+`929afb89d26aa2714f78ee775a0dad15dafcbdcb627bad07dd163f3eeed4420e`.
+Each arm ran in a fresh process after file hashing, with uncontrolled
+filesystem residency. Four concurrent clients during pressure. For each
+workload the orders were MSH, HSM, SHM, MHS, HMS and SMH (main, stable,
+HEAD). Take nearest ranks per case, then equally weight the six blocks.
+All 36 arms completed with validated responses and unchanged pins. No
+missing comparisons or observed service failures. Verified session
+[73 regression cases](query-performance-evidence/attempt401/regression.csv)
+`run-9g3ZIg` and [six complex cases](query-performance-evidence/attempt401/complex.csv)
+`run-lwrMTN`. The tables below summarize the linked measurements, which
+include both controls, every block, deltas and ranges.
+
+| Workload and metric | Main | Stable | HEAD |
+|---|---:|---:|---:|
+| Regression ready / through first use ms | 8914.600 / 9202.562 | 15568.322 / 15993.890 | 8963.715 / 9197.855 |
+| Regression pressure ms | 823.884 | 1234.459 | 687.670 |
+| Regression load CPU s / peak MB | 11.819 / 3991 | 16.656 / 3984 | 11.854 / 3992 |
+| Regression query CPU s / peak MB | 23.980 / 5237 | 49.234 / 5255 | 17.883 / 5236 |
+| Complex ready / through first use ms | 8801.483 / 14067.726 | 15484.295 / 24923.342 | 8786.214 / 14286.825 |
+| Complex pressure ms | 385237.475 | 627739.369 | 376222.448 |
+| Complex load CPU s / peak MB | 11.771 / 3991 | 16.584 / 3985 | 11.725 / 3990 |
+| Complex query CPU s / peak MB | 1586.863 / 16170 | 2577.522 / 24179 | 1551.158 / 15979 |
+
+**Latency.** See the regression CSV for separate isolated and concurrent measurements.
+All six complex cases beat stable on both ranks. Against main, three
+p50s and four p95s rose. Complex pressure elapsed deltas in block order
+were +4171, +15011, +10644, +10183, −140460 and +46361 ms. The fifth
+block reversed the mean. The cause of the late variability is unknown.
+
+| Complex pressure ms | Main p50 / p95 | HEAD p50 / p95 | p95 change range |
+|---|---:|---:|---:|
+| Caller dependency rollup | 1476.9 / 1552.9 | 1554.2 / 1776.9 | +124.4 to +416.4 |
+| Global target support | 1707.8 / 1801.9 | 1780.2 / 2026.2 | +136.8 to +489.1 |
+| Dependency co-use | 2085.2 / 2229.5 | 2129.1 / 2418.8 | −21.6 to +422.1 |
+| Optional sinks | 4434.3 / 4643.8 | 4141.9 / 4753.9 | −374.3 to +790.1 |
+
+**Decision.** Withdraw the combined Rust changes from this fix. Both
+CPU (user plus system) and peak RSS stayed within their separate 5%
+limits for each workload and control. The first two p95 regressions
+persisted in all six blocks. The first three queries used pair columns
+and polled the shared deadline. They bypassed scalar slot reuse. These
+data cannot attribute the losses to a specific commit. Preserve the
+individual gains for separate investigation. Construction and save
+were unchanged. Attempt400 remains a separate JVM change. These native
+results apply only to the withdrawn revision and cannot qualify its
+successor for acceptance or baseline promotion.
