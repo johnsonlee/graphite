@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { MARKER, existingReport, isStale, bodyFor, publish, GhGitHub, main } from './comment.ts';
 import type { Artifact, Association, Comment, GitHub, Pull, Run } from './comment.ts';
-const run = { id: 20, run_attempt: 2, head_sha: 'a'.repeat(40), html_url: 'https://example.invalid/run' };
+const run = { conclusion: 'success', id: 20, run_attempt: 2, head_sha: 'a'.repeat(40), html_url: 'https://example.invalid/run' };
 
 test('only the marked bot comment is updated, across pagination and unrelated comments', () => {
   const comments = [{ id: 1, user: { login: 'human' }, body: MARKER },
@@ -18,7 +18,7 @@ test('only the marked bot comment is updated, across pagination and unrelated co
 });
 
 test('older runs and older/equal attempts cannot overwrite the current report', () => {
-  const comment = { body: bodyFor('report', run, 'b'.repeat(40), run.html_url) };
+  const comment = { body: bodyFor(run, 'b'.repeat(40), run.html_url) };
   assert.equal(isStale(comment, { ...run, id: 19 }), true);
   assert.equal(isStale(comment, { ...run, run_attempt: 1 }), true);
   assert.equal(isStale(comment, run), true);
@@ -26,11 +26,12 @@ test('older runs and older/equal attempts cannot overwrite the current report', 
   assert.equal(isStale(comment, { ...run, id: 21, run_attempt: 1 }), false);
 });
 
-test('large reports preserve provenance and link to full evidence below the API limit', () => {
-  const body = bodyFor('| sample | 100 | 120 |\n'.repeat(10000), run, 'b'.repeat(40), run.html_url);
-  assert.ok(body.length < 65536);
-  assert.ok(body.startsWith(MARKER));
-  assert.match(body, /comment is abbreviated/);
+test('the workflow conclusion controls the verdict even when an old artifact says PASS', async t => {
+  const h = harness(t, { run: { conclusion: 'failure' }, markdown: 'PASS | CPU | p95 | 29 ms' });
+  await h.invoke();
+  const body = h.calls.creates[0]!.body;
+  assert.match(body, /failure/);
+  assert.doesNotMatch(body, /PASS|CPU|p95|29 ms/);
   assert.match(body, new RegExp(run.head_sha));
 });
 
@@ -129,17 +130,17 @@ test('first report creates one comment with actual revisions and artifact proven
   assert.ok(request.body.includes(`graphite-benchmark-run:20:2:${run.head_sha}`));
   assert.ok(request.body.includes(h.baseSha));
   assert.ok(request.body.includes(`${run.html_url}/artifacts/50`));
-  assert.ok(request.body.includes('Measured base/head timings; report only.'));
+  assert.doesNotMatch(request.body, /timing|report only/i);
 });
 
-test('a single report flattened by download-artifact v8 publishes its actual measurements', async t => {
+test('a single report flattened by download-artifact v8 publishes only the verified gate result', async t => {
   const h = harness(t, { flatReport: true, artifacts: [
     { id: 50, name: 'benchmark-report-9-2', expired: false },
     { id: 51, name: 'benchmark-checkpoint-9-2', expired: false },
   ] });
   await h.invoke();
   assert.equal(h.calls.creates.length, 1);
-  assert.match(h.calls.creates[0]!.body, /Measured base\/head timings; report only/);
+  assert.doesNotMatch(h.calls.creates[0]!.body, /timing|report only/i);
   assert.ok(!h.calls.creates[0]!.body.includes('No complete report'));
   assert.ok(h.calls.creates[0]!.body.includes(`${run.html_url}/artifacts/50`));
 });
@@ -169,7 +170,7 @@ test('a flattened report is not attributed to an absent or ambiguous artifact', 
 
 test('existing bot marker is updated in place and does not create another comment', async t => {
   const previous = { id: 80, user: { login: 'github-actions[bot]' },
-    body: bodyFor('old report', { ...run, id: 19 }, 'b'.repeat(40), run.html_url) };
+    body: bodyFor({ ...run, id: 19 }, 'b'.repeat(40), run.html_url) };
   const h = harness(t, { comments: [
     { id: 1, user: { login: 'human' }, body: MARKER },
     { id: 2, user: { login: 'github-actions[bot]' }, body: 'unrelated coverage comment' }, previous,
@@ -235,7 +236,7 @@ test('missing-report fallback also quietly skips a recorded obsolete base', asyn
 test('an older run or old/equal attempt cannot overwrite a marked newer report', async t => {
   for (const recorded of [{ ...run, id: 21 }, { ...run, run_attempt: 3 }, run]) {
     const h = harness(t, { comments: [{ id: 50, user: { login: 'github-actions[bot]' },
-      body: bodyFor('newer evidence', recorded, 'b'.repeat(40), run.html_url) }] });
+      body: bodyFor(recorded, 'b'.repeat(40), run.html_url) }] });
     await h.invoke();
     assert.equal(h.calls.creates.length + h.calls.updates.length, 0);
     assert.equal(h.calls.info.length, 1);
@@ -245,7 +246,7 @@ test('an older run or old/equal attempt cannot overwrite a marked newer report',
 
 test('a newer retry updates the same comment instead of creating another', async t => {
   const h = harness(t, { comments: [{ id: 50, user: { login: 'github-actions[bot]' },
-    body: bodyFor('attempt one', { ...run, run_attempt: 1 }, 'b'.repeat(40), run.html_url) }] });
+    body: bodyFor({ ...run, run_attempt: 1 }, 'b'.repeat(40), run.html_url) }] });
   await h.invoke();
   assert.equal(h.calls.updates.length, 1);
   assert.equal(h.calls.creates.length, 0);
@@ -267,12 +268,12 @@ test('missing report produces an explicit failure fallback, never invented measu
   const body = h.calls.creates[0]!.body;
   assert.match(body, /Correctness\/OOM execution: \*\*failure\*\*/);
   assert.match(body, /No complete report was produced/);
-  assert.match(body, /Timings are informational/);
+  assert.doesNotMatch(body, /timing|performance/i);
   assert.ok(!body.includes('Measured base/head timings'));
   assert.ok(!body.includes('/artifacts/'));
 });
 
-test('missing downloaded Markdown and expired artifacts also use explicit fallback', async t => {
+test('missing downloaded verdict and expired artifacts also use explicit fallback', async t => {
   const missing = harness(t, { report: false });
   await missing.invoke();
   assert.match(missing.calls.creates[0]!.body, /No complete report was produced/);
@@ -396,31 +397,18 @@ test('missing-report fallback labels unresolved merge base unavailable', async t
   assert.match(h.calls.creates[0]!.body, /No complete report was produced/);
 });
 
-test('Unicode truncation retains complete rows and never splits a surrogate pair', () => {
-  const row = '| 样本 🧪 | 100 | 120 |\n';
-  const body = bodyFor(row.repeat(10000), run, 'b'.repeat(40), run.html_url);
-  assert.ok(body.length < 65536);
-  assert.equal(Buffer.from(body, 'utf8').toString('utf8'), body);
-  for (const line of body.split('\n').filter(line => line.startsWith('|'))) assert.equal(line, row.trimEnd());
-  const longLine = bodyFor('🧪'.repeat(100000), run, 'b'.repeat(40), run.html_url);
-  assert.ok(longLine.length < 65536);
-  assert.ok(!longLine.includes('🧪'));
-  assert.match(longLine, /comment is abbreviated/);
-});
-
-test('Markdown artifacts also reject symlinks, nonregular files and oversized data', async t => {
-  for (const mode of ['symlink', 'directory', 'oversized']) {
+test('a verdict needs no Markdown and legacy Markdown is never opened', async t => {
+  for (const mode of ['absent', 'symlink', 'directory', 'large']) {
     const h = harness(t);
     const filename = path.join(h.reportDirectory, 'summary.md');
-    if (mode === 'symlink') {
-      fs.renameSync(filename, `${filename}.outside`);
-      fs.symlinkSync('summary.md.outside', filename);
-    } else if (mode === 'directory') {
-      fs.unlinkSync(filename);
-      fs.mkdirSync(filename);
-    } else fs.writeFileSync(filename, ' '.repeat(4 * 1024 * 1024 + 1));
-    await assert.rejects(h.invoke, /Invalid benchmark Markdown artifact/);
-    assert.equal(h.calls.creates.length + h.calls.updates.length, 0);
+    fs.unlinkSync(filename);
+    if (mode === 'symlink') fs.symlinkSync('outside', filename);
+    if (mode === 'directory') fs.mkdirSync(filename);
+    if (mode === 'large') fs.writeFileSync(filename, '🧪'.repeat(100000));
+    await h.invoke();
+    const body = h.calls.creates[0]!.body;
+    assert.match(body, /success/);
+    assert.doesNotMatch(body, /🧪|timing|performance/i);
   }
 });
 
