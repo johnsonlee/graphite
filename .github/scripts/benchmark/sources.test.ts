@@ -82,3 +82,36 @@ test('workflow source resolution permits base advancement without trusting the c
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('hosted summaries and the comment artifact contain only the gate verdict and identity', t => {
+  const workflow = readFileSync(new URL('../../workflows/benchmark.yml', import.meta.url), 'utf8');
+  const block = workflow.split('    - name: Publish only the correctness and OOM verdict\n')[1]
+    .split('    - name: Retain the gate result for the PR comment\n')[0];
+  const script = block.split('      run: |\n')[1].split('\n').map(line => line.slice(8)).join('\n');
+  assert.match(workflow, /path: gate-result\//);
+  assert.doesNotMatch(workflow, /path: benchmark-run\/report|cat benchmark-run\/report/);
+  for (const passed of [true, false, undefined, 'false']) {
+    const directory = mkdtempSync(path.join(tmpdir(), 'graphite-verdict-'));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const source = path.join(directory, 'benchmark-run/report');
+    mkdirSync(source, { recursive: true });
+    const verdict = { baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40), passed };
+    if (passed !== undefined) {
+      writeFileSync(path.join(source, 'report.json'), JSON.stringify({
+        ...verdict, suites: [{ timings: [{ deltaMs: 123 }] }], errors: ['CPU and RSS'],
+      }));
+    }
+    writeFileSync(path.join(source, 'summary.md'), 'Legacy p95 table');
+    const summary = path.join(directory, 'summary');
+    const result = spawnSync('bash', ['-c', script], {
+      cwd: directory, encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: summary },
+    });
+    assert.equal(result.status === 0, passed === true, result.stderr);
+    if (typeof passed !== 'boolean') continue;
+    const artifact = path.join(directory, 'gate-result');
+    assert.deepEqual(JSON.parse(readFileSync(path.join(artifact, 'report.json'), 'utf8')), verdict);
+    const text = readFileSync(summary, 'utf8');
+    assert.equal(text, readFileSync(path.join(artifact, 'summary.md'), 'utf8'));
+    assert.equal(text.trim(), passed ? 'Correctness and OOM checks passed.' : 'Correctness or OOM checks failed.');
+  }
+});

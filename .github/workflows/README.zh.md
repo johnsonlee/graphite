@@ -12,7 +12,7 @@ Workflow 负责组织检查、产物和发布流程。benchmark 执行逻辑位�
 | --- | --- | --- |
 | [`build.yml`](build.yml) — Run unit tests | 匹配 `*` 的分支 push、目标分支匹配 `**` 的 PR、`repository_dispatch: test` | 检查 TypeScript 辅助脚本，测试 Explorer 网页状态，运行 Gradle 检查，在 PR 上要求应用代码行覆盖率达到 100%，更新覆盖率和 CI 状态评论。 |
 | [`rust.yml`](rust.yml) — Rust | 匹配 `*` 的分支 push、目标分支匹配 `**` 的 PR | 检查 Rust 格式、lint、构建和测试；校验 Linux 静态二进制与容器启动；验证真实 JVM 构图、持久化图及 Kotlin/Rust 响应一致性。同时在 Windows 上进行 workspace 编译检查。 |
-| [`benchmark.yml`](benchmark.yml) — Benchmark correctness and OOM | 目标分支匹配 `**` 的 PR | 在同一个 runner 上比较产品 merge-base 和精确 PR head。以正确性、执行完整性和 OOM 为 gate，计时差异只生成报告，不设阈值。 |
+| [`benchmark.yml`](benchmark.yml) — Benchmark correctness and OOM | 目标分支匹配 `**` 的 PR | 在同一个 runner 上比较产品 merge-base 和精确 PR head。只报告正确性、执行完整性和 OOM 检查结果。 |
 | [`benchmark-comment.yml`](benchmark-comment.yml) — Update benchmark report comment | Benchmark correctness and OOM 执行完成；仅为 PR 触发的运行发布评论 | 校验报告来源，更新当前 PR head 对应的唯一 benchmark 评论。 |
 | [`publish.yml`](publish.yml) — Publish | `v*` 标签 push、`repository_dispatch: publish` 或手动触发 | 构建并发布 release 产物，或通过手动 dry-run 模式演练发布。Job 仅在仓库 owner 为 `johnsonlee` 时运行。 |
 
@@ -57,8 +57,7 @@ server 和真实 64 图负载。JAR benchmark 的最大 JVM 堆固定为 4 GiB�
 中另有生产 CLI 默认参数检查，通过 Java MXBean 验证其 8 GiB 默认值以及用户
 显式指定的 2 GiB 覆盖值。
 
-托管 runner 上的计时是观测结果，不是性能验收。报告比较 base/head 数值，并明确
-保留不可用或失败的测量。采样、负载和堆配置的详细说明见
+托管 CI 不发布性能对比。采样、负载和堆配置的详细说明见
 [benchmark 协议](../../benchmark/README.zh.md)。
 
 ## 为什么 benchmark 评论使用独立 workflow
@@ -81,8 +80,8 @@ server 和真实 64 图负载。JAR benchmark 的最大 JVM 堆固定为 4 GiB�
 
 | 产物或输出 | 内容 | 保留时间 |
 | --- | --- | --- |
-| Actions job summary | 精简 Markdown benchmark 报告 | 随 workflow run 保留 |
-| `benchmark-report-<PR>-<attempt>` | `summary.md`、完整 Markdown/HTML 和 `report.json`；由评论发布程序读取 | 30 天 |
+| Actions job summary | 正确性和 OOM 检查结果 | 随 workflow run 保留 |
+| `benchmark-report-<PR>-<attempt>` | `summary.md`、仅记录两个提交和通过状态的 `report.json` | 30 天 |
 | `benchmark-evidence-<PR>-<attempt>` | 原始 suite/request 数据、日志、堆校验收据、准备阶段身份信息和 `execution.json` | 14 天 |
 | `benchmark-controller` | 可信控制器二进制，下游 job 重试时复用 | 30 天 |
 | `failed-test-diagnostics` | JVM 测试 XML 与 Gradle 构建输出 | 7 天 |

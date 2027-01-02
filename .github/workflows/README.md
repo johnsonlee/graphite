@@ -12,7 +12,7 @@ configuration live in [`.github/scripts/`](../scripts/README.md).
 | --- | --- | --- |
 | [`build.yml`](build.yml) — Run unit tests | Branch pushes matching `*`, PRs targeting `**`, `repository_dispatch: test` | Check TypeScript helpers, test Explorer web state, run Gradle checks, enforce 100% application line coverage on PRs, and update coverage/CI status comments. |
 | [`rust.yml`](rust.yml) — Rust | Branch pushes matching `*`, PRs targeting `**` | Format, lint, build and test Rust; check static Linux binaries and container startup; exercise real JVM construction, persisted graphs and Kotlin/Rust response parity. Also compile-check the workspace on Windows. |
-| [`benchmark.yml`](benchmark.yml) — Benchmark correctness and OOM | PRs targeting `**` | Compare the product merge-base and exact PR head on one runner. Gate correctness, execution completeness and OOM; report timing differences without thresholds. |
+| [`benchmark.yml`](benchmark.yml) — Benchmark correctness and OOM | PRs targeting `**` | Compare the product merge-base and exact PR head on one runner. Report correctness, completion and OOM status only. |
 | [`benchmark-comment.yml`](benchmark-comment.yml) — Update benchmark report comment | Completion of Benchmark correctness and OOM; only PR-originated runs are published | Validate report provenance and update one benchmark comment for the current PR head. |
 | [`publish.yml`](publish.yml) — Publish | `v*` tag pushes, `repository_dispatch: publish`, or manual dispatch | Build release assets and publish them, or rehearse the release with manual dry-run mode. Jobs are restricted to the `johnsonlee` repository owner. |
 
@@ -59,8 +59,7 @@ maximum JVM heap. The APK policy is 8 GiB, but APK fixture integration is deferr
 the current four fixtures are JARs. The separate production CLI-default check in
 `rust.yml` tests its 8 GiB default and a 2 GiB user override through Java MXBeans.
 
-Hosted timings are observations, not performance acceptance. Reports compare base/head
-values and retain unavailable or failed measurements explicitly. See the
+Hosted CI publishes no performance comparisons. See the
 [benchmark protocol](../../benchmark/README.md) for sampling, workload and heap details.
 
 ## Why the benchmark comment has its own workflow
@@ -85,8 +84,8 @@ bootstrap because its base predates the Rust controller. The exact exception is 
 
 | Artifact/output | Contents | Retention |
 | --- | --- | --- |
-| Actions job summary | Compact Markdown benchmark report | With the workflow run |
-| `benchmark-report-<PR>-<attempt>` | `summary.md`, full Markdown/HTML and `report.json`; consumed by the comment publisher | 30 days |
+| Actions job summary | Correctness and OOM verdict | With the workflow run |
+| `benchmark-report-<PR>-<attempt>` | `summary.md` with the verdict and `report.json` with the two SHAs and pass flag | 30 days |
 | `benchmark-evidence-<PR>-<attempt>` | Raw suite/request data, logs, heap receipts, preparation identities and `execution.json` | 14 days |
 | `benchmark-controller` | Trusted compiled controller, reused by downstream-job retries | 30 days |
 | `failed-test-diagnostics` | JVM test XML and Gradle build output | 7 days |
