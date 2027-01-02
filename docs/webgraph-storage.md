@@ -159,21 +159,16 @@ cannot authorize extraction of a reserved `graph.ext.*` file.
 
 Group fields that are read and updated together in the same payload. See the
 [placement criteria](graph-section-design.md#where-to-put-a-new-field).
-Use `graph.ext.<id>` for an independent payload. IDs match `[a-z][a-z0-9-]{0,62}`.
-Versions are decimal integers from 1 to 2147483647 without leading zeros. Add or
-revise an optional payload by changing its own declaration. No edit to the global
-format, core record schema or ZIP allowlist is needed. The one-time format 3
-boundary protects manifest-aware readers that predate section negotiation. Pre-manifest readers require a deployment boundary. A future required
-feature needs a decoder and a capability check in both readers. A fundamental
-change to the envelope itself could still need a new format.
+The `graph.ext.<id>` namespace is reserved for independent payloads.
+IDs match `[a-z][a-z0-9-]{0,62}`. Versions are decimal integers from 1 to
+2147483647 without leading zeros. Public APIs read and preserve existing
+opaque sections. They cannot add, replace or delete them. Storage format 3
+protects manifest-aware readers that predate section negotiation. Deploy
+compatible readers before opening these graphs. A future required feature
+needs a decoder and a capability check in both readers.
 
-On the JVM, pass `GraphExtension` streams to `GraphStore.saveWithExtensions`.
-Call `GraphStore.updateExtensions(graph, replacements, removals)` to replace or
-remove existing IDs in the original sealed directory. Unmentioned IDs survive.
-Reload after publication before making another edit. Stale handles are rejected.
-Use `GraphManifest.readExtension(dir, id)` for an in-memory copy. Rust writers put
-the files in a staging directory and pass a map of full names to versions to
-`GraphManifest::write_dir_with_extensions`. Import `manifest::GraphSections` and
+Use `GraphManifest.readExtension(dir, id)` for a verified in-memory copy
+on the JVM. In Rust, import `manifest::GraphSections` and
 call `source.optional_section(id)` for a checked, mapped slice. Check the returned
 version before using the data. Each call verifies the payload. Retain the checked
 slice for the same immutable generation if several requests use it.

@@ -99,7 +99,7 @@ class GraphFieldsTest {
     }
 
     @Test
-    fun `field and file extension updates preserve each other but refuse stale sources`() {
+    fun `field updates preserve opaque files and refuse stale sources`() {
         save()
         val old = GraphStore.load(dir)
         val extension = object : GraphExtension {
@@ -107,14 +107,13 @@ class GraphFieldsTest {
             override val version = 1
             override fun openStream() = bytes.inputStream()
         }
-        GraphStore.saveWithExtensions(old, dir, listOf(extension))
+        addFixtureSections(dir, listOf(extension))
         assertFailsWith<GraphIntegrityException> { GraphStore.field(old, index) }
         assertFailsWith<GraphIntegrityException> { GraphStore.save(old, root.resolve("stale")) }
         val next = GraphStore.load(dir)
         GraphStore.saveWithFields(next, dir, listOf(GraphField.sparse(node, mapOf(2L to Int.MIN_VALUE))))
         assertContentEquals(bytes, assertNotNull(GraphManifest.readExtension(dir, "other")).openStream().use { it.readBytes() })
-        GraphStore.updateExtensions(GraphStore.load(dir), emptyList(), setOf("other"))
-        assertNull(GraphManifest.readExtension(dir, "other"))
+        assertFailsWith<IllegalArgumentException> { checkGraphRebuildTarget(dir) }
         assertEquals("3", manifest().attributes[GraphManifest.STORAGE_FORMAT])
         val current = GraphStore.load(dir)
         assertEquals(Int.MIN_VALUE, assertNotNull(GraphStore.field(current, node)).value(2))

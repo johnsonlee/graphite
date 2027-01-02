@@ -27,7 +27,6 @@ internal object GraphDirectoryPublication {
         dir: Path,
         reports: GraphStore.FoldReports? = null,
         source: SavedGraphOrigin? = null,
-        edited: Set<String> = emptySet(),
         write: (Path) -> T
     ): T {
         val target = graphSaveTarget(dir)
@@ -42,13 +41,13 @@ internal object GraphDirectoryPublication {
         try {
             val result = write(stage)
             owned.requireOwned()
-            // Streams supplied by an extension writer may have taken arbitrarily long to finish.
+            // Recheck the source generation after copying all retained payloads.
             source?.requireCurrent(verifyContents = true)
             if (previous == null) {
                 require(Files.notExists(target, NOFOLLOW_LINKS)) { "Target appeared during save: $target" }
                 Files.move(stage, target, StandardCopyOption.ATOMIC_MOVE)
             } else {
-                previous.requirePreserved(stage, edited)
+                previous.requirePreserved(stage)
                 previous.requireUnchanged(target)
                 swap(stage, target)
             }

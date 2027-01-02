@@ -40,13 +40,11 @@ internal class GraphDirectoryContents private constructor(
         require(snapshot(dir) == entries) { "Refusing to replace $dir: contents changed during save" }
     }
 
-    /** An explicit edit affects only the requested names. Every other section must survive unchanged. */
-    fun requirePreserved(stage: Path, edited: Set<String>) {
-        require(extensions.keys.containsAll(edited)) { "Cannot edit an absent extension" }
+    fun requirePreserved(stage: Path) {
         if (extensions.isEmpty()) return
         val saved = requireNotNull(GraphManifest.read(stage))
         for ((name, section) in extensions) {
-            require(name in edited || saved.sections[name] == section) { "Refusing to discard or change graph extension $name" }
+            require(saved.sections[name] == section) { "Refusing to discard or change graph extension $name" }
         }
     }
 

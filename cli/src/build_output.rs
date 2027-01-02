@@ -268,6 +268,37 @@ impl Drop for Stage {
     }
 }
 
+/// Model a foreign writer without exposing a section creation API in the product.
+#[cfg(test)]
+pub(crate) fn seal_fixture_section(dir: &Path, name: &str, version: u32) {
+    use graphite_storage::manifest::{Entry, GraphManifest, FILE_NAME, STORAGE_FORMAT};
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let path = dir.join(FILE_NAME);
+    let mut graph = GraphManifest::parse(&std::fs::read(&path).unwrap()).unwrap();
+    let bytes = std::fs::read(dir.join(name)).unwrap();
+    graph.attributes.insert(STORAGE_FORMAT.into(), "3".into());
+    graph
+        .attributes
+        .insert(format!("section.{name}"), format!("optional {version}"));
+    let mut sha256 = String::with_capacity(64);
+    for byte in Sha256::digest(&bytes) {
+        write!(&mut sha256, "{byte:02x}").unwrap();
+    }
+    graph.entries.insert(
+        name.into(),
+        Entry {
+            size: bytes.len() as u64,
+            sha256,
+        },
+    );
+    std::fs::write(
+        path,
+        GraphManifest::render(&graph.attributes, &graph.entries),
+    )
+    .unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,9 +384,11 @@ mod tests {
         use graphite_storage::manifest::GraphManifest;
         let name = "graph.ext.vendor";
         std::fs::write(src.join(name), b"keep").unwrap();
-        GraphManifest::write_dir_with_extensions(&src, &[(name.to_string(), 4)].into()).unwrap();
+        seal_fixture_section(&src, name, 4);
         refuse("rebuilding would discard graph.ext.vendor");
         std::fs::remove_file(src.join(name)).unwrap();
+        assert!(GraphManifest::write_dir(&src).is_err());
+        std::fs::remove_file(src.join(graphite_storage::manifest::FILE_NAME)).unwrap();
 
         let path = src.join("graph.nodedata");
         for header in [

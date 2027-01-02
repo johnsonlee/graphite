@@ -6,11 +6,7 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
 
-/**
- * An optional, opaque section saved by [GraphStore.saveWithExtensions]. It must be safe for readers that do not
- * understand it to ignore it. Use a lowercase ASCII identifier beginning with a letter, up to 63 letters, digits or
- * hyphens, and a positive codec version. The store closes the stream after copying it to the staging directory.
- */
+/** A verified, read-only view of an existing opaque section. */
 interface GraphExtension {
     val id: String
     val version: Int
@@ -83,25 +79,13 @@ internal object GraphSections {
     fun write(
         stage: Path,
         attributes: MutableMap<String, String>,
-        source: SavedGraphOrigin?,
-        extensions: Iterable<GraphExtension>
+        source: SavedGraphOrigin?
     ) {
         source?.copyExtensions(stage, attributes)
-        for (extension in extensions) {
-            writeExtension(stage, attributes, EXTENSION + extension.id, extension)
-        }
-        val saved = GraphManifest.write(stage, attributes)
+        val saved = GraphManifest.seal(stage, attributes)
         for ((name, section) in source?.extensions.orEmpty()) {
             if (saved.sections[name] != section) throw GraphIntegrityException("Graph extension $name changed since load")
         }
-    }
-
-    fun writeExtension(stage: Path, attributes: MutableMap<String, String>, name: String, extension: GraphExtension) {
-        val version = extension.version
-        require(validExtension(name) && version > 0) { "Invalid graph extension $name version $version" }
-        require(ATTRIBUTE + name !in attributes) { "Duplicate graph extension $name" }
-        attributes[ATTRIBUTE + name] = "optional $version"
-        extension.openStream().use { Files.copy(it, stage.resolve(name)) }
     }
 }
 
@@ -137,28 +121,6 @@ internal class SavedGraphOrigin(private val dir: Path, manifest: GraphManifest.M
                     "Cannot preserve fields from changed graph file $path"
                 }
             }
-        }
-    }
-
-    fun updateExtensions(replacements: Iterable<GraphExtension>, removals: Set<String>) {
-        val sealed = requireNotNull(original) { "Graph has no extensions to update" }
-        val edited = removals.mapTo(mutableSetOf()) { GraphSections.EXTENSION + it }
-        val updates = linkedMapOf<String, GraphExtension>()
-        for (extension in replacements) {
-            val name = GraphSections.EXTENSION + extension.id
-            require(edited.add(name)) { "Duplicate or conflicting extension edit: $name" }
-            updates[name] = extension
-        }
-        require(edited.isNotEmpty() && extensions.keys.containsAll(edited)) { "Expected existing graph extension ids" }
-        GraphDirectoryPublication.publish(dir, source = this, edited = edited) { stage ->
-            val attributes = sealed.attributes.toMutableMap()
-            attributes.remove(GraphManifest.STORAGE_FORMAT) // Recompute when the last extension is removed.
-            for (name in edited) attributes.remove(GraphSections.ATTRIBUTE + name)
-            val kept = sealed.entries - edited
-            for (name in kept.keys) copyFile(name, stage)
-            for ((name, extension) in updates) GraphSections.writeExtension(stage, attributes, name, extension)
-            val saved = GraphManifest.write(stage, attributes)
-            checkGraphIntegrity(saved.entries - edited == kept) { "Graph files changed while updating extensions in $dir" }
         }
     }
 

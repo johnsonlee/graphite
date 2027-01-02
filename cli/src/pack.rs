@@ -291,6 +291,7 @@ mod tests {
         let root = tempdir("extension");
         let src = root.join("dir");
         graph_fixture(&src);
+        graphite_storage::manifest::GraphManifest::write_dir(&src).unwrap();
         let name = "graph.ext.index-v2";
         std::fs::write(src.join(name), b"vendor").unwrap();
         let archive = root.join("saved.graphite");
@@ -311,11 +312,7 @@ mod tests {
         assert!(pack_files(inputs.clone())
             .unwrap_err()
             .contains("graph.manifest"));
-        graphite_storage::manifest::GraphManifest::write_dir_with_extensions(
-            &src,
-            &[(name.into(), 2)].into(),
-        )
-        .unwrap();
+        crate::build_output::seal_fixture_section(&src, name, 2);
         inputs.push(src.join("graph.manifest"));
         pack_files(inputs).unwrap();
         check(archive.clone()).unwrap();

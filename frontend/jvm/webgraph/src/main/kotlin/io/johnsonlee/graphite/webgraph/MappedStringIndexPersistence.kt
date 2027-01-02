@@ -52,7 +52,6 @@ internal fun MappedGraphContext.mappedCallSiteStringIndexView(workConsumer: Grap
 }
 
 internal fun MappedGraphContext.close() {
-    pointReader.close()
     clearStringPropertyIndexes()
     // A mapped buffer is unmapped by the collector, not here: the graph's mappings are counted until it does (ClosedGraphMappings).
     // What is watched is the node data, the first and largest file a graph maps, not this context: a collection that promotes

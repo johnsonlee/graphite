@@ -11,8 +11,6 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReferenceArray
 
 /**
  * A string table backed by [FrontCodedStringList] (LAW/dsiutils).
@@ -30,7 +28,7 @@ internal class StringTable private constructor(
     private val indexMap: Map<String, Int>?,
     contentIdentity: ByteArray?,
     serializedDigest: Lazy<ByteArray>?,
-    private val recent: RecentStrings? = null
+    private val scan: ScanStrings? = null
 ) {
 
     /** SHA-256 of the serialized file, available when the table was built or loaded for a shared-string type table. */
@@ -75,80 +73,23 @@ internal class StringTable private constructor(
     /**
      * Returns the string at the given [index].
      */
-    fun get(index: Int): String = recent?.get(index) ?: list.get(index).toString()
-
-    /** One exclusive decoder per mapped point read. Only immutable Strings escape the record. */
-    internal class PointReader(private val source: StringTable) {
-        // Only a live loan holds the worker. Returning it replaces that marker with the view.
-        private val slots = AtomicReferenceArray<Any?>(POINT_READERS)
-
-        @Volatile
-        private var shared = false
-
-        internal inline fun <T> read(decode: (StringTable) -> T): T {
-            val worker = Thread.currentThread()
-            // Serial access, including a change of worker, still starts at the first slot.
-            val start = if (shared) preferredSlot.get() else 0
-            for (offset in 0 until slots.length()) {
-                val i = (start + offset) and (POINT_READERS - 1)
-                val cached = slots.get(i)
-                if (cached is Thread && cached !== worker && !shared) shared = true
-                if (cached is Thread || cached === source || !slots.compareAndSet(i, cached, worker)) continue
-                var view = cached as StringTable?
-                try {
-                    return decode(view ?: source.pointView().also { view = it })
-                } finally {
-                    slots.compareAndSet(i, worker, view?.takeIf { it.canReusePointView() })
-                }
-            }
-            return decode(source.pointView())
-        }
-
-        fun close() {
-            // Returning a loan can only replace the borrowed marker, never a closed slot.
-            for (i in 0 until slots.length()) slots.set(i, source)
-        }
-    }
-
-    private fun canReusePointView(): Boolean = checkNotNull(recent?.scratch).array().size <= MAX_POINT_CHARS
-
-    private fun pointView(): StringTable =
-        StringTable(list, null, null, null, RecentStrings(list, MutableString()))
-
-    internal val isMixedScan: Boolean get() = recent?.mixed == true
+    fun get(index: Int): String = scan?.get(index) ?: list.get(index).toString()
 
     /** A private view for one iterator. Never store it on the graph or the reusable sequence. */
     internal fun forScan(mixed: Boolean = false): StringTable =
-        StringTable(list, indexMap, persistedContentIdentity, serializedIdentity, RecentStrings(list, mixed = mixed))
+        StringTable(list, indexMap, persistedContentIdentity, serializedIdentity, ScanStrings(list, mixed))
 
-    /**
-     * Scans own their cache for one iterator. An exclusive point decoder may outlive the read, so
-     * retain only short immutable strings, at most 4,096 UTF-16 units in addition to its scratch.
-     */
-    private class RecentStrings(
-        private val source: FrontCodedStringList,
-        val scratch: MutableString? = null,
-        val mixed: Boolean = false
-    ) {
-        private val ids = IntArray(if (scratch == null) SCAN_SIZE else POINT_SIZE)
-        private val values = arrayOfNulls<String>(ids.size)
+    private class ScanStrings(private val source: FrontCodedStringList, private val mixed: Boolean) {
+        private val ids = IntArray(SCAN_SIZE)
+        private val values = arrayOfNulls<String>(SCAN_SIZE)
 
         fun get(index: Int): String {
-            val slot = index and (ids.size - 1)
+            val slot = index and (SCAN_SIZE - 1)
             val value = values[slot]
             if (value != null && ids[slot] == index) return value
-            val decoded = if (scratch == null) {
-                source.get(index).toString()
-            } else {
-                source.get(index, scratch)
-                scratch.toString()
-            }
-            val limit = when {
-                mixed -> MIXED_SCAN_MAX_LENGTH
-                scratch != null -> MAX_CACHED_POINT_CHARS
-                else -> Int.MAX_VALUE
-            }
-            if (decoded.length <= limit) {
+            val decoded = source.get(index).toString()
+            // Local names in a mixed scan can be arbitrarily long. Bound retained characters as well as slots.
+            if (!mixed || decoded.length <= MIXED_SCAN_MAX_LENGTH) {
                 ids[slot] = index
                 values[slot] = decoded
             }
@@ -177,16 +118,8 @@ internal class StringTable private constructor(
 
     companion object {
 
-        private const val MAX_POINT_CHARS = 4096
-        private const val POINT_READERS = 4
-
-        // A worker keeps only a slot number shared across graphs. Collisions fall through to the next slot.
-        private val nextSlot = AtomicInteger()
-        private val preferredSlot = ThreadLocal.withInitial { nextSlot.getAndIncrement() and (POINT_READERS - 1) }
         private const val SCAN_SIZE = 256
         private const val MIXED_SCAN_MAX_LENGTH = 256
-        private const val POINT_SIZE = 32
-        private const val MAX_CACHED_POINT_CHARS = 128
         private const val DIGEST_ALGORITHM = "SHA-256"
         private const val FILE_NAME = "graph.strings"
         internal const val CONTENT_IDENTITY_FILE_NAME = "graph.strings.identity"

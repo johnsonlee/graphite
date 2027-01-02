@@ -203,16 +203,18 @@ impl GraphManifest {
 
     /// Seals `dir`: lists every regular file in it, then writes the manifest.
     pub fn write_dir(dir: &Path) -> std::io::Result<GraphManifest> {
-        Self::write_dir_with_extensions(dir, &BTreeMap::new())
+        Self::seal_dir(dir, &BTreeMap::new())
     }
 
-    /// Seal a completed staging directory. Each optional extension file must
-    /// have an explicit version, keyed by its full file name (graph.ext.<id>).
-    /// Validate before publishing, so an invalid request leaves any seal intact.
-    pub fn write_dir_with_extensions(
+    #[cfg(test)]
+    pub(crate) fn write_dir_with_extensions(
         dir: &Path,
         extensions: &BTreeMap<String, u32>,
     ) -> std::io::Result<GraphManifest> {
+        Self::seal_dir(dir, extensions)
+    }
+
+    fn seal_dir(dir: &Path, extensions: &BTreeMap<String, u32>) -> std::io::Result<GraphManifest> {
         let mut entries = BTreeMap::new();
         let mut buffer = vec![0; 64 * 1024];
         let mut fields = None;
@@ -251,6 +253,15 @@ impl GraphManifest {
                 );
             }
             entries.insert(name, entry);
+        }
+        if previous.as_ref().is_some_and(|old| {
+            old.entries
+                .keys()
+                .any(|name| is_extension_file(name) && !extensions.contains_key(name))
+        }) {
+            return Err(std::io::Error::other(
+                "refusing to discard a sealed graph extension",
+            ));
         }
         let attributes =
             sections::attributes(&entries, extensions, fields).map_err(std::io::Error::other)?;

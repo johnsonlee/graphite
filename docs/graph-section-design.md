@@ -53,7 +53,7 @@ sample values have no assigned product semantics.
 | --- | --- | --- |
 | Read existing fields together, follow adjacency or seek by offset | Keep the positional core, compressed lists and native indexes | Existing physical order and encodings stay fixed |
 | Add an optional attribute or sparse fact to any family | Append a column under a fresh field ID | 64 bytes per entry plus its payload, one 24-byte footer for the file and one manifest digest attribute. Updating a value rewrites the file and its bindings |
-| Add a large independently rebuilt or verified index | Use an independently versioned `graph.ext.<id>` section for the group | A file, a sealed entry, a section declaration and ZIP alignment. Rebuilding it need not rewrite the node data |
+| Add a large independently rebuilt or verified index | Reserve `graph.ext.<id>` for independently versioned payloads. Current APIs only read and preserve existing sections | A file, a sealed entry, a section declaration and ZIP alignment. Rebuilding it need not rewrite the node data |
 | Change a fact on which existing answers depend | Require reader support before enabling the writer | Today's directory rejects every required field. A mandatory feature needs an explicit decoder and a safe failure path for older readers |
 | Change the core record order or the envelope itself | Design a compatible decoder or a version transition for that layer | A permanent field ID cannot make a positional decoder understand different bytes |
 
@@ -224,9 +224,8 @@ New columns supplied through the convenience builders are materialized in memory
 5. Finish the entire node file before computing dependent layout bindings, indexes
    and the final manifest. The new digest changes generation identity even if
    every node offset is unchanged. A JVM save stages the output, checks destination
-   ownership and publishes the sealed graph. File-section replacement or removal
-   uses `GraphStore.updateExtensions` on a matching generation. Preserve every
-   other section and refuse stale or unsafe rewrites.
+   ownership and publishes the sealed graph. Existing opaque file sections must survive
+   unchanged. A stale source or an unsafe rewrite fails before publication.
 6. Rebuild to a new path when row IDs might change. Do not carry unowned data into
    that generation. Pack and unpack preserve the sealed bytes and reject unsafe
    destinations. Extraction publishes individual files. Verify in a fresh location

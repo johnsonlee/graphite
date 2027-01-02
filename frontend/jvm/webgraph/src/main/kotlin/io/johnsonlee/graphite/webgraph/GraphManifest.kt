@@ -95,8 +95,18 @@ object GraphManifest {
 
     /** Writes the manifest of every regular file in [dir]; the files must be complete. Returns the manifest written. */
     fun write(dir: Path, attributes: Map<String, String> = emptyMap()): Manifest {
+        checkGraphIntegrity(attributes.keys.none { it.startsWith(GraphSections.ATTRIBUTE + GraphSections.EXTENSION) }) {
+            "Cannot create or update opaque sections"
+        }
+        return seal(dir, attributes)
+    }
+
+    internal fun seal(dir: Path, attributes: Map<String, String>): Manifest {
         val names = Files.list(dir).use { paths -> paths.filter(Files::isRegularFile).map { it.fileName.toString() }.toList() }
         val previous = if (FILE_NAME in names) read(dir) else null
+        checkGraphIntegrity(previous?.sections.orEmpty().keys.none { it.startsWith(GraphSections.EXTENSION) }) {
+            "Cannot replace a manifest with opaque sections"
+        }
         val entries = names.filter { it != FILE_NAME }.sorted().associateWith { name ->
             describe(dir.resolve(name), unmarked = name == GraphStore.NODE_DATA_FILE && FIELD_DIRECTORY !in attributes)
         }

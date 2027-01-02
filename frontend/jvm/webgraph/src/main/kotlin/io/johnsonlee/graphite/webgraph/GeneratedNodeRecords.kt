@@ -387,7 +387,7 @@ private fun readReturnNode(id: NodeId, dis: DataInput, strings: StringTable): Re
     return ReturnNode(id, method, actualType)
 }
 
-internal fun readCallSiteNode(id: NodeId, dis: DataInput, strings: StringTable, ordinals: CallSiteOrdinals): CallSiteNode {
+private fun readCallSiteNode(id: NodeId, dis: DataInput, strings: StringTable, ordinals: CallSiteOrdinals): CallSiteNode {
     val caller = readGraphMethodDescriptor(dis, strings)
     val callee = readGraphMethodDescriptor(dis, strings)
     val line = dis.readInt().let { if (it == -1) null else it }

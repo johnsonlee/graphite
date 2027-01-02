@@ -393,11 +393,7 @@ mod tests {
         assert!(DirectoryPublication::inspect(&out)
             .unwrap_err()
             .contains("unrelated"));
-        graphite_storage::manifest::GraphManifest::write_dir_with_extensions(
-            &out,
-            &[(name.to_string(), 2)].into(),
-        )
-        .unwrap();
+        crate::build_output::seal_fixture_section(&out, name, 2);
         assert_eq!(value(&out), "old");
         assert!(DirectoryPublication::inspect(&out)
             .unwrap_err()

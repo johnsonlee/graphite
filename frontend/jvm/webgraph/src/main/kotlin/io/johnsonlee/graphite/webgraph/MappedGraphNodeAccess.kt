@@ -16,7 +16,7 @@ import io.johnsonlee.graphite.graph.propertyTextFragment
 import java.util.concurrent.CancellationException
 import java.util.function.IntPredicate
 
-internal fun MappedGraphContext.node(id: NodeId): Node? = pointReader.read { node(id, it) }
+internal fun MappedGraphContext.node(id: NodeId): Node? = node(id, stringTable)
 
 private fun MappedGraphContext.node(id: NodeId, strings: StringTable): Node? {
     val nodeId = id.value
@@ -176,13 +176,11 @@ private fun MappedGraphContext.readNodeAt(offset: Long, strings: StringTable): N
     } else {
         null
     }
-    if (tag == NodeSerializer.TAG_CALL_SITE_NODE) {
-        // The tag is known. Use the same generated payload reader and the ID stored in the header.
-        val ordinals = callSiteOrdinals.value
-        val id = NodeId(mappedNodeData.getInt(position))
-        val payload = ByteBufferDataInput(mappedNodeData, position + NODE_HEADER_BYTES)
-        return readCallSiteNode(id, payload, strings, ordinals)
+    val ordinals = if (tag == NodeSerializer.TAG_CALL_SITE_NODE) callSiteOrdinals.value else CallSiteOrdinals.EMPTY
+    val input = ByteBufferDataInput(mappedNodeData, position)
+    val table = when (tag) {
+        NodeSerializer.TAG_CALL_SITE_NODE, NodeSerializer.TAG_LOCAL_VARIABLE -> strings
+        else -> stringTable
     }
-    val table = if (strings.isMixedScan && tag != NodeSerializer.TAG_LOCAL_VARIABLE) stringTable else strings
-    return readGraphNode(ByteBufferDataInput(mappedNodeData, position), table, nodeDataVersion, CallSiteOrdinals.EMPTY)
+    return readGraphNode(input, table, nodeDataVersion, ordinals)
 }

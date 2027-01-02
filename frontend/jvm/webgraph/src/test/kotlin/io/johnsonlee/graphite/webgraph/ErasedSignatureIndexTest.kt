@@ -6,11 +6,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertTrue
 
 class ErasedSignatureIndexTest {
     @Test
-    fun `distinct hashes wrap the last slot and still find an alias past the wrap`() {
+    fun `distinct hashes and aliases preserve descriptor equality`() {
         val names = listOf("Aa", "Ai", "Aq", "Ay")
         val descriptors = names.map { "()L$it;" }
         assertEquals(4, descriptors.map(String::hashCode).distinct().size)
@@ -21,7 +20,7 @@ class ErasedSignatureIndexTest {
     }
 
     @Test
-    fun `equal descriptor hashes keep every shape and reject aliases in both parts of the index`() {
+    fun `equal descriptor hashes keep every shape and reject aliases`() {
         val names = List(128) { id ->
             buildString {
                 repeat(7) { bit -> append(if (id and (1 shl bit) == 0) "Aa" else "BB") }
@@ -32,24 +31,6 @@ class ErasedSignatureIndexTest {
         val context = readReturns(names)
         assertEquals(descriptors, names.indices.map(context::method))
         for (alias in listOf(names.first(), names.last())) assertDuplicate { readReturns(names + alias) }
-    }
-
-    @Test
-    fun `different full hashes in a long cluster stay distinct after spilling`() {
-        val keys = List(64) { it * 256 } + 63 * 256
-        assertEquals(setOf(0), keys.map { WireIo.hashSlot(it, 256) }.toSet())
-        val index = ErasedSignatureIndex(keys.size) { a, b -> keys[a].compareTo(keys[b]) }
-        keys.dropLast(1).forEach(index::add)
-        assertEquals(keys.dropLast(1), index.hashes.toList())
-        assertDuplicate { index.add(keys.last()) }
-    }
-
-    @Test
-    fun `large declared count does not reserve a full index before rejecting an early duplicate`() {
-        val index = ErasedSignatureIndex(Int.MAX_VALUE / 8) { _, _ -> 0 }
-        assertTrue(index.hashes.elements().size <= 1 shl 19)
-        index.add(0)
-        assertDuplicate { index.add(0) }
     }
 
     @Test

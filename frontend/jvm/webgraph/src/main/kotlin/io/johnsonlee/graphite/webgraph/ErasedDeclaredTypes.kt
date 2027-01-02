@@ -4,10 +4,8 @@ import io.johnsonlee.graphite.graph.DeclaredType
 import io.johnsonlee.graphite.graph.DeclaredTypeTable
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
-import it.unimi.dsi.fastutil.ints.IntArrayList
 import java.io.DataOutputStream
 import java.nio.ByteBuffer
-import java.util.TreeSet
 
 private const val INVALID_ERASED_REFERENCE = "Invalid erased type reference"
 private const val ERASED_DESCRIPTOR_LIMIT = "Erased descriptor exceeds string representation"
@@ -261,51 +259,13 @@ internal class ErasedDeclaredTypePlan private constructor(
 
 internal data class ErasedMethodSignature(val parameters: List<Int>, val returns: Int)
 
-/**
- * A count from disk must not reserve an entire large index before even the first duplicate is checked.
- * Limit the initial arrays to 2 MiB of hashes and 4 MiB of slots. The hash list grows with validated
- * signatures. A long cluster spills into an ordered set instead of probing the rest of the table.
- */
-internal class ErasedSignatureIndex(count: Int, private val compare: (Int, Int) -> Int) {
-    private val initial = minOf(count, MAX_INITIAL)
-    val hashes = IntArrayList(initial)
-    private val slots = IntArray(Integer.highestOneBit(initial * 2 - 1) shl 1)
-    private val overflow = TreeSet<Int> { a, b ->
-        val order = hashes.getInt(a).compareTo(hashes.getInt(b))
-        if (order == 0) compare(a, b) else order
-    }
-
-    fun add(hash: Int) {
-        val id = hashes.size
-        hashes.add(hash)
-        var slot = WireIo.hashSlot(hash, slots.size)
-        repeat(MAX_PROBES) {
-            val previous = slots[slot] - 1
-            if (previous < 0) {
-                slots[slot] = id + 1
-                return
-            }
-            require(hashes.getInt(previous) != hash || compare(previous, id) != 0) { DUPLICATE }
-            slot = (slot + 1) and (slots.size - 1)
-        }
-        // Slots never move or become empty. An equal signature follows the same path to the set.
-        require(overflow.add(id)) { DUPLICATE }
-    }
-
-    private companion object {
-        const val MAX_INITIAL = 1 shl 19
-        const val MAX_PROBES = 32
-        const val DUPLICATE = "Duplicate erased method signature"
-    }
-}
-
 /** Validated signature offsets and raw expression access; no retained rendered descriptor strings. */
-internal class ErasedDeclaredTypeContext private constructor(
+internal class ErasedDeclaredTypeContext(
     private val bytes: ByteBuffer, private val raw: ErasedDeclaredTypes, private val signatureOffsets: IntArray
 ) {
     // Reuse descriptor hashes while constructing member indexes, then release these primitive-only caches.
     private var fieldHashes: Int2IntOpenHashMap? = Int2IntOpenHashMap()
-    private var methodHashes: IntArrayList? = null
+    private var methodHashes: Int2IntOpenHashMap? = Int2IntOpenHashMap()
 
     fun field(id: Int): String = raw.descriptor(id)
     fun method(id: Int): String = buildString { characters(id, method = true) { append(it) } }
@@ -321,28 +281,15 @@ internal class ErasedDeclaredTypeContext private constructor(
     }
 
     fun hash(id: Int, method: Boolean): Int {
-        val cache = fieldHashes
-        return when {
-            method -> methodHashes?.takeIf { id in signatureOffsets.indices }?.getInt(id) ?: descriptorHash(id, method = true)
-            cache != null && cache.containsKey(id) -> cache.get(id)
-            else -> descriptorHash(id, method = false).also { cache?.put(id, it) }
+        val cache = if (method) methodHashes else fieldHashes
+        val hash = if (cache != null && cache.containsKey(id)) cache.get(id) else {
+            utf8Length(id, method)
+            var value = 0
+            characters(id, method) { value = HASH_MULTIPLIER * value + it.code }
+            cache?.put(id, value)
+            value
         }
-    }
-
-    private fun descriptorHash(id: Int, method: Boolean): Int {
-        // Reject an oversized expansion before visiting any descriptor characters.
-        utf8Length(id, method)
-        var value = 0
-        characters(id, method) { value = HASH_MULTIPLIER * value + it.code }
-        return value
-    }
-
-    /** Every signature is checked once, in ID order. Only its hash is needed by the member index. */
-    private fun indexSignatures() {
-        if (signatureCount == 0) return
-        val index = ErasedSignatureIndex(signatureCount, ::compareMethods)
-        for (id in signatureOffsets.indices) index.add(descriptorHash(id, method = true))
-        methodHashes = index.hashes
+        return hash
     }
 
     /** The erased parameter rows of signature [id], then its return row. */
@@ -372,25 +319,19 @@ internal class ErasedDeclaredTypeContext private constructor(
     }
 
     fun equivalent(left: Int, right: Int, method: Boolean): Boolean =
-        if (method) compareMethods(left, right) == 0 else raw.shape(left) == raw.shape(right)
+        if (method) equivalentMethods(left, right) else raw.shape(left) == raw.shape(right)
 
-    private fun compareMethods(left: Int, right: Int): Int {
+    private fun equivalentMethods(left: Int, right: Int): Boolean {
         val a = signature(left)
         val b = signature(right)
         val count = a.int
-        var order = count.compareTo(b.int)
+        var equivalent = count == b.int
         var index = 0
-        while (order == 0 && index < count) {
-            order = compareShapes(raw.shape(a.int), raw.shape(b.int))
+        while (equivalent && index < count) {
+            equivalent = raw.shape(a.int) == raw.shape(b.int)
             index++
         }
-        return if (order != 0) order else compareShapes(raw.shape(a.int, allowVoid = true), raw.shape(b.int, allowVoid = true))
-    }
-
-    private fun compareShapes(a: ErasedDeclaredTypes.Shape, b: ErasedDeclaredTypes.Shape): Int = when {
-        a.dimensions != b.dimensions -> a.dimensions.compareTo(b.dimensions)
-        a.primitive != b.primitive -> a.primitive.compareTo(b.primitive)
-        else -> a.name.compareTo(b.name)
+        return equivalent && raw.shape(a.int, allowVoid = true) == raw.shape(b.int, allowVoid = true)
     }
 
     fun utf8Length(id: Int, method: Boolean): Int {
@@ -434,7 +375,15 @@ internal class ErasedDeclaredTypeContext private constructor(
                 repeat(parameters) { raw.length(bytes.int, utf8 = true) }
                 raw.length(bytes.int, utf8 = true, allowVoid = true)
             }
-            return ErasedDeclaredTypeContext(bytes, raw, offsets).also { it.indexSignatures() }
+            val context = ErasedDeclaredTypeContext(bytes, raw, offsets)
+            val seen = HashMap<Int, MutableList<Int>>()
+            offsets.indices.forEach { id ->
+                context.utf8Length(id, method = true)
+                val sameHash = seen.getOrPut(context.hash(id, method = true)) { ArrayList() }
+                require(sameHash.none { context.equivalent(it, id, method = true) }) { "Duplicate erased method signature" }
+                sameHash.add(id)
+            }
+            return context
         }
     }
 }

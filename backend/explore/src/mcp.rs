@@ -1904,19 +1904,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn capabilities_report_the_reader_and_packed_extension_format() {
         let (state, root) = empty_state(false);
-        let dir = root.join("source");
-        graphite_storage::interchange::import_json(
-            br#"{"version":1,"methods":[],"nodes":[],"edges":[]}"#.as_slice(),
-            &dir,
-        )
-        .unwrap();
-        let name = "graph.ext.vendor";
-        std::fs::write(dir.join(name), b"opaque").unwrap();
-        graphite_storage::manifest::GraphManifest::write_dir_with_extensions(
-            &dir,
-            &[(name.into(), 2)].into(),
-        )
-        .unwrap();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../storage/fixtures/sections-rust");
         let packed = root.join("vendor.graphite");
         graphite_storage::container::pack(&dir, &packed).unwrap();
         state.registry.load("vendor", &packed, None).unwrap();

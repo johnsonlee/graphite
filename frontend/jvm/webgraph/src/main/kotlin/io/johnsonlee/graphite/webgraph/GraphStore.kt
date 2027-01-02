@@ -567,37 +567,6 @@ object GraphStore {
         saveSealed(graph, dir, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION)
 
     /**
-     * Publish optional, opaque sections alongside the graph. Ids must be unique, including those already present on
-     * a loaded graph. Saves retain existing extensions with their sealed bytes and versions. Keep the source
-     * directory available until the save completes. Missing or changed bytes abort the save before publication.
-     * Use [updateExtensions] to replace or remove specific existing ids.
-     */
-    fun saveWithExtensions(
-        graph: Graph,
-        dir: Path,
-        extensions: Iterable<GraphExtension>,
-        compressionThreads: Int = 2,
-        prepareCallSiteStringIndex: Boolean = false
-    ) = saveSealed(
-        graph, dir, compressionThreads, prepareCallSiteStringIndex, CURRENT_DECLARED_TYPE_VERSION, SaveMetadata(extensions = extensions)
-    )
-
-    /**
-     * Atomically replace or remove existing optional sections in the directory [graph] was loaded from.
-     * Each id must occur only once across [replacements] and [removals]. All other sealed files are copied
-     * byte for byte. The original seal must still match, including the payloads being replaced or removed.
-     * Reload the graph after publication to operate on the new generation.
-     */
-    fun updateExtensions(
-        graph: Graph,
-        replacements: Iterable<GraphExtension> = emptyList(),
-        removals: Set<String> = emptySet()
-    ) {
-        val source = requireNotNull((graph as? GraphManifestCarrier)?.savedOrigin) { "Expected a loaded, sealed graph" }
-        source.updateExtensions(replacements, removals)
-    }
-
-    /**
      * As [save], for a graph imported from a Graph IR stream whose header is [importedFrom]: what the header records
      * portably ([ImportSource.portable]) goes into the graph's sealed manifest as [GraphManifest.IMPORT_HEADER], beside the
      * producer, which stays this writer. The saved graph then says which frontend produced what it holds, in which language
@@ -652,7 +621,6 @@ object GraphStore {
     private class SaveMetadata(
         val importHeader: String? = null,
         val reports: FoldReports? = null,
-        val extensions: Iterable<GraphExtension> = emptyList(),
         val fields: Iterable<GraphField>? = null
     )
 
@@ -677,7 +645,7 @@ object GraphStore {
             }
             saveGraphFiles(graph, stage, compressionThreads, prepareCallSiteStringIndex, declaredTypeVersion, factInventory, fields)
             metadata.reports?.current?.let { Files.writeString(stage.resolve(GraphDirectoryContents.FOLD_REPORT), it) }
-            GraphSections.write(stage, attributes, source, metadata.extensions)
+            GraphSections.write(stage, attributes, source)
         }
     }
 

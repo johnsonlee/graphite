@@ -29,7 +29,6 @@ internal class MappedGraphContext(
     internal val mappedNodeData = nodes.mappedNodeData
     internal val nodeDataVersion = nodes.nodeDataVersion
     internal val stringTable = nodes.stringTable
-    internal val pointReader = StringTable.PointReader(stringTable)
     internal val nodeOffsets = nodes.nodeOffsets
     internal val nodeTypeIndex = nodes.nodeTypeIndex
     internal val forward = edges.forward

@@ -3,7 +3,6 @@ package io.johnsonlee.graphite.cli
 import io.johnsonlee.graphite.core.IntConstant
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.graph.DefaultGraph
-import io.johnsonlee.graphite.webgraph.GraphExtension
 import io.johnsonlee.graphite.webgraph.GraphField
 import io.johnsonlee.graphite.webgraph.GraphFieldKey
 import io.johnsonlee.graphite.webgraph.GraphManifest
@@ -19,12 +18,9 @@ internal fun assertRebuildRefused(output: Path, fields: Boolean, run: () -> Pair
     if (fields) {
         GraphStore.saveWithFields(graph, output, listOf(GraphField.bytes(GraphFieldKey(3, 0, 65536), 2, payload)))
     } else {
-        val extension = object : GraphExtension {
-            override val id = "future"
-            override val version = 1
-            override fun openStream() = payload.inputStream()
-        }
-        GraphStore.saveWithExtensions(graph, output, listOf(extension))
+        val fixture = Path.of(checkNotNull(GraphStore::class.java.getResource("/sections-jvm/graph.manifest")).toURI()).parent
+        Files.createDirectories(output)
+        Files.list(fixture).use { files -> files.forEach { Files.copy(it, output.resolve(it.fileName)) } }
     }
     val manifest = output.resolve("graph.manifest")
     val before = Files.readAllBytes(manifest)
