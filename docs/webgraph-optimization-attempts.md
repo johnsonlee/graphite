@@ -30402,3 +30402,475 @@ improved on main in both orders and had no consistent penalty against
 the parent. Retain every adverse observation. The evidence supports
 the loading, live deep and memory gains, without establishing uniform
 query improvements. No benchmark, power, heap or gate changes.
+
+### Attempt385 — recognize empty gamma rows during forward CSR construction (2026-12-31)
+
+**Hypothesis.** The shared legacy corpus has 679,584,038 rows for
+21,081,153 arcs. Attempt374's bit walk counted 665,540,440 empty rows.
+On parent cb79fcddb the last common-format ready CPU pair exceeded
+main by 6.78%. Check the actual first bit of a gamma degree before
+calling the successor decoder. A one proves zero. Append the same
+checked CSR offset for that row. All other rows and other encodings
+go through the existing decoder. No inference from adjacent offsets.
+
+**Verification.** Parent cb79fcddb plus patch SHA-256 1ddd0525bcbb,
+locked release 15e6768c4a24. The regression covers byte boundaries,
+a false offset interval, a missing bit and a non-gamma encoding.
+The 18 prefix and CSR checks and all 249 storage tests passed, as
+did strict storage Clippy. Both 73-case smokes and both full screens
+matched the parent's complete typed oracles. All 9,344 response
+records, hashes and lengths checked. No missing or failed response.
+
+**Screening only.** M3 Max on AC, trusted e5ac88c02 controller,
+one fresh candidate arm each on the 64 Android, Tika, Hive and
+Kotlin shards in shared v3 and plain JVM v4 resave form. File pre-read,
+four clients, all 64 graphs per request, nearest ranks per case from
+20 pressure and 40 isolated responses after first use and two warmups.
+A macOS security task was active. These observations cannot establish
+paired recovery. No baseline was run during screening.
+
+| Metric | v3 | Plain v4 |
+|---|---:|---:|
+| Ready ms | 5766.419 | 1514.515 |
+| Ready CPU s | 11.871 | 3.512 |
+| Load lifetime CPU s | 11.901 | 3.522 |
+| Load peak MiB | 3812.719 | 1194.219 |
+| Through first use ms | 6079.651 | 1742.498 |
+| First pass CPU s | 0.899 | 0.746 |
+| Warmup CPU s | 0.309 | 0.364 |
+| Pressure CPU s | 3.361 | 3.289 |
+| Pressure wall ms | 845.310 | 850.406 |
+| Group count pressure p50/p95 ms | 26.040 / 27.089 | 25.198 / 26.425 |
+| Query lifetime CPU s | 23.719 | 15.345 |
+| Query peak MiB | 4997.625 | 2071.109 |
+
+**Decision.** Keep for cumulative verification. The v3 result is below
+all six prior parent ready times and CPU totals. Those earlier blocks
+are context only. The independent warmup CPU and Linux construction
+RSS findings remain open. Require fresh interleaved comparisons with
+main and the latest stable release on supported inputs before sign-off.
+
+### Attempt388 — decode a complete zeta-3 residual from one word (2026-12-31)
+
+**Reason.** Linux run 52809833465 recorded 5.78 → 6.08 s load CPU
+(+5.19%) despite faster readiness. Process counters changed from 489
+to 536 user ticks and 89 to 72 system ticks at 100 Hz. A hosted pair
+does not establish a cause. The existing residual decoder examines
+adjacent bytes twice for the unary prefix and the payload. On parent
+71c3fee9 a counter across 64 current graphs found 18,699,610 of
+18,699,871 codes fit in one unaligned word. The plain resaves gave
+the same counts. Legacy had 18,699,597 of 18,699,857.
+
+**Change.** For k=3 only, inspect one bounded big-endian word.
+A prefix with h zeros permits either 4(h+1) bits or one fewer in
+total. Commit only the bits belonging to this value. Leave the cursor
+untouched for incomplete words or longer codes and use the prior
+decoder for them and every other k.
+
+**Verification.** Source delta 12fc69ea6556, release 954edab1546a.
+The new path test failed with the shortcut absent. Bit-writer tests
+cover every alignment, the short/long split, exact cursor, next
+value, truncated windows and alternative k. Across four real sets
+of 64 graphs each, independent parent and candidate digests of all
+forward and backward CSR offsets, targets and labels matched.
+All 251 storage tests, strict lint, formatting and 1,298 workspace
+tests passed with the test-local curl settings recorded in Attempt387.
+The four explicit opt-ins, 84 dispatches and 15 interop tests passed.
+
+**Daily screen.** Fresh candidate processes only, AC host, same
+trusted controller, pre-read, same 73-case protocol as Attempt385.
+All 14,016 responses including smokes matched complete typed oracles.
+No observed service failure. Per-case percentiles are repeated
+request ranks. The group count shown is one case.
+
+| Metric | Legacy v3 | Current v4 | Extended resave |
+|---|---:|---:|---:|
+| Ready ms | 5567.227 | 1420.660 | 1428.083 |
+| Through first use ms | 5987.017 | 1736.375 | 1619.590 |
+| Load CPU s / peak MiB | 11.738 / 3824.563 | 3.422 / 1202.172 | 3.468 / 1201.688 |
+| First pass / warmup CPU s | 0.883 / 0.245 | 0.890 / 0.270 | 0.748 / 0.276 |
+| Pressure CPU s / wall ms | 2.396 / 634.009 | 2.548 / 852.357 | 2.583 / 829.269 |
+| Group count pressure p50 / p95 ms | 25.004 / 26.478 | 24.975 / 26.762 | 25.323 / 26.136 |
+| Query CPU s / peak MiB | 19.843 / 4996.609 | 11.829 / 2520.891 | 11.869 / 2082.766 |
+
+**Decision.** Retain for matched verification. Earlier 4c2dd141
+current v4 observations were 1535.158 and 1524.767 ms with 3.541
+and 3.540 s load CPU. Through first use and field warmup remain
+independent checks. The older observations cannot establish paired
+gains, eliminate the hosted finding or certify query percentiles.
+No construction code changed.
+
+**Matched follow-up on 4dbdc85e.** All six orders of fresh v3
+servers against main e5ac88c0 and stable v2.19.0 (70f908cf) passed
+both resource caps on each recorded boundary. The 73-case workload
+used all 64 real shards per request, four pressure clients, a first
+pass, two warmups, 20 pressure and 40 isolated samples per case.
+Mean readiness was 11,288.085 / 15,186.662 → 5,736.998 ms, load
+CPU 14.096 / 16.196 → 11.806 s. Pressure wall increased by 2.881 ms
+against main. Relationship histogram pressure p95 rose 2.470 →
+2.655 ms. With the historical eight-case mixed oracle, 100 per case,
+skew pressure p50/p95 fell from 418.305/440.022 to 376.183/397.588 ms.
+Fanout p50 rose 2.086 ms, p95 rose in five blocks despite a lower
+mean. A stale binary-path check stopped before the first mixed v3
+arm. The continuation verified the current three binaries and all
+1,472 historical entries, then collected only the outstanding arms.
+The replay verified 82,782 standard, 14,832 mixed and 90,199 separate
+v4, field and incremental responses. Two warmup CPU misses remain
+below. Hosted run 52823909690 passed 15/15. Linux load CPU changed
+from 5.83 to 5.77 s, build peak 4,204.54 to 3,836.93 MiB and build
+wall +702.311 ms. Hosted timing is diagnostic only.
+
+### Attempt390 — seek short ASCII dictionary keys in byte order (2026-12-31)
+
+**Reason.** In the previous screen, group count overlapped the
+grouped WITH client for 20.431–21.926 ms per pressure request, up
+on each input. The two queries share the bounded grouping path.
+A walk of the actual 20 and 50 selected keys across all 64 graphs
+found 1,280 and 3,200 provenance lookups. The v4 binary searches
+compared 110,576 and 265,945 matching UTF-16 prefix units. Every
+needle was ASCII. Client overlap does not prove contention.
+
+**Change and proof.** On 89ead5c3, delta 989acd6e, CLI 5b0cda08e455.
+For ASCII keys up to 256 bytes, compare the UTF-8 bytes at each
+midpoint. At the first mismatch a non-ASCII scalar always follows
+an ASCII character in both orders. Bound the additional key scan
+and retain Java ordering otherwise. A byte-only mutation failed
+on NUL followed by U+10000. Tests cover absent and present keys
+in mixed dictionaries, supplementary characters, prefixes and
+length boundaries. All 17,920 provenance seeks across four sets
+matched the independent UTF-16 search, including misses.
+All 1,300 workspace tests and four opt-ins passed, as did the
+15 interoperability checks, strict Clippy and formatting.
+
+**Daily screen.** Same inputs, controller, ranks and order as
+Attempt389. All 292 smoke and 18,396 measured responses passed.
+No observed stability failure. No new construction or save work.
+
+| Metric | Legacy v3 | Original v4 | Plain resave | Extended resave |
+|---|---:|---:|---:|---:|
+| Ready ms | 5801.623 | 1429.548 | 1409.918 | 1410.295 |
+| Through first use ms | 5974.964 | 1735.150 | 1618.156 | 1617.930 |
+| Load CPU s / peak MiB | 11.930 / 3820.828 | 3.428 / 1198.531 | 3.434 / 1210.750 | 3.482 / 1197.516 |
+| First pass / warmup CPU s | 0.893 / 0.230 | 0.869 / 0.229 | 0.725 / 0.259 | 0.732 / 0.281 |
+| Pressure CPU s / wall ms | 2.142 / 625.941 | 2.117 / 629.795 | 2.159 / 835.056 | 2.163 / 845.045 |
+| Group count pressure p50 / p95 ms | 25.011 / 26.103 | 24.923 / 26.235 | 25.688 / 26.901 | 24.969 / 26.907 |
+| Grouped WITH pressure p50 / p95 ms | 24.923 / 25.804 | 24.788 / 26.435 | 25.103 / 26.432 | 25.315 / 26.471 |
+| Query CPU s / peak MiB | 18.847 / 4999.219 | 10.459 / 2506.672 | 10.399 / 2066.953 | 10.441 / 2080.750 |
+
+**Decision.** Retain for matched verification. Against the previous
+screen, grouped WITH p50 fell on every input under pressure and
+isolation. Each aggregate pressure p95 fell on three inputs. Isolated
+p95 was mixed, including +0.849 ms on plain grouped WITH. Extended
+pressure CPU rose 69.456 ms. Warmup still cost more on extended
+than original graphs. The controller joins a 200 ms progress poll.
+The v3 pressure span of client samples fell 632.7 → 616.6 ms while
+whole pressure wall fell 848.046 → 625.941 ms. Keep both boundaries.
+Existing thread samples showed no pool CPU inside the preceding
+first-use gaps. This leaves any scheduling effect on the next burst
+unproven. No timing acceptance from these separate screens.
+
+### Attempt393 — reuse CallSite strings in mixed mapped scans (2026-12-31)
+
+**Hypothesis.** Attempt356 gives each mapped CallSite iterator a
+256-slot string table. Iterating all nodes still decodes the same
+method strings repeatedly. Use the same private view when a mixed
+iterator reaches a CallSite. Keep point reads independent and avoid
+retaining unrelated constants in the iterator.
+
+**Correctness.** Parent 7b886adc, trial tree 5aa164d3 before this
+record, JMH jar SHA-256 prefix 45bdfced983b. A first test assumed
+insertion order. After correcting that assumption, only the expected
+string identity check failed on the parent. All eight focused tests
+and Detekt passed on the trial. Across all 64 saved graphs, direct
+reads matched all 19,438,099 nodes without duplicate IDs. The filtered
+scan matched the typed iterator in order for all 5,051,914 CallSites.
+The two builds produced 64 byte-identical manifests.
+
+**Daily diagnostic.** One candidate run compared with the earlier
+parent trace. Both used the e5ac88c0 real64 controller on macOS AC,
+JDK 17 G1 at 4 GiB, JFR profile and GC logs. Each fork built, saved and
+verified 16 distinct shards per pinned Android, Tika, Hive and Kotlin
+compiler JAR. All heap receipts passed and both forks completed.
+
+| Measure | Parent | Trial |
+|---|---:|---:|
+| Build through mapped verification, ms | 224483.350 | 219850.903 |
+| Fork CPU, s | 346.497 | 342.467 |
+| Peak process RSS, MiB | 3012.438 | 2789.016 |
+| Sampled string allocation weight in both mixed scans, GB | 31.386 | 23.284 |
+| Of that, CallSite strings, GB | 9.948 | 1.011 |
+| CallSite string execution samples at those sites | 328 | 72 |
+
+**Decision.** Retain for cumulative testing. The sampled reduction
+comes from production decoders called by verification. LocalVariable
+string weights rose from 16.019 to 17.470 GB. In the parent, only
+1.729% of sampled allocation weight within two seconds of the sampled
+RSS peak involved StringTable.get. These samples cannot explain the
+peak or establish recovery. The prior reverse pair against main
+still exceeds both limits at +5.580% CPU and +15.328% peak RSS.
+The iterator can hold up to 256 cached strings until released.
+The diagnostic measured neither readiness nor query p50/p95.
+Fresh matched controls and affected JVM queries remain necessary.
+
+### Attempt394 — bound string reuse for locals in mixed mapped scans (2026-12-31)
+
+**Hypothesis.** LocalVariable records accounted for 17.470 GB of
+sampled string allocation weight at the two mixed verification
+sites in Attempt393. Reuse short local names, types and method
+strings in that same private table. In mixed scans a string longer
+than 256 UTF-16 units bypasses the cache and cannot evict a shorter
+entry. The 256 slots can therefore retain at most 128 KiB of character
+data per iterator, plus object and table overhead. Typed iterators keep
+their prior policy. No persisted grammar change.
+
+**Correctness.** Parent acf8924f, trial tree 2f42d70e before this
+record, JMH jar SHA-256 prefix 1d203bbb55a7. Two new tests first failed
+on the parent. The first implementation exceeded Detekt's return
+count. A conditional insert passed lint. Eleven focused tests passed,
+including long non-ASCII names, same-slot collisions, independent
+mutable handles, truncated headers, ordinal laziness and recovery.
+All 19,438,099 nodes matched point reads, including the expected
+5,051,914 CallSites in typed order. All 64 manifests matched Attempt393
+byte for byte.
+
+**Daily diagnostic.** One new HEAD trace on the same macOS host and
+four pinned Android, Tika, Hive and Kotlin compiler JARs. Same
+e5ac88c0 real64 controller, 16 shards each, JDK 17 G1, 4 GiB heap
+and JFR profile. All six heap receipts passed.
+
+| Measure | Attempt393 | Trial |
+|---|---:|---:|
+| Build through mapped verification, ms | 219850.903 | 209486.161 |
+| Fork CPU, s | 342.467 | 319.867 |
+| Peak process RSS, MiB | 2789.016 | 2973.906 |
+| Maximum observed heap after GC, MiB | 1172.597 | 1625.387 |
+| Mixed string allocation sample weight, GB | 23.284 | 7.087 |
+| LocalVariable string weight, GB | 17.470 | 1.103 |
+| CallSite string weight, GB | 1.011 | 1.154 |
+| LocalVariable string execution samples | 557 | 76 |
+
+**Decision.** Retain for matched evaluation of the allocation reduction.
+Peak RSS increased 184.891 MiB (+6.63%) against the previous instrumented
+run. This exceeds 5%. The change in post-GC maximum also warrants
+attention. Only 0.082% of sampled allocation weight within two seconds
+of the sampled peak involved StringTable.get. This does not measure
+retention or rule out an effect on GC timing. Neither trace establishes
+acceptance. Preserve the prior main-relative misses. These construction
+diagnostics do not measure readiness or query p50/p95.
+
+**Availability hold.** Webgraph and query had 704 passes, one platform
+skip, both coverage gates at 100% and clean Detekt. In a separate
+JVM Explore availability check on all 64 stable v3 graphs, the trial,
+main e5ac88c0 and v2.19.0 each returned the correct first three full
+HTTP responses, then exited with Java heap space at four clients.
+Only three of twelve planned concurrent responses completed on each.
+The checksum query used WITH n LIMIT 32 and a final LIMIT 1. Without
+the final limit, a separate control found all three versions applied
+an outer two-row bound to the intermediate input. Preserve that
+existing failure separately. No query semantics changed.
+
+The JVM retains matches before WITH. After full GC in the trial
+diagnostic there were 1,418,276 linked hash maps and one scan cache.
+Separately, startup alone allocated 2,718,337,560 bytes in 64 integer
+arrays at loadCumulativeOutdeg. These results motivate examining
+storage residency before any service timing. Keep this increment local
+for composition. Availability and cumulative acceptance remain open.
+
+### Attempt395 — store constant blocks of mapped label offsets once (2026-12-31)
+
+**Cause and scope.** A 4 GiB JVM replayed a checksum and two page
+queries on all 64 real v3 shards. The trial in Attempt394, e5ac88c0
+and v2.19.0 all exhausted the heap after the same three concurrent
+responses. The mixed scan retains whole-shard bindings before WITH.
+A trial-only histogram after compaction showed 2,719,668,120 bytes
+of integer arrays. An independent startup recording attributed
+2,718,337,560 bytes of outside-TLAB allocations to 64 loads of the
+cumulative outdegree prefix. Allocation and retention are separate
+observations.
+
+**Change.** Of 165,949 blocks of 4,096 integers in the legacy prefixes,
+161,140 were constant. The new writer's dense fixtures had just one
+constant block. The mapped loader checks length and final arc count
+on one open handle, reads every complete word and compares adjacent
+words. A constant block holds one integer. Other blocks preserve every
+value, even a non-monotone interior with equal endpoints. Indexed reads
+remain constant time. The private snapshot survives file replacement.
+Missing or invalid auxiliary data rebuilds in bounded blocks from
+forward outdegrees with the original cumulative overflow check. No
+persisted change, deferred I/O, query rewrite or heap increase.
+
+**Verification.** The initial test harness used an unavailable JUnit
+extension. With the repository's temporary folder rule, the three
+compatibility cases passed against the old reader. The new reader
+required adapting the empty-edge projection fixture. Eighteen focused
+tests and Detekt passed. Independent forward iteration matched all
+679,584,102 legacy and 19,438,227 current offsets, each set covering
+21,081,153 physical arcs. The first and last nonempty sources' first
+and last labels agreed with the raw label stream in all 128 graphs.
+The original four-client check now returned all 3 first-pass and 12
+concurrent complete responses with the expected typed rows and a
+clean 4 GiB shutdown. The controls' failed concurrent runs supply
+no matched latency, CPU or RSS denominator. Keep those failures.
+
+**Decision.** Retain locally for the verified availability improvement.
+The webgraph and query suites passed 707 tests with one platform
+skip. Both coverage gates reached 100% and both Detekt tasks passed.
+This check gives no loading, construction, repeated-query p50/p95
+or resource acceptance. The original CPU and RSS misses remain in
+the record pending new matched measurement.
+
+### Attempt396 — give each compressed adjacency read its own result (2026-12-31)
+
+**Failure.** The Attempt395 matched JVM Explore series stopped during
+the first main e5ac88c0 arm on 64 stable graphs. Of 59 complete
+responses, three returned HTTP 200 with wrong relationship targets.
+The oracle enumerated the forward graph sequentially, with the raw
+label stream, parallel records and type-index order. It did not use
+random access or the new label offsets. A directed four-client
+reproduction failed on both 1ce69508 and v2.19.0. On each, three
+requests returned 400 and the other returned incorrect rows. Preserve
+all bodies. The aborted run supports no latency or resource conclusion.
+
+**Mechanism.** WebGraph 3.6.12 uses a shared outdegree bit stream
+and caches the node, degree and successor pointer on BVGraph.
+Two random reads can mix a degree and pointer from different nodes.
+Decode the entire list into an owned array inside one monitor on the
+specific adjacency instance. Release it before lazy edge expansion or
+any access to the other direction. Both readers also use this snapshot
+for the forward position search on reverse reads. A first transpose
+build scans a separate BVGraph copy with its own cursor, outside the
+reader monitor. No lock across a yield, global lock or per-thread
+reference retaining a graph.
+
+**Independent verification.** Both eager and mapped four-reader
+regressions first threw indexing exceptions. With the fix, concurrent
+same-node and different-node reads, interleaved sequences, exact edges
+in both directions and a reused scratch array passed. All 96
+four-client HTTP responses across 64 v3 and 64 v4 graphs matched
+the independent oracle, including each of the 2,048 grouped and
+flattened rows per response. A separate four-reader check on a private
+copy of all 64 current graphs selected boundary, middle and parallel
+arcs directly from the forward iterator. All incoming and outgoing
+endpoints, encoded labels, multiplicities and order agreed, covering
+260,221 incident edges per mode including parallel edges on all 64.
+The 4 GiB process shut down cleanly.
+
+**Decision.** Retain for correctness. Seventy additional full HTTP
+responses across both formats passed mixed queries and the earlier
+four-client heap case. Webgraph and query passed 710 tests with one
+platform skip. Both Detekt and both 100% coverage gates passed.
+The affected loading, construction and repeated-query latency and
+resource comparisons still require fresh matched measurement.
+Failed controls cannot supply a valid pressure baseline.
+
+### Attempt397 — choose a dense offset table from samples (2026-12-31)
+
+**Hypothesis.** On contiguous ranges, reading selected prefix offsets
+might avoid an extra indirection for every lookup. Limit the dense
+payload to 1 MiB less 32 bytes. Trial on 4e0f122e755b653a7babb626335a7d16e4c5dd54
+before the storage split, JVM artifact SHA-256
+85897d5f07f4afc132f04ef69f816671b5fd24c62edbca83c0b048b0829b97f1.
+
+**Verification.** The two four-JAR real64 corpora used the legacy
+and current formats. All 413 screen responses and five 4 GiB heap
+checks passed. Four readers verified 260,221 selected incident edges
+in each of mapped and eager mode on the current 64 graphs.
+Quarter samples still accept four edges evenly spaced across 80,000
+contiguous IDs. Only four of twenty blocks could need the full table.
+
+**Daily evidence.** Only the candidate ran. Two historical observations
+are shown separately. On the current 64 graphs the four-client
+aggregate32 p50 was 17,624 / 16,140 to 16,499 ms and p95 was
+21,147 / 18,852 to 16,846 ms. The same pressure window's page and
+typed p50 went from 4.63 / 4.85 to 5.50 and 5.27 / 5.42 to 6.30 ms.
+The original workload had a different isolation phase, so its process
+CPU and peak RSS cannot be compared. For the matched common schedule
+the current warmup CPU rose from 1.232 / 1.249 to 1.532 s and peak
+process RSS was 1,847 / 1,857 to 1,844 MiB. Legacy startup peak rose
+from 724 / 773 to 816 MiB. Readiness also improved on legacy inputs
+where the new dense branch was never selected.
+
+**Decision.** Leave the trial out. No causal gain established, no
+construction test and no formal acceptance. Preserve the sparse
+counterexample for any future admission rule.
+
+### Attempt398 — reuse one forward list during incoming walks (2026-12-31)
+
+**Hypothesis.** A reverse walk reads the forward list to locate the
+edge label. Repeatedly decoding the same high-degree source can
+allocate and contend on every destination. Retain one immutable
+4–64 KiB list per graph, published with its source ID. Other lists
+still decode under the graph monitor and do not evict this entry.
+The product base is 53cc1f5568641ab7432c97d7eeb9d2693a9c916a.
+The JVM candidate built from this patch has SHA-256
+fa4815528c45fcb88c7f7fa5c96bad2b48c9c70f764fe1f7f1557ebd95b564fa.
+
+**Correctness.** Two access-count regressions failed before reuse.
+Both limits, misses, graph isolation, eviction under concurrent
+readers, reused decoder scratch and exact lazy edge sequences passed.
+Webgraph passed 617 tests with one platform skip, Detekt and
+9,118/9,118 coverage. The two real four-JAR 64-graph sets (v3 and
+v4) passed all 96 four-client HTTP checks against the forward oracle.
+
+**Diagnostic.** Four readers of all 64 v4 graphs each checked 13,722
+ordered incident rows. Allocated bytes fell from 540,289,360 to
+240,478,592. Contended entries rose from 930 to 1,340. Total blocked
+time fell from 1,078.780 to 391.056 ms and maximum from 17.103 to
+3.507 ms. Neither is client latency. The instrumented candidate used
+16.19 s user and 0.82 s system CPU with peak RSS 1,235,124,224 bytes
+under a 4 GiB heap. Matching process measurements were unavailable
+for the earlier diagnostic.
+
+**Limits.** Both 32-edge cold pages passed, but the subsequent
+WITH LIMIT 256 aggregates timed out at 60 seconds. After separately
+correcting the JVM intermediate limit and traversal in the query
+worktree, all 36 combined responses passed. That combination cannot
+establish standalone latency or availability. Keep the allocation
+improvement. Construction, loading, repeated query p50/p95 and
+independent CPU and RSS comparisons still require the formal controls.
+
+### Attempt399 — build the inverse from ordered cursors (2026-12-31)
+
+**Hypothesis.** On the real 64-graph v3 and v4 sets from the same
+four JARs, only 14,043,598 sources have arcs. The v3 representation
+has 679,584,038 slots and v4 has 19,438,163. Traverse both passes
+with independent sequential cursors on the private graph copy.
+Consume exactly the declared successor count before advancing.
+Check each source ID. Ascending insertion already sorts predecessors.
+
+**Verification.** The random-read implementation failed both cursor
+tests. The new path covers gaps, repeated arcs, a self-loop, reused
+scratch, cursor order, and the complete predecessor arrays. Webgraph
+passed 619 tests with one platform skip, Detekt and 9,114/9,114
+coverage. The standalone reader passed 36 further all-graph forward
+and reverse page checks with both first and four-client requests.
+Product base e201c3abf6dd2b0118eeb2155fa81deb6d60b7c1
+has the same source as the preceding trial for this path. Candidate
+JAR SHA-256 is 74425b62708276b88605510869d80520e9bdac0dd10916d8e8fe616d8c8c258f.
+Both produced byte-identical inverse files (384 files) and 36 HTTP
+responses. Reopening both sets verified 16 further responses without
+rewriting any inverse. The 4 GiB heap and 60 s deadline were unchanged.
+
+**Diagnostics.** Both readers used identical JVM query classes
+(666d08b590a155822ba65dc02a3b02599cce8a34a0f72ef8c28eaaab4b69bd4a)
+to preserve WITH LIMIT 256 under the 32-row output cap. One cold
+reverse page then one aggregate preceded eight full responses per
+case with four clients. All requests targeted all 64 graphs.
+Values below are before → after, milliseconds except peak RSS.
+
+| Input | Cold page | Next aggregate | First pair CPU | Pressure CPU | Process peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| v3 | 53,411 → 28,397 | 366 → 384 | 67,262 → 40,479 | 5,493 → 5,640 | 2,886 → 2,954 |
+| v4 | 7,024 → 4,994 | 325 → 332 | 13,547 → 11,345 | 5,028 → 5,204 | 1,896 → 1,904 |
+
+| Input | Page p50 | Page p95 | Aggregate p50 | Aggregate p95 |
+| --- | ---: | ---: | ---: | ---: |
+| v3 | 244.6 → 264.6 | 271.6 → 287.3 | 312.2 → 329.2 | 347.1 → 363.5 |
+| v4 | 234.1 → 230.7 | 254.5 → 267.8 | 304.8 → 297.6 | 337.8 → 375.3 |
+
+**Decision.** Keep the cold-path improvement for validation. The
+unchanged standalone reader on the query branch had timed out
+building the v3 inverse. The short pressure windows have adverse
+tails and nearest-rank p95 is the maximum. They cannot establish
+causation, sustained performance, or formal resource acceptance.
+Construction, ordinary readiness and full query controls remain open.

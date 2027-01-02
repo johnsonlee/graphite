@@ -242,6 +242,14 @@ impl BvGraph {
         self.decode(node, out, None);
     }
 
+    /// Gamma encodes degree zero as a single one bit. Check that bit at the
+    /// row's own offset, even when the next offset suggests a one-bit row.
+    #[inline]
+    pub(crate) fn is_empty_gamma_row(&self, node: usize) -> bool {
+        self.props.outdegree_code == Code::Gamma
+            && BitReader::new(&self.graph, self.offsets[node]).read_bit() == 1
+    }
+
     /// Only graph construction supplies a completed, immutable prefix of its final CSR.
     pub(crate) fn successors_into_with_prefix(
         &self,

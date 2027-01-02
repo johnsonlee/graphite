@@ -408,7 +408,7 @@ class CallSiteProjectionPreflightCacheTest {
                     forward,
                     lazy { error("No incoming edges in this fixture") },
                     byteArrayOf(),
-                    IntArray(forward.numNodes() + 1),
+                    MappedLabelOffsets(forward.numNodes() + 1) { intArrayOf(0) },
                     0,
                     EmptyBranchComparisonLookup),
             sidecars =
