@@ -18,6 +18,61 @@ def run_step(name, directory, **env):
 
 
 class WorkflowTest(unittest.TestCase):
+    def test_bootstrap_checks_the_pinned_classifier_then_uses_base_even_if_head_replaces_it(self):
+        name = 'Determine product impact from the complete diff'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def git(*args):
+                return subprocess.check_output(['git', *args], cwd=root, text=True).strip()
+
+            def revision():
+                git('add', '.')
+                git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+                    '-c', 'commit.gpgSign=false', 'commit', '-qm', 'fixture')
+                return git('rev-parse', 'HEAD')
+
+            git('init', '-q')
+            (root / 'README.md').write_text('base')
+            base = revision()
+            script = root / '.github/scripts/benchmark/local_pins.py'
+            script.parent.mkdir(parents=True)
+            script.write_bytes(Path(__file__).with_name('local_pins.py').read_bytes())
+            first = revision()
+            output = root / '.git/output'
+            env = dict(PR_HEAD=first, TARGET_BASE=base, RUNNER_TEMP=str(root / '.git'),
+                       GITHUB_OUTPUT=str(output), PR_NUMBER='301', GITHUB_REPOSITORY='johnsonlee/graphite')
+            result = run_step(name, directory, **env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(output.read_text(), 'scope=unaffected\n')
+            script.write_text("print('unaffected')")
+            (root / 'product').write_text('changed')
+            env['PR_HEAD'] = revision()
+            self.assertNotEqual(run_step(name, directory, **env).returncode, 0)
+            env.update(TARGET_BASE=first, PR_NUMBER='302')
+            result = run_step(name, directory, **env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(output.read_text().splitlines()[-1], 'scope=required')
+
+    def test_only_current_unaffected_scope_can_finish_without_local_receipts(self):
+        name = 'Reject references that moved during hosted checks'
+        with tempfile.TemporaryDirectory() as directory:
+            gh = Path(directory, 'gh')
+            gh.write_text('''#!/bin/bash
+set -eu
+test "$1" = api
+test "$2" = repos/johnsonlee/graphite/commits/main
+echo "$TIP"
+''')
+            gh.chmod(0o755)
+            env = dict(PATH=directory + os.pathsep + os.environ['PATH'], GITHUB_REPOSITORY='johnsonlee/graphite',
+                       TARGET_BASE='a' * 40, TIP='a' * 40, POLICY='', REFS='')
+            for scope in ('required', '', 'unknown', 'unaffected'):
+                for tip in ('a' * 40, 'b' * 40):
+                    env.update(SCOPE=scope, TIP=tip)
+                    with self.subTest(scope=scope, tip=tip):
+                        step = run_step(name, directory, **env)
+                        self.assertEqual(step.returncode == 0, scope == 'unaffected' and tip == env['TARGET_BASE'])
+
     def test_required_check_needs_all_three_successes_on_every_pr(self):
         trigger = WORKFLOW.split('permissions:', 1)[0]
         self.assertIn("pull_request:\n    branches: ['**']", trigger)

@@ -6,6 +6,16 @@ The [Pages workflow](../../.github/workflows/benchmark-pages.yml) tests and rend
 Chinese, three CSVs and the public JSON in every relevant PR. A push to main publishes them
 together. No browser scripts, API keys or local cache are needed to view the reports.
 
+## Reading the four-page overview
+
+Print the summary and the three stages. Expand the web report for tables and downloads.
+Each bar covers one full build and save. The two writers share a zero-based seconds
+scale. Original runs and repeats have separate labels. Background activity prevents a ranking.
+Open details.html or zh/details.html to print all tables, including each query block.
+Startup and query charts each use a common scale within their page. Startup to ready
+is a separate process. The first batch is already included in startup through first
+completion, and request P95 is not a duration to add to the total.
+
 ## Update just the data
 
 | File | Contents |
@@ -68,8 +78,8 @@ root. Validate the saved graph against the input before generating these receipt
 
 The trusted local build receipt carries `pins` with the three full commit SHAs under `stable`,
 `head` and `main`, plus `stableTag`. Its `identity` maps each of `stable.bin`, `head.bin`
-and `main.bin` to the SHA-256 of that executable. The comparison column displays the actual
-short SHA. Do not publish the receipt or its local fields.
+and `main.bin` to the SHA-256 of that executable. See the measured build names below for each
+column. Do not publish the receipt or its local fields.
 
 ```sh
 python3 -B benchmark/pages/collect_matrix.py --corpus "$CORPUS" \
@@ -170,3 +180,39 @@ N/A 并对另外两个版本交换顺序测量。更换读取端时，原生组�
 非公开样本只导出图规模。
 不要提交原始输入、机器路径、请求内容或私有报告。合入 main 后，工作流自动发布两种语言、
 CSV 和允许公开的数据，并保留经核验的历史页面。诊断不能代替正式多图性能验收。
+
+## Identify the measured products
+
+The December 30, 2026 records describe three separate diagnostics. Never relabel a
+historical reader with a current branch name. The matrix and direct Android receipts
+pin the same reader binaries. The private APK export pins commits but omits binary hashes.
+
+* Graphite v2.19.0 release supplies the shared public v3 graphs.
+* PR #300 uses
+  the product sources immediately preceding the backend optimization.
+* main includes the graph loading and Cypher optimizations. It
+  changes storage, query execution and graph replacement. Its frontend and
+  command-line source match the other development build. The PR base was not measured.
+* PR #303 supports direct AAR and standalone DEX input. It wrote
+  the direct Android graphs. Its results stay separate from the extracted controls.
+* The APK export does not identify the writers of the saved v3 and v4 sets.
+  For construction the exporter verifies one release writer and one development
+  writer. Group repeated observations by writer within each block, without
+  inferring execution order. The construction rows in comparison.csv retain
+  raw observations. Leave reader and difference columns blank for these rows.
+
+Verify the historical names in a clone retaining the measured objects.
+
+```sh
+git rev-parse v2.19.0^{commit}
+TZ=Asia/Seoul git show -s --date=iso-local --format='%H %cd' 70f908cf 649bb717 e5ac88c0
+gh pr view 300 --repo johnsonlee/graphite --json baseRefName,state,mergeCommit
+git show -s --format='%H %s' 649bb717 696bdd70 43ad64ce e5ac88c0 7ee18dcc
+git merge-base 649bb717 e5ac88c0
+git diff --exit-code 696bdd70 649bb717 -- backend cli frontend
+git diff --stat 649bb717 e5ac88c0 -- backend cli frontend
+```
+
+Verify new identities before extending the full revision bindings in model.py
+and writer checks in build.py. Unrecognized pins stop generation before any output.
+The CSVs use English product names. Signed differences name the minuend first.

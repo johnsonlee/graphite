@@ -1,5 +1,5 @@
 //! Local real64 baseline management. Only the trusted main controller measures
-//! products. The CI verifier independently evaluates exported formal measurements.
+//! products. CI separately verifies exported evidence.
 use super::{file_sha, read_manifest, sha, source_inputs, write_json, Case, Mode, Workload};
 use anyhow::{ensure, Context, Result};
 use metrics::Metrics;
@@ -232,12 +232,9 @@ fn collect(
             arm["binarySha256"] == product.sha256,
             "Product binary changed"
         );
-        product.blocks.push(metrics::summarize(
-            arm,
-            &cases,
-            args.workload,
-            &raw["protocol"],
-        )?);
+        product
+            .blocks
+            .push(metrics::summarize(arm, &cases, args.workload)?);
     }
     ensure!(
         build::environment()? == *environment && file_sha(&controller)? == controller_sha,
@@ -360,9 +357,8 @@ fn run_series(
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn local_regression_protocol_matches_the_pinned_gate() -> Result<()> {
+    fn both_local_protocols_match_the_pinned_gate() -> Result<()> {
         use super::super::{run as run_query, LocalQueryArgs, Order};
         // A missing manifest stops execution just after protocol declaration.
         let tmp = tempfile::tempdir()?;
@@ -379,10 +375,25 @@ mod tests {
         let declared = read(&args.output.join("protocol.json"))?;
         let protocol = &declared["protocol"];
         assert_eq!(protocol["isolatedPerCase"], 40);
-        assert_eq!(protocol.get("isolatedThresholdMs"), Some(&Value::Null));
+        assert_eq!(protocol.get("isolatedThresholdMs"), Some(&json!(100)));
         assert_eq!(
             digest(protocol)?,
-            "f828c4f056bec4ea757cb5666a00d2492c4f40c2c23a98d4e220d850996abb59"
+            "12cdb022aea5120efc2edf7210a7fc7e0470393f4eb731d529ab8f4bc2760900"
+        );
+        let stock = LocalQueryArgs {
+            workload: Workload::Complex,
+            output: tmp.path().join("complex"),
+            ..args
+        };
+        assert!(!run_query(&stock)?);
+        let declared = read(&stock.output.join("protocol.json"))?;
+        let protocol = &declared["protocol"];
+        assert_eq!(protocol["cases"], 6);
+        assert_eq!(protocol["pressurePerCase"], 100);
+        assert_eq!(protocol["isolatedPerCase"], 0);
+        assert_eq!(
+            digest(protocol)?,
+            "0c2e63ddd989214d7fc59f89a6b5d6f3352935a1697c10c2104c5252b60b3c2f"
         );
         Ok(())
     }

@@ -12,7 +12,7 @@ live in [`.github/scripts/`](../scripts/README.md).
 | --- | --- | --- |
 | [`build.yml`](build.yml) — Run unit tests | Branch pushes matching `*`, PRs targeting `**`, `repository_dispatch: test` | Check TypeScript helpers, test Explorer web state, run Gradle checks, enforce 100% application line coverage on PRs, and update coverage/CI status comments. |
 | [`rust.yml`](rust.yml) — Rust | Branch pushes matching `*`, PRs targeting `**` | Format, lint, build and test Rust; check static Linux binaries and container startup; exercise real JVM construction, persisted graphs and Kotlin/Rust response parity. Also compile-check the workspace on Windows. |
-| [`benchmark.yml`](benchmark.yml) — Benchmark correctness and OOM | PRs targeting `**` | Check hosted correctness, completion and OOM. Require regression-free local real64 results against main and the latest stable release. |
+| [`benchmark.yml`](benchmark.yml) — Benchmark correctness and OOM | PRs targeting `**` | Check hosted correctness, completion and OOM. For product changes require local real64 results against main and the latest stable release. |
 | [`benchmark-comment.yml`](benchmark-comment.yml) — Update benchmark report comment | Completion of Benchmark correctness and OOM; only PR-originated runs are published | Validate report provenance and update one benchmark comment for the current PR head. |
 | [`benchmark-pages.yml`](benchmark-pages.yml) — Benchmark Pages | PRs and `main` pushes touching report inputs or the workflow, or manual dispatch on `main` | Test and render both languages. Only `main` can publish the generated site. |
 | [`publish.yml`](publish.yml) — Publish | `v*` tag pushes, `repository_dispatch: publish`, or manual dispatch | Build release assets and publish them, or rehearse the release with manual dry-run mode. Jobs are restricted to the `johnsonlee` repository owner. |
@@ -50,7 +50,9 @@ The benchmark workflow has four jobs.
    `graphite-benchmark run` command. Rust owns preparation, JMH build/save, production
    Rust server load/query, source identities and artifact paths. An independent
    `always()` report step re-renders available evidence even if the controller is killed.
-3. **Local evidence** checks the [formal three-revision submission](../../benchmark/README.md#submit-local-evidence)
+3. **Local evidence** checks the full diff using the target branch classifier. The first
+   migration in #301 pins the classifier by SHA-256. For product changes the job checks
+   the [formal three-revision submission](../../benchmark/README.md#submit-local-evidence)
    from the PR source repository's `benchmark-evidence/<full-head-SHA>` branch.
    It verifies revisions and recomputes the metrics against each baseline separately.
 4. **Gate** requires all three jobs to succeed. Missing or stale evidence, incomplete
@@ -89,8 +91,8 @@ bootstrap because its base predates the Rust controller. The exact exception is 
 Update the public data in [`benchmark/pages/data/`](../../benchmark/pages/data/) through
 a PR. Changes anywhere under `benchmark/pages/` or to `benchmark-pages.yml` trigger the
 same tests and static build. PRs run with read-only access and skip the Pages upload
-and deployment. The report uses existing measurements. Every Pages PR still needs
-fresh local evidence for the benchmark gate.
+and deployment. The report uses existing measurements. Pages-only changes run
+the hosted checks without repeating product measurements.
 
 After merge, the `main` workflow uploads only the generated `_site/` directory. A
 separate job deploys to the `github-pages` environment after verifying that the report

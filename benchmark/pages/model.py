@@ -134,6 +134,8 @@ def load_data(path):
                 require(len(samples) == count, f'Unpaired blocks for {key}')
                 for x in samples:
                     require(type(x) in (int, float) and math.isfinite(x) and x >= 0, f'Invalid value for {key}')
+                    if key in STAGES or key == 'build-save':
+                        require(x > 0, f'Missing stage time for {key}')
                     if unit(key) == 'MiB':
                         require(x > 0, f'Missing RSS for {key}')
         if query_run:
@@ -145,3 +147,55 @@ def load_data(path):
             requests += count * len(arms) * len(QUERIES) * (data['pressure']+3)
     require(requests == data['requests'], 'Request count does not match the measured series')
     return data
+
+
+# Bind names to immutable measured commits, never to the position in a run.
+RELEASE = '70f908cf6acf4b80ce74d038cecba07f119a544b'
+PRE = '649bb71722232a6d668ac7ff71d6f7c6d8b81f0e'
+POST = 'e5ac88c02b7850ba1b6bd5e4cf2c667b701e7694'
+DIRECT = '7ee18dccba95ad4d250a6855dba0307da5041ea1'
+
+
+# Committer dates in Asia/Seoul for the measured readers, independent of the run date.
+CODE_DATES = {RELEASE: '2026-11-16', PRE: '2026-12-26', POST: '2026-12-30'}
+
+
+def english(en, zh):
+    return en
+
+
+NAMES = {
+    RELEASE: ('v2.19.0', 'v2.19.0'),
+    PRE: ('PR #300', 'PR #300'),
+    POST: ('main', 'main'),
+    DIRECT: ('PR #303', 'PR #303'),
+}
+
+
+def revision(sha, t=english):
+    require(sha in NAMES, 'Unknown product revision. Verify its source before naming it.')
+    return t(*NAMES[sha])
+
+
+def subjects(data, t=english):
+    pins = data['revisions']
+    require(data['stableTag'] == 'v2.19.0' and pins == dict(stable=RELEASE, head=PRE, main=POST),
+            'Unverified reader identities or release tag')
+    return [revision(pins[arm], t) for arm in ARMS]
+
+
+def differences(names):
+    return [f'{names[1]} − {names[i]}' for i in (2, 0)]
+
+
+def reader_context(t):
+    return '<p class="explain">' + t(
+        'The measured main build includes graph loading and Cypher optimizations from PR #299 absent from PR #300. '
+        'The differences cannot be attributed to PR #300 alone.',
+        '实测的 main 包含 PR #299 的图加载与 Cypher 优化，实测的 PR #300 不含这些改动，差值不能单独归因于 PR #300。') + '</p>'
+
+
+def writer_groups(data, t=english):
+    # export_apk.build_values verifies a single binary for both development records.
+    stable, _, optimized = subjects(data, t)
+    return [(stable, ('stable',)), (optimized, ('head', 'main'))]

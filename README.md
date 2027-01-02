@@ -116,7 +116,7 @@ The [benchmark runner](benchmark/README.md) builds 64 distinct graphs from four
 public JAR corpora and reports per-case p50/p95 for cross-graph queries on the
 production Rust server. The 64-graph setting applies only to this test workload.
 The [CI benchmark gate](docs/benchmark-regression-gate.md) checks correctness,
-complete execution and OOM. Every PR also needs a
+complete execution and OOM. Changes affecting construction, loading or queries also need a
 [local comparison](benchmark/README.md#submit-local-evidence) showing no regression
 against either main or the latest published stable release.
 

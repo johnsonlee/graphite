@@ -178,7 +178,14 @@ jobs:
           rm "$1/META-INF/graphite.manifest"
           rmdir "$1/META-INF"
         }
-        CORE_JAR=$(ls frontend/jvm/core/build/libs/core-*.jar | grep -v -- '-slim' | head -1)
+        CORE_JAR=
+        for candidate in frontend/jvm/core/build/libs/core-*.jar; do
+          if [[ -f "$candidate" && "$candidate" != *-slim* ]]; then
+            CORE_JAR=$candidate
+            break
+          fi
+        done
+        test -n "$CORE_JAR"
         ./target/release/graphite build "${CORE_JAR}" \
           -o "${RUNNER_TEMP}/fixture-graph" --include io.johnsonlee.graphite
         unpack_built_graph "${RUNNER_TEMP}/fixture-graph"
@@ -188,7 +195,9 @@ jobs:
         # component level has relationships to compare (the core jar is a library
         # and infers no components at all).
         mkdir -p "${RUNNER_TEMP}/acme-classes"
-        javac -d "${RUNNER_TEMP}/acme-classes" $(find backend/bench/fixtures/acme/src -name '*.java')
+        find backend/bench/fixtures/acme/src -name '*.java' -print0 > "${RUNNER_TEMP}/acme-sources"
+        mapfile -d '' -t sources < "${RUNNER_TEMP}/acme-sources"
+        javac -d "${RUNNER_TEMP}/acme-classes" "${sources[@]}"
         (cd "${RUNNER_TEMP}/acme-classes" && jar cfe "${RUNNER_TEMP}/acme.jar" com.acme.shop.api.Main com)
         ./target/release/graphite build "${RUNNER_TEMP}/acme.jar" \
           -o "${RUNNER_TEMP}/acme-graph" --include com.acme

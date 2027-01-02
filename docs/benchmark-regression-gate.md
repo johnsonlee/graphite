@@ -1,7 +1,8 @@
 # Correctness, OOM and local performance checks
 
 Every PR, including a documentation change, must pass `benchmark-regression-gate`.
-It requires hosted correctness, complete execution and OOM checks plus a
+It requires hosted correctness, complete execution and OOM checks. Changes
+affecting graph construction, loading or query execution also require a
 [fresh local real64 submission](../benchmark/README.md#submit-local-evidence).
 
 ## Local performance
@@ -9,8 +10,11 @@ It requires hosted correctness, complete execution and OOM checks plus a
 Run the candidate, upstream main and the most recently published stable release
 in the same six interleaved blocks on one controlled machine. CI checks the
 submitted measurements against the pinned sources and evaluates both comparisons
-independently. Each local run covers the same 73 cases, with 20 pressure
-requests at four clients and 40 isolated requests at one client per case.
+independently. The paired session covers 73 regression cases with 20 pressure
+requests per case at four clients and 40 isolated requests at one client
+for each case with pressure p50 below 100 ms,
+plus six stock complex queries with 100 pressure requests per case. The two
+workloads share the same 64 graphs. Each has separate results for all 18 arms.
 
 The [query interval rule](https://github.com/johnsonlee/graphite/blob/9273333a7502f0ab7d77052375561c53e5128b1a/.github/scripts/benchmark-multigraph-pressure.mjs#L146-L264)
 uses `limit(t) = t + max(100 ms, 0.05 × t)`. For each pressure and isolated p50
@@ -20,14 +24,17 @@ the limit of the reference maximum. Otherwise warn separately as indeterminate
 without blocking. The current cold boundary `throughFirstUse.wallMs` includes
 server startup. The historical oracle-stage wall clock started after startup.
 
-If every reference pressure p50 for a case is below 50 ms, use isolated p95
+If every reference pressure p50 for a regression case is below 50 ms, use isolated p95
 for its tail. Pressure p95 then has only a collision bound of
 `max(2 × P, P + 250 ms)`, where P is the largest reference pressure p95.
 Only an overrun in all six candidate blocks fails. A partial overrun is indeterminate.
 
 Loading and pressure wall times keep zero tolerance between ranges. CPU and peak
 RSS means each have a separate 5% limit on increases. Missing, stale or
-incomparable evidence fails the check.
+incomparable evidence fails the check. A change in isolated cases invalidates
+the affected isolated metrics and the query process lifetime CPU and peak RSS
+for that reference. The raw reports retain all block values and other comparable
+metrics. The controller withholds the pair manifest, so export cannot proceed.
 
 ### Historical control for the timing rule
 

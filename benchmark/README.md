@@ -5,7 +5,7 @@ English · [简体中文](README.zh.md)
 `graphite-benchmark` is a development-only Cargo workspace binary. It runs the same
 base/head workload on one machine and emits one result model as JSON, Markdown and HTML.
 The hosted run gates correctness, complete coverage and OOM. Its timings are informational.
-Every PR also needs [local evidence](#submit-local-evidence) with no regression.
+Changes affecting construction, loading or queries also need [local evidence](#submit-local-evidence).
 There are no CLI/environment overrides for fixture identities, heap ceilings, sample counts,
 concurrency or acceptance rules; change the reviewed Rust/JMH source to change the protocol.
 
@@ -158,6 +158,12 @@ Keep both run directories beside the final `*-query-pair.json` file.
 Run `graphite-benchmark verify-query-pair /path/to/run-ID-query-pair.json`
 to check the sealed pair offline. The manifest is written only after both
 collections pass the completeness, comparability and resource checks.
+If both collections finish but the pair check rejects them, open the two
+`report.json` paths printed by the controller. In each, inspect
+`comparisons.main.metrics` and `comparisons.stable.metrics`. Rows marked
+`comparable: false` carry the block values and reason without a delta.
+No pair manifest means no formal export or CI receipt.
+
 Formal local query acceptance requires evidence from both workloads,
 increasing the total from 18 to 36 runs.
 A formal component needs its pair manifest. Single-workload three-way diagnostics
@@ -194,10 +200,13 @@ subtract the reference from HEAD. Each case uses nearest-rank p50 and p95 within
 each arm, then equally weighted block means, paired differences and their range.
 The range describes observed variation. Individual first-use times are separate
 from warm requests. Report pressure CPU, launch and query process peaks separately.
-All 73 cases receive 40 isolated requests on every arm. A case speeding up from
-105 ms to 95 ms therefore leaves the task count and lifetime resource boundaries
-unchanged. Older pinned controllers used a 100 ms cutoff. Their evidence remains
-comparable only when the isolated sets match across all arms.
+For each reference independently, keep all six block values. A regression
+case receives 40 isolated requests only when its pressure p50 is below 100 ms.
+If isolation differs across arms, report the affected isolated percentiles and
+query-process lifetime CPU and RSS as incomparable, with missing values shown
+as null. Preserve the other comparisons, including pressure and load-only metrics.
+Never select a subset of blocks. The retained reports allow diagnosis even when
+the controller refuses to seal the formal pair.
 
 The report keeps the original pins and records the refs observed at completion
 in `observedRefs`. A moved ref leaves the pinned results intact. Review their
@@ -222,18 +231,22 @@ See [the acceptance rules](../AGENTS.md#performance-regression-tradeoffs).
 
 ## Submit local evidence
 
-Every PR, including documentation changes, needs a fresh [formal series](#local-baseline-cache)
-on the shared real64 corpus with `--workload regression --formal`. Keep the entire run
-directory. Use a full clone at the tested PR head with the upstream main commit and
-stable tag available, Python 3.10+ and an authenticated GitHub CLI. Set `run` to the
-directory containing the printed `report.json` and replace `origin` with the remote
-that hosts the PR source branch.
+Hosted checks always run. CI examines the full diff against the target tip,
+including deleted paths. Only recognized documentation and benchmark tooling
+changes are exempt from local product measurements. Unknown paths require
+evidence. Missing or stale ancestry blocks the check.
+
+For product changes run a fresh [formal pair](#local-baseline-cache) with
+`--formal` and no workload override. Retain both directories and the final manifest.
+Use a full clone at the tested head with upstream main and the stable tag available,
+Python 3.10+, an authenticated GitHub CLI and the trusted `graphite-benchmark` on PATH.
+Replace `origin` with the remote hosting the PR source branch.
 
 ```sh
-run=/path/to/run-directory
+pair=/path/to/run-ID-query-pair.json
 out=$(mktemp -d)
 evidence="$out/real64.json.gz"
-python3 .github/scripts/benchmark/local_export.py "$run" "$evidence"
+python3 .github/scripts/benchmark/local_export.py "$pair" "$evidence"
 python3 .github/scripts/benchmark/local_gate.py "$evidence" --output "$out/comparisons.json"
 # Review the export for public sharing before uploading.
 bash .github/scripts/benchmark/submit-local.sh "$evidence" origin
@@ -251,11 +264,19 @@ Link the evidence and both comparisons in the PR. For a late submission on the
 same head, rerun failed jobs. A change to
 HEAD, upstream main or the selected release requires a fresh series.
 
-`benchmark-local-evidence` checks all 18 runs against main and stable separately.
+`benchmark-local-evidence` checks all 36 runs against main and stable separately.
+The six stock complex queries each use 100 four-client pressure requests per arm
+and no isolated stage. Report these results separately from regression.
 For each of the 73 cases, calculate nearest-rank p50 and p95 within each block
-from 20 four-client pressure requests and 40 single-client isolated requests
-separately. `comparisons.json` retains equal-weight means, paired differences
+from 20 four-client pressure requests and, when eligible, 40 single-client
+isolated requests separately. `comparisons.json` retains equal-weight means, paired differences
 and the observed ranges.
+
+The following CI interval labels are separate from the 100 ms sampling cutoff.
+The receipt sets `performanceAcceptance` to false. Review individual block
+values, paired differences and ranges even when no interval fails. An increase
+in the mean alone cannot establish a regression. An indeterminate interval
+cannot establish recovery.
 
 For query latency, let `limit(t) = t + max(100 ms, 0.05 × t)`. Compare the six
 candidate values H with the six reference values B. Apply this rule to each
@@ -268,7 +289,7 @@ pressure and isolated percentile, each case's first request and
 | FAIL | `min(H) > limit(max(B))` | Block the PR |
 | INDETERMINATE | Otherwise | Warn separately without blocking or claiming improvement |
 
-- When all six reference pressure p50s for a case are below 50 ms, use isolated
+- When all six reference pressure p50s for a regression case are below 50 ms, use isolated
   p95 for its tail. Check pressure p95 only for collisions with slower requests.
   With `P` the largest reference pressure p95, the bound is `max(2 × P, P + 250 ms)`.
   The check fails if all six candidate values exceed the bound, warns if only
@@ -311,8 +332,7 @@ Both include the first-use pass. `--order ba` reverses the two fresh processes;
 repeat into a new output directory to retain independent pairs. There is no
 arbitrary query/sample-count override. `--workload regression` reuses the unchanged
 73-case catalog, with twenty pressure samples in both pilot and measure modes
-and forty isolated samples at concurrency one for **every** case. The separate
-hosted comparison retains its 100 ms selection rule.
+and forty isolated samples at concurrency one when pressure p50 is below 100 ms.
 This local regression command is not the complete trusted CI pipeline: frontend,
 capacity/recovery and dedicated scope probes remain in `run` and ordinary tests.
 The local command fixes server timeout at 60 seconds and client timeout at

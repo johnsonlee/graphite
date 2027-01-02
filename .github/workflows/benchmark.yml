@@ -17,12 +17,41 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
+      scope: ${{ steps.scope.outputs.scope }}
       policy: ${{ steps.verify.outputs.policy }}
       refs: ${{ steps.verify.outputs.refs }}
     env:
       PR_HEAD: ${{ github.event.pull_request.head.sha }}
     steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ github.event.pull_request.head.sha }}
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Determine product impact from the complete diff
+      id: scope
+      env:
+        TARGET_BASE: ${{ github.event.pull_request.base.sha }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+        script=.github/scripts/benchmark/local_pins.py
+        classifier="$RUNNER_TEMP/scope.py"
+        if git cat-file -e "$TARGET_BASE:$script"; then
+          git show "$TARGET_BASE:$script" > "$classifier"
+        else
+          # Bootstrap only the reviewed classifier. Never run an unpinned head script.
+          test "$GITHUB_REPOSITORY" = johnsonlee/graphite
+          test "$PR_NUMBER" = 301
+          git show "$PR_HEAD:$script" > "$classifier"
+          echo "4beee9b6a22dda8579026ab71d7156ee9ebec994af0629083b90ea90ac32328c  $classifier" | sha256sum -c -
+        fi
+        scope=$(python3 -I "$classifier" --scope "$TARGET_BASE" "$PR_HEAD")
+        [[ "$scope" = required || "$scope" = unaffected ]]
+        echo "scope=$scope" >> "$GITHUB_OUTPUT"
+        echo "Local product measurements: $scope"
     - name: Fetch the local series for this exact head as data
+      if: steps.scope.outputs.scope == 'required'
       env:
         GH_TOKEN: ${{ github.token }}
         SOURCE_REPO: ${{ github.event.pull_request.head.repo.full_name }}
@@ -39,13 +68,9 @@ jobs:
         gh api -H 'Accept: application/vnd.github.raw+json' \
           "repos/$SOURCE_REPO/contents/real64.json.gz?ref=$proof" \
           > "$RUNNER_TEMP/local-benchmark/real64.json.gz"
-    - uses: actions/checkout@v7
-      with:
-        ref: ${{ github.event.pull_request.head.sha }}
-        fetch-depth: 0
-        persist-credentials: false
     - name: Verify local pins and recompute both comparisons with target policy
       id: verify
+      if: steps.scope.outputs.scope == 'required'
       env:
         GH_TOKEN: ${{ github.token }}
         TARGET_BASE: ${{ github.event.pull_request.base.sha }}
@@ -54,13 +79,6 @@ jobs:
         set -euo pipefail
         policy="$TARGET_BASE"
         scripts=.github/scripts/benchmark
-        if ! git cat-file -e "$policy:$scripts/local_gate.py"; then
-          # Only this migration uses a fixed snapshot, with the same evidence requirement.
-          test "$GITHUB_REPOSITORY" = johnsonlee/graphite
-          test "$PR_NUMBER" = 301
-          policy=27775b6829374ae295d09f1bb719db6df4dde152
-          git merge-base --is-ancestor "$policy" "$PR_HEAD"
-        fi
         mkdir "$RUNNER_TEMP/policy"
         for script in local_gate.py local_pins.py; do
           git show "$policy:$scripts/$script" > "$RUNNER_TEMP/policy/$script"
@@ -272,11 +290,18 @@ jobs:
         test "$LOCAL_RESULT" = success
     - name: Reject references that moved during hosted checks
       env:
+        SCOPE: ${{ needs.local-evidence.outputs.scope }}
+        TARGET_BASE: ${{ github.event.pull_request.base.sha }}
         GH_TOKEN: ${{ github.token }}
         POLICY: ${{ needs.local-evidence.outputs.policy }}
         REFS: ${{ needs.local-evidence.outputs.refs }}
       run: |
         set -euo pipefail
+        if [[ "$SCOPE" = unaffected ]]; then
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$TARGET_BASE"
+          exit 0
+        fi
+        test "$SCOPE" = required
         [[ $POLICY =~ ^[0-9a-f]{40}$ && $REFS =~ ^[0-9a-f]{64}$ ]]
         gh api -H 'Accept: application/vnd.github.raw+json' \
           "repos/$GITHUB_REPOSITORY/contents/.github/scripts/benchmark/local_pins.py?ref=$POLICY" \

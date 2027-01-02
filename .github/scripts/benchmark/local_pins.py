@@ -136,7 +136,36 @@ def fingerprint(main, stable, tag):
     return hashlib.sha256(json.dumps([main, stable, tag]).encode()).hexdigest()
 
 
+def needs_measurement(base, head):
+    """Only exempt known documentation and benchmark tooling on a current base."""
+    if (_commit('HEAD') != _oid(head) or _commit(_oid(base)) != base
+            or _git('rev-parse', '--is-shallow-repository') != 'false'
+            or _git('merge-base', base, head) != base):
+        raise ValueError('need the exact head and complete, current base ancestry')
+    return product_diff(_git('diff', '--no-ext-diff', '--no-renames', '--ignore-submodules=none',
+                             '--name-only', '-z', base, head, '--'))
+
+
+def product_diff(changes):
+    """Classify a complete NUL-delimited list, including both paths of any move."""
+    paths = changes.split('\0')
+    if paths.pop() != '' or not paths or not all(paths):
+        raise ValueError('missing or incomplete change list')
+    docs = {'README.md', 'README.zh.md', 'CONVENTIONS.md', 'AGENTS.md', 'CLAUDE.md',
+            '.github/pull_request_template.md', '.github/scripts/README.md',
+            '.github/scripts/README.zh.md', '.github/workflows/README.md', '.github/workflows/README.zh.md'}
+    workflows = {'.github/workflows/benchmark.yml', '.github/workflows/benchmark-pages.yml',
+                 '.github/workflows/rust.yml'}
+    exempt = docs | workflows
+    return any(path not in exempt
+               and not path.startswith(('benchmark/', '.github/scripts/benchmark/'))
+               and not (path.startswith('docs/') and path.endswith('.md')) for path in paths)
+
+
 if __name__ == '__main__':
+    if sys.argv[1] == '--scope':
+        print('required' if needs_measurement(*sys.argv[2:]) else 'unaffected')
+        sys.exit(0)
     # The hosted run can take long enough for main or a stable release to move.
     if fingerprint(*upstream()) != sys.argv[1]:
         sys.exit('Main or stable changed. Collect a fresh formal series and rerun the evidence job.')

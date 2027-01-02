@@ -1,5 +1,6 @@
 """Contract tests for public multi-format reports and private collection."""
 import csv
+import re
 import json
 import shutil
 import tempfile
@@ -7,6 +8,7 @@ import unittest
 from pathlib import Path
 
 import matrix
+from model import subjects, differences
 from build import ROOT, build
 from collect_matrix import check_answer, run
 
@@ -27,7 +29,7 @@ class MatrixTest(unittest.TestCase):
 
     def test_bilingual_site_and_csv_follow_one_metric_update(self):
         for i,block in enumerate(self.matrix['groups']['jar']['blocks']):
-            block['main']['edges'] = [i+n for n in reversed(range(1,21))]
+            block['head']['edges'] = [i+n for n in reversed(range(1,21))]
             block['stable']['edges'] = [i+2 for _ in range(20)]
         self.save(self.matrix)
         build(self.out, matrix_dir=self.data)
@@ -36,7 +38,7 @@ class MatrixTest(unittest.TestCase):
             self.assertIn(title,html)
             for p,value in [(95,'20.000'),(50,'11.000')]:
                 row = html.split(f'data-input="jar/edges/p{p}"')[1].split('</tr>',1)[0]
-                self.assertIn(f'class="main">{value}</td>',row)
+                self.assertIn(f'class="head">{value}</td>',row)
             for source in matrix.read(self.data/'sources.json'):
                 self.assertIn(source['name'],html)
                 self.assertIn(source['url'],html)
@@ -46,26 +48,26 @@ class MatrixTest(unittest.TestCase):
             self.assertNotIn('data-input="aar/',html)
         with (self.out/'matrix.csv').open(encoding='utf-8-sig') as stream:
             rows = [r for r in csv.DictReader(stream) if r['input']=='jar' and r['metric']=='edges.p95']
-        self.assertEqual([float(r['main']) for r in rows],[19,20,21,20])
-        self.assertEqual([float(r['main-stable']) for r in rows],[17]*4)
+        self.assertEqual([float(r[subjects(self.matrix)[1]]) for r in rows],[19,20,21,20])
+        self.assertEqual([float(r[differences(subjects(self.matrix))[1]]) for r in rows],[17]*4)
         self.assertEqual(matrix.read(self.out/'data/matrix.json'),self.matrix)
 
     def test_color_requires_separate_block_ranges_for_each_comparison(self):
         for i, block in enumerate(self.matrix['groups']['jar']['blocks']):
             # One outlier drives the mean up vs head. Every block is below stable.
-            block['main']['methods'] = [[2, 3, 10][i]] * 20
-            block['head']['methods'] = [3] * 20
+            block['head']['methods'] = [[2, 3, 10][i]] * 20
+            block['main']['methods'] = [3] * 20
             block['stable']['methods'] = [11] * 20
             # Ranges that just touch are inconclusive too, even with a large negative delta.
-            block['main']['nodes'] = [[1, 2, 3][i]] * 20
-            block['head']['nodes'] = [[3, 4, 5][i]] * 20
+            block['head']['nodes'] = [[1, 2, 3][i]] * 20
+            block['main']['nodes'] = [[3, 4, 5][i]] * 20
             block['stable']['nodes'] = [0.95] * 20
-            block['main']['edges'] = [0.2] * 20
-            block['head']['edges'] = [0.1] * 20
+            block['head']['edges'] = [0.2] * 20
+            block['main']['edges'] = [0.1] * 20
             block['stable']['edges'] = [0.21] * 20
             for key in ('cpu', 'rss'):
-                block['head'][key] = 100
-                block['main'][key] = [106, 105, 50][i]
+                block['main'][key] = 100
+                block['head'][key] = [106, 105, 50][i]
         self.save(self.matrix)
         build(self.out, matrix_dir=self.data)
         for file, legend, warning in [('index.html', 'do not overlap or touch', 'over 5%'),
@@ -78,7 +80,7 @@ class MatrixTest(unittest.TestCase):
 
             for p in ('p50', 'p95'):
                 methods = row('methods/' + p)
-                self.assertIn('class="main">5.000</td>', methods)
+                self.assertIn('class="head">5.000</td>', methods)
                 self.assertIn('class="dcol lower">-6.000</td>', methods)
                 self.assertIn('class="dcol ">+2.000</td>', methods)
                 self.assertIn('class="dcol ">-2.000</td>', row('nodes/' + p))
@@ -139,12 +141,12 @@ class MatrixTest(unittest.TestCase):
         data['date'] = '2099-01-02'
         data['groups']['aar']['counts']['lottie']['nodes'] = 111111
         for index, block in enumerate(data['groups']['dex']['blocks']):
-            block['main']['edges'] = [index+n for n in reversed(range(1, 21))]
-            block['main']['rss'] = 120 if index else 103
-            block['head']['rss'] = 100
-            block['head']['edges'] = [3.0]*20
-            block['head']['methods'] = [2.0]*20
-            block['main']['methods'] = [1.0 if index else 7.0]*20
+            block['head']['edges'] = [index+n for n in reversed(range(1, 21))]
+            block['head']['rss'] = 120 if index else 103
+            block['main']['rss'] = 100
+            block['main']['edges'] = [3.0]*20
+            block['main']['methods'] = [2.0]*20
+            block['head']['methods'] = [1.0 if index else 7.0]*20
         self.save(data, 'native.json')
         build(self.out, matrix_dir=self.data)
         for file, title, note in [('index.html', 'Direct AAR and DEX', 'over 5%'),
@@ -164,16 +166,16 @@ class MatrixTest(unittest.TestCase):
             self.assertIn('class="dcol ">+2.000</td>', methods)
             for metric, value in [('edges/p95','19.500'), ('edges/p50','10.500'), ('rss','111.500')]:
                 row = section.split(f'data-native="dex/{metric}"')[1].split('</tr>', 1)[0]
-                self.assertIn(f'class="main">{value}</td>', row)
+                self.assertIn(f'class="head">{value}</td>', row)
                 self.assertIn('class="stable">N/A</td>', row)
                 self.assertIn('class="dcol">N/A</td>', row)
                 if metric == 'rss':
                     self.assertIn(note+' 1/2', row)
         with (self.out/'native.csv').open(encoding='utf-8-sig') as stream:
             rows = [row for row in csv.DictReader(stream) if row['input']=='dex' and row['metric']=='edges.p95']
-        self.assertEqual([float(r['main']) for r in rows], [19,20,19.5])
-        self.assertEqual([float(r['main-comparison']) for r in rows], [16,17,16.5])
-        self.assertTrue(all(r['main-stable']==r[data['stableTag']]=='N/A' for r in rows))
+        self.assertEqual([float(r[subjects(self.matrix)[1]]) for r in rows], [19,20,19.5])
+        self.assertEqual([float(r[differences(subjects(self.matrix))[0]]) for r in rows], [16,17,16.5])
+        self.assertTrue(all(r[differences(subjects(self.matrix))[1]]==r[subjects(data)[0]]=='N/A' for r in rows))
         self.assertEqual(matrix.read(self.out/'data/native.json'),data)
         self.assertEqual(matrix.read(self.out/'data/matrix.json'),self.matrix)
 
@@ -188,8 +190,36 @@ class MatrixTest(unittest.TestCase):
         self.assertNotIn('N/A', page.split('data-native="aar/cpu"')[1].split('</tr>',1)[0])
         self.assertIn('N/A', page.split('data-native="dex/cpu"')[1].split('</tr>',1)[0])
 
+    def test_summary_counts_strict_directions_without_counting_ties(self):
+        for i, group in enumerate(self.matrix['groups'].values()):
+            for block in group['blocks']:
+                for key in ('methods','edges'):
+                    block['head'][key] = [10]*20
+                    block['main'][key] = [10]*20
+                    block['stable'][key] = [10]*20
+                if i == 0:
+                    block['main']['edges'] = [9]*20
+                if i < 2:
+                    block['main']['methods'] = [11]*20
+        self.save(self.matrix)
+        build(self.out, matrix_dir=self.data)
+        for file in ('index.html','zh/index.html'):
+            page = (self.out/file).read_text()
+            card = page.split('<section id="summary">')[1].split('</section>')[0]
+            self.assertEqual(['1/15', '2/15', '0/15', '0/15'], re.findall(r'<strong>([0-9]+/15)</strong>', card))
+
+    def test_unrecognized_probe_cannot_use_the_named_writer(self):
+        data = matrix.read(ROOT/'data/probes.json')
+        data['revision'] = 'b'*40
+        self.save(data, 'probes.json')
+        with self.assertRaisesRegex(ValueError, 'Unverified Android'):
+            build(self.out, matrix_dir=self.data)
+        self.assertFalse(self.out.exists())
+
     def test_rejects_unverified_native_data_before_writing_any_output(self):
         for change in (lambda d: d['signatures']['picasso'].update(error='private'),
+                       lambda d: d.update(writer='a'*40),
+                       lambda d: d.update(writerHash='a'*64),
                        lambda d: d['binaryHashes'].update(main='a'*64),
                        lambda d: d['groups']['aar']['blocks'][0].pop('head')):
             data = matrix.read(ROOT/'data/native.json')

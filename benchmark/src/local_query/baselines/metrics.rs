@@ -1,8 +1,8 @@
 //! Summarize whole arms. Never pool requests from different cases or select
 //! only the blocks in which both revisions qualified for isolated sampling.
 use super::super::{
-    fixed_isolated_tasks, isolated_tasks, percentile, resources, sha, stage_tasks, Case, Mode,
-    Workload, GRAPH_COUNT, ISOLATED_PER_CASE, ISOLATED_THRESHOLD_MS, WARMUP_PER_CASE,
+    isolated_tasks, percentile, resources, sha, stage_tasks, Case, Mode, Workload, GRAPH_COUNT,
+    WARMUP_PER_CASE,
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -30,12 +30,7 @@ fn number(value: &Value, name: &str) -> Result<f64> {
         .with_context(|| format!("Missing or invalid {name}"))
 }
 
-pub(super) fn summarize(
-    arm: &Value,
-    cases: &[Case],
-    workload: Workload,
-    protocol: &Value,
-) -> Result<Metrics> {
+pub(super) fn summarize(arm: &Value, cases: &[Case], workload: Workload) -> Result<Metrics> {
     ensure!(
         arm["complete"] == true
             && arm["errors"] == json!([])
@@ -53,20 +48,7 @@ pub(super) fn summarize(
         "Expected all 64 graphs"
     );
     let isolated = if matches!(workload, Workload::Regression) {
-        ensure!(
-            protocol["isolatedPerCase"] == ISOLATED_PER_CASE,
-            "Invalid isolated count"
-        );
-        // The child controller comes from pinned main. During the transition
-        // it can still declare the former adaptive protocol. Never infer a
-        // protocol from which requests happen to be present.
-        match protocol.get("isolatedThresholdMs") {
-            Some(Value::Null) => fixed_isolated_tasks(cases.len()),
-            Some(ms) if ms.as_f64() == Some(ISOLATED_THRESHOLD_MS) => {
-                isolated_tasks(cases, samples)
-            }
-            _ => anyhow::bail!("Unknown isolated sampling protocol"),
-        }
+        isolated_tasks(cases, samples)
     } else {
         Vec::new()
     };
@@ -273,66 +255,10 @@ mod tests {
         (arm, vec![case])
     }
 
-    fn fixed(arm: &Value, cases: &[Case]) -> Result<Metrics> {
-        summarize(
-            arm,
-            cases,
-            Workload::Regression,
-            &json!({"isolatedPerCase":40,"isolatedThresholdMs":null}),
-        )
-    }
-
-    #[test]
-    fn regression_requires_every_isolated_case_on_both_sides_of_the_old_cutoff() -> Result<()> {
-        let tasks = fixed_isolated_tasks(73);
-        assert_eq!(tasks.len(), 73 * 40);
-        for (case, group) in tasks.as_chunks::<40>().0.iter().enumerate() {
-            assert_eq!(group, &[case; 40]);
-        }
-        let old = json!({"isolatedPerCase":40,"isolatedThresholdMs":100});
-        for ms in [99, 100, 105] {
-            let (mut arm, cases) = records();
-            for row in arm["samples"].as_array_mut().unwrap() {
-                if row["stage"] == "pressure" {
-                    row["requestMs"] = json!(ms);
-                }
-            }
-            let metrics = fixed(&arm, &cases)?.0;
-            assert_eq!(metrics["pressure.a.p50Ms"], f64::from(ms));
-            assert_eq!(metrics["isolated.a.p95Ms"], 38.);
-            assert_eq!(
-                summarize(&arm, &cases, Workload::Regression, &old).is_ok(),
-                ms < 100
-            );
-            arm["samples"]
-                .as_array_mut()
-                .unwrap()
-                .retain(|r| r["stage"] != "isolated");
-            assert!(fixed(&arm, &cases).is_err());
-            assert_eq!(
-                summarize(&arm, &cases, Workload::Regression, &old).is_ok(),
-                ms >= 100
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn rejects_missing_or_unrecognized_isolation_rules() {
-        let (arm, cases) = records();
-        for protocol in [
-            json!({"isolatedPerCase":40}),
-            json!({"isolatedPerCase":40,"isolatedThresholdMs":105}),
-            json!({"isolatedPerCase":39,"isolatedThresholdMs":null}),
-        ] {
-            assert!(summarize(&arm, &cases, Workload::Regression, &protocol).is_err());
-        }
-    }
-
     #[test]
     fn validates_exact_tasks_and_summarizes_per_stage() -> Result<()> {
         let (mut arm, cases) = records();
-        let metrics = fixed(&arm, &cases)?.0;
+        let metrics = summarize(&arm, &cases, Workload::Regression)?.0;
         assert_eq!(metrics["pressure.a.p50Ms"], 10.);
         assert_eq!(metrics["pressure.a.p95Ms"], 19.);
         assert_eq!(metrics["isolated.a.p95Ms"], 38.);
@@ -348,17 +274,20 @@ mod tests {
         ] {
             let mut bad = arm.clone();
             *bad.pointer_mut(pointer).unwrap() = invalid;
-            assert!(fixed(&bad, &cases).is_err(), "{pointer}");
+            assert!(
+                summarize(&bad, &cases, Workload::Regression).is_err(),
+                "{pointer}"
+            );
         }
         arm["samples"].as_array_mut().unwrap().pop();
-        assert!(fixed(&arm, &cases).is_err());
+        assert!(summarize(&arm, &cases, Workload::Regression).is_err());
         Ok(())
     }
 
     #[test]
     fn comparisons_do_not_offset_limits_or_pair_daily_results() -> Result<()> {
         let (arm, cases) = records();
-        let base = vec![fixed(&arm, &cases)?; 3];
+        let base = vec![summarize(&arm, &cases, Workload::Regression)?; 3];
         let mut head = base.clone();
         for (block, value) in head.iter_mut().zip([18., 19., 23.]) {
             block.0.insert("pressure.a.p95Ms".into(), value);
@@ -397,11 +326,14 @@ mod tests {
 
     #[test]
     fn different_isolation_sets_preclude_lifetime_and_isolated_deltas() -> Result<()> {
-        let (arm, cases) = records();
-        let fast = fixed(&arm, &cases)?;
-        let mut slow = fast.clone();
-        slow.0.retain(|key, _| !key.starts_with("isolated."));
-        slow.0.insert("pressure.a.p50Ms".into(), 100.);
+        let (mut arm, cases) = records();
+        let fast = summarize(&arm, &cases, Workload::Regression)?;
+        let samples = arm["samples"].as_array_mut().unwrap();
+        samples.retain(|row| row["stage"] != "isolated");
+        for row in &mut samples[3..] {
+            row["requestMs"] = json!(100.);
+        }
+        let slow = summarize(&arm, &cases, Workload::Regression)?;
         let report = compare(&[slow, fast.clone()], &[fast.clone(), fast])?;
         assert!(!resources_within_limits(&report));
         for key in ["isolated.a.p95Ms", "query.lifetime.peakRssBytes"] {

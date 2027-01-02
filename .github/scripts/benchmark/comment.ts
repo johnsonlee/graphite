@@ -55,8 +55,8 @@ export function bodyFor(markdown: string, run: Pick<Run, 'id' | 'run_attempt' | 
   const provenance = `Base: \`${baseSha}\` · Head: \`${run.head_sha}\`\n\n` +
     `[Workflow and raw evidence](${run.html_url}) · [Full report](${artifactUrl})\n\n`;
   const prefix = `${MARKER}\n${identity}\n## Benchmark report\n\n${provenance}` +
-    'This report covers the hosted comparison. The required check also needs ' +
-    'local real64 results against main and stable. See `benchmark-local-evidence` in the workflow.\n\n';
+    'This report covers the hosted comparison. For product changes, see `benchmark-local-evidence` ' +
+    'for the separate local comparisons against main and stable.\n\n';
   // UTF-16 length is conservative for GitHub's character limit, even for emoji.
   // Retain complete rows only; a single oversized line is omitted entirely.
   const budget = Math.max(0, 58000 - prefix.length);

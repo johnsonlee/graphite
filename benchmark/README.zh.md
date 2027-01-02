@@ -5,7 +5,7 @@
 `graphite-benchmark` 是 Cargo 工作区中仅供开发使用的二进制程序。它在同一台机器上对 base/head
 执行相同的工作负载，并将统一的结果模型输出为 JSON、Markdown 和 HTML。
 托管任务检查正确性、覆盖完整性和 OOM，计时仅供参考。
-每个 PR 还需[提交本地压测证据](#提交本地压测证据)，与两条基线相比均不得回退。
+影响建图、加载或查询的改动还需[提交本地压测证据](#提交本地压测证据)，分别与两条基线比较。
 夹具身份、堆上限、采样次数、并发度和验收规则均不支持通过 CLI 或环境变量覆盖；
 修改协议必须修改经过审查的 Rust/JMH 源码。
 
@@ -129,6 +129,10 @@ graphite-benchmark local-baseline --manifest /data/real64/graphs.tsv \
 将两个完整运行目录和最终的 `*-query-pair.json` 清单一起保留。
 运行 `graphite-benchmark verify-query-pair /path/to/run-ID-query-pair.json` 离线核对两组证据。
 只有两组数据均完整、可比且资源检查通过，才会生成清单。本地正式查询验收需要两组负载的完整证据，运行总数从 18 次增加到 36 次。
+若两组采集均完成但控制器拒绝配对，打开控制器输出的两份 `report.json`，分别查看
+`comparisons.main.metrics` 和 `comparisons.stable.metrics`。标为 `comparable: false` 的记录
+保留各组原值和原因，不计算差值。没有配对清单就不能正式导出或提交 CI 证据。
+
 单份正式报告仍须配对清单。三方单负载诊断在计划和报告中写入 `formal=false`、`diagnostic=true`，
 可刷新筛查基线，候选结果不能晋升。日常筛查的两个标志均为 false。
 仍需独立审核延迟、主机条件和其他门槛，不能凭清单或命令成功判定验收通过。
@@ -148,9 +152,10 @@ target 目录、相同的主机目标和默认特性。允许复用校验过的�
 保留整个目录，包括版本、预先声明的测量方案、原始请求、就绪与资源记录及失败时的部分结果。
 分别查看 `report.json` 的 `comparisons.main` 和 `comparisons.stable`。差值为 HEAD 减基线。
 每组按用例取最近秩 p50 和 p95，再报告等权组均值、配对差值和观测范围。首轮耗时与热请求分列。
-独立检查压测 CPU、加载和查询进程峰值。本地每轮都对全部 73 个用例分别执行 40 次隔离请求。
-即使用例从 105 ms 加速到 95 ms，工作量和进程资源统计边界也不变。
-旧版控制器按 100 ms 筛选用例，只有各轮隔离用例集合一致时才可比较。
+独立检查压测 CPU、加载和查询进程峰值。回归用例的压测 p50 低于 100 ms 时，追加 40 次单客户端隔离请求。
+分别对照每个基线，保留全部六组数据。隔离任务不同的情况下，受影响的隔离分位数以及查询进程
+全生命周期 CPU 和峰值 RSS 标为不可比，缺失值记为 null。保留压测、独立加载等其余可比项。
+不得挑选部分组计算差值。控制器拒绝生成正式配对清单时，仍可使用原始报告诊断。
 
 报告保留起始版本，并在 `observedRefs` 记录结束时的版本。引用移动不影响已完成的测量，使用时需检查时效。
 日常结果为非配对筛查。检查 `pins.mergeBase` 和 `comparisons.main.behindMain`。如果 HEAD 落后于 main，差异也包含缺失的上游改动。
@@ -165,17 +170,19 @@ target 目录、相同的主机目标和默认特性。允许复用校验过的�
 
 ## 提交本地压测证据
 
-每个 PR（包括纯文档改动）都要在三版共用的 real64 数据上，用
-`--workload regression --formal` [重新完成正式测量](#本地基线缓存)。
-保留整个运行目录。使用包含上游 main 提交和稳定版标签的完整克隆，检出实测的 PR head。
-需要 Python 3.10 或更高版本及已登录的 GitHub CLI。将 `run` 设为命令输出的
-`report.json` 所在目录，将 `origin` 换成 PR 源分支所在的远端。
+所有 PR 都执行托管检查。CI 对照目标分支最新提交检查完整差异，包括删除的路径。
+仅修改已知文档或基准工具时无需本地产品压测。未知路径需要证据，基线缺失或过期时检查失败。
+
+涉及产品的改动须用 `--formal` [重新完成两组正式测量](#本地基线缓存)，不指定工作负载。
+保留两个运行目录及配对清单。使用包含上游 main 提交和稳定版标签的完整克隆，检出实测的 PR head。
+需要 Python 3.10 或更高版本、已登录的 GitHub CLI 和 PATH 中可信的 `graphite-benchmark`。
+将 `origin` 换成 PR 源分支所在的远端。
 
 ```sh
-run=/path/to/run-directory
+pair=/path/to/run-ID-query-pair.json
 out=$(mktemp -d)
 evidence="$out/real64.json.gz"
-python3 .github/scripts/benchmark/local_export.py "$run" "$evidence"
+python3 .github/scripts/benchmark/local_export.py "$pair" "$evidence"
 python3 .github/scripts/benchmark/local_gate.py "$evidence" --output "$out/comparisons.json"
 # 上传前确认导出内容可以公开。
 bash .github/scripts/benchmark/submit-local.sh "$evidence" origin
@@ -188,9 +195,13 @@ bash .github/scripts/benchmark/submit-local.sh "$evidence" origin
 `benchmark-evidence/<PR head 完整 SHA>` 分支，以快进方式更新该分支，保持实测提交不变。在 PR 中链接证据，
 列出两组对比。若同一 head 稍后才补交，可重跑失败的 job。HEAD、上游 main 或所选稳定版发生变化时必须重新测量。
 
-`benchmark-local-evidence` 核对全部 18 次运行，分别与 main 和稳定版比较。
-每组对 73 个用例逐例取四客户端并发压测的 20 次请求和单客户端隔离采样的 40 次请求，
+`benchmark-local-evidence` 核对全部 36 次运行，分别与 main 和稳定版比较。
+六个原版复杂查询每例使用四客户端并发请求 100 次，无隔离采样，结果与回归负载分开报告。
+每组对 73 个用例逐例取四客户端并发压测的 20 次请求和符合条件时的 40 次单客户端隔离请求，
 分别按最近秩计算 p50 和 p95。`comparisons.json` 保留等权均值、全部配对差值与观测范围。
+
+下列 CI 区间判定与 100 ms 采样门槛分开。回执中的 `performanceAcceptance` 为 false。
+即使区间未判失败，仍须复核各组原值、配对差值和范围。均值上升本身不足以判定回退，区间不确定也不能证明恢复。
 
 查询延迟的上限为 `limit(t) = t + max(100 ms, 0.05 × t)`。设 H 和 B 分别为候选版和基线的六组观测值。
 这条规则适用于并发和隔离采样的各分位数、每例首次请求以及 `throughFirstUse.wallMs`
@@ -202,7 +213,7 @@ bash .github/scripts/benchmark/submit-local.sh "$evidence" origin
 | FAIL | `min(H) > limit(max(B))` | 阻止通过 |
 | INDETERMINATE | 其他情况 | 单独告警，不阻止通过，也不计为改善 |
 
-- 若某用例的六组基线并发 p50 均低于 50 ms，则用隔离 p95 判定尾延迟。
+- 若某回归用例的六组基线并发 p50 均低于 50 ms，则用隔离 p95 判定尾延迟。
   并发 p95 只检查因慢请求而排队的影响。设 P 为基线并发 p95 的最大值，上限为
   `max(2 × P, P + 250 ms)`。候选六组全部超限才失败，部分超限单独告警，均未超限则通过。
   这项分类不改变采样数量。
@@ -239,7 +250,7 @@ graphite-benchmark local-query --base /work/base/graphite \
 两种模式都先执行首次使用阶段。`--order ba` 颠倒两个全新进程的执行顺序；
 每次重复使用新的输出目录，保留独立的配对结果。不支持任意查询或样本数覆盖。
 `--workload regression` 复用未修改的 73 用例目录，在 pilot 和 measure 模式下均执行
-每用例二十次压测采样，并对全部用例各执行四十次单客户端隔离采样。托管对照仍按 100 ms 筛选隔离用例。
+每用例二十次压测采样，压测 p50 低于 100 ms 的用例各追加四十次单客户端隔离采样。
 本地回归命令不等于完整可信 CI 流程：前端、容量/恢复及专门的图作用域探测仍由 `run`
 及常规测试覆盖。本地命令固定服务端超时为 60 秒、客户端超时为 70 秒，与现有 CI 超时独立。
 每个请求都针对全部 64 个注册图，并完整消费响应。worker 校验并写出产物后才领取下一项任务，

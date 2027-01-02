@@ -12,7 +12,7 @@ Workflow 负责组织检查、产物和发布流程。benchmark 执行逻辑位�
 | --- | --- | --- |
 | [`build.yml`](build.yml) — Run unit tests | 匹配 `*` 的分支 push、目标分支匹配 `**` 的 PR、`repository_dispatch: test` | 检查 TypeScript 辅助脚本，测试 Explorer 网页状态，运行 Gradle 检查，在 PR 上要求应用代码行覆盖率达到 100%，更新覆盖率和 CI 状态评论。 |
 | [`rust.yml`](rust.yml) — Rust | 匹配 `*` 的分支 push、目标分支匹配 `**` 的 PR | 检查 Rust 格式、lint、构建和测试；校验 Linux 静态二进制与容器启动；验证真实 JVM 构图、持久化图及 Kotlin/Rust 响应一致性。同时在 Windows 上进行 workspace 编译检查。 |
-| [`benchmark.yml`](benchmark.yml) — Benchmark correctness and OOM | 目标分支匹配 `**` 的 PR | 检查托管运行的正确性、完整性和 OOM。要求本地 real64 结果相对 main 和最近发布的稳定版均无回退。 |
+| [`benchmark.yml`](benchmark.yml) — Benchmark correctness and OOM | 目标分支匹配 `**` 的 PR | 检查托管运行的正确性、完整性和 OOM。产品改动还需将本地 real64 结果分别与 main 和最近发布的稳定版比较。 |
 | [`benchmark-comment.yml`](benchmark-comment.yml) — Update benchmark report comment | Benchmark correctness and OOM 执行完成；仅为 PR 触发的运行发布评论 | 校验报告来源，更新当前 PR head 对应的唯一 benchmark 评论。 |
 | [`benchmark-pages.yml`](benchmark-pages.yml) — Benchmark Pages | PR 或 `main` 推送改动报告目录或此工作流，也可在 `main` 手动触发 | 测试并生成中英文报告。只有 `main` 可以发布站点。 |
 | [`publish.yml`](publish.yml) — Publish | `v*` 标签 push、`repository_dispatch: publish` 或手动触发 | 构建并发布 release 产物，或通过手动 dry-run 模式演练发布。Job 仅在仓库 owner 为 `johnsonlee` 时运行。 |
@@ -49,7 +49,8 @@ benchmark workflow 包含四个 job。
    `graphite-benchmark run`。Rust 负责准备、JMH build/save、生产 Rust server
    load/query、源代码身份及产物路径。独立的 `always()` 报告步骤会重新汇总已有
    证据，即使控制器进程被杀死也能执行。
-3. **本地证据校验任务**读取 PR 源仓库 `benchmark-evidence/<head 完整 SHA>` 分支上的
+3. **本地证据校验任务**使用目标分支的脚本检查完整差异。首次引入脚本的 #301 使用 SHA-256 固定其内容。
+   涉及产品改动时，读取 PR 源仓库 `benchmark-evidence/<head 完整 SHA>` 分支上的
    [三版本正式测量结果](../../benchmark/README.zh.md#提交本地压测证据)，校验版本并分别对两条基线重新计算各项指标。
 4. **Gate** 要求前三个 job 全部成功。证据缺失或过期、执行不完整、正确性检查失败、
    OOM 和本地性能回退都会阻止通过。
@@ -85,7 +86,7 @@ server 和真实 64 图负载。JAR benchmark 的最大 JVM 堆固定为 4 GiB�
 通过 PR 更新 [`benchmark/pages/data/`](../../benchmark/pages/data/) 中可公开的数据。
 改动 `benchmark/pages/` 下的文件或 `benchmark-pages.yml` 都会触发测试和静态站点构建。
 PR 只使用读取权限，跳过 Pages 上传与部署。报告根据已有的测量结果生成。
-每个 Pages PR 仍须重新提交本地实测证据。
+仅修改 Pages 时仍须通过托管检查，无需重复本地产品压测。
 
 合入后，`main` 上的工作流只上传生成的 `_site/` 目录。独立的部署任务先核对报告目录
 和工作流仍与 `main` 一致，再发布到 `github-pages` 环境。如需重新发布最新数据，

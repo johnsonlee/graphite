@@ -19,7 +19,14 @@ class LocalExportTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.run = Path(directory.name)
+        root = Path(directory.name)
+        self.run = root / 'run-regression'
+        self.run.mkdir()
+        self.pair = root / 'run-regression-query-pair.json'
+        write(self.pair, {key: dict(run='run-' + key, seal='a'*64) for key in ('regression', 'complex')})
+        verify = patch('local_export.subprocess.run')
+        self.verify = verify.start()
+        self.addCleanup(verify.stop)
         # Keep the real schedule, request counts and graph scope with a one-case test catalog.
         protocol = patch.dict(exporter.PROTOCOL, cases=1)
         protocol.start()
@@ -40,8 +47,8 @@ class LocalExportTest(unittest.TestCase):
                         resources='cpu', cache='fresh', **inputs)
         products = {role: dict(tree='4'*40, sha256=str(i)*64, blocks=[])
                     for i, role in enumerate(exporter.ROLES.values(), 1)}
-        common = dict(formal=True, performanceAcceptance=False, pins=self.pins, products=products)
-        self.plan = dict(**common, settings=settings, schedule=exporter.SCHEDULE)
+        common = dict(formal=True, diagnostic=False, performanceAcceptance=False, pins=self.pins, products=products)
+        self.plan = dict(**common, settings=settings, schedule=exporter.SCHEDULE, querySession=self.run.name)
         write(self.run / 'plan.json', self.plan)
         oracle = [dict(graphCount=64, rowCount=1, rows=[{'column': 'private raw result'}])]
         identity = exporter.digest([settings, exporter.PROTOCOL, exporter.digest(seal)])
@@ -81,18 +88,49 @@ class LocalExportTest(unittest.TestCase):
                                                 arms=dict(base=arm), protocol=exporter.PROTOCOL, **inputs))
         write(self.run / 'report.json', self.report)
         self.raw_path = self.run / '0-Main/report.json'
+        self.stock = root / 'run-complex'
+        self.stock.mkdir()
+        stock = dict(exporter.PROTOCOL, cases=6, pressurePerCase=100, isolatedPerCase=0)
+        catalog = Path(__file__).parents[3] / 'benchmark/complex_aggregation_queries.json'
+        queries = [dict(id=q['id'], query=q['query'], sha256=hashlib.sha256(q['query'].encode()).hexdigest())
+                   for q in json.loads(catalog.read_bytes())]
+        inputs['catalogSha256'] = exporter.digest([[q['id'], q['query']] for q in queries])
+        settings = dict(settings, workload='complex', **inputs)
+        plan = dict(self.plan, settings=settings, products={k: dict(v, blocks=[]) for k, v in products.items()})
+        write(self.stock / 'pins.json', self.pins)
+        write(self.stock / 'plan.json', plan)
+        oracle *= 6
+        identity = exporter.digest([settings, stock, exporter.digest(seal)])
+        write(self.stock / 'report.json', dict(self.report, identity=identity, oracleSha256=exporter.digest(oracle)))
+        records = [dict(rows[0], stage=stage, caseIndex=i, case=q['id'], sequence=j*6+i, querySha256=q['sha256'])
+                   for stage, count in [('first-use', 1), ('warmup', 2), ('pressure', 100)]
+                   for j in range(count) for i, q in enumerate(queries)]
+        for block, role in exporter.SCHEDULE:
+            directory = self.stock / f'{block}-{role.title()}'
+            (directory / 'base/load-only').mkdir(parents=True)
+            write(directory / 'base/load-only/ready.json', dict(wallMs=80, resources=ready))
+            write(directory / 'queries.json', queries)
+            write(directory / 'fixture-seal.json', seal)
+            write(directory / 'protocol.json', dict(protocol=stock))
+            base = dict(arm, samples=records, oracle=oracle, binarySha256=products[role]['sha256'])
+            write(directory / 'report.json', dict(complete=True, errors=[], mode='measure', workload='complex',
+                                                 arms=dict(base=base), protocol=stock, **inputs))
 
     def test_export_retains_all_requests_and_resources_without_local_details(self):
         output = self.run / 'output.gz'
         other = self.run / 'second.gz'
-        exporter.save(self.run, output)
-        exporter.save(self.run, other)
+        exporter.save(self.pair, output)
+        self.verify.assert_called_once_with(['graphite-benchmark', 'verify-query-pair', str(self.pair)], check=True)
+        exporter.save(self.pair, other)
         self.assertEqual(output.read_bytes(), other.read_bytes())
         with self.assertRaises(FileExistsError):
-            exporter.save(self.run, output)
+            exporter.save(self.pair, output)
         raw = gzip.decompress(output.read_bytes())
         self.assertNotIn(b'private', raw)
-        data = json.loads(raw)
+        pair = json.loads(raw)
+        self.assertEqual(len(pair['complex']['arms']), 18)
+        self.assertTrue(all(len(a['samples']) == 618 for a in pair['complex']['arms']))
+        data = pair['regression']
         settings = data['plan']['settings']
         for key in ('environment', 'conditions'):
             self.assertNotIn(key, settings)
@@ -112,10 +150,10 @@ class LocalExportTest(unittest.TestCase):
         self.report['observedRefs']['main'] = 'f'*40
         write(self.run / 'report.json', self.report)
         with self.assertRaisesRegex(ValueError, 'stale'):
-            exporter.save(self.run, output)
+            exporter.save(self.pair, output)
         write(self.run / 'failure.json', {})
         with self.assertRaisesRegex(ValueError, 'failed collection'):
-            exporter.save(self.run, output)
+            exporter.save(self.pair, output)
         self.assertFalse(output.exists())
 
     def test_rejects_corruption_before_discarding_raw_fields(self):

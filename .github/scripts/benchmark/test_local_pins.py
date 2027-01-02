@@ -27,6 +27,11 @@ def page(nodes, more=False, total=None, main=MAIN, cursor='next'):
 
 
 class UpstreamTest(unittest.TestCase):
+    def test_incomplete_path_lists_never_claim_unaffected(self):
+        for changes in ('', '\0', 'README.md', 'README.md\0\0'):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                local_pins.product_diff(changes)
+
     @patch.dict(os.environ, GH_TOKEN='offline')
     @patch('subprocess.check_output')
     def test_maintenance_release_on_later_page_wins_over_higher_version(self, gh):
@@ -84,6 +89,49 @@ class ResolutionTest(unittest.TestCase):
         upstream = patch.object(local_pins, 'upstream', return_value=(self.main, self.stable, 'v1'))
         self.upstream = upstream.start()
         self.addCleanup(upstream.stop)
+
+    def test_scope_uses_the_whole_diff_and_both_sides_of_moves(self):
+        scope = local_pins.needs_measurement
+        Path('benchmark/src').mkdir(parents=True)
+        docs = commit('README.md', 'guide')
+        self.assertFalse(scope(self.main, docs))
+        tools = commit('benchmark/src/local_query.rs', 'controller')
+        self.assertFalse(scope(docs, tools))
+        self.assertFalse(scope(self.main, tools))
+        product = commit('shared', 'new behavior')
+        self.assertTrue(scope(self.main, product))
+        git('mv', 'shared', 'benchmark/moved')
+        git('commit', '-qm', 'move into benchmark')
+        moved = git('rev-parse', 'HEAD')
+        self.assertTrue(scope(product, moved))
+        git('mv', 'benchmark/moved', 'shared')
+        git('commit', '-qm', 'move out of benchmark')
+        restored = git('rev-parse', 'HEAD')
+        self.assertTrue(scope(moved, restored))
+        git('rm', 'shared')
+        git('commit', '-qm', 'delete product')
+        self.assertTrue(scope(restored, git('rev-parse', 'HEAD')))
+
+    def test_scope_fails_closed_without_a_current_base_or_exact_checkout(self):
+        head = commit('README.md', 'docs')
+        for base, tip in [(MAIN, head), (self.main, self.main), (head, head)]:
+            with self.assertRaises(ValueError):
+                local_pins.needs_measurement(base, tip)
+        git('checkout', '-qb', 'other', self.stable)
+        with self.assertRaises(ValueError):
+            local_pins.needs_measurement(self.main, commit('README.md', 'divergent'))
+
+    def test_product_and_unknown_paths_cannot_hide_in_a_tooling_diff(self):
+        Path('benchmark/pages').mkdir(parents=True)
+        Path('backend/storage/src').mkdir(parents=True)
+        docs = commit('benchmark/pages/index.html', 'report')
+        self.assertFalse(local_pins.needs_measurement(self.main, docs))
+        product = commit('backend/storage/src/graph.rs', 'reader')
+        self.assertTrue(local_pins.needs_measurement(self.main, product))
+        for path in ('Cargo.lock', 'benchmark-new', 'README.md\nproduct', 'backend/storage/src/query.rs'):
+            with self.subTest(path=path):
+                base = git('rev-parse', 'HEAD')
+                self.assertTrue(local_pins.needs_measurement(base, commit(path, 'changed')))
 
     def check_pins(self, head, base, candidate, tree):
         expected = dict(head=head, mergeBase=base, candidate=candidate, main=self.main,

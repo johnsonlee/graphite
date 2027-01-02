@@ -33,11 +33,11 @@
   including JMH, for diagnosis, candidate selection or regression acceptance. Every measured query
   must actually target multiple graphs; loading multiple graphs alone does not qualify.
 - After fixing or tightening unit tests for a performance-sensitive path, rerun the relevant module tests and lint gate.
-- Every PR, including documentation changes, must pass `benchmark-regression-gate`. It requires both hosted correctness, complete execution and OOM checks and [fresh local real64 evidence](benchmark/README.md#submit-local-evidence) with no regression against either baseline.
+- Every PR must pass `benchmark-regression-gate` for hosted correctness, complete execution and OOM checks. Changes affecting graph construction, loading or query execution also need [fresh local real64 evidence](benchmark/README.md#submit-local-evidence) against both baselines.
 - CI checks the local results. Timings measured on GitHub-hosted runners remain report-only.
 - Use the Rust controller in `benchmark/`: frontend build/save runs on its native technology stack (JMH for JVM), and production Rust servers run the real64 load/query workload.
 - The hosted `benchmark-base-head` job compares the product merge base and exact PR head. Documentation-only PRs still run this check.
-- Follow the [local baseline procedure](#local-benchmark-baselines) on a controlled runner. In addition to the required real64 series, make the [two performance comparisons](AGENTS.md#performance-regression-tradeoffs) for every other affected workload or operation, including construction.
+- For affected changes, follow the [local baseline procedure](#local-benchmark-baselines) on a controlled runner. In addition to the paired real64 series, make the [two performance comparisons](AGENTS.md#performance-regression-tradeoffs) for every other affected workload or operation, including construction.
 - Within each series, run all revisions on the same runner with matching source fixtures and fixed settings. JAR workloads use 4 GiB maximum heap; APK workloads use 8 GiB. Never retry an OOM with a larger heap.
 - Build the benchmark controller and shared frontend validation harness from the trusted target base tip. Intentional semantic changes need exact reviewed expectations landed there before the feature run.
 - Whole Tika, Hive and Kotlin compiler JARs must complete JMH build/save/readback under 4 GiB in addition to the 64-shard workload; single-graph durations are correctness diagnostics only.

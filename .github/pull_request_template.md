@@ -4,9 +4,9 @@
 
 ## Verification
 
-<!-- Every PR including docs needs a fresh local real64 series. Follow
+<!-- Product changes affecting construction, loading or queries need a fresh local real64 pair. Follow
 benchmark/README.md#submit-local-evidence for the tested HEAD. Link the evidence
-and hosted report here. N/A applies only to unaffected additional operations.
+and hosted report here. Explain why any operation is unaffected.
 See CONVENTIONS.md, especially "Verification feedback and reuse". -->
 
 - CI / evidence links:

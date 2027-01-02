@@ -9,6 +9,7 @@ from html import escape
 from statistics import mean
 from urllib.parse import urlsplit
 
+from model import subjects, differences, revision
 from model import ARMS, DISPLAY_THRESHOLD_MS, require, timing_color, unique
 
 
@@ -155,15 +156,16 @@ def metrics():
 def write_csv(path, data):
     with path.open('w', newline='', encoding='utf-8-sig') as stream:
         writer = csv.writer(stream)
-        writer.writerow(['input','metric','unit','block',data['stableTag'],data['revisions']['head'][:8],
-                         'main','main-stable','main-comparison'])
+        names = subjects(data)
+        writer.writerow(['input','metric','unit','block',*names,*differences(names),'graph writer','date'])
+        producer = revision(data['writer']) if 'writer' in data else names[0]
         for family, group in data['groups'].items():
             for key, p in metrics():
                 rows = readings(group, key, p)
                 for n, (s, h, m) in enumerate([*rows, averages(rows)], 1):
                     writer.writerow([family, key+(f'.p{p}' if p else ''), {'cpu':'s','rss':'MiB'}.get(key,'ms'),
                                      n if n <= len(rows) else 'mean', 'N/A' if s is None else s,
-                                     h, m, 'N/A' if s is None else m-s, m-h])
+                                     h, m, h-m, 'N/A' if s is None else h-s, producer, data['date']])
 
 
 def timing_note(t):
@@ -173,46 +175,69 @@ def timing_note(t):
 
 
 def comparison_table(data, title, entries, t, attribute):
-    revisions = data['revisions']
-    names = [data['stableTag'], revisions['head'][:8], 'main ' + revisions['main'][:8]]
+    names = subjects(data, t)
+    deltas = differences(names)
     rows = ['<div class="scroll"><table class="by-input"><thead><tr>',
             f'<th scope="col">{title}</th>',
             *[f'<th scope="col" class="{arm}">{label}</th>' for arm, label in zip(ARMS, names)],
-            f'<th scope="col">{t("main − stable", "main − 稳定版")}</th>',
-            f'<th scope="col">main − {names[1]}</th></tr></thead><tbody>']
+            *[f'<th scope="col" class="dcol">{delta}</th>' for delta in deltas],
+            '</tr></thead><tbody>']
     for family, key, p, label in entries:
         values = readings(data['groups'][family], key, p)
         means = averages(values)
         columns = list(zip(*values))
         marker = f'{family}/{key}' + (f'/p{p}' if p else '')
         rows.append(f'<tr data-{attribute}="{marker}"><th scope="row">{label}</th>')
-        for arm, x in zip(ARMS, means):
+        for arm, x, name in zip(ARMS, means, names):
             value = 'N/A' if x is None else f'{x:,.3f}'
-            rows.append(f'<td class="{arm}">{value}</td>')
-        for i in (0, 1):
+            rows.append(f'<td data-label="{name}" class="{arm}">{value}</td>')
+        for i, delta_name in zip((2, 0), deltas):
             if means[i] is None:
-                rows.append('<td class="dcol">N/A</td>')
+                rows.append(f'<td data-label="{delta_name}" class="dcol">N/A</td>')
                 continue
-            delta = means[2] - means[i]
+            delta = means[1] - means[i]
             extra = ''
             if key in ('cpu','rss'):
-                violations = sum(row[2] > row[i]*1.05 for row in values)
+                violations = sum(row[1] > row[i]*1.05 for row in values)
                 if violations:
                     extra = (f'<small class="warning"> {t("over 5%", "超过 5%")} '
                              f'{violations}/{len(values)}</small>')
-            style = timing_color(delta, columns[2], columns[i]) if p else ''
-            rows.append(f'<td class="dcol {style}">{delta:+,.3f}{extra}</td>')
+            style = timing_color(delta, columns[1], columns[i]) if p else ''
+            rows.append(f'<td data-label="{delta_name}" class="dcol {style}">{delta:+,.3f}{extra}</td>')
         rows.append('</tr>')
     return ''.join(rows) + '</tbody></table></div>'
+
+
+def overview(data, t):
+    stable, candidate, main = subjects(data, t)
+    groups = data['groups'].values()
+    def count(key, ref, higher):
+        rows = (averages(readings(group, key, 95)) for group in groups)
+        return sum((row[1] > row[ref]) if higher else (row[1] < row[ref]) for row in rows)
+
+    total = len(groups)
+    observations = []
+    for ref, name in [(2, main), (0, stable)]:
+        higher = f'<strong>{count("edges", ref, True)}/{total}</strong>'
+        lower = f'<strong>{count("methods", ref, False)}/{total}</strong>'
+        observations.append(t(
+            f'Compared with {name}, {candidate} had higher mean P95 for counting directed relationships in '
+            f'{higher} groups and lower mean P95 for counting methods in {lower}.',
+            f'与 {name} 相比，{candidate} 的有向关系计数 P95 均值在 {higher} 组更高，方法计数在 {lower} 组更低。'))
+    return t('Public inputs · ', '公开样本 · ') + '<br>'.join(observations) + t(
+        ' Counts include small differences and overlapping ranges.', '统计包含微小差距和区间重叠的情况。')
 
 
 def render(matrix, t, base):
     data, sources, probes = matrix
     parts = []
+    release = subjects(data, t)[0]
+    probe = subjects(data, t)[2]
 
     def table(key, p=None):
         entries = [(family, key, p, t(*label)) for family, label in FAMILIES.items()]
-        return comparison_table(data, t('Input', '输入'), entries, t, 'input')
+        metric = t(*CASES[key]) + f' · P{p} · ' + t('ms','毫秒') if p else t(*RESOURCES[key])
+        return comparison_table(data, metric, entries, t, 'input')
 
     def fold(label, content):
         return f'<details><summary>{label}</summary>{content}</details>'
@@ -222,11 +247,11 @@ def render(matrix, t, base):
     requests = k * 3 * 3 * len(CASES) * (1 + 2 + 20)
     parts.append('<section id="inputs"><h2>' + t('Open-source inputs', '开源样本') + '</h2>')
     parts.append('<p class="explain">' + t(
-        f'{data["date"]} · {n} projects · {k} multi-graph groups · {requests:,} complete responses · 4 concurrent clients',
-        f'{data["date"]} · {n} 个项目 · {k} 组多图负载 · {requests:,} 次完整响应 · 4 个并发客户端') + '</p>')
+        f'{n} projects · {k} multi-graph groups · {requests:,} complete responses · 4 concurrent clients',
+        f'{n} 个项目 · {k} 组多图负载 · {requests:,} 次完整响应 · 4 个并发客户端') + '</p>')
     parts.append('<p>' + t(
-        'Each row compares three readers on the same graphs built with the stable writer. Lower times are faster. Open a row in the sample list to see the exact projects, licenses and graph sizes.',
-        '每行用三个版本读取同一批稳定版生成的图，耗时越小越快。展开样本清单可查看项目、许可和图规模。') + '</p>')
+        f'Each row compares readers on the same v3 graphs prepared with {release}. Lower times are faster. Open a row in the sample list to see the exact projects, licenses and graph sizes.',
+        f'每行用三个版本读取同一批由 {release} 生成的 v3 图，耗时越小越快。展开样本清单可查看项目、许可和图规模。') + '</p>')
     parts.append('<h3>' + t('Sample list', '样本清单') + '</h3><div class="inventory">')
     for family in FAMILIES:
         counts = data['groups'][family]['counts']
@@ -241,36 +266,37 @@ def render(matrix, t, base):
         parts.append(fold(f'{t(*FAMILIES[family])} · {len(counts)} ' + t('graphs', '张图') +
                           t(f' · {total:,} nodes', f' · {total:,} 节点'), '<ul>'+''.join(cards)+'</ul>'))
     parts.append('</div>')
-    parts.append('<aside class="native"><h3>'+t('Original Android build failures', '原版 Android 建图失败记录')+'</h3>')
+    parts.append('<aside class="native"><h3>'+t('Direct Android build failures', 'Android 原包建图失败记录')+'</h3>')
     parts.append('<p>' + t(
-        'The following direct builds failed. The AAR row above measures the extracted classes.jar only. Standalone DEX is tested separately from its APK. Failed inputs contribute no timings.',
-        '以下原包建图未通过。上方 AAR 组单独测量提取出的 classes.jar，裸 DEX 与所在 APK 分开验证。失败项没有计入耗时。')
-        + f' <code>{probes["revision"][:8]}</code> <a href="#native-android">'
-        + t('See separate results with the fixed writer', '查看修复版建图后的独立读图测试') + '</a></p><ul>')
+        f'{probe} failed these direct builds. The AAR row above measures the extracted classes.jar only. Standalone DEX is tested separately from its APK. Failed inputs contribute no timings.',
+        f'{probe} 未能用以下原包建图。上方 AAR 组单独测量提取出的 classes.jar，裸 DEX 与所在 APK 分开验证。失败项没有计入耗时。')
+        + f' <a href="#native-android">'
+        + t('See the independent direct Android experiment', '查看原包建图后的独立读图测试') + '</a></p><ul>')
     for test in probes['tests']:
         sample = sources[test['id']]
         msg = t('0 nodes despite a successful exit', '退出码为 0，但没有生成节点') if test['family']=='aar' else t(
-            'Provider not found', '未找到 DEX 解析器')
+            'Process exited with code 1', '进程退出码为 1')
         name = sample['name'].removesuffix(' (classes.jar)')
         parts.append(f'<li>{test["family"].upper()} · {escape(name)} · {test["classesInPayload"]:,} '
                      + t('classes','个类') + f' · {msg}</li>')
     parts.append('</ul></aside></section>')
+    inventory, parts = parts, []
     parts.append('<section id="matrix"><h2>' + t('Query latency by input', '按输入格式对比查询延迟') + '</h2>')
     parts.append('<p class="explain">' + t(
-        'Each query groups by graph and reads every result. Timings include the full HTTP response. These three count queries exercise saved graphs. They do not measure source compilation, graph construction, deep paths or saturation.',
-        '每条查询按图分组，耗时包含读取完整 HTTP 响应。三种计数查询只测已保存的图，未测源码编译、建图、深遍历或饱和吞吐。')+'</p>')
+        'Four clients read complete responses on the same saved v3 graphs. Differences use the left reader minus the right reader.',
+        '四个客户端查询同一组 v3 图，按图分组并读取完整响应。差值为左侧版本减去右侧版本。')+'</p>')
     parts.append(timing_note(t))
     for key, label in CASES.items():
         for p in (95,50):
             caption = t(*label) + f' · P{p} · ' + t('ms','毫秒')
             content = table(key, p)
-            parts.append(f'<h3>{caption}</h3>'+content if (key,p)==('edges',95) else fold(caption,content))
+            parts.append(f'<h3 class="compact-caption">{caption}</h3>'+content if (key,p)==('edges',95) else fold(caption,content))
     parts.append('<h3>'+t('Startup and resources', '启动与资源')+'</h3>')
     parts.append('<p class="note">'+t(
         'Each process starts fresh after a file pre-read. CPU and peak RSS cover the whole server lifetime. Counts beside a delta show how many blocks exceeded the 5% resource limit. These observations cannot establish separate loading and query resource acceptance.',
         '每轮预读文件后启动新服务。CPU 和峰值 RSS 覆盖服务进程全程。差值旁标出超过 5% 限额的轮数，不能据此单独判定加载或查询的资源门禁通过。')+'</p>')
     for key, label in RESOURCES.items():
-        parts.append(fold(t(*label),table(key)))
+        parts.append('<h3 class="compact-caption">'+t(*label)+'</h3>'+table(key) if key == 'ready' else fold(t(*label),table(key)))
     parts.append('<p class="note">'+t(
         'Three blocks rotate the start position of each revision. Per query and block, exclude the first request and two warm-ups, take ranks 10 and 19 of 20 mixed requests, then average the three blocks equally. The CSV includes each block. These diagnostics are separate from the 64-graph acceptance run.',
         '三轮交错，每版各排首位一次。每条查询每轮剔除首个请求和两次预热，对 20 次混合请求取第 10、19 个顺序统计量，三轮等权平均。CSV 包含每轮明细。这些诊断与 64 图正式验收分开。')+'</p>')
@@ -280,20 +306,19 @@ def render(matrix, t, base):
             ('data/sources.json',t('Public sources and checksums','公开来源与校验值')),
             ('data/matrix.json',t('Request times','请求耗时')),
             ('data/probes.json',t('Direct build results','原包建图结果'))]) + '</div></section>')
-    return ''.join(parts)
+    return ''.join(parts + inventory)
 
 
 def render_native(data, sources, t, base):
-    writer = (f'<a href="https://github.com/johnsonlee/graphite/commit/{data["writer"]}">'
-              f'<code>{data["writer"][:9]}</code></a>')
+    writer = revision(data['writer'], t)
     count = sum(len(block) for group in data['groups'].values() for block in group['blocks']) * len(CASES) * 20
     parts = ['<section id="native-android"><h2>' + t('Direct AAR and DEX', '原生 AAR 与裸 DEX') + '</h2>',
              '<p class="explain">' + t(
-                 f'{data["date"]} · Separate writer {writer} · {count:,} pressure requests · 4 concurrent clients',
-                 f'{data["date"]} · 独立建图版本 {writer} · {count:,} 次压力请求 · 4 个并发客户端') + '</p>',
+                 f'Separate writer {writer} · {count:,} pressure requests · 4 concurrent clients',
+                 f'独立建图版本 {writer} · {count:,} 次压力请求 · 4 个并发客户端') + '</p>',
              '<p>' + t(
-                 'A separate fix built graphs directly from each AAR and each primary classes.dex. The columns compare readers of these saved graphs. They do not measure build speed or imply that the readers can build these inputs.',
-                 '独立修复版直接读取每个 AAR 原包和每个 APK 的首个 classes.dex 建图。表格只比较各版本读取这些图的表现，不衡量建图速度，也不代表各版本都能直接建图。') + '</p>']
+                 'PR #303 built graphs directly from each AAR and each primary classes.dex. The columns compare readers of these saved graphs. They do not measure build speed or imply that the readers can build these inputs.',
+                 '本组使用每个 AAR 原包和每个 APK 的首个 classes.dex 建图。表格只比较各版本读取这些图的表现，不衡量建图速度，也不代表各版本都能直接建图。') + '</p>']
     parts.append(timing_note(t))
     for family, group in data['groups'].items():
         parts.append('<h3>' + family.upper() + '</h3><ul>')
@@ -308,10 +333,10 @@ def render_native(data, sources, t, base):
                          + '</li>')
         parts.append('</ul>')
         if data['unsupported'][family]:
-            tag = data['stableTag']
+            tag = subjects(data, t)[0]
             parts.append('<p class="note">' + t(
-                f'{tag} rejected the v4 node file in every graph (N/A). The other readers ran in opposite orders across two blocks.',
-                f'{tag} 拒绝读取每张图的 v4 节点文件，标为 N/A。其余两版分两轮交错，第二轮交换顺序。') + '</p>')
+                f'{tag} rejected the v4 node file in every graph (N/A). {subjects(data, t)[1]} and {subjects(data, t)[2]} swapped positions in the second block.',
+                f'{tag} 拒绝读取每张图的 v4 节点文件，标为 N/A。{subjects(data, t)[1]} 和 {subjects(data, t)[2]} 分两轮交错，第二轮交换顺序。') + '</p>')
         else:
             parts.append('<p class="note">' + t(
                 'Three blocks rotate the starting reader.', '三轮交错，每版各排首位一次。') + '</p>')
@@ -319,7 +344,7 @@ def render_native(data, sources, t, base):
         for key, p in metrics():
             label = t(*CASES[key]) + f' · P{p} · ' + t('ms', '毫秒') if p else t(*RESOURCES[key])
             entries.append((family, key, p, label))
-        parts.append(comparison_table(data, t('Metric', '指标'), entries, t, 'native'))
+        parts.append(comparison_table(data, family.upper() + t(' · Metric and unit', ' · 指标与单位'), entries, t, 'native'))
     parts.append('<p class="note">' + t(
         'Method signatures matched the extracted classes.jar or the corresponding APK classes defined by its primary DEX. Every query reads the complete response for all graphs in its group. As above, P50 and P95 average ranks 10 and 19 of 20 requests across blocks after first use and two warm-ups. CPU and peak RSS include startup. Warnings count blocks above the 5% limit. This diagnostic cannot establish performance acceptance.',
         '方法签名已与提取的 classes.jar 或完整 APK 中由首个 DEX 定义的类逐一比对。每次查询覆盖组内全部图并读取完整响应。剔除首次请求和两次预热，每轮取 20 次请求中的第 10、19 位，等权平均得 P50、P95。CPU 和峰值 RSS 包含启动阶段，超出 5% 限额的轮次单独标出。本组诊断不能替代正式性能验收。') + '</p>')
