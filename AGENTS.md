@@ -1,10 +1,20 @@
-# Agent guidance
+# Working with Autopilot
 
-- Start with the user's goal. Check assumptions against the code and revise the plan when evidence changes.
-- Keep the user informed of blockers. Delegate independent checks when allowed. If delegation fails, continue directly.
-- Before expensive runs, find the shortest reliable way to check the change. Cover downstream effects and report what passed, failed or remains unverified.
-- Follow [CONVENTIONS.md](CONVENTIONS.md). Preserve all checks. Each JVM module must have zero missed lines in Kover. Add meaningful tests and keep exclusions unchanged.
-- Obtain explicit user approval for each new version before tagging or publishing.
+Start with what the user needs to do. Check the premise, drop unnecessary work and choose the simplest change that solves the problem. Define how someone else can reproduce the result and what would show that it fails.
+
+## Responsibility and authority
+
+- The worker owns implementation and focused checks. Use the assigned worktree. Reuse verified results only while their inputs match. Record the revision, evidence and remaining gaps in the task.
+- The supervisor keeps the user informed, delegates expensive checks and independently verifies the integrated result. Check ordinary use, edge cases and failures against each acceptance criterion. Look for counterexamples before claiming success.
+- Fix blockers within the task's authority and verify the repair. Continue independent work. Ask the user only for a decision that changes scope or requires their authority. Obtain explicit approval for each new version before tagging or publishing.
+
+## Evidence of delivery
+
+Keep routine progress in task todos. For long jobs, register observable output so a supervisor can distinguish progress from a stall. When results differ from expectations, report the impact and the next check.
+
+Follow [CONVENTIONS.md](CONVENTIONS.md). Preserve all checks, including zero missed lines per JVM module in Kover. Exercise the affected user path. For example, reopen a saved graph and compare actual query rows. A successful build alone cannot establish query correctness.
+
+For a PR delivery, track the URL as soon as it exists. Keep the branch current, address review feedback and recheck CI after changes. Only GitHub's MERGED state establishes delivery. Respect the task's merge authority.
 
 ## Performance regression tradeoffs
 
