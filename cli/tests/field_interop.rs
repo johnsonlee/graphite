@@ -63,6 +63,61 @@ fn assert_fields(path: &Path) {
 }
 
 #[test]
+#[ignore = "requires npm ci and npm run build in frontend/web; run by the Web workflow"]
+fn web_call_columns_round_trip() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("app.js");
+    let output = temp.path().join("calls.graphite");
+    fs::write(&input, "function f() {}\r\n/*😀*/ f(); f();\r\n").unwrap();
+    let frontend = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/web/dist/cli.js");
+    let build = |path: &Path, flags: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_graphite"))
+            .env("GRAPHITE_FRONTEND_JS", &frontend)
+            .args(["build", "--lang", "js"])
+            .args(flags)
+            .arg(&input)
+            .arg("-o")
+            .arg(path)
+            .output()
+            .unwrap()
+    };
+    let enabled = &["--call-site-columns"];
+    let plain = temp.path().join("plain.graphite");
+    let default = build(&plain, &[]);
+    assert!(
+        default.status.success(),
+        "{}",
+        String::from_utf8_lossy(&default.stderr)
+    );
+    assert_eq!(Graph::load(&plain).unwrap().field_keys().count(), 0);
+    let result = build(&output, enabled);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    {
+        let graph = Graph::load(&output).unwrap();
+        assert_eq!(graph.field_keys().collect::<Vec<_>>(), [COLUMN]);
+        let column = graph.field(COLUMN).unwrap().unwrap();
+        for (id, start) in [(1, 8), (2, 13)] {
+            assert!(matches!(
+                graph.node(id).unwrap().kind,
+                NodeKind::CallSite { line: Some(2), .. }
+            ));
+            assert_eq!(column.get_i32(id.into()).unwrap(), Some(start));
+        }
+    }
+    let original = fs::read(&output).unwrap();
+    for flags in [&[][..], enabled] {
+        let result = build(&output, flags);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("would discard graph fields"));
+        assert_eq!(fs::read(&output).unwrap(), original);
+    }
+}
+
+#[test]
 fn both_writers_negotiate_the_same_fields_in_directories_and_archives() {
     for writer in ["rust", "jvm"] {
         let root = tempfile::tempdir().unwrap();

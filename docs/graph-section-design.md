@@ -47,6 +47,19 @@ does not infer source positions or expose new Cypher properties. Examples for th
 other four families exercise forward compatibility with unregistered keys. Their
 sample values have no assigned product semantics.
 
+The first producer is the Web frontend. Run
+`graphite build --lang js --call-site-columns app.js -o calls.graphite` to
+record the start of each call expression in the emitted JavaScript. The frontend
+sends `callSiteColumns` pairs of CallSite node ID and one-based UTF-16 column.
+In `/*😀*/ f(); f();` the calls start at columns 8 and 13. Only `column`
+(1, 12, 65536) is populated. The frontend leaves `endColumn` absent.
+
+Without the flag the interchange and graph bytes stay unchanged for old readers.
+Older readers reject graphs containing the field. Rust can read the archive
+directly. For JVM field access, use `graphite unpack calls.graphite calls` and
+open the directory with `GraphStore`. A rebuild refuses to overwrite an archive
+containing fields, even with the flag enabled. Choose a new output path.
+
 ### Where to put a new field
 
 | Change | Placement | Cost or constraint |
@@ -264,8 +277,8 @@ track measurements separately from this protocol.
 
 - Check the [JVM fixture](../backend/storage/fixtures/fields-jvm/graph.manifest)
   and [Rust fixture](../backend/storage/fixtures/fields-rust/graph.manifest)
-  with both readers. [Interop tests](../cli/tests/field_interop.rs) cover directory
-  and archive access. Verify eager and mapped reads, resave, row 3's zero vs absent
+  with both readers. [Rust interop tests](../cli/tests/field_interop.rs) cover
+  directories, archives and the Web CLI example. Verify eager and mapped reads, resave, row 3's zero vs absent
   end column, unknown wire 99, and unchanged core answers and ZIP entry count.
   Corrupt a digest, marker, key, range, required flag, sparse row and offset.
   Exercise stale generations, parallel edges, partial writes and recovery.

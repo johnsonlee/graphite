@@ -37,6 +37,18 @@
 写入方显式提供数据。存储 API 不自动推断源码位置，也不增加 Cypher 属性。
 其余四类样本中的未登记字段用于验证向前兼容性，样本值没有预设的产品语义。
 
+Web 前端是首个写入方。运行
+`graphite build --lang js --call-site-columns app.js -o calls.graphite`
+即可记录编译后 JavaScript 中每个调用表达式的起始列。前端通过 `callSiteColumns`
+传递 CallSite 节点 ID 和列号。列号从 1 开始，按 UTF-16 码元计数。
+在 `/*😀*/ f(); f();` 中，两次调用分别从第 8、13 列开始。
+前端只写入 `column`（1, 12, 65536），不写入 `endColumn`。
+
+省略开关时，交换数据和图的字节保持不变，旧读者仍可读取。旧读者会拒绝包含该列的图。
+Rust 可直接读取归档。JVM 端先运行 `graphite unpack calls.graphite calls`，
+再用 `GraphStore` 打开目录读取字段。即使启用开关，重新构建也会拒绝覆盖已有字段的归档，
+请指定新的输出路径。
+
 ### 新字段该放在哪里
 
 | 需求 | 落盘选择 | 成本与约束 |
@@ -219,7 +231,7 @@ v2.19.0 为 18,054.951 毫秒（减少 3,947.880 毫秒）。
 
 - 两端读者分别读取 [JVM 样本](../backend/storage/fixtures/fields-jvm/graph.manifest)
   和 [Rust 样本](../backend/storage/fixtures/fields-rust/graph.manifest)。
-  [互操作测试](../cli/tests/field_interop.rs)覆盖目录和归档。检查一次性加载（EAGER）、映射读取、重新保存、
+  [Rust 互操作测试](../cli/tests/field_interop.rs)覆盖目录、归档及上述 Web CLI 示例。检查一次性加载（EAGER）、映射读取、重新保存、
   节点 3 的零值与缺失结束列、未知编码 99、核心查询结果与 ZIP 条目数不变。
   分别破坏摘要、标记、目录键、范围、必需标志、稀疏行和偏移，并覆盖过时图身份、并行关系、写入中断和恢复。
 - 先完成正确性和稳定性验证。单图仅作正确性检查。保留 CI、回归门禁、完整结果校验和内存溢出检查。
