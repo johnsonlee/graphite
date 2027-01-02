@@ -1,12 +1,13 @@
 package io.johnsonlee.graphite.webgraph
 
 import io.johnsonlee.graphite.core.BranchComparison
+import io.johnsonlee.graphite.core.Edge
 import io.johnsonlee.graphite.core.NodeId
 import io.johnsonlee.graphite.graph.Graph
 import io.johnsonlee.graphite.graph.MmapGraph
 import it.unimi.dsi.webgraph.ImmutableGraph
+import it.unimi.dsi.webgraph.LazyIntIterators
 import java.nio.file.Path
-import java.util.Arrays
 
 /**
  * Build forward adjacency, labels, and comparisons in 2 sequential passes.
@@ -85,11 +86,29 @@ internal fun buildForwardGraphData(
     return GraphStore.PrecomputedAdjacency(numNodes, targets, offsets) to labels
 }
 
+/**
+ * BVGraph shares a mutable bit stream and cached degree/pointer across random reads. Finish decoding under
+ * one monitor and give lazy edge consumers their own exact slice. Never hold the monitor across a yield.
+ */
+internal fun ImmutableGraph.snapshotSuccessors(node: Int): IntArray = synchronized(this) {
+    val result = IntArray(outdegree(node))
+    check(LazyIntIterators.unwrap(successors(node), result) == result.size) { "Incomplete adjacency for node $node" }
+    result
+}
+
+/** A failed decode must terminate this iterator. flatMap advances past the bad arc before decoding it. */
+internal fun IntArray.expandEdges(decode: (Int, Int) -> Sequence<Edge>): Sequence<Edge> = sequence {
+    for (i in indices) {
+        for (edge in decode(i, this@expandEdges[i])) yield(edge)
+    }
+}
+
 /** Build backward adjacency from forward BVGraph; [identity] is the manifest digest the graph was loaded with. */
 internal fun loadBackwardGraph(dir: Path, forward: ImmutableGraph, identity: String?): ImmutableGraph =
     loadPersistedBackwardGraph(dir, identity)
         ?: run {
-            val backward = buildBackwardGraphFromForward(forward)
+            // Transposition scans every node twice. Give it an independent BVGraph cursor.
+            val backward = buildBackwardGraphFromForward(forward.copy())
             persistAndLoadBackwardGraph(dir, backward, identity) ?: compressAndLoadTransientBackwardGraph(backward) ?: backward
         }
 
@@ -102,13 +121,7 @@ internal fun buildBackwardGraphFromForward(forward: ImmutableGraph): GraphStore.
 
     // Pass 1: count indegree
     val backwardDeg = IntArray(numNodes)
-    for (node in 0 until numNodes) {
-        val succs = forward.successorArray(node)
-        val outdeg = forward.outdegree(node)
-        for (i in 0 until outdeg) {
-            backwardDeg[succs[i]]++
-        }
-    }
+    forward.forEachOrderedArc { _, to -> backwardDeg[to]++ }
 
     // Build offsets
     val offsets = IntArray(numNodes + 1)
@@ -121,22 +134,23 @@ internal fun buildBackwardGraphFromForward(forward: ImmutableGraph): GraphStore.
     // Pass 2: fill targets
     val targets = IntArray(offsets[numNodes])
     val fillPos = IntArray(numNodes)
-    for (node in 0 until numNodes) {
-        val succs = forward.successorArray(node)
-        val outdeg = forward.outdegree(node)
-        for (i in 0 until outdeg) {
-            val to = succs[i]
-            targets[offsets[to] + fillPos[to]] = node
-            fillPos[to]++
-        }
-    }
-
-    // Sort each node's predecessors
-    for (node in 0 until numNodes) {
-        val start = offsets[node]
-        val end = offsets[node + 1]
-        java.util.Arrays.sort(targets, start, end)
+    // Each predecessor list is already in source order, including self-loops.
+    forward.forEachOrderedArc { from, to ->
+        targets[offsets[to] + fillPos[to]] = from
+        fillPos[to]++
     }
 
     return GraphStore.PrecomputedImmutableGraph(GraphStore.PrecomputedAdjacency(numNodes, targets, offsets))
+}
+
+/** Consume the cursor's scratch array before advancing. Empty slots need no successor lookup. */
+private inline fun ImmutableGraph.forEachOrderedArc(accept: (Int, Int) -> Unit) {
+    val cursor = nodeIterator()
+    for (source in 0 until numNodes()) {
+        require(cursor.nextInt() == source) { "Unexpected source order at node $source" }
+        val degree = cursor.outdegree()
+        if (degree == 0) continue
+        val targets = cursor.successorArray()
+        for (i in 0 until degree) accept(source, targets[i])
+    }
 }

@@ -27,9 +27,11 @@ private fun MappedGraphContext.node(id: NodeId, strings: StringTable): Node? {
 @Suppress("UNCHECKED_CAST")
 internal fun <T : Node> MappedGraphContext.nodes(type: Class<T>): Sequence<T> {
     val ids = nodeTypeIndex.ids(type)
-    if (type != CallSiteNode::class.java) return ids.mapNotNull { node(NodeId(it)) as? T }
+    if (type != CallSiteNode::class.java && type != Node::class.java) {
+        return ids.mapNotNull { node(NodeId(it)) as? T }
+    }
     return Sequence {
-        val strings = stringTable.forScan()
+        val strings = stringTable.forScan(mixed = type == Node::class.java)
         ids.mapNotNull { node(NodeId(it), strings) as? T }.iterator()
     }
 }
@@ -169,16 +171,18 @@ internal fun MappedGraphContext.rawCallSiteStringPropertyId(nodeId: Int, propert
 private fun MappedGraphContext.readNodeAt(offset: Long, strings: StringTable): Node {
     val position = offset.toInt()
     // A malformed header still goes through the serializer's EOF/unknown-tag validation.
-    val isCallSite =
-        position >= 0 &&
-            position <= mappedNodeData.limit() - NODE_HEADER_BYTES &&
-            mappedNodeData.get(position + Int.SIZE_BYTES).toInt() == NodeSerializer.TAG_CALL_SITE_NODE
-    if (isCallSite) {
+    val tag = if (position >= 0 && position <= mappedNodeData.limit() - NODE_HEADER_BYTES) {
+        mappedNodeData.get(position + Int.SIZE_BYTES).toInt()
+    } else {
+        null
+    }
+    if (tag == NodeSerializer.TAG_CALL_SITE_NODE) {
         // The tag is known. Use the same generated payload reader and the ID stored in the header.
         val ordinals = callSiteOrdinals.value
         val id = NodeId(mappedNodeData.getInt(position))
         val payload = ByteBufferDataInput(mappedNodeData, position + NODE_HEADER_BYTES)
         return readCallSiteNode(id, payload, strings, ordinals)
     }
-    return readGraphNode(ByteBufferDataInput(mappedNodeData, position), strings, nodeDataVersion, CallSiteOrdinals.EMPTY)
+    val table = if (strings.isMixedScan && tag != NodeSerializer.TAG_LOCAL_VARIABLE) stringTable else strings
+    return readGraphNode(ByteBufferDataInput(mappedNodeData, position), table, nodeDataVersion, CallSiteOrdinals.EMPTY)
 }

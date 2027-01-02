@@ -115,15 +115,21 @@ internal class StringTable private constructor(
     private fun pointView(): StringTable =
         StringTable(list, null, null, null, RecentStrings(list, MutableString()))
 
+    internal val isMixedScan: Boolean get() = recent?.mixed == true
+
     /** A private view for one iterator. Never store it on the graph or the reusable sequence. */
-    internal fun forScan(): StringTable =
-        StringTable(list, indexMap, persistedContentIdentity, serializedIdentity, RecentStrings(list))
+    internal fun forScan(mixed: Boolean = false): StringTable =
+        StringTable(list, indexMap, persistedContentIdentity, serializedIdentity, RecentStrings(list, mixed = mixed))
 
     /**
      * Scans own their cache for one iterator. An exclusive point decoder may outlive the read, so
      * retain only short immutable strings, at most 4,096 UTF-16 units in addition to its scratch.
      */
-    private class RecentStrings(private val source: FrontCodedStringList, val scratch: MutableString? = null) {
+    private class RecentStrings(
+        private val source: FrontCodedStringList,
+        val scratch: MutableString? = null,
+        val mixed: Boolean = false
+    ) {
         private val ids = IntArray(if (scratch == null) SCAN_SIZE else POINT_SIZE)
         private val values = arrayOfNulls<String>(ids.size)
 
@@ -137,7 +143,12 @@ internal class StringTable private constructor(
                 source.get(index, scratch)
                 scratch.toString()
             }
-            if (scratch == null || decoded.length <= MAX_CACHED_POINT_CHARS) {
+            val limit = when {
+                mixed -> MIXED_SCAN_MAX_LENGTH
+                scratch != null -> MAX_CACHED_POINT_CHARS
+                else -> Int.MAX_VALUE
+            }
+            if (decoded.length <= limit) {
                 ids[slot] = index
                 values[slot] = decoded
             }
@@ -173,6 +184,7 @@ internal class StringTable private constructor(
         private val nextSlot = AtomicInteger()
         private val preferredSlot = ThreadLocal.withInitial { nextSlot.getAndIncrement() and (POINT_READERS - 1) }
         private const val SCAN_SIZE = 256
+        private const val MIXED_SCAN_MAX_LENGTH = 256
         private const val POINT_SIZE = 32
         private const val MAX_CACHED_POINT_CHARS = 128
         private const val DIGEST_ALGORITHM = "SHA-256"

@@ -35,6 +35,7 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
     io.johnsonlee.graphite.graph.MethodGapAttestationSource {
     override var savedOrigin: SavedGraphOrigin? = null
     private val forward = edges.forward
+    private val forwardLookup = ForwardLookup(forward)
     private val backward = edges.backward
     private val nodesById = nodes.nodesById
     private val nodeDataVersion = nodes.nodeDataVersion
@@ -87,20 +88,12 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
     override fun outgoing(id: NodeId): Sequence<Edge> {
         val nodeIdx = id.value
         if (nodeIdx >= forward.numNodes()) return emptySequence()
-        val reader = forward.copy()
-        val succs = reader.successorArray(nodeIdx)
-        val outdeg = reader.outdegree(nodeIdx)
+        val succs = forward.snapshotSuccessors(nodeIdx)
         val labelStart = cumulativeOutdeg[nodeIdx]
-        // A failed decode must terminate this iterator, even if the caller retries next().
-        return sequence {
-            for (i in 0 until outdeg) {
-                val to = succs[i]
-                val index = labelStart + i
-                val label = forwardLabels[index].toInt() and BYTE_MASK
-                val comparison = comparisonForEdge(label, nodeIdx, to, nodeDataVersion, comparisonLookup)
-                val primary = NodeSerializer.decodeEdge(label, id, NodeId(to), comparison, nodeDataVersion)
-                yieldAll(parallel.expand(index, primary))
-            }
+        return succs.expandEdges { i, to ->
+            val label = forwardLabels[labelStart + i].toInt() and BYTE_MASK
+            val comparison = comparisonForEdge(label, nodeIdx, to, nodeDataVersion, comparisonLookup)
+            parallel.expand(labelStart + i, NodeSerializer.decodeEdge(label, NodeId(nodeIdx), NodeId(to), comparison, nodeDataVersion))
         }
     }
 
@@ -108,20 +101,18 @@ internal class WebGraphBackedGraph(nodes: EagerNodeStorage, edges: EagerEdgeStor
         val nodeIdx = id.value
         val backwardGraph = backward.value
         if (nodeIdx >= backwardGraph.numNodes()) return emptySequence()
-        val reader = backwardGraph.copy()
-        val preds = reader.successorArray(nodeIdx)
-        val indeg = reader.outdegree(nodeIdx)
-        return sequence {
-            val labels = ForwardArcIndex(forward, cumulativeOutdeg)
-            for (i in 0 until indeg) {
-                val from = preds[i]
-                val index = labels.find(from, nodeIdx)
-                val label = forwardLabels[index].toInt() and BYTE_MASK
-                val comparison = comparisonForEdge(label, from, nodeIdx, nodeDataVersion, comparisonLookup)
-                val primary = NodeSerializer.decodeEdge(label, NodeId(from), NodeId(nodeIdx), comparison, nodeDataVersion)
-                yieldAll(parallel.expand(index, primary))
-            }
+        val preds = backwardGraph.snapshotSuccessors(nodeIdx)
+        return preds.expandEdges { _, from ->
+            val index = forwardIndex(from, nodeIdx)
+            val label = forwardLabels[index].toInt() and BYTE_MASK
+            val comparison = comparisonForEdge(label, from, nodeIdx, nodeDataVersion, comparisonLookup)
+            parallel.expand(index, NodeSerializer.decodeEdge(label, NodeId(from), NodeId(nodeIdx), comparison, nodeDataVersion))
         }
+    }
+
+    private fun forwardIndex(from: Int, to: Int): Int {
+        val pos = forwardLookup.position(from, to)
+        return if (pos >= 0) cumulativeOutdeg[from] + pos else -1
     }
 
     @Suppress("UNCHECKED_CAST")

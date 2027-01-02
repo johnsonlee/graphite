@@ -21,7 +21,7 @@ internal class MappedEdgeStorage(
     val forward: ImmutableGraph,
     val backward: Lazy<ImmutableGraph>,
     val forwardLabels: ByteArray,
-    val cumulativeOutdeg: IntArray,
+    val cumulativeOutdeg: MappedLabelOffsets,
     val edgeCount: Long,
     val comparisonLookup: BranchComparisonLookup,
     val parallel: ParallelEdges = ParallelEdges()

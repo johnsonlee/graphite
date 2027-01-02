@@ -2,6 +2,7 @@ package io.johnsonlee.graphite.webgraph
 
 import io.johnsonlee.graphite.core.CallSiteNode
 import io.johnsonlee.graphite.core.IntConstant
+import io.johnsonlee.graphite.core.LocalVariable
 import io.johnsonlee.graphite.core.MethodDescriptor
 import io.johnsonlee.graphite.core.Node
 import io.johnsonlee.graphite.core.NodeId
@@ -172,6 +173,87 @@ class MappedCallSiteOrdinalLoadingTest {
             assertFalse(left.hasNext())
             assertFalse(right.hasNext())
             assertEquals(listOf(first, second, third), calls.toList())
+        }
+    }
+
+    @Test
+    fun `all node iterators reuse only their own CallSite strings`() {
+        val repeated = StringConstant(NodeId(4), text.value)
+        val expected = listOf(integer, text, repeated, ordinary, derived, unknown)
+        withStored(expected) { dir ->
+            (GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph).use { graph ->
+                val all = graph.nodes(Node::class.java)
+                val first = all.toList()
+                val second = all.toList()
+                assertEquals(expected, first.sortedBy { it.id.value })
+                assertEquals(first, second)
+                val calls = first.filterIsInstance<CallSiteNode>()
+                assertSame(calls[0].caller.name, calls[1].caller.name)
+                assertNotSame(calls[0].caller.name, second.filterIsInstance<CallSiteNode>().first().caller.name)
+                val constants = first.filterIsInstance<StringConstant>()
+                assertNotSame(constants[0].value, constants[1].value)
+                calls[0].caller.declarationHandle = 17
+                assertEquals(-1, calls[1].caller.declarationHandle)
+                assertEquals(ordinary, graph.node(ordinary.id))
+            }
+        }
+    }
+
+    @Test
+    fun `mixed scans share short local strings but never pin long names`() {
+        val unusual = "長".repeat(257)
+        val local = LocalVariable(NodeId(4), unusual, TypeDescriptor("int"), caller)
+        val other = local.copy(id = NodeId(5))
+        withStored(listOf(integer, local, other, ordinary)) { dir ->
+            (GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph).use { graph ->
+                val all = graph.nodes(Node::class.java)
+                val locals = all.filterIsInstance<LocalVariable>().toList()
+                assertEquals(listOf(local, other), locals.sortedBy { it.id.value })
+                assertSame(locals[0].type.className, locals[1].type.className)
+                assertSame(locals[0].method.name, locals[1].method.name)
+                assertNotSame(locals[0].name, locals[1].name)
+                val fresh = all.filterIsInstance<LocalVariable>().first()
+                assertNotSame(fresh.method.name, locals[0].method.name)
+                locals[0].method.declarationHandle = 23
+                assertEquals(-1, locals[1].method.declarationHandle)
+                assertEquals(-1, fresh.method.declarationHandle)
+            }
+        }
+    }
+
+    @Test
+    fun `a long colliding string neither occupies nor displaces a bounded scan slot`() {
+        val dir = Files.createTempDirectory("bounded-scan")
+        try {
+            val short = "a".repeat(256)
+            val long = "z".repeat(257)
+            val table = StringTable.build(listOf(short) + (1..255).map { "b$it" } + long, dir).forScan(mixed = true)
+            val original = table.get(0)
+            assertEquals(short, original)
+            val decoded = table.get(256)
+            assertEquals(long, decoded)
+            assertNotSame(decoded, table.get(256))
+            assertSame(original, table.get(0))
+            assertFails { table.get(512) }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a truncated mixed scan header still fails before reading ordinals`() = withStored(listOf(integer, ordinary)) { dir ->
+        (GraphStore.loadMapped(dir) as MappedWebGraphBackedGraph).use { graph ->
+            val data = graph.context.mappedNodeData
+            val limit = data.limit()
+            val offset = graph.context.nodeOffsets.offset(ordinary.id.value).toInt()
+            try {
+                data.limit(offset + Int.SIZE_BYTES)
+                assertFailsWith<EOFException> { graph.nodes(Node::class.java).toList() }
+                assertFalse(graph.isCallSiteOrdinalsInitialized())
+            } finally {
+                data.limit(limit)
+            }
+            assertEquals(ordinary, graph.nodes(Node::class.java).filterIsInstance<CallSiteNode>().single())
         }
     }
 

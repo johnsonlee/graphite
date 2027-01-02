@@ -33,6 +33,7 @@ internal class MappedGraphContext(
     internal val nodeOffsets = nodes.nodeOffsets
     internal val nodeTypeIndex = nodes.nodeTypeIndex
     internal val forward = edges.forward
+    internal val forwardLookup = ForwardLookup(forward)
     internal val backward = edges.backward
     internal val forwardLabels = edges.forwardLabels
     internal val cumulativeOutdeg = edges.cumulativeOutdeg
