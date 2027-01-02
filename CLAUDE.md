@@ -9,16 +9,15 @@ Follow these steps in order when working on a task:
 1. **Design** — Explore the codebase, understand the problem, and plan the implementation approach. Use plan mode for non-trivial tasks.
 2. **Implement** — Write the code changes. Keep changes focused and avoid over-engineering.
 3. **Run tests** — Run the affected Rust, JVM, JavaScript or Apple checks listed below; `./gradlew check` covers only the JVM projects. Verify producer/consumer boundaries when a frontend or persisted format changes, and complete the required CI gates in `CONVENTIONS.md`. Report unavailable checks explicitly.
-4. **Commit** — Always show a summary of changes and wait for explicit user confirmation before committing.
-5. **Squash commits and submit PR** — Squash all commits on the branch into a single commit, push, and create a PR via `gh pr create`.
-6. **Watch CI build result** — CI posts build results as PR comments on failure. If the build fails, read the failure comment, fix the issue, and repeat from step 3.
-7. **Ask user to approve and merge** — Once CI passes, ask the user to review, approve, and merge the PR.
-8. **Publish** — NEVER publish via local `./gradlew publish*` commands. ALWAYS publish by creating and pushing a git tag, which triggers GitHub Actions to publish automatically: `git tag vX.Y.Z && git push origin vX.Y.Z`. Before publishing:
+4. **Squash commits and submit PR** — Squash all commits on the branch into a single commit, push, and create a PR via `gh pr create`.
+5. **Watch CI build result** — CI posts build results as PR comments on failure. If the build fails, read the failure comment, fix the issue, and repeat from step 3.
+6. **Ask user to approve and merge** — Once CI passes, ask the user to review, approve, and merge the PR.
+7. **Publish** — NEVER publish via local `./gradlew publish*` commands. ALWAYS publish by creating and pushing a git tag, which triggers GitHub Actions to publish automatically: `git tag vX.Y.Z && git push origin vX.Y.Z`. Before publishing:
    1. Check existing versions: `gh api /users/johnsonlee/packages/maven/io.johnsonlee.graphite.graphite-cli/versions --jq '.[].name' | head -5`
    2. Determine the next version number based on existing versions
    3. Show the user the current latest version and proposed new version for confirmation
    4. Rehearse with a dry run first: `gh workflow run publish.yml --ref <branch> -f tag=vX.Y.Z` runs the release jobs from that branch and publishes nothing to any remote: Maven artifacts go to the runner's local repository (signed when the GPG secrets are available), the four binaries, `graphite.jar` and the rendered Homebrew formula are checked and kept as the `release-vX.Y.Z` artifact, the formula is installed from those assets on macOS, and both image architectures are built. It does not exercise the Sonatype upload, the GitHub Release, the tap push or the registry push; a tag with a pre-release suffix (`vX.Y.Z-rc.1`) runs those for real without touching the default channels (GitHub pre-release, no tap update, no `latest` image tag). The dispatch trigger exists once the workflow is on `main`.
-9. **Update docs** — After tagging a release, update documentation (README version references, etc.) to reflect the new version. This is a docs-only change — commit and push directly to `main` without a PR.
+8. **Update docs** — After tagging a release, update documentation (README version references, etc.) to reflect the new version. This is a docs-only change — commit and push directly to `main` without a PR.
 
 ## Performance regression tradeoffs
 
