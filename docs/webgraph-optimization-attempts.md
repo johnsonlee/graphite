@@ -30875,6 +30875,448 @@ tails and nearest-rank p95 is the maximum. They cannot establish
 causation, sustained performance, or formal resource acceptance.
 Construction, ordinary readiness and full query controls remain open.
 
+### Attempt382 — bound early growth of certified string groups (2026-12-30)
+
+**Reason.** Parent 25cab487f. In the four fixture JARs above the 64
+certified callee-class indexes contain 372,571 local groups and 124,987
+global keys. Both leading pressure queries aggregate this domain twice
+during warmup. Kernel time accounts for about 15 of the extra 19.634 ms
+of warmup CPU. Test whether avoiding late table reallocations reduces
+work. This attribution remains a hypothesis.
+
+**Change.** Read the existing CSR bounds during certification. Once
+observed keys reach one quarter of the capped estimate, try reserving
+the entry vector once, up to 131,072 entries. Ignore a failed hint and
+keep normal growth. The bound applies to speculation only. Count every
+group, charge the same work and keep all ordering and provenance rules.
+The iterator advertises no lower bound on an uncertified index.
+
+**Protocol.** Repeat the preceding fresh six orders and paired current
+graph controls on the same inputs and settings. Inspect warmup user and
+system CPU, per-case pressure and isolated p50/p95, total CPU and peak
+RSS. Verify the production field resaves and both mixed oracles before
+considering acceptance. Preserve all adverse observations. Keep build
+and save separate. No change to any gate.
+
+**Evidence.** Candidate 25ec9fdaa8d80e9cd4e15c1f6b5b41673055b4d9,
+main e5ac88c02b7850ba1b6bd5e4cf2c667b701e7694 and v2.19.0
+70f908cf6acf4b80ce74d038cecba07f119a544b. Same protocol as Attempt381,
+fresh controls. [All 376 metrics by block](query-performance-evidence/attempt382/real64.csv).
+Ten fixture-backed grouping tests passed. All four opt-in native
+tests passed, including mixed storage oracles and 84 exact dispatches.
+The 73 typed answer sets agreed on the lossless graphs and field
+resaves. [Hosted evidence](https://github.com/johnsonlee/graphite/actions/runs/52781779788)
+passed correctness and OOM checks. Hosted timings are report-only.
+Loading CPU rose 0.75 s (+12.42%), build peak RSS rose 364.410 MiB
+(+9.23%) and Count and WITH pressure p95 rose 14.382 and 7.203 ms.
+
+| Metric | Stable | Main | Candidate | Δ Main | Δ Stable |
+|:---|---:|---:|---:|---:|---:|
+| Ready ms | 15048.164 | 11226.193 | 8476.043 | −2750.150 | −6572.122 |
+| Through first pass ms | 15385.987 | 11476.046 | 8675.536 | −2800.510 | −6710.451 |
+| Ready CPU s | 16.103 | 14.029 | 14.542 | +0.513 | −1.561 |
+| Load peak MiB | 3799.021 | 3802.146 | 3821.526 | +19.380 | +22.505 |
+| Query process CPU s | 48.248 | 26.100 | 26.419 | +0.319 | −21.830 |
+| Query peak MiB | 5002.240 | 4991.794 | 5004.393 | +12.599 | +2.154 |
+| Warmup CPU ms | 1003.634 | 357.478 | 336.051 | −21.427 | −667.584 |
+| Pressure CPU s | 10.149 | 3.543 | 3.475 | −0.068 | −6.674 |
+| WITH p50 ms | 41.168 | 26.755 | 25.844 | −0.911 | −15.324 |
+| WITH p95 ms | 45.304 | 27.798 | 26.918 | −0.880 | −18.386 |
+| Count p50 ms | 40.239 | 26.711 | 25.505 | −1.206 | −14.734 |
+| Count p95 ms | 43.568 | 27.505 | 27.006 | −0.499 | −16.562 |
+| Build/save ms | 266013.022 | 218288.923 | 220715.730 | +2426.807 | −45297.292 |
+| Build fork CPU s | 398.270 | 314.397 | 322.297 | +7.900 | −75.973 |
+| Build peak MiB | 2889.109 | 2841.703 | 2799.750 | −41.953 | −89.359 |
+
+**Decision.** Retain. Readiness improved in all blocks, within 2354.832
+to 2931.029 ms of savings vs main. No shared CPU or RSS pair exceeded
++5%. Count p95 paired deltas span −1.646 to +0.429 ms. WITH p95 spans
+−1.621 to −0.458 ms. Preserve the 60/73 pressure p50 and 59/73 p95
+increases vs main (largest +0.0393 and +0.1251 ms). Build data are
+separate macOS JMH diagnostics, SMH and HMS, single-shot through usable
+save on all four JARs after whole-JAR correctness checks. The 4 GiB
+fork CPU and peak RSS include setup and validation. The two increases
+in wall time vs main were 2650.134 and 2203.479 ms.
+
+On v4 the 20-request mixed pilot had higher deep p95 by 1.444 ms vs
+main. With 100 complete pressure requests per case, both AB and BA
+improved, averaging 7.511 → 7.383 ms. Fanout 360.798 → 360.013 ms,
+skew 444.289 → 445.771 ms. Load CPU 3.467 → 3.665 s (+5.71%, +6.53%
+and +4.92% by order) blocks sign-off. v2.19.0 cannot read these graphs.
+
+### Attempt386 — bound the first verified CallSite bitmap sweep (2026-12-31)
+
+**Question.** Identical plain resaves on cb79fcddb used 36.664 ms more
+CPU in warmup than main, including 28.577 ms more kernel time. An
+external thread trace of the full 64-graph workload found no new
+workers during warmup. Sixteen existing workers accounted for 154.69
+of 170.101 ms of system CPU. Eleven of 84 dispatch probes searched
+65,536 IDs before yielding the first row.
+
+**Change.** Try 4,096 IDs first on an unindexed bitmap sweep only
+after the immutable graph already has a complete scalar proof. Keep
+ordered continuation, the original logical work charges and a
+cancellation and timeout check on resumption. Reject the unconditional
+variant because a short limit could hide a malformed record. The
+cold and continuation regressions failed before their respective
+fixes. All eleven cold probes still examined 65,536 IDs and all
+eleven verified warm probes examined 4,096. Both dispatch sets
+were unchanged.
+
+**Verification.** Release 9b8065865730. All 787 affected module tests,
+1,295 workspace tests and four explicit opt-ins passed, including
+real dispatch, mixed oracles and capacity. Strict lint and formatting
+passed. All 15 interop checks passed. An additional Android shard
+substituted for the required core fixture failed five fixture-specific
+assertions on an earlier variant and its unchanged parent. The required
+core run passed without weakening those assertions.
+
+**Daily screen.** Same protocol as Attempt385. Both typed smokes
+and full runs matched the parent oracles (9,344 responses). A separate
+plain trace checked another 4,599 responses. Warmup used 95.191 ms
+system CPU including 82.19 ms on the same worker class, with 7,369
+context switches versus 10,009 in the earlier trace. Traced wall
+time increased from 201.856 to 211.940 ms. These separate traces
+cannot isolate causality.
+
+| Metric | v3 | Plain v4 |
+|---|---:|---:|
+| Ready ms | 5983.354 | 1514.976 |
+| Ready CPU s | 12.111 | 3.542 |
+| Load lifetime CPU s | 12.151 | 3.553 |
+| Load peak MiB | 3811.188 | 1202.188 |
+| Through first use ms | 6114.554 | 1749.088 |
+| First pass CPU s | 0.882 | 0.753 |
+| Warmup CPU s | 0.265 | 0.307 |
+| Pressure CPU s | 2.516 | 2.520 |
+| Pressure wall ms | 839.571 | 832.969 |
+| Group count pressure p50/p95 ms | 25.357 / 26.205 | 25.132 / 26.757 |
+| Query lifetime CPU s | 20.422 | 11.888 |
+| Query peak MiB | 4991.328 | 2072.141 |
+
+**Decision.** Retain the verified reduction in warm work. No failed
+responses or observed instability. The single arms leave latency,
+CPU and peak RSS recovery open per workload pending fresh matched
+runs. In particular the plain group count p95 and both ready times
+are higher than in the prior screen.
+
+### Attempt387 — reuse scalar partition slots within one source (2026-12-31)
+
+**Reason.** On 4c2dd141, the 64-graph mixed stress export omitted
+warmup CPU. The same server PID's user plus system ticks from first
+pass completion to pressure start gave main → candidate 1542.809 →
+1576.528 ms in AB and 1551.542 → 1639.831 ms in BA. BA exceeded the
+cap (+5.69%). The pilot stayed separate (−0.32%, −0.91%). The two
+fanout and two skew responses dominated warmup intervals. Overlap
+does not assign CPU ownership. Skew p95 rose 2.933 and 2.492 ms.
+
+The dispatch trace puts skew in scalar column grouping. An untimed
+walk over the four 64-graph sets (legacy, current, plain and extended
+resaves) found 5,051,914 CallSites and 372,571 distinct source-local
+callee class IDs summed across sources on each set. A single last
+key would hit 1,814,064 times. Direct tables of 64, 256 and 1,024
+slots hit 4,254,969, 4,493,311 and 4,607,353 times respectively.
+
+**Change.** Use 256 indices (2 KiB on this host) per active source
+to avoid hashing a repeated ID. Check the entire key before updating
+the append-only map. Retain every record decode, work and cancellation
+check, insertion order, first representative and weight. The fallback
+and provenance code are unchanged. No indices survive the sweep.
+
+**Checks.** Parent d03233d7. Patch f0dfe237e392, product 89e4bee8cc74.
+The collision and growth regression first failed with the original
+lookup. All 39 partition tests and 539 module tests passed with the
+real core fixture. Formatting, strict Clippy and all 84 dispatches
+matched. The workspace's Apple installer test also reproduced a
+host curl 8.14.1 anomaly in isolation. With three retries curl printed
+error 37 on an absent local checksum but exited zero. The earlier
+test-local retry-all-errors configuration returned 37. Retain the
+stock failure separately. No installer or checksum check changed.
+With that configuration 1,296 workspace tests passed, plus all four
+explicit opt-ins including capacity and the two storage oracles.
+
+**Daily evidence.** Same AC host, trusted e5ac88c02 controller,
+file pre-read, fresh processes, 64 graphs per request and four
+clients. One candidate-only stress arm after smoke, eight cases,
+one first use, two warmups and 100 pressure samples per case.
+The field screen used the 73-case protocol of Attempt385. All 5,504
+complete responses including both smokes matched prior typed results.
+No observed service failures. Prior orders below are historical
+context only. No paired inference from these screens.
+
+| Mixed metric | Earlier AB candidate | Earlier BA candidate | Screen |
+|---|---:|---:|---:|
+| Skew pressure p50 / p95 ms | 414.142 / 440.646 | 414.909 / 438.664 | 370.230 / 394.449 |
+| Fanout pressure p50 / p95 ms | 353.050 / 358.539 | 353.553 / 358.282 | 354.880 / 359.602 |
+| Deep pressure p50 / p95 ms | 7.094 / 7.361 | 7.105 / 7.519 | 7.097 / 7.457 |
+| Ready ms | 1510.975 | 1524.764 | 1543.296 |
+| Through first use ms | 1940.154 | 1916.586 | 1898.982 |
+| Load CPU s / peak MiB | 3.546 / 1198.719 | 3.550 / 1206.500 | 3.541 / 1199.734 |
+| First pass / warmup CPU s | 1.018 / 1.577 | 1.005 / 1.640 | 0.976 / 1.502 |
+| Pressure wall ms | 19914.298 | 19923.713 | 18900.018 |
+| Pressure CPU s | 79.591 | 79.641 | 75.516 |
+| Query CPU s / peak MiB | 85.773 / 3382.797 | 85.883 / 3379.844 | 81.588 / 3369.328 |
+
+**Decision.** Keep for matched validation. Less repeated work and
+the skew reduction warrant testing with both orders. Fanout, deep
+and readiness remain visible. The scalar route was absent from the
+73-case set. Field pressure wall was 851.695 ms versus 631.277 and
+844.822, query CPU 11.888 s and peak 2078.969 MiB. The separate
+original-to-extended resave warmup overruns on 4c2dd141 (+17.57%,
++19.70%) remain unresolved. Require fresh controls for each supported
+workload. No change to construction or persistence.
+
+### Attempt389 — plan sparse indexed string batches locally (2026-12-31)
+
+**Evidence.** On 4dbdc85e, CPU between first use and pressure on
+the original v4 versus field resaves increased 261.208 → 315.025
+and 267.054 → 305.043 ms. The plain and extended resaves share
+node indexes. Both preserve the 19,438,099 ID/tag pairs in stable
+tag order, unlike the original ID order. The first ordering script
+included file offsets and could not check within-tag order. The
+corrected comparison excludes offsets. The three 84-case traces
+had identical dispatch and posting counts. A separate complete
+73-case thread trace on each found no new warmup workers. Sixteen
+existing workers used 86.45 / 80.39 / 99.91 ms system CPU across
+original, plain and extended graphs. This does not identify the
+cause of the difference.
+
+**Change.** Ten targeted shapes each sent ten graphs to the pool
+for one literal. The smallest lists across eleven surviving sources
+totalled just 16 dictionary IDs. Use a bounded hint on already warm
+indexes when every source has a list short enough to skip further
+intersections. Keep each full plan, its checks and ordered sweep.
+An equal division of the cutoff across graphs failed to avoid any
+of those handoffs. A restricted diagnostic correctly failed the
+full catalog length assertion. The retained per-source cutoff
+removed all ten handoffs on both complete real64 dispatch probes.
+
+**Checks.** Base 4dbdc85e, screened delta e42ce2b6, binary 0fa76dc90909.
+Final delta c0e0ed7f only adjusts test fixture selection and formatting.
+The new scheduling assertion failed before the change and passed
+with full and limited ordered results, cold and mixed-source guards.
+All 1,299 workspace tests, four explicit opt-ins, 15 interop checks,
+formatting and strict lint passed. The unchanged controller verified
+292 smoke and 18,396 measured responses. No observed instability.
+Same daily protocol as Attempt388, adding the plain resave, with
+complete results and per-case nearest ranks.
+
+| Metric | Legacy v3 | Original v4 | Plain resave | Extended resave |
+|---|---:|---:|---:|---:|
+| Ready ms | 5601.383 | 1408.651 | 1428.996 | 1393.266 |
+| Through first use ms | 6012.755 | 1718.226 | 1621.986 | 1631.335 |
+| Load CPU s / peak MiB | 11.751 / 3816.125 | 3.430 / 1204.500 | 3.423 / 1195.109 | 3.477 / 1202.563 |
+| First pass / warmup CPU s | 0.910 / 0.237 | 0.878 / 0.242 | 0.719 / 0.263 | 0.728 / 0.281 |
+| Pressure CPU s / wall ms | 2.192 / 848.046 | 2.183 / 839.088 | 2.179 / 831.987 | 2.094 / 847.777 |
+| Group count pressure p50 / p95 ms | 25.597 / 27.167 | 24.761 / 27.053 | 25.516 / 27.324 | 25.139 / 26.799 |
+| Query CPU s / peak MiB | 18.978 / 5006.141 | 10.593 / 2516.234 | 10.433 / 2072.391 | 10.453 / 2082.062 |
+
+**Decision.** Retain for cumulative verification. Compared with
+the prior session references, warmup system CPU fell 45.254 and
+33.990 ms on plain and extended resaves. Pressure CPU fell by
+341–442 ms across inputs. Group count pressure p95 rose by
+0.367–0.887 ms, and the original-to-extended warmup gap persists.
+Isolated group p95 fell on the three v4 inputs but rose on v3.
+No paired acceptance from this screen. Build/save unchanged.
+
+### Attempt391 — retain provenance without a row map in degree groups (2026-12-31)
+
+**Reason.** On 5bad8883, fanout pressure p50 rose 2.316 ms against
+main on historical v3 and 2.138 / 2.347 ms on lossless v4. A
+structural probe on the latter matched all 84 dispatch records.
+Every one of 448,567 fanout and 2,974,820 histogram sources retained
+a three-slot map for one list. The map alone occupied 72 bytes
+before keys and backing storage, against 24 for an optional value.
+
+**Change and proof.** Delta 97859c36 on 5bad8883, CLI a5598f007fa5.
+Move the hidden value out after evaluating graphId. Merge later
+IDs with the same sorted, copy-on-write insertion as ordinary rows.
+Keep physical node identity, encounter order, deferred overflow,
+both cancellation passes and the original budgeted fallback.
+Ten focused tests covered those boundaries, shared lists, duplicate
+IDs and missing IDs. Both real storage oracles, 84 dispatch records
+and 15 field interop checks passed.
+
+**Daily screen.** Same real Android, Hive, Kotlin and Tika shards
+in both formats. Each request read all 64 graphs. One fresh process
+per query arm after file pre-read, eight mixed cases, one first pass,
+two warm passes and 100 requests per case at four clients. Both smoke
+sets and all 1,648 measured responses matched complete typed oracles,
+including 8,368 lossless and 8,094 historical trails.
+The ranks below use complete client requests. Peaks cover each
+process lifetime. Construction and save are unchanged.
+
+| Metric | Historical v3 | Lossless v4 |
+|---|---:|---:|
+| Ready / through first pass ms | 5698.589 / 6056.176 | 1420.015 / 1773.086 |
+| Load CPU s / peak MiB | 11.814 / 3812.562 | 3.420 / 1203.750 |
+| First pass / warmup CPU s | 0.943 / 1.452 | 0.949 / 1.460 |
+| Pressure CPU s / wall ms | 74.111 / 18689.583 | 73.816 / 18513.327 |
+| Fanout pressure p50 / p95 ms | 342.395 / 353.655 | 342.365 / 352.114 |
+| Skew pressure p50 / p95 ms | 374.102 / 397.136 | 368.686 / 396.190 |
+| Deep pressure p50 / p95 ms | 6.965 / 7.308 | 7.078 / 7.382 |
+| Query CPU s / peak MiB | 88.369 / 5737.031 | 79.661 / 3249.844 |
+
+**Decision.** Keep for fresh matched comparison. Against the
+historical 5bad8883 arm means, fanout p95 fell 7.061 / 8.848 ms
+and query peak RSS fell 147.703 / 128.641 MiB in table order.
+V4 skew p95 rose 0.646 ms and zero-hit p95 rose 0.035 ms. V3 load
+CPU rose 0.017 s. No stability failure observed. These single
+daily arms cannot establish repeatability or performance acceptance.
+
+### Attempt392 — share a fixed deadline without a mutex (2026-12-31)
+
+**Evidence.** On 9ae5f33b, warmup CPU rose 222.855 → 258.547 and
+214.904 → 267.699 ms from original v4 to field resaves. With the
+same writer, plain → extended averaged 278.875 → 262.416 ms.
+The first pass and following idle interval varied together. On a
+separate trace, all 13,797 responses matched. Sixteen existing
+workers used 54.08 / 69.91 / 63.60 ms of kernel CPU during warmup
+on original, plain and extended graphs. The two warm passes overlap.
+No pool CPU was visible during the exclusive tail of the second.
+This does not attribute the difference to the field or to idle time.
+
+**Hypothesis.** All three real layouts yielded the same 84 dispatch
+records. On each, both a cached traversal count and a relationship
+histogram took 18,951 deadline locks across 16 workers and 64 graphs.
+Only the constructors set the deadline before sharing the token.
+Read that immutable instant directly. Preserve polling, parallelism,
+the timeout value and first-reason atomics, parent checks and work
+charges. Keep the immediate timeout fallback on overflow.
+
+**Correctness.** Patch b2533324 on 9ae5f33b, native CLI e129f7d43fc0.
+The same 11 maintenance tests passed before and after, including
+eight workers observing expiration or a prior cancellation, parent
+precedence, shared budget and overflow. All 543 module tests, the
+84-case dispatch comparison, both mixed oracles, 15 interop checks,
+formatting and strict lint passed.
+
+**Daily screen.** The same 64 real Android, Hive, Kotlin and Tika
+shards per request. Original v4, plain resaves, extended resaves,
+then legacy v3. Main controller e5ac88c0, AC, pre-read inputs and
+fresh processes. All 292 smoke and 18,396 measured responses passed
+typed checks. Each of 73 cases ran once cold, twice warm, 20 times
+at four clients and 40 isolated. Nearest ranks through full body
+consumption. No observed instability. Build and save are unchanged.
+
+| Metric | Original v4 | Plain | Extended | Legacy v3 |
+|---|---:|---:|---:|---:|
+| Ready / through first pass ms | 1416.155 / 1713.474 | 1399.171 / 1637.072 | 1429.844 / 1621.018 | 5766.786 / 6067.707 |
+| Load CPU s / peak MiB | 3.427 / 1195.734 | 3.422 / 1207.203 | 3.468 / 1204.922 | 11.908 / 3810.734 |
+| First / warm CPU ms | 832.126 / 203.624 | 684.358 / 219.168 | 677.605 / 175.281 | 850.858 / 197.189 |
+| Warm kernel CPU ms | 39.611 | 45.144 | 30.271 | 38.819 |
+| Pressure CPU s / wall ms | 1.775 / 628.901 | 1.778 / 626.911 | 1.790 / 625.696 | 1.791 / 626.979 |
+| Traversal count pressure p50 / p95 ms | 1.032 / 1.125 | 1.033 / 1.343 | 1.074 / 1.152 | 0.979 / 1.049 |
+| Relationship histogram pressure p50 / p95 ms | 1.371 / 1.438 | 1.366 / 1.494 | 1.394 / 1.469 | 1.286 / 1.437 |
+| Query CPU s / peak MiB | 9.244 / 2505.594 | 9.141 / 2074.516 | 9.119 / 2074.578 | 17.802 / 4996.734 |
+
+**Decision.** Retain for matched verification. Compared with prior
+9ae5f33b arm means, warmup CPU fell 15.256 / 59.707 / 87.842 /
+25.884 ms. Pressure CPU fell 378–398 ms and both targeted ranks
+fell on every input. V3 ready CPU rose 148.902 ms, plain query
+peak rose 7.633 MiB and dense caller class p95 on extended rose
+0.285 ms. These daily comparisons cannot establish acceptance.
+
+### Attempt400 — preserve and stop at a projected match prefix (2026-12-31)
+
+**Problem.** On e23c8171895e4c2c7e69cb55dd0359f0abdcf146, a
+per-graph output cap of 32 rewrote WITH LIMIT 256 before a final
+aggregate. Even without a cap a 512-edge ring enumerated every
+edge. Keep the final output cap separate. For a leading single-hop
+match and plain projection of bound variables, take the requested
+number of complete matches before materialization. Keep filters,
+computed expressions, DISTINCT, ordering, paths and optional matches
+on their existing execution paths.
+
+**Verification.** The ring now returns count 256 and both endpoint
+sums (64,561 and 64,305) under the original cap. Exactly 256 edges
+cost 768 units. A 767-unit budget fails and cancellation interrupts
+enumeration. Sparse input and parallel edges preserve both kinds
+and endpoint order. The candidate Explorer JAR has SHA-256
+b7b123fbe2dd9fda58901514855f063a4858403b80c15b2d08dec51b96b01dea.
+
+**Integration.** Each request covers all 64 real graphs from the
+four-JAR v3 or v4 corpus. Both initial v4 responses passed standalone
+but the four concurrent requests returned HTTP 400 on the original
+reader. The standalone v3 cold page timed out at 60 seconds. Keep
+both failures. With the Attempt398 reader alone both subsequent
+aggregate requests timed out. With these Cypher classes before that
+same reader all 36 full responses matched the forward-derived
+oracle, including ordered edge pages, graph IDs, counts and both sums.
+
+**Diagnostic only.** With the combined classes the v3/v4 cold
+pages took 53,411/7,024 ms. The following aggregates took 366/325 ms.
+At four clients, eight complete aggregates per format gave nearest-rank
+p50/p95 of 312/347 and 305/338 ms respectively. This short mixed
+window used 5.493/5.028 s CPU. Process peaks were 2,886/1,896 MiB
+with 4 GiB heaps. No valid standalone concurrent comparison or
+causal speedup estimate follows. Keep the semantic correction and
+bounded traversal. Loading, construction where affected, query latency
+and independent CPU and peak limits remain subject to formal controls.
+
+### Attempt401 — withdraw the combined native query changes (2027-01-02)
+
+**Hypothesis.** The gains in Attempts 382, 386, 387, 389, 391 and 392
+could coexist without slowing complex queries. Test the combination on
+HEAD `a5a0a870488271962e6645c8bda0325a5ce9ee0c` against main
+`d73aa13694fc20e4a3fa537ed4f36b7d82d8de45` and v2.19.0
+`70f908cf6acf4b80ce74d038cecba07f119a544b`.
+
+**Protocol.** Apple M3 Max on AC. Each request consumed the full response
+across 64 persisted v3 Android, Hive, Kotlin and Tika graphs, manifest
+`929afb89d26aa2714f78ee775a0dad15dafcbdcb627bad07dd163f3eeed4420e`.
+Each arm ran in a fresh process after file hashing, with uncontrolled
+filesystem residency. Four concurrent clients during pressure. For each
+workload the orders were MSH, HSM, SHM, MHS, HMS and SMH (main, stable,
+HEAD). Take nearest ranks per case, then equally weight the six blocks.
+All 36 arms completed with validated responses and unchanged pins. No
+missing comparisons or observed service failures. Verified session
+[73 regression cases](query-performance-evidence/attempt401/regression.csv)
+`run-9g3ZIg` and [six complex cases](query-performance-evidence/attempt401/complex.csv)
+`run-lwrMTN`. The tables below summarize the linked measurements, which
+include both controls, every block, deltas and ranges.
+
+| Workload and metric | Main | Stable | HEAD |
+|---|---:|---:|---:|
+| Regression ready / through first use ms | 8914.600 / 9202.562 | 15568.322 / 15993.890 | 8963.715 / 9197.855 |
+| Regression pressure ms | 823.884 | 1234.459 | 687.670 |
+| Regression load CPU s / peak MB | 11.819 / 3991 | 16.656 / 3984 | 11.854 / 3992 |
+| Regression query CPU s / peak MB | 23.980 / 5237 | 49.234 / 5255 | 17.883 / 5236 |
+| Complex ready / through first use ms | 8801.483 / 14067.726 | 15484.295 / 24923.342 | 8786.214 / 14286.825 |
+| Complex pressure ms | 385237.475 | 627739.369 | 376222.448 |
+| Complex load CPU s / peak MB | 11.771 / 3991 | 16.584 / 3985 | 11.725 / 3990 |
+| Complex query CPU s / peak MB | 1586.863 / 16170 | 2577.522 / 24179 | 1551.158 / 15979 |
+
+**Latency.** See the regression CSV for separate isolated and concurrent measurements.
+All six complex cases beat stable on both ranks. Against main, three
+p50s and four p95s rose. Complex pressure elapsed deltas in block order
+were +4171, +15011, +10644, +10183, −140460 and +46361 ms. The fifth
+block reversed the mean. The cause of the late variability is unknown.
+
+| Complex pressure ms | Main p50 / p95 | HEAD p50 / p95 | p95 change range |
+|---|---:|---:|---:|
+| Caller dependency rollup | 1476.9 / 1552.9 | 1554.2 / 1776.9 | +124.4 to +416.4 |
+| Global target support | 1707.8 / 1801.9 | 1780.2 / 2026.2 | +136.8 to +489.1 |
+| Dependency co-use | 2085.2 / 2229.5 | 2129.1 / 2418.8 | −21.6 to +422.1 |
+| Optional sinks | 4434.3 / 4643.8 | 4141.9 / 4753.9 | −374.3 to +790.1 |
+
+**Decision.** Withdraw the combined Rust changes from this fix. Both
+CPU (user plus system) and peak RSS stayed within their separate 5%
+limits for each workload and control. The first two p95 regressions
+persisted in all six blocks. The first three queries used pair columns
+and polled the shared deadline. They bypassed scalar slot reuse. These
+data cannot attribute the losses to a specific commit. Preserve the
+individual gains for separate investigation. Construction and save
+were unchanged. Attempt400 remains a separate JVM change. These native
+results apply only to the withdrawn revision and cannot qualify its
+successor for acceptance or baseline promotion.
+
+The two branches independently numbered different experiments Attempt401.
+The entries below retain the field evolution branch’s original numbering.
+
+- [PR #305](https://github.com/johnsonlee/graphite/pull/305) · [Attempt401 — withdraw the combined native query changes (2027-01-02)](#attempt401--withdraw-the-combined-native-query-changes-2027-01-02)
+- [PR #302](https://github.com/johnsonlee/graphite/pull/302) · [Attempt401 — check offsets before touching the long-lived mapping (2026-12-31)](#attempt401--check-offsets-before-touching-the-long-lived-mapping-2026-12-31)
+
 ### Attempt381 — overlap content identification and decoding before readiness (2026-12-30)
 
 **Reason.** The earlier section-only candidate 57f83079b took 14,107.070 ms

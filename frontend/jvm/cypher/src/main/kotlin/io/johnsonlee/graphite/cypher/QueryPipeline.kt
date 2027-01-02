@@ -198,6 +198,11 @@ class QueryPipeline private constructor(
             if (clause.where != null) rows = rowOperations.executeInlineWhere(clause.where, rows)
         }
 
+        private fun matchLimit(index: Int): Int? {
+            if (index != 0 || earlyLimit != null) return earlyLimit
+            return projectedMatchPrefix(clauses)?.let { context.literalLimitCount(it.count) }?.takeIf { it > 0 }
+        }
+
         private fun executeMatch(clause: CypherClause.Match, index: Int) {
             val where = clauses.getOrNull(index + 1) as? CypherClause.Where
             val sought = where?.takeIf { it.condition is CypherExpr.Comparison }?.let { nodeMatcher.tryElementIdSeek(clause, it, rows) }
@@ -209,7 +214,7 @@ class QueryPipeline private constructor(
                     sought
                 }
                 clause.optional -> patternMatcher.executeOptionalMatch(clause.patterns, clause.where, rows)
-                else -> patternMatcher.executeMatch(clause.patterns, rows, earlyLimit)
+                else -> patternMatcher.executeMatch(clause.patterns, rows, matchLimit(index))
             }
             if (!clause.optional && clause.where != null) rows = rowOperations.executeInlineWhere(clause.where, rows)
         }
