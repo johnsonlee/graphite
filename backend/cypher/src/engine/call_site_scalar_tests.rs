@@ -58,7 +58,18 @@ fn call_site_scalar_executor_matches_full_decode_and_complete_projections() {
                 Value::map(ex.node_result_properties(nr)),
                 Value::map(props::node_result_properties(&graph, &decoded)),
             );
-            assert_eq!(*ex.node(nr).unwrap(), decoded);
+            let actual = ex.node(nr).unwrap();
+            assert_eq!(actual.id, decoded.id);
+            // Decoding must retain the exact payload, including NaNs and signed zero.
+            match (&actual.kind, &decoded.kind) {
+                (NodeKind::FloatConstant(a), NodeKind::FloatConstant(b)) => {
+                    assert_eq!(a.to_bits(), b.to_bits())
+                }
+                (NodeKind::DoubleConstant(a), NodeKind::DoubleConstant(b)) => {
+                    assert_eq!(a.to_bits(), b.to_bits())
+                }
+                _ => assert_eq!(actual.kind, decoded.kind),
+            }
         }
     }
     assert!(call_sites > 0 && other_kinds > 0);
