@@ -125,7 +125,7 @@ internal fun loadMappedGraph(
     // The generation this load reads: the transpose is derived from it, whatever the directory holds when it is first asked for.
     val identity = GraphManifest.identity(dir)
     val backward = lazy { loadBackwardGraph(dir, forward, identity) }
-    val cumulativeOutdeg = loadCumulativeOutdeg(dir, forward)
+    val cumulativeOutdeg = loadMappedLabelOffsets(dir, forward)
     // Pin format-4 metadata to this generation without decoding methods, annotations or facts at startup.
     val mappedMetadata = if (holdsFactInventory) {
         FileChannel.open(metadataFile, StandardOpenOption.READ).use { ByteBufferInputStream.map(it) }
