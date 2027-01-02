@@ -109,7 +109,27 @@ graphite-benchmark local-baseline --manifest /data/real64/graphs.tsv \
   --conditions '机器 A，接入电源，固定电源策略，无竞争任务' --formal
 ```
 
-默认使用 `--workload regression` 的 73 例。其他[固定工作负载](#本地已保存图查询诊断)分别测量。
+日常筛查默认使用 regression。**正式查询验收必须同时覆盖 regression 的 73 例和原版 complex 的 6 例**。
+使用 `--formal`，不指定 `--workload`。在同一把锁下固定版本、构建、主机和 64 个图，
+两个工作负载各跑六种排列，分别报告结果。每例由四个客户端完成首轮校验和两次预热，
+regression 压测 20 次，complex 压测 100 次。只有 regression 在压测 p50 低于 100 ms 时追加 40 次单客户端请求。
+
+单独刷新某个工作负载的筛查基线时，把原来的 `--formal --workload NAME` 换成以下诊断命令。
+支持 regression、complex、mixed 和两种 distinct 变体。
+
+```sh
+graphite-benchmark local-baseline --manifest /data/real64/graphs.tsv \
+  --conditions '机器 A，接入电源，固定电源策略，无竞争任务' \
+  --diagnostic --workload complex
+```
+
+将两个完整运行目录和最终的 `*-query-pair.json` 清单一起保留。
+运行 `graphite-benchmark verify-query-pair /path/to/run-ID-query-pair.json` 离线核对两组证据。
+只有两组数据均完整、可比且资源检查通过，才会生成清单。本地正式查询验收需要两组负载的完整证据，运行总数从 18 次增加到 36 次。
+单份正式报告仍须配对清单。三方单负载诊断在计划和报告中写入 `formal=false`、`diagnostic=true`，
+可刷新筛查基线，候选结果不能晋升。日常筛查的两个标志均为 false。
+仍需独立审核延迟、主机条件和其他门槛，不能凭清单或命令成功判定验收通过。
+
 保留相同的原始持久化数据和来源清单，准确记录主机条件。工具无法排除后台竞争、电源切换和休眠，
 受影响的样本应单独留存。
 
@@ -353,6 +373,8 @@ CLI 检查通过 `Launcher-Agent-Class` 附加到一个临时前端 JAR，
 已删除的 `cypher-capacity` JMH job 原本仅供参考。这些行为测试仍为必需检查；
 JVM 查询耗时不能替代 Rust 多图报告。
 
-## 复杂聚合候选负载
+## 复杂聚合
 
-[复杂聚合候选负载](complex-aggregation-workload.md)提供六类面向代码图的分析查询及确定性语义测试，目标是真实多图慢查询的 P95。该独立候选目录尚未加入受信任的 73 类查询协议；两图执行 smoke 仅用于正确性接入检查，不提供性能证据。文档列明了结果 oracle、资源测量、生产代表性和受信任 harness 接入的剩余要求。
+本地正式查询验收须同时覆盖 regression 和[原版 complex](complex-aggregation-workload.md)。
+六个复杂聚合用例均在全部 64 个图上执行。托管 CI 仍使用原有的 73 例目录。
+两图 smoke 仅验证语义。

@@ -122,6 +122,18 @@ class AndroidInputLoaderTest {
     }
 
     @Test
+    fun `APK mapping is rejected for AAR and standalone DEX before reading the mapping or SDK`() {
+        val config = LoaderConfig(mappingFile = root.resolve("missing-mapping.txt"))
+        val loader = JavaProjectLoader(config, useMmapBuilder = false)
+        val aar = aar("classes.jar" to jar("sample/simple/"))
+        val dex = Files.write(root.resolve("standalone.dex"), fixtureDex())
+        for (input in listOf(aar, dex)) {
+            val error = assertFailsWith<IllegalArgumentException> { loader.load(input) }
+            assertEquals("--mapping requires an APK input: $input", error.message)
+        }
+    }
+
+    @Test
     fun `bare DEX reads the original bytes with no siblings and the highest complete Android platform`() {
         val bytes = fixtureDex()
         val dex = Files.write(root.resolve("standalone.dex"), bytes)

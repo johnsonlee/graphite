@@ -99,6 +99,9 @@ data class LoaderConfig(
      */
     val dependencyBodies: DependencyBodyScope = DependencyBodyScope.None,
 
+    /** R8 or ProGuard mapping.txt from the same APK build, for restoring original names before analysis. */
+    val mappingFile: Path? = null,
+
     /**
      * Verbose logging callback
      */

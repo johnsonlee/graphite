@@ -47,6 +47,12 @@ class BuildCommand : Callable<Int> {
                 "4) SDK roots inferred from adb, emulator, or sdkmanager on PATH."])
     var androidSdk: Path? = null
 
+    @Option(
+        names = ["--mapping"],
+        paramLabel = "PATH",
+        description = ["Restore original names using the R8 or ProGuard mapping.txt from this APK build"])
+    var mappingFile: Path? = null
+
     @Option(names = ["--lib-filter"], description = ["Only load JARs matching these patterns (comma-separated)"], split = ",")
     var libFilters: List<String> = emptyList()
 
@@ -128,6 +134,7 @@ class BuildCommand : Callable<Int> {
                 includeLibraries = includeLibs,
                 libraryFilters = libFilters,
                 androidSdk = androidSdk,
+                mappingFile = mappingFile,
                 interproceduralDataflow = interprocedural,
                 dependencyBodies = dependencyBodyScope(dependencyArtifacts, dependencyPackages, dependencyReachable, dependencyRoots),
                 folding = folds.takeIf { it.isNotEmpty() }?.let { FoldPlan(it) { report -> foldReport = report } },

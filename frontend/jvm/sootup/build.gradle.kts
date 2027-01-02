@@ -25,6 +25,7 @@ kover {
             // upstream identifier cache locked, blocking later concurrent loads.
             includedClasses.addAll(
                 "io.johnsonlee.graphite.*",
+                "sootup.apk.frontend.dexpler.Graphite*",
                 "sootup.java.bytecode.frontend.conversion.Graphite*",
                 "sootup.java.bytecode.frontend.conversion.ParsedDeclarationSource*",
                 "sootup.java.core.Graphite*"

@@ -427,8 +427,23 @@ class ConstantFoldTest {
             "p.analysis must be a map {include, exclude, include_libs, lib_filter, android_platform_sha256, dependency_artifacts, " +
                 "dependency_packages, dependency_reachable, dependency_roots}, got integer 1",
             malformed(mapOf("input_sha256" to sha, "frontend_version" to "1", "analysis" to 1)))
-        assertEquals("p has no key 'x'; it is {input_sha256, frontend_version, analysis}",
+        assertEquals("p has no key 'x'; it is {input_sha256, frontend_version, analysis, mapping_sha256}",
             malformed(mapOf("input_sha256" to sha, "frontend_version" to "1", "x" to 1)))
+    }
+
+    @Test
+    fun `APK mapping provenance records a content digest only when present`() {
+        val plain = FoldProvenance("0f".repeat(32), "1.2.3")
+        val digest = "ab".repeat(32)
+        val mapped = plain.copy(mappingSha256 = digest)
+        assertEquals(plain.toDocument() + ("mapping_sha256" to digest), mapped.toDocument())
+        assertEquals(mapped, FoldProvenance.parse(mapped.toDocument(), "p"))
+        assertEquals(listOf("mapping_sha256 none vs $digest"), plain.differences(mapped))
+        fun malformed(value: Any) = assertFailsWith<IllegalArgumentException> {
+            FoldProvenance.parse(plain.toDocument() + ("mapping_sha256" to value), "p")
+        }.message
+        assertEquals("p.mapping_sha256 must be a string, got integer 1", malformed(1))
+        assertEquals("p.mapping_sha256 must be 64 lowercase hexadecimal digits, got 'x'", malformed("x"))
     }
 
     @Test
@@ -489,7 +504,7 @@ class ConstantFoldTest {
         val provenance = mapOf("input_sha256" to "ab".repeat(32), "frontend_version" to "1")
         fails(mapOf("select" to "x", "value" to 1, "provenance" to provenance), "'provenance' describes 'selected', which is missing")
         fun provenance(value: Any?) = selected(listOf(key)) + ("provenance" to value)
-        fails(provenance(1), "'provenance' must be a map {input_sha256, frontend_version, analysis}, got integer 1")
+        fails(provenance(1), "'provenance' must be a map {input_sha256, frontend_version, analysis, mapping_sha256}, got integer 1")
         fails(provenance(provenance + ("input" to "x")), "'provenance' has no key 'input'")
         fails(provenance(provenance + ("input_sha256" to 1)), "'provenance'.input_sha256 must be a string, got integer 1")
         fails(provenance(provenance + ("frontend_version" to 1)), "'provenance'.frontend_version must be a string, got integer 1")

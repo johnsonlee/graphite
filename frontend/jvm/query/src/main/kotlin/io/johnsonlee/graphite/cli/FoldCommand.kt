@@ -48,6 +48,9 @@ class FoldPlanCommand : Callable<Int> {
     @Option(names = ["--android-sdk"], description = ["The build's Android SDK root, for an APK or DEX input"])
     var androidSdk: Path? = null
 
+    @Option(names = ["--mapping"], paramLabel = "PATH", description = ["The APK build's R8 or ProGuard mapping.txt"])
+    var mappingFile: Path? = null
+
     @Option(names = ["--lib-filter"], description = ["The build's library JAR patterns (comma-separated)"], split = ",")
     var libFilters: List<String> = emptyList()
 
@@ -82,6 +85,7 @@ class FoldPlanCommand : Callable<Int> {
             includeLibraries = includeLibs,
             libraryFilters = libFilters,
             androidSdk = androidSdk,
+            mappingFile = mappingFile,
             dependencyBodies = dependencyBodyScope(dependencyArtifacts, dependencyPackages, dependencyReachable, dependencyRoots)
         )
         println(FoldConfig.plan(file, input, config))

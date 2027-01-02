@@ -52,8 +52,8 @@ import org.yaml.snakeyaml.error.YAMLException
  * the graph without rules, runs the query, and hands this frontend the keys of the nodes it
  * returned as `selected: [{caller_signature, caller_descriptor, callee_signature,
  * callee_descriptor, ordinal}]`, with the `provenance` they were read from: the SHA-256 of the
- * input and the version of this frontend); this frontend applies only a resolved rule, and only
- * to the input and frontend version it was resolved for.
+ * input and any APK mapping, the version of this frontend and the analysis options). Reuse
+ * is limited to resolved rules whose provenance matches this build.
  *
  * ```yaml
  * version: 1

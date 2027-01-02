@@ -322,6 +322,20 @@ graphite build app.jar -o /data/app-graph --include com.example
    - Windows：`%USERPROFILE%\AppData\Local\Android\Sdk`
 3. 从 `PATH` 中的 `adb`、`emulator` 或 `sdkmanager` 推断出的 SDK 根目录。
 
+#### 混淆后的 release APK
+
+只有 APK 支持 `--mapping`。对独立 DEX 文件或 AAR 库指定该选项时，Graphite 会报错退出。
+用 `--mapping` 指定与 APK 在同一次构建中生成的 R8 或 ProGuard `mapping.txt`，`--include` 填写混淆前的包名。
+
+```bash
+graphite build app-release.apk --mapping app/build/outputs/mapping/release/mapping.txt \
+  --include com.example -o app-release.graphite
+```
+
+Graphite 先还原类名、方法名和字段名，再应用 `--include`、`--exclude` 和 `--fold`。映射文件内容变化或移除后，CLI 会重新执行已缓存的 `select` 规则。图中保存了还原后的名称，查询时无需再提供映射文件。
+
+没有对应映射的名称保持原样。方法参数和返回类型以 DEX 中保留的方法签名为准，优化时删除或内联的代码无法通过映射恢复。
+
 ### 在构图时折叠开关条件
 
 即使功能开关或实验尚未开启，将新代码放在开关后面的 PR 也会改变图。`--fold` 指定需要折叠的调用点：在构图时、任何节点创建之前，每个匹配的调用都会替换为常量。依赖该值的分支随之折叠，被排除的分支则被移除。如果开关折叠为 `false`，受它控制的代码块就不会留下任何图内容，无论代码写成 `if (gate) { ... }`、`if (!gate) return;` 还是 `x = a && gate()`。用同一份规则文件构建 base 和 head，比较两张图时就不会看到这些被开关屏蔽的代码。
