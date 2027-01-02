@@ -66,6 +66,10 @@ QUERIES = [
     "MATCH (a)-[r]->(b) WHERE id(a) = 4101 RETURN r ORDER BY id(b)",
     "MATCH p = (a)-[r]->(b) WHERE id(a) = 4101 RETURN p ORDER BY id(b)",
     "MATCH (a)-[r]->(b) WHERE id(a) = 4101 RETURN type(r), id(a), id(b) ORDER BY id(b)",
+    # The importer fixture has no node 4101. Decode real edges in both directions
+    # in the packaged JVM frontend, independent of node IDs and traversal order.
+    "MATCH (a)-[r]->(b) RETURN type(r) AS t, count(*) AS n ORDER BY t",
+    "MATCH (b)<-[r]-(a) RETURN type(r) AS t, count(*) AS n ORDER BY t",
     # Nodes whose own `type` property (a declared type) shares the kind's key: the map
     # keeps one `type`, holding the property. Selected by label, not by an id, so every
     # fixture exercises them.
