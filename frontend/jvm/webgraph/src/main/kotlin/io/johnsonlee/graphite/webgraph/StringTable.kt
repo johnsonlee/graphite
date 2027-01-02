@@ -76,10 +76,10 @@ internal class StringTable private constructor(
     fun get(index: Int): String = scan?.get(index) ?: list.get(index).toString()
 
     /** A private view for one iterator. Never store it on the graph or the reusable sequence. */
-    internal fun forScan(): StringTable =
-        StringTable(list, indexMap, persistedContentIdentity, serializedIdentity, ScanStrings(list))
+    internal fun forScan(mixed: Boolean = false): StringTable =
+        StringTable(list, indexMap, persistedContentIdentity, serializedIdentity, ScanStrings(list, mixed))
 
-    private class ScanStrings(private val source: FrontCodedStringList) {
+    private class ScanStrings(private val source: FrontCodedStringList, private val mixed: Boolean) {
         private val ids = IntArray(SCAN_SIZE)
         private val values = arrayOfNulls<String>(SCAN_SIZE)
 
@@ -88,8 +88,11 @@ internal class StringTable private constructor(
             val value = values[slot]
             if (value != null && ids[slot] == index) return value
             val decoded = source.get(index).toString()
-            ids[slot] = index
-            values[slot] = decoded
+            // Local names in a mixed scan can be arbitrarily long. Bound retained characters as well as slots.
+            if (!mixed || decoded.length <= MIXED_SCAN_MAX_LENGTH) {
+                ids[slot] = index
+                values[slot] = decoded
+            }
             return decoded
         }
     }
@@ -116,6 +119,7 @@ internal class StringTable private constructor(
     companion object {
 
         private const val SCAN_SIZE = 256
+        private const val MIXED_SCAN_MAX_LENGTH = 256
         private const val DIGEST_ALGORITHM = "SHA-256"
         private const val FILE_NAME = "graph.strings"
         internal const val CONTENT_IDENTITY_FILE_NAME = "graph.strings.identity"
