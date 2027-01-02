@@ -113,3 +113,31 @@ fun CypherPattern.variables(): Set<String> {
     }
     return vars
 }
+
+private const val SINGLE_HOP_ELEMENTS = 3
+
+/** A bare projection preserves the order and cardinality of complete matches. */
+internal fun projectedMatchPrefix(clauses: List<CypherClause>): CypherClause.Limit? {
+    val match = clauses.firstOrNull() as? CypherClause.Match
+    val projection = clauses.getOrNull(1) as? CypherClause.With
+    val limit = clauses.getOrNull(2) as? CypherClause.Limit
+    if (match == null || projection == null || limit == null) return null
+    val pattern = match.patterns.singleOrNull()
+    return when {
+        match.optional || match.where != null -> null
+        projection.distinct || projection.where != null -> null
+        pattern == null || !pattern.isSimpleHop() -> null
+        else -> {
+            val bound = pattern.variables()
+            limit.takeIf { projection.items.all { (it.expression as? CypherExpr.Variable)?.name in bound } }
+        }
+    }
+}
+
+private fun CypherPattern.isSimpleHop(): Boolean =
+    pathVariable == null && elements.size == SINGLE_HOP_ELEMENTS && elements.all {
+        when (it) {
+            is PatternElement.NodePattern -> it.properties.isEmpty()
+            is PatternElement.RelationshipPattern -> !it.variableLength && it.properties.isEmpty()
+        }
+    }

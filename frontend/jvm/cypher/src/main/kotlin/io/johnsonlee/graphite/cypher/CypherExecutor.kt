@@ -94,7 +94,10 @@ class CypherExecutor internal constructor(
 
     private fun applyMaxRowsToSegment(segment: List<CypherClause>, maxRows: Int): List<CypherClause> {
         val limitIndex = segment.indexOfLast { it is CypherClause.Limit }
-        return if (limitIndex < 0) {
+        // An earlier WITH limit determines the input to later aggregation.
+        // The server cap applies only to the rows produced by the final RETURN.
+        val returned = segment.indexOfLast { it is CypherClause.Return }
+        return if (limitIndex < 0 || limitIndex < returned) {
             segment + CypherClause.Limit(CypherExpr.Literal(maxRows))
         } else {
             val limit = segment[limitIndex] as CypherClause.Limit
