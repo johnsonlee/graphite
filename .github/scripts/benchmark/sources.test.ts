@@ -89,6 +89,9 @@ test('hosted summaries and the comment artifact contain only the gate verdict an
     .split('    - name: Retain the gate result for the PR comment\n')[0];
   const script = block.split('      run: |\n')[1].split('\n').map(line => line.slice(8)).join('\n');
   assert.match(workflow, /path: gate-result\//);
+  for (const name of ['suite.json', 'report.json']) {
+    assert.ok(workflow.includes('!benchmark-run/results/**/' + name));
+  }
   assert.doesNotMatch(workflow, /path: benchmark-run\/report|cat benchmark-run\/report/);
   for (const passed of [true, false, undefined, 'false']) {
     const directory = mkdtempSync(path.join(tmpdir(), 'graphite-verdict-'));
@@ -98,7 +101,7 @@ test('hosted summaries and the comment artifact contain only the gate verdict an
     const verdict = { baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40), passed };
     if (passed !== undefined) {
       writeFileSync(path.join(source, 'report.json'), JSON.stringify({
-        ...verdict, suites: [{ timings: [{ deltaMs: 123 }] }], errors: ['CPU and RSS'],
+        ...verdict, suites: [{ suite: 'fixture', checks: [{ passed }], timings: [{ deltaMs: 123 }] }], errors: ['CPU and RSS'],
       }));
     }
     writeFileSync(path.join(source, 'summary.md'), 'Legacy p95 table');
@@ -108,6 +111,8 @@ test('hosted summaries and the comment artifact contain only the gate verdict an
     });
     assert.equal(result.status === 0, passed === true, result.stderr);
     if (typeof passed !== 'boolean') continue;
+    assert.deepEqual(JSON.parse(readFileSync(path.join(directory, 'benchmark-run/checks.json'), 'utf8')),
+      [{ suite: 'fixture', checks: [{ passed }] }]);
     const artifact = path.join(directory, 'gate-result');
     assert.deepEqual(JSON.parse(readFileSync(path.join(artifact, 'report.json'), 'utf8')), verdict);
     const text = readFileSync(summary, 'utf8');

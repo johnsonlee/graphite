@@ -86,7 +86,7 @@ bootstrap because its base predates the Rust controller. The exact exception is 
 | --- | --- | --- |
 | Actions job summary | Correctness and OOM verdict | With the workflow run |
 | `benchmark-report-<PR>-<attempt>` | `summary.md` with the verdict and `report.json` with the two SHAs and pass flag | 30 days |
-| `benchmark-evidence-<PR>-<attempt>` | Raw suite/request data, logs, heap receipts, preparation identities and `execution.json` | 14 days |
+| `benchmark-evidence-<PR>-<attempt>` | Per-suite checks and raw request data, logs, heap receipts, preparation identities and `execution.json` | 14 days |
 | `benchmark-controller` | Trusted compiled controller, reused by downstream-job retries | 30 days |
 | `failed-test-diagnostics` | JVM test XML and Gradle build output | 7 days |
 

@@ -173,6 +173,8 @@ jobs:
                then {baseSha, headSha, passed} else error("Invalid gate result") end' \
           benchmark-run/report/report.json > verdict.json
         mv verdict.json gate-result/report.json
+        # Preserve the individual checks without uploading derived suite comparisons.
+        jq '[.suites[] | {suite, checks}]' benchmark-run/report/report.json > benchmark-run/checks.json
         jq -r 'if .passed then "Correctness and OOM checks passed."
                else "Correctness or OOM checks failed." end' gate-result/report.json \
           | tee gate-result/summary.md >> "$GITHUB_STEP_SUMMARY"
@@ -191,8 +193,10 @@ jobs:
       with:
         name: benchmark-evidence-${{ github.event.pull_request.number }}-${{ github.run_attempt }}
         path: |
-          benchmark-run/results/**/suite.json
+          benchmark-run/checks.json
           benchmark-run/results/**/*.json
+          !benchmark-run/results/**/suite.json
+          !benchmark-run/results/**/report.json
           benchmark-run/results/**/*.log
           benchmark-run/results/**/*.receipt
           benchmark-run/results/**/*.tsv

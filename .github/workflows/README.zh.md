@@ -82,7 +82,7 @@ server 和真实 64 图负载。JAR benchmark 的最大 JVM 堆固定为 4 GiB�
 | --- | --- | --- |
 | Actions job summary | 正确性和 OOM 检查结果 | 随 workflow run 保留 |
 | `benchmark-report-<PR>-<attempt>` | `summary.md`、仅记录两个提交和通过状态的 `report.json` | 30 天 |
-| `benchmark-evidence-<PR>-<attempt>` | 原始 suite/request 数据、日志、堆校验收据、准备阶段身份信息和 `execution.json` | 14 天 |
+| `benchmark-evidence-<PR>-<attempt>` | 分项检查和原始请求数据、日志、堆校验收据、准备阶段身份信息和 `execution.json` | 14 天 |
 | `benchmark-controller` | 可信控制器二进制，下游 job 重试时复用 | 30 天 |
 | `failed-test-diagnostics` | JVM 测试 XML 与 Gradle 构建输出 | 7 天 |
 
