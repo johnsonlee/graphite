@@ -12,7 +12,7 @@ Kover 报告，严格执行 100% 行覆盖率阈值；报告缺失、畸形、�
 
 | 目录 | 职责 |
 | --- | --- |
-| `benchmark/` | 校验 workflow 和产品版本身份后，发布或更新唯一的 benchmark 报告评论。 |
+| `benchmark/` | 导出、提交和校验[本地 real64 证据](../../benchmark/README.zh.md#提交本地压测证据)。校验 workflow 和产品版本身份后更新托管报告评论。 |
 | `checks/` | 检查实际 CLI/JVM 启动行为，以及 Linux 发布二进制的静态链接情况。 |
 | `release/` | 解析发布标签，支持恢复草稿上传，并发布内容不可变的 release。 |
 
@@ -27,6 +27,7 @@ bun install --frozen-lockfile
 bun run check
 bun test
 python3 -m unittest discover -s . -p test_check_coverage.py -v
+python3 -m unittest discover -s benchmark -p 'test_local_*.py' -v
 ```
 
 类型检查与运行时执行分开进行。测试使用临时 fixture 和模拟的 GitHub 接口；

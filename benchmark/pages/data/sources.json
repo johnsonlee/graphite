@@ -1,0 +1,290 @@
+[
+  {
+    "family": "apk",
+    "id": "aegis",
+    "name": "Aegis Authenticator",
+    "version": "3.4.3",
+    "license": "GPL-3.0-only",
+    "url": "https://github.com/beemdevelopment/Aegis/releases/download/v3.4.3/aegis-v3.4.3.apk",
+    "sha256": "fa091c91912c0d56ec3553394fac4158f9a9d178e93bcbb35419601d788cb528"
+  },
+  {
+    "family": "apk",
+    "id": "amaze",
+    "name": "Amaze File Manager",
+    "version": "3.11.5",
+    "license": "GPL-3.0-or-later",
+    "url": "https://github.com/TeamAmaze/AmazeFileManager/releases/download/v3.11.5/app-fdroid-release.apk",
+    "sha256": "5c533403116d46c413a591e7ebfdabab5f9c1f889f2b644c2c475b6f8c64ebc1"
+  },
+  {
+    "family": "jar",
+    "id": "compress",
+    "name": "Apache Commons Compress",
+    "version": "1.21",
+    "license": "Apache-2.0",
+    "url": "https://repo.maven.apache.org/maven2/org/apache/commons/commons-compress/1.21/commons-compress-1.21.jar",
+    "sha256": "6aecfd5459728a595601cfa07258d131972ffc39b492eb48bdd596577a2f244a"
+  },
+  {
+    "family": "jar",
+    "id": "httpclient",
+    "name": "Apache HttpClient",
+    "version": "4.5.14",
+    "license": "Apache-2.0",
+    "url": "https://repo.maven.apache.org/maven2/org/apache/httpcomponents/httpclient/4.5.14/httpclient-4.5.14.jar",
+    "sha256": "c8bc7e1c51a6d4ce72f40d2ebbabf1c4b68bfe76e732104b04381b493478e9d6"
+  },
+  {
+    "family": "classes",
+    "id": "gson",
+    "name": "Google Gson",
+    "version": "2.10.1",
+    "license": "Apache-2.0",
+    "url": "https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.10.1/gson-2.10.1.jar",
+    "sha256": "4241c14a7727c34feea6507ec801318a3d4a90f070e4525681079fb94ee4c593"
+  },
+  {
+    "family": "classes",
+    "id": "lang",
+    "name": "Apache Commons Lang",
+    "version": "3.16.0",
+    "license": "Apache-2.0",
+    "url": "https://repo.maven.apache.org/maven2/org/apache/commons/commons-lang3/3.16.0/commons-lang3-3.16.0.jar",
+    "sha256": "08709dd74d602b705ce4017d26544210056a4ba583d5b20c09373406fe7a00f8"
+  },
+  {
+    "family": "aar-classes",
+    "id": "lottie",
+    "name": "Airbnb Lottie Android (classes.jar)",
+    "version": "6.4.0",
+    "license": "Apache-2.0",
+    "url": "https://repo.maven.apache.org/maven2/com/airbnb/android/lottie/6.4.0/lottie-6.4.0.aar",
+    "sha256": "d6cf3be2c56fa250c96a86eb0baf8a7dfc3cc92b7e728a74f8851f9ad9fec2ba"
+  },
+  {
+    "family": "aar-classes",
+    "id": "picasso",
+    "name": "Square Picasso (classes.jar)",
+    "version": "2.8",
+    "license": "Apache-2.0",
+    "url": "https://repo.maven.apache.org/maven2/com/squareup/picasso/picasso/2.8/picasso-2.8.aar",
+    "sha256": "61dfe98568b94c89ced9ad907105d71d8108c96b37431ac95cc5514224ca9b20"
+  },
+  {
+    "family": "war",
+    "id": "wicket",
+    "name": "Apache Wicket Examples",
+    "version": "9.17.0",
+    "license": "Apache-2.0",
+    "url": "https://repo.maven.apache.org/maven2/org/apache/wicket/wicket-examples/9.17.0/wicket-examples-9.17.0.war",
+    "sha256": "77407effc4f387ae24d6adaabd1fd61138f6af79ffbf53000da45d86993b6a7c"
+  },
+  {
+    "family": "war",
+    "id": "jackrabbit",
+    "name": "Apache Jackrabbit Webapp",
+    "version": "2.22.0",
+    "license": "Apache-2.0",
+    "url": "https://repo.maven.apache.org/maven2/org/apache/jackrabbit/jackrabbit-webapp/2.22.0/jackrabbit-webapp-2.22.0.war",
+    "sha256": "3e793155a613dbc5909125d75ab9a9392f47cfdf8e9b1e9f5c590d3c40e94836"
+  },
+  {
+    "family": "fatjar",
+    "id": "dataflow",
+    "name": "Spring Cloud Data Flow Server",
+    "version": "2.11.5",
+    "license": "Apache-2.0",
+    "url": "https://repo.maven.apache.org/maven2/org/springframework/cloud/spring-cloud-dataflow-server/2.11.5/spring-cloud-dataflow-server-2.11.5.jar",
+    "sha256": "c425e748824ac3c62af1e4174919110777fc6d1a4ad1ffc4ac63b311b6780cad"
+  },
+  {
+    "family": "fatjar",
+    "id": "halo",
+    "name": "Halo CMS",
+    "version": "2.28.2",
+    "license": "GPL-3.0-only",
+    "url": "https://github.com/halo-dev/halo/releases/download/v2.28.2/halo-2.28.2.jar",
+    "sha256": "9f2179472d9ba016299dd69fb9a3ce4d02d85e6674580e79140428c67feb9613"
+  },
+  {
+    "family": "js",
+    "id": "lodash",
+    "name": "lodash",
+    "version": "4.17.21",
+    "license": "MIT",
+    "url": "https://www.npmjs.com/package/lodash/v/4.17.21",
+    "sha256": "6a087ac9e5702a0c9d60fbcd48696012646ec8df1491dea472b150e79fcaf804"
+  },
+  {
+    "family": "js",
+    "id": "vue",
+    "name": "vue",
+    "version": "3.5.13",
+    "license": "MIT",
+    "url": "https://www.npmjs.com/package/vue/v/3.5.13",
+    "sha256": "d28cf28245139a84ab37fa3aee023be0857d235ad5887af5d856ccbe57a0e1df"
+  },
+  {
+    "family": "mjs",
+    "id": "acorn",
+    "name": "acorn",
+    "version": "8.15.0",
+    "license": "MIT",
+    "url": "https://www.npmjs.com/package/acorn/v/8.15.0",
+    "sha256": "e46eae89bd9761f16d1d25563b837b55b4b78f3ece06ee0b9789cb2644f523b3"
+  },
+  {
+    "family": "mjs",
+    "id": "magic-string",
+    "name": "magic-string",
+    "version": "0.30.17",
+    "license": "MIT",
+    "url": "https://www.npmjs.com/package/magic-string/v/0.30.17",
+    "sha256": "52117848f2779867d2c17131d9dfa5d16bc41fc7a115262c1a5784ce3b000f21"
+  },
+  {
+    "family": "cjs",
+    "id": "three",
+    "name": "three",
+    "version": "0.180.0",
+    "license": "MIT",
+    "url": "https://www.npmjs.com/package/three/v/0.180.0",
+    "sha256": "ad66d724565ee29a2467277fa84daa5ed0211d6b8d446e9ef29f6bae0cd14144"
+  },
+  {
+    "family": "cjs",
+    "id": "prettier",
+    "name": "prettier",
+    "version": "3.6.2",
+    "license": "MIT",
+    "url": "https://www.npmjs.com/package/prettier/v/3.6.2",
+    "sha256": "bc81ab83674f175a8601b7d013786f48ec2507dd4a5fcf3415831ff13a875bdf"
+  },
+  {
+    "family": "jsdir",
+    "id": "rollup",
+    "name": "rollup",
+    "version": "4.44.0",
+    "license": "MIT",
+    "url": "https://www.npmjs.com/package/rollup/v/4.44.0",
+    "sha256": "80bc159c0cd9dc82436b89ab7501bccf947d0ba048677933fa020b7f7a0b5aa1"
+  },
+  {
+    "family": "jsdir",
+    "id": "rxjs",
+    "name": "rxjs",
+    "version": "7.8.2",
+    "license": "Apache-2.0",
+    "url": "https://www.npmjs.com/package/rxjs/v/7.8.2",
+    "sha256": "2312f8ffd9726ffd7bd53ea12c5f13663d09a3dc3326f448c70b88f5ef6fac82"
+  },
+  {
+    "family": "swiftpm",
+    "id": "swift-numerics",
+    "name": "swift-numerics",
+    "version": "1.0.2",
+    "license": "Apache-2.0",
+    "url": "https://codeload.github.com/apple/swift-numerics/tar.gz/refs/tags/1.0.2",
+    "sha256": "786291c6ff2a83567928d3d8f964c43ff59bdde215f9dedd0e9ed49eb5184e59"
+  },
+  {
+    "family": "swiftpm",
+    "id": "swift-collections",
+    "name": "swift-collections",
+    "version": "1.1.4",
+    "license": "Apache-2.0",
+    "url": "https://codeload.github.com/apple/swift-collections/tar.gz/refs/tags/1.1.4",
+    "sha256": "41f15c8768f726c0cd4f4b0c63eea7b241c11260b82c33f0b1f4bb8737cabe43"
+  },
+  {
+    "family": "xcodeproj",
+    "id": "swinject",
+    "name": "Swinject",
+    "version": "2.9.1",
+    "license": "MIT",
+    "url": "https://codeload.github.com/Swinject/Swinject/tar.gz/refs/tags/2.9.1",
+    "sha256": "6c225225578ff12175c219c79f9addfe67b752510617003497bc1d0c16e437eb"
+  },
+  {
+    "family": "xcodeproj",
+    "id": "reswift",
+    "name": "ReSwift",
+    "version": "6.1.1",
+    "license": "MIT",
+    "url": "https://codeload.github.com/ReSwift/ReSwift/tar.gz/refs/tags/6.1.1",
+    "sha256": "79a5e481c6ab78105280c9fa5b607de6b34d4b03e466eb5e6fafba0aa131058e"
+  },
+  {
+    "family": "xcworkspace",
+    "id": "swiftyjson",
+    "name": "SwiftyJSON",
+    "version": "5.0.1",
+    "license": "MIT",
+    "url": "https://codeload.github.com/SwiftyJSON/SwiftyJSON/tar.gz/refs/tags/5.0.1",
+    "sha256": "cc649bc09bdfe021f2901d746c5fa4eb6803461dd069de9be32facdc2d949495"
+  },
+  {
+    "family": "xcworkspace",
+    "id": "alamofire",
+    "name": "Alamofire",
+    "version": "5.9.1",
+    "license": "MIT",
+    "url": "https://codeload.github.com/Alamofire/Alamofire/tar.gz/refs/tags/5.9.1",
+    "sha256": "1b989a3a13aab47a6771b3b74719840a152f87c18cc46972c9f698212b92b6dd"
+  },
+  {
+    "family": "indexstore",
+    "id": "jsonmodel",
+    "name": "JSONModel",
+    "version": "1.8.0",
+    "license": "MIT",
+    "url": "https://codeload.github.com/JSONModel/JSONModel/tar.gz/refs/tags/1.8.0",
+    "sha256": "12bdf4f146b95f747e966bf1aae46233d87c455eb7f306d8354e29b9a4874432"
+  },
+  {
+    "family": "indexstore",
+    "id": "yymodel",
+    "name": "YYModel",
+    "version": "1.0.4",
+    "license": "MIT",
+    "url": "https://codeload.github.com/ibireme/YYModel/tar.gz/refs/tags/1.0.4",
+    "sha256": "1304d7ab3ad5405dfa9f0df7683dd6b4f1b8b2fd261b94e8ddf487e1866a4c4f"
+  },
+  {
+    "family": "ir",
+    "id": "swiftformat",
+    "name": "SwiftFormat",
+    "version": "0.54.6",
+    "license": "MIT",
+    "url": "https://codeload.github.com/nicklockwood/SwiftFormat/tar.gz/refs/tags/0.54.6",
+    "sha256": "6149936f669e672705fd0be87759548b57ed28da32c13d054a285dd08fc56ce3"
+  },
+  {
+    "family": "ir",
+    "id": "xcbeautify",
+    "name": "xcbeautify",
+    "version": "1.6.0",
+    "license": "MIT",
+    "url": "https://codeload.github.com/tuist/xcbeautify/tar.gz/refs/tags/1.6.0",
+    "sha256": "78de1bdc642eb4dcb1234c2b19b967e9ffc8db3104cd977195a45a05b355484d"
+  },
+  {
+    "family": "indexstore",
+    "id": "swift-system",
+    "name": "swift-system",
+    "version": "1.3.2",
+    "license": "Apache-2.0",
+    "url": "https://codeload.github.com/apple/swift-system/tar.gz/refs/tags/1.3.2",
+    "sha256": "895ad0b3e57cd09f1f0907f54a69b58112be389ec9506f8f730cfdd9e04c9142"
+  },
+  {
+    "family": "indexstore",
+    "id": "swift-argument-parser",
+    "name": "swift-argument-parser",
+    "version": "1.5.0",
+    "license": "Apache-2.0",
+    "url": "https://codeload.github.com/apple/swift-argument-parser/tar.gz/refs/tags/1.5.0",
+    "sha256": "946a4cf7bdd2e4f0f8b82864c56332238ba3f0a929c6d1a15f55affdb10634e6"
+  }
+]

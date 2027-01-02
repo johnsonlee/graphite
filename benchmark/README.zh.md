@@ -4,9 +4,12 @@
 
 `graphite-benchmark` 是 Cargo 工作区中仅供开发使用的二进制程序。它在同一台机器上对 base/head
 执行相同的工作负载，并将统一的结果模型输出为 JSON、Markdown 和 HTML。
-正确性、覆盖完整性和 OOM 失败会阻止 PR 通过；耗时差异不会。
+托管任务只报告正确性、覆盖完整性和 OOM。
+影响建图、加载或查询的改动还需[提交本地压测证据](#提交本地压测证据)，分别与两条基线比较。
 夹具身份、堆上限、采样次数、并发度和验收规则均不支持通过 CLI 或环境变量覆盖；
 修改协议必须修改经过审查的 Rust/JMH 源码。
+
+[Pages 双语报告](pages/README.md#更新中文报告) 展示独立的多图实验，不能作为 PR 的验收证据。
 
 ## 执行流程
 
@@ -76,7 +79,7 @@ cargo build --release --locked --manifest-path trusted/Cargo.toml -p graphite-be
 workflow 始终在单独的步骤中从保留的证据重新生成报告，避免控制器被终止后意外生成通过报告。
 不需要签名密钥、服务或独立 benchmark 机器。
 
-## 计时协议
+## 托管计时协议
 
 当前主分支的查询目录包含 73 个多图用例。每个版本都使用全新 server，
 执行一轮完整的 oracle 校验，每个用例预热两次，再以四个 worker 为每个用例执行二十次测量请求。
@@ -126,6 +129,10 @@ graphite-benchmark local-baseline --manifest /data/real64/graphs.tsv \
 将两个完整运行目录和最终的 `*-query-pair.json` 清单一起保留。
 运行 `graphite-benchmark verify-query-pair /path/to/run-ID-query-pair.json` 离线核对两组证据。
 只有两组数据均完整、可比且资源检查通过，才会生成清单。本地正式查询验收需要两组负载的完整证据，运行总数从 18 次增加到 36 次。
+若两组采集均完成但控制器拒绝配对，打开控制器输出的两份 `report.json`，分别查看
+`comparisons.main.metrics` 和 `comparisons.stable.metrics`。标为 `comparable: false` 的记录
+保留各组原值和原因，不计算差值。没有配对清单就不能正式导出或提交 CI 证据。
+
 单份正式报告仍须配对清单。三方单负载诊断在计划和报告中写入 `formal=false`、`diagnostic=true`，
 可刷新筛查基线，候选结果不能晋升。日常筛查的两个标志均为 false。
 仍需独立审核延迟、主机条件和其他门槛，不能凭清单或命令成功判定验收通过。
@@ -145,7 +152,10 @@ target 目录、相同的主机目标和默认特性。允许复用校验过的�
 保留整个目录，包括版本、预先声明的测量方案、原始请求、就绪与资源记录及失败时的部分结果。
 分别查看 `report.json` 的 `comparisons.main` 和 `comparisons.stable`。差值为 HEAD 减基线。
 每组按用例取最近秩 p50 和 p95，再报告等权组均值、配对差值和观测范围。首轮耗时与热请求分列。
-独立检查压测 CPU、加载和查询进程峰值。隔离用例集合不同的受影响指标不可比较。
+独立检查压测 CPU、加载和查询进程峰值。回归用例的压测 p50 低于 100 ms 时，追加 40 次单客户端隔离请求。
+分别对照每个基线，保留全部六组数据。隔离任务不同的情况下，受影响的隔离分位数以及查询进程
+全生命周期 CPU 和峰值 RSS 标为不可比，缺失值记为 null。保留压测、独立加载等其余可比项。
+不得挑选部分组计算差值。控制器拒绝生成正式配对清单时，仍可使用原始报告诊断。
 
 报告保留起始版本，并在 `observedRefs` 记录结束时的版本。引用移动不影响已完成的测量，使用时需检查时效。
 日常结果为非配对筛查。检查 `pins.mergeBase` 和 `comparisons.main.behindMain`。如果 HEAD 落后于 main，差异也包含缺失的上游改动。
@@ -157,6 +167,63 @@ target 目录、相同的主机目标和默认特性。允许复用校验过的�
 
 该入口覆盖加载和已保存图查询。成功退出仅表示已完成采集，不代表通过[性能验收](../AGENTS.md#performance-regression-tradeoffs)。
 正确性、稳定性、构建、在线换图、退化前基线与托管 CI 等原有门禁仍需独立验证。
+
+## 提交本地压测证据
+
+所有 PR 都执行托管检查。CI 对照目标分支最新提交检查完整差异，包括删除的路径。
+仅修改已知文档或基准工具时无需本地产品压测。未知路径需要证据，基线缺失或过期时检查失败。
+
+涉及产品的改动须用 `--formal` [重新完成两组正式测量](#本地基线缓存)，不指定工作负载。
+保留两个运行目录及配对清单。使用包含上游 main 提交和稳定版标签的完整克隆，检出实测的 PR head。
+需要 Python 3.10 或更高版本、已登录的 GitHub CLI 和 PATH 中可信的 `graphite-benchmark`。
+将 `origin` 换成 PR 源分支所在的远端。
+
+```sh
+pair=/path/to/run-ID-query-pair.json
+out=$(mktemp -d)
+evidence="$out/real64.json.gz"
+python3 .github/scripts/benchmark/local_export.py "$pair" "$evidence"
+python3 .github/scripts/benchmark/local_gate.py "$evidence" --output "$out/comparisons.json"
+# 上传前确认导出内容可以公开。
+bash .github/scripts/benchmark/submit-local.sh "$evidence" origin
+```
+
+导出文件保留请求耗时和资源记录，主机和运行条件只保留哈希，省去本地路径和响应体。
+只上传可以公开的数据。CI 校验提交的数据并重新计算各项对比结果，无法独立核实执行者和机器的实际运行条件。
+
+先提交证据，再推送 PR 分支。脚本只将 `real64.json.gz` 单独提交到源仓库的
+`benchmark-evidence/<PR head 完整 SHA>` 分支，以快进方式更新该分支，保持实测提交不变。在 PR 中链接证据，
+列出两组对比。若同一 head 稍后才补交，可重跑失败的 job。HEAD、上游 main 或所选稳定版发生变化时必须重新测量。
+
+`benchmark-local-evidence` 核对全部 36 次运行，分别与 main 和稳定版比较。
+六个原版复杂查询每例使用四客户端并发请求 100 次，无隔离采样，结果与回归负载分开报告。
+每组对 73 个用例逐例取四客户端并发压测的 20 次请求和符合条件时的 40 次单客户端隔离请求，
+分别按最近秩计算 p50 和 p95。`comparisons.json` 保留等权均值、全部配对差值与观测范围。
+
+下列 CI 区间判定与 100 ms 采样门槛分开。回执中的 `performanceAcceptance` 为 false。
+即使区间未判失败，仍须复核各组原值、配对差值和范围。均值上升本身不足以判定回退，区间不确定也不能证明恢复。
+
+查询延迟的上限为 `limit(t) = t + max(100 ms, 0.05 × t)`。设 H 和 B 分别为候选版和基线的六组观测值。
+这条规则适用于并发和隔离采样的各分位数、每例首次请求以及 `throughFirstUse.wallMs`
+（从服务器启动到首轮最后一条响应校验完毕）。
+
+| 判定 | 条件 | CI 处理 |
+| --- | --- | --- |
+| PASS | `max(H) ≤ limit(min(B))` | 在容差内 |
+| FAIL | `min(H) > limit(max(B))` | 阻止通过 |
+| INDETERMINATE | 其他情况 | 单独告警，不阻止通过，也不计为改善 |
+
+- 若某回归用例的六组基线并发 p50 均低于 50 ms，则用隔离 p95 判定尾延迟。
+  并发 p95 只检查因慢请求而排队的影响。设 P 为基线并发 p95 的最大值，上限为
+  `max(2 × P, P + 250 ms)`。候选六组全部超限才失败，部分超限单独告警，均未超限则通过。
+  这项分类不改变采样数量。
+- 加载和压测阶段的总耗时保持零容差。候选最快一组仍慢于基线最慢一组即失败。
+  两组序列完全一致或 `max(H) ≤ min(B)` 时通过，其余情况记为不确定。
+- 每项 CPU（用户态与内核态之和）及峰值 RSS 的均值增幅均不得超过 5%，区间重叠、
+  延迟下降和其他资源节省都不能抵消超限。
+- 证据缺失、失败、过期或不可比较（含隔离用例不一致）均阻止通过。日常筛查缓存不能替代正式测量。
+
+构图和其他受影响的工作负载仍需单独验证。
 
 ## 本地已保存图查询诊断
 
@@ -183,7 +250,7 @@ graphite-benchmark local-query --base /work/base/graphite \
 两种模式都先执行首次使用阶段。`--order ba` 颠倒两个全新进程的执行顺序；
 每次重复使用新的输出目录，保留独立的配对结果。不支持任意查询或样本数覆盖。
 `--workload regression` 复用未修改的 73 用例目录，在 pilot 和 measure 模式下均执行
-每用例二十次压测采样；压测 p50 低于 100 ms 时，额外以并发一执行四十次隔离采样。
+每用例二十次压测采样，压测 p50 低于 100 ms 的用例各追加四十次单客户端隔离采样。
 本地回归命令不等于完整可信 CI 流程：前端、容量/恢复及专门的图作用域探测仍由 `run`
 及常规测试覆盖。本地命令固定服务端超时为 60 秒、客户端超时为 70 秒，与现有 CI 超时独立。
 每个请求都针对全部 64 个注册图，并完整消费响应。worker 校验并写出产物后才领取下一项任务，
@@ -259,8 +326,8 @@ main 新增后代提交本身不要求重新固定 snapshot；若目标分支已
 或前端测试框架来改变自己的 benchmark 策略。workflow 变更仍需所有者审查。
 这不是针对恶意构建脚本的沙箱，也不声称提供执行过程的密码学证明。
 
-workflow 执行配对流程。现有必需检查名 `benchmark-regression-gate` 保持不变，以兼容分支保护，
-但它仅依据正确性和 OOM 作出判断。现有 JVM 单元测试、原生测试及差分检查仍由
+必需检查 `benchmark-regression-gate` 同时要求托管配对流程和[本地压测证据检查](#提交本地压测证据)
+通过。现有 JVM 单元测试、原生测试及差分检查仍由
 `build.yml` 和 `rust.yml` 执行。
 
 `benchmark-comment.yml` 从可信默认分支 workflow 使用固定版本的 Bun 运行时执行
@@ -273,7 +340,7 @@ PR 评论使用工作流结论和已核实的提交信息。CI 另存原始诊�
 
 原有的定时、主分支及 release tag 性能 workflow，以及它们的比较脚本均已退役。
 `backend/bench/` 中的历史测量及优化日志保持不变；原脚本可从 Git 历史中获取。
-最近发布版本的对比、本地证明及私有夹具分发暂不实施。
+本地运行环境认证和私有夹具分发暂不实施。
 
 共享 JVM 校验代码位于 `benchmark/jvm/`：`src/main/kotlin` 包含前端 JUnit 和 JMH
 复用的完整语料断言，`src/main/java` 包含 fork JVM 的堆检查及 CLI 默认配置检查。
