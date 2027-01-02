@@ -17,6 +17,8 @@ import io.johnsonlee.graphite.input.ArchiveResourceAccessor
 import io.johnsonlee.graphite.input.NestedArchiveLibraries
 import io.johnsonlee.graphite.input.ProjectLoader
 import io.johnsonlee.graphite.input.FoldReport
+import org.jf.dexlib2.dexbacked.raw.HeaderItem
+import org.jf.dexlib2.util.DexUtil
 import sootup.apk.frontend.ApkAnalysisInputLocation
 import sootup.apk.frontend.DexBodyInterceptors
 import sootup.apk.frontend.main.AndroidVersionInfo
@@ -27,6 +29,8 @@ import sootup.interceptors.BytecodeBodyInterceptors
 import sootup.interceptors.LocalSplitter
 import sootup.java.bytecode.frontend.inputlocation.PathBasedAnalysisInputLocation
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicBoolean
@@ -40,6 +44,9 @@ private const val JAR_EXTENSION_NAME = "jar"
 private const val WAR_EXTENSION_NAME = "war"
 private const val ZIP_EXTENSION_NAME = "zip"
 private const val APK_EXTENSION_NAME = "apk"
+private const val DEX_EXTENSION_NAME = "dex"
+private const val AAR_EXTENSION_NAME = "aar"
+private val ANDROID_BYTECODE_EXTENSIONS = setOf(APK_EXTENSION_NAME, DEX_EXTENSION_NAME)
 private const val ANDROID_JAR_NAME = "android.jar"
 private const val ANDROID_PLATFORM_PREFIX = "android-"
 private const val ANDROID_PLATFORMS_DIR = "platforms"
@@ -76,7 +83,9 @@ private data class InputLocations(
     /** The source name of the Android platform jar, whose role is [ArtifactRole.PLATFORM]. */
     val platformSource: String? = null,
     /** The nested jars in the order the runtime loads them, when the archive declares it (`BOOT-INF/classpath.idx`). */
-    val artifactOrder: List<String> = emptyList()
+    val artifactOrder: List<String> = emptyList(),
+    /** AAR bytecode uses the resource accessor's mounted class roots. */
+    val resources: ArchiveResourceAccessor? = null
 ) {
     /** The role of every source, by its location's source type, see [ArtifactRole]. */
     val roles: Map<String, ArtifactRole>
@@ -91,15 +100,14 @@ private data class InputLocations(
 
 /**
  * The Android platform jar a build of [input] with [config] reads as a library (`includeLibraries`),
- * `null` when the input is not an APK or the build reads no library: the external input, besides
- * the APK itself, that decides which classes the graph has, for a fold selection's provenance.
+ * or `null` without an APK or DEX platform dependency. Used for fold selection provenance.
  */
 fun androidPlatformJar(input: Path, config: LoaderConfig): Path? {
-    if (!config.includeLibraries || input.extension.lowercase() != APK_EXTENSION_NAME) return null
+    if (!config.includeLibraries || input.extension.lowercase() !in ANDROID_BYTECODE_EXTENSIONS) return null
     return resolveAndroidJar(input, resolveAndroidPlatformsPath(config))
 }
 
-private fun createApkInputLocations(
+private fun createAndroidInputLocations(
     path: Path,
     config: LoaderConfig,
     folding: ConstantFolding?,
@@ -127,7 +135,7 @@ private fun createApkInputLocations(
         tracking?.onRecovery ?: {},
         tracking?.onAttempt ?: {}
     )
-    val androidVersion = AndroidVersionInfo(path, platforms.toString())
+    val androidVersion = androidVersionInfo(path, platforms)
     val apkLocation = if (mapping == null) {
         ApkAnalysisInputLocation(path, androidVersion, listOf(guarded))
     } else {
@@ -311,8 +319,32 @@ private fun resolveAndroidJar(api: Int, platforms: Path): Path {
     return androidJar
 }
 
-private fun resolveAndroidJar(apkPath: Path, platforms: Path): Path =
-    resolveAndroidJar(AndroidVersionInfo(apkPath, platforms.toString()).api_version, platforms)
+private fun resolveAndroidJar(input: Path, platforms: Path): Path =
+    resolveAndroidJar(androidVersionInfo(input, platforms).api_version, platforms)
+
+/** Standalone DEX has no target SDK. Use the highest complete installed platform for both
+ * decoding and library provenance. Never ask SootUp to open a path containing ".apk" as a ZIP. */
+private fun androidVersionInfo(input: Path, platforms: Path): AndroidVersionInfo {
+    if (!input.extension.equals(DEX_EXTENSION_NAME, ignoreCase = true)) return AndroidVersionInfo(input, platforms.toString())
+    val header = Files.newInputStream(input).use { it.readNBytes(HeaderItem.ITEM_SIZE) }
+    require(header.size == HeaderItem.ITEM_SIZE) { "Truncated DEX header: $input" }
+    DexUtil.verifyDexHeader(header, 0)
+    require(ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).getInt(HeaderItem.CLASS_COUNT_OFFSET) > 0) {
+        "DEX input contains no class definitions: $input"
+    }
+    val api = Files.list(platforms).use { entries ->
+        entries.iterator().asSequence()
+            .filter { Files.isRegularFile(it.resolve(ANDROID_JAR_NAME)) }
+            .map { it.fileName.toString() }
+            .filter { it.startsWith(ANDROID_PLATFORM_PREFIX) }
+            .mapNotNull { it.removePrefix(ANDROID_PLATFORM_PREFIX).toIntOrNull() }
+            .filter { it > 0 }.maxOrNull()
+    }
+    requireNotNull(api) { "DEX input requires a numbered Android SDK platform: $platforms" }
+    return object : AndroidVersionInfo(input, platforms.toString()) {
+        override fun getApi_version(): Int = api
+    }
+}
 
 /**
  * SootUp-based loader for Java projects.
@@ -320,7 +352,7 @@ private fun resolveAndroidJar(apkPath: Path, platforms: Path): Path =
  * Supports loading from various sources:
  * - JAR files
  * - WAR files
- * - APK files
+ * - Android AAR libraries, APK files and standalone DEX files
  * - Directories containing .class files
  * - Spring Boot fat JARs (BOOT-INF layout)
  */
@@ -413,11 +445,11 @@ class JavaProjectLoader(
             )
         }
         val inputLocations = createInputLocations(path, folding, tracking)
-        val view = createJavaView(inputLocations.locations)
-
-        val resourceAccessor = ArchiveResourceAccessor.create(path, inputLocations.dexApi)
-        val builder = graphBuilderFactory()
+        val resourceAccessor = inputLocations.resources ?: ArchiveResourceAccessor.create(path, inputLocations.dexApi)
+        var builder: FullGraphBuilder? = null
         try {
+            val view = createJavaView(inputLocations.locations)
+            builder = graphBuilderFactory()
             val adapter = SootUpAdapter(
                 view, config,
                 resourceAccessor = resourceAccessor,
@@ -437,7 +469,8 @@ class JavaProjectLoader(
             val graph = adapter.buildGraph()
             if (delivery != null) adapter.verifyObservedFolding()
             if (bodyInterceptionFallbackCount > 0) {
-                warn("Recovered $bodyInterceptionFallbackCount APK method body/bodies after interceptor failures")
+                val kind = if (path.extension.equals(DEX_EXTENSION_NAME, ignoreCase = true)) "DEX" else "APK"
+                warn("Recovered $bodyInterceptionFallbackCount $kind method body/bodies after interceptor failures")
             }
             val report = folding?.report()
             if (report != null) config.folding?.onReport?.invoke(report)
@@ -464,6 +497,7 @@ class JavaProjectLoader(
             path.isDirectory() -> null
             isSpringBootJar(path) -> null
             isWarFile(path) -> null
+            path.extension.equals(AAR_EXTENSION_NAME, ignoreCase = true) -> null
             else -> path.fileName.toString()
         }
 
@@ -472,7 +506,8 @@ class JavaProjectLoader(
             return true
         }
         val ext = path.extension.lowercase()
-        return ext in listOf(JAR_EXTENSION_NAME, WAR_EXTENSION_NAME, ZIP_EXTENSION_NAME, APK_EXTENSION_NAME)
+        return ext in ANDROID_BYTECODE_EXTENSIONS ||
+            ext in listOf(JAR_EXTENSION_NAME, WAR_EXTENSION_NAME, ZIP_EXTENSION_NAME, AAR_EXTENSION_NAME)
     }
 
     private fun createInputLocations(
@@ -483,7 +518,8 @@ class JavaProjectLoader(
         }
         return when {
             path.isDirectory() -> createDirectoryInputLocations(path)
-            path.extension.lowercase() == APK_EXTENSION_NAME -> createApkInputLocations(
+            path.extension.equals(AAR_EXTENSION_NAME, ignoreCase = true) -> createAarInputLocations(path)
+            path.extension.lowercase() in ANDROID_BYTECODE_EXTENSIONS -> createAndroidInputLocations(
                 path, config, folding, apkInterceptorFactory,
                 { message ->
                     bodyInterceptionFallbackCount++
@@ -509,6 +545,28 @@ class JavaProjectLoader(
      */
     private fun inputLocation(path: Path, sourceType: SourceType): AnalysisInputLocation =
         ParsedClassLocation(path, sourceType, foldInterceptors ?: emptyList())
+
+    private fun createAarInputLocations(path: Path): InputLocations {
+        val resources = ArchiveResourceAccessor.create(path)
+        var completed = false
+        try {
+            val locations = mutableListOf<AnalysisInputLocation>()
+            val sources = mutableMapOf<AnalysisInputLocation, String>()
+            resources.aarRoots.forEach { (name, root) ->
+                if (name == path.fileName.toString()) {
+                    val location = ParsedClassLocation(root, SourceType.Application, foldInterceptors.orEmpty(), requireClasses = true)
+                    locations.add(location)
+                    sources[location] = name
+                } else if (config.includeLibraries && matchesLibraryFilter(name) && jarInScope(root, name)) {
+                    locations.addInputLocation(name, sources, root, SourceType.Library)
+                }
+            }
+            completed = true
+            return InputLocations(locations, sources, resources = resources)
+        } finally {
+            if (!completed) resources.close()
+        }
+    }
 
     private fun createDirectoryInputLocations(path: Path): InputLocations {
         val locations = mutableListOf<AnalysisInputLocation>()
@@ -716,17 +774,15 @@ class JavaProjectLoader(
     }
 
     private fun jarContainsPackages(jarPath: Path, packages: List<String>): Boolean = try {
-        ZipFile(jarPath.toFile()).use { jar ->
-            jar.entries().asSequence()
-                .filter { it.name.endsWith(JavaArchiveLayout.CLASS_EXTENSION) }
-                .any { entry ->
-                    val className = entry.name
-                        .removeSuffix(JavaArchiveLayout.CLASS_EXTENSION)
-                        .replace('/', '.')
-                    packages.any { pkg ->
-                        className.startsWith(pkg)
-                    }
-                }
+        fun included(name: String): Boolean {
+            if (!name.endsWith(JavaArchiveLayout.CLASS_EXTENSION)) return false
+            val className = name.removeSuffix(JavaArchiveLayout.CLASS_EXTENSION).replace('/', '.')
+            return packages.any { className.startsWith(it) }
+        }
+        if (jarPath.isDirectory()) {
+            Files.walk(jarPath).use { files -> files.anyMatch { included(jarPath.relativize(it).toString()) } }
+        } else {
+            ZipFile(jarPath.toFile()).use { jar -> jar.entries().asSequence().any { included(it.name) } }
         }
     } catch (_: java.io.IOException) {
         true // An unreadable JAR must not be excluded by the package prefilter.

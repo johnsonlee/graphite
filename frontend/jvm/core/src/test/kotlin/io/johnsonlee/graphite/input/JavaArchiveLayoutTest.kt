@@ -10,6 +10,8 @@ class JavaArchiveLayoutTest {
     fun `defines Java archive layout evidence paths and manifest attributes`() {
         assertEquals("BOOT-INF/classes/", JavaArchiveLayout.BOOT_INF_CLASSES)
         assertEquals("BOOT-INF/lib/", JavaArchiveLayout.BOOT_INF_LIB)
+        assertEquals("classes.jar", JavaArchiveLayout.AAR_CLASSES)
+        assertEquals("libs/", JavaArchiveLayout.AAR_LIB)
         assertEquals("WEB-INF/classes/", JavaArchiveLayout.WEB_INF_CLASSES)
         assertEquals("WEB-INF/lib/", JavaArchiveLayout.WEB_INF_LIB)
         assertEquals("META-INF/MANIFEST.MF", JavaArchiveLayout.META_INF_MANIFEST)

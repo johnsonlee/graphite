@@ -41,7 +41,8 @@ import sootup.java.core.JavaSootClassSource
 internal class ParsedClassLocation(
     private val path: Path,
     private val sourceType: SourceType,
-    private val interceptors: List<BodyInterceptor>
+    private val interceptors: List<BodyInterceptor>,
+    private val requireClasses: Boolean = false
 ) : AnalysisInputLocation {
 
     private val fileSystem: FileSystem? = if (Files.isDirectory(path)) null else FileSystems.newFileSystem(path)
@@ -60,6 +61,7 @@ internal class ParsedClassLocation(
         }
         // Parse in encounter order on the calling thread.
         val sources: List<SootClassSource> = files.stream().map { parse(it, view) }.collect(Collectors.toList()).filterNotNull()
+        require(!requireClasses || sources.isNotEmpty()) { "AAR classes.jar contains no readable classes" }
         return sources.stream()
     }
 

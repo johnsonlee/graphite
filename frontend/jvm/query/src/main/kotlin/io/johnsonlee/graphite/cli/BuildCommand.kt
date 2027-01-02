@@ -6,6 +6,7 @@ import io.johnsonlee.graphite.input.FoldReport
 import io.johnsonlee.graphite.input.LoaderConfig
 import io.johnsonlee.graphite.sootup.JavaProjectLoader
 import io.johnsonlee.graphite.webgraph.GraphStore
+import java.io.Closeable
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.Callable
@@ -13,10 +14,10 @@ import picocli.CommandLine.Command
 import picocli.CommandLine.Option
 import picocli.CommandLine.Parameters
 
-@Command(name = "build", description = ["Build graph from JAR/WAR/APK/directory and save to disk"])
+@Command(name = "build", description = ["Build graph from JAR/WAR/AAR/APK/DEX/directory and save to disk"])
 class BuildCommand : Callable<Int> {
 
-    @Parameters(index = "0", description = ["Input JAR, WAR, APK, or class directory"]) lateinit var input: Path
+    @Parameters(index = "0", description = ["Input JAR, WAR, AAR, APK, DEX, or class directory"]) lateinit var input: Path
 
     @Option(names = ["-o", "--output"], description = ["Output directory for saved graph"], required = true) lateinit var output: Path
 
@@ -28,14 +29,14 @@ class BuildCommand : Callable<Int> {
 
     @Option(
         names = ["--include-libs"],
-        description = ["Include library JARs from WEB-INF/lib or BOOT-INF/lib, or Android platform classes for APK inputs"])
+        description = ["Include nested library JARs in WAR, Boot or AAR inputs, or Android platform classes for APK/DEX"])
     var includeLibs: Boolean = false
 
     @Option(
         names = ["--android-sdk"],
         description =
             [
-                "Android SDK root for APK inputs.",
+                "Android SDK root for APK and DEX inputs.",
                 "When omitted, search order is:",
                 "1) ANDROID_HOME, 2) ANDROID_SDK_ROOT.",
                 "3) Default roots for the current OS:",
@@ -149,9 +150,11 @@ class BuildCommand : Callable<Int> {
     private fun loadAndSave(config: LoaderConfig, report: () -> FoldReport?): Int {
         System.err.println("Loading bytecode from: $input")
         val graph = JavaProjectLoader(config).load(input)
-        val nodeCount = graph.nodes(Node::class.java).count()
-        System.err.println("Graph built: $nodeCount nodes")
-        return completeBuild(graph, report())
+        return (graph.resources as? Closeable).use {
+            val nodeCount = graph.nodes(Node::class.java).count()
+            System.err.println("Graph built: $nodeCount nodes")
+            completeBuild(graph, report())
+        }
     }
 
     private fun completeBuild(graph: io.johnsonlee.graphite.graph.Graph, report: FoldReport?): Int {

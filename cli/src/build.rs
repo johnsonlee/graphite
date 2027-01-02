@@ -165,7 +165,7 @@ pub fn missing_frontend_message_for(lang: &str) -> String {
 fn missing_jvm_message(subcommand: &str) -> String {
     let purpose = match subcommand {
         "import" => "persist a Graph IR written by another frontend",
-        _ => "analyse JAR/WAR/APK inputs",
+        _ => "analyse JAR/WAR/AAR/APK/DEX inputs",
     };
     format!(
         "No JVM frontend found. `graphite {subcommand}` runs the JVM frontend (graphite.jar) to \
