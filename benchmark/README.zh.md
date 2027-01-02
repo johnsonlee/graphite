@@ -91,7 +91,7 @@ JMH 构建结果包含完整的可用图保存及回读边界。
 
 每项对比都展示 base/head 毫秒值、绝对差值、百分比、方法及样本数。
 基准值为零时，百分比变化没有定义。缺失或不可比较的值标为 `UNAVAILABLE`，绝不记为零。
-托管 runner 的耗时是受环境噪声影响的观测值，不能证明性能回归验收通过或性能已经恢复。
+托管 CI 只报告正确性、执行完整性和 OOM 检查结果。
 
 ## 本地基线缓存
 
@@ -269,7 +269,7 @@ workflow 执行配对流程。现有必需检查名 `benchmark-regression-gate` 
 它将产物当作数据读取，并更新一条由隐藏标记识别的 bot 评论。
 更新前会检查当前 PR head/base 以及 run/attempt 身份，避免过时运行覆盖最新报告。
 持有写入 token 时不执行任何 PR checkout 的代码。
-PR 评论使用 `summary.md`；`report.md`、`report.json`、`report.html`、原始请求及日志均保留为产物。
+PR 评论使用工作流结论和已核实的提交信息。CI 另存原始诊断记录，性能报告仅供本地使用。
 
 原有的定时、主分支及 release tag 性能 workflow，以及它们的比较脚本均已退役。
 `backend/bench/` 中的历史测量及优化日志保持不变；原脚本可从 Git 历史中获取。
